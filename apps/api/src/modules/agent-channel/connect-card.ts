@@ -14,6 +14,7 @@ export async function postConnectorTurnCard(
   turn: AgentTurnRow,
   input: PostAgentMessageInput,
   afterPosted?: (tx: Tx) => Promise<void>,
+  within?: Tx,
 ): Promise<boolean> {
   if (
     turn.privateKind ||
@@ -25,7 +26,7 @@ export async function postConnectorTurnCard(
     input.threadRootId !== turn.messageId
   )
     return false;
-  return core.db.withTenant({ organizationId, userId: turn.userId }, async (tx) => {
+  const write = async (tx: Tx) => {
     const [current] = await tx
       .select({ eventId: agentTurns.eventId })
       .from(agentTurns)
@@ -46,7 +47,8 @@ export async function postConnectorTurnCard(
     // Additional events must come after the message has claimed its stream sequence.
     await afterPosted?.(tx);
     return true;
-  });
+  };
+  return within ? write(within) : core.db.withTenant({ organizationId, userId: turn.userId }, write);
 }
 
 /**

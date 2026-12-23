@@ -432,10 +432,7 @@ export function registryBindingMatches(
 /** The longest host a candidate may have (DNS's limit); a longer one is never offered rather than cut. */
 export const CANDIDATE_HOST_MAX = 253;
 
-export type FindStop = Extract<
-  ConnectOutcome,
-  "not_found" | "has_api_not_yet" | "advanced_not_yet" | "not_available_here"
->;
+export type FindStop = Extract<ConnectOutcome, "has_api" | "advanced_not_yet" | "not_available_here">;
 
 export type FindOutcome = { pick: FindPick } | { choose: FindCandidate[] } | { stop: FindStop };
 
@@ -598,7 +595,7 @@ export function registryCandidate(hit: FindMirrorHit, words: string): FindCandid
  *   verified namespace and host, then name, then title), even one of them (07.41-15 review).
  * - A reviewed entry the company holds but not for this person = `not_available_here`; one that needs the company's
  *   own app it does not have = `advanced_not_yet`; one nobody signs in to = `not_available_here`.
- * - A REST-only entry with nothing on the public list = `has_api_not_yet` (07.44); nothing at all = `not_found`.
+ * - An API-only service or no match at all offers a draft after checking the installation policy.
  *
  * Pure: the driver reads the catalog and the mirror and passes them in. The outcome names stable ids only.
  */
@@ -633,7 +630,6 @@ export function findStation(p: {
       .map((s) => s.urlKey as string),
   );
 
-  let restOnly = false;
   if (entry) {
     const entryKey = serviceKeyOf(entry.name);
     const own = p.catalog.find(
@@ -650,7 +646,6 @@ export function findStation(p: {
       if (entry.route === "company_app_or_advanced") return { stop: "advanced_not_yet" };
       return { pick: { source: "directory", entryId: entry.id } };
     }
-    restOnly = true;
   }
 
   const wordKey = keyOfWords(p.words);
@@ -674,7 +669,7 @@ export function findStation(p: {
     return { choose: offered.slice(0, CONNECT_CHOICES_MAX).map((hit) => candidateOf(hit, p.words)) };
   }
   if (plausible.length > 0) return { stop: "advanced_not_yet" };
-  return { stop: restOnly ? "has_api_not_yet" : "not_found" };
+  return { stop: "has_api" };
 }
 
 /**

@@ -205,6 +205,75 @@ it("shows the waiting card in both languages, sends one cancel and refreshes onl
     "Las conexiones avanzadas ya están activas.",
   );
 });
+it("puts a private API preview before the sealed field and sign-in button", () => {
+  const api = {
+    host: "shop.example.com",
+    service: "Notion",
+    actions: [{ title: "List orders", method: "GET" as const, path: "/items", changesData: false }],
+    auth: "header_key" as const,
+    outsideContent: false,
+    warnings: [],
+  };
+  const secret = {
+    ...base("en", "idle"),
+    widget: "secret" as const,
+    fieldLabel: "service_key" as const,
+    hint: null,
+    label: null,
+    audience: ME_LINE,
+    api,
+  };
+  const out = render(secret);
+  expect(out).toContain("shop.example.com");
+  expect(out.indexOf("shop.example.com")).toBeLessThan(out.indexOf('data-testid="connect-secret-field"'));
+  expect(render({ ...secret, state: "done" })).not.toContain("connect-secret-field");
+  expect(render({ ...secret, api: { ...api, auth: "company_sign_in" } })).toContain("id:secret");
+  const oauth = render(signIn({ api: { ...api, auth: "company_sign_in" } }));
+  expect(oauth.replace(/<[^>]+>/gu, "")).toContain("Signing in gives access to shop.example.com.");
+  expect(oauth.indexOf("shop.example.com")).toBeLessThan(oauth.indexOf('data-testid="connect-sign-in"'));
+  expect(render(reader("idle", "secret"))).not.toContain("api-connector-preview");
+  expect(render(signIn())).not.toContain("api-connector-preview");
+});
+it("states exactly which actions and managed accounts will change", () => {
+  const api = {
+    host: "shop.example.com",
+    service: "Notion",
+    actions: [{ title: "New", method: "GET" as const, path: "/new", changesData: false }],
+    auth: "header_key" as const,
+    outsideContent: false,
+    warnings: [],
+    changes: { added: ["New"], removed: ["Old"], changed: ["Updated item"] },
+    accounts: { own: 1, managed: [{ accountId: MESSAGE, label: "Support", audienceLabel: "Soporte" }] },
+  };
+  const html = render({
+    ...base("en", "idle"),
+    widget: "confirm",
+    label: "Notion",
+    target: ME_LINE,
+    before: ME_LINE,
+    after: ME_LINE,
+    change: "update",
+    api,
+  });
+  const out = text(html);
+  for (const line of [
+    "Notion will change: 1 added, 1 removed, 1 changed.",
+    "New",
+    "Old",
+    "Updated item",
+    "Also updates",
+    "Support",
+    "Soporte",
+    "Cancel",
+    "Update",
+  ])
+    expect(out).toContain(line);
+  expect(control("connect-confirm-commit")["aria-label"]).toBe("Update");
+  expect(html).not.toContain('role="dialog"');
+  const updated = receipt({ outcome: "updated", undo: null });
+  expect(text(render(updated))).toContain("Notion connection updated.");
+  expect(connectPillOf(updated).label).toBe("Updated");
+});
 function client(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },

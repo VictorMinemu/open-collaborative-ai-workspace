@@ -1,5 +1,7 @@
 import {
   AGENT_CHANNEL_BASE_PATH,
+  type AgentChannelApiDraft,
+  AgentChannelApiDraftResponse,
   type AgentChannelApprovalDenial,
   AgentChannelApprovalRefusalDetails,
   type AgentChannelAsk,
@@ -402,6 +404,8 @@ export const SKILL_REQUEST_TIMEOUT_MS = 10_000;
  * card in one transaction: the profile budget, under OpenClaw's per-tool budget.
  */
 export const SKILL_DRAFT_REQUEST_TIMEOUT_MS = 15_000;
+/** Document fetch and parse have separate 20 s deadlines. */
+export const API_DRAFT_REQUEST_TIMEOUT_MS = 50_000;
 
 /**
  * 07.26 (D-25): one `/connectors/find` call searches the catalog and the directory, asks the MCP registry through egress
@@ -1461,6 +1465,18 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelSkillDraftResponse> {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
       return AgentChannelSkillDraftResponse.parse(raw);
+    },
+    /** 07.44 D-02. A draft can post a card, so never retry it automatically. */
+    async apiDraft(body: AgentChannelApiDraft, signal?: AbortSignal): Promise<AgentChannelApiDraftResponse> {
+      const raw = await request(
+        "POST",
+        "/connectors/api-draft",
+        body,
+        signal,
+        1,
+        API_DRAFT_REQUEST_TIMEOUT_MS,
+      );
+      return AgentChannelApiDraftResponse.parse(raw);
     },
     // Each operation charges a live turn. Never retry after an uncertain response.
     async appDraft(

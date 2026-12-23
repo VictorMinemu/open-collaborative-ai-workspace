@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelConnect,
   AgentChannelConnectResponse,
+  ApiConnectorDefinition,
   BUILTIN_TOOLS,
   CONNECT_FLAGS,
   CONNECT_LIMITS,
@@ -18,6 +19,7 @@ import {
   connectModelSentence,
   connectText,
   directoryByAlias,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
   isProviderHostedMode,
@@ -33,12 +35,14 @@ import { canonicalHash } from "../../lib/canonical-json";
 import {
   addressFor,
   advancedWayIn,
+  apiMemberTarget,
   askerCatalog,
   attachAdvancedWaiter,
   botCredentialHeld,
   decideAccountAudience,
   installForAsker,
   isInstallableUrl,
+  latestApiVersion,
   markSigninKind,
   memberRegistryInstallsOn,
   nameRestricted,
@@ -65,6 +69,7 @@ import {
   liveTurn,
 } from "./claim";
 import { audienceKeyOf, resolveAudienceWords } from "./connect-audience";
+import { continuationMarks } from "./connect-marks";
 import {
   askerOf,
   auditWorkCall,
@@ -117,6 +122,7 @@ import {
   type ConnectServerWidening,
   ConnectStoredChoice,
   type ConnectStoredOption,
+  createConnectRequest,
   expiresAtFor,
   loadAnyConnectRequest,
   optionById,
@@ -188,6 +194,7 @@ export type ConnectStep =
   | {
       kind: "outcome";
       outcome: ConnectOutcome;
+      apiRequestId?: string | undefined;
       station: ConnectStation;
       serverId: string | null;
       service: string;
@@ -317,6 +324,9 @@ async function catalogStation(
         eq(connectorAccounts.ownerUserId, asker),
         eq(connectorAccounts.audienceKind, "owner"),
         eq(connectorAccounts.status, "connected"),
+        ...(isApiConnector(server.transport) && !draft.understood.labelKey
+          ? [eq(connectorAccounts.isDefault, true)]
+          : []),
         ...(draft.understood.labelKey ? [eq(connectorAccounts.labelKey, draft.understood.labelKey)] : []),
       ),
     )
@@ -759,6 +769,8 @@ async function cardStep(
     serverAudience?: McpServerAudience | null;
     /** A public-list server's host and namespace this card shows (07.41-20 review), bound into the hash. */
     unreviewed?: ConnectUnreviewed | null;
+    apiReconnect?: { accountId: string; accountVersion: string };
+    draftSha256?: string;
     idempotencyKey: string;
   },
 ): Promise<ConnectStep> {
@@ -787,6 +799,8 @@ async function cardStep(
       wayIn: spec.wayIn,
       serverAudience: spec.serverAudience,
       unreviewed: spec.unreviewed,
+      draftSha256: spec.draftSha256,
+      apiReconnect: spec.apiReconnect,
     });
 
   if (d.request) {
@@ -936,10 +950,7 @@ async function advancedStep(
   prior: ConnectStep,
   serverId?: string,
 ): Promise<ConnectStep> {
-  if (
-    !serverId &&
-    (prior.kind !== "outcome" || !["advanced_not_yet", "has_api_not_yet"].includes(prior.outcome))
-  )
+  if (!serverId && (prior.kind !== "outcome" || !["advanced_not_yet", "has_api"].includes(prior.outcome)))
     return prior;
   if (d.audience.kind === "bot") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
   const ctx = { organizationId: d.organizationId, userId: askerOf(d.origin) };
@@ -948,7 +959,93 @@ async function advancedStep(
   const next = await core.db.withTenant(ctx, (tx) =>
     advancedWayIn(core, tx, { ...ctx, entryId, said, serverId }),
   );
-  if (next.kind === "unavailable") return prior;
+  if (next.kind === "unavailable") {
+    if (prior.kind !== "outcome" || prior.outcome !== "has_api") return prior;
+    if (d.origin.kind !== "bot_turn") return outcome(d, "not_found", CONNECT_STATION.find);
+    const { turn } = d.origin;
+    return core.db.withTenant(ctx, async (tx): Promise<ConnectStep> => {
+      if (
+        !(await memberRegistryInstallsOn(tx)) &&
+        !(await perms.decide(tx, { kind: "user", userId: ctx.userId }, "mcp.manage", orgResource())).allowed
+      )
+        return outcome(d, "registry_off_ask_admin", CONNECT_STATION.rights);
+      // The original turn may have ended while the person chose the audience.
+      // Resume it as a card action, preserving the original restrictions.
+      if (d.request) {
+        const request = d.request;
+        if (
+          request.widget !== "choice" ||
+          request.state !== "pending" ||
+          !request.cardMessageId ||
+          !request.turnEventId ||
+          request.serverId
+        )
+          return outcome(d, "not_found", CONNECT_STATION.find);
+        const marks = await continuationMarks(tx, {
+          tainted: request.tainted,
+          turnEventId: request.turnEventId,
+        });
+        if (marks.tainted && d.audience.kind !== "owner") return outsideContent(CONNECT_STATION.rights);
+        const row = await transitionConnectRequest(tx, {
+          requestId: request.id,
+          expectedUpdatedAt: request.updatedAt,
+          set: {
+            state: "done",
+            station: CONNECT_STATION.find,
+            outcome: "has_api",
+            audience: d.audience,
+            expiresAt: expiresAtFor("choice"),
+          },
+        });
+        if (!row) return { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.find };
+        await updateConnectCard(tx, core, row);
+        await core.chatAgent.emitCardAction(
+          tx,
+          {
+            messageId: request.cardMessageId,
+            outcome: "approved",
+            actorUserId: ctx.userId,
+            turnUserId: ctx.userId,
+            apiDraft: { requestId: row.id, language: row.language },
+            ...marks,
+          },
+          tenantOf(tx).afterCommit,
+        );
+        return { ...prior, apiRequestId: row.id };
+      }
+      const live = await liveTurn(tx, core, turn, "update");
+      if (!live || live.agentId !== turn.agentId || live.userId !== ctx.userId || live.privateKind)
+        return { kind: "refused", code: "not_in_turn", station: CONNECT_STATION.rights };
+      if (live.tainted && d.audience.kind !== "owner") return outsideContent(CONNECT_STATION.rights);
+      const row = await createConnectRequest(tx, {
+        id: randomUUID(),
+        agentId: turn.agentId,
+        turnEventId: turn.eventId,
+        conversationId: turn.conversationId,
+        threadRootId: turn.messageId,
+        intent: "connect",
+        widget: "choice",
+        state: "idle",
+        station: CONNECT_STATION.find,
+        service: prior.service,
+        label: prior.label,
+        audience: d.audience,
+        tainted: d.tainted || live.tainted,
+        language: d.understood.language,
+        outcome: "has_api",
+        expiresAt: expiresAtFor("choice"),
+      });
+      const previous = await supersede(tx, {
+        askerId: ctx.userId,
+        service: prior.service,
+        label: prior.label,
+        newRequestId: row.id,
+        conversationId: turn.conversationId,
+      });
+      for (const old of previous) await updateConnectCard(tx, core, old);
+      return { ...prior, apiRequestId: row.id };
+    });
+  }
   if (next.kind === "refused") return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
   const { server } = next;
   if (!serverId) {
@@ -1019,7 +1116,17 @@ async function runStations(
 
   if (!advancedWidget && isProviderHostedMode(server.authMode))
     return advancedStep(core, perms, d, outcome(d, "not_available_here", CONNECT_STATION.wayIn), server.id);
-  if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
+  const apiVersion = isApiConnector(server.transport)
+    ? await core.db.withTenant(ctx, (tx) => latestApiVersion(tx, server.id))
+    : null;
+  if (isApiConnector(server.transport)) {
+    if (!apiVersion) return outcome(d, "not_available_here", CONNECT_STATION.wayIn);
+    const { auth } = ApiConnectorDefinition.parse(apiVersion.definition);
+    d = {
+      ...d,
+      wayIn: auth.kind === "oauth_company_app" && auth.flow === "authorization_code" ? "company_app" : "key",
+    };
+  } else if (!previewed && (from <= CONNECT_STATION.wayIn || !d.wayIn)) {
     // A key server needs no preview: its way in is the sealed field (plan 21).
     const way = usesOAuthSignIn(server.authMode)
       ? wayInOf(await previewWayIn(core, ctx, server.id))
@@ -1058,6 +1165,12 @@ async function runStations(
     widening = { serverAudience: wideningOf(fit) };
   }
 
+  const target =
+    apiVersion && d.audience.kind === "owner"
+      ? await core.db.withTenant(ctx, (tx) => apiMemberTarget(tx, ctx.userId, server.id, d.understood.label))
+      : null;
+  if (target === "connected") return outcome(d, "already_connected", CONNECT_STATION.find);
+  const binding = target ? { apiReconnect: target } : {};
   // Station 6: the sign-in (or key) card, bound to the server, the label, the audience and the way in.
   return cardStep(core, perms, d, {
     widget: advancedWidget ?? widgetOf(wayIn),
@@ -1068,6 +1181,13 @@ async function runStations(
     // card that asked a question first keeps it; else the server's name. One name on every card of the request.
     service: connectServiceName(d.understood.service, server.name),
     // 07.41-15 review: a public-list install's host and namespace, shown on the card (`ConnectStoredCandidate`).
+    ...(apiVersion
+      ? {
+          draftSha256: apiVersion.definitionSha256,
+          ...binding,
+          candidate: { ...binding, apiVersionId: apiVersion.id, draftSha256: apiVersion.definitionSha256 },
+        }
+      : {}),
     ...(unreviewed ? { candidate: { unreviewed }, unreviewed } : {}),
     ...(widening
       ? {
@@ -1664,7 +1784,13 @@ export type ConnectAnswer = { language: ConnectLanguage } & (
       label: string | null;
       widget: ConnectWidget;
     }
-  | { kind: "outcome"; outcome: ConnectOutcome; service: string; label: string | null }
+  | {
+      kind: "outcome";
+      outcome: ConnectOutcome;
+      apiRequestId?: string | undefined;
+      service: string;
+      label: string | null;
+    }
   | ConnectRefused
 );
 export interface ConnectRefused {
@@ -2003,7 +2129,7 @@ export async function startConnect(
   const label = step.label?.slice(0, CONNECT_LIMITS.labelMax) ?? null;
   return step.kind === "card"
     ? { kind: "card", requestId: step.requestId, service, label, widget: step.widget, language }
-    : { kind: "outcome", outcome: step.outcome, service, label, language };
+    : { kind: "outcome", outcome: step.outcome, apiRequestId: step.apiRequestId, service, label, language };
 }
 
 export function registerConnectRoutes(scope: App, core: Core, deps: { perms: PermissionService }): void {
@@ -2034,11 +2160,25 @@ export function registerConnectRoutes(scope: App, core: Core, deps: { perms: Per
         input,
       );
       if (answer.kind === "refused") return { ok: false, code: answer.code, sentence: answer.sentence };
+      if (answer.kind === "outcome" && answer.outcome === "has_api") {
+        if (!answer.apiRequestId) return { ok: true, outcome: "not_available_here", service: answer.service };
+        return {
+          ok: true,
+          outcome: "has_api",
+          requestId: answer.apiRequestId,
+          sentence: connectModelSentence(answer.language, "has_api"),
+        };
+      }
       const { service } = answer;
       const label = answer.label ? { label: answer.label } : {};
       return answer.kind === "card"
         ? { ok: true, outcome: "card_posted", service, ...label, card: answer.widget }
-        : { ok: true, outcome: answer.outcome, service, ...label };
+        : {
+            ok: true,
+            outcome: answer.outcome === "has_api" ? "not_available_here" : answer.outcome,
+            service,
+            ...label,
+          };
     },
   );
 }

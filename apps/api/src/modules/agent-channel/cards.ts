@@ -7,6 +7,7 @@ import {
   AgentChannelPostCard,
   AgentChannelPostCardResponse,
   cellTopic,
+  connectModelSentence,
   connectText,
   isFlatKind,
   type ModelRef,
@@ -366,15 +367,17 @@ export async function emitCardAction(
     // 07.41 (D-02 station 8): a finished connect is said in words too: the service and the account label only.
     body: opts.privateReturn
       ? "A reviewed web request is ready."
-      : a.connected && card.kind === "connect"
-        ? connectedSentence(a.connected, name)
-        : !a.signIn && !a.decidedBy && a.turnUserId
-          ? "The action review is complete."
-          : a.signIn
-            ? a.signIn.status === "signed_in"
-              ? `${name} signed in to ${a.signIn.host}.`
-              : `${name} chose not to sign in to ${a.signIn.host}.`
-            : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
+      : a.apiDraft && card.kind === "connect"
+        ? `${connectModelSentence(a.apiDraft.language, "has_api")} (request: ${a.apiDraft.requestId})`
+        : a.connected && card.kind === "connect"
+          ? connectedSentence(a.connected, name)
+          : !a.signIn && !a.decidedBy && a.turnUserId
+            ? "The action review is complete."
+            : a.signIn
+              ? a.signIn.status === "signed_in"
+                ? `${name} signed in to ${a.signIn.host}.`
+                : `${name} chose not to sign in to ${a.signIn.host}.`
+              : `${name} ${a.outcome} “${card.title}”${a.note ? `: “${a.note}”` : ""}`,
     createdAt: new Date().toISOString(),
     delivery: flat ? "dm" : "thread",
   };

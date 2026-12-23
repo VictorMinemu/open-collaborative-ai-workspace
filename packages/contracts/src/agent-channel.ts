@@ -55,7 +55,7 @@ import { BotTaskWakeReason, TaskProcessFact } from "./bot-tasks";
 import { BOT_WORK_ZONE_LIMITS, WorkSessionDecider } from "./bot-work-zone";
 import { ConversationKind, Mention, MessageBody } from "./chat";
 import { Id, IsoDateTime, MemberKind, PrincipalKind } from "./common";
-import { ConnectionStatus, jsonBytes } from "./connectors";
+import { ConnectionStatus, ConnectorSafeName, jsonBytes } from "./connectors";
 import { AgentVaultKey, VaultHandle } from "./keychain";
 import { FolderCallResult, localFolderCall } from "./local-folders";
 import { DeclaredSurface } from "./marketplace";
@@ -1676,9 +1676,7 @@ export const AgentChannelApprovalRefusalDetails = z.object({
 });
 export type AgentChannelApprovalRefusalDetails = z.infer<typeof AgentChannelApprovalRefusalDetails>;
 
-/** An MCP server's immutable OpenClaw name: `m` + 8 hex characters (`apps/api/src/modules/mcp/names.ts`). */
-export const ConnectorSafeName = z.string().regex(/^m[0-9a-f]{8}$/, "invalid connector name");
-export type ConnectorSafeName = z.infer<typeof ConnectorSafeName>;
+export { ConnectorSafeName } from "./connectors";
 
 /** Byte bounds of the connector tools (T-07.4-01-04). */
 export const CONNECTOR_TOOL_LIMITS = {

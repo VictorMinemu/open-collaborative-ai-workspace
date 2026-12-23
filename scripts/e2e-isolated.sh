@@ -413,7 +413,7 @@ export OCW_E2E_FAKE_MCP_TOKEN="e2e-mcp-token"
 # (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry); 07.27 (D-29, D-50): the fake Git forge of the skills
 # import (fake-forge.test). TEST-ONLY: the API refuses this variable when NODE_ENV is production, and only this script
 # exports it.
-export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1"
+export OCW_EGRESS_TEST_HOSTS="fake-mcp=127.0.0.1,fake-rest=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1"
 # Mail automations (07.6-04): with OCW_E2E_MAIL=1 an admin registers the mailbox at greenmail:<IMAP port>.
 if [ "$mail" -eq 1 ]; then
   export OCW_EGRESS_TEST_HOSTS="$OCW_EGRESS_TEST_HOSTS,greenmail=127.0.0.1"

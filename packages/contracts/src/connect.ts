@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ConnectApiPreview } from "./api-connector-draft";
 import { ActionHash } from "./approvals";
 import { Id, IsoDateTime } from "./common";
 
@@ -7,9 +8,9 @@ import { Id, IsoDateTime } from "./common";
  * `ocw_connect` and `ocw_connections`, run a fixed server pipeline and post one platform-owned `connect` card that moves
  * through its widgets, including the advanced connection request. The model sends closed words only (a service
  * name, an account label, audience words, a language) and reads closed codes and labels back: never a URL, a host, a
- * key, a token or an id. Every id is minted server-side and kept in `app.connect_requests`.
+ * key, a token or a credential. Only the has_api answer carries a request id. Every id is minted server-side and kept in `app.connect_requests`.
  *
- * Imports `approvals` and `common` only: `agent-cards.ts` imports this file for the card's per-viewer view.
+ * Avoid importing agent-channel here. `agent-cards.ts` imports this file for the card's per-viewer view.
  */
 
 /** The bounds of both tools and of the card (D-01, UI-SPEC W1). */
@@ -142,6 +143,8 @@ export const ConnectOutcome = z.enum([
   "already_connected",
   "not_found",
   "has_api_not_yet",
+  "registry_off_ask_admin",
+  "has_api",
   "advanced_not_yet",
   "not_available_here",
   "needs_workspace",
@@ -224,11 +227,20 @@ const refusalAnswer = z.strictObject({
   sentence: z.string().max(300),
 });
 
-/** `ocw_connect`'s answer: one closed outcome plus labels, or a refusal. Strict: no URL, host or id can slip in. */
-export const AgentChannelConnectResponse = z.discriminatedUnion("ok", [
+/** Only the has_api outcome carries the server-minted request for ocw_api_draft. */
+export const AgentChannelConnectResponse = z.union([
   z.strictObject({
     ok: z.literal(true),
-    outcome: ConnectOutcome,
+    outcome: z.literal("has_api"),
+    requestId: Id,
+    sentence: z.string().min(1).max(300),
+    service: z.never().optional(),
+    label: z.never().optional(),
+    card: z.never().optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    outcome: ConnectOutcome.exclude(["has_api"]),
     service: answerService,
     label: answerLabel,
     card: ConnectWidget.optional(),
@@ -241,7 +253,7 @@ export type AgentChannelConnectResponse = z.infer<typeof AgentChannelConnectResp
 export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
   z.strictObject({
     ok: z.literal(true),
-    outcome: ConnectOutcome,
+    outcome: ConnectOutcome.refine((outcome) => outcome !== "has_api"),
     service: answerService,
     label: answerLabel,
     card: ConnectWidget.optional(),
@@ -294,6 +306,8 @@ export const ConnectErrorCode = z.enum([
   "vendor_cancel",
   "service_down",
   "key_rejected",
+  "company_app_missing",
+  "edit_conflict",
   "not_allowed",
   "insecure_install",
   /**
@@ -310,13 +324,14 @@ export type ConnectErrorCode = z.infer<typeof ConnectErrorCode>;
 export const ConnectError = z.strictObject({ code: ConnectErrorCode, retryable: z.boolean() });
 export type ConnectError = z.infer<typeof ConnectError>;
 
-/** The change a confirmation card asks about (R-03: only these three). */
-export const ConnectChange = z.enum(["grant", "revoke", "disconnect"]);
+/** The change a confirmation card asks about (R-03: also API definition updates). */
+export const ConnectChange = z.enum(["grant", "revoke", "disconnect", "update"]);
 export type ConnectChange = z.infer<typeof ConnectChange>;
 
 /** What a receipt says happened. `asked_admin` is the "I asked your admins" info receipt (no Undo). */
 export const ConnectReceiptOutcome = z.enum([
   "connected",
+  "updated",
   "granted",
   "revoked",
   "disconnected",
@@ -380,6 +395,7 @@ export type ConnectUnreviewed = z.infer<typeof ConnectUnreviewed>;
 export const ConnectSignInView = z.strictObject({
   ...askerBase,
   widget: z.literal("sign_in"),
+  api: ConnectApiPreview.optional(),
   advancedOn: z.literal(true).optional(),
   label: labelOrNull,
   /** How the account hint reads: "Use the {label} mailbox." or "Use the {label} account." */
@@ -407,6 +423,7 @@ export const ConnectSignInView = z.strictObject({
 export const ConnectSecretView = z.strictObject({
   ...askerBase,
   widget: z.literal("secret"),
+  api: ConnectApiPreview.optional(),
   label: labelOrNull,
   /** The field's label key ("{Service} key"); 07.43 adds its own. */
   fieldLabel: z.enum(["service_key"]),
@@ -423,17 +440,20 @@ export const ConnectSecretView = z.strictObject({
 });
 
 /** W4: the confirmation of a grant, revoke or disconnect; the card itself is the confirmation. */
-export const ConnectConfirmView = z.strictObject({
-  ...askerBase,
-  widget: z.literal("confirm"),
-  change: ConnectChange,
-  label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
-  /** Who is added or removed (grant, revoke), or everyone who uses it (disconnect). */
-  target: ConnectAudienceLine,
-  before: ConnectAudienceLine,
-  /** Null for a disconnect (nobody uses it after). */
-  after: ConnectAudienceLine.nullable(),
-});
+export const ConnectConfirmView = z
+  .strictObject({
+    ...askerBase,
+    widget: z.literal("confirm"),
+    api: ConnectApiPreview.optional(),
+    change: ConnectChange,
+    label: z.string().min(1).max(CONNECT_LIMITS.labelMax),
+    /** Who is added or removed (grant, revoke), or everyone who uses it (disconnect). */
+    target: ConnectAudienceLine,
+    before: ConnectAudienceLine,
+    /** Null for a disconnect (nobody uses it after). */
+    after: ConnectAudienceLine.nullable(),
+  })
+  .refine((v) => v.change !== "update" || !!v.api?.changes);
 
 /** W5: the receipt, with Undo (connect, grant, revoke) or Connect again (disconnect, R-04). */
 export const ConnectReceiptView = z.strictObject({

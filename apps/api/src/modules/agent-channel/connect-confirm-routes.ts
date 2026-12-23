@@ -8,6 +8,7 @@ import {
   ConnectUndoBody,
   type ConnectWidget,
   Id,
+  isApiConnector,
   isProviderHostedMode,
   usesOAuthSignIn,
 } from "@ocw/contracts";
@@ -23,10 +24,14 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
   accountVersionOf,
   advancedWayIn,
+  apiMemberTarget,
   attachAdvancedWaiter,
+  cancelApiEdit,
   decideAccountAudience,
   disconnectBotAccount,
+  latestApiVersion,
   mayConfigureBotAccount,
+  saveApiConnectorEdit,
 } from "../connectors";
 // 07.40's manage decisions and writers are not on the connectors module's public index (plan 13's note): they are the
 // very functions its manage routes (`account-routes.ts`) call, imported from their own files.
@@ -519,6 +524,18 @@ export function registerConnectConfirmRoutes(
           if (expired) await updateConnectCard(tx, core, expired);
           return { kind: "error" as const, error: conflict(EXPIRED, "card_expired") };
         }
+        if (row.change?.kind === "update") {
+          if (
+            row.widget !== "confirm" ||
+            row.state !== "idle" ||
+            row.actionHash !== actionHash ||
+            isSessionRequest(row)
+          )
+            throw notDecidable();
+          // DNS runs outside the row lock. The version writer verifies this exact
+          // card again before publishing and closes it in the same transaction.
+          return { kind: "update" as const };
+        }
         const change = confirmChangeOf(row, actionHash);
         // One use (T-07.41-16-02): the move to pending is optimistic on the row this tap decided from.
         const pending = await transition(tx, row, { widget: "confirm", state: "pending" }, { station: 7 });
@@ -583,6 +600,68 @@ export function registerConnectConfirmRoutes(
       });
 
       if (decided.kind === "error") throw decided.error;
+      if (decided.kind === "update") {
+        const claim = async (tx: Tx) => {
+          const current = await loadDecidableRequest(tx, perms, requestId, { lock: true });
+          if (
+            current?.widget !== "confirm" ||
+            current.state !== "idle" ||
+            current.actionHash !== actionHash ||
+            current.change?.kind !== "update" ||
+            lapsed(current)
+          )
+            return null;
+          return transition(tx, current, { widget: "confirm", state: "pending" }, { station: 7 });
+        };
+        try {
+          await saveApiConnectorEdit(
+            core,
+            { organizationId, userId },
+            {
+              requestId,
+              actionHash,
+              complete: async (tx) => {
+                const pending = await claim(tx);
+                if (!pending) return false;
+                const done = await transition(
+                  tx,
+                  pending,
+                  { widget: "receipt", state: "done" },
+                  {
+                    station: CONNECT_STATION.resume,
+                    outcome: "updated",
+                    resultCode: null,
+                    expiresAt: null,
+                    undoHash: null,
+                    undoUntil: null,
+                  },
+                );
+                if (!done) return false;
+                await updateConnectCard(tx, core, done);
+                await auditDecision(tx, core, done, "confirm", "confirmed");
+                await emitConfirmed(tx, core, done, userId);
+                return true;
+              },
+            },
+          );
+          return { ok: true };
+        } catch (error) {
+          if (error instanceof HttpError) {
+            await core.db.withTenant(tenant(req), async (tx) => {
+              const pending = await claim(tx);
+              if (pending)
+                await failPending(
+                  tx,
+                  core,
+                  pending,
+                  error.code === "edit_conflict" ? "edit_conflict" : "not_allowed",
+                  error.code,
+                );
+            });
+          }
+          throw error;
+        }
+      }
       if (decided.kind === "done") {
         // After the commit, best effort: the account is gone whatever the issuer answers.
         if (decided.grant) await revokeSharedGrant(core, decided.serverId, decided.grant);
@@ -679,6 +758,7 @@ export function registerConnectConfirmRoutes(
           row.actionHash !== actionHash
         )
           throw notDecidable();
+        if (row.change?.kind === "update") await cancelApiEdit(tx, requestId, actionHash);
         const pending = await transition(tx, row, { widget: "confirm", state: "pending" });
         const cancelled = pending
           ? await transition(tx, pending, { widget: "confirm", state: "cancelled" }, { resultCode: null })
@@ -987,6 +1067,7 @@ export function registerConnectConfirmRoutes(
             registryName: mcpServers.registryName,
             url: mcpServers.url,
             authMode: mcpServers.authMode,
+            transport: mcpServers.transport,
           })
           .from(mcpServers)
           .where(eq(mcpServers.id, row.serverId))
@@ -1019,16 +1100,33 @@ export function registerConnectConfirmRoutes(
         const keyed = !hosted && (row.wayIn === "key" || !usesOAuthSignIn(server.authMode));
         const widget: ConnectWidget =
           hosted && hosted.kind !== "ready" ? hosted.kind : keyed ? "secret" : "sign_in";
-        const wayIn = hosted ? "advanced" : keyed ? "key" : row.wayIn;
-        const candidate = {
-          ...Object.fromEntries(
-            // The earlier receipt's account version names a credential this new sign-in never sealed.
-            Object.entries((row.candidate ?? {}) as Record<string, unknown>).filter(
-              ([k]) => k !== "unreviewed" && k !== "accountVersion",
-            ),
-          ),
-          ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
-        };
+        // An old receipt must never replay its previous account or draft binding.
+        const api = isApiConnector(server.transport);
+        const version = api ? await latestApiVersion(tx, server.id) : null;
+        const target =
+          api && audience.kind === "owner" ? await apiMemberTarget(tx, userId, server.id, row.label) : null;
+        if ((api && !version) || target === "connected") {
+          await auditDecision(tx, core, row, "receipt", "refused", "not_allowed");
+          return forbidden(NOT_ALLOWED, "not_allowed");
+        }
+        const wayIn = hosted ? "advanced" : keyed ? "key" : api ? "company_app" : row.wayIn;
+        const apiAgain = randomToken(16);
+        const candidate = version
+          ? {
+              apiVersionId: version.id,
+              draftSha256: version.definitionSha256,
+              apiAgain,
+              ...(target ? { apiReconnect: target } : {}),
+            }
+          : {
+              ...Object.fromEntries(
+                // The earlier receipt's account version names a credential this new sign-in never sealed.
+                Object.entries((row.candidate ?? {}) as Record<string, unknown>).filter(
+                  ([k]) => k !== "unreviewed" && k !== "accountVersion",
+                ),
+              ),
+              ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
+            };
         const pending = await transition(tx, row, { widget: "receipt", state: "pending" });
         const signIn = pending
           ? await transition(
@@ -1040,28 +1138,39 @@ export function registerConnectConfirmRoutes(
                 audience: rights.audience as Record<string, unknown>,
                 wayIn,
                 candidate,
-                actionHash: keyed
-                  ? // The key route recomputes the hash of what the card states (`statedHashOf`): no server widening
-                    // (a widening the first card stated is not this card's), the public-list host shown now.
-                    actionHashOf({
+                actionHash: version
+                  ? actionHashOf({
                       requestId: row.id,
-                      serverId: row.serverId,
+                      serverId: server.id,
                       label: row.label,
                       audience: rights.audience,
-                      wayIn: "key",
-                      unreviewed: gate.unreviewed,
-                    })
-                  : // A fresh hash: a flow record or a tap of the earlier sign-in never completes this one.
-                    canonicalHash({
-                      v: 1,
-                      requestId: row.id,
-                      serverId: row.serverId,
-                      label: row.label,
-                      audience: sortedAudience(rights.audience),
                       wayIn,
-                      ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
-                      again: randomToken(16),
-                    }),
+                      draftSha256: version.definitionSha256,
+                      apiAgain,
+                      apiReconnect: target ?? undefined,
+                    })
+                  : keyed
+                    ? // The key route recomputes the hash of what the card states (`statedHashOf`): no server widening
+                      // (a widening the first card stated is not this card's), the public-list host shown now.
+                      actionHashOf({
+                        requestId: row.id,
+                        serverId: row.serverId,
+                        label: row.label,
+                        audience: rights.audience,
+                        wayIn: "key",
+                        unreviewed: gate.unreviewed,
+                      })
+                    : // A fresh hash: a flow record or a tap of the earlier sign-in never completes this one.
+                      canonicalHash({
+                        v: 1,
+                        requestId: row.id,
+                        serverId: row.serverId,
+                        label: row.label,
+                        audience: sortedAudience(rights.audience),
+                        wayIn,
+                        ...(gate.unreviewed ? { unreviewed: gate.unreviewed } : {}),
+                        again: randomToken(16),
+                      }),
                 expiresAt: expiresAtFor(widget),
                 outcome: null,
                 // 07.41-18 review: a server widening the first card stated is not this card's (its hash binds none).

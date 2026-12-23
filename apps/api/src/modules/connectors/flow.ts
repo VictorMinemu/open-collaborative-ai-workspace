@@ -4,6 +4,7 @@ import {
   ConnectorAccountLabel,
   type ConnectorErrorCode,
   connectorOAuthUrls,
+  isApiConnector,
   isOrgCredentialMode,
   McpServerAudience,
 } from "@ocw/contracts";
@@ -15,6 +16,9 @@ import { authOf, type Core, tenant } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { oauthClientsOf, setAuthFailure, setOAuthStatus } from "../mcp";
+import { apiHostFindings } from "./api-host";
+import type { ApiDiscoveredAuth } from "./api-oauth";
+import { latestApiVersion } from "./api-versions";
 import { authFailureOf } from "./diagnosis";
 import { stripControl } from "./mcp-client";
 import {
@@ -97,11 +101,21 @@ export const FlowRecord = z
     organizationId: z.string(),
     userId: z.string(),
     serverId: z.string(),
+    apiVersionId: z.uuid().optional(),
     principal: FlowPrincipal.default("member"),
     account: z
       .discriminatedUnion("mode", [
         z.strictObject({ mode: z.literal("new"), label: z.string().trim().min(1).max(60) }),
-        z.strictObject({ mode: z.literal("reconnect"), connectionId: z.uuid() }),
+        z.strictObject({
+          mode: z.literal("reconnect"),
+          connectionId: z.uuid(),
+          apiReconnect: z
+            .strictObject({
+              accountVersion: z.string().regex(/^[0-9a-f]{64}$/u),
+              label: ConnectorAccountLabel.nullable(),
+            })
+            .optional(),
+        }),
       ])
       .optional(),
     agentId: z.string().optional(),
@@ -126,6 +140,14 @@ export const FlowRecord = z
   .refine((r) => (r.principal === "bot") === (r.agentId !== undefined), {
     message: "agentId names the bot of a bot sign-in, and only then",
   })
+  .refine(
+    (r) =>
+      r.account?.mode !== "reconnect" ||
+      (r.apiVersionId
+        ? !!r.account.apiReconnect && r.principal === "member" && !!r.connect
+        : !r.account.apiReconnect),
+    { message: "An API reconnect requires the member's card and the original account version" },
+  )
   .refine(
     (r) => r.shared === undefined || (r.principal === "organization" && r.shared.createdBy === r.userId),
     { message: "a shared account is created only by an organization sign-in, by the user who started it" },
@@ -267,11 +289,11 @@ export async function serverClientsOf(
 export async function startOAuthFlow(
   core: Core,
   req: FastifyRequest,
-  p:
+  p: { discovered?: ApiDiscoveredAuth | undefined } & (
     | {
         server: ServerRow;
         principal: Exclude<FlowPrincipal, "bot">;
-        account?: import("./credentials").MemberConnectionTarget;
+        account?: FlowRecord["account"];
         /** 07.40-15: an `organization` sign-in that creates this shared account instead of the primary connection. */
         shared?: FlowShared;
         /**
@@ -286,7 +308,8 @@ export async function startOAuthFlow(
         agentId: string;
         /** 07.41-25: the connect request a bot's fixed account sign-in completes (a `connect` card for a bot). */
         connect?: FlowConnect;
-      },
+      }
+  ),
 ): Promise<{ authorizeUrl: string }> {
   const { server, principal } = p;
   const auth = authOf(req);
@@ -326,15 +349,36 @@ export async function startOAuthFlow(
   let d: DiscoveredAuth;
   let client: ClientChoice;
   try {
-    d = await discover(egress, server.url);
-    client = await chooseClient(egress, d, {
-      preRegistered: loaded.preRegistered,
-      stored: loaded.stored,
-      urls: oauthUrls,
-      clientName: CONNECTOR_CLIENT_NAME,
-      // WINDOWS #179: the admin turned the client metadata document off for this server.
-      allowCimd: server.oauthUseCimd,
-    });
+    if (isApiConnector(server.transport)) {
+      const explicit = p.discovered;
+      if (
+        !explicit?.apiVersionId ||
+        explicit.serverUrl !== server.url ||
+        explicit.resource !== server.url ||
+        [server.url, explicit.metadata.authorization_endpoint, explicit.metadata.token_endpoint].some(
+          (url) => !url || apiHostFindings(url, { env: core.env }).length,
+        )
+      )
+        throw new ConnectorOAuthError("discovery_failed");
+      const latest = await core.db.withTenant(tenant(req), (tx) => latestApiVersion(tx, server.id));
+      if (latest?.id !== explicit.apiVersionId) throw new ConnectorOAuthError("discovery_failed");
+      d = explicit;
+      const registered = loaded.preRegistered.find((c) => c.issuer === d.issuer);
+      if (!registered)
+        throw new ConnectorOAuthError("needs_client", { step: "client_registration_unavailable" });
+      client = { ...registered, method: "pre_registered" };
+    } else {
+      if (p.discovered) throw new ConnectorOAuthError("discovery_failed");
+      d = await discover(egress, server.url);
+      client = await chooseClient(egress, d, {
+        preRegistered: loaded.preRegistered,
+        stored: loaded.stored,
+        urls: oauthUrls,
+        clientName: CONNECTOR_CLIENT_NAME,
+        // WINDOWS #179: the admin turned the client metadata document off for this server.
+        allowCimd: server.oauthUseCimd,
+      });
+    }
   } catch (err) {
     throw await refuse(
       err instanceof ConnectorOAuthError ? err : new ConnectorOAuthError("discovery_failed"),
@@ -394,7 +438,7 @@ export async function startOAuthFlow(
     client = kept;
   }
 
-  const scope = chooseScope(d, undefined, server.oauthScopes);
+  const scope = chooseScope(d, undefined, p.discovered ? d.scopes : server.oauthScopes);
   let started: Awaited<ReturnType<typeof buildAuthorization>>;
   try {
     started = await buildAuthorization(d, client, oauthUrls, scope);
@@ -408,6 +452,7 @@ export async function startOAuthFlow(
     userId: auth.userId,
     serverId: server.id,
     principal,
+    ...(p.discovered?.apiVersionId ? { apiVersionId: p.discovered.apiVersionId } : {}),
     ...(p.principal === "bot" ? { agentId: p.agentId } : {}),
     ...(p.principal === "member" && p.account ? { account: p.account } : {}),
     ...(p.principal === "organization" && p.shared ? { shared: FlowShared.parse(p.shared) } : {}),

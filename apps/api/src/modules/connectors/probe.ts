@@ -1,4 +1,9 @@
-import { type ConnectorAccountAudienceKind, isProviderHostedMode, rendersInCell } from "@ocw/contracts";
+import {
+  type ConnectorAccountAudienceKind,
+  isProviderHostedMode,
+  isRemoteMcp,
+  rendersInCell,
+} from "@ocw/contracts";
 import { mcpServers } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -67,7 +72,7 @@ async function probe(
     const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
     return row ?? null;
   });
-  if (!server?.url || rendersInCell(server.authMode) || server.transport === "sandboxed-stdio") {
+  if (!server?.url || rendersInCell(server.authMode) || !isRemoteMcp(server.transport)) {
     return { ok: false, code: "not_probeable" };
   }
   // The credential goes only to the URL it was granted for (07.14 review CR-01): a URL changed since sends nothing.
@@ -79,7 +84,7 @@ async function probe(
     return { ok: false, code: "url_changed" };
   const target = auth.target ?? {
     url: server.url,
-    transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
+    transport: server.transport,
   };
   try {
     const tools = await listTools(egressFor(core.env), target, {

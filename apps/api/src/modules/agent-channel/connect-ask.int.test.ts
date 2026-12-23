@@ -289,12 +289,12 @@ describe("stops: closed outcomes, no card, no row", () => {
   const expectNothing = async (before: { cards: number; requests: number }) =>
     expect(await world()).toEqual(before);
 
-  it("a service with no catalog match answers not_found", async () => {
+  it("a service with no catalog match offers a draft without posting a card", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
     const before = await world();
     const res = await f.connect(ev, { service: "Nonexistent Service" });
-    expect(res.body).toEqual({ ok: true, outcome: "not_found", service: "Nonexistent Service" });
-    await expectNothing(before);
+    expect(res.body).toMatchObject({ ok: true, outcome: "has_api", requestId: expect.any(String) });
+    expect(await world()).toEqual({ ...before, requests: before.requests + 1 });
   });
 
   it("an owner account already connected on that server (same or no label) answers already_connected", async () => {

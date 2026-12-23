@@ -79,9 +79,11 @@ function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
               : options.find((o) => o.value === bot.level)?.label}
         </p>
       </div>
-      <Button variant="link" className="max-lg:h-11" size="sm" onClick={() => setOpen(true)}>
-        Choose tools <ArrowUpRight />
-      </Button>
+      {!sheet.server.api ? (
+        <Button variant="link" className="max-lg:h-11" size="sm" onClick={() => setOpen(true)}>
+          Choose tools <ArrowUpRight />
+        </Button>
+      ) : null}
       <Select
         items={options}
         disabled={!allowed || update.isPending || bot.total === 0}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createBoundedReader, runBoundedChild } from "./bounded-child";
+import { boundedDependency, createBoundedReader, runBoundedChild } from "./bounded-child";
 
 const fixture = (name: string) =>
   new URL(`../modules/artifact/extract/fixtures/${name}-worker.mjs`, import.meta.url);
@@ -63,6 +63,21 @@ describe("a bounded workbook reader", () => {
   };
   const answer = z.strictObject({ denied: z.literal(true), env: z.array(z.string()).length(0) });
   const input = new Uint8Array(0);
+
+  it("loads YAML in a separate reader without exposing the workbook guard or API dependencies", async () => {
+    const dep = boundedDependency("yaml");
+    expect(dep.url).toMatch(/\/yaml\//u);
+    expect(dep.readable.every((p) => !p.endsWith("apps/api/node_modules"))).toBe(true);
+    const read = createBoundedReader({ ...caps, library: "yaml", guard: null });
+    expect(
+      await read({
+        script,
+        input,
+        args: ["yaml"],
+        answer: z.strictObject({ value: z.literal(42), guard: z.literal(false) }),
+      }),
+    ).toEqual({ ok: true, value: { value: 42, guard: false } });
+  });
 
   it("confines the environment, prevents code generation, rejects unvalidated data and bounds the queue", async () => {
     const read = createBoundedReader(caps);

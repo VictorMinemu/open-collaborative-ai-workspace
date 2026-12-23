@@ -12,7 +12,7 @@ import {
   McpServerAudience,
 } from "@ocw/contracts";
 import { connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { canonicalHash } from "../../lib/canonical-json";
 import { randomToken } from "../../lib/crypto";
@@ -100,6 +100,9 @@ export function actionHashOf(p: {
   wayIn: ConnectWayIn | null;
   serverAudience?: McpServerAudience | null;
   unreviewed?: ConnectUnreviewed | null;
+  apiAgain?: string | undefined;
+  apiReconnect?: { accountId: string; accountVersion: string } | undefined;
+  draftSha256?: string | null | undefined;
 }): string {
   return canonicalHash({
     v: 1,
@@ -108,6 +111,9 @@ export function actionHashOf(p: {
     label: p.label,
     audience: p.audience ? sortedAudience(p.audience) : null,
     wayIn: p.wayIn,
+    ...(p.apiAgain ? { apiAgain: p.apiAgain } : {}),
+    ...(p.apiReconnect ? { apiReconnect: p.apiReconnect } : {}),
+    ...(p.draftSha256 ? { draftSha256: p.draftSha256 } : {}),
     ...(p.serverAudience ? { serverAudience: sortedServerAudience(p.serverAudience) } : {}),
     ...(p.unreviewed ? { unreviewed: { host: p.unreviewed.host, publisher: p.unreviewed.publisher } } : {}),
   });
@@ -220,6 +226,16 @@ export type ConnectStoredChange = z.infer<typeof ConnectStoredChange>;
  * public-list install's host and verified namespace (07.41-15 review; display only).
  */
 export const ConnectStoredCandidate = z.object({
+  apiDraftId: z.uuid().optional(),
+  apiVersionId: z.uuid().optional(),
+  apiAgain: z.string().min(1).max(64).optional(),
+  apiReconnect: z
+    .strictObject({ accountId: z.uuid(), accountVersion: z.string().regex(/^[a-f0-9]{64}$/u) })
+    .optional(),
+  draftSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
   keyHint: z.string().min(1).max(200).optional(),
   unreviewed: ConnectUnreviewed.optional(),
 });
@@ -528,7 +544,14 @@ export async function supersede(
         p.workSessionId
           ? eq(connectRequests.workSessionId, p.workSessionId)
           : isNull(connectRequests.workSessionId),
-        inArray(connectRequests.state, ["idle", "failed"]),
+        or(
+          inArray(connectRequests.state, ["idle", "failed"]),
+          and(
+            eq(connectRequests.state, "done"),
+            eq(connectRequests.widget, "choice"),
+            eq(connectRequests.outcome, "has_api"),
+          ),
+        ),
         inArray(connectRequests.widget, [...ASKING_WIDGETS]),
         sql`lower(btrim(normalize(${connectRequests.service}, NFKC))) = ${service}`,
         sql`lower(btrim(normalize(coalesce(${connectRequests.label}, ''), NFKC))) = ${label}`,
@@ -546,9 +569,25 @@ export async function supersede(
           connectRequests.id,
           open.map((r) => r.id),
         ),
-        inArray(connectRequests.state, ["idle", "failed"]),
+        or(
+          inArray(connectRequests.state, ["idle", "failed"]),
+          and(
+            eq(connectRequests.state, "done"),
+            eq(connectRequests.widget, "choice"),
+            eq(connectRequests.outcome, "has_api"),
+          ),
+        ),
       ),
     )
     .returning();
   return moved.map(typed);
+}
+
+/** A completed audience choice can still await its first API draft. */
+export function canStageApiDraft(row: ConnectRequestRow) {
+  return (
+    row.state === "idle" ||
+    row.state === "failed" ||
+    (row.widget === "choice" && row.state === "done" && row.outcome === "has_api")
+  );
 }

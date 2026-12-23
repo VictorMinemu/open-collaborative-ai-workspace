@@ -262,7 +262,9 @@ describe("ocw_connect and ocw_connections bodies (D-01)", () => {
 describe("the model's answers (D-01: closed codes and labels only)", () => {
   it("parses an ok answer for every outcome and a refusal for every code", () => {
     for (const outcome of ConnectOutcome.options) {
-      expect(AgentChannelConnectResponse.safeParse({ ok: true, outcome }).success, outcome).toBe(true);
+      expect(AgentChannelConnectResponse.safeParse({ ok: true, outcome }).success, outcome).toBe(
+        outcome !== "has_api",
+      );
     }
     expect(
       AgentChannelConnectResponse.parse({
@@ -332,6 +334,8 @@ describe("the model's answers (D-01: closed codes and labels only)", () => {
       "already_connected",
       "not_found",
       "has_api_not_yet",
+      "registry_off_ask_admin",
+      "has_api",
       "advanced_not_yet",
       "not_available_here",
       "needs_workspace",

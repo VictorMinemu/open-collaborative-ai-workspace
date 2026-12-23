@@ -195,6 +195,10 @@ const WORK_CONNECTOR_CALLS = "20261227100000_work_connector_calls";
 const CONNECT_WORK_TARGET = "20261227110000_connect_work_target";
 const ADVANCED_CONNECTIONS = "20261228090000_advanced_connections";
 const ADVANCED_REQUESTS = "20261228100000_advanced_connection_requests";
+const API_CONNECTORS = "20261229090000_api_connectors";
+const API_CONNECTOR_DRAFTS = "20261229091000_api_connector_drafts";
+const API_CONNECTOR_OUTCOMES = "20261229092000_api_connector_outcomes";
+const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -316,6 +320,10 @@ const HEAD_ONLY = [
   CONNECT_WORK_TARGET,
   ADVANCED_CONNECTIONS,
   ADVANCED_REQUESTS,
+  API_CONNECTORS,
+  API_CONNECTOR_DRAFTS,
+  API_CONNECTOR_OUTCOMES,
+  API_CLIENT_CREDENTIALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2547,6 +2555,10 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CONNECT_WORK_TARGET,
         ADVANCED_CONNECTIONS,
         ADVANCED_REQUESTS,
+        API_CONNECTORS,
+        API_CONNECTOR_DRAFTS,
+        API_CONNECTOR_OUTCOMES,
+        API_CLIENT_CREDENTIALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

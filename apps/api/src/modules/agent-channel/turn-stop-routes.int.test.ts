@@ -586,6 +586,10 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     expected: UNKNOWN,
   },
   // 07.26-14: a stopped turn finds no connector (no registry query, no card).
+  "POST /connectors/api-draft": {
+    body: (t) => ({ ...turn(t), request: anyId(), source: { kind: "definition", definition: {} } }),
+    expected: UNKNOWN,
+  },
   "POST /connectors/find": {
     body: (t) => ({ ...turn(t), query: "holded" }),
     expected: { status: 200, code: "not_in_turn" },

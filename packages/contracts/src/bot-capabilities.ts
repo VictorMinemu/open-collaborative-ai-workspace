@@ -959,6 +959,7 @@ export const BUILTIN_TOOLS = {
    * asker saves or discards (`skill.save`). Turn-scoped, never approvable.
    */
   skillDraft: "ocw_skill_draft",
+  apiDraft: "ocw_api_draft",
   appDraft: MINI_APP_TOOL_NAMES[0],
   appQuery: MINI_APP_TOOL_NAMES[1],
   appChange: MINI_APP_TOOL_NAMES[2],
@@ -1218,7 +1219,7 @@ export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[
 
 /**
  * 07.26 (D-36) + 07.27 (D-11) + 07.41 (D-01): the profile, skill read, connector-find, skill draft, connect and
- * connections tools, in this order. Each keeps its own reserved slot in a turn (`TURN_PLATFORM_RESERVE`).
+ * connections tools, then API drafting (07.44 D-02). Each keeps its own turn slot (`TURN_PLATFORM_RESERVE`).
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.profilePropose,
@@ -1227,6 +1228,7 @@ export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.skillDraft,
   BUILTIN_TOOLS.connect,
   BUILTIN_TOOLS.connections,
+  BUILTIN_TOOLS.apiDraft,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
 
@@ -1248,6 +1250,10 @@ export const PROFILE_PROPOSE_FLAGS: TurnToolFlags = { untrustedOutput: false, si
 export const SKILL_READ_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
 /** 07.27 (D-11): drafting posts the `skill_draft` card the asker decides; the answer is the platform's own ids. */
 export const SKILL_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** 07.44 D-02: an operation index contains external text and staging posts a card. */
+export const API_DRAFT_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
+export const API_DRAFT_TOOL_DESCRIPTION =
+  "Use the request id from ocw_connect's has_api answer to draft a connection. For OpenAPI, request the index first, then include selected operation keys. The document supplies each host, path and method. Never write them in OpenAPI mode. For other documentation, supply a full declarative definition without secrets. To edit a connection, pass its connector handle and read current first. The person reviews and saves from a card. Never ask for a key in chat.";
 
 /** Only the dedicated Agent Channel routes can authorize these operations. */
 export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags>> = {
@@ -1375,7 +1381,7 @@ export const TURN_PLATFORM_RESERVE =
   RESEARCH_TOOL_RESERVE +
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
-  BOOTSTRAP_TOOL_NAMES.length; // 07.26 D-36 + 07.27 D-11 + 07.41 D-01: profile, skill read, find, draft, connect(ions)
+  BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting.
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;

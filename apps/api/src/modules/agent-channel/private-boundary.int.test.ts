@@ -70,6 +70,7 @@ it.each(["helper", "review"])(
           "/cards": { conversationId, threadRootId: null, card, idempotencyKey: randomUUID() },
           "/connectors/find": { query: "tracker" },
           "/connect": { service: "Tracker" },
+          "/connectors/api-draft": { request: randomUUID(), source: { kind: "definition", definition: {} } },
           "/connections": { action: "list", service: "Tracker" },
           "/tasks/start": { goal: "Start work" },
           "/subagents/launch": { name: "Nested", assignment: "Check again", requestId: randomUUID() },

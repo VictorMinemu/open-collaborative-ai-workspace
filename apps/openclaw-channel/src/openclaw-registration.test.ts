@@ -151,6 +151,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_skill_draft",
       "ocw_connect",
       "ocw_connections",
+      "ocw_api_draft",
       "ocw_delegate_bot",
       "ocw_app_draft",
       "ocw_app_query",

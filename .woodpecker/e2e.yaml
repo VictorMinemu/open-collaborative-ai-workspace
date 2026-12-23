@@ -56,7 +56,7 @@ variables:
     # (http://fake-mcp:<fake port>/mcp-oauth/mcp) through its egress guard, as scripts/e2e-isolated.sh; 07.19 (D-07): the
     # fake FX sources the same way (fake-fx); 07.26 (D-25): the fake MCP registry (fake-registry); 07.27 (D-50): the fake
     # Git forge (fake-forge.test). TEST-ONLY: the API refuses this variable when NODE_ENV is production.
-    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1
+    OCW_EGRESS_TEST_HOSTS: fake-mcp=127.0.0.1,fake-rest=127.0.0.1,fake-fx=127.0.0.1,fake-registry=127.0.0.1,fake-forge.test=127.0.0.1,127.0.0.1=127.0.0.1
     # AI chats (Phase 5+, as scripts/e2e-isolated.sh): the ChatGPT plan (Responses API + SIWC), the mock backend and
     # AI web search all point at the fake; the test-only plan seed route exists only with these set.
     OCW_CHATGPT_API_BASE_URL: http://127.0.0.1:${PORT_BLOCK}91/v1

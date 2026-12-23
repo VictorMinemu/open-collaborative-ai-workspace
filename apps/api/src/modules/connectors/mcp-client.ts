@@ -5,8 +5,10 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import {
   CONNECTOR_TOOL_LIMITS,
   InventoryArguments,
+  isSseMcp,
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
+  mcpWireTransport,
   TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
 import { type Egress, EgressRefusedError, hostPortOf } from "../../lib/egress";
@@ -301,10 +303,11 @@ async function withClient<T>(
     for (const h of auth.extraHeaders ?? []) headers[h.name] = h.value;
     if (auth.headerName) headers[auth.headerName] = auth.headerValue;
     const requestInit = { headers };
-    const transport =
-      target.transport === "sse"
-        ? new SSEClientTransport(url, { requestInit, fetch: fetchFn })
-        : new StreamableHTTPClientTransport(url, { requestInit, fetch: fetchFn });
+    const wire = mcpWireTransport(target.transport);
+    if (!wire) throw new Error("Not an MCP transport");
+    const transport = isSseMcp(wire)
+      ? new SSEClientTransport(url, { requestInit, fetch: fetchFn })
+      : new StreamableHTTPClientTransport(url, { requestInit, fetch: fetchFn });
     const client = new Client(CLIENT_INFO, { capabilities: {} });
     close = async () => {
       if (

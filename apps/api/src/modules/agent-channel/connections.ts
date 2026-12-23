@@ -1185,7 +1185,12 @@ export function registerConnectionsRoutes(scope: App, core: Core, deps: { perms:
       const label = answer.label ? { label: answer.label } : {};
       return answer.kind === "card"
         ? { ok: true, outcome: "card_posted", service, ...label, card: answer.widget }
-        : { ok: true, outcome: answer.outcome, service, ...label };
+        : {
+            ok: true,
+            outcome: answer.outcome === "has_api" ? "not_available_here" : answer.outcome,
+            service,
+            ...label,
+          };
     },
   );
 }

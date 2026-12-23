@@ -128,8 +128,10 @@ export const SKILL_DRAFT_TOOL_NAME = "ocw_skill_draft";
  */
 export const CONNECT_TOOL_NAME = "ocw_connect";
 export const CONNECTIONS_TOOL_NAME = "ocw_connections";
+/** 07.44 D-02. The cell mirrors the name, and the Agent Channel decides every draft. */
+export const API_DRAFT_TOOL_NAME = "ocw_api_draft";
 /**
- * 07.26 (D-36), 07.27 (D-11) and 07.41 (D-01): the six bootstrap tools, in the contracts' `BOOTSTRAP_TOOL_NAMES` order.
+ * Bootstrap tools in the contracts' `BOOTSTRAP_TOOL_NAMES` order.
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   PROFILE_TOOL_NAME,
@@ -138,6 +140,7 @@ export const BOOTSTRAP_TOOL_NAMES = [
   SKILL_DRAFT_TOOL_NAME,
   CONNECT_TOOL_NAME,
   CONNECTIONS_TOOL_NAME,
+  API_DRAFT_TOOL_NAME,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for

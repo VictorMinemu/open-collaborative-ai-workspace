@@ -369,6 +369,7 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
 
   it("every other outcome reads its fixed sentence; the service falls back to the model's own word", () => {
     for (const outcome of ConnectOutcome.options) {
+      if (outcome === "has_api") continue;
       for (const language of ["en", "es"] as const) {
         const r = renderConnectAnswer({ ok: true, outcome, service: "Holded" }, language, "holded");
         expect(text(r).split("\n")[0], `${language} ${outcome}`).toBe(
@@ -379,6 +380,17 @@ describe("ocw_connect and ocw_connections: thin, closed callers of /connect and 
     expect(text(renderConnectAnswer({ ok: true, outcome: "not_found" }, "en", "Holdedd"))).toBe(
       "I couldn't find a service called Holdedd.",
     );
+  });
+
+  it("gives the model the draft request and a single fixed line", () => {
+    const requestId = "12345678-1111-4444-8888-012345678901";
+    const r = renderConnectAnswer(
+      { ok: true, outcome: "has_api", requestId, sentence: "Use ocw_api_draft." },
+      "en",
+      "Hidden",
+    );
+    expect(text(r)).toBe(`Use ocw_api_draft.\nrequest: ${requestId}`);
+    expect(r.details).toEqual({ ok: true, outcome: "has_api" });
   });
 
   it("a refusal reads the API's sentence (one clean line); without one, the fixed sentence of its code", () => {

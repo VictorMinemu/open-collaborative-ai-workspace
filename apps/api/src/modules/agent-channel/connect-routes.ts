@@ -17,9 +17,12 @@ import { randomToken } from "../../lib/crypto";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import {
   advancedEnabled,
+  apiDiscoveredAuth,
+  apiOAuthClientOf,
   botCredentialHeld,
   decideAccountAudience,
   discardConnectSignIn,
+  prepareApiOAuthSignIn,
   releaseAtTap,
   sameServerAudience,
   serverAudienceFit,
@@ -42,7 +45,7 @@ import {
   signInAbandoned,
   transition,
 } from "./connect-requests";
-import { registerConnectSecretRoute } from "./connect-secret-route";
+import { registerConnectSecretRoute, statedHashOf } from "./connect-secret-route";
 import { sessionCardView, updateConnectCard } from "./connect-view";
 import { statedHostHolds } from "./public-list";
 
@@ -130,10 +133,14 @@ export async function decideTapAudience(
   const stored = ConnectorAccountAudience.safeParse(row.audience ?? { kind: "owner" });
   const audience: ConnectorAccountAudience = stored.success ? stored.data : { kind: "owner" };
   if (audience.kind === "owner") return { audience, consented: null };
-  if (row.tainted || !row.serverId) return null;
+  if (row.tainted) return null;
   const askerId = row.askerUserId;
   const decision = await decideAccountAudience(tx, perms, { kind: "user", userId: askerId }, audience);
   if (!decision.allowed) return null;
+  if (!row.serverId)
+    return row.candidate?.apiDraftId && decision.audience.kind !== "bot"
+      ? { audience: decision.audience, consented: null }
+      : null;
   // 07.41-25 (gap A): a bot's fixed account is D-30's, decided again just above; it never widens the server (the sign-in
   // and the key path check the server holds a bot account).
   if (decision.audience.kind === "bot") {
@@ -200,9 +207,13 @@ export async function signInFromCard(
       if (expired) await updateConnectCard(tx, core, expired);
       return { kind: "expired" as const };
     }
-    if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
+    if (!row.actionHash || row.actionHash !== actionHash || (!row.serverId && !row.candidate?.apiDraftId))
+      throw notDecidable();
     // 07.41 review ME-04: the sign-in goes only to the host the card showed (the server's address as it is now).
-    if (!(await statedHostHolds(tx, row.serverId, statedUnreviewedOf(row)))) {
+    if (
+      (row.candidate?.draftSha256 && statedHashOf(row) !== actionHash) ||
+      (row.serverId && !(await statedHostHolds(tx, row.serverId, statedUnreviewedOf(row))))
+    ) {
       await failConnectRequest(tx, core, row, "not_allowed");
       return { kind: "changed" as const };
     }
@@ -224,12 +235,42 @@ export async function signInFromCard(
   if (decided.kind === "expired") throw conflict(EXPIRED, "card_expired");
   if (decided.kind === "changed") throw conflict(CHANGED_SINCE, "changed_since");
   if (decided.kind === "not_allowed") throw forbidden(NOT_ALLOWED, "not_allowed");
-  const { row, audience, consented } = decided;
+  const { audience, consented } = decided;
+  let row = decided.row;
+  let discovered: ReturnType<typeof apiDiscoveredAuth> | undefined;
+  if (row.candidate?.draftSha256) {
+    const published = await prepareApiOAuthSignIn(
+      core,
+      { organizationId: row.organizationId, userId: row.askerUserId },
+      { requestId: row.id, actionHash },
+    );
+    const ctx = tenant(req);
+    const rebound = await core.db.withTenant(ctx, async (tx) => {
+      const current = await loadDecidableRequest(tx, perms, row.id, { lock: true });
+      if (
+        !current ||
+        current.serverId !== published.server.id ||
+        current.actionHash !== actionHash ||
+        !["idle", "failed"].includes(current.state)
+      )
+        throw notDecidable();
+      if (!(await apiOAuthClientOf(tx, core, current.serverId))) {
+        await failConnectRequest(tx, core, current, "company_app_missing");
+        return null;
+      }
+      return current;
+    });
+    if (!rebound)
+      throw conflict("Ask an admin to register the company app in Settings.", "company_app_missing");
+    row = rebound;
+    discovered = apiDiscoveredAuth(published.version);
+  }
 
   // 2. The member sign-in (or, for a shared audience, the organization's), with the request in the flow record.
   // A delayed return must only complete the pending attempt created by this tap.
   const attemptHash =
     row.wayIn === "advanced" ? canonicalHash({ actionHash, attempt: randomToken(16) }) : actionHash;
+  const apiReconnect = ConnectStoredCandidate.safeParse(row.candidate ?? {}).data?.apiReconnect;
   let started: Awaited<ReturnType<typeof startConnectSignIn>> & { discard?: () => Promise<number> };
   try {
     started =
@@ -244,6 +285,8 @@ export async function signInFromCard(
             audience,
           })
         : await startConnectSignIn(core, req, {
+            ...(discovered ? { discovered } : {}),
+            ...(apiReconnect ? { apiReconnect } : {}),
             serverId: row.serverId ?? "",
             label: row.label,
             connect: { requestId: row.id, actionHash },

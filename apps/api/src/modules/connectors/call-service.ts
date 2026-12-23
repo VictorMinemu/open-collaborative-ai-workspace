@@ -5,7 +5,10 @@ import {
   type ConnectorAccountAudienceKind,
   type ConnectorAccountCustody,
   type ConnectorCallSurface,
+  isApiConnector,
   isOrgCredentialMode,
+  isStreamableMcp,
+  mcpWireTransport,
   type PermissionMode,
 } from "@ocw/contracts";
 import type { mcpServers, Tx } from "@ocw/db";
@@ -20,6 +23,7 @@ import {
 } from "./account-choice";
 import { accountCandidates } from "./account-store";
 import { AdvancedRefusal, handleProviderError } from "./advanced/credentials";
+import { type PreparedApiConnectorCall, runApiConnectorCall } from "./api-run";
 import {
   type AccessToken,
   type AccountKey,
@@ -154,6 +158,14 @@ export type ConnectorCallFailure = {
 };
 
 export type ConnectorCallOutcome = {
+  apiAudit?: {
+    transport: "http-api";
+    host: string;
+    method: string;
+    httpStatus: number | null;
+    bytes: number;
+    apiVersionId: string;
+  };
   durationMs: number;
   /** Whether a request to the service was started. */
   sent: boolean;
@@ -210,6 +222,7 @@ export interface ConnectorCallService {
     tool: string;
     arguments: Record<string, unknown>;
     fixed: { setBy: string | null } | null;
+    api?: PreparedApiConnectorCall | undefined;
     signal?: AbortSignal | undefined;
   }): Promise<ConnectorCallOutcome>;
   auditFields(
@@ -278,12 +291,9 @@ function insufficientScopeAnswer(
 
 /** The one place that says where a token's request goes: its own endpoint when it has one, else the catalog's. */
 function callTargetOf(server: CallEndpoint, token: UsableToken): McpTarget {
-  return (
-    token.target ?? {
-      url: server.url ?? "",
-      transport: server.transport === "sse" ? "sse" : "streamable-http",
-    }
-  );
+  const transport = mcpWireTransport(server.transport);
+  if (!transport) throw new McpUpstreamError("egress_refused");
+  return token.target ?? { url: server.url ?? "", transport };
 }
 
 /** 07.14 review CR-01: a credential checked against another URL than the one about to be called is never sent. */
@@ -344,10 +354,34 @@ export function createConnectorCallService(
       return { account, key, reference, status };
     },
 
-    async execute({ key, server, tool, arguments: args, fixed, signal }) {
+    async execute({ key: accountKey, server, tool, arguments: args, fixed, signal, api }) {
+      const key = api ? { ...accountKey, apiVersionId: api.versionId } : accountKey;
       const started = Date.now();
       let sent = false;
-      const run = (token: UsableToken) => {
+      let apiAudit: ConnectorCallOutcome["apiAudit"];
+      const run = async (token: UsableToken) => {
+        if (api) {
+          const credential = token.secretParts[0];
+          if (!credential || token.target || token.url !== api.baseUrl)
+            throw new McpUpstreamError("egress_refused");
+          const result = await runApiConnectorCall(core, {
+            prepared: api,
+            credential,
+            additionalSecrets: token.secretParts,
+            signal,
+          });
+          apiAudit = {
+            transport: "http-api",
+            host: api.request.url.host,
+            method: api.tool.method,
+            apiVersionId: api.versionId,
+            httpStatus: result.httpStatus,
+            bytes: result.bytes,
+          };
+          sent ||= result.ok || result.code !== "egress_refused";
+          if (!result.ok) throw new McpUpstreamError(result.code);
+          return result.answer;
+        }
         sent = true;
         return deps.callTool(
           egressFor(core.env),
@@ -367,9 +401,16 @@ export function createConnectorCallService(
       const unauthorized = (err: unknown) => err instanceof McpUpstreamError && err.code === "unauthorized";
 
       const attempt = async () => {
+        if (
+          isApiConnector(server.transport) !== !!api ||
+          (api &&
+            (api.serverId !== key.serverId || api.accountId !== key.accountId || api.tool.name !== tool))
+        )
+          throw new McpUpstreamError("egress_refused");
         const token = await deps.accessTokenFor(core, key);
         if (!token.ok) return refused(token.reason);
-        if (elsewhere(server, token)) return refused("needs_reconnect");
+        if (api ? token.target || token.url !== api.baseUrl : elsewhere(server, token))
+          return refused("needs_reconnect");
         if (token.target?.provider || (token.target && token.headerName.toLowerCase() === "x-api-key")) {
           let current = token;
           let recreated = false;
@@ -380,7 +421,7 @@ export function createConnectorCallService(
               !base ||
               base !== server.url ||
               !current.target?.provider ||
-              current.target.transport !== "streamable-http" ||
+              !isStreamableMcp(current.target.transport) ||
               current.headerName !== "x-api-key" ||
               current.url === base ||
               current.url !== current.target.url ||
@@ -414,10 +455,19 @@ export function createConnectorCallService(
           if (!unauthorized(err)) throw err;
         }
         // A 401 on a token that still looked valid: exactly one forced refresh and one retry (D-01).
+        if (api && api.auth.kind !== "oauth_company_app") {
+          await deps.markNeedsReconnect(core, { ...key, code: "upstream_unauthorized" });
+          return refused("needs_reconnect");
+        }
         const fresh = await deps.forceRefresh(core, key);
         // An account hosted elsewhere never falls back to the catalog's URL.
         const lostTarget = fresh.ok && !!token.target && !fresh.target;
-        if (!fresh.ok || lostTarget || elsewhere(server, fresh)) return refused("needs_reconnect");
+        if (
+          !fresh.ok ||
+          lostTarget ||
+          (api ? fresh.target || fresh.url !== api.baseUrl : elsewhere(server, fresh))
+        )
+          return refused("needs_reconnect");
         try {
           return answered(await run(fresh));
         } catch (err) {
@@ -438,7 +488,7 @@ export function createConnectorCallService(
             ? answered(insufficientScopeAnswer(err, key.custody, fixed), true)
             : ({ kind: "failed", ...connectorFailureOf(err) } as const),
       );
-      return { ...result, sent, durationMs: Date.now() - started };
+      return { ...result, sent, durationMs: Date.now() - started, ...(apiAudit ? { apiAudit } : {}) };
     },
 
     auditFields: (principal, account) => ({

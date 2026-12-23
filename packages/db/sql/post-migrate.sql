@@ -12428,3 +12428,69 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.expire_advanced_waiters(timestamptz) TO ocw_app;
 END
 $advanced$;
+
+-- 07.44. Version changes are inserts. All account writers inherit the latest version
+-- on first connection, and an existing pin survives credential updates.
+DO $api_connectors$
+BEGIN
+  IF to_regclass('app.api_connector_versions') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.api_connector_versions FROM ocw_app;
+  CREATE OR REPLACE FUNCTION app.api_connector_versions_immutable() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    -- Permit only the parent's cascading deletion. Even an unpinned historical
+    -- version cannot be erased to reuse its sequence number or change the catalog.
+    IF TG_OP='DELETE' AND NOT EXISTS (SELECT FROM app.mcp_servers
+        WHERE organization_id=OLD.organization_id AND id=OLD.server_id) THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'API connector versions are immutable' USING ERRCODE='23514';
+  END
+  $fn$;
+  DROP TRIGGER IF EXISTS api_connector_versions_immutable ON app.api_connector_versions;
+  CREATE TRIGGER api_connector_versions_immutable BEFORE UPDATE OR DELETE ON app.api_connector_versions
+    FOR EACH ROW EXECUTE FUNCTION app.api_connector_versions_immutable();
+
+  CREATE OR REPLACE FUNCTION app.connector_accounts_api_pin() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+  BEGIN
+    IF EXISTS (SELECT FROM app.mcp_servers WHERE organization_id=NEW.organization_id
+        AND id=NEW.server_id AND transport='http-api') THEN
+      IF NEW.api_version_id IS NULL THEN
+        SELECT id INTO NEW.api_version_id FROM app.api_connector_versions
+          WHERE organization_id=NEW.organization_id AND server_id=NEW.server_id
+          ORDER BY seq DESC LIMIT 1;
+        IF NEW.api_version_id IS NULL THEN
+          RAISE EXCEPTION 'Account requires an API version' USING ERRCODE='23514';
+        END IF;
+      END IF;
+    ELSIF NEW.api_version_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Account cannot pin an API version' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+  END
+  $fn$;
+  DROP TRIGGER IF EXISTS connector_accounts_api_pin ON app.connector_accounts;
+  CREATE TRIGGER connector_accounts_api_pin BEFORE INSERT OR UPDATE ON app.connector_accounts
+    FOR EACH ROW EXECUTE FUNCTION app.connector_accounts_api_pin();
+END
+$api_connectors$;
+
+-- 07.44. A draft is its author's private working copy. The restrictive check
+-- still applies if another permissive policy later grants tenant access.
+DO $api_drafts$
+BEGIN
+  IF to_regclass('app.api_connector_drafts') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.api_connector_drafts FROM ocw_app;
+  DROP POLICY IF EXISTS api_connector_drafts_owner_only ON app.api_connector_drafts;
+  CREATE POLICY api_connector_drafts_owner_only ON app.api_connector_drafts AS PERMISSIVE FOR ALL
+    USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS api_connector_drafts_owner_restrict ON app.api_connector_drafts;
+  CREATE POLICY api_connector_drafts_owner_restrict ON app.api_connector_drafts AS RESTRICTIVE FOR ALL
+    USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$api_drafts$;

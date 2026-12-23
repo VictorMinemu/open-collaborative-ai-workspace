@@ -9,6 +9,8 @@ import {
   connectorLabelKey,
   connectorOAuthUrls,
   isAgentCardRoute,
+  isApiConnector,
+  isRemoteMcp,
   type McpServerAudience,
   normalizeConnectorUrl,
   type OrgSignInError,
@@ -48,6 +50,7 @@ import {
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
 import { createSharedAccountVersioned } from "./account-store";
+import type { ApiDiscoveredAuth } from "./api-oauth";
 import { auditBotAccountConnected, botAccountServerOrNull, mayConfigureBotAccount } from "./bot-accounts";
 import {
   addressFor,
@@ -215,6 +218,8 @@ export async function startConnectSignIn(
     serverId: string;
     label: string | null;
     connect: FlowConnect;
+    discovered?: ApiDiscoveredAuth;
+    apiReconnect?: { accountId: string; accountVersion: string };
     audience?: ConnectorAccountAudience | null;
     perms?: PermissionService;
     /** The server audience the card consented to widen to (`serverAudienceFit`), carried to the sealing step. */
@@ -223,6 +228,8 @@ export async function startConnectSignIn(
 ): Promise<ConnectSignInStart> {
   const userId = req.auth?.userId ?? "";
   const audience = p.audience ?? { kind: "owner" as const };
+  if (p.apiReconnect && (!p.discovered?.apiVersionId || audience.kind !== "owner"))
+    return { kind: "unavailable" };
   if (audience.kind === "bot") {
     // 07.41-25 (gap A): a bot's fixed account, as its Settings sheet starts it (`startBotOAuth`): D-30 decided again now
     // and a per-member OAuth server the asker may use, then the bot's sign-in carrying the connect request.
@@ -231,6 +238,15 @@ export async function startConnectSignIn(
     const server = await core.db.withTenant(tenant(req), async (tx) => {
       if ((await mayConfigureBotAccount(tx, perms, { userId, agentId: audience.agentId })) !== "allowed")
         return null;
+      if (p.discovered) {
+        const row = await perMemberServer(tx, p.serverId);
+        return row?.orgEnabled &&
+          isApiConnector(row.transport) &&
+          row.authMode === "per_member_oauth" &&
+          (await mcpServerUsable(tx, row.id, userId))
+          ? row
+          : null;
+      }
       const row = await botAccountServerOrNull(tx, p.serverId, "per_member_oauth");
       return row?.orgEnabled ? row : null;
     });
@@ -238,6 +254,7 @@ export async function startConnectSignIn(
     const started = await startOAuthFlow(core, req, {
       server,
       principal: "bot",
+      discovered: p.discovered,
       agentId: audience.agentId,
       connect: p.connect,
     });
@@ -268,6 +285,7 @@ export async function startConnectSignIn(
     const started = await startOAuthFlow(core, req, {
       server: shared.server,
       principal: "organization",
+      discovered: p.discovered,
       shared: {
         label: shared.label,
         audience: shared.audience,
@@ -284,11 +302,21 @@ export async function startConnectSignIn(
       return null;
     return row;
   });
-  if (!server) return { kind: "unavailable" };
+  if (!server || isApiConnector(server.transport) !== Boolean(p.discovered?.apiVersionId))
+    return { kind: "unavailable" };
   const started = await startOAuthFlow(core, req, {
     server,
     principal: "member",
-    ...(p.label ? { account: { mode: "new" as const, label: p.label } } : {}),
+    discovered: p.discovered,
+    account: p.apiReconnect
+      ? {
+          mode: "reconnect",
+          connectionId: p.apiReconnect.accountId,
+          apiReconnect: { accountVersion: p.apiReconnect.accountVersion, label: p.label },
+        }
+      : p.label
+        ? { mode: "new", label: p.label }
+        : undefined,
     connect: p.connect,
   });
   return { kind: "started", authorizeUrl: started.authorizeUrl };
@@ -830,7 +858,7 @@ async function keyServerFor(
     !server.orgEnabled ||
     accountMethodForMode(server.authMode) !== "secret" ||
     rendersInCell(server.authMode) ||
-    server.transport === "sandboxed-stdio"
+    !isRemoteMcp(server.transport)
   )
     return null;
   if (!shared) {
@@ -889,7 +917,7 @@ export async function saveConnectSecret(
   const server = await core.db.withTenant(p.ctx, async (tx) =>
     (await forBot(tx)) ? keyServerFor(tx, perms, p.serverId, askerId, shared) : null,
   );
-  if (!server?.url) return { kind: "unavailable" };
+  if (!server?.url || !isRemoteMcp(server.transport)) return { kind: "unavailable" };
   const url = server.url;
   const headerName = server.memberHeaderName ?? "Authorization";
   const headerValue = (server.memberHeaderPrefix ?? "") + p.value;
@@ -899,7 +927,7 @@ export async function saveConnectSecret(
   try {
     tools = await listTools(
       egressFor(core.env),
-      { url, transport: server.transport === "sse" ? "sse" : "streamable-http" },
+      { url, transport: server.transport },
       { headerName, headerValue },
     );
   } catch (err) {

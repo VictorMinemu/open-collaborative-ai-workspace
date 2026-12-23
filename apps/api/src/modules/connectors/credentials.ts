@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  ApiConnectorDefinition,
   accountMethodForMode,
   CONNECTOR_ACCOUNT_AAD_FORMS,
   CONNECTOR_ACCOUNTS_MAX,
@@ -11,11 +12,13 @@ import {
   type ConnectorAuthMode,
   type ConnectorReconnectReason,
   connectorLabelKey,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
   isProviderHostedMode,
 } from "@ocw/contracts";
 import {
+  apiConnectorVersions,
   connectorAccounts,
   connectorOAuthClients,
   mcpServers,
@@ -31,6 +34,7 @@ import { egressFor, hostPortOf } from "../../lib/egress";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { reconnectReasonOfCode } from "../mcp";
 import { providerToken } from "./advanced/credentials";
+import { apiOAuthEgress } from "./api-oauth-egress";
 import type { McpTarget } from "./mcp-client";
 import {
   type ClientCredentialsToken,
@@ -353,6 +357,8 @@ export interface BotConnectionKey {
 export interface AccountKey {
   principal: "account";
   accountId: string;
+  /** Only the executor supplies this, from the definition locked when claiming the call. */
+  apiVersionId?: string;
   custody: ConnectorAccountCustody;
   organizationId: string;
   serverId: string;
@@ -536,6 +542,7 @@ function accountFilter(key: CredentialKey): SQL | undefined {
       eq(connectorAccounts.id, key.accountId),
       eq(connectorAccounts.serverId, key.serverId),
       eq(connectorAccounts.custody, key.custody),
+      key.apiVersionId ? eq(connectorAccounts.apiVersionId, key.apiVersionId) : undefined,
       holdsCredential(),
     );
   if (isBotKey(key))
@@ -719,6 +726,26 @@ interface CredentialStore {
 }
 
 const MEMBER_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secret"]);
+/** Declared APIs can use a client pair as their non-interactive credential. Legacy MCP modes are unchanged. */
+export function isApiClientCredentials(
+  server: Pick<ServerRow, "authMode" | "transport">,
+  method: ConnectorAccountMethod,
+) {
+  return (
+    method === "client_credentials" &&
+    isApiConnector(server.transport) &&
+    server.authMode === "per_member_secret"
+  );
+}
+async function checkMemberKind(
+  tx: Tx,
+  input: { serverId: string; bundle: StoredBundle; apiVersionId?: string },
+) {
+  if (MEMBER_KINDS.has(input.bundle.kind)) return;
+  const server = await perMemberServer(tx, input.serverId, true);
+  if (!input.apiVersionId || !server || !isApiClientCredentials(server, input.bundle.kind))
+    throw new Error("not a member credential");
+}
 const ORG_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "client_credentials"]);
 /** 07.40-14: a shared organization-custody account by id may hold any method; its stored `method` narrows it to one. */
 const SHARED_KINDS: ReadonlySet<StoredBundle["kind"]> = new Set(["oauth", "secret", "client_credentials"]);
@@ -752,10 +779,26 @@ async function custodyServer(tx: Tx, key: CredentialKey): Promise<ServerRow | nu
     )
     .limit(1);
   return row?.aadForm === CONNECTOR_ACCOUNT_AAD_FORMS.org &&
-    accountMethodForMode(server.authMode) === row.method
+    (accountMethodForMode(server.authMode) === row.method || isApiClientCredentials(server, row.method))
     ? server
     : null;
 }
+/** A published version can move the catalog's path. Only the account's live pin selects a call target. */
+async function credentialServer(tx: Tx, key: CredentialKey): Promise<ServerRow | null> {
+  const server = await custodyServer(tx, key);
+  const versionId = isAccountKey(key) && key.apiVersionId;
+  if (!server || !isApiConnector(server.transport)) return versionId ? null : server;
+  if (!versionId || !server.url) return null;
+  const [version] = await tx
+    .select({ definition: apiConnectorVersions.definition })
+    .from(apiConnectorVersions)
+    .where(and(eq(apiConnectorVersions.serverId, key.serverId), eq(apiConnectorVersions.id, versionId)));
+  const parsed = ApiConnectorDefinition.safeParse(version?.definition);
+  if (!parsed.success || new URL(parsed.data.baseUrl).origin !== URL.parse(server.url)?.origin) return null;
+  // accountFilter also requires this version when opening or replacing the credential.
+  return { ...server, url: parsed.data.baseUrl };
+}
+
 /** 07.40: the one bundle kind an account's stored method may hold. */
 const METHOD_KINDS: Readonly<Record<ConnectorAccountMethod, StoredBundle["kind"] | null>> = {
   provider: null,
@@ -817,7 +860,7 @@ function storeOf(key: CredentialKey): CredentialStore {
     aad: (row) => aadOf(organizationId, row),
     kinds: custody === "org" ? (isAccountKey(key) ? SHARED_KINDS : ORG_KINDS) : MEMBER_KINDS,
     lockKey: (row) => accountLockKey(row),
-    server: (tx) => custodyServer(tx, key),
+    server: (tx) => credentialServer(tx, key),
     row: (tx, lock) => credentialAccount(tx, key, lock),
     update: (tx, row, set) => writeAccount(tx, row, set),
     audit: (row) =>
@@ -843,7 +886,10 @@ async function openBundle(
     const bundle = StoredBundle.parse(
       JSON.parse(await core.secrets.revealSealed(tx, row.secretId, store.aad(row))),
     );
-    if (!store.kinds.has(bundle.kind)) return null;
+    if (!store.kinds.has(bundle.kind)) {
+      const server = await store.server(tx);
+      if (!server || !isApiClientCredentials(server, bundle.kind)) return null;
+    }
     // 07.40: an account holds only the kind its stored method names.
     return METHOD_KINDS[row.method] === bundle.kind ? bundle : null;
   } catch {
@@ -888,6 +934,16 @@ export function boundTo(server: Pick<ServerRow, "url">, bundle: StoredBundle): b
   if (!server.url) return false;
   if (bundle.kind === "secret") return bundle.serverUrl === undefined || bundle.serverUrl === server.url;
   return resourceCovers(bundle.resource, server.url);
+}
+
+/** An API key follows an explicitly approved same-origin pin. Tokens retain their resource constraint. */
+function boundToTarget(server: ServerRow, bundle: StoredBundle): boolean {
+  if (isApiConnector(server.transport) && bundle.kind === "secret") {
+    return (
+      !!bundle.serverUrl && !!server.url && URL.parse(bundle.serverUrl)?.origin === new URL(server.url).origin
+    );
+  }
+  return boundTo(server, bundle);
 }
 
 /** The terminal code of a credential whose server URL changed since it was stored (maps to `provider_changed`). */
@@ -1036,10 +1092,16 @@ export function checkAccountLabel(
 export async function storeConnection(
   tx: Tx,
   core: Core,
-  p: { userId: string; serverId: string; bundle: StoredBundle; account?: MemberConnectionTarget },
+  p: {
+    userId: string;
+    serverId: string;
+    bundle: StoredBundle;
+    account?: MemberConnectionTarget;
+    apiVersionId?: string;
+  },
 ): Promise<MemberAccountRow> {
   const { organizationId } = tenantOf(tx);
-  if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a member credential");
+  await checkMemberKind(tx, p);
   const account = p.account;
   const rows = await memberAccounts(tx, p.userId, p.serverId, true);
   const previous =
@@ -1067,9 +1129,11 @@ export async function storeConnection(
     name: "Connector sign-in",
   });
   const now = new Date().toISOString();
-  const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
+  const oauth = p.bundle.kind === "secret" ? null : p.bundle;
   const values = {
-    method: p.bundle.kind === "secret" ? ("secret" as const) : ("oauth" as const),
+    method: p.bundle.kind,
+    ...(p.apiVersionId ? { apiVersionId: p.apiVersionId } : {}),
+    tokenEndpoint: oauth?.kind === "client_credentials" ? oauth.tokenEndpoint : null,
     // A reconnect can be a different provider account. Renames, default changes and token refresh do not rotate this.
     authorizationId: randomUUID(),
     aadForm: CONNECTOR_ACCOUNT_AAD_FORMS.member,
@@ -1078,7 +1142,7 @@ export async function storeConnection(
     issuer: oauth?.issuer ?? null,
     clientId: oauth?.clientId ?? null,
     scopes: oauth?.scopes ?? [],
-    accountLabel: oauth?.accountLabel ?? null,
+    accountLabel: oauth?.kind === "oauth" ? oauth.accountLabel : null,
     accessExpiresAt: oauth?.expiresAt ? new Date(oauth.expiresAt).toISOString() : null,
     lastError: null,
     connectedAt: now,
@@ -1233,6 +1297,7 @@ export async function storeBotConnection(
     bundle: StoredBundle;
     connectedBy: string;
     connectedAs: string | null;
+    apiVersionId?: string;
     /**
      * 07.41-25 security review: a chat `connect` card's seal. The card was posted only while the bot held no credential
      * on the server and never says it replaces one, so a credential found here under the row lock (`connected` or
@@ -1243,7 +1308,7 @@ export async function storeBotConnection(
   },
 ): Promise<BotAccountRow> {
   const { organizationId } = tenantOf(tx);
-  if (!MEMBER_KINDS.has(p.bundle.kind)) throw new Error("not a bot credential");
+  await checkMemberKind(tx, p);
   const previous = await anyBotAccount(tx, p.agentId, p.serverId, true);
   if (p.onlyNew && previous && previous.status !== "pending") throw new BotAccountChangedError();
   const secretId = await sealInPlace(tx, core, {
@@ -1254,9 +1319,11 @@ export async function storeBotConnection(
     name: "Connector sign-in (bot)",
   });
   const now = new Date().toISOString();
-  const oauth = p.bundle.kind === "oauth" ? p.bundle : null;
+  const oauth = p.bundle.kind === "secret" ? null : p.bundle;
   const values = {
-    method: p.bundle.kind === "secret" ? ("secret" as const) : ("oauth" as const),
+    method: p.bundle.kind,
+    ...(p.apiVersionId ? { apiVersionId: p.apiVersionId } : {}),
+    tokenEndpoint: oauth?.kind === "client_credentials" ? oauth.tokenEndpoint : null,
     status: "connected" as const,
     secretId,
     createdBy: p.connectedBy,
@@ -1498,7 +1565,7 @@ async function regrantInTx(
   row: CredentialRow,
   bundle: ClientCredentialsBundle,
 ): Promise<Attempt> {
-  const egress = egressFor(core.env);
+  const egress = isApiConnector(server.transport) ? apiOAuthEgress(core) : egressFor(core.env);
   // `keepClientSecret`: a refusal at the pinned token endpoint keeps the sealed secret for an admin's retry (WR-03);
   // an issuer change does not (the stored secret may never go to another issuer, so a retry needs it typed again).
   const dead = async (code: string, keepClientSecret = false) => {
@@ -1527,7 +1594,7 @@ async function regrantInTx(
     where = current;
   }
   if (!where) return { kind: "transient", code: "discovery_failed" };
-  const scopes = [...(server.oauthScopes ?? [])];
+  const scopes = [...(isApiConnector(server.transport) ? bundle.scopes : (server.oauthScopes ?? []))];
   let token: ClientCredentialsToken;
   try {
     token = await clientCredentialsGrant(egress, {
@@ -1592,7 +1659,7 @@ async function refreshAttempt(
     const bundle = await openBundle(tx, core, store, row);
     if (!bundle) return refused("needs_reconnect");
     // Never refreshed, re-granted or sent for a server URL the credential was not granted for (CR-01).
-    if (!boundTo(server, bundle)) {
+    if (!boundToTarget(server, bundle)) {
       const dropped = await markInTx(tx, core, store, row, URL_CHANGED, { bundle, refreshRefused: false });
       return refused("needs_reconnect", dropped);
     }
@@ -1617,9 +1684,9 @@ async function refreshAttempt(
       return refused("needs_reconnect", dropped);
     }
 
-    const egress = egressFor(core.env);
+    const egress = isApiConnector(server.transport) ? apiOAuthEgress(core) : egressFor(core.env);
     // The issuer may have changed since the grant (Pitfall 3): never send its credentials to another one.
-    if (server.url) {
+    if (server.url && !isApiConnector(server.transport)) {
       const current = await discover(egress, server.url).catch(() => null);
       if (current && current.issuer !== bundle.issuer) {
         core.log.warn({ serverId: store.serverId, code: "issuer_changed" }, "connector issuer changed");
@@ -1750,12 +1817,12 @@ async function current(
       }
       const bundle = await openBundle(tx, core, store, row);
       if (!bundle) return { kind: "refused", reason: "needs_reconnect" };
-      if (!boundTo(server, bundle)) {
+      if (!boundToTarget(server, bundle)) {
         // Re-read under the row lock: drop only the credential that is still unbound (a reconnect may have landed).
         const locked = await store.row(tx, true);
         if (locked?.id === row.id && locked.status === "connected") {
           const lockedBundle = await openBundle(tx, core, store, locked);
-          if (lockedBundle && !boundTo(server, lockedBundle)) {
+          if (lockedBundle && !boundToTarget(server, lockedBundle)) {
             dropped = await markInTx(tx, core, store, locked, URL_CHANGED, {
               bundle: lockedBundle,
               refreshRefused: false,

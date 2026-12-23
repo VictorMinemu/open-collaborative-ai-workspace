@@ -104,7 +104,7 @@ describe("ToolsSection", () => {
     // 07.26 (D-36): `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` take three more slots, so 92.
     // 07.28 reserves three search and four research tools. Projects, reactions and context reserve five more.
     // 07.41-07 reserves `ocw_connect` and `ocw_connections` (the bootstrap pair): two more slots, so 65.
-    expect(html).toContain("at most 65 tools from MCP servers and plugins");
+    expect(html).toContain("at most 64 tools from MCP servers and plugins");
     expect(html).toContain("own tools always fit");
     // Connectors with a member's or the organization's account are proxied: their tools are never limited (261116-k3p).
     expect(html).toContain(

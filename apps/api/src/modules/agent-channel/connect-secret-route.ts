@@ -12,7 +12,12 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type Core, tenant } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
-import { isConnectKeyValue, saveConnectSecret } from "../connectors";
+import {
+  connectApiAccount,
+  isConnectKeyValue,
+  saveApiConnectorDraft,
+  saveConnectSecret,
+} from "../connectors";
 import type { PermissionService } from "../organization";
 import { completeConnectRequest, failConnectRequest } from "./connect-complete";
 import { loadDecidableRequest } from "./connect-origin";
@@ -119,16 +124,19 @@ async function secretErrorHandler(
  * The action hash of exactly what the stored request's card states (`actionHashOf` over the request, server, label,
  * audience, way in, the server widening in `change` and the public-list host in `candidate`), as `cardStep` minted it.
  */
-function statedHashOf(row: AnyConnectRequestRow): string {
+export function statedHashOf(row: AnyConnectRequestRow): string {
   const audience = ConnectorAccountAudience.safeParse(row.audience);
   const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
   return actionHashOf({
     requestId: row.id,
-    serverId: row.serverId,
+    serverId: row.candidate?.publishedFromDraft ? null : row.serverId,
     label: row.label,
     audience: audience.success ? audience.data : null,
     wayIn: row.wayIn,
     serverAudience: serverWideningOf(row.change),
+    draftSha256: candidate.data?.draftSha256,
+    apiReconnect: candidate.data?.apiReconnect,
+    apiAgain: candidate.data?.apiAgain,
     unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
   });
 }
@@ -204,7 +212,8 @@ export function registerConnectSecretRoute(
           if (expired) await updateConnectCard(tx, core, expired);
           return { kind: "expired" as const };
         }
-        if (!row.actionHash || row.actionHash !== actionHash || !row.serverId) throw notDecidable();
+        if (!row.actionHash || row.actionHash !== actionHash || (!row.serverId && !row.candidate?.apiDraftId))
+          throw notDecidable();
         // 07.41-21 review: the hash must bind everything the card states and the save does (the audience, a server
         // widening, a public-list host), so a widening the card never showed, or a stale one, is refused.
         if (actionHash !== statedHashOf(row)) {
@@ -214,7 +223,7 @@ export function registerConnectSecretRoute(
         // 07.41 review ME-04: the key goes only to the host the card showed (the server's address as it is now).
         const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
         const stated = candidate.success ? (candidate.data.unreviewed ?? null) : null;
-        if (!(await statedHostHolds(tx, row.serverId, stated))) {
+        if (row.serverId && !(await statedHostHolds(tx, row.serverId, stated))) {
           await failConnectRequest(tx, core, row, "not_allowed");
           return { kind: "changed" as const };
         }
@@ -252,29 +261,44 @@ export function registerConnectSecretRoute(
       // 3. Checked, sealed and completed (connectors' writer; the card completion runs in its sealing transaction).
       let saved: Awaited<ReturnType<typeof saveConnectSecret>>;
       try {
-        saved = await saveConnectSecret(core, perms, {
-          ctx: tenant(req),
-          serverId: row.serverId ?? "",
-          label: row.label,
-          audience,
-          consented,
-          value,
-          complete: async (tx, accountId, accountVersion) => {
-            await completeConnectRequest(tx, core, perms, {
-              requestId: row.id,
-              actionHash: hash,
-              userId,
-              serverId: row.serverId ?? "",
-              accountId,
-              accountVersion,
-              providerLabel: null,
-            });
-            const done = await loadAnyConnectRequest(tx, row.id);
-            if (done?.state !== "done" || done.accountId !== accountId) return false;
-            await auditDecided(core, tx, row, "saved");
-            return true;
-          },
-        });
+        const complete = async (
+          tx: Tx,
+          accountId: string,
+          accountVersion: string,
+          serverId = row.serverId ?? "",
+        ) => {
+          await completeConnectRequest(tx, core, perms, {
+            requestId: row.id,
+            actionHash: hash,
+            userId,
+            serverId,
+            accountId,
+            accountVersion,
+            providerLabel: null,
+          });
+          const done = await loadAnyConnectRequest(tx, row.id);
+          if (done?.state !== "done" || done.accountId !== accountId) return false;
+          await auditDecided(core, tx, row, "saved");
+          return true;
+        };
+        if (row.candidate?.draftSha256) {
+          const save = row.serverId ? connectApiAccount : saveApiConnectorDraft;
+          saved = await save(
+            core,
+            { organizationId: row.organizationId, userId },
+            { requestId, actionHash, consented, value, complete },
+          );
+        } else {
+          saved = await saveConnectSecret(core, perms, {
+            ctx: tenant(req),
+            serverId: row.serverId ?? "",
+            label: row.label,
+            audience,
+            consented,
+            value,
+            complete,
+          });
+        }
       } catch (err) {
         // A code only: the card can be tried again; the error itself goes on (never carrying the key).
         await failRequest(core, req, row.id, "service_down").catch(() => {});

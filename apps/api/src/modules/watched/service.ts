@@ -3,6 +3,7 @@ import {
   EventTypes,
   isInventoryMode,
   isPerMemberMode,
+  isRemoteMcp,
   type PreviewWatchedRecordRequest,
   type UpdateWatchedRecordRequest,
   type WatchedCheckInterval,
@@ -162,7 +163,7 @@ export async function connectorWithTools(
     .where(and(eq(mcpServers.id, p.serverId), usableMcpServerSql(p.userId)))
     .limit(1);
   if (!server) throw notFound("Connector not found", "connector_not_found");
-  if (isInventoryMode(server.authMode) || server.transport === "sandboxed-stdio" || !server.url) {
+  if (isInventoryMode(server.authMode) || !isRemoteMcp(server.transport) || !server.url) {
     throw badRequest("Records can be watched only through a remote connector", "connector_unsupported");
   }
   // Every workspace connector (organization headers or the organization's own account) is the admin's to switch off.

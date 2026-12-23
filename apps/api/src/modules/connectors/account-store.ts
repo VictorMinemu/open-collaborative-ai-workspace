@@ -41,6 +41,7 @@ import {
   checkAccountLabel,
   clientSecretFor,
   freeLabel,
+  isApiClientCredentials,
   memberAccounts,
   orgAccountServer,
   perMemberServer,
@@ -229,7 +230,9 @@ async function sharedAccountServer(
   const org = await orgAccountServer(tx, serverId, true);
   const server = org ?? (await perMemberServer(tx, serverId, true));
   if (!server) throw notFound("Connector not found", "connector_not_found");
-  const fits = org ? ORG_METHODS.has(method) : accountMethodForMode(server.authMode) === method;
+  const fits = org
+    ? ORG_METHODS.has(method)
+    : accountMethodForMode(server.authMode) === method || isApiClientCredentials(server, method);
   if (!fits) throw conflict("This connector no longer signs in this way", "wrong_auth_mode");
   return server;
 }

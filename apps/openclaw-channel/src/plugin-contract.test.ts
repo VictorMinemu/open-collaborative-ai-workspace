@@ -2413,6 +2413,7 @@ const PLUGIN_TOOLS = [
   // 07.41 (D-01): any bot connects a service, or shows and changes who uses it, through a card; turn-scoped.
   "ocw_connect",
   "ocw_connections",
+  "ocw_api_draft",
   "ocw_delegate_bot",
   "ocw_app_draft",
   "ocw_app_query",
@@ -2574,6 +2575,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_skill_draft",
         "ocw_connect",
         "ocw_connections",
+        "ocw_api_draft",
         "ocw_delegate_bot",
         "ocw_app_draft",
         "ocw_app_query",
@@ -7098,8 +7100,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // 65 since 07.41 (D-01): ocw_connect and ocw_connections took two more slots.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(65);
+    // 64 since 07.44 (D-02). API drafts take one more reserved slot.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(64);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7817,12 +7819,94 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
     return a.success;
   };
 
-  it("the two tools take the last two bootstrap slots, in the contracts' order, with the contracts' names and flags", async () => {
+  it("mirrors the API draft body, every response and fixed refusals (07.44)", async () => {
+    const draft = (await import(contracts("api-connector-draft.ts"))) as {
+      AgentChannelApiDraft: Schema;
+      AgentChannelApiDraftResponse: Schema;
+      API_DRAFT_LIMITS: unknown;
+      API_DRAFT_REFUSAL_SENTENCES: unknown;
+    };
+    const local = await import("./agent-channel-protocol.js");
+    const { caps, connect, m } = await load();
+    const { API_DRAFT_TOOL_NAME } = await import("./turn-scoped-tools.js");
+    expect(API_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.apiDraft);
+    expect(local.API_DRAFT_LIMITS).toEqual(draft.API_DRAFT_LIMITS);
+    expect(local.API_DRAFT_REFUSAL_SENTENCES).toEqual(draft.API_DRAFT_REFUSAL_SENTENCES);
+    const request = U(3),
+      connector = "m12345678";
+    const target = { agentId: U(1), eventId: U(2), request };
+    const key = "GET /items";
+    const index = { kind: "openapi", url: "https://example.com/openapi.json", mode: "index" };
+    const include = { ...index, mode: "include", include: [key] };
+    for (const v of [
+      { ...target, source: index },
+      { ...target, source: include },
+      { ...target, source: { kind: "definition", definition: {} } },
+      { ...target, source: { kind: "current" }, request: undefined, connector },
+      { ...target, source: index, connector },
+      { ...target, source: index, request: undefined },
+      { ...target, source: { ...include, path: "/new" } },
+      { ...target, source: { ...index, url: "file:///x" } },
+      { ...target, source: { kind: "current" } },
+      { ...target, source: { kind: "definition", definition: "a".repeat(65537) } },
+    ]) {
+      same(local.AgentChannelApiDraft, draft.AgentChannelApiDraft, v);
+    }
+    const definition = {
+      format: "ocw.api-connector/1",
+      name: "Stock",
+      auth: { kind: "bearer" },
+      baseUrl: "https://example.com",
+      fixedHeaders: [],
+      fixedQuery: [],
+      tools: [
+        {
+          name: "items",
+          description: "List items",
+          method: "GET",
+          pathTemplate: "/items",
+          query: [],
+          body: [],
+          inputSchema: { type: "object", required: [], properties: {}, additionalProperties: false },
+          readOnly: true,
+        },
+      ],
+    };
+    for (const v of [
+      {
+        status: "index",
+        operations: [{ key, summary: "List", readOnlyCandidate: true }],
+        total: 1,
+        truncated: false,
+      },
+      { status: "card_posted", draftId: U(4), tools: 1, warnings: [] },
+      { status: "same_draft", draftId: U(4) },
+      { status: "current", seq: 2, definition },
+      { status: "refused", code: "not_in_turn", sentence: "Try later." },
+    ]) {
+      expect(same(local.AgentChannelApiDraftResponse, draft.AgentChannelApiDraftResponse, v)).toBe(true);
+      expect(
+        same(local.AgentChannelApiDraftResponse, draft.AgentChannelApiDraftResponse, {
+          ...v,
+          unexpected: true,
+        }),
+      ).toBe(false);
+    }
+    const answer = { ok: true, outcome: "has_api", requestId: request, sentence: "Draft a connection." };
+    expect(same(m.AgentChannelConnectResponse, connect.AgentChannelConnectResponse, answer)).toBe(true);
+    expect(
+      same(m.AgentChannelConnectResponse, connect.AgentChannelConnectResponse, {
+        ...answer,
+        requestId: undefined,
+      }),
+    ).toBe(false);
+  });
+  it("the connection tools take the last three bootstrap slots in contracts order", async () => {
     const { caps, m, t } = await load();
     expect(t.CONNECT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connect);
     expect(t.CONNECTIONS_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connections);
     expect([...t.BOOTSTRAP_TOOL_NAMES]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
-    expect(t.BOOTSTRAP_TOOL_NAMES.slice(-2)).toEqual(["ocw_connect", "ocw_connections"]);
+    expect(t.BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
     expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(
       expect.arrayContaining(["ocw_connect", "ocw_connections"]),
     );
@@ -7925,7 +8009,9 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
     const answers: unknown[] = [
       { ok: true, outcome: "card_posted", service: "Notion", card: "sign_in" },
       { ok: true, outcome: "card_posted", service: "Outlook", label: "info@", card: "choice" },
-      ...connect.ConnectOutcome.options.map((outcome) => ({ ok: true, outcome })),
+      ...connect.ConnectOutcome.options
+        .filter((outcome) => outcome !== "has_api")
+        .map((outcome) => ({ ok: true, outcome })),
       ...connect.ConnectWidget.options.map((card) => ({ ok: true, outcome: "card_posted", card })),
       ...connect.ConnectRefusal.options.map((code) => ({ ok: false, code, sentence: "Not now." })),
     ];

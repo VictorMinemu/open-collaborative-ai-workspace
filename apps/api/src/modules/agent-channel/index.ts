@@ -72,6 +72,7 @@ import type { WebAccess } from "../web-research";
 import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
 import { finishActivity } from "./activity";
 import { registerActivityRoute } from "./activity-report";
+import { registerApiDraftRoutes } from "./api-draft";
 import { registerAttachmentRoutes } from "./attachments";
 import { cellOf, createCellAuth } from "./auth";
 import { registerAutomationProposalRoutes } from "./automation-proposals";
@@ -946,6 +947,7 @@ export function createAgentChannelModule(
           // 07.27 (D-11, D-12): a bot drafts a skill as a card only its turn's human saves (07.27-10, -25).
           registerActivityRoute(scope, core);
           registerSkillDraftRoutes(scope, core, { skills: opts.skills });
+          registerApiDraftRoutes(scope, core);
           registerMiniAppToolRoutes(scope, { ctx: opts.miniApps, toolApproval: opts.toolApproval });
           // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
           registerCompactRoutes(scope, core);

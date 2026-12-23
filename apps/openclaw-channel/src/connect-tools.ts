@@ -245,6 +245,11 @@ export function renderConnectAnswer(
   modelService: string,
 ): ConnectToolResult {
   if (r.ok !== true) return renderRefusal(r.code, r.sentence, language);
+  if (r.outcome === "has_api") {
+    const sentence = line(r.sentence, 300);
+    if (!sentence || !r.requestId) return unreadable();
+    return answer(`${sentence}\nrequest: ${r.requestId}`, { ok: true, outcome: r.outcome });
+  }
   const done = renderOutcome(r, language, modelService);
   if (!done) return unreadable();
   return answer(done.lines.join("\n"), {

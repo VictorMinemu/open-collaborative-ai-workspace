@@ -1,6 +1,11 @@
 import { setTimeout } from "node:timers/promises";
 import type { AgentChannelToolRefusal, ConnectorCallResponse, WorkConnectorCallCode } from "@ocw/contracts";
-import { CONNECTOR_BRIDGE_LIMITS, ConnectorBridgeRefusal, canonicalJson } from "@ocw/contracts";
+import {
+  CONNECTOR_BRIDGE_LIMITS,
+  ConnectorBridgeRefusal,
+  canonicalJson,
+  isApiConnector,
+} from "@ocw/contracts";
 import { approvalRequests, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -13,11 +18,17 @@ import type {
   ConnectorCallService,
   WorkPromptPrincipal,
 } from "../connectors";
-import { orgCredentialSentence, touchCredential } from "../connectors";
+import {
+  orgCredentialSentence,
+  type PreparedApiConnectorCall,
+  prepareApiConnectorCall,
+  touchCredential,
+} from "../connectors";
 import type { DeviceRef } from "../device";
 import type { ConnectorLease, WorkSessionModule } from "../work-session";
 import { requesterRules } from "./approval-hold";
 import { showable, somebodyDecides, WORK_CONNECTOR_CALL_KIND } from "./approval-kind";
+import { decideFloor } from "./floor";
 import {
   accountFilterOf,
   type ConnectorEntry,
@@ -116,6 +127,7 @@ interface Stopped {
 }
 /** May leave now, once: its row says `running`. */
 interface Ready {
+  api?: PreparedApiConnectorCall | undefined;
   principal: WorkPromptPrincipal;
   usable: UsableTool;
   key: AccountKey;
@@ -126,6 +138,7 @@ interface Ready {
 }
 /** Waits for a person: its row holds the arguments and the account. */
 interface Waiting {
+  api?: PreparedApiConnectorCall | undefined;
   principal: WorkPromptPrincipal;
   callId: string;
   account: ConnectorCallAudit;
@@ -280,6 +293,7 @@ async function decideAndRun(
       tool: string | null;
       account: ConnectorCallAudit | null;
       durationMs: number;
+      apiAudit?: ConnectorCallOutcome["apiAudit"];
       code?: string;
       approvalId?: string | undefined;
     },
@@ -301,6 +315,7 @@ async function decideAndRun(
       result: response.status === "ok" ? "success" : response.status === "unknown" ? "error" : "denied",
       metadata: {
         ...(call.account ?? { accountId: null, surface: "work_zone" }),
+        ...call.apiAudit,
         ...(principal.sponsorAgentId ? { requesterUserId: principal.requesterUserId } : {}),
         tool: call.tool,
         promptId: principal.promptId,
@@ -361,7 +376,8 @@ async function decideAndRun(
     if (!entry || !prepared.valid) return stop({ status: "invalid" });
     const [usable] = await usableTools(tx, principal, deps.perms, entry);
     if (!usable) return stop({ status: "denied" });
-    const verdict = (await verdictsOf(tx, principal, [usable], requester, deps))(usable);
+    const apiServer = isApiConnector(usable.server.transport);
+    let verdict = apiServer ? null : (await verdictsOf(tx, principal, [usable], requester, deps))(usable);
     if (verdict === "plan_mode") return stop(refusal(verdict));
     // No person was asked, so this is not `approval_denied`. The audit says what was missing.
     if (verdict === "approval_required") return stop({ status: "denied" }, null, verdict);
@@ -386,10 +402,39 @@ async function decideAndRun(
     const call = { accountId, label, own: custody === "member" };
     if (pick.status !== "connected")
       return stop(accountRefusal(pick.status, pick.key, server), { audit: account, call });
-    const readOnly = isReadOnly(usable);
+    const built = apiServer
+      ? await prepareApiConnectorCall(tx, {
+          serverId: server.id,
+          accountId,
+          toolName: usable.tool.name,
+          args: prepared.arguments,
+        })
+      : null;
+    if (built && !built.ok)
+      return stop(
+        { status: built.reason === "arguments_invalid" ? "invalid" : "denied" },
+        { audit: account, call },
+      );
+    const api = built?.prepared;
+    const readOnly = api?.tool.readOnly ?? isReadOnly(usable);
+    if (api) {
+      const pinned = { server, tool: { ...usable.tool, readOnly, destructive: !readOnly } };
+      verdict = (await verdictsOf(tx, principal, [pinned], requester, deps))(pinned);
+      // Preserve stricter policy decisions, including refusals where a single approval is insufficient.
+      if (verdict === "run" && api.floor)
+        verdict = decideFloor({
+          mode: principal.permissionMode,
+          readOnly,
+          rule: api.floor,
+          tainted: principal.tainted,
+        });
+      if (verdict === "plan_mode") return stop(refusal(verdict), { audit: account, call });
+      if (verdict === "approval_required" || (verdict === "ask" && !deps.approvals))
+        return stop({ status: "denied" }, { audit: account, call }, "approval_required");
+    }
     if (verdict === "run" || !deps.approvals) {
       await runCall(core, tx, principal, callId, { account: call, readOnly });
-      return { principal, callId, usable, key: pick.key, account, arguments: prepared.arguments };
+      return { principal, callId, usable, key: pick.key, account, arguments: prepared.arguments, api };
     }
 
     const argumentsCanonical = canonicalJson(prepared.arguments);
@@ -420,7 +465,7 @@ async function decideAndRun(
           ttlMs: Math.max(1, CONNECTOR_BRIDGE_LIMITS.approvalWaitMs - (Date.now() - started)),
         }),
     );
-    return { principal, callId, account, tool: entry.logicalTool, approval };
+    return { principal, callId, account, tool: entry.logicalTool, approval, api };
   });
   if ("response" in decided) return decided.response;
 
@@ -445,10 +490,11 @@ async function decideAndRun(
         tool: tool.name,
         arguments: ready.arguments,
         fixed: null,
+        api: ready.api,
         signal: run.signal,
       });
   const response: ConnectorCallResponse = result
-    ? responseOf(result, { readOnly: isReadOnly(usable), address: server.url })
+    ? responseOf(result, { readOnly: ready.api?.tool.readOnly ?? isReadOnly(usable), address: server.url })
     : { status: "unavailable" };
   try {
     await core.db.withTenant(asAuthor, async (tx) => {
@@ -458,6 +504,7 @@ async function decideAndRun(
         tool: tool.openclawName,
         account,
         durationMs: result?.durationMs ?? 0,
+        apiAudit: result?.apiAudit,
         approvalId,
       });
       if (result?.sent) await touchCredential(tx, key);
@@ -476,7 +523,12 @@ async function decideAndRun(
    * Uses the yes for the stored call: everything a call is decided by is read again under the session's lock, and the
    * grant is used up with the change of the row to `running`. Null when the turn it was given for is over.
    */
-  async function claim({ principal: asked, callId, approval }: Waiting): Promise<Stopped | Ready | null> {
+  async function claim({
+    principal: asked,
+    callId,
+    approval,
+    api,
+  }: Waiting): Promise<Stopped | Ready | null> {
     const { approvals } = deps;
     if (!approvals) return null;
     const requesterNow = await requesterRules(core, asked);
@@ -490,9 +542,19 @@ async function decideAndRun(
       const [usable] = await usableTools(tx, principal, deps.perms, call);
       if (!usable) return stop({ status: "denied" });
       // What the person allowed was described to them by these two.
-      if (usable.tool.openclawName !== call.logicalTool || isReadOnly(usable) !== call.readOnly)
+      if (
+        usable.tool.openclawName !== call.logicalTool ||
+        isApiConnector(usable.server.transport) !== !!api ||
+        (api?.tool.readOnly ?? isReadOnly(usable)) !== call.readOnly
+      )
         return changed();
-      const verdict = (await verdictsOf(tx, principal, [usable], requesterNow, deps))(usable);
+      const pinned = api
+        ? {
+            server: usable.server,
+            tool: { ...usable.tool, readOnly: call.readOnly, destructive: !call.readOnly },
+          }
+        : usable;
+      const verdict = (await verdictsOf(tx, principal, [pinned], requesterNow, deps))(pinned);
       if (verdict === "plan_mode") return stop(refusal(verdict));
       if (verdict === "approval_required") return changed();
       const { server } = usable;
@@ -507,6 +569,24 @@ async function decideAndRun(
       if (!("account" in pick) || pick.account.accountId !== call.accountId)
         return stop(refusal("account_not_found"));
       if (pick.status !== "connected") return stop(accountRefusal(pick.status, pick.key, server));
+      const args = JSON.parse(call.argumentsCanonical) as Record<string, unknown>;
+      if (api) {
+        const now = await prepareApiConnectorCall(tx, {
+          serverId: server.id,
+          accountId: pick.account.accountId,
+          toolName: usable.tool.name,
+          args,
+        });
+        if (
+          !now.ok ||
+          now.prepared.versionId !== api.versionId ||
+          now.prepared.versionSha256 !== api.versionSha256 ||
+          now.prepared.request.url.href !== api.request.url.href ||
+          now.prepared.request.body !== api.request.body ||
+          now.prepared.request.method !== api.request.method
+        )
+          return changed();
+      }
       const used = await approvals.consumeGrant(tx, {
         id: approval.id,
         kind: WORK_CONNECTOR_CALL_KIND,
@@ -520,7 +600,8 @@ async function decideAndRun(
         usable,
         key: pick.key,
         account: deps.calls.auditFields(principal, pick.account),
-        arguments: JSON.parse(call.argumentsCanonical) as Record<string, unknown>,
+        arguments: args,
+        api,
         approvalId: approval.id,
       };
     });

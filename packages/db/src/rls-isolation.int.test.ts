@@ -1482,6 +1482,22 @@ async function seedOrg(c: pg.Client, org: string) {
     [org, user, ws, opPrompt],
   );
 
+  const apiServer = randomUUID();
+  await q(
+    "insert into app.mcp_servers (id,organization_id,name,safe_name,transport,url,auth_mode) values ($1,$2,'Items','m01543210','http-api','https://items.example','per_member_secret')",
+    [apiServer, org],
+  );
+  await q(
+    "insert into app.api_connector_versions(organization_id,server_id,seq,definition,definition_sha256,origin,author_user_id) values ($1,$2,1,'{}',$3,'editor',$4)",
+    [org, apiServer, "a".repeat(64), user],
+  );
+
+  await q(
+    `insert into app.api_connector_drafts(organization_id,owner_user_id,event_id,agent_id,conversation_id,payload,draft_sha256,source,outside_content,expires_at)
+    values ($1,$2,$3,$4,$5,'{}',$6,'{"kind":"manual","host":null}',false,now()+interval '14 days')`,
+    [org, user, eventId, personal, dm, "d".repeat(64)],
+  );
+
   // 07.43. One provider and an advanced request in each tenant.
   const advanced = randomUUID();
   const providerSecret = randomUUID();
@@ -1840,6 +1856,7 @@ const TOOL_APPROVAL_TABLES = [
 ] as const;
 
 const CONNECTOR_TABLES = [
+  "app.api_connector_versions",
   "app.connector_oauth_clients",
   "app.member_account_shares",
   "app.vault_items",
@@ -2303,6 +2320,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.assistant_import_files" ||
                   tbl === "app.connector_proposals" ||
                   tbl === "app.advanced_connection_waiters" ||
+                  tbl === "app.api_connector_drafts" ||
                   CONNECT_TABLES.includes(tbl as (typeof CONNECT_TABLES)[number]) ||
                   CONNECT_WORK_TABLES.includes(tbl as (typeof CONNECT_WORK_TABLES)[number]) ||
                   [
@@ -3556,7 +3574,116 @@ describe("tenant isolation (RLS)", () => {
     expect(unlinked).toEqual([{ card_message_id: null }]);
   });
 
-  it("Phase 07.4: the seven connector, keychain and template tables are org-scoped, forced, seeded, with the tenant policy (+ owner-only on keys)", async () => {
+  it("07.44 member and bot client credentials require an API pin and the current custody AAD", async () => {
+    const [api] = (
+      await migrator.query(
+        "select server_id,author_user_id from app.api_connector_versions where organization_id=$1",
+        [A],
+      )
+    ).rows;
+    const regular = (
+      await migrator.query(
+        "select id from app.mcp_servers where organization_id=$1 and transport='streamable-http' limit 1",
+        [A],
+      )
+    ).rows[0].id;
+    const bot = (await migrator.query("select id from app.agents where organization_id=$1 limit 1", [A]))
+      .rows[0].id;
+    const store = (server: string, custody: "member" | "bot", form: number) =>
+      inTenant(
+        A,
+        () =>
+          app.query(
+            `
+      insert into app.connector_accounts(organization_id,server_id,custody,method,audience_kind,owner_user_id,agent_id,label,label_key,aad_form,status,created_by)
+      values($1,$2,$3,'client_credentials',$4,$5,$6,'OAuth app','oauth app',$7,'needs_reconnect',$8) returning api_version_id`,
+            [
+              A,
+              server,
+              custody,
+              custody === "member" ? "owner" : "bot",
+              custody === "member" ? api.author_user_id : null,
+              custody === "bot" ? bot : null,
+              form,
+              api.author_user_id,
+            ],
+          ),
+        api.author_user_id,
+      );
+    for (const [custody, form] of [
+      ["member", 2],
+      ["bot", 5],
+    ] as const) {
+      expect((await store(api.server_id, custody, form)).rows[0].api_version_id).toBeTruthy();
+      await expect(store(regular, custody, form)).rejects.toThrow(/connector_accounts_custody_coherence_ck/);
+      await expect(store(api.server_id, custody, 1)).rejects.toThrow(
+        /connector_accounts_custody_coherence_ck/,
+      );
+    }
+  });
+
+  it("07.44 versions are immutable, tenant-scoped and pin API accounts to the newest version by default", async () => {
+    const [{ id, server_id, author_user_id }] = (
+      await migrator.query("select * from app.api_connector_versions where organization_id=$1", [A])
+    ).rows;
+    const read = () => app.query("select id from app.api_connector_versions where id=$1", [id]);
+    expect((await inTenant(B, read)).rowCount).toBe(0);
+    const insert = () =>
+      app.query(
+        "insert into app.api_connector_versions(organization_id,server_id,seq,definition,definition_sha256,origin,author_user_id) values ($1,$2,2,'{}',$3,'editor',$4) returning id",
+        [A, server_id, "b".repeat(64), author_user_id],
+      );
+    await expect(inTenant(B, insert)).rejects.toThrow(/row-level security/);
+    await expect(
+      inTenant(A, () => app.query("update app.api_connector_versions set definition='{}' where id=$1", [id])),
+    ).rejects.toMatchObject({ code: "23514", message: "API connector versions are immutable" });
+
+    const empty = (
+      await migrator.query(
+        "insert into app.mcp_servers(organization_id,name,safe_name,transport,url,auth_mode) values ($1,'No versions','m01543211','http-api','https://items.example','per_member_secret') returning id",
+        [A],
+      )
+    ).rows[0].id;
+    const account = (server: string, pin: string | null = null) =>
+      app.query(
+        "insert into app.connector_accounts(organization_id,server_id,custody,method,audience_kind,owner_user_id,label,label_key,aad_form,status,created_by,api_version_id) values ($1,$2,'member','secret','owner',$3,'Items','items',2,'needs_reconnect',$3,$4) returning id,api_version_id",
+        [A, server, author_user_id, pin],
+      );
+    const other = (
+      await migrator.query(
+        "select id from app.mcp_servers where organization_id=$1 and transport='streamable-http' limit 1",
+        [A],
+      )
+    ).rows[0].id;
+    await expect(inTenant(A, () => account(empty), author_user_id)).rejects.toThrow(
+      /requires an API version/,
+    );
+    await expect(inTenant(A, () => account(other, id), author_user_id)).rejects.toThrow(
+      /cannot pin an API version/,
+    );
+    await inTenant(
+      A,
+      async () => {
+        const latest = (await insert()).rows[0].id;
+        const [created] = (await account(server_id)).rows;
+        expect(created.api_version_id).toBe(latest);
+      },
+      author_user_id,
+    );
+    for (const change of [
+      "headers='[{}]'",
+      "url=null",
+      "sandbox_server='x'",
+      "auth_mode='org_secret'",
+      "auth_mode='inventory_public'",
+    ])
+      await expect(
+        inTenant(A, () => app.query(`update app.mcp_servers set ${change} where id=$1`, [empty])),
+      ).rejects.toThrow(/mcp_servers_api_ck/);
+    await migrator.query("delete from app.mcp_servers where id=$1", [empty]);
+  });
+
+  it("Phase 07.4: the connector, keychain and template tables are org-scoped, forced, seeded, with the tenant policy (+ owner-only on keys)", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     for (const tbl of CONNECTOR_TABLES) {
       // vault_items (personal keys, 07.4-07), their grants (07.4-14) and connector_accounts (member custody, 07.4-10 then
@@ -3857,7 +3984,9 @@ describe("tenant isolation (RLS)", () => {
       ).rejects.toThrow(
         tbl === "app.agent_template_versions"
           ? /agent template versions are immutable/
-          : /row-level security/,
+          : tbl === "app.api_connector_versions"
+            ? /API connector versions are immutable/
+            : /row-level security/,
       );
       const row = await migrator.query(
         `select row_to_json(t) as j from ${tbl} t where organization_id = $1 limit 1`,
@@ -5657,9 +5786,125 @@ describe("tenant isolation (RLS)", () => {
     ).rejects.toThrow(/row-level security/);
   });
 
-  it("Phase 07.27: skill tables are org-scoped, forced and seeded; personal and owner rows strict (D-04, D-06, D-15, D-38, D-46, D-59)", async () => {
+  it("07.44 stores the API draft outcome privately and only projects the update receipt", async () => {
+    const [row] = (
+      await migrator.query(
+        "select request_id,asker_user_id from app.connect_session_cards where organization_id=$1",
+        [A],
+      )
+    ).rows;
+    const params = [row.request_id];
+    await inTenant(
+      A,
+      async () => {
+        for (const outcome of ["has_api", "updated"]) {
+          expect(
+            (
+              await app.query("update app.connect_requests set outcome=$2 where id=$1", [
+                row.request_id,
+                outcome,
+              ])
+            ).rowCount,
+          ).toBe(1);
+        }
+        expect(
+          (
+            await app.query(
+              "update app.connect_session_cards set outcome='updated',change='update' where request_id=$1",
+              params,
+            )
+          ).rowCount,
+        ).toBe(1);
+      },
+      row.asker_user_id,
+    );
+    await expect(
+      inTenant(
+        A,
+        () => app.query("update app.connect_session_cards set outcome='has_api' where request_id=$1", params),
+        row.asker_user_id,
+      ),
+    ).rejects.toThrow(/connect_session_cards_outcome_ck/);
+  });
+
+  it("07.44 draft writes are owner-only and references never cross the tenant", async () => {
+    const [row] = (
+      await migrator.query("select * from app.api_connector_drafts where organization_id=$1", [A])
+    ).rows;
+    const { owner_user_id: owner, event_id: event, conversation_id: conversation } = row;
+    const [own] = (
+      await migrator.query("select server_id,id from app.api_connector_versions where organization_id=$1", [
+        A,
+      ])
+    ).rows;
+    const [other] = (
+      await migrator.query("select server_id,id from app.api_connector_versions where organization_id=$1", [
+        B,
+      ])
+    ).rows;
+    const request = (
+      await migrator.query("select id from app.connect_requests where organization_id=$1 limit 1", [B])
+    ).rows[0].id;
+    const create = (as: string | null, refs: { server?: string; version?: string; request?: string } = {}) =>
+      inTenant(
+        A,
+        () =>
+          app.query(
+            `insert into app.api_connector_drafts(organization_id,owner_user_id,event_id,conversation_id,payload,draft_sha256,source,outside_content,expires_at,server_id,base_version_id,connect_request_id)
+      values($1,$2,$3,$4,'{}',$5,'{"kind":"manual","host":null}',false,now()+interval '14 days',$6,$7,$8)`,
+            [
+              A,
+              owner,
+              event,
+              conversation,
+              "b".repeat(64),
+              refs.server ?? null,
+              refs.version ?? null,
+              refs.request ?? null,
+            ],
+          ),
+        as,
+      );
+    expect((await create(owner, { server: own.server_id, version: own.id })).rowCount).toBe(1);
+    await expect(create(owner, { request })).rejects.toMatchObject({
+      code: "23503",
+      constraint: "api_connector_drafts_request_fk",
+    });
+    await expect(create(owner, { server: other.server_id, version: other.id })).rejects.toMatchObject({
+      code: "23503",
+    });
+    await expect(create(owner, { server: own.server_id, version: other.id })).rejects.toMatchObject({
+      code: "23503",
+      constraint: "api_connector_drafts_version_fk",
+    });
+    const rename = (as: string | null) =>
+      inTenant(
+        A,
+        () => app.query("update app.api_connector_drafts set state='superseded' where id=$1", [row.id]),
+        as,
+      );
+    expect((await rename(owner)).rowCount).toBe(1);
+    for (const as of [null, randomUUID()]) {
+      expect((await rename(as)).rowCount).toBe(0);
+      await expect(create(as)).rejects.toThrow(/row-level security/);
+    }
+    await expect(
+      inTenant(
+        A,
+        () =>
+          app.query("update app.api_connector_drafts set owner_user_id=$1 where id=$2", [
+            randomUUID(),
+            row.id,
+          ]),
+        owner,
+      ),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.27 and 07.44: skills and private drafts are org-scoped, forced and seeded; personal and owner rows strict", async () => {
     const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
     const OWNER_PAIR = [
+      "app.api_connector_drafts",
       "app.skill_drafts",
       "app.skill_working_copies",
       "app.skill_working_files",
@@ -5689,7 +5934,7 @@ describe("tenant isolation (RLS)", () => {
         as,
       );
     expect(SKILL_TABLES).toHaveLength(16);
-    for (const tbl of SKILL_TABLES) {
+    for (const tbl of [...SKILL_TABLES, "app.api_connector_drafts"]) {
       const name = tbl.slice("app.".length);
       const expected = OWNER_PAIR.includes(tbl)
         ? [
@@ -5737,7 +5982,7 @@ describe("tenant isolation (RLS)", () => {
       }
       // Inside A: the strict tables are the member's alone (a user-less session and anyone else read 0); bundles and
       // compactions are read by the tenant.
-      const strict = SKILL_STRICT_TABLES.includes(tbl);
+      const strict = OWNER_PAIR.includes(tbl) || SKILL_STRICT_TABLES.includes(tbl);
       for (const as of [null, randomUUID()]) {
         expect(await count(A, tbl, as), `${tbl} in A as ${as ? "another person" : "user-less"}`).toBe(
           strict ? 0 : 1,

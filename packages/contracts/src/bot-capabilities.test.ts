@@ -5,11 +5,14 @@ import {
   AgentChannelToolCallRequest,
   AgentMentionEvent,
   AgentTaskEvent,
+  API_DRAFT_FLAGS,
+  API_DRAFT_TOOL_DESCRIPTION,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ASK_TOOL_DESCRIPTION,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  activityForTool,
   BACKGROUND_TOOLS,
   BOOTSTRAP_TOOL_NAMES,
   BOT_CONVERSATION_LIMITS,
@@ -82,6 +85,17 @@ import {
 } from "./index";
 import { MINI_APP_TOOL_NAMES } from "./mini-app-tools";
 
+it("offers a guarded drafting tool with untrusted results and a visible card action", () => {
+  expect(BUILTIN_TOOLS.apiDraft).toBe("ocw_api_draft");
+  expect(API_DRAFT_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: true });
+  expect(API_DRAFT_TOOL_DESCRIPTION.length).toBeLessThanOrEqual(1024);
+  for (const word of ["request", "ocw_connect", "has_api", "index", "include", "host", "path", "card"])
+    expect(API_DRAFT_TOOL_DESCRIPTION).toContain(word);
+  expect(DANGEROUS_TOOL_NAMES).not.toContain("ocw_api_draft");
+  expect(isDangerousToolName("ocw_api_draft")).toBe(false);
+  expect(isDangerousToolName("ocw_api_draft", "sandbox")).toBe(false);
+  expect(activityForTool("ocw_api_draft")).toEqual({ verb: "posted_card", target: "a connection draft" });
+});
 const expectedReserve = new Set([
   ...MINI_APP_TOOL_NAMES,
   ...BACKGROUND_TOOLS,
@@ -1189,10 +1203,10 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
-    // 07.27 (D-11): ocw_skill_draft keeps one more. 63 since 07.41 (D-01): ocw_connect and ocw_connections keep two.
+    // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(63);
+    expect(TURN_PLATFORM_RESERVE).toBe(64);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1624,7 +1638,7 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
 });
 
 describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
-  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then 07.41's two", () => {
+  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then the three connection tools", () => {
     expect(BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
       "ocw_profile_propose",
@@ -1633,6 +1647,7 @@ describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
       "ocw_skill_draft",
       "ocw_connect",
       "ocw_connections",
+      "ocw_api_draft",
     ]);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     expect(names.filter((n) => n === "ocw_skill_draft")).toHaveLength(1);
@@ -1730,18 +1745,18 @@ it("OCW-009 (ADR-0112): a turn's ordinary tool calls match the sandbox and brows
   expect(c.MAX_TOOL_CALLS_PER_TURN).toBe(40);
 });
 
-describe("07.41 connect by talking: two reserved bootstrap slots (D-01, T-07.41-07-04)", () => {
-  it("BOOTSTRAP_TOOL_NAMES ends with ocw_connect and ocw_connections; the reserve grows by exactly 2", () => {
+describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-01, T-07.41-07-04)", () => {
+  it("BOOTSTRAP_TOOL_NAMES ends with the connection tools and reserves one more for drafting", () => {
     expect(BUILTIN_TOOLS.connect).toBe("ocw_connect");
     expect(BUILTIN_TOOLS.connections).toBe("ocw_connections");
-    expect(BOOTSTRAP_TOOL_NAMES.slice(-2)).toEqual(["ocw_connect", "ocw_connections"]);
-    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(6);
-    // 61 before 07.41, so the catalog ceiling drops from 67 to 65 by design.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 63);
+    expect(BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
+    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(7);
+    // 61 before 07.41, plus two for connect and one for API drafting.
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 64);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
-    for (const name of ["ocw_connect", "ocw_connections"]) {
+    for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
       expect(
         names.filter((n) => n === name),
         name,

@@ -1,4 +1,4 @@
-import type { ToolGrant } from "@ocw/contracts";
+import { isApiConnector, type ToolGrant } from "@ocw/contracts";
 import {
   botToolGrants,
   cellPlugins,
@@ -43,6 +43,7 @@ export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
       personalAllowed: s.personalAllowed,
       trustedChaining: s.trustedChaining,
       authMode: s.authMode,
+      ...(isApiConnector(s.transport) ? { alwaysAskWrites: true } : {}),
       tools: serverTools
         .filter((t) => t.serverId === s.id)
         .map((t) => ({

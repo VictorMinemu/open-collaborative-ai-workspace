@@ -218,7 +218,7 @@ function findPackage(from: string, name: string): string | undefined {
   }
 }
 
-type ClosedPackage = "exceljs" | "pdfkit";
+type ClosedPackage = "exceljs" | "pdfkit" | "yaml";
 const locations = new Map<ClosedPackage, { url: string; readable: string[] }>();
 /**
  * Where an approved library is (resolved here: the child may read only its script and the folders of its dependency
@@ -272,7 +272,9 @@ type Options<T> = {
 type Outcome<T> = { ok: true; value: T } | { ok: false; code: "failed" | "timeout" | "too_large" | "busy" };
 
 /** Each parser owns a small FIFO. Transfer the slot directly to its next waiter, even on failure. */
-export function createBoundedReader(limits: Bounds & { concurrency: number; queue: number }) {
+export function createBoundedReader(
+  limits: Bounds & { concurrency: number; queue: number; library?: ClosedPackage; guard?: URL | null },
+) {
   let running = 0;
   const waiters: Array<() => void> = [];
   async function read<T>(opts: Options<T>): Promise<Outcome<T>> {
@@ -280,14 +282,16 @@ export function createBoundedReader(limits: Bounds & { concurrency: number; queu
     else if (waiters.length >= limits.queue) return { ok: false, code: "busy" };
     else await new Promise<void>((resolve) => waiters.push(resolve));
     try {
-      const lib = boundedDependency("exceljs");
+      const lib = boundedDependency(limits.library ?? "exceljs");
+      const guard =
+        limits.guard === undefined ? new URL("./workbook-guard.mjs", import.meta.url) : limits.guard;
       const caps = { ...limits, ...opts.caps };
       const result = await runBoundedChild(opts.script, opts.input, {
         ...caps,
         answerMaxBytes: caps.answerBytes,
         emptyAbortIsTooLarge: true,
         args: [lib.url, ...opts.args],
-        allowRead: [fileURLToPath(new URL("./workbook-guard.mjs", import.meta.url)), ...lib.readable],
+        allowRead: [...(guard ? [fileURLToPath(guard)] : []), ...lib.readable],
         ...(opts.onSpawn ? { onSpawn: opts.onSpawn } : {}),
       });
       if (result.kind !== "answer") return { ok: false, code: result.kind };

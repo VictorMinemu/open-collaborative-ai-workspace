@@ -7,7 +7,9 @@ import {
   type ConnectorAuthMode,
   type CreateMcpServerRequest,
   isAllowedInjectionHeader,
+  isApiConnector,
   isPerMemberMode,
+  isSandboxedStdio,
   McpAudienceImpact,
   type McpHeaderInput,
   McpHeaderName,
@@ -112,7 +114,8 @@ export function serverFormInitial(
   const p = server ? undefined : prefill;
   return {
     name: server?.name ?? p?.name ?? "",
-    transport: server?.transport ?? p?.transport ?? "streamable-http",
+    transport:
+      server && !isApiConnector(server.transport) ? server.transport : (p?.transport ?? "streamable-http"),
     url: server?.url ?? p?.url ?? "",
     authMode: server?.authMode ?? p?.authMode ?? "org_secret",
     memberHeader: server?.memberHeaderName ?? p?.memberHeaderName ?? "Authorization",
@@ -254,6 +257,7 @@ function ServerForm({
    */
   const [saved, setSaved] = useState<McpServer | null>(null);
   const base = saved ?? server;
+  const apiConnector = isApiConnector(base?.transport);
   const [audience, setAudience] = useState<McpServerAudience>(() => audienceDraft(server?.audience));
   const [accountChoice, setAccountChoice] = useState<ConnectorAccountChoice>(
     server?.accountChoice ?? "default",
@@ -309,7 +313,7 @@ function ServerForm({
   /** The credential-change confirmation (a mode switch or a new URL): whose accounts it deletes and the PATCH to send. */
   const [confirm, setConfirm] = useState<(CredentialConfirm & { body: UpdateMcpServerRequest }) | null>(null);
   const pending = checking || create.isPending || update.isPending || saveCredentials.isPending;
-  const sandboxed = transport === "sandboxed-stdio";
+  const sandboxed = isSandboxedStdio(transport);
   const serverLabel = name.trim() || "this server";
 
   /** Why a card can't be picked (it replaces the card's hint), or null. */
@@ -331,7 +335,7 @@ function ServerForm({
   function pickTransport(t: McpTransport) {
     setTransport(t);
     // Member accounts need a remote server: the stdio sandbox falls back to the organization secret.
-    if (t === "sandboxed-stdio") setAuthMode("org_secret");
+    if (isSandboxedStdio(t)) setAuthMode("org_secret");
   }
 
   function scopeList(): string[] {
@@ -356,6 +360,14 @@ function ServerForm({
   function validate(): Errors {
     const next: Errors = {};
     if (!name.trim()) next.name = "Give the server a name";
+    if (usesOAuthSignIn(authMode) && clientState === "edit") {
+      const c = typedClient();
+      if (c) {
+        if (!/^https?:\/\/\S+$/.test(c.issuer)) next.issuer = "Enter the issuer's URL";
+        if (!c.clientId) next.clientId = "Enter the client ID";
+      }
+    }
+    if (apiConnector) return next;
     if (!sandboxed && !url.trim()) next.url = "Enter the server's URL";
     if (sandboxed && !sandboxServer) next.sandboxServer = "Pick a vetted server";
     if (authMode === "per_member_secret") {
@@ -365,13 +377,6 @@ function ServerForm({
       else if (!isAllowedInjectionHeader(h)) next.memberHeader = `${h} can't carry a member's key`;
       if (!McpMemberHeaderPrefix.safeParse(memberPrefix).success) {
         next.memberPrefix = "The prefix can't contain line breaks";
-      }
-    }
-    if (usesOAuthSignIn(authMode) && clientState === "edit") {
-      const c = typedClient();
-      if (c) {
-        if (!/^https?:\/\/\S+$/.test(c.issuer)) next.issuer = "Enter the issuer's URL";
-        if (!c.clientId) next.clientId = "Enter the client ID";
       }
     }
     if (takesScopes(authMode) && scopeList().some((s) => s.length > 200)) {
@@ -444,6 +449,16 @@ function ServerForm({
       UpdateMcpServerRequest,
       "memberHeaderName" | "memberHeaderPrefix" | "oauthScopes" | "oauthClient" | "oauthUseCimd"
     > = {};
+    if (usesOAuthSignIn(authMode)) {
+      if (clientState === "edit") {
+        const c = typedClient();
+        if (c) out.oauthClient = c;
+      } else if (clientState === "removed") {
+        out.oauthClient = null;
+      }
+    }
+    // API definitions keep the reviewed URL, headers, auth scheme and scopes.
+    if (apiConnector) return out;
     if (authMode === "per_member_secret") {
       const h = memberHeader.trim();
       if (modeChanged || h !== saved.memberHeaderName) out.memberHeaderName = h;
@@ -458,12 +473,6 @@ function ServerForm({
       if (list.join(" ") !== (saved.oauthScopes ?? []).join(" ")) {
         out.oauthScopes = list.length === 0 ? null : list;
       }
-      if (clientState === "edit") {
-        const c = typedClient();
-        if (c) out.oauthClient = c;
-      } else if (clientState === "removed") {
-        out.oauthClient = null;
-      }
       if (useCimd !== (saved.oauthUseCimd ?? true)) out.oauthUseCimd = useCimd;
     }
     if (authMode === "org_client_credentials") {
@@ -477,7 +486,7 @@ function ServerForm({
 
   /** The credentials to send: a new server or client, a typed secret or Token URL; null = nothing changed. */
   function credentialsToSave(target: McpServer): ClientCredentialsInput | null {
-    if (authMode !== "org_client_credentials") return null;
+    if (apiConnector || authMode !== "org_client_credentials") return null;
     const stored = storedCredentials(target);
     const clientId = ccClientId.trim();
     const tokenEndpoint = ccTokenUrl.trim();
@@ -599,16 +608,18 @@ function ServerForm({
       }
 
       if (name.trim() !== base.name) body.name = name.trim();
-      if (!sandboxed && url.trim() !== (base.url ?? "")) body.url = url.trim();
-      if (sandboxed && sandboxServer !== base.sandboxServer) body.sandboxServer = sandboxServer;
-      const modeChanged = authMode !== base.authMode;
-      if (modeChanged) body.authMode = authMode;
-      if (rendersInCell(authMode)) {
-        const headersChanged =
-          headers.length !== base.headers.length ||
-          headers.some((h) => !h.stored || h.replace) ||
-          headers.some((h, i) => h.name.trim() !== base.headers[i]?.name);
-        if (headersChanged) body.headers = headerInputs();
+      const modeChanged = !apiConnector && authMode !== base.authMode;
+      if (!apiConnector) {
+        if (!sandboxed && url.trim() !== (base.url ?? "")) body.url = url.trim();
+        if (sandboxed && sandboxServer !== base.sandboxServer) body.sandboxServer = sandboxServer;
+        if (modeChanged) body.authMode = authMode;
+        if (rendersInCell(authMode)) {
+          const headersChanged =
+            headers.length !== base.headers.length ||
+            headers.some((h) => !h.stored || h.replace) ||
+            headers.some((h, i) => h.name.trim() !== base.headers[i]?.name);
+          if (headersChanged) body.headers = headerInputs();
+        }
       }
       Object.assign(body, updateConnectorFields(base, modeChanged));
       // Leaving a member or organization mode, or a new URL on a proxied server (07.14 review CR-01), deletes the saved
@@ -688,7 +699,7 @@ function ServerForm({
       ? authMode
       : null;
   const authTest =
-    testMode && !sandboxed ? (
+    testMode && !sandboxed && !apiConnector ? (
       <AuthTestPanel
         server={serverLabel}
         redirectUri={oauth.redirectUri}
@@ -731,107 +742,115 @@ function ServerForm({
           />
         </FormField>
 
-        <fieldset className="grid gap-2">
-          <legend className="mb-2 font-medium text-sm">Transport</legend>
-          <div className="grid gap-2 sm:grid-cols-3">
-            {TRANSPORTS.map((t) => {
-              const unavailable = t.value === "sandboxed-stdio" && !sandbox.available;
-              const selected = transport === t.value;
-              return (
-                <label
-                  key={t.value}
-                  className={cn(
-                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                    selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                    (unavailable || (editing && !selected)) && "cursor-not-allowed opacity-60",
-                  )}
-                  data-testid={`mcp-transport-${t.value}`}
+        {!apiConnector ? (
+          <>
+            <fieldset className="grid gap-2">
+              <legend className="mb-2 font-medium text-sm">Transport</legend>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {TRANSPORTS.map((t) => {
+                  const unavailable = isSandboxedStdio(t.value) && !sandbox.available;
+                  const selected = transport === t.value;
+                  return (
+                    <label
+                      key={t.value}
+                      className={cn(
+                        "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
+                        selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
+                        (unavailable || (editing && !selected)) && "cursor-not-allowed opacity-60",
+                      )}
+                      data-testid={`mcp-transport-${t.value}`}
+                    >
+                      <input
+                        type="radio"
+                        name="mcp-transport"
+                        value={t.value}
+                        checked={selected}
+                        disabled={unavailable || (editing && !selected)}
+                        onChange={() => pickTransport(t.value)}
+                        className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium text-[13px]">{t.label}</span>
+                        <span className="block text-[11.5px] text-muted-foreground leading-snug">
+                          {unavailable ? "Sandbox not configured" : t.hint}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {sandboxed ? (
+              <FormField id="mcp-sandbox" label="Vetted server" error={errors.sandboxServer}>
+                <Select
+                  items={sandbox.servers.map((s) => ({ value: s, label: s }))}
+                  value={sandboxServer}
+                  onValueChange={(v) => v && setSandboxServer(String(v))}
                 >
-                  <input
-                    type="radio"
-                    name="mcp-transport"
-                    value={t.value}
-                    checked={selected}
-                    disabled={unavailable || (editing && !selected)}
-                    onChange={() => pickTransport(t.value)}
-                    className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
+                  <SelectTrigger
+                    id="mcp-sandbox"
+                    aria-label="Vetted server"
+                    className="font-mono text-[13px]"
                   />
-                  <span className="min-w-0">
-                    <span className="block font-medium text-[13px]">{t.label}</span>
-                    <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                      {unavailable ? "Sandbox not configured" : t.hint}
-                    </span>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
+                  <SelectContent>
+                    {sandbox.servers.map((s) => (
+                      <SelectItem key={s} value={s} className="font-mono text-[13px]">
+                        {s}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
+            ) : (
+              <FormField
+                id="mcp-url"
+                label="URL"
+                error={errors.url}
+                hint="HTTPS, or http to an internal service name"
+              >
+                <Input
+                  id="mcp-url"
+                  type="url"
+                  inputMode="url"
+                  value={url}
+                  placeholder="https://mcp.example.com/mcp"
+                  onChange={(e) => {
+                    setUrl(e.target.value);
+                    setErrors((x) => ({ ...x, url: undefined, form: undefined }));
+                  }}
+                  aria-invalid={!!errors.url}
+                  aria-describedby={describedBy("mcp-url", errors.url, "x")}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className={cn("font-mono text-[13px]", TOUCH)}
+                  data-testid="mcp-url"
+                />
+              </FormField>
+            )}
 
-        {sandboxed ? (
-          <FormField id="mcp-sandbox" label="Vetted server" error={errors.sandboxServer}>
-            <Select
-              items={sandbox.servers.map((s) => ({ value: s, label: s }))}
-              value={sandboxServer}
-              onValueChange={(v) => v && setSandboxServer(String(v))}
-            >
-              <SelectTrigger id="mcp-sandbox" aria-label="Vetted server" className="font-mono text-[13px]" />
-              <SelectContent>
-                {sandbox.servers.map((s) => (
-                  <SelectItem key={s} value={s} className="font-mono text-[13px]">
-                    {s}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </FormField>
-        ) : (
-          <FormField
-            id="mcp-url"
-            label="URL"
-            error={errors.url}
-            hint="HTTPS, or http to an internal service name"
-          >
-            <Input
-              id="mcp-url"
-              type="url"
-              inputMode="url"
-              value={url}
-              placeholder="https://mcp.example.com/mcp"
-              onChange={(e) => {
-                setUrl(e.target.value);
-                setErrors((x) => ({ ...x, url: undefined, form: undefined }));
+            <AuthModeCards
+              value={authMode}
+              onChange={(mode) => {
+                setAuthMode(mode);
+                clearError(
+                  "memberHeader",
+                  "memberPrefix",
+                  "issuer",
+                  "clientId",
+                  "scopes",
+                  "ccClientId",
+                  "ccSecret",
+                  "ccTokenUrl",
+                  "formFix",
+                );
               }}
-              aria-invalid={!!errors.url}
-              aria-describedby={describedBy("mcp-url", errors.url, "x")}
-              autoComplete="off"
-              spellCheck={false}
-              className={cn("font-mono text-[13px]", TOUCH)}
-              data-testid="mcp-url"
+              disabledReason={disabledReason}
+              server={serverLabel}
+              oauthAvailable={oauth.oauthAvailable}
             />
-          </FormField>
-        )}
-
-        <AuthModeCards
-          value={authMode}
-          onChange={(mode) => {
-            setAuthMode(mode);
-            clearError(
-              "memberHeader",
-              "memberPrefix",
-              "issuer",
-              "clientId",
-              "scopes",
-              "ccClientId",
-              "ccSecret",
-              "ccTokenUrl",
-              "formFix",
-            );
-          }}
-          disabledReason={disabledReason}
-          server={serverLabel}
-          oauthAvailable={oauth.oauthAvailable}
-        />
+          </>
+        ) : null}
         <AudiencePicker
           name={serverLabel}
           value={audience}
@@ -866,7 +885,7 @@ function ServerForm({
         {usesOAuthSignIn(authMode) ? (
           <OAuthClientFields
             server={serverLabel}
-            oauth={oauth}
+            oauth={apiConnector ? { ...oauth, clientMetadataUrl: null } : oauth}
             test={authTest}
             useCimd={useCimd}
             onUseCimdChange={setUseCimd}
@@ -888,11 +907,11 @@ function ServerForm({
             }}
             onClientSecretChange={setClientSecret}
             errors={{ issuer: errors.issuer, clientId: errors.clientId }}
-            scopes={scopesField}
+            scopes={apiConnector ? null : scopesField}
           />
         ) : null}
 
-        {authMode === "org_client_credentials" ? (
+        {!apiConnector && authMode === "org_client_credentials" ? (
           <ClientCredentialsFields
             clientId={ccClientId}
             onClientIdChange={(value) => {
@@ -923,7 +942,7 @@ function ServerForm({
           />
         ) : null}
 
-        {authMode === "per_member_secret" ? (
+        {!apiConnector && authMode === "per_member_secret" ? (
           <MemberHeaderFields
             header={memberHeader}
             prefix={memberPrefix}
@@ -939,7 +958,7 @@ function ServerForm({
           />
         ) : null}
 
-        {rendersInCell(authMode) ? (
+        {!apiConnector && rendersInCell(authMode) ? (
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-sm">Headers</span>

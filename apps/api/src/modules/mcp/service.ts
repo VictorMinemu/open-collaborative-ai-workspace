@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   AgentChannelEventTypes,
   type AgentChannelMcpProbeResult,
+  ApiConnectorDefinition,
   accountMethodForMode,
   CELL_MODES,
   type CellMcpServer,
@@ -18,15 +19,18 @@ import {
   cellTopic,
   connectorOAuthUrls,
   isAllowedInjectionHeader,
+  isApiConnector,
   isDangerousToolName,
   isInventoryMode,
   isOrgCredentialMode,
   isPerMemberMode,
   isProviderHostedMode,
+  isSandboxedStdio,
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
   type McpHeaderInput,
   type McpServer,
+  mcpWireTransport,
   type OrgConnection,
   type OrgConnectionMethod,
   rendersInCell,
@@ -36,6 +40,7 @@ import {
 } from "@ocw/contracts";
 import {
   agents,
+  apiConnectorVersions,
   botToolGrants,
   connectorAccounts,
   connectorOAuthClients,
@@ -791,6 +796,12 @@ async function clearOrgAccounts(
 export async function requestProbe(core: Core, tx: Tx, serverId: string): Promise<string> {
   const { organizationId } = tenantOf(tx);
   const probeId = randomUUID();
+  const [stored] = await tx
+    .select({ transport: mcpServers.transport })
+    .from(mcpServers)
+    .where(eq(mcpServers.id, serverId))
+    .limit(1);
+  if (isApiConnector(stored?.transport)) return probeId;
   await tx
     .update(mcpServers)
     .set({ status: "probing", statusDetail: null, updatedAt: new Date().toISOString() })
@@ -1005,7 +1016,7 @@ export async function createMcpServer(
   const signIn = usesOAuthSignIn(mode);
   let url: string | null = null;
   let sandboxServer: string | null = null;
-  if (input.transport === "sandboxed-stdio") {
+  if (isSandboxedStdio(input.transport)) {
     if (proxied) throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
     if (input.url) throw badRequest("A sandboxed server has no URL", "url_not_allowed");
     sandboxServer = assertSandboxServer(core, input.sandboxServer);
@@ -1109,7 +1120,7 @@ export async function updateMcpServer(
   core: Core,
   tx: Tx,
   id: string,
-  input: UpdateMcpServerRequest,
+  input: UpdateMcpServerRequest & { transport?: ServerRow["transport"] | undefined },
   /**
    * 07.41 review HI-03: who decided an audience change. `admin` (every Settings route, an admin's connect): a member's
    * install it re-scopes becomes an admin's decision (`install_origin = 'admin'`), which the catalog rules honour as a
@@ -1119,6 +1130,40 @@ export async function updateMcpServer(
   opts: { decidedBy: "admin" | "creator" } = { decidedBy: "admin" },
 ): Promise<McpServer> {
   const row = await findServer(tx, id, true);
+  if (
+    isApiConnector(row.transport) &&
+    Object.keys(input).some(
+      (k) =>
+        ![
+          "oauthClient",
+          "name",
+          "orgEnabled",
+          "audience",
+          "accountChoice",
+          "personalAllowed",
+          "clearConnections",
+        ].includes(k),
+    )
+  )
+    throw conflict("Change the API definition instead", "api_connector_managed");
+  if (isApiConnector(row.transport) && input.oauthClient) {
+    const [latest] = await tx
+      .select({ definition: apiConnectorVersions.definition })
+      .from(apiConnectorVersions)
+      .where(eq(apiConnectorVersions.serverId, id))
+      .orderBy(desc(apiConnectorVersions.seq))
+      .limit(1);
+    const def = ApiConnectorDefinition.safeParse(latest?.definition);
+    const auth = def.data?.auth;
+    if (
+      auth?.kind !== "oauth_company_app" ||
+      auth.flow !== "authorization_code" ||
+      new URL(auth.tokenUrl).origin !== input.oauthClient.issuer
+    )
+      throw badRequest("The issuer must match the API sign-in provider", "issuer_changed");
+  }
+  if (input.transport !== undefined && input.transport !== row.transport)
+    throw conflict("Transport cannot change", "transport_fixed");
   const from = row.authMode;
   const to = input.authMode ?? from;
   const modeChanged = to !== from;
@@ -1143,8 +1188,7 @@ export async function updateMcpServer(
   const signIn = usesOAuthSignIn(to);
 
   // ---- the resulting mode's rules, against the stored server (the contract only sees the body)
-  if (proxied && row.transport === "sandboxed-stdio")
-    throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
+  if (proxied && isSandboxedStdio(row.transport)) throw badRequest(STDIO_PROXIED, "per_member_needs_remote");
   if (proxied && input.headers !== undefined && input.headers.length > 0) {
     throw badRequest(HEADERS_PROXIED, "headers_not_allowed");
   }
@@ -1158,7 +1202,7 @@ export async function updateMcpServer(
     throw badRequest("Only sign-in and client-credential connectors take scopes", "oauth_not_allowed");
   }
   // A proxied server's credentials were granted for its URL: a new URL is a credential change (07.14 review CR-01).
-  const urlChanged = input.url !== undefined && input.url !== row.url && row.transport !== "sandboxed-stdio";
+  const urlChanged = input.url !== undefined && input.url !== row.url && !isSandboxedStdio(row.transport);
   const credentialChange = modeChanged || (urlChanged && usesConnectorProxy(from));
   const what = modeChanged ? "switch the mode" : "change the URL";
   const reason: ClearReason = modeChanged ? "mode_changed" : "url_changed";
@@ -1197,8 +1241,7 @@ export async function updateMcpServer(
     changed.push("name");
   }
   if (input.url !== undefined) {
-    if (row.transport === "sandboxed-stdio")
-      throw badRequest("A sandboxed server has no URL", "url_not_allowed");
+    if (isSandboxedStdio(row.transport)) throw badRequest("A sandboxed server has no URL", "url_not_allowed");
     const url = assertUrl(input.url);
     if (url !== row.url) {
       patch.url = url;
@@ -1206,7 +1249,7 @@ export async function updateMcpServer(
     }
   }
   if (input.sandboxServer !== undefined) {
-    if (row.transport !== "sandboxed-stdio") {
+    if (!isSandboxedStdio(row.transport)) {
       throw badRequest("Only sandboxed stdio servers name a sandbox server", "sandbox_server_not_allowed");
     }
     const server = assertSandboxServer(core, input.sandboxServer);
@@ -1404,6 +1447,8 @@ export async function deleteMcpServer(
  */
 export async function probeMcpServer(core: Core, tx: Tx, id: string): Promise<McpServer> {
   const row = await findServer(tx, id);
+  if (isApiConnector(row.transport))
+    throw conflict("API tools come from the saved version", "api_connector_managed");
   if (isPerMemberMode(row.authMode) || isProviderHostedMode(row.authMode)) {
     throw conflict("A member connector is probed with a member's own account", "member_connector");
   }
@@ -1483,7 +1528,8 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
   const out: CellMcpServer[] = [];
   for (const s of rows) {
     let url: string;
-    if (s.transport === "sandboxed-stdio") {
+    if (isApiConnector(s.transport)) continue;
+    if (isSandboxedStdio(s.transport)) {
       // The sidecar went away or no longer bakes this server: nothing to connect to.
       if (!sandbox || !s.sandboxServer || !core.env.OCW_MCP_SANDBOX_SERVERS.includes(s.sandboxServer))
         continue;
@@ -1507,7 +1553,7 @@ export async function cellMcpServers(core: Core, tx: Tx): Promise<CellMcpServer[
     out.push({
       id: s.id,
       safeName: s.safeName,
-      transport: s.transport === "sse" ? "sse" : "streamable-http",
+      transport: mcpWireTransport(s.transport) ?? "streamable-http",
       url,
       headers,
       tools,

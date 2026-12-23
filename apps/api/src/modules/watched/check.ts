@@ -1,6 +1,7 @@
 import {
   isOrgCredentialMode,
   isPerMemberMode,
+  mcpWireTransport,
   projectFields,
   rendersInCell,
   type WatchedCheckSource,
@@ -82,9 +83,11 @@ const fail = (status: ReadFailure["status"], code: string): ReadFailure => ({
 });
 
 function targetOf(server: ServerRow) {
+  const wire = mcpWireTransport(server.transport);
+  if (!wire) return null;
   return {
     url: server.url ?? "",
-    transport: server.transport === "sse" ? ("sse" as const) : ("streamable-http" as const),
+    transport: wire,
   };
 }
 
@@ -188,6 +191,7 @@ export async function callWith(
   if (denied) return denied;
   const call = { name: p.tool, arguments: p.arguments };
   const target = targetOf(p.server);
+  if (!target) return fail("error", "connector_error");
   const egress = egressFor(core.env);
   const run = (auth: McpAuth, redact: readonly string[]) =>
     callTool(egress, target, auth, call, { timeoutMs: p.timeoutMs ?? READ_TIMEOUT_MS, redact });

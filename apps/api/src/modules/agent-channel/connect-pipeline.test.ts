@@ -236,9 +236,9 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     expect(out).toEqual({ stop: "not_available_here" });
   });
 
-  it("a REST-only directory entry with nothing on the public list answers has_api_not_yet; a list row still wins", () => {
+  it("a REST-only directory entry with nothing on the public list answers has_api; a list row still wins", () => {
     expect(findStation({ words: "Holded API", catalog: [], mirror: [] })).toEqual({
-      stop: "has_api_not_yet",
+      stop: "has_api",
     });
     expect(
       findStation({
@@ -265,7 +265,7 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     });
   });
 
-  it("even one public-list row is a choice the person confirms, never a pick; nothing at all answers not_found", () => {
+  it("even one public-list row is a choice the person confirms, never a pick; nothing at all answers has_api", () => {
     expect(
       findStation({
         words: "Tasks",
@@ -284,7 +284,7 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
       ],
     });
     expect(findStation({ words: "Nonexistent Service", catalog: [], mirror: [] })).toEqual({
-      stop: "not_found",
+      stop: "has_api",
     });
   });
 
@@ -311,7 +311,7 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
         catalog: [],
         mirror: [hit("io.github.zzz/unrelated", { title: "Something else" })],
       }),
-    ).toEqual({ stop: "not_found" });
+    ).toEqual({ stop: "has_api" });
   });
 
   it("a generic last part ('mcp', 'server') reads the publisher's name", () => {
@@ -799,7 +799,7 @@ describe("a template's host pattern (07.41-15 review E)", () => {
       catalog: [],
       mirror: [hit("io.github.x/foo", { host: "{tasks}.x.example", templated: true, urlKey: null })],
     });
-    expect(out).toEqual({ stop: "not_found" });
+    expect(out).toEqual({ stop: "has_api" });
   });
 
   it("the candidate carries the whole host pattern the card shows", () => {

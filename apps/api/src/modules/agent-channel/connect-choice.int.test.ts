@@ -791,3 +791,21 @@ describe("the commit starts the sign-in only when the sign-in card has nothing n
     expect(await requestRow(row.id)).toMatchObject({ widget: "sign_in", state: "pending", change: null });
   });
 });
+
+it("resumes the agent with the API draft request after an admin chooses Just me, exactly once", async () => {
+  const row = await cardOf(await victorTurn(), { service: "Warehouse Custom" }, "choice");
+  const pick = [optionOf(row, { kind: "audience", audience: { kind: "owner" } })];
+  expect((await choose(f.s.victor, row, pick)).status).toBe(200);
+  expect(await requestRow(row.id)).toMatchObject({
+    state: "done",
+    outcome: "has_api",
+    audience: { kind: "owner" },
+    card_message_id: row.card_message_id,
+  });
+  expect((await choose(f.s.victor, row, pick)).status).toBe(409);
+  const events = await cardActionsOf(row.card_message_id);
+  expect(events).toHaveLength(1);
+  expect(events[0]?.payload.message.text).toContain("ocw_api_draft");
+  expect(events[0]?.payload.message.text).toContain(row.id);
+  expect(events[0]?.payload.cardAction.connected).toBeUndefined();
+});

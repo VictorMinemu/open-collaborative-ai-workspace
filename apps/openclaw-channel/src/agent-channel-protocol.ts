@@ -3090,6 +3090,8 @@ export const ConnectOutcome = z.enum([
   "already_connected",
   "not_found",
   "has_api_not_yet",
+  "registry_off_ask_admin",
+  "has_api",
   "advanced_not_yet",
   "not_available_here",
   "needs_workspace",
@@ -3148,10 +3150,19 @@ const connectRefusalAnswer = z.object({
 });
 
 /** Contracts `AgentChannelConnectResponse`: one closed outcome plus labels, or a refusal. */
-export const AgentChannelConnectResponse = z.discriminatedUnion("ok", [
+export const AgentChannelConnectResponse = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    outcome: z.literal("has_api"),
+    requestId: z.uuid(),
+    sentence: z.string().min(1).max(300),
+    service: z.never().optional(),
+    label: z.never().optional(),
+    card: z.never().optional(),
+  }),
   z.object({
     ok: z.literal(true),
-    outcome: ConnectOutcome,
+    outcome: ConnectOutcome.exclude(["has_api"]),
     service: connectAnswerService,
     label: connectAnswerLabel,
     card: ConnectWidget.optional(),
@@ -3164,7 +3175,7 @@ export type AgentChannelConnectResponse = z.infer<typeof AgentChannelConnectResp
 export const AgentChannelConnectionsResponse = z.discriminatedUnion("ok", [
   z.object({
     ok: z.literal(true),
-    outcome: ConnectOutcome,
+    outcome: ConnectOutcome.refine((outcome) => outcome !== "has_api"),
     service: connectAnswerService,
     label: connectAnswerLabel,
     card: ConnectWidget.optional(),
@@ -3185,6 +3196,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
     already_connected: "{service} is already connected.",
     not_found: "I couldn't find a service called {service}.",
+    has_api: "Use ocw_api_draft with this request id to draft a connection from the service's documentation.",
+    registry_off_ask_admin: "Ask an admin to add this service for your company.",
     has_api_not_yet: "{service} can't be connected by chat yet.",
     advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
     not_available_here: "{service} can't be connected by chat here. An admin can help.",
@@ -3207,6 +3220,9 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
     already_connected: "{service} ya está conectado.",
     not_found: "No encontré ningún servicio llamado {service}.",
+    has_api:
+      "Usa ocw_api_draft con este id de solicitud para preparar una conexión a partir de la documentación del servicio.",
+    registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
     has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
     advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",
     not_available_here: "{service} no se puede conectar desde el chat aquí. Un administrador puede ayudar.",
@@ -6188,3 +6204,234 @@ export const DelegateResult = z.discriminatedUnion("status", [
   }),
 ]);
 export type DelegateResult = z.infer<typeof DelegateResult>;
+
+/** 07.44 D-02. Cell mirror of api-connector-draft.ts. The API owns semantic validation and authorization. */
+function draftBytes(value: unknown) {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+const draftFixed = z
+  .array(z.strictObject({ name: z.string().max(64), value: z.string().max(256) }))
+  .max(8)
+  .default([]);
+const currentDefinition = z
+  .strictObject({
+    format: z.literal("ocw.api-connector/1"),
+    name: z.string().min(1).max(80),
+    baseUrl: z.string().max(2048),
+    auth: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("api_key_header"),
+        header: z.string().max(64),
+        prefix: z.string().max(32).optional(),
+      }),
+      z.strictObject({ kind: z.literal("api_key_query"), param: z.string().max(64) }),
+      z.strictObject({ kind: z.literal("bearer") }),
+      z.strictObject({ kind: z.literal("basic") }),
+      z.strictObject({
+        kind: z.literal("oauth_company_app"),
+        flow: z.enum(["authorization_code", "client_credentials"]),
+        authorizationUrl: z.string().max(2048).optional(),
+        tokenUrl: z.string().max(2048),
+        scopes: z.array(z.string().max(200)).max(32).default([]),
+      }),
+    ]),
+    fixedHeaders: draftFixed,
+    fixedQuery: draftFixed,
+    keyCheck: z.string().max(48).optional(),
+    tools: z
+      .array(
+        z
+          .strictObject({
+            name: z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u),
+            title: z.string().min(1).max(120).optional(),
+            description: z.string().min(1).max(1024),
+            method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+            pathTemplate: z.string().min(1).max(512),
+            query: z.array(z.string().max(64)).max(32).default([]),
+            body: z.array(z.string().max(64)).max(32).default([]),
+            inputSchema: z.strictObject({
+              type: z.literal("object"),
+              description: z.string().max(1024).optional(),
+              properties: z.record(z.string(), z.record(z.string(), z.unknown())),
+              required: z.array(z.string()).default([]),
+              additionalProperties: z.literal(false).default(false),
+            }),
+            readOnly: z.boolean(),
+          })
+          .refine((t) => t.method === "GET" || !t.readOnly),
+      )
+      .min(1)
+      .max(64),
+  })
+  .refine((v) => draftBytes(v) <= 65536);
+export const API_DRAFT_LIMITS = {
+  stagedPerTurn: 1,
+  perDay: 10,
+  indexCallsPerTurn: 3,
+  indexRows: 500,
+  indexBytes: 32768,
+  include: 64,
+  specBytes: 4194304,
+  specMs: 20000,
+  draftTtlDays: 14,
+} as const;
+const draftText = (max: number, min = 1) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine((s) => !/\p{Cc}/u.test(s));
+const draftHost = z
+  .string()
+  .min(1)
+  .max(253)
+  .refine((s) => s.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)));
+const specUrl = draftText(2048).refine((s) => {
+  const url = URL.parse(s);
+  return (
+    !!url &&
+    /^https?:\/\/[^/]/iu.test(s) &&
+    !/[#\\\s]/u.test(s) &&
+    !url.username &&
+    !url.password &&
+    !s.split("/")[2]?.includes("@")
+  );
+});
+const operationKey = draftText(600).refine((s) => /^[A-Z]+ \/\S*$/u.test(s));
+export const apiOperationKey = (method: string, path: string) =>
+  operationKey.parse(method.toUpperCase() + " " + path);
+const selection = z
+  .strictObject({
+    kind: z.literal("openapi"),
+    mode: z.literal("include"),
+    url: specUrl,
+    include: z.array(operationKey).min(1).max(API_DRAFT_LIMITS.include),
+    names: z.record(operationKey, z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u)).optional(),
+    descriptions: z.record(operationKey, draftText(1024)).optional(),
+    keyCheck: operationKey.optional(),
+    title: draftText(120).optional(),
+  })
+  .refine((v) => {
+    const selected = new Set(v.include);
+    return (
+      selected.size === v.include.length &&
+      (!v.keyCheck || selected.has(v.keyCheck)) &&
+      [...Object.keys(v.names ?? {}), ...Object.keys(v.descriptions ?? {})].every((k) => selected.has(k))
+    );
+  });
+const inlineDefinition = z.unknown().refine((v) => {
+  const bytes = draftBytes(v);
+  return bytes > 0 && bytes <= 65536;
+});
+export const ApiDraftSource = z.union([
+  z.strictObject({
+    kind: z.literal("openapi"),
+    mode: z.literal("index"),
+    url: specUrl,
+    filter: draftText(100, 0).optional(),
+  }),
+  selection,
+  z.strictObject({ kind: z.literal("definition"), definition: inlineDefinition }),
+  z.strictObject({ kind: z.literal("current") }),
+]);
+export type ApiDraftSource = z.infer<typeof ApiDraftSource>;
+export const AgentChannelApiDraft = z
+  .strictObject({
+    eventId: z.uuid(),
+    agentId: z.uuid(),
+    request: z.uuid().optional(),
+    connector: z.string().regex(CONNECTOR_SAFE_NAME).optional(),
+    source: ApiDraftSource,
+    language: z.enum(["en", "es"]).optional(),
+  })
+  .refine(
+    (v) => Boolean(v.request) !== Boolean(v.connector) && (v.source.kind !== "current" || !!v.connector),
+  );
+export type AgentChannelApiDraft = z.infer<typeof AgentChannelApiDraft>;
+export const ApiDraftRefusal = z.enum([
+  "request_not_found",
+  "not_editor",
+  "api_draft_turn_limit",
+  "api_draft_daily_limit",
+  "api_definition_invalid",
+  "api_definition_refused",
+  "spec_unreachable",
+  "spec_too_large",
+  "unsupported_spec",
+  "unsupported_auth",
+  "spec_invalid",
+  "parser_busy",
+  "edit_conflict",
+  "not_in_turn",
+]);
+export type ApiDraftRefusal = z.infer<typeof ApiDraftRefusal>;
+export const API_DRAFT_REFUSAL_SENTENCES = {
+  request_not_found: "Ask the person to start a new connection request.",
+  not_editor: "You cannot edit this connection.",
+  api_draft_turn_limit: "Wait for the next turn before drafting again.",
+  api_draft_daily_limit: "You have reached today's limit for connection drafts.",
+  api_definition_invalid: "Correct the listed fields before drafting again.",
+  api_definition_refused: "The draft failed a safety check. Remove secrets and check the service address.",
+  spec_unreachable: "The document was unreachable. Ask for its final public address.",
+  spec_too_large: "Ask for a smaller document.",
+  unsupported_spec: "Ask for an OpenAPI 3 document or read the service documentation.",
+  unsupported_auth: "This sign-in method is unavailable.",
+  spec_invalid: "The document is invalid. Ask for a corrected document.",
+  parser_busy: "The document reader is busy. Try again later.",
+  edit_conflict: "The connection changed. Read the current version and try again.",
+  not_in_turn: "Drafting a connection is unavailable on this turn.",
+} as const satisfies Record<ApiDraftRefusal, string>;
+export const ApiOperation = z.strictObject({
+  key: operationKey,
+  summary: draftText(200, 0),
+  readOnlyCandidate: z.boolean(),
+});
+export type ApiOperation = z.infer<typeof ApiOperation>;
+const draftCode = z.string().regex(/^[a-z0-9_]{1,80}$/u);
+const ApiScanWarningCode = z.enum([
+  "invisible_unicode",
+  "instruction_override",
+  "encoded_blob",
+  "get_looks_like_write",
+]);
+const draftWarnings = z.array(ApiScanWarningCode).max(256);
+export const AgentChannelApiDraftResponse = z.discriminatedUnion("status", [
+  z
+    .strictObject({
+      status: z.literal("index"),
+      operations: z.array(ApiOperation).max(API_DRAFT_LIMITS.indexRows),
+      total: z.int().nonnegative(),
+      truncated: z.boolean(),
+    })
+    .refine((v) => draftBytes(v) <= API_DRAFT_LIMITS.indexBytes),
+  z.strictObject({
+    status: z.literal("card_posted"),
+    draftId: z.uuid(),
+    tools: z.int().min(1).max(64),
+    warnings: draftWarnings,
+  }),
+  z.strictObject({ status: z.literal("same_draft"), draftId: z.uuid() }),
+  z.strictObject({
+    status: z.literal("current"),
+    definition: currentDefinition,
+    seq: z.int().positive(),
+  }),
+  z
+    .strictObject({
+      status: z.literal("refused"),
+      code: ApiDraftRefusal,
+      sentence: draftText(300),
+      issues: z
+        .array(z.strictObject({ path: draftText(512, 0), code: draftCode }))
+        .max(64)
+        .optional(),
+      codes: z.array(draftCode).max(256).optional(),
+      redirectHost: draftHost.optional(),
+    })
+    .refine((r) => !r.redirectHost || r.code === "spec_unreachable"),
+]);
+export type AgentChannelApiDraftResponse = z.infer<typeof AgentChannelApiDraftResponse>;

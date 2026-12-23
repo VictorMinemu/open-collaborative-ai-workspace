@@ -685,15 +685,23 @@ describe("keys, templates, choices and plain stops", () => {
     expect(JSON.stringify(row)).not.toContain("Ignore all previous instructions");
   });
 
-  it("a service on no list answers not_found", async () => {
+  it("a service on no list opens a request for drafting without a card or server", async () => {
     const ev = await f.turnOf(f.ana, f.novaDm, f.novaId);
     const before = await world();
-    expect((await connect(ev, { service: "Nonexistent Service" })).body).toEqual({
+    const response = await connect(ev, { service: "Nonexistent Service" });
+    expect(response.body).toEqual({
       ok: true,
-      outcome: "not_found",
-      service: "Nonexistent Service",
+      outcome: "has_api",
+      requestId: expect.any(String),
+      sentence: expect.stringContaining("ocw_api_draft"),
     });
-    expect(await world()).toEqual(before);
+    expect(await lastRequest()).toMatchObject({
+      id: response.body?.requestId,
+      asker_user_id: f.anaId,
+      state: "idle",
+      outcome: "has_api",
+    });
+    expect(await world()).toEqual({ ...before, requests: before.requests + 1 });
   });
 });
 

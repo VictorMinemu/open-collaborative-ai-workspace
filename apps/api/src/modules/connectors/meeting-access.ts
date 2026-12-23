@@ -2,6 +2,7 @@ import {
   canonicalJson,
   isApprovableTool,
   isPerMemberMode,
+  isStreamableMcp,
   MeetingAccount,
   type MeetingSource,
 } from "@ocw/contracts";
@@ -107,7 +108,7 @@ export async function meetingAccess(
     if (binding && version !== binding.version) continue;
     const allowed = new Set<MeetingMethod>(),
       required = new Set<MeetingMethod>();
-    if (row.transport === "streamable-http" && row.ready === "ready") {
+    if (isStreamableMcp(row.transport) && row.ready === "ready") {
       for (const tool of candidates) {
         const name = meetingTool(tool.name);
         if (!name || !pinnedTool(tool, name) || !isApprovableTool(tool.openclawName)) continue;

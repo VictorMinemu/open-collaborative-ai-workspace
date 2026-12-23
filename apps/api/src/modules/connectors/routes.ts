@@ -5,6 +5,7 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   IdParams,
+  isApiConnector,
   isOrgCredentialMode,
   isProviderHostedMode,
   McpServer,
@@ -33,6 +34,9 @@ import { pickAccount } from "./account-choice";
 import { accountCandidates } from "./account-store";
 import { registerAccountRoutes } from "./accounts";
 import { advancedLimit } from "./advanced/key-routes";
+import { apiFlowCurrent, apiMemberTargetCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
 import { type BotSignInCard, botSignInFailed, completeBotSignIn, connectBotFailureOf } from "./bot-accounts";
 import { clientMetadataDocument } from "./client-metadata";
 import { answerConnectCard as answerCard, connectFailureOf } from "./connect-api";
@@ -104,7 +108,9 @@ function oauthStatusOf(core: Core, server: ServerRow): MemberConnector["oauthSta
 
 function memberConnectorOf(core: Core, server: ServerRow, row: MemberAccountView | null): MemberConnector {
   const key = server.authMode === "per_member_secret";
+  const api = isApiConnector(server.transport);
   return {
+    ...(api ? { api: true as const } : {}),
     serverId: server.id,
     name: server.name,
     safeName: server.safeName,
@@ -114,8 +120,8 @@ function memberConnectorOf(core: Core, server: ServerRow, row: MemberAccountView
     lastUsedAt: row?.lastUsedAt ? new Date(row.lastUsedAt).toISOString() : null,
     scopes: row?.status === "connected" ? row.scopes : [],
     oauthStatus: oauthStatusOf(core, server),
-    secretHeaderName: key ? (server.memberHeaderName ?? "Authorization") : null,
-    secretHeaderPrefix: key ? (server.memberHeaderPrefix ?? null) : null,
+    secretHeaderName: key && !api ? (server.memberHeaderName ?? "Authorization") : null,
+    secretHeaderPrefix: key && !api ? (server.memberHeaderPrefix ?? null) : null,
     accountLabel: !key && row?.status === "connected" ? (row.accountLabel ?? null) : null,
     reconnectReason: row?.status === "needs_reconnect" ? reconnectReasonOf(row.lastError) : null,
   };
@@ -181,6 +187,8 @@ async function retryHostedProbe(
 async function serverIn(tx: Tx, id: string, mode?: ServerRow["authMode"], lock = false): Promise<ServerRow> {
   const server = await perMemberServer(tx, id, lock);
   if (!server || (mode && !(await mcpServerUsable(tx, id, tenantOf(tx).userId ?? "")))) throw missing();
+  if (mode && isApiConnector(server.transport))
+    throw conflict("Use the API connection card", "api_connector_managed");
   if (mode && server.authMode !== mode) {
     throw conflict(
       mode === "per_member_secret"
@@ -460,6 +468,8 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
         if (
           server?.authMode !== "per_member_oauth" ||
           server.url !== f.discovered.serverUrl ||
+          !(await apiFlowCurrent(tx, core, f, server)) ||
+          !(await apiMemberTargetCurrent(tx, f)) ||
           !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
           !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
             .allowed
@@ -470,7 +480,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       });
       if (!prepared) return memberFailed("flow_expired");
       const { d, client } = flowAuth(f, prepared.clientSecret);
-      const egress = egressFor(core.env);
+      const egress = f.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
       let bundle: TokenBundle;
       try {
         bundle = await exchangeCode(egress, d, client, {
@@ -497,9 +507,11 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           if (
             server?.authMode !== "per_member_oauth" ||
             server.url !== f.discovered.serverUrl ||
+            !(await apiFlowCurrent(tx, core, f, server)) ||
             !(await mcpServerUsable(tx, f.serverId, f.userId)) ||
             !(await perms.decide(tx, { kind: "user", userId: f.userId }, "connector.connect", orgResource()))
-              .allowed
+              .allowed ||
+            !(await apiMemberTargetCurrent(tx, f, true))
           )
             return "gone";
           const row = await storeConnection(tx, core, {
@@ -508,6 +520,8 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
             bundle: oauthBundleOf(bundle),
             ...(f.account ? { account: f.account } : {}),
           });
+          if (f.apiVersionId)
+            await pinAccountVersion(tx, { accountId: row.id, versionId: f.apiVersionId }, core);
           if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
             await setOAuthStatus(tx, server.id, null);
           }
@@ -528,7 +542,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
             .where(eq(mcpServerTools.serverId, f.serverId))
             .limit(1);
           return {
-            needsProbe: tool === undefined,
+            needsProbe: !f.apiVersionId && tool === undefined,
             accountId: row.id,
             accountVersion: accountVersionOf(row),
             providerLabel: row.accountLabel ?? null,
@@ -702,6 +716,8 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       const server = await core.db.withTenant(tenant(req), async (tx) => {
         const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, req.params.id)).limit(1);
         if (!row || !usesConnectorProxy(row.authMode)) throw missing();
+        if (isApiConnector(row.transport))
+          throw conflict("API tools come from the saved version", "api_connector_managed");
         if (isProviderHostedMode(row.authMode) && !(await perms.can(req, tx, "connector.connect")))
           throw missing();
         return row;

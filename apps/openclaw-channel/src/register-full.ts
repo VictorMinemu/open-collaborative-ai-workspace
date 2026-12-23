@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import type { AgentChannelClient } from "./api-client.js";
+import { registerApiDraftTool } from "./api-draft-tool.js";
 import { registerAskTool } from "./ask-tool.js";
 import { registerAttachmentTools } from "./attachment-tool.js";
 import { registerAutomationTool } from "./automation-tool.js";
@@ -103,6 +104,7 @@ export function registerFull(
   // 07.41 (D-01, ADR-0115 §2): any bot connects a service the person names, or shows and changes who uses it, through
   // a card the person taps. Thin callers: the API runs the fixed pipeline and decides each call.
   registerConnectTools(api, { guard, client });
+  registerApiDraftTool(api, { guard, client });
   registerDelegationTool(api, { guard, client });
   registerMiniAppTools(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.

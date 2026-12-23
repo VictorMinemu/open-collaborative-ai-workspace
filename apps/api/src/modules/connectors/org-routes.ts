@@ -27,6 +27,9 @@ import {
 import { orgResource, type PermissionService } from "../organization";
 import { decideAccountAudience } from "./account-rights";
 import { assertSharedLabelFree, createSharedAccountVersioned } from "./account-store";
+import { apiFlowCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
 import { answerConnectCard, connectOrgFailureOf, lockMcpServer, widenServerAudience } from "./connect-api";
 import {
   ccBundleFrom,
@@ -617,6 +620,7 @@ export async function completeOrgSignIn(
  * free among the server's shared accounts. `denied` = their rights changed; `gone` = the server or the name did.
  */
 async function sharedSignInHolds(
+  core: Core,
   tx: Tx,
   perms: PermissionService,
   flow: FlowRecord,
@@ -626,7 +630,8 @@ async function sharedSignInHolds(
   if (
     !server ||
     accountMethodForMode(server.authMode) !== "oauth" ||
-    server.url !== flow.discovered.serverUrl
+    server.url !== flow.discovered.serverUrl ||
+    !(await apiFlowCurrent(tx, core, flow, server))
   )
     return "gone";
   const user = { kind: "user" as const, userId: shared.createdBy };
@@ -680,7 +685,7 @@ async function completeSharedSignIn(
   };
   const prepared = await core.db
     .withTenant(ctx, async (tx) => {
-      const holds = await sharedSignInHolds(tx, perms, flow, shared);
+      const holds = await sharedSignInHolds(core, tx, perms, flow, shared);
       if (holds !== "ok") return holds;
       return {
         clientSecret: await clientSecretFor(
@@ -706,7 +711,7 @@ async function completeSharedSignIn(
   if (!q.code) return failed("token_exchange_failed");
   if (prepared === "gone") return failed("flow_expired");
   const { d, client } = flowAuth(flow, prepared.clientSecret);
-  const egress = egressFor(core.env);
+  const egress = flow.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
   let bundle: TokenBundle;
   try {
     bundle = await exchangeCode(egress, d, client, {
@@ -730,7 +735,7 @@ async function completeSharedSignIn(
       // audience and its widening are read and written under one lock (an admin's concurrent change is waited for).
       if (flow.connect && !(await lockMcpServer(tx, flow.serverId))) return "gone";
       // Decided again where it is sealed: a rule or membership that changed during the code exchange wins.
-      const holds = await sharedSignInHolds(tx, perms, flow, shared);
+      const holds = await sharedSignInHolds(core, tx, perms, flow, shared);
       if (holds !== "ok") return holds;
       // 07.41-18 review: the server opens (exactly as the card stated) only here, with the account in the same
       // transaction, so a cancelled or failed sign-in never leaves it widened. A Settings sign-in never widens it.
@@ -753,13 +758,15 @@ async function completeSharedSignIn(
         createdBy: shared.createdBy,
         checkedUrl: flow.discovered.serverUrl,
       });
+      if (flow.apiVersionId)
+        await pinAccountVersion(tx, { accountId: account.id, versionId: flow.apiVersionId }, core);
       const [tool] = await tx
         .select({ name: mcpServerTools.name })
         .from(mcpServerTools)
         .where(eq(mcpServerTools.serverId, flow.serverId))
         .limit(1);
       return {
-        needsProbe: !tool,
+        needsProbe: !flow.apiVersionId && !tool,
         accountId: account.id,
         accountVersion: version,
         accountLabel: account.accountLabel,

@@ -34,7 +34,14 @@ import { accountInAudience } from "../connectors";
 import { loadPrincipalFacts } from "../organization";
 import { type AdaptiveReservation, prepareAdaptiveReservation } from "./adaptive-claims";
 import { adaptiveReviewForCall } from "./adaptive-review";
-import { type FrozenReview, freezeReview, lockPolicySnapshot, prepareReview, reviewMarker } from "./binding";
+import {
+  apiApprovalVersion,
+  type FrozenReview,
+  freezeReview,
+  lockPolicySnapshot,
+  prepareReview,
+  reviewMarker,
+} from "./binding";
 import { findConsent, mayUseFirstGrant } from "./consents";
 import { callAuthority, mayRemember, personalRuleFor } from "./eligibility";
 import type { FolderApprovalPort } from "./folder";
@@ -299,6 +306,11 @@ async function evaluateApproval(
     argumentsSha256,
     requesterDecides,
     botAccount,
+    apiVersion: await apiApprovalVersion(tx, {
+      sourceKind: c.source.kind,
+      sourceId: c.source.id,
+      tool: c.tool,
+    }),
   };
   const hash = actionHash(
     TOOL_CALL_KIND,

@@ -83,6 +83,9 @@ export function ConnectReceipt({
   let headline: ReactNode;
   let sub: ReactNode = null;
   switch (view.outcome) {
+    case "updated":
+      headline = copyNodes(language, "summary_receipt", { service: view.service });
+      break;
     case "connected":
       if (mismatch) {
         headline = (

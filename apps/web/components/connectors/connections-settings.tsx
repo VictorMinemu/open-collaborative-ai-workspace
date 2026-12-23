@@ -265,8 +265,16 @@ export function ConnectionsSettings() {
    * own connections, and each row offers Disconnect only, as the API always allows withdrawal.
    */
   const withdrawOnly = q.data?.canConnect === false;
-  const viewOf = (c: MemberConnector) =>
-    withdrawOnly ? withdrawalView(connectorView(c, oauth)) : connectorView(c, oauth);
+  const viewOf = (c: MemberConnector) => {
+    const view = connectorView(c, oauth);
+    if (withdrawOnly || c.api) {
+      const management = withdrawalView(view);
+      if (c.api && c.status !== "connected" && !withdrawOnly && view.status !== "unavailable")
+        management.meta = `Ask your agent to connect ${c.name} in chat.`;
+      return management;
+    }
+    return view;
+  };
   const activeShares = shares.data?.shares ?? [];
   const nameOf = (serverId: string | null) =>
     connectors.find((c) => c.serverId === serverId)?.name ??
@@ -276,6 +284,7 @@ export function ConnectionsSettings() {
     conversationLabel(conversationId, apiName, dms.data?.dms);
 
   async function startConnect(c: MemberConnector) {
+    if (c.api) return;
     setOpening(c.serverId);
     rememberConnectReturn(c.serverId, returnRoute);
     try {
@@ -409,6 +418,16 @@ export function ConnectionsSettings() {
       closeShare();
       return;
     }
+    if (shareConnector?.api && !share.key && !account && shareConnector.status !== "connected") {
+      shareSettled.current = id;
+      setBanner({
+        kind: "notice",
+        tone: "info",
+        text: `Ask your agent to connect ${shareConnector.name} in chat before sharing it.`,
+      });
+      closeShare();
+      return;
+    }
     if (preview.isError) {
       shareSettled.current = id;
       setBanner({ kind: "notice", tone: "error", text: "That conversation isn't available to you." });
@@ -439,7 +458,10 @@ export function ConnectionsSettings() {
     existing,
     withdrawOnly,
   ]);
-  const dialogRequest = request && !existing && !preview.isError && !withdrawOnly ? request : null;
+  const dialogRequest =
+    request && (request.connected || !shareConnector?.api) && !existing && !preview.isError && !withdrawOnly
+      ? request
+      : null;
 
   async function confirmShare() {
     if (!dialogRequest) return;
@@ -471,7 +493,7 @@ export function ConnectionsSettings() {
   }
 
   function connectThenShare() {
-    if (!share || !shareConnector) return;
+    if (!share || !shareConnector || shareConnector.api) return;
     rememberPendingShare(share);
     setShare(null);
     if (shareConnector.authMode === "per_member_secret") {
@@ -660,7 +682,15 @@ export function ConnectionsSettings() {
     <div className="mx-auto grid w-full max-w-3xl gap-10 px-4 py-6 sm:px-6 sm:py-8">
       {banner ? (
         <ReturnBanner
-          banner={banner}
+          banner={
+            banner.kind === "error" && connectors.some((c) => c.api && c.serverId === banner.serverId)
+              ? {
+                  kind: "notice",
+                  tone: "error",
+                  text: `Couldn't connect ${nameOf(banner.serverId)}. Ask your agent to reconnect it in chat.`,
+                }
+              : banner
+          }
           name={banner.kind === "notice" ? "" : nameOf(banner.serverId)}
           onDismiss={() => setBanner(null)}
           onRetry={() => {

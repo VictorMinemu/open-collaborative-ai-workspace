@@ -220,6 +220,13 @@ try {
   if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
   console.warn("fake-model: fake-mcp-registry.mjs not found, /registry routes disabled");
 }
+let createFakeRestApi = null;
+try {
+  ({ createFakeRestApi } = await import("./fake-rest-api.mjs"));
+} catch (error) {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  console.warn("fake-model: fake-rest-api.mjs not found, /rest routes disabled");
+}
 let createFakeComposio = null;
 try {
   ({ createFakeComposio } = await import("./fake-composio.mjs"));
@@ -1120,6 +1127,7 @@ export function createFakeModelServer(opts = {}) {
     createFakeMcpRegistry?.({ fakeMcpUrl: opts.registryFakeMcpUrl ?? `http://fake-mcp:${PORT}/mcp` }) ?? null;
   const forge = createFakeForge?.() ?? null;
   const composio = createFakeComposio?.({ publicBase: `http://fake-mcp:${PORT}` });
+  const rest = createFakeRestApi?.();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -1131,6 +1139,7 @@ export function createFakeModelServer(opts = {}) {
         res.writeHead(204);
         return void res.end();
       }
+      if (rest?.handle(req, res, url)) return;
       if (await background.handleFakeBackground(req, res, url)) return;
       if (messaging && (await messaging(req, res))) return;
       if (meetings && (await meetings.handleFakeMeetings(req, res, url))) return;

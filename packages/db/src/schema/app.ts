@@ -5,6 +5,7 @@ import type {
   SessionArtifactManifest,
   SessionFileSelection,
 } from "@ocw/contracts";
+import { isOrgCredentialMode, isPerMemberMode } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -1402,7 +1403,9 @@ export const mcpServers = appSchema.table(
     name: text("name").notNull(),
     /** Immutable OpenClaw server name `m` + 8 hex chars (tool names are `<safe>__<tool>`). */
     safeName: text("safe_name").notNull(),
-    transport: text("transport", { enum: ["streamable-http", "sse", "sandboxed-stdio"] }).notNull(),
+    transport: text("transport", {
+      enum: ["streamable-http", "sse", "sandboxed-stdio", "http-api"],
+    }).notNull(),
     url: text("url"),
     sandboxServer: text("sandbox_server"),
     /** `[{ name, secretId }]`: header names with SecretReferences, never values. */
@@ -1464,7 +1467,17 @@ export const mcpServers = appSchema.table(
     uniqueIndex("mcp_servers_org_safe_name_uq").on(t.organizationId, t.safeName),
     /** Phase 07.6: target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("mcp_servers_org_id_uq").on(t.organizationId, t.id),
-    check("mcp_servers_transport_check", sql`${t.transport} in ('streamable-http','sse','sandboxed-stdio')`),
+    check(
+      "mcp_servers_transport_check",
+      sql`${t.transport} in ('streamable-http','sse','sandboxed-stdio','http-api')`,
+    ),
+    check(
+      "mcp_servers_api_ck",
+      sql`${t.transport} <> 'http-api' or (
+      ${t.url} is not null and ${t.headers} = '[]'::jsonb and ${t.sandboxServer} is null
+      and ${t.authMode} in (${sqlList(MCP_AUTH_MODES.filter((mode) => isPerMemberMode(mode) || isOrgCredentialMode(mode)))})
+    )`,
+    ),
     check("mcp_servers_status_check", sql`${t.status} in ('pending','probing','ready','error')`),
     check("mcp_servers_auth_mode_check", sql`${t.authMode} in (${sqlList(MCP_AUTH_MODES)})`),
     check(
@@ -1488,6 +1501,41 @@ export const mcpServers = appSchema.table(
       "mcp_servers_auth_failure_check",
       sql`${t.authFailure} is null or ${t.authFailure} in (${sqlList(MCP_AUTH_FAILURES)})`,
     ),
+  ],
+);
+
+/** Declarative API definitions are append-only. Accounts pin one version of their own server. */
+export const apiConnectorVersions = appSchema.table(
+  "api_connector_versions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    serverId: uuid("server_id").notNull(),
+    seq: integer("seq").notNull(),
+    definition: jsonb("definition").notNull(),
+    definitionSha256: text("definition_sha256").notNull(),
+    scan: jsonb("scan").notNull().default([]),
+    origin: text("origin", { enum: ["agent", "import", "editor"] }).notNull(),
+    outsideContent: boolean("outside_content").notNull().default(false),
+    source: jsonb("source"),
+    authorUserId: uuid("author_user_id").notNull(),
+    authorAgentId: uuid("author_agent_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("api_connector_versions_hash_ck", sql`${t.definitionSha256} ~ '^[0-9a-f]{64}$'`),
+    check("api_connector_versions_definition_ck", sql`octet_length(${t.definition}::text)<=65536`),
+    check("api_connector_versions_origin_ck", sql`${t.origin} in ('agent','import','editor')`),
+    check("api_connector_versions_seq_ck", sql`${t.seq}>0`),
+    unique("api_connector_versions_org_id_uq").on(t.organizationId, t.id),
+    unique("api_connector_versions_server_id_uq").on(t.organizationId, t.serverId, t.id),
+    unique("api_connector_versions_hash_uq").on(t.serverId, t.definitionSha256),
+    unique("api_connector_versions_seq_uq").on(t.serverId, t.seq),
+    foreignKey({
+      name: "api_connector_versions_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
   ],
 );
 
@@ -9824,6 +9872,7 @@ export const connectorAccounts = appSchema.table(
     custody: text("custody", { enum: ["member", "org", "bot"] }).notNull(),
     method: text("method", { enum: ["oauth", "secret", "client_credentials", "provider"] }).notNull(),
     providerExternalId: text("provider_external_id"),
+    apiVersionId: uuid("api_version_id"),
     audienceKind: text("audience_kind", {
       enum: ["owner", "company", "units", "people", "bot"],
     }).notNull(),
@@ -9857,6 +9906,15 @@ export const connectorAccounts = appSchema.table(
   (t) => [
     /** Target of composite foreign keys that carry the organization (FKs bypass RLS). */
     unique("connector_accounts_org_id_uq").on(t.organizationId, t.id),
+    foreignKey({
+      name: "connector_accounts_api_version_fk",
+      columns: [t.organizationId, t.serverId, t.apiVersionId],
+      foreignColumns: [
+        apiConnectorVersions.organizationId,
+        apiConnectorVersions.serverId,
+        apiConnectorVersions.id,
+      ],
+    }),
     /** Target of the meeting selections' foreign keys (a member's own account on that server). */
     unique("connector_accounts_meeting_uq").on(t.organizationId, t.ownerUserId, t.serverId, t.id),
     uniqueIndex("connector_accounts_member_label_uq")
@@ -9911,10 +9969,12 @@ export const connectorAccounts = appSchema.table(
       sql`coalesce(
         (${t.custody} = 'member' and ${t.audienceKind} = 'owner' and ${t.ownerUserId} is not null
           and ${t.agentId} is null and (${t.method} = 'provider'
-            or (${t.aadForm} in (1,2) and ${t.method} in ('oauth','secret'))))
+            or (${t.aadForm} in (1,2) and ${t.method} in ('oauth','secret'))
+            or (${t.aadForm} = 2 and ${t.method} = 'client_credentials' and ${t.apiVersionId} is not null)))
         or (${t.custody} = 'bot' and ${t.audienceKind} = 'bot' and ${t.agentId} is not null
           and ${t.ownerUserId} is null and (${t.method} = 'provider'
-            or (${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))))
+            or (${t.aadForm} = 5 and ${t.method} in ('oauth','secret'))
+            or (${t.aadForm} = 5 and ${t.method} = 'client_credentials' and ${t.apiVersionId} is not null)))
         or (${t.custody} = 'org' and ${t.audienceKind} in ('company','units','people') and ${t.ownerUserId} is null
           and ${t.agentId} is null and (
             ${t.method} = 'provider' or (${t.aadForm} in (3,4) and ${t.method} in ('oauth','client_credentials'))
@@ -9985,8 +10045,10 @@ const CONNECT_OUTCOMES = [
   "disconnected",
   "undone",
   "asked_admin",
+  "updated",
 ] as const;
-const CONNECT_CHANGES = ["grant", "revoke", "disconnect"] as const;
+const CONNECT_REQUEST_OUTCOMES = [...CONNECT_OUTCOMES, "has_api"] as const;
+const CONNECT_CHANGES = ["grant", "revoke", "disconnect", "update"] as const;
 const CONNECT_WORK_TOOLS = ["connect", "connections"] as const;
 
 /**
@@ -10037,7 +10099,7 @@ export const connectRequests = appSchema.table(
       .notNull()
       .default([]),
     change: jsonb("change").$type<Record<string, unknown>>(),
-    outcome: text("outcome", { enum: CONNECT_OUTCOMES }),
+    outcome: text("outcome", { enum: CONNECT_REQUEST_OUTCOMES }),
     actionHash: text("action_hash"),
     undoHash: text("undo_hash"),
     undoUntil: ts("undo_until"),
@@ -10098,6 +10160,7 @@ export const connectRequests = appSchema.table(
       columns: [t.organizationId, t.workSessionId, t.promptId],
       foreignColumns: [workPrompts.organizationId, workPrompts.workSessionId, workPrompts.id],
     }).onDelete("cascade"),
+    unique("connect_requests_org_id_uq").on(t.organizationId, t.id),
     unique("connect_requests_card_message_uq").on(t.organizationId, t.cardMessageId),
     // What `connect_session_cards` points at: its session and its asker are always the request's.
     unique("connect_requests_session_card_uq").on(t.organizationId, t.id, t.workSessionId, t.askerUserId),
@@ -10126,7 +10189,7 @@ export const connectRequests = appSchema.table(
     ),
     check(
       "connect_requests_outcome_ck",
-      sql`${t.outcome} is null or ${t.outcome} in ('connected','granted','revoked','disconnected','undone','asked_admin')`,
+      sql`${t.outcome} is null or ${textIn(t.outcome, CONNECT_REQUEST_OUTCOMES)}`,
     ),
     check("connect_requests_language_ck", sql`${t.language} in ('es','en')`),
     check(
@@ -17446,5 +17509,66 @@ export const advancedConnectionAdminCards = appSchema.table(
       foreignColumns: [messages.organizationId, messages.id],
     }).onDelete("cascade"),
     unique("advanced_connection_admin_cards_user_uq").on(t.requestId, t.adminUserId),
+  ],
+);
+
+// 07.44. Private, unreviewed definitions. This table never receives credentials.
+// Drizzle emits SET NULL for a whole composite key. The SQL migration narrows
+// this to agent_id so removing an agent cannot clear the tenant.
+export const apiConnectorDrafts = appSchema.table(
+  "api_connector_drafts",
+  {
+    id: id(),
+    organizationId: orgId(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    agentId: uuid("agent_id"),
+    eventId: uuid("event_id").notNull(),
+    conversationId: uuid("conversation_id").notNull(),
+    connectRequestId: uuid("connect_request_id"),
+    serverId: uuid("server_id"),
+    baseVersionId: uuid("base_version_id"),
+    payload: jsonb("payload").notNull(),
+    draftSha256: text("draft_sha256").notNull(),
+    scan: jsonb("scan").notNull().default([]),
+    source: jsonb("source").$type<{ kind: "openapi" | "docs" | "manual"; host: string | null }>().notNull(),
+    outsideContent: boolean("outside_content").notNull(),
+    state: text("state", { enum: ["staged", "saved", "superseded", "expired"] })
+      .notNull()
+      .default("staged"),
+    createdAt: createdAt(),
+    decidedAt: ts("decided_at"),
+    expiresAt: ts("expires_at").notNull(),
+  },
+  (t) => [
+    check("api_connector_drafts_size_ck", sql`octet_length(${t.payload}::text)<=65536`),
+    check("api_connector_drafts_hash_ck", sql`${t.draftSha256} ~ '^[0-9a-f]{64}$'`),
+    check("api_connector_drafts_state_ck", sql`${t.state} in ('staged','saved','superseded','expired')`),
+    check("api_connector_drafts_target_ck", sql`(${t.serverId} is null) = (${t.baseVersionId} is null)`),
+    foreignKey({
+      name: "api_connector_drafts_request_fk",
+      columns: [t.organizationId, t.connectRequestId],
+      foreignColumns: [connectRequests.organizationId, connectRequests.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "api_connector_drafts_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "api_connector_drafts_version_fk",
+      columns: [t.organizationId, t.serverId, t.baseVersionId],
+      foreignColumns: [
+        apiConnectorVersions.organizationId,
+        apiConnectorVersions.serverId,
+        apiConnectorVersions.id,
+      ],
+    }),
+    foreignKey({
+      name: "api_connector_drafts_agent_fk",
+      columns: [t.organizationId, t.agentId],
+      foreignColumns: [agents.organizationId, agents.id],
+    }).onDelete("set null"),
+    index("api_connector_drafts_owner_idx").on(t.organizationId, t.ownerUserId, t.createdAt),
+    index("api_connector_drafts_event_idx").on(t.organizationId, t.eventId),
   ],
 );

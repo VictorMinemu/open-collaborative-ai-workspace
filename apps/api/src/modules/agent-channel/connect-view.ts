@@ -1,7 +1,11 @@
 import {
   type AgentCardField,
   type AgentCardStatus,
+  ApiConnectorDefinition,
+  ApiScanFinding,
+  ApiScanWarningCode,
   CONNECT_LIMITS,
+  type ConnectApiPreview,
   type ConnectAskerView,
   type ConnectAudienceLine,
   ConnectCardView,
@@ -43,11 +47,16 @@ import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
+import { HttpError } from "../../lib/errors";
 import {
   adminNoticeViews,
   adminTurnOnView,
   advancedEnabled,
+  apiEditPreviewOf,
+  apiPreviewOf,
   attachAdvancedWaiter,
+  latestApiVersion,
+  loadApiDraft,
   memberAdvancedView,
 } from "../connectors";
 import type { PermissionService } from "../organization";
@@ -82,6 +91,7 @@ import {
   serverWideningOf,
   signInAbandoned,
   supersede,
+  transitionConnectRequest,
 } from "./connect-requests";
 
 /**
@@ -125,6 +135,7 @@ type CardHeader = z.infer<typeof CardHeader>;
 
 /** What kind of change a confirmation (or its receipt) is, from its stored change (07.41 review ME-06). */
 function changeKindOf(change: unknown): ConnectChange | undefined {
+  if (change && typeof change === "object" && "kind" in change && change.kind === "update") return "update";
   const parsed = ConnectStoredChange.safeParse(change);
   return parsed.success ? parsed.data.kind : undefined;
 }
@@ -142,7 +153,7 @@ function coarseFieldsOf(
     state: row.state,
     service: row.service,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
-    ...(row.state === "done" && row.outcome ? { outcome: row.outcome } : {}),
+    ...(row.state === "done" && row.outcome && row.outcome !== "has_api" ? { outcome: row.outcome } : {}),
     ...(change ? { change } : {}),
   };
 }
@@ -197,6 +208,7 @@ export function connectCardStatus(state: ConnectState): AgentCardStatus {
 }
 
 const PILL_OF_OUTCOME: Readonly<Record<ConnectReceiptOutcome, ConnectCopyKey>> = {
+  updated: "pill_updated",
   connected: "pill_connected",
   granted: "pill_granted",
   revoked: "pill_revoked",
@@ -212,7 +224,7 @@ export function connectStatusLabelOf(
 ): string | null {
   const key: ConnectCopyKey | null =
     row.state === "done"
-      ? row.outcome
+      ? row.outcome && row.outcome !== "has_api"
         ? PILL_OF_OUTCOME[row.outcome]
         : // 07.41-22: a done account choice has no pill: its checked option says what was decided.
           row.widget === "choice"
@@ -349,6 +361,7 @@ export async function postConnectCard(
     organizationId: string;
     turn: AgentTurnRow;
     request: Parameters<typeof createConnectRequest>[1];
+    existing?: { tx: Tx; row: ConnectRequestRow };
     idempotencyKey: string;
   },
 ): Promise<{ posted: boolean; messageId: string | null; requestId: string | null }> {
@@ -404,6 +417,15 @@ export async function postConnectCard(
             .from(agentTurns)
             .where(eq(agentTurns.eventId, turn.eventId))
             .limit(1);
+          if (p.existing) {
+            inserted = await transitionConnectRequest(tx, {
+              requestId: p.existing.row.id,
+              expectedUpdatedAt: p.existing.row.updatedAt,
+              set: { cardMessageId: messageId },
+            });
+            if (!inserted) throw new Error("Request moved");
+            return;
+          }
           inserted = await createConnectRequest(tx, {
             ...request,
             tainted: request.tainted === true || live?.tainted === true,
@@ -414,11 +436,13 @@ export async function postConnectCard(
       async (tx) => {
         if (inserted) await attachAdvancedWaiter(core, tx, inserted);
       },
+      p.existing?.tx,
     );
     if (!posted) return { posted: false, messageId: null, requestId: null };
     const row = inserted as ConnectRequestRow | null;
     return { posted: true, messageId: row?.cardMessageId ?? null, requestId: row?.id ?? null };
   } catch (err) {
+    if (p.existing) throw err;
     // A code only: the cell's answer says the card was not posted.
     core.log.warn(
       { eventId: turn.eventId, code: (err as { code?: string })?.code ?? "error" },
@@ -727,6 +751,8 @@ function storedAudienceOf(value: unknown): ConnectorAccountAudience | null | und
 
 /** Whether a failure can be tried again from the same card (UI-SPEC errors). */
 const ERROR_RETRYABLE: Readonly<Record<ConnectErrorCode, boolean>> = {
+  company_app_missing: true,
+  edit_conflict: false,
   vendor_cancel: true,
   service_down: true,
   key_rejected: true,
@@ -787,7 +813,12 @@ function readerViewOf(
 }
 
 /** The asker's view of a row, before the contract check (null when the row lacks what its widget needs). */
-function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: number): unknown {
+function askerViewOfRow(
+  row: AnyConnectRequestRow,
+  names: ConnectNames,
+  now: number,
+  api?: ConnectApiPreview,
+): unknown {
   if (!row.actionHash) return null;
   const language = row.language as ConnectLanguage;
   // A receipt does not expire (UI-SPEC); every other widget expires at its stored time.
@@ -851,6 +882,7 @@ function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: num
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
       return {
         ...base,
+        ...(api ? { api } : {}),
         widget: "sign_in",
         ...(row.wayIn === "advanced" ? { advancedOn: true } : {}),
         label: row.label,
@@ -869,10 +901,18 @@ function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: num
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
       return {
         ...base,
+        ...(api ? { api } : {}),
         widget: "secret",
         label: row.label,
         fieldLabel: "service_key",
-        hint: candidate.success ? (candidate.data.keyHint ?? null) : null,
+        hint:
+          api?.auth === "company_sign_in"
+            ? connectText(language, "api_app_credentials")
+            : api?.auth === "basic"
+              ? connectText(language, "api_basic")
+              : candidate.success
+                ? (candidate.data.keyHint ?? null)
+                : null,
         audience: line(audience),
         unreviewed: candidate.success ? (candidate.data.unreviewed ?? null) : null,
         // 07.41-21 review: the same disclosure as the sign-in card's (the save widens exactly what its hash bound).
@@ -881,6 +921,19 @@ function askerViewOfRow(row: AnyConnectRequestRow, names: ConnectNames, now: num
       };
     }
     case "confirm": {
+      if (api?.changes && row.change?.kind === "update") {
+        const own = line({ kind: "owner" });
+        return {
+          ...base,
+          widget: "confirm",
+          api,
+          change: "update",
+          label: (row.label ?? row.service).slice(0, 60),
+          target: own,
+          before: own,
+          after: own,
+        };
+      }
       const change = ConnectStoredChange.safeParse(row.change);
       if (!change.success || !row.label) return null;
       return {
@@ -945,7 +998,7 @@ export function viewOf(
             state: row.state,
             service: row.service,
             expiresAt: row.widget === "receipt" ? null : isoOf(row.expiresAt),
-            outcome: row.outcome ?? undefined,
+            outcome: row.outcome === "has_api" ? undefined : (row.outcome ?? undefined),
             change: changeKindOf(row.change),
           },
           names.people.get(row.askerUserId) ?? FORMER_MEMBER_NAME,
@@ -1129,6 +1182,42 @@ async function ownerView(
   now = Date.now(),
 ) {
   if (row.askerUserId !== viewerId || tenantOf(tx).userId !== viewerId) return null;
+  if (row.candidate?.draftSha256 && ["secret", "sign_in", "confirm"].includes(row.widget)) {
+    const ids = ConnectStoredCandidate.safeParse(row.candidate);
+    if (!ids.success) return null;
+    const { apiDraftId, apiVersionId, draftSha256 } = ids.data;
+    let api: ConnectApiPreview;
+    if (apiDraftId) {
+      const draft = await loadApiDraft(tx, apiDraftId);
+      if (!draft || draft.connectRequestId !== row.id || draft.draftSha256 !== draftSha256) return null;
+      try {
+        api = draft.serverId
+          ? await apiEditPreviewOf(tx, draft, { editorUserId: viewerId }, core)
+          : draft.preview;
+      } catch (err) {
+        if (err instanceof HttpError && (err.code === "not_editor" || err.code === "edit_conflict"))
+          return null;
+        throw err;
+      }
+    } else {
+      const version = row.serverId ? await latestApiVersion(tx, row.serverId) : null;
+      if (!version || version.id !== apiVersionId || version.definitionSha256 !== draftSha256) return null;
+      const definition = ApiConnectorDefinition.parse(version.definition);
+      const warnings = ApiScanFinding.array()
+        .parse(version.scan)
+        .filter((f) => f.severity === "warn")
+        .map((f) => ApiScanWarningCode.parse(f.code));
+      const source = version.source as { host?: string } | null;
+      api = apiPreviewOf(definition, {
+        service: definition.name,
+        warnings,
+        outsideContent: version.outsideContent,
+        sourceHost: source?.host,
+      });
+    }
+    const checked = ConnectCardView.safeParse(askerViewOfRow(row, names, now, api));
+    return checked.success ? checked.data : null;
+  }
   if (row.wayIn === "advanced" && row.widget === "sign_in" && !(await advancedEnabled(tx, core))) return null;
   if (row.widget !== "turn_on" && row.widget !== "waiting_admin") return viewOf(row, viewerId, names, now);
   const base = {

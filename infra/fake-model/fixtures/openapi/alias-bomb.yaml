@@ -1,0 +1,6 @@
+openapi: 3.0.3
+info: {title: Alias limit, version: "1"}
+paths: {}
+x-base: &base [a,b,c,d]
+x-level: &level [*base,*base,*base,*base,*base,*base,*base,*base,*base,*base]
+x-alias: [*level,*level,*level,*level,*level,*level,*level,*level,*level,*level,*level,*level]

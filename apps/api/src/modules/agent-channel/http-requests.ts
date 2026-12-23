@@ -17,6 +17,7 @@ import { z } from "zod";
 import type { App, Core } from "../../core";
 import { EgressRefusedError, egressFor, readCapped } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
+import { capUtf8, redact, redirectHostOf, TEXTUAL } from "../../lib/http-answer";
 import { audienceOf } from "../ai-chat";
 import { currentTurn } from "../bot-capabilities";
 import {
@@ -81,7 +82,6 @@ const bearer = [{ cellToken: [] as string[] }];
 const TOOL = BUILTIN_TOOLS.httpRequest;
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = HTTP_TOOL_LIMITS.responseBodyBytes;
-const REDACTED = "[redacted]";
 
 /** GET and HEAD read; every other method may change something on the other side (D-08 taint rule). */
 const READ_METHODS: ReadonlySet<AgentChannelHttpMethod> = new Set(["GET", "HEAD"]);
@@ -125,38 +125,6 @@ const MESSAGES: Record<Refusal | Failure, string> = {
   upstream_error: "The request failed",
   timeout: "The request timed out",
 };
-
-/** Content types whose body is returned to the model as text. */
-const TEXTUAL =
-  /^(text\/|application\/(json|xml|javascript|ecmascript|x-www-form-urlencoded|x-ndjson|yaml|x-yaml|graphql)\b|application\/[a-z0-9.+-]+\+(json|xml)\b)/i;
-
-/** Every occurrence of every secret part replaced (longest first: `secretParts` is sorted). */
-function redact(text: string, parts: readonly string[]): string {
-  let out = text;
-  for (const part of parts) if (part.length > 0) out = out.split(part).join(REDACTED);
-  return out;
-}
-
-/** At most `max` UTF-8 bytes, cut on a character boundary. */
-function capUtf8(text: string, max: number): { text: string; cut: boolean } {
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= max) return { text, cut: false };
-  let end = max;
-  // Step back over continuation bytes so the cut never splits a character.
-  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-  return { text: bytes.subarray(0, end).toString("utf8"), cut: true };
-}
-
-/** A Location's host only (never its path or query, which could echo a secret). */
-function redirectHostOf(location: string | null, base: URL): string | null {
-  if (!location) return null;
-  try {
-    const host = new URL(location, base).hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return host.length > 0 && host.length <= 253 ? host : null;
-  } catch {
-    return null;
-  }
-}
 
 function failureOf(err: unknown): { code: Failure; outcome: "blocked" | "error" } {
   if (err instanceof EgressRefusedError) {
@@ -238,6 +206,7 @@ export function registerHttpRequestRoutes(
         });
         if (!request.success)
           throw new HttpError(400, "invalid_request", "Check the connector request fields");
+        // The HTTP origin is passed into the same claim, which refuses API connectors before execution.
         const result = await callConnector(core, perms, toolApproval, cell, request.data, url);
         return {
           status: result.isError ? 422 : 200,

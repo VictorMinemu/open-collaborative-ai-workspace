@@ -4,6 +4,7 @@ import {
   ConnectorSheet,
   detectSensitive,
   IdParams,
+  isApiConnector,
   type ToolModeRow,
 } from "@ocw/contracts";
 import {
@@ -122,6 +123,7 @@ export function registerConnectorSheetRoutes(app: App, core: Core, perms: Permis
           enabled: row.orgEnabled,
           host: usable && row.url ? new URL(row.url).host : null,
           mode: row.authMode,
+          ...(isApiConnector(row.transport) ? { api: true as const } : {}),
           status: row.status,
           checkedAt: row.probedAt ? new Date(row.probedAt).toISOString() : null,
           ...(row.status === "error" ? { lastError: "The last connection test failed." } : {}),

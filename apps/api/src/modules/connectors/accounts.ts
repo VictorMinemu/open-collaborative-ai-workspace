@@ -8,6 +8,8 @@ import {
   ConnectorAccountResult,
   Id,
   IdParams,
+  isApiConnector,
+  isRemoteMcp,
   rendersInCell,
 } from "@ocw/contracts";
 import { connectorAccounts, mcpServers, mcpServerTools, type Tx } from "@ocw/db";
@@ -163,12 +165,12 @@ async function checkSharedKey(
   server: typeof mcpServers.$inferSelect,
   value: string,
 ): Promise<void> {
-  if (!server.url || rendersInCell(server.authMode) || server.transport === "sandboxed-stdio")
+  if (!server.url || rendersInCell(server.authMode) || !isRemoteMcp(server.transport))
     throw conflict("This connector does not take accounts", "wrong_auth_mode");
   try {
     await listTools(
       egressFor(core.env),
-      { url: server.url, transport: server.transport === "sse" ? "sse" : "streamable-http" },
+      { url: server.url, transport: server.transport },
       {
         headerName: server.memberHeaderName ?? "Authorization",
         headerValue: (server.memberHeaderPrefix ?? "") + value,
@@ -204,6 +206,8 @@ async function createShared(
   const audience = req.body.audience as ConnectorAccountAudience;
   const { server, method, target } = await core.db.withTenant(ctx, async (tx) => {
     const found = await sharedServer(tx, perms, userId, req.params.id);
+    if (isApiConnector(found.server.transport))
+      throw conflict("Use the API connection card", "api_connector_managed");
     const target = await decided(tx, perms, userId, audience);
     await assertSharedLabelFree(tx, found.server.id, label);
     return { ...found, target };
@@ -339,6 +343,8 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
       const account: MemberConnectionTarget = { mode: "new", label };
       const result = await core.db.withTenant(tenant(req), async (tx) => {
         const server = await available(tx, userId, req.params.id, true);
+        if (isApiConnector(server.transport))
+          throw conflict("Use the API connection card", "api_connector_managed");
         checkAccountLabel(await memberAccounts(tx, userId, server.id, true), label);
         if (server.authMode === "per_member_oauth") {
           if (secret !== undefined) throw conflict("This connector uses sign-in", "wrong_auth_mode");
@@ -425,6 +431,8 @@ export function registerAccountRoutes(app: App, core: Core, perms: PermissionSer
       const account: MemberConnectionTarget = { mode: "reconnect", connectionId: req.params.accountId };
       const result = await core.db.withTenant(tenant(req), async (tx) => {
         const server = await available(tx, userId, req.params.id, true);
+        if (isApiConnector(server.transport))
+          throw conflict("Use the API connection card", "api_connector_managed");
         const rows = await memberAccounts(tx, userId, server.id, true);
         if (!rows.some((row) => row.id === account.connectionId)) throw missingAccount();
         const value = req.body.secret?.trim();

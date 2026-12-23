@@ -4,7 +4,9 @@ import {
   CONNECTOR_PROXY_MODES,
   ConnectorBridgeGrant,
   connectorLabelKey,
+  isApiConnector,
   isInventoryMode,
+  isRemoteMcp,
 } from "@ocw/contracts";
 import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
@@ -126,6 +128,7 @@ export async function usableTools(
         ...(only ? [eq(mcpServers.id, only.serverId), eq(mcpServerTools.name, only.toolName)] : []),
       ),
     );
+  rows = rows.filter(({ server }) => isRemoteMcp(server.transport) || isApiConnector(server.transport));
   for (const userId of new Set([principal.authorUserId, principal.requesterUserId]))
     rows = await perms.filterFor(tx, { kind: "user", userId }, rows, "bot.tool.use", ({ tool }) => ({
       ...orgResource(),
@@ -182,7 +185,8 @@ export const isReadOnly = ({ server, tool }: UsableTool) =>
 
 /** What a model may read of a tool, before it has a name; null when its schema cannot be made safe. */
 function wordsOf({ server, tool }: UsableTool) {
-  const words = reviewed(server);
+  // The device gets structural parameters, never the imported definition's prose.
+  const words = reviewed(server) && !isApiConnector(server.transport);
   const stored = tool.inputSchema ?? {};
   // The reduction of an unreviewed tool comes first: nothing after it sees what the publisher wrote.
   const inputSchema = sanitizeToolSchema(

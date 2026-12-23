@@ -13,6 +13,7 @@ import {
   type ConnectorAccountCustody,
   type ConnectorCallSurface,
   InventoryArguments,
+  isApiConnector,
   isInventoryMode,
   isOrgCredentialMode,
   type ToolApprovalRefusal,
@@ -59,7 +60,9 @@ import {
   createConnectorCallService,
   credentialReference,
   orgCredentialSentence,
+  type PreparedApiConnectorCall,
   pickAccount,
+  prepareApiConnectorCall,
   stripControl,
   surfaceOf,
   touchCredential,
@@ -413,6 +416,7 @@ type CallDecided =
         fixed: { setBy: string | null } | null;
         /** 07.40 (D-04): the account id, audience, surface and credential every audit row of this call carries. */
         audit: ConnectorCallAudit;
+        api: PreparedApiConnectorCall | undefined;
       };
     };
 
@@ -789,7 +793,8 @@ export async function callConnector(
 
       if (
         httpUrl &&
-        (!turn.tools.includes(BUILTIN_TOOLS.httpRequest) ||
+        (isApiConnector(server.transport) ||
+          !turn.tools.includes(BUILTIN_TOOLS.httpRequest) ||
           !server.url ||
           new URL(server.url).href !== httpUrl.href)
       )
@@ -816,7 +821,7 @@ export async function callConnector(
         return refuse(withheld ? "member_account" : "not_in_turn");
       }
       if (!now.tools.includes(logical)) return refuse("policy_changed");
-      const flags = now.toolFlags[logical] ?? UNKNOWN_FLAGS;
+      let flags = now.toolFlags[logical] ?? UNKNOWN_FLAGS;
       // A private helper cannot claim an inventory enrollment made by the owner.
       if (turn.privateKind && (inventory || !(await core.guardPrivateTurn?.(tx, turn, logical))))
         return refuse("policy_changed", flags);
@@ -959,10 +964,22 @@ export async function callConnector(
         return { refused: reason, card: { turn, server, reason } };
       }
 
+      const mapping = isApiConnector(server.transport)
+        ? await prepareApiConnectorCall(tx, {
+            serverId: server.id,
+            accountId: chosen.accountId,
+            toolName: tool.name,
+            args: body.arguments,
+          })
+        : null;
+      if (mapping && !mapping.ok) return refuse(mapping.reason, flags);
+      const api = mapping?.prepared;
+      if (api)
+        flags = { ...flags, untrustedOutput: true, sideEffecting: flags.sideEffecting || !api.tool.readOnly };
       // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
       // or outbound call. With a rule, the caps first (a failed claim does not consume the grant).
       if (
-        (turn.privateKind || now.toolFlags[logical]?.approval) &&
+        (turn.privateKind || api?.floor || now.toolFlags[logical]?.approval) &&
         (await turnAtCap(tx, turn.eventId, false))
       ) {
         return refuse("cap_reached", flags);
@@ -974,6 +991,7 @@ export async function callConnector(
         // 07.40-14 (T-07.40-14-03): bound to the chosen account for every custody. Only the person's own default, or the
         // company account sealed before 07.40, may spend a grant signed before the account atom existed.
         connectionId: chosen.accountId,
+        ...(api?.floor ? { floor: api.floor } : {}),
         defaultAccount: chosen.custody === "org" ? chosen.legacyOrg : chosen.isDefault,
         toolCallId: body.toolCallId ?? null,
         source: { kind: "mcp", id: server.id, target: body.connector },
@@ -1006,7 +1024,7 @@ export async function callConnector(
         outcome: claim.allowed ? "running" : "refused",
       });
       if (!claim.allowed) return { refused: claim.reason as Refusal };
-      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit } };
+      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api } };
     },
   );
   if ("refused" in decided) {
@@ -1045,7 +1063,14 @@ export async function callConnector(
   // 3. The token (the member's, the organization's for an org mode, or the bot's fixed account) and the MCP call,
   //    outside any transaction, with the key tx1 decided.
   const { turn, server, tool, callId, key, fixed, account, audit } = decided.go;
-  const result = await calls.execute({ key, server, tool: tool.name, arguments: body.arguments, fixed });
+  const result = await calls.execute({
+    key,
+    server,
+    tool: tool.name,
+    arguments: body.arguments,
+    fixed,
+    api: decided.go.api,
+  });
   const { durationMs, sent } = result;
   const refusal = result.kind === "refused" ? result.reason : null;
   const failure = result.kind === "failed" ? result : null;
@@ -1065,6 +1090,7 @@ export async function callConnector(
         metadata: {
           connector: body.connector,
           ...audit,
+          ...result.apiAudit,
           reason: refusal ?? failure?.code ?? (scopeRefused ? "insufficient_scope" : null),
         },
       });

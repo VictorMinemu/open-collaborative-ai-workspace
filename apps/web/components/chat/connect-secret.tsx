@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { type ConnectHost, useConnectSecretSubmit } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
+import { ApiConnectorPreview } from "./api-connector-preview";
 import {
   ACTION,
   audienceLine,
@@ -64,10 +65,15 @@ export function ConnectSecret({
       lead={(audienceId, opensId) => (
         <>
           <p tabIndex={-1} className={cn(BODY, "outline-none")}>
-            {view.hint
-              ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
-              : copyNodes(language, "secret_lead", { service: view.service })}
+            {view.api?.auth === "company_sign_in"
+              ? copyNodes(language, "api_app_credentials")
+              : view.api?.auth === "basic"
+                ? copyNodes(language, "api_basic")
+                : view.hint
+                  ? copyNodes(language, "secret_lead_hint", { service: view.service, hint: view.hint })
+                  : copyNodes(language, "secret_lead", { service: view.service })}
           </p>
+          {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
           {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
           <p id={audienceId} data-testid="connect-audience" className={HINT}>
             {audienceLine(language, view.audience)}

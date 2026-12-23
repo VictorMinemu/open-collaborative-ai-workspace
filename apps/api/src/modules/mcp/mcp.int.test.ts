@@ -713,6 +713,7 @@ describe("probe results become policy-capped bot capabilities (BOT-10, SC6)", ()
       "ocw_connector_find",
       // 07.41-02 (D-01): then the connect tool, on every bot.
       "ocw_connect",
+      "ocw_api_draft",
       // 07.41-13 (D-01): then the connections tool, on every bot.
       "ocw_connections",
       // 07.27-10 (D-11): then the skill drafter, on every bot.

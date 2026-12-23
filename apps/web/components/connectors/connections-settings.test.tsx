@@ -255,6 +255,36 @@ it("offers only withdrawal for each labeled personal hosted account after access
   }
 });
 
+it.each(["connected", "needs_reconnect", "not_connected"] as const)(
+  "manages a %s API account here and leaves credentials to the chat card",
+  (status) => {
+    const html = render({
+      connectors: [
+        {
+          api: true,
+          name: "Items",
+          safeName: "m0123abcd",
+          serverId: SERVER,
+          status,
+          authMode: "per_member_secret",
+          connectedAt: status === "not_connected" ? null : "2026-08-21T15:00:00.000Z",
+          lastUsedAt: null,
+          scopes: [],
+          oauthStatus: null,
+          secretHeaderName: null,
+          secretHeaderPrefix: null,
+          accountLabel: null,
+          reconnectReason: null,
+        },
+      ],
+    });
+    expect(html).toContain("/connectors/" + SERVER);
+    expect(html).not.toMatch(/data-testid="connector-(connect|reconnect|replace|add-key)-/);
+    if (status !== "connected") expect(html).toContain("Ask your agent");
+    if (status !== "not_connected") expect(html).toContain("connector-disconnect-" + SERVER);
+  },
+);
+
 it("keeps inaccessible accounts visible for removal without offering a connection", () => {
   const html = render({
     connectors: [

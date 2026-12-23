@@ -19,6 +19,7 @@ import { useCancelAdvancedWaiter } from "@/lib/advanced-queries";
 import { type ConnectHost, useConnectPendingRefresh, useConnectSignIn } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
 import { AdvancedConnectionsCard } from "./advanced-connections-card";
+import { ApiConnectorPreview } from "./api-connector-preview";
 import { ConnectChoice } from "./connect-choice";
 import { ConnectConfirm } from "./connect-confirm";
 import {
@@ -70,6 +71,8 @@ export function connectShownState(view: View, now: number = Date.now()): Connect
 /** The word a finished receipt's pill reads, from its outcome. */
 function outcomeKey(outcome: ConnectReceiptOutcome | undefined): ConnectCopyKey {
   switch (outcome) {
+    case "updated":
+      return "pill_updated";
     case "granted":
       return "pill_granted";
     case "revoked":
@@ -90,6 +93,7 @@ function outcomeKey(outcome: ConnectReceiptOutcome | undefined): ConnectCopyKey 
  * what, from the coarse change kind the reader view carries.
  */
 function readerKey(view: Extract<View, { viewerIsAsker: false }>): ConnectCopyKey {
+  if (view.change === "update" || view.outcome === "updated") return "reader_updating";
   if (view.change === "disconnect" || view.outcome === "disconnected") return "reader_disconnecting";
   if (view.change === "grant" || view.change === "revoke") return "reader_changing";
   return "reader_connecting";
@@ -101,6 +105,7 @@ function doneKey(view: View): ConnectCopyKey {
   if (!view.viewerIsAsker) return outcomeKey(view.outcome);
   if (view.widget === "receipt") return outcomeKey(view.outcome);
   if (view.widget === "confirm") {
+    if (view.change === "update") return "pill_updated";
     return view.change === "grant"
       ? "pill_granted"
       : view.change === "revoke"
@@ -209,6 +214,7 @@ function SignInBody({
 
   return (
     <div className="grid min-w-0 gap-2" aria-busy={busy || undefined}>
+      {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
       {view.advancedOn ? <p className={BODY}>{copyNodes(language, "advanced_on")}</p> : null}
       {serverError || failed ? (
         <p data-testid="connect-error" className={BODY}>

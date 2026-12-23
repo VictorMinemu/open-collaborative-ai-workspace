@@ -1,6 +1,7 @@
 import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
+  API_DRAFT_FLAGS,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
@@ -418,6 +419,8 @@ export function memberAccountAllowed(p: {
  */
 function catalogFlags(source: CatalogSource, sideEffecting: boolean): TurnToolFlags {
   const effecting = source.sourceKind === "plugin" ? true : sideEffecting;
+  if (source.alwaysAskWrites && effecting)
+    return { untrustedOutput: true, sideEffecting: true, approval: "always" };
   return { untrustedOutput: true, sideEffecting: effecting && !source.trustedChaining };
 }
 
@@ -994,7 +997,7 @@ export async function computeTurn(
   const modes = await approvalModesFor(tx, { agentId: row.id, userId: p.humanUserId }, assembled.tools);
   for (const [tool, mode] of modes) {
     const flags = assembled.toolFlags[tool];
-    if (flags) assembled.toolFlags[tool] = { ...flags, approval: mode };
+    if (flags && flags.approval !== "always") assembled.toolFlags[tool] = { ...flags, approval: mode };
   }
   return {
     effective,
@@ -1799,6 +1802,8 @@ export async function turnPolicy(
       // Phase 07.41 (D-01, D-05): `ocw_connect` beside the find (which stays offered), on every bot's turn; the route
       // decides the rest (rights, caps, R-05 after outside content).
       [BUILTIN_TOOLS.connect, CONNECT_FLAGS] as const,
+      // 07.44 D-02. Only a person can publish the resulting draft.
+      [BUILTIN_TOOLS.apiDraft, API_DRAFT_FLAGS] as const,
       // 07.41-13 (D-01, R-03, R-05): `ocw_connections` right after: who can use a connection, and access changes as one
       // confirm card; the route decides the rest (rights, caps, a grant refused after outside content).
       [BUILTIN_TOOLS.connections, CONNECTIONS_FLAGS] as const,

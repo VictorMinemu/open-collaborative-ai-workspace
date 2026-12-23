@@ -59,4 +59,11 @@ export function createMcpModule(core: Core): ApiModule {
   };
 }
 
-export { audienceAtom, audienceInput, mcpServerUsable, serverAudience, usableMcpServerSql } from "./audience";
+export {
+  audienceAtom,
+  audienceInput,
+  mcpServerUsable,
+  serverAudience,
+  setServerAudience,
+  usableMcpServerSql,
+} from "./audience";

@@ -1113,8 +1113,8 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   agent to connect, share or disconnect a service. The API checks their rights, finds the service (company catalog,
   reviewed directory, then an hourly mirror of the official MCP Registry) and posts chat cards: a choice, a sign-in, a
   sealed key field, a confirmation, and a receipt with Undo. Nobody is sent to Settings. A public-list service is
-  installed only after the person confirms its card. Services that need a registered app, or have only an API, answer
-  that they are not available yet (07.43 and 07.44). The flow was checked with a fake model, not with a paid one.
+  installed only after the person confirms its card. For services requiring a company app or an API definition,
+  see 07.43 and 07.44 below. The local checks used a simulated model.
 
 - **07.42 Connectors in Work Zone** ([ADR-0117](adr/0117-work-zone-connector-bridge.md)). Claude Code and Codex
   can use services connected in chat. People can connect another service and review calls in the session timeline.
@@ -1127,6 +1127,12 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   and approvals inbox. Saving a verified company key lets each member sign in on the original card. Bots and Work Zone
   use the same account and approval checks. [Self-hosting settings](INSTALL.md#advanced-connections-composio) cover
   where accounts are kept and how to disable the provider.
+
+- **07.44 API connections** ([ADR-0115](adr/0115-conversational-connectors.md)). If a service has no matching
+  connector, an agent can draft a connection from its OpenAPI document or a description of its API. The requester
+  reviews the host, actions and audience, then enters a key in a private field or signs in with the company's app.
+  The organization can restrict new services. Each account keeps its reviewed version until an authorized update.
+  Bots and Work Zone use the same accounts and require approval for writes. Tests used local service fixtures.
 
 - **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
   The service ties device work to the current connection. Two API replicas exercised replacement,

@@ -8,8 +8,10 @@ import {
   CONNECTOR_ACCOUNT_AAD_FORMS,
   type ConnectorAuthMode,
   type ConnectorErrorCode,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
+  isRemoteMcp,
 } from "@ocw/contracts";
 import { connectorAccounts, mcpServers, mcpServerTools, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -22,6 +24,9 @@ import { mcpServerUsable, setOAuthStatus } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import { connectorApprovalSettings } from "../tool-approval";
 import { clearAccounts } from "./account-store";
+import { apiFlowCurrent } from "./api-oauth";
+import { apiOAuthEgress } from "./api-oauth-egress";
+import { pinAccountVersion } from "./api-versions";
 import {
   accessTokenFor,
   accountVersionOf,
@@ -165,14 +170,8 @@ export async function botAccountServer(
   mode?: Extract<ConnectorAuthMode, "per_member_oauth" | "per_member_secret">,
   lock = false,
 ): Promise<ServerRow> {
-  const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
-  const userId = tenantOf(tx).userId;
-  if (!row || !userId || !(await mcpServerUsable(tx, serverId, userId)))
-    throw notFound("Connector not found", "connector_not_found");
-  if (isOrgCredentialMode(row.authMode)) {
-    throw conflict(BOT_ACCOUNT_SENTENCES.org_credential_mode, "org_credential_mode");
-  }
-  if (!isPerMemberMode(row.authMode)) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
+  const row = await managedBotAccountServer(tx, serverId);
+  if (isApiConnector(row.transport)) throw notFound("Connector not found", "connector_not_found");
   if (mode && row.authMode !== mode) {
     throw conflict(
       mode === "per_member_secret"
@@ -185,6 +184,19 @@ export async function botAccountServer(
   const locked = lock ? await perMemberServer(tx, serverId, true) : row;
   if (!locked) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
   return locked;
+}
+
+// Disconnect also applies to API accounts. Setup and probing stay MCP-only.
+async function managedBotAccountServer(tx: Tx, serverId: string) {
+  const [row] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId)).limit(1);
+  const userId = tenantOf(tx).userId;
+  if (!row || !userId || !(await mcpServerUsable(tx, serverId, userId)))
+    throw notFound("Connector not found", "connector_not_found");
+  if (isOrgCredentialMode(row.authMode)) {
+    throw conflict(BOT_ACCOUNT_SENTENCES.org_credential_mode, "org_credential_mode");
+  }
+  if (!isPerMemberMode(row.authMode)) throw conflict(BOT_ACCOUNT_SENTENCES.not_per_member, "not_per_member");
+  return row;
 }
 
 /**
@@ -426,6 +438,7 @@ export async function completeBotSignIn(
     if (
       server?.authMode !== "per_member_oauth" ||
       server.url !== flow.discovered.serverUrl ||
+      !(await apiFlowCurrent(tx, core, flow, server)) ||
       !(await mcpServerUsable(tx, flow.serverId, flow.userId))
     )
       return null;
@@ -435,7 +448,7 @@ export async function completeBotSignIn(
   });
   if (!prepared) return failed("flow_expired");
   const { d, client } = flowAuth(flow, prepared.clientSecret);
-  const egress = egressFor(core.env);
+  const egress = flow.apiVersionId ? apiOAuthEgress(core) : egressFor(core.env);
   let bundle: TokenBundle;
   try {
     bundle = await exchangeCode(egress, d, client, {
@@ -462,6 +475,7 @@ export async function completeBotSignIn(
       if (
         server?.authMode !== "per_member_oauth" ||
         server.url !== flow.discovered.serverUrl ||
+        !(await apiFlowCurrent(tx, core, flow, server)) ||
         !(await mcpServerUsable(tx, flow.serverId, flow.userId))
       ) {
         return "gone" as const;
@@ -475,12 +489,14 @@ export async function completeBotSignIn(
         // 07.41-25 security review: a sign-in started from a chat card never replaces an account set since.
         ...(card ? { onlyNew: true } : {}),
       });
+      if (flow.apiVersionId)
+        await pinAccountVersion(tx, { accountId: row.id, versionId: flow.apiVersionId }, core);
       if (server.oauthStatus === "needs_client" || server.oauthStatus === "error") {
         await setOAuthStatus(tx, server.id, null);
       }
       await auditBotAccountConnected(core, tx, row);
       return {
-        needsProbe: await hasNoTools(tx, flow.serverId),
+        needsProbe: !flow.apiVersionId && (await hasNoTools(tx, flow.serverId)),
         accountId: row.id,
         accountVersion: accountVersionOf(row),
       };
@@ -579,7 +595,7 @@ export async function botAccountSetup(
   const rights = await botAccountRights(tx, perms, { userId: p.viewerId, agentId: p.agentId });
   if (!rights) throw notFound("Bot not found", "agent_not_found");
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId)).limit(1);
-  if (!server || !(await mcpServerUsable(tx, p.serverId, p.viewerId)))
+  if (!server || isApiConnector(server.transport) || !(await mcpServerUsable(tx, p.serverId, p.viewerId)))
     throw notFound("Connector not found", "connector_not_found");
   const tools = await tx
     .select({ openclawName: mcpServerTools.openclawName })
@@ -705,7 +721,7 @@ export async function disconnectBotAccount(
 ): Promise<{ revoked: boolean }> {
   await core.db.withTenant({ organizationId: p.organizationId, userId: p.userId }, async (tx) => {
     assertMayConfigure(await mayConfigureBotAccount(tx, perms, { userId: p.userId, agentId: p.agentId }));
-    await botAccountServer(tx, p.serverId);
+    await managedBotAccountServer(tx, p.serverId);
   });
   const done = await disconnectBotConnection(
     core,
@@ -787,7 +803,7 @@ export async function testBotAccount(
   }
   if (!token.ok)
     return refused(token.reason === "needs_reconnect" ? "needs_reconnect" : "own_account_missing");
-  if (!server.url || token.url !== server.url || server.transport === "sandboxed-stdio") {
+  if (!server.url || token.url !== server.url || !isRemoteMcp(server.transport)) {
     return refused("needs_reconnect");
   }
   const seen = { answered: false };

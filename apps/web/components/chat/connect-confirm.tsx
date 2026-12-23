@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { type ConnectHost, useConnectDecision } from "@/lib/connect-queries";
 import { cn } from "@/lib/utils";
+import { ApiConnectorPreview } from "./api-connector-preview";
 import {
   ACTION,
   audienceNames,
@@ -26,7 +27,7 @@ import {
 } from "./connect-parts";
 
 /**
- * W4, the confirmation (07.41 D-03, R-03; UI-SPEC W4): only for a grant, a revoke or a disconnect. The lead sentence
+ * W4, the confirmation (07.41 D-03, R-03; UI-SPEC W4): for access changes and API edits. The lead sentence
  * states the exact effect with the names and counts the server composed (T-07.41-17-02); the footer holds Cancel
  * (outline) and the commit that says what it does (Give access, Remove access, Disconnect; the last two destructive).
  * The card itself is the confirmation: no dialog, no form, no key or blur handler. Only activating the commit button
@@ -85,6 +86,17 @@ function grantee(
 /** The effect sentence, word for word from the copy table; null when the target names nobody (never confirmable). */
 function effectNodes(view: ConfirmView): ReactNode | null {
   const language = view.language;
+  if (view.change === "update") {
+    const diff = view.api?.changes;
+    return diff
+      ? copyNodes(language, "api_update_lead", {
+          service: view.service,
+          a: diff.added.length,
+          r: diff.removed.length,
+          c: diff.changed.length,
+        })
+      : null;
+  }
   if (!nameable(view.target)) return null;
   if (view.change === "disconnect")
     return copyNodes(language, "confirm_disconnect", {
@@ -110,6 +122,7 @@ function effectNodes(view: ConfirmView): ReactNode | null {
 /** The commit's accessible name: the label, then the effect ("Give access to soporte@ for Ventas"); null when unnamed. */
 function commitName(view: ConfirmView): string | null {
   const language = view.language;
+  if (view.change === "update") return connectText(language, "api_update");
   if (!nameable(view.target)) return null;
   if (view.change === "disconnect")
     return connectText(language, "commit_name_disconnect", { label: view.label });
@@ -132,6 +145,7 @@ function commitName(view: ConfirmView): string | null {
 }
 
 const COMMIT: Record<ConfirmView["change"], { key: ConnectCopyKey; variant: "default" | "destructive" }> = {
+  update: { key: "api_update", variant: "default" },
   grant: { key: "give_access", variant: "default" },
   revoke: { key: "remove_access", variant: "destructive" },
   disconnect: { key: "disconnect", variant: "destructive" },
@@ -165,6 +179,7 @@ export function ConnectConfirm({
         <p id={leadId} tabIndex={-1} className={cn(BODY, "outline-none")}>
           {effect ?? copyNodes(language, "confirm_unnamed")}
         </p>
+        {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
         {code !== null ? (
           <p data-testid="connect-error" className={BODY}>
             {copyNodes(language, errorKey(code), { service: view.service })}

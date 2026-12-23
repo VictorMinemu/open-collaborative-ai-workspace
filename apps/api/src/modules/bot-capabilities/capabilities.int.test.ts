@@ -574,6 +574,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_skill_read",
     "ocw_connector_find",
     "ocw_connect",
+    "ocw_api_draft",
     "ocw_connections",
     "ocw_skill_draft",
   ];

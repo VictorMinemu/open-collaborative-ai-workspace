@@ -33,6 +33,7 @@ import {
   CONNECTOR_LIST_LIMITS,
   CONNECTOR_PROPOSAL_LIMITS,
   CONNECTOR_PROXY_MODES,
+  CONNECTOR_TRANSPORTS,
   ConnectionStatus,
   ConnectorAuthFailure,
   ConnectorAuthMode,
@@ -66,9 +67,12 @@ import {
   CreateMemberAccountShareRequest,
   connectorOAuthUrls,
   InstantiateAgentTemplateResponse,
+  isApiConnector,
   isOrgCredentialMode,
   isPerMemberMode,
   isProviderHostedMode,
+  isRemoteMcp,
+  isSandboxedStdio,
   McpServer,
   McpServerList,
   McpServerStatus,
@@ -77,6 +81,7 @@ import {
   MemberAccountShareList,
   MemberConnector,
   MemberConnectorList,
+  mcpWireTransport,
   normalizeConnectorUrl,
   OAUTH_SIGN_IN_MODES,
   OAuthTestResponse,
@@ -1493,4 +1498,12 @@ describe("the shared response schemas (07.26 plans 20, 28, 30)", () => {
       false,
     );
   });
+});
+
+it("classifies each connector transport exactly once", () => {
+  expect(CONNECTOR_TRANSPORTS).toEqual([...McpTransport.options, "http-api"]);
+  for (const t of CONNECTOR_TRANSPORTS) {
+    expect([isApiConnector(t), isSandboxedStdio(t), isRemoteMcp(t)].filter(Boolean)).toHaveLength(1);
+    expect(mcpWireTransport(t)).toBe(t === "sse" || t === "streamable-http" ? t : null);
+  }
 });

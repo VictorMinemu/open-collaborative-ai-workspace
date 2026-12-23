@@ -34,6 +34,7 @@ type Actor = ApprovalSubject & { serverId: string; connectionId: string | null }
 
 type ConsentRow = {
   id: string;
+  apiVersionId: string | null;
   secretId: string | null;
   connectedAt: string;
   status: string;
@@ -55,7 +56,9 @@ function credential(row: ConsentRow | undefined, mode: typeof mcpServers.$inferS
   if (
     row.custody === "org" &&
     isPerMemberMode(mode) &&
-    (row.aadForm !== CONNECTOR_ACCOUNT_AAD_FORMS.org || row.method !== accountMethodForMode(mode))
+    (row.aadForm !== CONNECTOR_ACCOUNT_AAD_FORMS.org ||
+      (row.method !== accountMethodForMode(mode) &&
+        !(row.apiVersionId && row.method === "client_credentials")))
   ) {
     return null;
   }
@@ -116,11 +119,14 @@ export async function consentAccount(
       custody: connectorAccounts.custody,
       aadForm: connectorAccounts.aadForm,
       method: connectorAccounts.method,
+      apiVersionId: connectorAccounts.apiVersionId,
     })
     .from(connectorAccounts)
     .where(and(eq(connectorAccounts.id, chosen), eq(connectorAccounts.serverId, p.serverId)))
     .limit(1);
-  return credential(row, mode);
+  const identity = credential(row, mode);
+  // A moved pin cannot inherit consent, including when the latest inventory did not change.
+  return identity && row?.apiVersionId ? [...identity, row.apiVersionId] : identity;
 }
 
 export interface ToolAuthority {

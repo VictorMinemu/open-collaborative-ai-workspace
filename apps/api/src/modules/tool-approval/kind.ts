@@ -47,7 +47,7 @@ import {
   unitResource,
 } from "../organization";
 import { adaptiveMarker, adaptiveReviewState, lockAdaptiveReview } from "./adaptive-review";
-import { governed, lockReviewSources } from "./binding";
+import { apiApprovalVersion, governed, lockReviewSources } from "./binding";
 import { cardDisplayOf, composeToolCallCard } from "./card";
 import { remember, reusableScopes } from "./consents";
 import { type FolderApprovalPort, storedFolderAction } from "./folder";
@@ -152,6 +152,7 @@ export function toolCallHashTuple(t: {
   requesterDecides: boolean;
   botAccount: boolean;
   consentBinding?: string | null;
+  apiVersion?: string | null;
   connectionId?: string | null;
 }): string[] {
   return [
@@ -173,6 +174,7 @@ export function toolCallHashTuple(t: {
         ]
       : []),
     ...(t.connectionId ? ["account:" + t.connectionId] : []),
+    ...(t.apiVersion ? ["api:" + t.apiVersion] : []),
   ];
 }
 
@@ -764,6 +766,7 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
         ...t,
         argumentsSha256: sha256Hex(t.argumentsCanonical),
         botAccount: await botAccountInUse(tx, t),
+        apiVersion: await apiApprovalVersion(tx, t),
       });
     },
 

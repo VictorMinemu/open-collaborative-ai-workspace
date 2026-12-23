@@ -31,6 +31,8 @@ export interface CatalogSource {
   personalAllowed: boolean;
   /** "Trusted for chained calls": side-effecting tools stay usable after a taint (D-08). */
   trustedChaining: boolean;
+  /** The proxy requires approval for every write, even after a list or read. */
+  alwaysAskWrites?: boolean;
   /**
    * MCP sources (Phase 07.4, D-01): whose credential the server is called with. `org_secret` is rendered in the cell;
    * a per-member connector is called by the API with the asking member's account. Absent (plugins) = organization.

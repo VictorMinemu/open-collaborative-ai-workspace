@@ -11,6 +11,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import { actionHash, approvalParent } from "../approval";
+import { apiApprovalVersion } from "./binding";
 import { mayUseFirstGrant } from "./consents";
 import { callAuthority, mayRemember, personalRuleFor } from "./eligibility";
 import { botAccountInUse, canDecideStoredCall, currentRule, parseArgs, toolCallHashTuple } from "./kind";
@@ -81,6 +82,7 @@ export async function helperGrant(tx: Tx, h: HelperGrantKey) {
     ...a,
     argumentsSha256: sha256Hex(a.argumentsCanonical),
     botAccount: await botAccountInUse(tx, a),
+    apiVersion: await apiApprovalVersion(tx, a),
   });
   const hash = actionHash(TOOL_CALL_KIND, tuple);
   if (hash !== r.actionHash || hash !== a.actionHash) return null;

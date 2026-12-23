@@ -303,3 +303,31 @@ panel.postMessage(payload, { targetOrigin: "*" });
 window.parent.postMessage(hello, origin, [port]);
 // ok: ocw.mini-app-target
 port.postMessage(reply);
+
+// ruleid: ocw.raw-transport
+const wireCheck = server.transport === "sse";
+// ruleid: ocw.raw-transport
+const remote = "sandboxed-stdio" !== server.transport;
+// ruleid: ocw.raw-transport
+const apiMatch = server.transport == "http-api";
+// ruleid: ocw.raw-transport
+const nonStream = server.transport != "streamable-http";
+// ruleid: ocw.raw-transport
+const byWire = eq(servers.transport, "sse");
+// ruleid: ocw.raw-transport
+const exceptApi = ne(servers.transport, "http-api");
+// ruleid: ocw.raw-transport
+const someWire = ["streamable-http", "sse"].includes(server.transport);
+// ruleid: ocw.raw-transport
+const matching = inArray(servers.transport, ["http-api"]);
+// ruleid: ocw.raw-transport
+const excluding = notInArray(servers.transport, ["sandboxed-stdio"]);
+switch (server.transport) {
+  // ruleid: ocw.raw-transport
+  case "http-api":
+    break;
+}
+// ok: ocw.raw-transport
+const deviceSocket = device.transport === "socket";
+// ok: ocw.raw-transport
+const wire = mcpWireTransport(server.transport);

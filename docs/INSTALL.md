@@ -728,6 +728,21 @@ People can import skills from the Skills section in two ways:
 Each person can import 5 times a day. Imported skills become that person's own skills and are marked as outside content
 until someone reviews them.
 
+## Connecting a service from its API
+
+If the agent cannot find a matching connector, give it the service name and a public OpenAPI document or describe
+the API operations you need. Review the proposed host, paths, writes and audience on the card. Keep credentials
+out of chat and the API document. Paste a key only into the private field on the card. If the service uses OAuth,
+an administrator must register the company's app with the provider before sign-in can finish.
+
+The same Settings › Bot policy switch that controls new services from the public list also controls whether members
+can add an API connection. A connection does not grant tools to a bot. Enable the tools the bot needs in its
+capabilities. Work Zone checks the prompt author's access to the same accounts. Every API write requires approval.
+
+Each account keeps its reviewed version. When the API changes, ask the agent to prepare an edit, review the
+affected actions and select which accounts should move. A different host or sign-in method requires a new
+connection. The server accepts only the supported declarative operations and never runs code from the document.
+
 ## Advanced connections (Composio)
 
 Some services require a registered application before people can sign in. IT can register the company's own

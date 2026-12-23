@@ -267,6 +267,8 @@ export interface CardAction {
    * 07.41 review IN-07: in the request's `language`, and `chose` when the person only picked an account they already
    * had (nothing was connected). Neither reaches the card action event, which keeps the service and the label only.
    */
+  /** A completed audience choice can resume drafting without claiming a connection was saved. */
+  apiDraft?: { requestId: string; language: ConnectLanguage };
   connected?:
     | { service: string; label: string | null; language?: ConnectLanguage; chose?: boolean }
     | undefined;

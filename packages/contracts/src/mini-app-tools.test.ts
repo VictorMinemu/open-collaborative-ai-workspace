@@ -46,8 +46,8 @@ it("reserves only the three mini app tools, preserving the actual integrated cat
     BUILTIN_TOOLS.appQuery,
     BUILTIN_TOOLS.appChange,
   ]);
-  // 60 other slots since 07.41 (D-01): ocw_connect and ocw_connections keep two more.
-  expect(TURN_PLATFORM_RESERVE).toBe(60 + MINI_APP_TOOL_NAMES.length);
+  // API drafting takes a platform slot alongside the two connection tools.
+  expect(TURN_PLATFORM_RESERVE).toBe(61 + MINI_APP_TOOL_NAMES.length);
   expect(TURN_CATALOG_TOOLS_MAX + TURN_PLATFORM_RESERVE).toBe(TURN_TOOLS_MAX);
   expect(TURN_TOOLS_MAX).toBe(128);
   for (const name of MINI_APP_TOOL_NAMES) expect(isApprovableTool(name)).toBe(name === "ocw_app_change");

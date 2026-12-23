@@ -2,6 +2,7 @@ import {
   isDangerousToolName,
   isInventoryMode,
   isPerMemberMode,
+  isRemoteMcp,
   pickWatchAccount,
   type WatchOptionConnector,
   type WatchOptions,
@@ -63,7 +64,7 @@ export async function watchOptions(
   const usable = servers.filter(
     (s) =>
       !isInventoryMode(s.authMode) &&
-      s.transport !== "sandboxed-stdio" &&
+      isRemoteMcp(s.transport) &&
       !!s.url &&
       (isPerMemberMode(s.authMode) || s.orgEnabled),
   );
