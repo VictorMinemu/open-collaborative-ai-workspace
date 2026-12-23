@@ -371,6 +371,9 @@ async function decideNow(tx: Tx, perms: PermissionService, core: Core, turn: Age
       humanUserId: turn.userId,
       conversationKind: turn.conversationKind,
       conversationId: turn.conversationId,
+      ...(turn.taskId && (turn.originKind === "task" || turn.originKind === "work_session")
+        ? { unattended: true, taskContinuation: { taskId: turn.taskId, eventId: turn.eventId } }
+        : {}),
     },
     core.env,
     turn.conversationKind === "ai_chat" ? await audienceOf(tx, turn.conversationId) : null,

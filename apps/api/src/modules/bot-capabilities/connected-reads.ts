@@ -5,13 +5,57 @@ import {
   type ToolGrant,
   TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
-import { type agents, connectorAccounts, connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  type agents,
+  agentTurns,
+  botTasks,
+  connectorAccounts,
+  connectRequests,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
+import { and, eq, inArray, lte } from "drizzle-orm";
 import { accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
 import type { CatalogSource } from "./capabilities";
 
 type Bot = Pick<typeof agents.$inferSelect, "id" | "scope" | "ownerUserId" | "capabilities">;
+
+export type TaskContinuation = { taskId: string; eventId: string };
+
+// A wake may keep the private reads offered when the owner started this task. The
+// ledger is an upper bound only. A missing start or a different controller fails closed.
+async function taskReadScope(
+  tx: Tx,
+  agentId: string,
+  userId: string,
+  wake: TaskContinuation & { conversationId: string },
+) {
+  const [start] = await tx
+    .select({ tools: agentTurns.tools, createdAt: agentTurns.createdAt })
+    .from(botTasks)
+    .innerJoin(
+      agentTurns,
+      and(eq(agentTurns.eventId, botTasks.startedEventId), eq(agentTurns.taskId, botTasks.id)),
+    )
+    .where(
+      and(
+        eq(botTasks.id, wake.taskId),
+        eq(botTasks.currentEventId, wake.eventId),
+        eq(botTasks.kind, "task"),
+        eq(botTasks.status, "running"),
+        eq(botTasks.agentId, agentId),
+        eq(botTasks.requesterUserId, userId),
+        eq(botTasks.conversationId, wake.conversationId),
+        eq(agentTurns.agentId, agentId),
+        eq(agentTurns.userId, userId),
+        eq(agentTurns.conversationId, wake.conversationId),
+        inArray(agentTurns.originKind, ["mention", "reply_mode", "question_answer"]),
+      ),
+    )
+    .limit(1);
+  return start && { tools: new Set(start.tools), createdAt: start.createdAt };
+}
 
 // A manual edit pins the remaining chat defaults for this server. Off is an empty list.
 function readSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
@@ -36,6 +80,7 @@ export async function connectedReads(
   catalog: readonly CatalogSource[],
   explicit: readonly ToolGrant[],
   loadOffers = () => turnAccountOffers(tx, { userId, agentId: bot.id }),
+  wake?: TaskContinuation & { conversationId: string },
 ): Promise<ToolGrant[]> {
   if (bot.scope !== "personal" || bot.ownerUserId !== userId || tenantOf(tx).userId !== userId) return [];
   const selected = readSelections(bot);
@@ -53,6 +98,8 @@ export async function connectedReads(
       s.tools.some((t) => !t.sideEffecting),
   );
   if (!sources.length) return [];
+  const scope = wake && (await taskReadScope(tx, bot.id, userId, wake));
+  if (wake && !scope) return [];
   const rows = await tx
     .select({
       id: connectorAccounts.id,
@@ -83,6 +130,7 @@ export async function connectedReads(
         eq(connectorAccounts.ownerUserId, userId),
         eq(connectorAccounts.audienceKind, "owner"),
         eq(connectorAccounts.status, "connected"),
+        scope ? lte(connectorAccounts.connectedAt, scope.createdAt) : undefined,
       ),
     );
   const connected = new Set(
@@ -97,6 +145,7 @@ export async function connectedReads(
       continue;
     for (const tool of s.tools) {
       if (explicit.length + reads.length >= TURN_CONNECTOR_TOOLS_MAX) return reads;
+      if (scope && !scope.tools.has(tool.name)) continue;
       if (selected.get(s.sourceId)?.includes(tool.name) === false) continue;
       if (!tool.sideEffecting && !isDangerousToolName(tool.name))
         reads.push({ sourceKind: "mcp", sourceId: s.sourceId, tool: tool.name });

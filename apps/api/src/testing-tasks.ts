@@ -168,7 +168,7 @@ export async function taskRow(s: TaskTestStack, taskId: string): Promise<Json> {
  * (the handler decides each under the task's lock). A job that is not due stays queued when only `core.jobs.drain` is
  * called, as in production. (The minute tick is never queued in tests: workers are off, so nothing schedules it.)
  */
-export async function drainTaskJobs(s: TaskTestStack): Promise<number> {
+export async function drainTaskJobs(s: Pick<TaskTestStack, "su" | "stack">): Promise<number> {
   await s.su.query(
     "update app.bot_tasks set wake_at = now() where status = 'waiting' and wake_at <= now() + interval '6 seconds'",
   );
@@ -189,7 +189,11 @@ export function reportTurnDone(
 }
 
 /** The `agent.task.v1` events of one task on organization A's cell stream (or `organizationId`'s), oldest first. */
-export async function taskEvents(s: TaskTestStack, taskId: string, organizationId?: string): Promise<Json[]> {
+export async function taskEvents(
+  s: Pick<TaskTestStack, "su" | "orgA">,
+  taskId: string,
+  organizationId?: string,
+): Promise<Json[]> {
   return (
     await s.su.query(
       "select payload from app.stream_events where stream_id = $1 and type = 'agent.task.v1' and payload->'task'->>'taskId' = $2 order by seq",
