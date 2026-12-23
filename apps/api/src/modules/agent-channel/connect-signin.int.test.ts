@@ -290,7 +290,7 @@ describe("07.41 review ME-04: the sign-in goes only to the host the card showed"
 
 describe("saved, probed, and the bot continues", () => {
   it("Ana signs in: one account just for her, the receipt, the chat, and one card action after the tools", async () => {
-    const service = await f.registerService("Figma");
+    const service = await f.registerService("Figma", { personalAllowed: true });
     const { messageId, row } = await ask("Figma");
     const authorizeUrl = await f.signInViaCard(f.ana, messageId);
     // The tools must be recorded before the bot is told (so the continued turn is offered them).
@@ -346,11 +346,15 @@ describe("saved, probed, and the bot continues", () => {
     expect(actions[0]?.message.text).toBe("Ana Ruiz connected Figma.");
     expect(JSON.stringify(actions[0])).not.toMatch(/https?:|fake-mcp|access_token|refresh/iu);
     const [turn] = (
-      await f.s.su.query("select user_id, tainted from app.agent_turns where event_id = $1", [
+      await f.s.su.query("select user_id, tainted, tools from app.agent_turns where event_id = $1", [
         actions[0]?.eventId,
       ])
     ).rows as Json[];
-    expect(turn).toEqual({ user_id: f.anaId, tainted: false });
+    expect(turn).toMatchObject({ user_id: f.anaId, tainted: false });
+    expect(turn?.tools).toEqual(
+      expect.arrayContaining(["ocw_connector_list", "ocw_connector_call", service.safeName + "__whoami"]),
+    );
+    expect(turn?.tools).not.toContain(service.safeName + "__create_record");
 
     // A replayed state completes nothing a second time: the flow is gone, the request and the bot unchanged.
     const replay = await f.s.stack.built.core.bus.pub.keys("ocw:conn:oauth:*");

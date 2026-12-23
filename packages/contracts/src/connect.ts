@@ -460,6 +460,8 @@ export const ConnectReceiptView = z.strictObject({
   ...askerBase,
   widget: z.literal("receipt"),
   outcome: ConnectReceiptOutcome,
+  /** Only the asker sees a failed tool discovery. The saved account can still be undone. */
+  toolsUnavailable: z.literal(true).optional(),
   label: labelOrNull,
   audience: ConnectAudienceLine.nullable(),
   /** The provider's account name, only when it differs from the requested label (Pitfall 8). */

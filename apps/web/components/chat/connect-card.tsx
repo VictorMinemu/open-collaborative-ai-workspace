@@ -101,6 +101,8 @@ function readerKey(view: Extract<View, { viewerIsAsker: false }>): ConnectCopyKe
 
 /** The word a finished card's pill reads. */
 function doneKey(view: View): ConnectCopyKey {
+  // Choosing an audience can start API discovery. Only a receipt proves an account was saved.
+  if (view.widget === "choice") return "pill_chosen";
   // 07.41 review ME-06: a reader's view carries how the card ended (never "Connected" on a disconnect).
   if (!view.viewerIsAsker) return outcomeKey(view.outcome);
   if (view.widget === "receipt") return outcomeKey(view.outcome);
@@ -141,9 +143,14 @@ export function connectPillOf(
       };
     case "done": {
       if (view.widget === "turn_on") return { status: "succeeded", label: t("advanced_settings_on") };
+      if (view.viewerIsAsker && view.widget === "receipt" && view.toolsUnavailable)
+        return { status: "pending", label: t("pill_saved") };
       const key = doneKey(view);
       // "I asked your admins" is done for the asker but still waits on an admin: the amber waiting tone, no ping.
-      return { status: key === "pill_asked_admin" ? "pending" : "succeeded", label: t(key) };
+      return {
+        status: key === "pill_asked_admin" || key === "pill_chosen" ? "pending" : "succeeded",
+        label: t(key),
+      };
     }
     case "failed":
       return { status: "failed", label: t("pill_failed") };
@@ -167,6 +174,8 @@ export function connectKindLabelOf(view: View): string {
 /** The card's accessible name (the frame's title, visually hidden): who is connecting what, or the stored summary. */
 export function connectLeadOf(view: View): string {
   const language = connectLanguageOf(view);
+  if (view.widget === "choice" && view.state === "done")
+    return connectText(language, "choice_saved", { service: view.service });
   if (!view.viewerIsAsker)
     return connectText(language, readerKey(view), { name: view.askerName, service: view.service });
   const vars = { service: view.service, label: "label" in view && view.label ? view.label : view.service };
@@ -272,6 +281,9 @@ function SignInBody({
       ) : null}
       <p id={audienceId} data-testid="connect-audience" className={HINT}>
         {audienceLine(language, view.audience)}
+        {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
+          ? ". " + connectText(language, "private_reads")
+          : null}
       </p>
       {view.opensServer === "company" ? (
         <p id={opensId} data-testid="connect-opens-server" className={HINT}>
@@ -297,7 +309,9 @@ function StateLine({ view, shown }: { view: Asker; shown: ConnectState }) {
         ? "superseded"
         : shown === "cancelled"
           ? "cancelled"
-          : "summary_receipt";
+          : view.widget === "choice"
+            ? "choice_saved"
+            : "summary_receipt";
   return (
     <p data-testid="connect-state-line" className={cn(HINT, "text-[13px] leading-5")}>
       {copyNodes(language, key, { service: view.service })}

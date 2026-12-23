@@ -135,6 +135,7 @@ import {
   taskPolicyFor,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
+import { connectedReads } from "./connected-reads";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
@@ -712,6 +713,20 @@ export async function computeTurn(
 
   const catalog = await loadCatalog(tx);
   const grants = await loadGrants(tx, row.id);
+  let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
+  const loadOffers = async () =>
+    (offers ??= await turnAccountOffers(tx, { userId: p.humanUserId, agentId: row.id }));
+  if (
+    row.scope === "personal" &&
+    row.ownerUserId === p.humanUserId &&
+    p.conversationKind === "dm" &&
+    p.conversationId &&
+    !p.unattended &&
+    !(await isOrganizationHrAgent(tx, row.id)) &&
+    (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
+  ) {
+    grants.push(...(await connectedReads(tx, row, p.humanUserId, catalog, grants, loadOffers)));
+  }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
   const candidates = effectiveTools({
     scope: row.scope,
@@ -800,7 +815,7 @@ export async function computeTurn(
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
     return source !== undefined && proxiedSource(source);
   })
-    ? await turnAccountOffers(tx, { userId: p.humanUserId, agentId: row.id })
+    ? await loadOffers()
     : new Map<string, AccountOffer[]>();
   const accountFacts = member
     ? { scopeKind: member.scopeKind, aiChatShared: member.aiChatShared, judged: member.judged }

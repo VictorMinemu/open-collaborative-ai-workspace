@@ -497,6 +497,20 @@ describe("confirm (W4): every target kind carries what the card needs to name it
 });
 
 describe("receipt (W5)", () => {
+  it("distinguishes a stored account from a failed tool inventory for the asker only", () => {
+    const r = { ...widgetRow("receipt", "done"), serverId: randomUUID() };
+    const failed = {
+      ...names,
+      servers: new Map([[r.serverId, { name: "Plaud", url: null, toolsUnavailable: true }]]),
+    };
+    expect(viewOf(r, ASKER, failed, NOW)).toMatchObject({
+      outcome: "connected",
+      toolsUnavailable: true,
+      undo: { undoHash: UNDO_HASH },
+    });
+    expect(viewOf(r, OTHER, failed, NOW)).not.toHaveProperty("toolsUnavailable");
+    expect(viewOf(r, ASKER, names, NOW)).not.toHaveProperty("toolsUnavailable");
+  });
   it("the outcome, the audience and Undo while its window is open", () => {
     const v = viewOf(widgetRow("receipt", "done"), ASKER, names, NOW);
     expect(v).toMatchObject({

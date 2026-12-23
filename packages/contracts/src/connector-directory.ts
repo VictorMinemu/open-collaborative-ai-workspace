@@ -103,6 +103,17 @@ const ENTRIES: ConnectorDirectoryEntry[] = [
     checkedOn: "2026-12-11",
   },
   {
+    id: "plaud-mcp",
+    name: "Plaud",
+    aliases: ["plaud", "plaud mcp", "plaud note", "plaud web mcp"],
+    kind: "mcp",
+    url: "https://mcp.plaud.ai/mcp",
+    transport: "streamable-http",
+    auth: "oauth",
+    docsUrl: "https://support.plaud.ai/hc/en-us/articles/57751078986265-Plaud-MCP",
+    checkedOn: "2026-12-23",
+  },
+  {
     id: "github-mcp",
     name: "GitHub",
     aliases: ["github"],

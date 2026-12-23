@@ -365,7 +365,9 @@ describe("connect card: sign-in (W2)", () => {
     expect(String(button.className)).toContain("max-lg:h-11");
     const described = String(button["aria-describedby"]).split(" ");
     const audience = described.map((id) => textById(out, id));
-    expect(audience).toContain("Only you can use it");
+    expect(audience).toContain(
+      "Only you can use it. In private chats, your personal assistant can read the data you allow.",
+    );
     expect(text(out)).not.toContain("Use the");
     // The audience is never truncated: it wraps.
     const [line] = tagsOf(out, "connect-audience");
@@ -473,6 +475,14 @@ describe("connect card: sign-in (W2)", () => {
 });
 
 describe("connect card: state lines and receipts", () => {
+  it("keeps Undo but does not claim a working connection after tool discovery failed", () => {
+    const view = receipt({ toolsUnavailable: true }, "es");
+    expect(connectPillOf(view)).toEqual({ status: "pending", label: "Cuenta guardada" });
+    const out = text(render(view));
+    expect(out).toContain("No pudimos comprobar");
+    expect(out).toContain("Deshacer");
+    expect(out).not.toContain("está conectado");
+  });
   it("expired, superseded and cancelled show their fixed line and no button", () => {
     const lines: Array<[ConnectState, string, string]> = [
       ["expired", "This expired. Ask me again to connect Notion.", "Expired"],

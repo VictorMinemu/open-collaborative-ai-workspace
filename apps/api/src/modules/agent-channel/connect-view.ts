@@ -270,6 +270,7 @@ export function connectServiceName(said: string, serverName: string): string {
 
 /** A bound server as the view reads it: its name and its stored address (compared through `normalizeConnectorUrl`). */
 export interface ConnectBoundServer {
+  toolsUnavailable?: boolean;
   name: string;
   url: string | null;
 }
@@ -965,6 +966,9 @@ function askerViewOfRow(
         ...base,
         widget: "receipt",
         outcome,
+        ...(outcome === "connected" && boundServerOf(row, names)?.toolsUnavailable
+          ? { toolsUnavailable: true }
+          : {}),
         label: row.label,
         audience: outcome === "asked_admin" ? null : line(shown),
         providerLabel: mismatch ? row.providerLabel : null,
@@ -1163,10 +1167,15 @@ export async function connectNamesOf(tx: Tx, rows: readonly AnyConnectRequestRow
       ? []
       : (
           await tx
-            .select({ id: mcpServers.id, name: mcpServers.name, url: mcpServers.url })
+            .select({
+              id: mcpServers.id,
+              name: mcpServers.name,
+              url: mcpServers.url,
+              status: mcpServers.status,
+            })
             .from(mcpServers)
             .where(inArray(mcpServers.id, serverIds))
-        ).map((m) => [m.id, { name: m.name, url: m.url }]),
+        ).map((m) => [m.id, { name: m.name, url: m.url, toolsUnavailable: m.status === "error" }]),
   );
   return { units, people, bots, counts, previousLabels, cards, servers };
 }

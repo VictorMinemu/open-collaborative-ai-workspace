@@ -2,6 +2,7 @@
 import {
   authFailureFix,
   type ClientCredentialsInput,
+  CONNECTOR_DIRECTORY,
   isRemoteMcp,
   type McpTransport,
   type OAuthTestMode,
@@ -199,6 +200,17 @@ export function AuthTestResult({
   );
 }
 
+/** Only suggest a unique reviewed endpoint. Never send a credential to a corrected URL automatically. */
+export function reviewedEndpointHint(input: string): string | null {
+  if (!isHttpUrl(input)) return null;
+  const url = new URL(input);
+  const paths = CONNECTOR_DIRECTORY.filter(
+    (entry) => entry.kind === "mcp" && entry.auth === "oauth" && new URL(entry.url).origin === url.origin,
+  );
+  const target = paths.length === 1 ? paths[0]?.url : undefined;
+  return target && new URL(target).pathname !== url.pathname ? target : null;
+}
+
 /**
  * The panel: the outline `Test sign-in` button, the public-URL warning (computed here from the redirect URI and the
  * page, independently of any answer), the last answer and a polite live region that reads the outcome. The answer is
@@ -216,13 +228,18 @@ export function AuthTestPanel({
   redirectUri: string;
 }) {
   const test = useOAuthTest();
-  const [answer, setAnswer] = useState<{ mode: OAuthTestMode; result: OAuthTestResponse } | null>(null);
+  const [answer, setAnswer] = useState<{
+    mode: OAuthTestMode;
+    url: string;
+    result: OAuthTestResponse;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pageHref, setPageHref] = useState<string | null>(null);
   useEffect(() => setPageHref(window.location.href), []);
   const signIn = usesOAuthSignIn(values.mode);
   const mismatch = signIn && pageHref && redirectUri ? publicUrlMismatch(redirectUri, pageHref) : null;
-  const shown = answer?.mode === values.mode ? answer : null;
+  const shown = answer?.mode === values.mode && answer.url === values.url ? answer : null;
+  const hint = shown?.result.failure === "discovery_failed" ? reviewedEndpointHint(values.url) : null;
   const outcome = shown ? testOutcome(shown.result, shown.mode, server) : null;
 
   async function run() {
@@ -230,7 +247,7 @@ export function AuthTestPanel({
     const mode = values.mode;
     try {
       const result = await test.mutateAsync(oauthTestRequest(values, window.location.origin));
-      setAnswer({ mode, result });
+      setAnswer({ mode, url: values.url, result });
     } catch (err) {
       setAnswer(null);
       // Our API's own fixed messages (invalid URL, rate limit); the provider is never quoted.
@@ -274,6 +291,12 @@ export function AuthTestPanel({
         </p>
       ) : null}
       {shown ? <AuthTestResult result={shown.result} mode={shown.mode} server={server} /> : null}
+      {hint ? (
+        <p role="note" className="text-[13px] [overflow-wrap:anywhere]">
+          The workspace directory lists <code>{hint}</code> for this host. Check the address before testing
+          again.
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-[13px] text-destructive">
           {error}

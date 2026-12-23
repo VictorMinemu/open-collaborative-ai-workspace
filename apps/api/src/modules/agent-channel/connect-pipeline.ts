@@ -648,6 +648,17 @@ export function findStation(p: {
     }
   }
 
+  // Companies often label a service "Acme MCP" while people just ask for "Acme".
+  // An unambiguous company entry may fill a missing directory match. Never pick
+  // a member install by a similar name or override a reviewed service.
+  if (!entry && key.length > 0) {
+    const other = key.endsWith(" mcp") ? key.slice(0, -4) : key + " mcp";
+    if (nameRestricted(p.catalog, [other])) return { stop: "not_available_here" };
+    const matches = p.catalog.filter((s) => s.usable && !s.memberInstalled && serviceKeyOf(s.name) === other);
+    if (matches.length === 1 && matches[0])
+      return { pick: { source: "catalog", serverId: matches[0].serverId } };
+  }
+
   const wordKey = keyOfWords(p.words);
   // A host longer than DNS allows can't be shown whole: it is never offered (cutting it could hide its real domain).
   const shown = p.mirror.filter((hit) => hit.host.length > 0 && hit.host.length <= CANDIDATE_HOST_MAX);

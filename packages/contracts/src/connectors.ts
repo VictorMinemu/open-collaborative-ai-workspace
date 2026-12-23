@@ -146,7 +146,7 @@ export const AUTH_FAILURE_FIX: Readonly<Record<ConnectorAuthFailure, string>> = 
   https_required:
     "Sign-in needs this workspace's public HTTPS address in OCW_PUBLIC_API_URL. Run pnpm ocw enable proxy on the server (or set the URL), then reload this page.",
   discovery_failed:
-    "{server} publishes no OAuth sign-in information OCW can read. Check the URL, or use Organization headers with an API key.",
+    "OCW could not verify the sign-in information for {server}. Check the full MCP URL, including the path, and try again.",
   issuer_mismatch:
     "{server}'s sign-in server names a different issuer than its address. The provider has to fix its metadata; until then, use Organization headers.",
   token_endpoint_untrusted:

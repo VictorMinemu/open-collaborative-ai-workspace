@@ -748,6 +748,10 @@ describe("the reviewed directory and the company's own catalog keep their one ta
     expect(res.body).toEqual({ ok: true, outcome: "card_posted", service: "PayPal", card: "secret" });
     const row = await lastRequest();
     expect(row).toMatchObject({ widget: "secret", state: "idle" });
+    const installed = await f.s.su.query("select personal_allowed from app.mcp_servers where id=$1", [
+      row.server_id,
+    ]);
+    expect(installed.rows[0]?.personal_allowed).toBe(true);
     // A reviewed entry's card carries no "not reviewed" line.
     expect(
       ((await ok(f.readCard(f.ana, row.card_message_id))).connect as Json).unreviewed ?? null,

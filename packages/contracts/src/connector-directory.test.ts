@@ -13,7 +13,7 @@ const ids = (q: string) => findDirectoryEntries(q).map((e) => e.id);
 describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
   it("at least 15 entries, unique ids and unique normalised URLs, every URL https", () => {
     expect(CONNECTOR_DIRECTORY.length).toBeGreaterThanOrEqual(15);
-    expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "mcp")).toHaveLength(26);
+    expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "mcp")).toHaveLength(27);
     expect(CONNECTOR_DIRECTORY.filter((e) => e.kind === "rest")).toHaveLength(2);
     const seenIds = new Set<string>();
     const seenUrls = new Set<string>();
@@ -82,7 +82,8 @@ describe("the curated OCW directory (07.26 D-25 step 3, D-59)", () => {
       expect(entry.aliases.length, entry.id).toBeLessThanOrEqual(8);
       for (const alias of entry.aliases) expect(alias, entry.id).toBe(alias.toLowerCase());
       // The 07.26 entries keep their review date; the 07.41 route-marked entries carry the day they were checked.
-      if (entry.route === undefined) expect(entry.checkedOn, entry.id).toBe("2026-12-11");
+      if (entry.id === "plaud-mcp") expect(entry.checkedOn).toBe("2026-12-23");
+      else if (entry.route === undefined) expect(entry.checkedOn, entry.id).toBe("2026-12-11");
       else expect(entry.checkedOn >= "2026-12-21", entry.id).toBe(true);
       expect(["oauth", "key", "none"], entry.id).toContain(entry.auth);
       if (entry.kind === "mcp") {
@@ -215,7 +216,7 @@ describe("07.41 reviewed Google, Microsoft 365 and Slack entries and aliases (D-
 
   it("every other entry omits the route marker", () => {
     const others = CONNECTOR_DIRECTORY.filter((e) => !(ROUTED as readonly string[]).includes(e.id));
-    expect(others).toHaveLength(21);
+    expect(others).toHaveLength(22);
     for (const entry of others) expect(entry.route, entry.id).toBeUndefined();
   });
 

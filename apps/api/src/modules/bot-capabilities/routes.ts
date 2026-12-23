@@ -42,6 +42,7 @@ import {
   readCapabilities,
 } from "./capabilities";
 import { loadCatalog, loadGrants, replaceGrants } from "./catalog";
+import { connectedReads, editConnectedReads } from "./connected-reads";
 import { HR_LOCKED_SWITCHES, isOrganizationHrAgent } from "./hr-lock";
 import { clearMemories, listMemories } from "./memory";
 import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
@@ -78,11 +79,12 @@ const TOGGLES = [
 // ---------------------------------------------------------------- data helpers (exported through index.ts)
 
 /** A live (not deleted) bot of the tx's organization, or null. */
-export async function findBot(tx: Tx, id: string): Promise<AgentRow | null> {
-  const [row] = await tx
+export async function findBot(tx: Tx, id: string, lock = false): Promise<AgentRow | null> {
+  const query = tx
     .select()
     .from(agents)
     .where(and(eq(agents.id, id), isNull(agents.deletedAt)));
+  const [row] = await (lock ? query.for("update") : query);
   return row ?? null;
 }
 
@@ -198,6 +200,7 @@ async function capabilityView(
   const internet = await perms.can(req, tx, "bot.internet", resource, as ? { as } : {});
   const catalog = await loadCatalog(tx);
   const grants = await loadGrants(tx, row.id);
+  grants.push(...(await connectedReads(tx, row, caller, catalog, grants)));
 
   // The tool layer per granted tool (facts are memoised per request: one in-memory decision each).
   const toolAllowed = new Map<string, boolean>();
@@ -263,8 +266,14 @@ async function capabilityView(
  * The bot, decided for the caller: a personal bot of someone else is 404 (`bot.read`, nobody learns it
  * exists), then `bot.configure` (owner of a personal bot; admins on team bots) or 403.
  */
-async function configurableBot(perms: PermissionService, req: FastifyRequest, tx: Tx, id: string) {
-  const row = await findBot(tx, id);
+async function configurableBot(
+  perms: PermissionService,
+  req: FastifyRequest,
+  tx: Tx,
+  id: string,
+  lock = false,
+) {
+  const row = await findBot(tx, id, lock);
   if (!row) throw notFound("Bot not found", "agent_not_found");
   const resource = agentResource(await loadBotFacts(tx, row), authOf(req).userId);
   await perms.assertCan(req, tx, "bot.read", resource, { hideAs404: true });
@@ -326,8 +335,9 @@ export function registerBotCapabilityRoutes(
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
         const auth = authOf(req);
-        const row = await configurableBot(perms, req, tx, req.params.id);
         const body = req.body;
+        // Capability switches and private read selections share one JSON column.
+        const row = await configurableBot(perms, req, tx, req.params.id, true);
         const policy = await loadPolicy(tx);
 
         // 07.19 code review WR-10: the organization's HR agent never gets an outside channel (hr-lock.ts).
@@ -353,6 +363,7 @@ export function registerBotCapabilityRoutes(
             "limit_above_policy",
           );
         }
+        let edit: ReturnType<typeof editConnectedReads> | undefined;
         if (body.tools) {
           const catalog = await loadCatalog(tx);
           for (const g of body.tools) {
@@ -367,6 +378,11 @@ export function registerBotCapabilityRoutes(
             );
             if (!known) throw badRequest(`Unknown tool ${g.tool}`, "unknown_tool");
           }
+          if (row.scope === "personal") {
+            const explicit = await loadGrants(tx, row.id);
+            const defaults = await connectedReads(tx, row, auth.userId, catalog, explicit);
+            edit = editConnectedReads(row, explicit, defaults, body.tools);
+          }
         }
 
         const caps = readCapabilities(row);
@@ -379,18 +395,20 @@ export function registerBotCapabilityRoutes(
           changed.push(key);
         }
         let current = row;
-        if (changed.length > 0) {
+        const overrides = edit?.overrides;
+        if (changed.length > 0 || overrides) {
           const stored = (row.capabilities ?? {}) as Record<string, unknown>;
           const [updated] = await tx
             .update(agents)
-            .set({ capabilities: { ...stored, ...patch } })
+            .set({ capabilities: { ...stored, ...patch, ...overrides } })
             .where(eq(agents.id, row.id))
             .returning();
           if (updated) current = updated;
         }
         let toolChange: { granted: string[]; revoked: string[] } | null = null;
         if (body.tools) {
-          toolChange = await replaceGrants(tx, row.id, body.tools, auth.userId);
+          toolChange = await replaceGrants(tx, row.id, edit?.grants ?? body.tools, auth.userId);
+          if (edit) toolChange.revoked.push(...edit.removed);
           if (toolChange.granted.length > 0 || toolChange.revoked.length > 0) changed.push("tools");
         }
 

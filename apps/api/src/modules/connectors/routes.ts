@@ -323,7 +323,7 @@ async function redeemMemberCode(
         .where(eq(mcpServerTools.serverId, f.serverId))
         .limit(1);
       return {
-        needsProbe: !f.apiVersionId && tool === undefined,
+        needsProbe: !f.apiVersionId && (server.status === "error" || tool === undefined),
         accountId: row.id,
         accountVersion: accountVersionOf(row),
         providerLabel: row.accountLabel ?? null,

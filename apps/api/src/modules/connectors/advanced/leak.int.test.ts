@@ -175,10 +175,10 @@ it.each(["Settings", "chat"])(
       }
       async function fromChat() {
         const ev = await turn(nova.agent.id, nova.dmId, "Connect Gmail");
-        await s.su.query(
-          "update app.agent_turns set tools=array_append(tools,$2) where event_id=$1 and not ($2=any(tools))",
-          [ev.eventId, BUILTIN_TOOLS.connect],
-        );
+        expect(
+          (await s.su.query("select tools from app.agent_turns where event_id=$1", [ev.eventId])).rows[0]
+            .tools,
+        ).toContain(BUILTIN_TOOLS.connect);
         const ask = await cell("/connect", { ...ev, service: "Gmail", for: { kind: "me" }, language: "en" });
         expect(ask.outcome).toBe("card_posted");
         const wait = (
@@ -224,6 +224,43 @@ it.each(["Settings", "chat"])(
       ).rows[0];
       expect(server.status).toBe("ready");
       const tool = "GMAIL_FETCH_EMAILS";
+      // The next private turn must be able to use a connection made with this assistant.
+      // A settings-only connection carries no consent to give any assistant tools.
+      const personal = await turn(nova.agent.id, nova.dmId, "Check my mail");
+      const delivered = (
+        await s.su.query("select tools from app.agent_turns where event_id=$1", [personal.eventId])
+      ).rows[0].tools;
+      const read = server.safeName + "__" + tool;
+      const write = server.safeName + "__GMAIL_SEND_EMAIL";
+      expect(delivered.includes(read)).toBe(entry === "chat");
+      expect(delivered).not.toContain(write);
+      if (entry === "chat") {
+        expect(delivered).toEqual(expect.arrayContaining(["ocw_connector_list", "ocw_connector_call"]));
+        const list = await cell("/connectors/list", personal);
+        const current = list.connectors.find((c: Json) => c.connector === server.safeName);
+        expect(current?.tools.map((t: Json) => t.name)).toContain(tool);
+        expect(current?.tools.map((t: Json) => t.name)).not.toContain("GMAIL_SEND_EMAIL");
+        expect(
+          (await cell("/connectors/call", { ...personal, connector: server.safeName, tool, arguments: {} }))
+            .isError,
+        ).toBe(false);
+        const endpoint = "/api/v1/agents/" + nova.agent.id + "/capabilities";
+        const view = await ok(s.sam.request("GET", endpoint));
+        expect(view.tools).toContainEqual(
+          expect.objectContaining({ tool: read, granted: true, effective: true }),
+        );
+        const retained = [{ sourceKind: "mcp", sourceId: server.id, tool: read }];
+        await ok(s.sam.request("PATCH", endpoint, { tools: retained }));
+        expect(
+          (await s.su.query("select 1 from app.bot_tool_grants where agent_id=$1", [nova.agent.id])).rowCount,
+        ).toBe(0);
+        await ok(s.sam.request("PATCH", endpoint, { tools: [] }));
+        const later = await turn(nova.agent.id, nova.dmId, "Check my mail again");
+        expect(
+          (await s.su.query("select tools from app.agent_turns where event_id=$1", [later.eventId])).rows[0]
+            .tools,
+        ).not.toContain(read);
+      }
       const bot = await ok(
         s.victor.request("POST", "/api/v1/agents", {
           name: "Scout",
