@@ -497,7 +497,7 @@ function Review({
                     <label
                       key={t.value}
                       className={cn(
-                        "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
+                        "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
                         selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
                       )}
                       data-testid={`proposal-transport-${t.value}`}
@@ -522,7 +522,15 @@ function Review({
               </div>
             </fieldset>
 
+            <AudiencePicker
+              value={audience}
+              onChange={setAudience}
+              name={serverLabel}
+              proposer={p.proposer}
+            />
+
             <AuthModeCards
+              restricted={audience.kind !== "everyone"}
               value={form.authMode}
               onChange={(authMode) =>
                 patch(
@@ -541,13 +549,6 @@ function Review({
               server={serverLabel}
               oauthAvailable={oauth.oauthAvailable}
             />
-            <AudiencePicker
-              value={audience}
-              onChange={setAudience}
-              name={serverLabel}
-              proposer={p.proposer}
-            />
-
             {usesOAuthSignIn(form.authMode) ? (
               <OAuthClientFields
                 server={serverLabel}

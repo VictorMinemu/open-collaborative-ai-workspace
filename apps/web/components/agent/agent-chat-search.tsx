@@ -1,12 +1,11 @@
 "use client";
 
-import {
-  type AgentChatMessageHit,
-  type AgentChatSearchResponse,
-  type AgentChatSummary,
-  agentChatEmojiGlyph,
-  type PersonalAgent,
-  type SnippetRange,
+import type {
+  AgentChatMessageHit,
+  AgentChatSearchResponse,
+  AgentChatSummary,
+  PersonalAgent,
+  SnippetRange,
 } from "@ocw/contracts";
 import { Search, X } from "lucide-react";
 import Link from "next/link";
@@ -17,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useAgentChat, useAgentChatRows, useAgentChatSearch } from "@/lib/agent-queries";
 import { AgentArchivedPill, AgentChatRow } from "./agent-chat-row";
+import { AgentChatGlyph } from "./agent-emoji-tile";
 import { agentChatPath, chatTitle } from "./model";
 
 /**
@@ -398,7 +398,7 @@ export function AgentSearchResultsView({
     return (
       <div className="grid gap-px pt-2" aria-hidden>
         {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-9 max-md:h-14" />
+          <Skeleton key={i} className="h-12 max-md:h-14" />
         ))}
       </div>
     );
@@ -504,7 +504,7 @@ function MessageResult({
         aria-hidden
         className="flex size-6 shrink-0 items-center justify-center rounded-md text-[15px] leading-none"
       >
-        {agentChatEmojiGlyph(chat?.emoji ?? "chat")}
+        <AgentChatGlyph emoji={chat?.emoji ?? "chat"} />
       </span>
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">

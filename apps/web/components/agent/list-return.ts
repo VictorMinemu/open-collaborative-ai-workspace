@@ -78,6 +78,9 @@ export function useListReturn(agentId: string, waiting: boolean, unavailable: bo
       .closest("[data-agent-list-column]")
       ?.querySelector<HTMLElement>('[data-testid="agent-switcher"]');
     if (row && scroll.contains(row)) {
+      // A phone remounts the list with More tools closed. Reveal the saved link before measuring it.
+      const disclosure = row.closest("details");
+      if (disclosure) disclosure.open = true;
       scroll.scrollTop = anchor.scrollTop;
       scroll.scrollTop +=
         row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;

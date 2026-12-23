@@ -66,7 +66,7 @@ import {
   MessageActions,
 } from "./message-actions";
 import { ResearchReport } from "./message-card";
-import { BotBadge, PrincipalAvatar } from "./principal-avatar";
+import { BotBadge, PrincipalAvatar, PrivateAgentAvatar } from "./principal-avatar";
 import { QueueStrip } from "./queue-strip";
 import { QuotePreview, type QuoteSubmission } from "./quote-preview";
 import { ReactionBar } from "./reactions";
@@ -114,7 +114,16 @@ function dayLabel(iso: string): string {
 const authorKey = (a: MessageAuthor | undefined, m: { authorKind: string; authorId: string | null }) =>
   `${a?.kind ?? m.authorKind}:${a?.id ?? m.authorId ?? ""}`;
 
-function DayDivider({ label }: { label: string }) {
+function DayDivider({ label, quiet }: { label: string; quiet: boolean }) {
+  if (quiet)
+    return (
+      <div
+        role="separator"
+        className="mx-5 mt-3 flex items-center justify-center gap-4 text-muted-foreground text-xs before:h-px before:max-w-16 before:flex-1 before:bg-border after:h-px after:max-w-16 after:flex-1 after:bg-border"
+      >
+        {label}
+      </div>
+    );
   return (
     <div className="relative my-3 flex items-center px-4 sm:px-5" role="separator">
       <div className="h-px flex-1 bg-border" />
@@ -344,12 +353,51 @@ interface RowProps {
   /** The permalink of the task card a task-started message came from, when this list holds it. */
   taskHref?: string | null | undefined;
   queueStrip?: ReactNode;
-  quick?: boolean;
+  privateAgent: boolean;
+  quick: boolean;
   steered?: ReactNode;
 }
 
 /** Another editor for a message; `inline()` falls back to the row's own inline editor. */
 export type EditOverride = (m: Message, inline: () => void) => void;
+
+const agentProse = "text-[15px] leading-[1.65] tracking-[-0.006em] [&>div>p:not(:first-child)]:mt-3";
+
+/** Identical geometry while sending, after acknowledgement and on retry. */
+function promptClass(quick: boolean) {
+  return cn(
+    "ml-auto min-w-0 max-w-[min(88%,40rem)] rounded-[20px] rounded-br-md bg-primary/[0.075] px-4 py-2.5 wrap-anywhere ring-1 ring-inset ring-primary/[0.06] dark:bg-primary/20 dark:ring-primary/15",
+    quick && "rounded-xl px-3 py-2 [&_p]:text-[13px]",
+  );
+}
+
+function AgentAuthor({
+  name,
+  avatarUrl,
+  id,
+  live = false,
+  children,
+}: {
+  name: string;
+  avatarUrl: string | null | undefined;
+  id: string | null;
+  live?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="mb-1 flex min-h-7 min-w-0 items-center gap-2 @[30rem]/thread:-ml-10 @[30rem]/thread:gap-3">
+      <PrivateAgentAvatar name={name} avatarUrl={avatarUrl} seed={id} className="size-7" />
+      <span
+        data-testid={live ? "message-author-live" : "message-author"}
+        className="truncate font-semibold text-[15px] tracking-tight"
+        title={name}
+      >
+        {name}
+      </span>
+      {children}
+    </div>
+  );
+}
 
 const MessageRow = memo(function MessageRow({
   message,
@@ -373,6 +421,7 @@ const MessageRow = memo(function MessageRow({
   taskHref,
   queueStrip,
   quick,
+  privateAgent,
   steered,
 }: RowProps) {
   const author = message.author ?? {
@@ -402,6 +451,9 @@ const MessageRow = memo(function MessageRow({
   const { copy } = useCopy();
   const deleted = !!message.deletedAt;
   const own = message.authorKind === "user" && !!meId && message.authorId === meId;
+  const outgoing = privateAgent && own;
+  const reply = privateAgent && isBot;
+  const timestamp = outgoing || reply ? fullFmt.format(new Date(message.createdAt)) : undefined;
   const mutable = !readOnly && !deleted && !liveQueueState(message.botQueue?.state);
   const reactable = canReact && !deleted && !!meId;
   const react = (emoji: string) =>
@@ -492,6 +544,25 @@ const MessageRow = memo(function MessageRow({
     }
   };
   const actionable = hasMessageActions(actions) && !editing;
+  const inAuthor = reply && !continuation && !deleted;
+  const touchActions = actionable ? (
+    <button
+      type="button"
+      aria-label="Message actions"
+      data-testid="touch-message-actions"
+      className={cn(
+        "hidden size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:ring-2 [@media(hover:none)]:flex",
+        outgoing && "order-first ml-auto",
+        inAuthor && "-my-2 -mr-2 ml-auto",
+      )}
+      onClick={() => {
+        setSheetUsed(true);
+        setSheetOpen(true);
+      }}
+    >
+      <MoreHorizontal className="size-4" />
+    </button>
+  ) : null;
 
   // Touch: a long press opens the action sheet; a short tap keeps opening the thread.
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
@@ -513,6 +584,7 @@ const MessageRow = memo(function MessageRow({
       data-testid="message"
       data-message-id={message.id}
       data-author-kind={author.kind}
+      data-outgoing={outgoing || undefined}
       data-highlighted={anchored ? "true" : undefined}
       onPointerDown={(e) => {
         if (e.pointerType !== "touch" || !actionable) return;
@@ -552,11 +624,9 @@ const MessageRow = memo(function MessageRow({
         onOpenThread(message.id);
       }}
       className={cn(
-        "group relative flex gap-3 px-4 py-1 transition-colors hover:bg-muted/45 sm:px-5 dark:hover:bg-white/[0.025] [-webkit-touch-callout:none]",
-        quick &&
-          own &&
-          "ml-auto max-w-[90%] [&>div:first-child]:hidden [&>div:nth-child(2)]:rounded-xl [&>div:nth-child(2)]:bg-muted [&>div:nth-child(2)]:px-3 [&>div:nth-child(2)]:py-1.5 [&_p]:text-[13px]",
-        continuation ? "py-0.5" : "mt-2 pt-1.5",
+        "group relative flex px-4 py-1 sm:px-5 [-webkit-touch-callout:none]",
+        privateAgent ? "gap-1.5" : "gap-3 transition-colors hover:bg-muted/45 dark:hover:bg-white/[0.025]",
+        continuation ? "py-0.5" : privateAgent ? "mt-5" : "mt-2 pt-1.5",
         highlighted && "chat-flash",
         anchored && "chat-anchor",
         (editing || sheetOpen) && "bg-muted/45 dark:bg-white/[0.025]",
@@ -566,31 +636,47 @@ const MessageRow = memo(function MessageRow({
           "bg-amber-50/70 hover:bg-amber-50 dark:bg-amber-400/[0.05] dark:hover:bg-amber-400/[0.07]",
       )}
     >
-      <div className="w-9 shrink-0">
-        {deleted ? (
-          <div className="mt-0.5 flex size-9 items-center justify-center rounded-full border border-dashed text-muted-foreground/70">
-            <Trash2 className="size-4" />
-          </div>
-        ) : continuation ? (
-          <Tooltip content={fullFmt.format(new Date(message.createdAt))}>
-            <time
-              dateTime={message.createdAt}
-              className="mt-[3px] block text-right text-[10.5px] text-muted-foreground/0 tabular-nums leading-5 group-hover:text-muted-foreground"
-            >
-              {formatTime(message.createdAt).replace(/\s?[AP]M$/i, "")}
-            </time>
-          </Tooltip>
-        ) : (
-          <PrincipalAvatar
-            kind={author.kind}
-            name={author.displayName}
-            avatarUrl={author.avatarUrl}
-            seed={author.id}
-            className="mt-0.5 size-9"
-          />
+      {outgoing || reply ? null : (
+        <div className="w-9 shrink-0">
+          {deleted ? (
+            <div className="mt-0.5 flex size-9 items-center justify-center rounded-full border border-dashed text-muted-foreground/70">
+              <Trash2 className="size-4" />
+            </div>
+          ) : continuation ? (
+            <Tooltip content={fullFmt.format(new Date(message.createdAt))}>
+              <time
+                dateTime={message.createdAt}
+                className="mt-[3px] block text-right text-[10.5px] text-muted-foreground/0 tabular-nums leading-5 group-hover:text-muted-foreground"
+              >
+                {formatTime(message.createdAt).replace(/\s?[AP]M$/i, "")}
+              </time>
+            </Tooltip>
+          ) : (
+            <PrincipalAvatar
+              kind={author.kind}
+              name={author.displayName}
+              avatarUrl={author.avatarUrl}
+              seed={author.id}
+              className="mt-0.5 size-9"
+            />
+          )}
+        </div>
+      )}
+      <div
+        className={cn(
+          outgoing ? promptClass(quick) : "min-w-0 flex-1",
+          reply && "@[30rem]/thread:pl-10",
+          outgoing && actionable && "[@media(hover:none)]:ml-0",
+          outgoing && editing && "w-full",
         )}
-      </div>
-      <div className="min-w-0 flex-1">
+        title={timestamp}
+      >
+        {timestamp ? (
+          <span className="sr-only">
+            {outgoing ? "You, " : null}
+            <time dateTime={message.createdAt}>{timestamp}</time>
+          </span>
+        ) : null}
         {(message.pinned || message.saved) && !deleted ? (
           <div className="flex items-center gap-2.5 pb-0.5 font-medium text-[11.5px]">
             {message.pinned ? (
@@ -608,7 +694,11 @@ const MessageRow = memo(function MessageRow({
             ) : null}
           </div>
         ) : null}
-        {continuation || deleted ? null : (
+        {outgoing || continuation || deleted ? null : reply ? (
+          <AgentAuthor name={author.displayName} avatarUrl={author.avatarUrl} id={author.id}>
+            {touchActions}
+          </AgentAuthor>
+        ) : (
           <div className="flex items-baseline gap-1.5">
             <span className="truncate font-semibold text-[14.5px] leading-6" data-testid="message-author">
               {author.displayName}
@@ -734,11 +824,11 @@ const MessageRow = memo(function MessageRow({
         ) : message.editedAt ? (
           // The marker flows after the last paragraph ("…text (edited)") instead of on a line of its own.
           <div className="[&>:first-child>p:last-child]:inline [&>:first-child]:inline">
-            <Markdown body={message.body} />
+            <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
             <EditedMarker editedAt={message.editedAt} />
           </div>
         ) : message.body ? (
-          <Markdown body={message.body} />
+          <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
         ) : null}
         {deleted ? null : (
           <MessageAttachments attachments={message.attachments} onOpenImage={setLightbox} viewer={viewer} />
@@ -750,23 +840,23 @@ const MessageRow = memo(function MessageRow({
           <ThreadSummary message={message} typers={typers} onOpen={() => onOpenThread(message.id)} />
         ) : null}
       </div>
-      {actionable ? (
-        <button
-          type="button"
-          aria-label="Message actions"
-          data-testid="touch-message-actions"
-          className="hidden size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:ring-2 [@media(hover:none)]:flex"
-          onClick={() => {
-            setSheetUsed(true);
-            setSheetOpen(true);
-          }}
-        >
-          <MoreHorizontal className="size-4" />
-        </button>
-      ) : null}
+      {!inAuthor && touchActions}
       {actionable ? <MessageActions actions={actions} quick={!!quick} /> : null}
       {sheetUsed && hasMessageActions(actions) ? (
         <MessageActionSheet
+          heading={
+            timestamp ? (
+              <>
+                {outgoing ? "You" : author.displayName}
+                <time
+                  dateTime={message.createdAt}
+                  className="mt-1 block font-normal text-muted-foreground text-xs"
+                >
+                  {timestamp}
+                </time>
+              </>
+            ) : undefined
+          }
           message={message}
           actions={actions}
           open={sheetOpen}
@@ -810,11 +900,13 @@ const MessageRow = memo(function MessageRow({
  * live label, under the last message. Replaced by the reply (and its collapsed activity) when the reply arrives.
  */
 function LiveActivityRowView({
+  privateAgent,
   row,
   canStop,
   steered,
 }: {
   row: LiveActivityRow;
+  privateAgent: boolean;
   canStop: boolean;
   steered?: ReactNode;
 }) {
@@ -824,28 +916,37 @@ function LiveActivityRowView({
       data-agent-id={row.agentId}
       className="mt-2 flex gap-3 px-4 py-1 pt-1.5 sm:px-5"
     >
-      <div className="w-9 shrink-0">
-        <PrincipalAvatar
-          kind="agent"
-          name={row.name}
-          avatarUrl={row.avatarUrl}
-          seed={row.agentId}
-          className="mt-0.5 size-9"
-        />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-1.5">
-          <span data-testid="message-author-live" className="truncate font-semibold text-[14.5px] leading-6">
-            {row.name}
-          </span>
-          <BotBadge className="relative -top-px self-center" />
-          <time
-            dateTime={new Date(row.startedAt).toISOString()}
-            className="shrink-0 text-muted-foreground text-xs tabular-nums"
-          >
-            {formatTime(new Date(row.startedAt).toISOString())}
-          </time>
+      {privateAgent ? null : (
+        <div className="w-9 shrink-0">
+          <PrincipalAvatar
+            kind="agent"
+            name={row.name}
+            avatarUrl={row.avatarUrl}
+            seed={row.agentId}
+            className="mt-0.5 size-9"
+          />
         </div>
+      )}
+      <div className={cn("min-w-0 flex-1", privateAgent && "@[30rem]/thread:pl-10")}>
+        {privateAgent ? (
+          <AgentAuthor name={row.name} avatarUrl={row.avatarUrl} id={row.agentId} live />
+        ) : (
+          <div className="flex items-baseline gap-1.5">
+            <span
+              data-testid="message-author-live"
+              className="truncate font-semibold text-[14.5px] leading-6"
+            >
+              {row.name}
+            </span>
+            <BotBadge className="relative -top-px self-center" />
+            <time
+              dateTime={new Date(row.startedAt).toISOString()}
+              className="shrink-0 text-muted-foreground text-xs tabular-nums"
+            >
+              {formatTime(new Date(row.startedAt).toISOString())}
+            </time>
+          </div>
+        )}
         <BotActivityLive
           startedAt={row.startedAt}
           bot={row.name}
@@ -869,12 +970,16 @@ function LiveActivityRowView({
 }
 
 function PendingRow({
+  privateAgent,
+  quick,
   pending,
   me,
   continuation,
   onRetry,
 }: {
   pending: PendingMessage;
+  privateAgent: boolean;
+  quick: boolean;
   me: { id: string; name: string };
   continuation: boolean;
   onRetry: (p: PendingMessage) => void;
@@ -882,31 +987,46 @@ function PendingRow({
   return (
     <div
       data-testid="message-pending"
+      data-outgoing={privateAgent || undefined}
       className={cn(
         "flex gap-3 px-4 py-0.5 sm:px-5",
-        continuation ? "" : "mt-2 pt-1.5",
-        !pending.failed && "opacity-60",
+        continuation ? "" : privateAgent ? "mt-5 py-1" : "mt-2 pt-1.5",
+        !pending.failed && !privateAgent && "opacity-60",
       )}
     >
-      <div className="w-9 shrink-0">
-        {continuation ? null : (
-          <PrincipalAvatar kind="user" name={me.name} seed={me.id} className="mt-0.5 size-9" />
-        )}
-      </div>
-      <div className="min-w-0 flex-1">
-        {continuation ? null : (
+      {privateAgent ? null : (
+        <div className="w-9 shrink-0">
+          {continuation ? null : (
+            <PrincipalAvatar kind="user" name={me.name} seed={me.id} className="mt-0.5 size-9" />
+          )}
+        </div>
+      )}
+      <div className={privateAgent ? promptClass(quick) : "min-w-0 flex-1"}>
+        {privateAgent ? (
+          <span className="sr-only">You</span>
+        ) : continuation ? null : (
           <div className="flex items-baseline gap-1.5">
             <span className="font-semibold text-[14.5px] leading-6">{me.name}</span>
             <span className="text-muted-foreground text-xs">Sending…</span>
           </div>
         )}
-        {pending.body ? <Markdown body={pending.body} /> : null}
+        {pending.body ? (
+          <Markdown body={pending.body} className={privateAgent && !quick ? agentProse : undefined} />
+        ) : null}
         <MessageAttachments attachments={pending.attachments} onOpenImage={() => {}} />
+        {privateAgent && !pending.failed ? (
+          <span
+            role="status"
+            className="mt-1 flex items-center justify-end gap-1 text-muted-foreground text-xs"
+          >
+            <Spinner className="size-3 motion-reduce:animate-none" /> Sending…
+          </span>
+        ) : null}
         {pending.failed ? (
           <button
             type="button"
             onClick={() => onRetry(pending)}
-            className="mt-1 inline-flex items-center gap-1.5 text-destructive text-xs hover:underline"
+            className="mt-1 inline-flex min-h-8 items-center gap-1.5 text-destructive text-xs hover:underline max-lg:min-h-11"
           >
             <AlertCircle className="size-3.5" /> Not sent. <RotateCw className="size-3" /> Retry
           </button>
@@ -980,7 +1100,10 @@ export function MessageList({
   queue,
   onResend,
   quick = false,
+  privateAgent = quick,
 }: {
+  /** A one-to-one agent conversation, including the first send before it has an id. */
+  privateAgent?: boolean;
   queue?: BotQueueController;
   quick?: boolean;
   onResend?: (body: string) => void;
@@ -1114,7 +1237,7 @@ export function MessageList({
     const at = new Date(m.createdAt).getTime();
     const day = new Date(m.createdAt).toDateString();
     if (!prev || prev.day !== day)
-      group.push(<DayDivider key={`day-${m.id}`} label={dayLabel(m.createdAt)} />);
+      group.push(<DayDivider key={`day-${m.id}`} label={dayLabel(m.createdAt)} quiet={privateAgent} />);
     const newHere = dividerAfterSeq !== null && !dividerShown && m.seq > dividerAfterSeq;
     if (newHere) {
       dividerShown = true;
@@ -1140,7 +1263,8 @@ export function MessageList({
         key={m.id}
         quick={quick}
         message={m}
-        continuation={continuation || (quick && m.authorKind === "user" && m.authorId === me.id)}
+        privateAgent={privateAgent}
+        continuation={continuation}
         typers={typers}
         onOpenThread={onOpenThread}
         highlighted={m.id === highlightId}
@@ -1184,6 +1308,7 @@ export function MessageList({
       <LiveActivityRowView
         key={`live-${row.eventId}`}
         row={row}
+        privateAgent={privateAgent}
         steered={steeredByTurn.get(row.eventId)}
         canStop={liveStop?.(row) ?? false}
       />,
@@ -1220,13 +1345,23 @@ export function MessageList({
     const continuation = !!prev && prev.key === meKey && at - prev.at < GROUP_WINDOW_MS;
     rows.push(
       <Fragment key={p.clientMessageId}>
-        <PendingRow pending={p} me={me} continuation={continuation} onRetry={onRetry} />
+        <PendingRow
+          privateAgent={privateAgent}
+          quick={quick}
+          pending={p}
+          me={me}
+          continuation={continuation}
+          onRetry={onRetry}
+        />
       </Fragment>,
     );
     prev = { key: meKey, at, day: new Date(p.createdAt).toDateString() };
   }
   return (
-    <div className="flex flex-col pb-2" data-testid="message-list">
+    <div
+      className={cn("flex flex-col pb-2", privateAgent && "@container/thread mx-auto w-full max-w-3xl pb-5")}
+      data-testid="message-list"
+    >
       {intro}
       {rows}
     </div>

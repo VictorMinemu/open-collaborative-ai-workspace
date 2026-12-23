@@ -45,8 +45,10 @@ test("Ana makes her own connector stricter and saves private notes while Sam see
     const heading = tools.getByRole("heading", { name: "What it can see", exact: true });
     await expect(heading).toBeFocused();
     await expect(heading).toBeInViewport({ ratio: 1 });
-    await expect(tools).toContainText("Deletes data");
+    await tools.locator("summary").press("Enter");
+    await expect(tools.getByText("Deletes data").first()).toBeVisible();
     await captureThemes(page, "connector-can-see", '[data-testid="connector-tools"]');
+    await page.locator(rules).locator("summary").click();
     const row = page.getByTestId("tool-mode-row").filter({ hasText: "create_invoice" });
     await row.getByTestId("personal-rule").click();
     await page.getByRole("option", { name: "Always ask me first" }).click();
@@ -76,6 +78,7 @@ test("Ana makes her own connector stricter and saves private notes while Sam see
     await replyAndFinish(cell, turn, "The draft needs your approval.");
     await sam.page.goto(BASE_URL + href);
     await expect(sam.page.locator(rules)).toContainText("1 person asks first");
+    await sam.page.locator(rules).locator("summary").click();
     const adminRow = sam.page.getByTestId("tool-mode-row").filter({ hasText: "create_invoice" });
     await expect(adminRow).toHaveAttribute("data-origin", "none");
     await expect(sam.page.locator(notes + " textarea")).toHaveValue("");

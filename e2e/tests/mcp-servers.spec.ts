@@ -52,6 +52,13 @@ function newCell(token: string) {
 const serverCard = (page: Page, name: string) =>
   page.locator(`[data-testid="mcp-server"][data-name="${name}"]`);
 
+async function openServerDetails(card: Locator) {
+  const toggle = card.getByTestId("mcp-details");
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
 async function addServer(page: Page, name: string, bearer: string) {
   await page.getByTestId("mcp-add").first().click();
   const dialog = page.getByTestId("mcp-server-dialog");
@@ -114,6 +121,9 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     const docs = serverCard(page, "Docs");
     await expect(docs.getByTestId("mcp-status")).toHaveText("Probing");
     await expect(docs.getByTestId("mcp-status")).toHaveText("Ready", { timeout: 15_000 });
+    await expect(docs.getByTestId("mcp-details")).toContainText("can change data");
+    await openServerDetails(docs);
+    await expect(docs.getByTestId("mcp-tools")).toBeVisible();
     await expect(
       docs.locator('[data-testid="mcp-tool"][data-tool="echo"] [data-testid="tool-effect"]'),
     ).toHaveText("Read-only");
@@ -122,11 +132,14 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     ).toHaveText("Changes data");
 
     // ---- write-only credential: only "Authorization • set", never the value
+    await expect(docs.getByTestId("mcp-header")).toBeVisible();
     await expect(docs.getByTestId("mcp-header")).toContainText("Authorization");
     await expect(docs.getByTestId("mcp-header")).toContainText("• set");
     expect(await page.content()).not.toContain(FAKE_MCP_TOKEN);
     await docs.getByTestId("mcp-edit").click();
     const edit = page.getByTestId("mcp-server-dialog");
+    await expect(edit).toContainText("Streamable HTTP");
+    await expect(edit.locator('input[name="mcp-transport"]')).toHaveCount(0);
     await expect(edit.getByTestId("mcp-header-name")).toHaveValue("Authorization");
     await expect(edit.getByTestId("mcp-header-value")).toHaveCount(0);
     await expect(edit).toContainText("Value set, hidden");
@@ -146,10 +159,15 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-personalAllowed")).not.toBeChecked();
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-trustedChaining")).not.toBeChecked();
 
-    // ---- re-probe
-    await serverCard(page, "Docs").getByTestId("mcp-reprobe").click();
+    // ---- Check refreshes the tools without overriding the disclosure.
+    await expect(docs.getByTestId("mcp-reprobe")).toHaveAccessibleName("Check Docs");
+    await docs.getByTestId("mcp-reprobe").click();
     await expect(serverCard(page, "Docs").getByTestId("mcp-status")).toHaveText("Probing");
     await expect(serverCard(page, "Docs").getByTestId("mcp-status")).toHaveText("Ready", { timeout: 15_000 });
+    await expect(docs.getByTestId("mcp-tools")).toBeVisible();
+    await docs.getByTestId("mcp-details").press("Enter");
+    await expect(docs.getByTestId("mcp-tools")).toBeHidden();
+    await expect(docs.getByTestId("mcp-status")).toBeVisible();
 
     // ---- a wrong token: Error with the reason (and still no credential on the page)
     const broken = await addServer(page, "Broken", "wrong-token");
@@ -242,6 +260,10 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     await expect(tools.locator(`[data-testid="tool-source"][data-source="${NOTES}"]`)).toContainText(
       "Plugin",
     );
+    const docsToggle = tools.locator('[data-source="Docs"]').getByTestId("tool-source-toggle");
+    await expect(docsToggle).toHaveAttribute("aria-expanded", "false");
+    await docsToggle.press("Enter");
+    await expect(docsToggle).toHaveAttribute("aria-expanded", "true");
     const echoRow = tools.locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
     const noteRow = tools.locator(`[data-testid="tool-row"][data-tool="${writeNote}"]`);
     await expect(echoRow.getByTestId("tool-effect")).toHaveText("Read-only");
@@ -273,6 +295,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     await openPersonalAgentChat(sam.page, personal.id, personal.dmId);
     let mine = (await openAgentSettings(sam.page)).getByTestId("tools-section");
     let myEcho = mine.locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
+    await mine.locator('[data-source="Docs"]').getByTestId("tool-source-toggle").click();
     await expect(myEcho.getByTestId("tool-switch")).toBeDisabled();
     await expect(
       mine.locator('[data-testid="tool-source"][data-source="Docs"]').getByTestId("tool-source-reason"),
@@ -299,6 +322,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
     await expect(
       mine.locator(`[data-testid="tool-source"][data-source="${NOTES}"]`).getByTestId("tool-source-reason"),
     ).toBeVisible();
+    await mine.locator('[data-source="Docs"]').getByTestId("tool-source-toggle").click();
     await expect(myEcho.getByTestId("tool-switch")).toBeEnabled();
     await myEcho.getByTestId("tool-switch").click();
     await expect(myEcho.getByTestId("tool-switch")).toBeChecked();
@@ -591,12 +615,14 @@ test("admin: every connector mode, the HTTPS notice, list badges and the disconn
 
     const ledger = serverCard(page, LEDGER);
     await expect(ledger.getByTestId("mcp-auth-badge")).toHaveText("Member key");
+    await openServerDetails(ledger);
+    await expect(ledger.getByTestId("mcp-member-header-chip")).toBeVisible();
     await expect(ledger.getByTestId("mcp-member-header-chip")).toHaveText("X-Api-Key· each member's key");
     await expect(ledger.getByTestId("mcp-status")).toHaveText("Waiting for a member to connect");
     await expect(ledger.getByTestId("mcp-tools-empty")).toHaveText(
       "Tools appear after the first member connects.",
     );
-    // A per-member connector's Re-probe uses the admin's own connection (07.4-13, R6).
+    // A per-member connector's Check uses the admin's own connection (07.4-13, R6).
     await expect(ledger.getByTestId("mcp-reprobe")).toBeVisible();
     await expect(ledger.getByTestId("mcp-member-count")).toHaveText("No members connected yet");
 
@@ -604,6 +630,8 @@ test("admin: every connector mode, the HTTPS notice, list badges and the disconn
     const crm = serverCard(page, CRM);
     await expect(crm.getByTestId("mcp-auth-badge")).toHaveText("Member sign-in");
     await expect(crm.getByTestId("mcp-member-count")).toHaveText("3 members connected");
+    await openServerDetails(crm);
+    await expect(crm.getByText("Client: pre-registered (auth.acme.example)")).toBeVisible();
     await expect(crm).toContainText("Client: pre-registered (auth.acme.example)");
     await expect(crm.getByTestId("mcp-reprobe")).toBeVisible();
     const tickets = serverCard(page, TICKETS);

@@ -299,11 +299,13 @@ function SheetRow({
 
 /** Touch: the same actions as large rows in a bottom sheet, opened by a long press on the message. */
 export function MessageActionSheet({
+  heading,
   message,
   actions,
   open,
   onOpenChange,
 }: {
+  heading?: ReactNode;
   message: Message;
   actions: MessageActionSet;
   open: boolean;
@@ -326,7 +328,7 @@ export function MessageActionSheet({
         <div aria-hidden className="mx-auto mb-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25" />
         <div className="px-3.5 pb-2">
           <SheetTitle className="font-semibold text-sm">
-            {message.author?.displayName ?? "Message"}
+            {heading ?? message.author?.displayName ?? "Message"}
           </SheetTitle>
           <SheetDescription className="mt-0.5 line-clamp-2 text-muted-foreground text-sm">
             {preview || "Attachment"}

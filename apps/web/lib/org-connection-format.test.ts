@@ -73,9 +73,7 @@ describe("orgConnectionStatus and the not-connected line", () => {
   });
 
   it("says what bots cannot do until an admin connects", () => {
-    expect(notConnectedLine("org_oauth", "Acme")).toBe(
-      "Not connected. Bots can't use Acme until an admin connects it.",
-    );
+    expect(notConnectedLine("org_oauth", "Acme")).toBe("An admin needs to connect Acme for your agents.");
     expect(notConnectedLine("org_client_credentials", "Acme")).toBe("No client credentials yet.");
   });
 });

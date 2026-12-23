@@ -60,7 +60,10 @@ function NewChatLink({ agentId }: { agentId: string }) {
       ref={link}
       href={newAgentChatPath(agentId)}
       data-testid="agent-new-chat"
-      className={cn(buttonVariants({ variant: "outline" }), "mx-2 mt-2 h-9 justify-start gap-2 max-lg:h-11")}
+      className={cn(
+        buttonVariants(),
+        "mx-3 mt-3 h-9 justify-center gap-2 rounded-lg bg-foreground text-background shadow-sm hover:bg-foreground/90 max-lg:h-11",
+      )}
     >
       <SquarePen />
       New chat
@@ -122,7 +125,7 @@ export function AgentChatList({
         <AgentChatSearch agent={agent} onClose={closeAgentSearch} />
       ) : canStart ? (
         query.isPending ? (
-          <Skeleton className="mx-2 mt-2 h-9 max-lg:h-11" />
+          <Skeleton className="mx-3 mt-3 h-9 max-lg:h-11" />
         ) : (
           <NewChatLink agentId={agent.id} />
         )
@@ -140,7 +143,7 @@ export function AgentChatList({
         ) : query.isPending ? (
           <div className="grid gap-px pt-2" aria-hidden>
             {[0, 1, 2, 3, 4, 5].map((i) => (
-              <Skeleton key={i} className="h-9 max-md:h-14" />
+              <Skeleton key={i} className="h-12 max-md:h-14" />
             ))}
           </div>
         ) : query.isError ? (
@@ -157,7 +160,7 @@ export function AgentChatList({
                 data-testid="agent-chats-empty"
                 className="mt-2 rounded-lg border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground"
               >
-                No chats yet. Start one with New chat — only you can read it.
+                Your chats will appear here.
               </p>
             ) : (
               <nav
@@ -175,13 +178,10 @@ export function AgentChatList({
                       data-testid="agent-chat-group"
                       data-group={s.key}
                     >
-                      <h2
-                        id={labelId}
-                        className="px-2.5 pt-3 pb-1 font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wider"
-                      >
+                      <h2 id={labelId} className="px-2.5 pt-3 pb-1 font-medium text-muted-foreground text-xs">
                         {s.label}
                       </h2>
-                      <div className="grid gap-px">
+                      <div className="grid grid-cols-1 gap-px">
                         {s.chats.map((c) => (
                           <AgentChatRow
                             key={c.id}

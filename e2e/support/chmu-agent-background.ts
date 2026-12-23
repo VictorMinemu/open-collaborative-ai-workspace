@@ -29,6 +29,7 @@ export function backgroundScenarios() {
             ["missions", "New mission", "Objective", "Review plan"],
           ] as const) {
             const row = list.getByTestId(`agent-entry-${entry}`);
+            if (!(await row.isVisible())) await list.getByTestId("agent-more-tools").press("Enter");
             await row.click();
             const launch = page.getByRole("button", { name: title, exact: true });
             await launch.press("Enter");

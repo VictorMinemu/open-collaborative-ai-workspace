@@ -89,7 +89,7 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await expect(option("chat")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(picker).toBeHidden();
-    await expect(tile).toHaveText("💬");
+    await expect(tile.locator("svg")).toBeVisible();
 
     await tile.click();
     await expect(option("chat")).toBeFocused();

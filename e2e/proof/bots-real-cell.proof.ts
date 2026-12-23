@@ -748,6 +748,7 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
   // The real cell probes it with the official MCP SDK client.
   const card = page.locator(`[data-testid="mcp-server"][data-name="${MCP_NAME}"]`);
   await expect(card.getByTestId("mcp-status")).toHaveText("Ready", { timeout: REAL });
+  await card.getByTestId("mcp-details").click();
   await expect(card.locator('[data-testid="mcp-tool"][data-tool="echo"]')).toBeVisible();
   await expect(card.locator('[data-testid="mcp-tool"][data-tool="write_note"]')).toBeVisible();
   const personal = card.getByTestId("mcp-flag-personalAllowed");
@@ -767,6 +768,10 @@ test("e. the admin registers an MCP server; Sam's bot calls its tool in the same
   const echo = `${state.safe}__echo`;
   const sam = await samInDm(browser);
   const sheet = await openBotSettings(sam.page);
+  await sheet
+    .locator(`[data-testid="tool-source"][data-source="${MCP_NAME}"]`)
+    .getByTestId("tool-source-toggle")
+    .click();
   const row = sheet.getByTestId("tools-section").locator(`[data-testid="tool-row"][data-tool="${echo}"]`);
   await expect(row.getByTestId("tool-switch")).toBeEnabled();
   await row.getByTestId("tool-switch").click();

@@ -251,6 +251,7 @@ test("an owner tightens a connector rule and selects only an offered tool for on
       .getByTestId("tool-source-details")
       .click();
     const choices = page.getByTestId("connector-preferences");
+    await choices.locator("summary").press("Enter");
     const destructive = choices.getByRole("combobox", { name: "update_record" });
     await expect(destructive.locator('option[value="allow"]')).toHaveCount(0);
     await expect(destructive.locator("option:checked")).toHaveText("Default · Ask");

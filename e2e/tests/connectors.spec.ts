@@ -798,6 +798,8 @@ test("admin: Re-probe a per-member connector with your own connection, or be sen
     await page.goto(`${BASE_URL}/settings/mcp-servers`);
     await card.getByTestId("mcp-reprobe").click();
     await expect(card.getByTestId("mcp-status")).toHaveText("Ready");
+    await expect(card.getByTestId("mcp-details")).toHaveAttribute("aria-expanded", "false");
+    await card.getByTestId("mcp-details").click();
     await expect(card.locator('[data-testid="mcp-tool"][data-tool="whoami"]')).toBeVisible();
     expect(probes.at(-1)).toBe(`/api/v1/connectors/${crm.id}/probe`);
 

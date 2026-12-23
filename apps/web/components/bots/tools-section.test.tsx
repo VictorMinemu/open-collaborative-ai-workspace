@@ -83,6 +83,25 @@ function render(v: BotCapabilityView, readOnly = false): string {
 }
 
 describe("ToolsSection", () => {
+  it("starts each source folded with its own effective count and unavailable grants", () => {
+    const html = render(
+      view({ tools: [...all, tool(ERP, "offline", { granted: true, reason: "denied_for_you" })] }),
+    );
+    expect(html.match(/data-testid="tool-source-toggle"/g)).toHaveLength(2);
+    expect(html.match(/aria-expanded="false"/g)).toHaveLength(2);
+    expect(html.match(/data-testid="tool-source-list" hidden/g)).toHaveLength(2);
+    expect(html).toContain("1 of 6 on");
+    expect(html).toContain("2 can change data");
+    expect(html).toContain("1 enabled but unavailable");
+    expect(html).toContain("1 of 1 on");
+  });
+
+  it("offers a named search within large sources", () => {
+    const html = render(view({ tools: Array.from({ length: 25 }, (_, i) => tool(ERP, String(i))) }));
+    expect(html).toContain('aria-label="Search ERP tools"');
+    expect(render(view())).not.toContain('type="search"');
+  });
+
   it("offers the bulk actions on a source with several tools, not on a single-tool source", () => {
     const html = render(view());
     expect(html.match(/data-testid="tool-source-bulk"/g)).toHaveLength(1);

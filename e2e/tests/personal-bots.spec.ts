@@ -100,10 +100,7 @@ test("personal bot: one click in Agent → its first chat → answers without @m
     await expect(page.getByTestId("agent-chat-header")).toBeVisible();
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
     const intro = page.getByTestId("dm-intro");
-    await expect(intro.getByRole("heading", { name: "Your personal bot, Sam's assistant" })).toBeVisible();
-    await expect(intro).toContainText(
-      "Nobody else can read this conversation — not other members, not admins.",
-    );
+    await expect(intro).toHaveText("Only you can read this chat.");
 
     // ---- a plain message (no @) gets one flat reply from the bot
     const box = page.getByTestId("composer");
@@ -114,6 +111,18 @@ test("personal bot: one click in Agent → its first chat → answers without @m
       .locator('[data-testid="message"][data-author-kind="agent"]')
       .filter({ hasText: "Asked by Sam Lee" });
     await expect(reply.first()).toBeVisible({ timeout: 10_000 });
+    const prompt = page
+      .locator('[data-testid="message"][data-outgoing="true"]')
+      .filter({ hasText: "hello there" });
+    await expect(prompt).toBeVisible();
+    await expect(prompt.getByTestId("message-author")).toHaveCount(0);
+    const author = reply.first().getByTestId("message-author");
+    await expect(author).toHaveText("Sam's assistant");
+    const left = await author.evaluate((el) => el.getBoundingClientRect().left);
+    const right = await prompt
+      .getByText("hello there", { exact: true })
+      .evaluate((el) => el.getBoundingClientRect().left);
+    expect(right).toBeGreaterThan(left);
     await expect(page.getByTestId("thread-summary")).toHaveCount(0);
     const delivered = plugin.events.filter(
       (e) =>

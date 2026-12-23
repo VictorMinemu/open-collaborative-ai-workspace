@@ -134,14 +134,24 @@ export function ChatModelControl({ pending, ...props }: SettingControlProps & { 
             data-pref={current.autoPreference}
             aria-label={`Model: ${label}${warning ? ", previous choice no longer allowed" : priced ? `, ${factorWords(view.current.factor)}` : ""}`}
             {...(warning ? { tone: "warning" as const } : {})}
-            className="max-w-full max-lg:h-11"
+            className="max-w-full max-lg:h-11 @max-[19rem]/controls:gap-1 @max-[19rem]/controls:px-1"
+            title={priced ? `${label} · ${factorWords(view.current.factor)}` : label}
             // A disabled trigger cannot receive the surface's return focus while saving.
             aria-disabled={saving || undefined}
             aria-busy={saving || undefined}
           >
             {warning ? <TriangleAlert className="size-3.5 shrink-0" aria-hidden /> : null}
-            <span className="min-w-0 truncate">{label}</span>
-            {priced ? <Factor value={view.current.factor} compact={dock} /> : null}
+            <span className="min-w-0 truncate">
+              {current.modelMode === "auto" ? (
+                <>
+                  <span className="@max-[19rem]/controls:hidden">Automatic · </span>
+                  {AUTO_PREFERENCE_LABEL[current.autoPreference]}
+                </>
+              ) : (
+                label
+              )}
+            </span>
+            {priced && view.current.factor ? <Factor value={view.current.factor} compact={dock} /> : null}
             <ChevronDown className="size-3 shrink-0" aria-hidden />
           </ControlChip>
         }

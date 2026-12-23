@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { type BulkMode, bulkGrants } from "@/components/bots/tools-section";
+import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { PageHeader } from "@/components/shell/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -134,8 +135,10 @@ function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
 }
 function ToolList({ sheet }: { sheet: ConnectorSheet }) {
   const scopes = [...new Set(sheet.accounts.flatMap((a) => a.scopes))];
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? sheet.tools : sheet.tools.slice(0, 10);
+  const { search, results } = useToolSearch(sheet.tools, sheet.server.name, (t) =>
+    [t.name, t.description].join(" "),
+  );
+  const writes = sheet.tools.filter((t) => t.destructive || !t.readOnly).length;
   return (
     <section
       id="can-see"
@@ -156,32 +159,32 @@ function ToolList({ sheet }: { sheet: ConnectorSheet }) {
           ))}
         </div>
       ) : null}
-      {!shown.length ? (
+      {!sheet.tools.length ? (
         <p className="text-[13px] text-muted-foreground">
           No tools found yet. They appear after the first connection.
         </p>
       ) : (
-        <ul className="divide-y rounded-xl border bg-card">
-          {shown.map((t) => (
-            <li key={t.tool} className="grid gap-1 px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="break-all font-mono text-[13px]">{t.name}</span>
-                <Badge variant={t.destructive ? "destructive" : "outline"}>
-                  {t.destructive ? "Deletes data" : t.readOnly ? "Read-only" : "Changes data"}
-                </Badge>
-              </div>
-              {t.description ? (
-                <p className="break-words text-[13px] text-muted-foreground">{t.description}</p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        <ToolDisclosure
+          label={`${sheet.tools.length} ${sheet.tools.length === 1 ? "tool" : "tools"} · ${writes ? `${writes} can change data` : "Read-only"}`}
+        >
+          {search}
+          <ul className="divide-y">
+            {results.map((t) => (
+              <li key={t.tool} className="grid gap-1 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-mono text-[13px]">{t.name}</span>
+                  <Badge variant={t.destructive ? "destructive" : "outline"}>
+                    {t.destructive ? "Deletes data" : t.readOnly ? "Read-only" : "Changes data"}
+                  </Badge>
+                </div>
+                {t.description ? (
+                  <p className="break-words text-[13px] text-muted-foreground">{t.description}</p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </ToolDisclosure>
       )}
-      {sheet.tools.length > 10 ? (
-        <Button variant="ghost" size="sm" className="w-fit" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "Show fewer tools" : "Show all " + sheet.tools.length + " tools"}
-        </Button>
-      ) : null}
     </section>
   );
 }

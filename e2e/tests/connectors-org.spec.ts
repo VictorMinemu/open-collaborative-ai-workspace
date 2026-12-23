@@ -152,7 +152,7 @@ test("admin: connect the organization's account from the row, at both widths and
       const row = card.getByTestId("mcp-org-connection");
       await expect(row).toHaveAttribute("data-status", "not_connected");
       await expect(row.getByTestId("mcp-org-account")).toHaveText(
-        `Not connected. Bots can't use ${DOCS} until an admin connects it.`,
+        `An admin needs to connect ${DOCS} for your agents.`,
       );
       const connect = row.getByTestId("mcp-org-connect");
       await expect(connect).toBeEnabled();
@@ -243,7 +243,7 @@ test("admin: reconnect, disconnect, failures and delete, at both widths and them
       await expect(dialog).toBeHidden();
       await expect(row).toHaveAttribute("data-status", "not_connected");
       await expect(row.getByTestId("mcp-org-account")).toHaveText(
-        `Not connected. Bots can't use ${DOCS} until an admin connects it.`,
+        `An admin needs to connect ${DOCS} for your agents.`,
       );
       expect(await fakeRevocations()).toBeGreaterThan(revokedBefore);
 

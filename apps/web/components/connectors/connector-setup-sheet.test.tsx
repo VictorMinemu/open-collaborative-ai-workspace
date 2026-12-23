@@ -87,7 +87,7 @@ const inPlace = vi.hoisted(() => async () => {
     ({ children, ...p }: Record<string, unknown> & { children?: import("react").ReactNode }) =>
       createElement(
         tag,
-        { "data-testid": p["data-testid"], "data-side": p.side, class: p.className as string },
+        { "data-testid": p["data-testid"], "data-side": p.side, className: p.className as string },
         children,
       );
   const Root = ({ open, children }: { open: boolean; children: import("react").ReactNode }) =>
@@ -301,22 +301,17 @@ describe("ConnectorSetupSheet: header, About and Tools (UI-SPEC § 8)", () => {
     const connector = out.match(/<a\b[^>]*data-testid="setup-connector-page"[^>]*>/)?.[0];
     expect(connector).toContain("max-lg:min-h-11");
 
+    expect(out.indexOf('data-testid="setup-account"')).toBeLessThan(out.indexOf('data-testid="setup-tools"'));
+    expect(out.indexOf('data-testid="setup-test"')).toBeLessThan(out.indexOf('data-testid="setup-tools"'));
+    expect(out).toMatch(/<details[^>]*>.*About this server/s);
     const about = section(out, "setup-about");
-    expect(about).toMatch(/class="[^"]*font-mono[^"]*"[^>]*>mcp\.holded\.com</);
-    expect(about).not.toContain("/mcp");
+    expect(header).toContain("mcp.holded.com");
+    expect(header).not.toContain("mcp.holded.com/mcp");
     const words = text(about);
-    for (const w of [
-      "Address",
-      "Transport",
-      "Streamable HTTP",
-      "Sign-in",
-      "Member sign-in",
-      "Scopes",
-      "None asked",
-    ]) {
+    for (const w of ["Transport", "Streamable HTTP", "Sign-in", "Member sign-in", "Scopes", "None asked"]) {
       expect(words).toContain(w);
     }
-    expect(words).toMatch(/Status Ready · checked \d/);
+    expect(words).toMatch(/Last checked \d/);
 
     // Scopes are a comma list; a member's pending server waits for a member, never for the runtime.
     const pending = render(
@@ -326,7 +321,8 @@ describe("ConnectorSetupSheet: header, About and Tools (UI-SPEC § 8)", () => {
         }),
       }),
     );
-    expect(text(pending)).toContain("invoices.read, contacts.read");
+    expect(text(pending)).toContain("Requested permissions invoices.read, contacts.read");
+    expect(pending.indexOf("invoices.read")).toBeLessThan(pending.indexOf('data-testid="setup-account"'));
     expect(text(pending)).toContain("Waiting for a member to connect");
     expect(text(pending)).not.toContain("Waiting for the runtime");
   });
@@ -384,10 +380,8 @@ describe("ConnectorSetupSheet: Account (D-30, U-16)", () => {
     expect(sam).toContain('role="radiogroup"');
     expect(sam).toContain('aria-label="Account Finanzas uses"');
     expect(text(sam)).toContain("Each person's own account");
-    expect(text(sam)).toContain(
-      "Whoever talks to Finanzas connects their own Holded account in Settings › Connections.",
-    );
-    expect(text(sam)).toContain("A fixed account for this bot");
+    expect(text(sam)).toContain("Each person connects Holded in Settings › Connections.");
+    expect(text(sam)).toContain("One shared account");
     expect(text(sam)).toContain("One account for everyone who talks to Finanzas.");
     expect(sam).not.toContain("aria-disabled");
 
@@ -443,7 +437,7 @@ describe("ConnectorSetupSheet: Account (D-30, U-16)", () => {
     );
     expect(text(org)).toContain("The organization's account");
     expect(text(org)).toContain("Finanzas acts with the organization's Holded account, whoever asks.");
-    expect(org).not.toContain("A fixed account for this bot");
+    expect(org).not.toContain("One shared account");
     expect(org).toMatch(/checked=""/);
   });
 
@@ -576,7 +570,7 @@ describe("ConnectorSetupSheet: Account (D-30, U-16)", () => {
 
   it("Test lists the tools with the account the bot will use and says whose", async () => {
     const out = render();
-    expect(text(section(out, "setup-test"))).toContain("Lists the tools with the account Finanzas will use.");
+    expect(text(section(out, "setup-test"))).toContain("Checks which tools this account can use.");
     vi.mocked(api.post).mockResolvedValueOnce({
       ok: true,
       account: "member",

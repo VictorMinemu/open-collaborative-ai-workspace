@@ -21,7 +21,11 @@ export function sameAudience(a: McpServerAudience, b: McpServerAudience) {
 export function AudienceChip({ audience }: { audience?: McpAudienceView | undefined }) {
   if (!audience || audience.kind === "everyone") return null;
   return (
-    <Badge variant="outline" data-testid="audience-chip">
+    <Badge
+      variant="outline"
+      className="max-w-full whitespace-normal text-xs leading-snug [overflow-wrap:anywhere] [&>svg]:shrink-0"
+      data-testid="audience-chip"
+    >
       {audience.kind === "user" ? (
         <>
           <UserRound />
@@ -53,8 +57,11 @@ function Teams({ value, onChange }: { value: string[]; onChange: PickerProps["on
       </button>
     );
   return (
-    <div className="ml-7 grid gap-1">
-      <div className="grid max-h-52 overflow-auto rounded-lg border p-1" data-testid="team-picker">
+    <div className="grid min-w-0 grid-cols-1 gap-1">
+      <div
+        className="grid max-h-52 overflow-auto overscroll-contain rounded-lg border p-1"
+        data-testid="team-picker"
+      >
         {teams.map((t) => (
           <label
             key={t.id}
@@ -72,7 +79,7 @@ function Teams({ value, onChange }: { value: string[]; onChange: PickerProps["on
                 })
               }
             />
-            <span className="min-w-0 flex-1 truncate">{t.name}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{t.name}</span>
             <span className="text-muted-foreground text-xs">{t.memberCount}</span>
           </label>
         ))}
@@ -87,57 +94,45 @@ function Teams({ value, onChange }: { value: string[]; onChange: PickerProps["on
   );
 }
 export function AudiencePicker({ value, onChange, proposer, name }: PickerProps) {
-  const options: { next: McpServerAudience; title: string; description: string }[] = [];
-  if (proposer)
-    options.push({
-      next: { kind: "user", userId: proposer.id },
-      title: "Only " + proposer.name,
-      description: "Only the person who proposed it can connect it and let agents use it.",
-    });
+  const options: { next: McpServerAudience; title: string }[] = [];
+  if (proposer) {
+    options.push({ next: { kind: "user", userId: proposer.id }, title: "Only " + proposer.name });
+  }
   options.push(
-    {
-      next: { kind: "units", unitIds: [] },
-      title: "These teams",
-      description: "People in these teams and their sub-teams.",
-    },
-    { next: { kind: "everyone" }, title: "Everyone", description: "Everyone in the organization." },
+    { next: { kind: "units", unitIds: [] }, title: "These teams and their sub-teams" },
+    { next: { kind: "everyone" }, title: "Everyone in the organization" },
   );
   return (
     <fieldset
-      className="grid min-w-0 gap-2 text-[13px]"
+      className="grid min-w-0 grid-cols-1 gap-2 text-[13px]"
       aria-label="Who can use it"
       data-testid="audience-picker"
       data-value={value.kind}
     >
-      <legend className="mb-2 font-semibold text-muted-foreground text-xs uppercase tracking-wide">
-        Who can use it
-      </legend>
-      {options.map((o) => (
-        <div
-          key={o.next.kind}
-          className="rounded-lg border p-2.5 has-[:checked]:border-primary/50 has-[:checked]:bg-primary/5"
-        >
-          <label className="flex min-h-9 cursor-pointer gap-2.5 max-lg:min-h-11">
+      <legend className="mb-1 font-medium text-sm">Who can use it</legend>
+      <div className="flex flex-wrap gap-x-5">
+        {options.map((o) => (
+          <label
+            key={o.next.kind}
+            className="flex min-h-9 min-w-0 cursor-pointer items-center gap-2 max-lg:min-h-11"
+          >
             <input
               type="radio"
               name="mcp-audience"
-              className="mt-0.5 size-4 shrink-0 accent-primary"
+              className="size-4 shrink-0 accent-primary"
               checked={value.kind === o.next.kind}
               onChange={() => onChange(o.next)}
             />
-            <span>
-              <span className="block font-medium">{o.title}</span>
-              <span className="text-muted-foreground text-xs">{o.description}</span>
-            </span>
+            <span className="[overflow-wrap:anywhere]">{o.title}</span>
           </label>
-          {value.kind === "units" && o.next.kind === "units" ? (
-            <Teams value={value.unitIds} onChange={onChange} />
-          ) : null}
-        </div>
-      ))}
-      <p className="text-muted-foreground text-xs">
-        People outside this group can't see {name}, and their agents can't use it.
-      </p>
+        ))}
+      </div>
+      {value.kind === "units" ? <Teams value={value.unitIds} onChange={onChange} /> : null}
+      {value.kind !== "everyone" ? (
+        <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+          People outside this group can't see {name}, and their agents can't use it.
+        </p>
+      ) : null}
     </fieldset>
   );
 }

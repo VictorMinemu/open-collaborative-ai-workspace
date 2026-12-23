@@ -1,4 +1,5 @@
 import { Bot } from "lucide-react";
+import type { ComponentProps } from "react";
 import { Avatar, AvatarFallback, AvatarImage, toneFor, UserAvatar } from "@/components/ui/avatar";
 import { cn, initials } from "@/lib/utils";
 
@@ -55,6 +56,31 @@ export function PrincipalAvatar({
       ) : (
         <Bot className="size-[55%]" strokeWidth={1.9} aria-hidden />
       )}
+    </span>
+  );
+}
+
+/** Keep custom photos and emoji. The default private agent has the same mark in the switcher and the chat. */
+export function PrivateAgentAvatar(props: Omit<ComponentProps<typeof PrincipalAvatar>, "kind">) {
+  if (props.avatarUrl) return <PrincipalAvatar {...props} kind="agent" />;
+  return (
+    <span
+      aria-hidden
+      data-slot="bot-avatar"
+      className={cn(
+        "inline-flex size-8 shrink-0 items-center justify-center rounded-[32%] bg-primary text-primary-foreground shadow-sm ring-1 ring-inset ring-white/20",
+        props.className,
+      )}
+    >
+      <svg viewBox="0 0 32 32" fill="currentColor" className="size-[86%]" aria-hidden>
+        {[0, 45, 90, 135, 180, 225, 270, 315].map((angle) => (
+          <path
+            key={angle}
+            transform={`rotate(${angle} 16 16)`}
+            d="M15 12.4C11.7 9 12.8 3.2 16 1.7C19.4 3 20 6.3 17.5 9.6L15 12.4Z"
+          />
+        ))}
+      </svg>
     </span>
   );
 }

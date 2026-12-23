@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { agentKeys, useAgentChatRows, usePersonalAgents, useReadAllAgentChats } from "@/lib/agent-queries";
-import { cn } from "@/lib/utils";
 import {
   agentSearch,
   onSearchShortcut,
@@ -93,21 +92,22 @@ function BandControls({ agent }: { agent: PersonalAgent }) {
             <Search />
           </Button>
         </Tooltip>
-        <Tooltip content={markAllReadHint(unread)}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Mark all chats as read"
-            aria-disabled={unread ? undefined : true}
-            data-testid="agent-mark-all-read"
-            onClick={() => {
-              if (unread) markAllRead(qc, agent.id, readAll.mutate);
-            }}
-            className={cn("max-lg:size-11", !unread && "cursor-default opacity-50 hover:bg-transparent")}
-          >
-            <CheckCheck />
-          </Button>
-        </Tooltip>
+        {unread ? (
+          <Tooltip content="Mark all chats as read">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Mark all chats as read"
+              data-testid="agent-mark-all-read"
+              onClick={() => {
+                markAllRead(qc, agent.id, readAll.mutate);
+              }}
+              className="max-lg:size-11"
+            >
+              <CheckCheck />
+            </Button>
+          </Tooltip>
+        ) : null}
       </div>
     </>
   );
@@ -128,11 +128,6 @@ export function hasUnreadChats({
 }): boolean {
   if (rows.some((c) => c.unread)) return true;
   return !complete && unreadChats > 0;
-}
-
-/** The button's pointer hint: what it does, or why it does nothing. */
-export function markAllReadHint(unread: boolean): string {
-  return unread ? "Mark all chats as read" : "Nothing unread";
 }
 
 /**

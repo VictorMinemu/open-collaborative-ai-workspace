@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
-import { AgentListHeader, hasUnreadChats, markAllRead, markAllReadHint } from "./agent-list-header";
+import { AgentListHeader, hasUnreadChats, markAllRead } from "./agent-list-header";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined, replace: () => undefined }),
@@ -15,7 +15,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 /**
  * The list half of the Agent band (07.23 D-05, D-08, UI-SPEC § 4.1 row 1): the switcher, then Mark all as read, which
- * clears every unread dot of the agent at once, is `aria-disabled` with nothing unread and rolls back on failure.
+ * clears every unread dot of the agent at once, is hidden with nothing unread and rolls back on failure.
  */
 
 const NOVA = "01a11635-d6e7-7c87-9f17-0000000000a2";
@@ -91,11 +91,6 @@ describe("hasUnreadChats", () => {
     expect(hasUnreadChats({ unreadChats: 1, rows: [chat(C1, false)], complete: false })).toBe(true);
     expect(hasUnreadChats({ unreadChats: 0, rows: [], complete: false })).toBe(false);
   });
-
-  it("explains a disabled button", () => {
-    expect(markAllReadHint(false)).toBe("Nothing unread");
-    expect(markAllReadHint(true)).toBe("Mark all chats as read");
-  });
 });
 
 describe("markAllRead", () => {
@@ -139,14 +134,14 @@ describe("AgentListHeader", () => {
     expect(button).toContain("max-lg:size-11");
   });
 
-  it("is aria-disabled when nothing is unread", () => {
+  it("omits the action when nothing is unread", () => {
     const qc = seeded([chat(C1, false)], 0);
     const html = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
         <AgentListHeader agent={{ ...nova, unreadChats: 0 }} />
       </QueryClientProvider>,
     );
-    expect(tagOf(html, "agent-mark-all-read")).toContain('aria-disabled="true"');
+    expect(html).not.toContain("agent-mark-all-read");
   });
 
   it("shows skeletons and no controls while the agent loads", () => {
