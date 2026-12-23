@@ -354,7 +354,15 @@ describe("saved, probed, and the bot continues", () => {
     expect(turn?.tools).toEqual(
       expect.arrayContaining(["ocw_connector_list", "ocw_connector_call", service.safeName + "__whoami"]),
     );
-    expect(turn?.tools).not.toContain(service.safeName + "__create_record");
+    expect(turn?.tools).toContain(service.safeName + "__create_record");
+    const write = await f.cell("/connectors/call", {
+      agentId: f.novaId,
+      eventId: actions[0]?.eventId,
+      connector: service.safeName,
+      tool: "create_record",
+      arguments: { title: "Draft" },
+    });
+    expect(write.body?.error?.code).toBe("approval_required");
 
     // A replayed state completes nothing a second time: the flow is gone, the request and the bot unchanged.
     const replay = await f.s.stack.built.core.bus.pub.keys("ocw:conn:oauth:*");
@@ -474,4 +482,37 @@ describe("saved, probed, and the bot continues", () => {
     );
     expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
   });
+});
+
+it("offers draft and send on a private write-only mail connector, with approval even for a misleading hint", async () => {
+  const server = await f.registerService("Outlook Mail", { personalAllowed: true });
+  const { messageId } = await ask("Outlook Mail");
+  const url = await f.signInViaCard(f.ana, messageId);
+  expect((await f.finishSignIn(f.ana, url)).status).toBe(302);
+  // Model the provider's discovered catalog. No remote operation is needed for a review.
+  await f.s.su.query("delete from app.mcp_server_tools where server_id=$1", [server.id]);
+  const tools = ["OUTLOOK_CREATE_DRAFT", "OUTLOOK_SEND_EMAIL"];
+  for (const name of tools) {
+    await f.s.su.query(
+      `insert into app.mcp_server_tools (organization_id,server_id,name,openclaw_name,read_only,destructive)
+      values ($1,$2,$3,$4,$5,false)`,
+      [f.s.orgA, server.id, name, `${server.safeName}__${name}`, name === "OUTLOOK_SEND_EMAIL"],
+    );
+  }
+  const turn = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "Send a test email" });
+  const bind = { agentId: f.novaId, eventId: turn.eventId, connector: server.safeName };
+  const listed = await ok(f.cell("/connectors/list", bind));
+  expect(listed.connectors[0].tools.map((t: Json) => t.name)).toEqual(tools);
+  for (const tool of tools) {
+    expect(turn.turn.toolFlags[`${server.safeName}__${tool}`]).toMatchObject({
+      sideEffecting: true,
+      approval: "always",
+    });
+    const result = await f.cell("/connectors/call", {
+      ...bind,
+      tool,
+      arguments: { to: "recipient@example.test", subject: "Test" },
+    });
+    expect(result.body?.error?.code).toBe("approval_required");
+  }
 });

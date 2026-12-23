@@ -492,7 +492,7 @@ async function listedConnectors(
   ctx: { organizationId: string; userId: string; agentId: string; turn: AgentTurnRow },
   tools: readonly string[],
   filter: ListFilter = {},
-): Promise<{ connectors: AgentChannelConnectorEntry[]; schemas: boolean }> {
+): Promise<Omit<AgentChannelConnectorListResponse, "keys">> {
   const offered = new Set(
     tools.filter(
       (t) =>
@@ -525,6 +525,18 @@ async function listedConnectors(
     // A search lists only the connectors with a match; without one, every connector of the turn (with its count).
     .filter((g) => !filtering || g.kept.length > 0)
     .slice(0, CONNECTOR_TOOL_LIMITS.connectors);
+  // An empty search says nothing about connectivity. Reuse the authorized rows from this
+  // claim, without a second list call or disclosing account labels, schemas or credentials.
+  if (filtering && !groups.length && byServer.size) {
+    const searchHints = [...byServer.values()]
+      .slice(0, CONNECTOR_TOOL_LIMITS.connectors)
+      .map(({ server, tools }) => ({
+        connector: server.safeName,
+        name: server.name.slice(0, 80),
+        toolCount: tools.length,
+      }));
+    return { connectors: [], schemas: true, searchHints };
+  }
   const listedCount = groups.reduce(
     (n, g) => n + Math.min(g.kept.length, CONNECTOR_TOOL_LIMITS.toolsPerConnector),
     0,
@@ -680,7 +692,7 @@ export function registerConnectorRoutes(
           if (!claim.allowed) return { refused: claim.reason as Refusal };
           // Only what this turn offers and still offers now (a call needs both); the filters only narrow it.
           const offeredOnTurn = new Set(turn.tools);
-          const { connectors, schemas } = await listedConnectors(
+          const listing = await listedConnectors(
             tx,
             perms,
             calls,
@@ -698,9 +710,14 @@ export function registerConnectorRoutes(
             callId: claim.callId,
             status: "ok",
             durationMs: Date.now() - started,
-            metadata: { connectors: connectors.length, keys: keys.length },
+            metadata: {
+              connectors: listing.connectors.length,
+              keys: keys.length,
+              filtered: body.connector !== undefined || body.query !== undefined || body.tool !== undefined,
+              searchHints: listing.searchHints?.length ?? 0,
+            },
           });
-          return { list: { connectors, keys, schemas } };
+          return { list: { ...listing, keys } };
         },
       );
       if ("refused" in decided) {
@@ -994,7 +1011,7 @@ export async function callConnector(
         // 07.40-14 (T-07.40-14-03): bound to the chosen account for every custody. Only the person's own default, or the
         // company account sealed before 07.40, may spend a grant signed before the account atom existed.
         connectionId: chosen.accountId,
-        ...(api?.floor ? { floor: api.floor } : {}),
+        ...(api?.floor || now.privateWrites.has(logical) ? { floor: "always" } : {}),
         defaultAccount: chosen.custody === "org" ? chosen.legacyOrg : chosen.isDefault,
         toolCallId: body.toolCallId ?? null,
         source: { kind: "mcp", id: server.id, target: body.connector },

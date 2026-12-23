@@ -413,6 +413,35 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     expect(r).toMatch(/connector and tool.*arguments/i);
   });
 
+  it.each([
+    { query: "meeting summary" },
+    { connector: "m00000000" },
+    { connector: "m1a2b3c4d", tool: "unknown" },
+  ])("distinguishes a filter miss from an empty turn even with an older API (%j)", async (filters) => {
+    const { begin, tool, lists } = setup2({ list: async () => ({ connectors: [], keys: [] }) });
+    begin();
+    const result = text(await tool("ocw_connector_list").execute("tc-1", filters));
+    expect(result).toMatch(/no .*match/i);
+    expect(result).toContain("ocw_connector_list with {}");
+    expect(result).not.toContain("No connectors or keys");
+    expect(lists).toHaveLength(1);
+  });
+
+  it("shows the live search hints alongside keys without claiming account health", async () => {
+    const { begin, tool } = setup2({
+      list: async () => ({
+        connectors: [],
+        keys: LISTED.keys,
+        searchHints: [{ connector: "m1a2b3c4d", name: "Plaud\nMCP", toolCount: 12 }],
+      }),
+    });
+    begin();
+    const result = text(await tool("ocw_connector_list").execute("tc-1", { query: "meeting summary" }));
+    expect(result).toContain("Plaud MCP [m1a2b3c4d] — 12 tools");
+    expect(result).toContain("Billing API");
+    expect(result).not.toContain("— connected");
+  });
+
   it("an empty list says so", async () => {
     const { begin, tool } = setup2({ list: async () => ({ connectors: [], keys: [] }) });
     begin();

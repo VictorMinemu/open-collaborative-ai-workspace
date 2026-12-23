@@ -39,10 +39,11 @@ import {
   confinedCapabilities,
   effectiveCapabilities,
   effectiveTools,
+  grantKey,
   readCapabilities,
 } from "./capabilities";
 import { loadCatalog, loadGrants, replaceGrants } from "./catalog";
-import { connectedReads, editConnectedReads } from "./connected-reads";
+import { connectedTools, editConnectedTools } from "./connected-tools";
 import { HR_LOCKED_SWITCHES, isOrganizationHrAgent } from "./hr-lock";
 import { clearMemories, listMemories } from "./memory";
 import { miniAppsAvailable, miniAppToolsForTurn } from "./mini-app-tools";
@@ -200,7 +201,8 @@ async function capabilityView(
   const internet = await perms.can(req, tx, "bot.internet", resource, as ? { as } : {});
   const catalog = await loadCatalog(tx);
   const grants = await loadGrants(tx, row.id);
-  grants.push(...(await connectedReads(tx, row, caller, catalog, grants)));
+  const defaults = await connectedTools(tx, row, caller, catalog, grants);
+  grants.push(...defaults.enabled);
 
   // The tool layer per granted tool (facts are memoised per request: one in-memory decision each).
   const toolAllowed = new Map<string, boolean>();
@@ -233,6 +235,7 @@ async function capabilityView(
     policy,
     catalog,
     grants,
+    privateTools: defaults.available,
     humanToolAllowed: (tool) => toolAllowed.get(tool) ?? null,
   });
   const usable = new Set(
@@ -363,11 +366,18 @@ export function registerBotCapabilityRoutes(
             "limit_above_policy",
           );
         }
-        let edit: ReturnType<typeof editConnectedReads> | undefined;
+        let edit: ReturnType<typeof editConnectedTools> | undefined;
         if (body.tools) {
           const catalog = await loadCatalog(tx);
+          const privateKeys = new Set<string>();
+          if (row.scope === "personal") {
+            const explicit = await loadGrants(tx, row.id);
+            const defaults = await connectedTools(tx, row, auth.userId, catalog, explicit);
+            for (const g of defaults.available) privateKeys.add(grantKey(g));
+            edit = editConnectedTools(row, explicit, defaults.enabled, body.tools, defaults.available);
+          }
           for (const g of body.tools) {
-            if (isDangerousToolName(g.tool)) {
+            if (isDangerousToolName(g.tool) && !privateKeys.has(grantKey(g))) {
               throw badRequest(`The tool ${g.tool} can never be enabled on a bot`, "dangerous_tool");
             }
             const known = catalog.some(
@@ -377,11 +387,6 @@ export function registerBotCapabilityRoutes(
                 s.tools.some((t) => t.name === g.tool),
             );
             if (!known) throw badRequest(`Unknown tool ${g.tool}`, "unknown_tool");
-          }
-          if (row.scope === "personal") {
-            const explicit = await loadGrants(tx, row.id);
-            const defaults = await connectedReads(tx, row, auth.userId, catalog, explicit);
-            edit = editConnectedReads(row, explicit, defaults, body.tools);
           }
         }
 
@@ -408,7 +413,10 @@ export function registerBotCapabilityRoutes(
         let toolChange: { granted: string[]; revoked: string[] } | null = null;
         if (body.tools) {
           toolChange = await replaceGrants(tx, row.id, edit?.grants ?? body.tools, auth.userId);
-          if (edit) toolChange.revoked.push(...edit.removed);
+          if (edit) {
+            toolChange.revoked.push(...edit.removed);
+            toolChange.granted.push(...edit.added);
+          }
           if (toolChange.granted.length > 0 || toolChange.revoked.length > 0) changed.push("tools");
         }
 

@@ -55,6 +55,7 @@ import {
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   type TaskToolName,
+  type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
   TURN_PLATFORM_RESERVE,
@@ -133,9 +134,10 @@ import {
   effectiveTools,
   readCapabilities,
   taskPolicyFor,
+  grantKey as toolKey,
 } from "./capabilities";
 import { loadAllGrants, loadCatalog, loadGrants } from "./catalog";
-import { connectedReads, type TaskContinuation } from "./connected-reads";
+import { connectedTools, type TaskContinuation } from "./connected-tools";
 import { delegationOffer } from "./delegation-offer";
 import { HR_AGENT_TOOLS, isOrganizationHrAgent } from "./hr-lock";
 import { stickyMemberData } from "./member-data";
@@ -178,6 +180,7 @@ export interface TurnKeys {
  * re-check (07.4-12: a per-member tool withheld here as `member_account` is refused with that reason).
  */
 export type CurrentTurnTools = TurnTools & {
+  privateWrites: ReadonlySet<string>;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -565,10 +568,8 @@ export function toolsOverLimit(
   return over;
 }
 
-const toolKey = (t: { sourceKind: string; sourceId: string; tool: string }) =>
-  `${t.sourceKind}:${t.sourceId}:${t.tool}`;
-
 interface ComputedTurn extends AssembledTools {
+  privateWrites: ReadonlySet<string>;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -713,6 +714,8 @@ export async function computeTurn(
   });
 
   const catalog = await loadCatalog(tx);
+  let privateWrites: ReadonlySet<string> = new Set();
+  let privateTools: ToolGrant[] = [];
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -728,7 +731,10 @@ export async function computeTurn(
     (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
   ) {
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
-    grants.push(...(await connectedReads(tx, row, p.humanUserId, catalog, grants, loadOffers, wake)));
+    const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
+    privateTools = defaults.enabled;
+    privateWrites = defaults.writes;
+    grants.push(...privateTools);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
   const candidates = effectiveTools({
@@ -737,6 +743,7 @@ export async function computeTurn(
     policy,
     catalog,
     grants,
+    privateTools,
     humanToolAllowed: () => null,
   }).filter((t) => t.effective);
   const withheld: Withheld = [];
@@ -955,6 +962,12 @@ export async function computeTurn(
     automations,
     p.recordUpdate === true,
   );
+  // A private default makes the operation discoverable. Only the account owner
+  // can authorize a change, including after listing tools has tainted this turn.
+  for (const name of privateWrites) {
+    if (assembled.connectorTools.has(name))
+      assembled.toolFlags[name] = { untrustedOutput: true, sideEffecting: true, approval: "always" };
+  }
   // Bot sandboxes (07.8-05, D-09, D-12, P-05) and browsers (07.8-14): offered only when the resolver grants
   // `sandbox.use` / `browser.use` to the bot acting for this human (07.3 module denies included), the organization
   // switch is on, the organization is not killed and the bot's own switch is on: the one decision `sandboxAvailable`
@@ -1022,6 +1035,7 @@ export async function computeTurn(
     botName: row.name,
     dailyLimit: effectiveDailyLimit(row.scope, caps, policy),
     withheld,
+    privateWrites,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
@@ -1121,6 +1135,7 @@ export async function currentTurn(
     ? {
         tools: turn.tools,
         toolFlags: turn.toolFlags,
+        privateWrites: turn.privateWrites,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1128,6 +1143,7 @@ export async function currentTurn(
     : {
         tools: [],
         toolFlags: {},
+        privateWrites: new Set(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,

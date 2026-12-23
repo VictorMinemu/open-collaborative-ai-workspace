@@ -1746,6 +1746,17 @@ export type AgentChannelConnectorEntry = z.infer<typeof AgentChannelConnectorEnt
 
 export const AgentChannelConnectorListResponse = z.object({
   connectors: z.array(AgentChannelConnectorEntry).max(CONNECTOR_TOOL_LIMITS.connectors),
+  /** On a search miss, only connectors in the live offer within the requested connector scope. */
+  searchHints: z
+    .array(
+      z.object({
+        connector: ConnectorSafeName,
+        name: z.string().max(80),
+        toolCount: z.number().int().positive(),
+      }),
+    )
+    .max(CONNECTOR_TOOL_LIMITS.connectors)
+    .optional(),
   /** Keychain handles the turn's bot may use with `ocw_http_request`: never a value. */
   keys: z.array(AgentVaultKey).max(CONNECTOR_TOOL_LIMITS.keys).default([]),
   /**

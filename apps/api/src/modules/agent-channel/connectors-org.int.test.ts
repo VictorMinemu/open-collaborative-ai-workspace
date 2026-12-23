@@ -379,7 +379,9 @@ describe("a big connector's listing scales: counts, search, one tool's schema (q
     expect(toolsOf(r)).toEqual([
       { name: "b150", description: "Lista los EXPEDIENTES abiertos", inputSchema: SCHEMA },
     ]);
-    expect(toolsOf(await listWith({ connector: safe, tool: "nope" }))).toEqual([]);
+    const miss = await listWith({ connector: safe, tool: "nope" });
+    expect(miss.body?.connectors).toEqual([]);
+    expect(miss.body?.searchHints).toEqual([{ connector: safe, name: "Acme Drive", toolCount: 300 }]);
     expect((await listWith({ tool: "b150" })).status).toBe(400);
   });
 
@@ -396,6 +398,7 @@ describe("a big connector's listing scales: counts, search, one tool's schema (q
       const r = await listWith(filters);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       expect(((r.body?.connectors ?? []) as Json[]).map((c) => c.connector)).not.toContain(other);
+      if (filters.connector === other) expect(r.body?.searchHints).toBeUndefined();
     }
     expect((await listWith({ connector: "m00000000" })).body?.connectors).toEqual([]);
   });

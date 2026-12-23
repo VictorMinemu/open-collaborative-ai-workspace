@@ -363,11 +363,19 @@ const CONNECTION_STATUS: Record<string, string> = {
 };
 
 /** The list as compact text for the model: ids and handles in brackets, never a credential. */
-export function renderConnectorList(r: AgentChannelConnectorListResponse): string {
-  if (r.connectors.length === 0 && r.keys.length === 0) {
+export function renderConnectorList(r: AgentChannelConnectorListResponse, filtered = false): string {
+  const lines: string[] = [];
+  if (r.connectors.length === 0 && filtered) {
+    lines.push(
+      "No connector tools matched these filters. This does not indicate a disconnection. " +
+        "Retry ocw_connector_list with {} or just a connector id before reporting a blocker.",
+    );
+    for (const c of r.searchHints ?? []) {
+      lines.push(`- ${oneLine(c.name, 80)} [${c.connector}] — ${c.toolCount} tools before filtering`);
+    }
+  } else if (r.connectors.length === 0 && r.keys.length === 0) {
     return "No connectors or keys are available on this turn.";
   }
-  const lines: string[] = [];
   if (r.connectors.length > 0) {
     lines.push("Connectors (use ocw_connector_call with the connector id in brackets and one of its tools):");
     for (const c of r.connectors) {
@@ -495,7 +503,7 @@ function listTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
         deps,
         t,
         () => client.listConnectors({ eventId: t.eventId, agentId: t.agentId, ...parsed.filters }, signal),
-        (r) => answer(renderConnectorList(r), true),
+        (r) => answer(renderConnectorList(r, Object.keys(parsed.filters).length > 0), true),
         // Keys only: the workspace's own names, a read that does not taint the turn (D-07). Per-member connectors: their
         // descriptions are the third-party server's, and the turn carries the list as untrusted (WINDOWS #192).
         t.turn.toolFlags[name]?.untrustedOutput === true,

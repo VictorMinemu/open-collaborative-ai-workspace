@@ -42,6 +42,7 @@ import {
   isApprovableTool,
   isConnectorLogicalTool,
   isDangerousToolName,
+  isPrivateConnectorToolName,
   MAX_SANDBOX_CALLS_PER_TURN,
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
@@ -396,6 +397,29 @@ describe("long tasks policy (07.17.1.1.2 D-04, PD-09)", () => {
       BotCapabilityView.parse({ ...view, effective: { ...view.effective, longTasks: denied } }).effective
         .longTasks,
     ).toEqual(denied);
+  });
+});
+
+describe("private MCP operations", () => {
+  it.each(["OUTLOOK_SEND_EMAIL", "sendMail", "messages.send", "GMAIL_SEND_EMAIL", "list_messages"])(
+    "offers %s through the proxy only",
+    (name) => {
+      const logical = `m1234abcd__${name}`;
+      expect(isPrivateConnectorToolName(logical)).toBe(true);
+      expect(isDangerousToolName(logical)).toBe(true);
+      expect(isPrivateConnectorToolName(name)).toBe(false);
+    },
+  );
+  it.each([
+    "send_mail",
+    "m1234abcd__sessions_send",
+    "m1234abcd__agents_send",
+    "m1234abcd__exec_send",
+    "m1234abcd__browser_message",
+    "m1234abcd__gateway_send",
+    "m1234abcd__delete_file",
+  ])("refuses %s", (name) => {
+    expect(isPrivateConnectorToolName(name)).toBe(false);
   });
 });
 
