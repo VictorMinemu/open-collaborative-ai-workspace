@@ -4,10 +4,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import { AccountsSection, nextDefault } from "./accounts-section";
-import { connectorStatus } from "./connector-page";
+import { botToolLevel, connectorStatus } from "./connector-page";
 import { modeOptions, noteProblem } from "./connector-rules";
 
 describe("a connector belongs to its viewer", () => {
+  it("shows the same private reads as the assistant's tool editor", () => {
+    const read = { granted: true, sideEffecting: false };
+    const write = { granted: false, sideEffecting: true };
+    expect(botToolLevel([read, write])).toEqual({ level: "read", on: 1, total: 2 });
+    expect(botToolLevel([read])).toMatchObject({ level: "read" });
+    expect(botToolLevel([write])).toMatchObject({ level: "off" });
+    expect(botToolLevel([read, { ...write, granted: true }])).toMatchObject({ level: "all" });
+  });
   it("keeps API account management and sends reconnection back to chat", () => {
     const sheet: ConnectorSheet = {
       server: {

@@ -3196,7 +3196,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
     already_connected: "{service} is already connected.",
     not_found: "I couldn't find a service called {service}.",
-    has_api: "Use ocw_api_draft with this request id to draft a connection from the service's documentation.",
+    has_api:
+      "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
     registry_off_ask_admin: "Ask an admin to add this service for your company.",
     has_api_not_yet: "{service} can't be connected by chat yet.",
     advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
@@ -3221,7 +3222,7 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
     already_connected: "{service} ya está conectado.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api:
-      "Usa ocw_api_draft con este id de solicitud para preparar una conexión a partir de la documentación del servicio.",
+      "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
     registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
     has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
     advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",

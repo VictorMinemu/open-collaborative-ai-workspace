@@ -6,7 +6,7 @@ import {
   type ConnectState,
   isKnownTimeZone,
 } from "@ocw/contracts";
-import { CircleCheck } from "lucide-react";
+import { CircleAlert, CircleCheck } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { zoneCity } from "@/components/agent/time";
 import { Button } from "@/components/ui/button";
@@ -133,6 +133,7 @@ export function ConnectReceipt({
 
   // R-04: never an Undo on a disconnect (or an undone change), whatever the view carries.
   const undoWindow = UNDOABLE.has(view.outcome) ? view.undo : null;
+  const Icon = view.toolsUnavailable ? CircleAlert : CircleCheck;
   const again = view.connectAgain && CONNECTS_AGAIN.has(view.outcome);
 
   return (
@@ -140,11 +141,16 @@ export function ConnectReceipt({
       <p
         data-testid="connect-receipt"
         tabIndex={-1}
-        className="flex min-w-0 items-start gap-1.5 font-medium text-sm text-success-text leading-5 outline-none"
+        className={`flex min-w-0 items-start gap-1.5 font-medium text-sm leading-5 outline-none ${view.toolsUnavailable ? "text-foreground" : "text-success-text"}`}
       >
-        <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
-        <span className="min-w-0 break-words">{headline}</span>
+        <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <span className="min-w-0 break-words">
+          {view.toolsUnavailable
+            ? copyNodes(language, "tools_unavailable", { service: view.service })
+            : headline}
+        </span>
       </p>
+      {view.toolsUnavailable && mismatch ? <p className={HINT}>{headline}</p> : null}
       {sub ? <p className={HINT}>{sub}</p> : null}
       {code !== null ? (
         <p data-testid="connect-error" className={BODY}>

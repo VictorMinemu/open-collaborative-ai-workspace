@@ -784,6 +784,9 @@ export async function installForAsker(
   const input = CreateMcpServerRequest.safeParse({
     ...p.plan,
     name: p.nameFor ? p.nameFor(catalog.map((r) => r.server.name)) : p.plan.name,
+    // New, owner-only directory installs may be used by personal assistants.
+    // An existing server keeps the administrator's policy, even at the same address.
+    personalAllowed: p.source === "directory",
     headers: [],
     audience: { kind: "user", userId: p.askerId },
   });

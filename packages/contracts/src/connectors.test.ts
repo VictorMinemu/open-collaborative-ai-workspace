@@ -270,7 +270,7 @@ describe("organization connector vocabulary (07.14 D-06, D-10, D-15)", () => {
       expect(line, code).not.toMatch(/[A-Za-z0-9_-]{32,}/);
     }
     // A server name is inserted literally, never read as a replacement pattern.
-    expect(authFailureFix("discovery_failed", "$& {x}")).toContain("$& {x} publishes");
+    expect(authFailureFix("discovery_failed", "$& {x}")).toContain("for $& {x}.");
   });
 
   it("an organization sign-in redirect error is a failure code or one of three flow outcomes", () => {

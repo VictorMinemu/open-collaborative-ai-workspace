@@ -499,7 +499,13 @@ describe("per-turn tools and context (D-07, D-08)", () => {
     for (const tool of ["ocw_connector_call", "ocw_http_request"]) {
       expect(buildPersonaPrompt(BOT, { allowedTools: ["ocw_connector_find", tool] })).not.toContain(line);
     }
-    // Without the find tool the prompt is unchanged.
+    expect(buildPersonaPrompt(BOT, { allowedTools: ["ocw_connect"] })).toContain(
+      "Use ocw_connect to connect",
+    );
+    expect(buildPersonaPrompt(BOT, { allowedTools: ["ocw_connector_list", "ocw_connector_call"] })).toContain(
+      "try a minimal read",
+    );
+    // Without any of these tools the prompt is unchanged.
     expect(buildPersonaPrompt(BOT, { allowedTools: [] })).toBe(buildPersonaPrompt(BOT));
   });
 

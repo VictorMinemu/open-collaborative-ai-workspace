@@ -69,6 +69,12 @@ const EN = {
   pill_signing_in: "Signing in",
   pill_checking: "Checking",
   pill_saving: "Saving",
+  pill_chosen: "Choice saved",
+  pill_saved: "Account saved",
+  tools_unavailable:
+    "Account saved. We couldn't check what {service} can do. Ask an admin to check the connection.",
+  private_reads: "In private chats, your personal assistant can read the data you allow.",
+  choice_saved: "Choice saved for {service}.",
   pill_connected: "Connected",
   api_host: "Your key is sent only to {host}.",
   api_sign_in: "Signing in gives access to {host}.",
@@ -256,7 +262,7 @@ const EN = {
   model_already_connected: "{service} is already connected.",
   model_not_found: "I couldn't find a service called {service}.",
   model_has_api:
-    "Use ocw_api_draft with this request id to draft a connection from the service's documentation.",
+    "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
   model_registry_off_ask_admin: "Ask an admin to add this service for your company.",
   model_has_api_not_yet: "{service} can't be connected by chat yet.",
   model_advanced_not_yet: "{service} needs advanced connections, which your company hasn't turned on yet.",
@@ -414,6 +420,12 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   pill_signing_in: "Iniciando sesión",
   pill_checking: "Comprobando",
   pill_saving: "Guardando",
+  pill_chosen: "Opción elegida",
+  pill_saved: "Cuenta guardada",
+  tools_unavailable:
+    "Cuenta guardada. No pudimos comprobar qué permite hacer {service}. Pide a un administrador que revise la conexión.",
+  private_reads: "En chats privados, tu asistente personal puede leer los datos que autorices.",
+  choice_saved: "Opción elegida para {service}.",
   pill_connected: "Conectado",
   api_host: "Tu clave solo se envía a {host}.",
   api_sign_in: "Al iniciar sesión das acceso a {host}.",
@@ -585,7 +597,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   model_already_connected: "{service} ya está conectado.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
   model_has_api:
-    "Usa ocw_api_draft con este id de solicitud para preparar una conexión a partir de la documentación del servicio.",
+    "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
   model_registry_off_ask_admin: "Pide a un administrador que añada este servicio para tu empresa.",
   model_has_api_not_yet: "{service} todavía no se puede conectar desde el chat.",
   model_advanced_not_yet: "{service} necesita conexiones avanzadas, que tu empresa aún no ha activado.",

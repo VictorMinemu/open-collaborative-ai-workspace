@@ -189,7 +189,7 @@ const SEARCH_GUIDANCE = {
  * what to set up instead of promising a tool it does not have. A withheld account or key has its own block.
  */
 export const CONNECTOR_SETUP_GUIDANCE =
-  "You have no ocw_connector_call or ocw_http_request in this turn: none of the person's connected accounts or keys is enabled for you in this conversation. To use a service, look it up with ocw_connector_find and tell them what to connect (Settings, Connections) or which key to give you (Settings, Keychain).";
+  "You have no ocw_connector_call or ocw_http_request in this turn: none of the person's connected accounts or keys is enabled for you in this conversation. Use ocw_connector_find to look up services. If an account is already linked but its tools are unavailable, explain that the person can enable this assistant's tools in Connections. Never request a secret in chat.";
 
 export function buildPersonaPrompt(
   bot: Pick<CellAgent, "displayName" | "handle" | "instructions"> & { description?: string | null },
@@ -237,6 +237,14 @@ export function buildPersonaPrompt(
     !opts.allowedTools.some((t) => t === "ocw_connector_call" || t === "ocw_http_request")
   )
     guidance.push(CONNECTOR_SETUP_GUIDANCE);
+  if (opts.allowedTools?.includes("ocw_connect"))
+    guidance.push(
+      "Use ocw_connect to connect a requested service in chat. A catalog entry or a completed choice is not a working account. Prefer the official MCP. Before drafting an API alternative, check that it supports the requested operation.",
+    );
+  if (opts.allowedTools?.includes("ocw_connector_call") && opts.allowedTools.includes("ocw_connector_list"))
+    guidance.push(
+      "For a connected service, use ocw_connector_list to find its tools on this turn even if they were absent earlier. Use ocw_connector_call for the requested task. To verify access, try a minimal read. Account status alone does not prove that a read worked.",
+    );
   if (guidance.length) lines.push("", ...guidance);
   const instructions = bot.instructions?.trim();
   if (instructions) lines.push("", "Instructions from the person who configured you:", instructions);

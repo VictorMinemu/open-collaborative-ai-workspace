@@ -40,18 +40,31 @@ export function connectorStatus(
 }
 
 type SheetBot = ConnectorSheet["bots"][number];
+// The tool editor also knows about owner-only reads enabled by this assistant's chat.
+export function botToolLevel(
+  tools: ReadonlyArray<{ granted: boolean; sideEffecting: boolean }>,
+): Pick<SheetBot, "level" | "on" | "total"> {
+  const on = tools.filter((t) => t.granted).length;
+  const read = tools.every((t) => t.granted === !t.sideEffecting);
+  return {
+    on,
+    total: tools.length,
+    level: on === 0 ? "off" : read ? "read" : on === tools.length ? "all" : "custom",
+  };
+}
 function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
   const view = useBotCapabilities(bot.agentId);
   const update = useUpdateBotCapabilities(bot.agentId);
   const refresh = useRefreshSheet();
   const [open, setOpen] = useState(false);
+  const current = view.data?.tools.filter((t) => t.sourceKind === "mcp" && t.sourceId === sheet.server.id);
+  const { level, on, total } = current ? botToolLevel(current) : bot;
   const options = [
     { value: "off", label: "Off" },
     { value: "read", label: "Read-only tools" },
     { value: "all", label: "All, including changes" },
   ];
-  if (bot.level === "custom")
-    options.push({ value: "custom", label: bot.on + " of " + bot.total + " tools" });
+  if (level === "custom") options.push({ value: "custom", label: on + " of " + total + " tools" });
   const allowed = bot.canEdit && view.data?.viewerCan.includes("bot.configure");
   async function choose(level: string) {
     if (!view.data || !allowed || level === "custom") return;
@@ -74,9 +87,9 @@ function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
         <p className="text-muted-foreground text-xs">
           {!bot.canEdit
             ? "Unavailable for personal agents"
-            : bot.level === "all"
+            : level === "all"
               ? "All tools"
-              : options.find((o) => o.value === bot.level)?.label}
+              : options.find((o) => o.value === level)?.label}
         </p>
       </div>
       {!sheet.server.api ? (
@@ -86,8 +99,8 @@ function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
       ) : null}
       <Select
         items={options}
-        disabled={!allowed || update.isPending || bot.total === 0}
-        value={bot.level}
+        disabled={!allowed || update.isPending || total === 0}
+        value={level}
         onValueChange={(v) => {
           if (v) void choose(v);
         }}

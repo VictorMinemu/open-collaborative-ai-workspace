@@ -258,6 +258,14 @@ afterEach(() => {
 });
 
 describe("connect choice: single (W1)", () => {
+  it("finishing a choice never claims that a connection was established", () => {
+    for (const language of ["es", "en"] as const) {
+      const out = text(render(single({ service: "Plaud", state: "done" }, language)));
+      expect(out).not.toMatch(/connected|conectado|connection updated|actualizada/i);
+      expect(out).toContain(language === "es" ? "Opción elegida" : "Choice saved");
+    }
+  });
+
   it("reads a post-decision snapshot even if an earlier card read is in flight", async () => {
     const qc = client();
     const queryKey = cardKeys.card(MESSAGE);
@@ -650,7 +658,10 @@ describe("connect secret: the sealed field (W3)", () => {
 
   it("the key card says who the key is for before the field, tied to the field and the button (07.41-21 review)", () => {
     const cases: Array<[Secret["audience"], string]> = [
-      [{ kind: "me", names: [], more: 0, people: 1 }, "Only you can use it"],
+      [
+        { kind: "me", names: [], more: 0, people: 1 },
+        "Only you can use it. In private chats, your personal assistant can read the data you allow.",
+      ],
       [{ kind: "company", names: [], more: 0, people: 12 }, "For the whole company · 12 people"],
       [{ kind: "teams", names: ["Soporte"], more: 0, people: 4 }, "For Soporte · 4 people"],
       [

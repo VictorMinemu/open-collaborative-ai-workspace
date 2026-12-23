@@ -77,6 +77,9 @@ export function ConnectSecret({
           {view.unreviewed ? <UnreviewedLine language={language} unreviewed={view.unreviewed} /> : null}
           <p id={audienceId} data-testid="connect-audience" className={HINT}>
             {audienceLine(language, view.audience)}
+            {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
+              ? ". " + connectText(language, "private_reads")
+              : null}
           </p>
           {opens ? (
             <p id={opensId} data-testid="connect-opens-server" className={HINT}>

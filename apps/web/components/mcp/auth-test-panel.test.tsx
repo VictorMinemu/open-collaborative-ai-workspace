@@ -6,8 +6,16 @@ import {
   type AuthTestValues,
   oauthTestRequest,
   publicUrlMismatch,
+  reviewedEndpointHint,
   testOutcome,
 } from "./auth-test-panel";
+
+it("suggests only the reviewed MCP path on the exact Plaud origin", () => {
+  expect(reviewedEndpointHint("https://mcp.plaud.ai")).toBe("https://mcp.plaud.ai/mcp");
+  expect(reviewedEndpointHint("https://mcp.plaud.ai/mcp")).toBeNull();
+  expect(reviewedEndpointHint("https://mcp.plaud.ai.example.org/")).toBeNull();
+  expect(reviewedEndpointHint("invalid")).toBeNull();
+});
 
 const ORIGIN = "https://ocw.acme.example";
 
