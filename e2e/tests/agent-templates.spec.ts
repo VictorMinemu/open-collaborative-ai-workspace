@@ -243,6 +243,7 @@ test("templates: a lead's template becomes a member's own agent; updates fork; c
   await editor.getByTestId("template-model").click();
   await option(l.page, "Mock model (E2E)").click();
   await editor.getByTestId("template-daily-limit").fill("20");
+  await editor.locator("summary").filter({ hasText: "tools selected" }).press("Enter");
   await editor
     .locator(`[data-testid="template-tool"][data-tool="read_invoice"][data-source="ERP ${tag}"]`)
     .check();

@@ -588,7 +588,7 @@ describe("connector setup card (D-33, UI-SPEC § 6.7)", () => {
     const out = renderSetup(setup());
     expect(out).toContain('data-testid="connector-setup"');
     expect(text(out)).toContain(
-      "Finanzas can use Holded with each person's own account, or with one fixed account you connect for everyone who talks to it.",
+      "Choose whether Finanzas uses each person's Holded account or one shared account.",
     );
     expect(text(out)).toContain("mcp.holded.com · Member sign-in · 14 tools");
     expect(text(elementText(out, "connector-setup-open"))).toContain("Set up");

@@ -128,7 +128,7 @@ beforeEach(() => {
 
 describe("opening search (UI-SPEC § 4.5, § Interaction)", () => {
   it("adds the Search chats toggle to the band before Mark all as read, collapsed while search is closed", () => {
-    const out = render(<AgentListHeader agent={agent} />);
+    const out = render(<AgentListHeader agent={agent} />, { active: [chat(1, { unread: true })] });
     const toggle = tagOf(out, "agent-search-toggle");
     expect(toggle).toContain('aria-label="Search chats"');
     expect(toggle).toContain('aria-expanded="false"');

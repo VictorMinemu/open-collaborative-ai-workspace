@@ -5,7 +5,6 @@ import {
   type AgentTurnStoppedEvent,
   type AgentTypingEvent,
   type Attachment,
-  agentChatEmojiGlyph,
   BOT_QUEUE_FULL_TEXT,
   EphemeralTypes,
   EventTypes,
@@ -25,7 +24,7 @@ import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { canStopTurn, chatTitle, importPath } from "@/components/agent/model";
+import { canStopTurn, importPath } from "@/components/agent/model";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
@@ -735,6 +734,7 @@ export function DirectChatBody({
                       typers={typers}
                       onRetry={retry}
                       showThreadSummary={false}
+                      privateAgent={!!agentId}
                       quick={variant === "quick"}
                       intro={shown && shown.nextBefore === null ? intro : null}
                       readOnly={readOnly}
@@ -768,6 +768,7 @@ export function DirectChatBody({
               data-chat-tray=""
               className={cn(
                 "min-w-0 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] max-h-[var(--chat-tray,none)] [overflow-y:var(--chat-overflow,visible)]",
+                agentId && "mx-auto w-full max-w-3xl",
                 gutter,
               )}
             >
@@ -791,6 +792,7 @@ export function DirectChatBody({
                     />
                   ) : null}
                   <Composer
+                    privateAgent={!!agentId}
                     quoteDraft={quote.draft}
                     placeholder={placeholder}
                     candidates={candidates ?? []}
@@ -935,11 +937,7 @@ function BotDmIntro({ bot }: { bot: PrivateBot }) {
   );
 }
 
-/**
- * The start of any other agent chat (UI-SPEC § 5.4): the emoji, the title, its own context, the agent's shared memory,
- * who opened it, the privacy line. The dock (plan 30) shows the compact form: the emoji, the title and "Only you can
- * read this chat."
- */
+/** The header already identifies the chat. Keep its audience and any agent-initiated origin here. */
 function AgentChatIntro({
   bot,
   chat,
@@ -949,37 +947,20 @@ function AgentChatIntro({
   chat: AgentChatSummary;
   variant: ChatBodyVariant;
 }) {
-  const title = chatTitle(chat);
-  if (variant === "dock") {
-    return (
-      <div className={cn("pt-6 pb-3", GUTTER.dock)} data-testid="agent-chat-intro" data-compact="true">
-        <span aria-hidden className="block text-[24px] leading-none">
-          {agentChatEmojiGlyph(chat.emoji)}
-        </span>
-        <h2 className="mt-2 font-semibold text-[15px] leading-5 [overflow-wrap:anywhere]">{title}</h2>
-        <p className="mt-1 flex items-start gap-1.5 text-muted-foreground text-xs">
-          <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" aria-hidden />
-          <span>Only you can read this chat.</span>
-        </p>
-      </div>
-    );
-  }
   return (
-    <div className={cn("pt-10 pb-4", GUTTER[variant])} data-testid="agent-chat-intro">
-      <span aria-hidden className="block text-[32px] leading-none">
-        {agentChatEmojiGlyph(chat.emoji)}
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-5 pb-1 text-muted-foreground text-xs wrap-anywhere",
+        GUTTER[variant],
+      )}
+      data-testid={chat.isFirstChat && variant !== "dock" ? "dm-intro" : "agent-chat-intro"}
+      data-compact={variant === "dock" || undefined}
+    >
+      {chat.openedByAgent ? <span>{bot.name} opened this chat.</span> : null}
+      <span className="inline-flex items-center gap-1.5">
+        <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+        Only you can read this chat.
       </span>
-      <h2 className="mt-3 font-semibold text-[18px] leading-6 [overflow-wrap:anywhere]">{title}</h2>
-      <p className="mt-1 max-w-xl text-muted-foreground text-sm">
-        This chat keeps its own context. {bot.name} still remembers what you've told it in other chats.
-      </p>
-      {chat.openedByAgent ? (
-        <p className="mt-1 max-w-xl text-muted-foreground text-sm">{bot.name} opened this chat.</p>
-      ) : null}
-      <p className="mt-3 inline-flex max-w-xl items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
-        <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" />
-        <span>Only you can read this chat — not other members, not admins.</span>
-      </p>
     </div>
   );
 }
@@ -1053,13 +1034,7 @@ export function privateBotChatParts({
       )}
     </div>
   ) : null;
-  // The dock shows every agent chat compact; on a page the first chat (the DM) keeps the bot intro (R6).
-  const intro =
-    chat && (!chat.isFirstChat || variant === "dock") ? (
-      <AgentChatIntro bot={bot} chat={chat} variant={variant} />
-    ) : (
-      <BotDmIntro bot={bot} />
-    );
+  const intro = chat ? <AgentChatIntro bot={bot} chat={chat} variant={variant} /> : <BotDmIntro bot={bot} />;
   return {
     intro,
     placeholder: `Message ${bot.name}`,

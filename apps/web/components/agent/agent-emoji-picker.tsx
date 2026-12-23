@@ -6,6 +6,7 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/compone
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { cn } from "@/lib/utils";
+import { AgentChatGlyph } from "./agent-emoji-tile";
 
 /**
  * The chat emoji picker (07.23 D-04, UI-SPEC § 6): the closed 25-emoji grid of `AGENT_CHAT_EMOJI`, six per row, as a
@@ -155,7 +156,9 @@ export function AgentEmojiGrid({
               isSelected && "bg-brand-soft ring-1 ring-primary/40",
             )}
           >
-            <span aria-hidden>{e.glyph}</span>
+            <span aria-hidden>
+              <AgentChatGlyph emoji={e.key} />
+            </span>
           </button>
         );
       })}

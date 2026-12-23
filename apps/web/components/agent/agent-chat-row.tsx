@@ -1,6 +1,6 @@
 "use client";
 
-import { type AgentChatSummary, agentChatEmojiGlyph, type PersonalAgent } from "@ocw/contracts";
+import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
 import Link from "next/link";
 import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
@@ -11,20 +11,17 @@ import { useUpdateAgentChat } from "@/lib/agent-queries";
 import { useInboxByConversation } from "@/lib/inbox-queries";
 import { cn } from "@/lib/utils";
 import { AgentChatRowMenu } from "./agent-chat-row-menu";
+import { AgentChatGlyph } from "./agent-emoji-tile";
 import { agentChatPath, agentColorVar, awaitsTitle, chatTitle, rowAccessibleName, rowTime } from "./model";
 
-/**
- * A list row's link box (UI-SPEC § 4.3): 36 px on a desktop, 44 px below 1024, 56 px on phones. Shared with the
- * fixed entries (§ 4.2, D-11), so a shortcut row has exactly a chat row's rhythm.
- * Leave space for the focus ring when the browser rounds a restored scroll position.
- */
+/** Reserve space for two lines without pushing the row menu outside the column. */
 export const AGENT_ROW_LINK_CLASS =
-  "flex h-9 min-w-0 flex-1 scroll-my-1 items-center gap-2 rounded-md px-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:h-auto max-lg:min-h-11 max-md:min-h-14";
+  "flex min-h-12 min-w-0 flex-1 scroll-my-1 items-center gap-2 rounded-lg px-2.5 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 max-md:min-h-14";
 
 /** A list row's surface: the active one is the section item's accent, the others take it at 60 % on hover. */
 export function agentRowClass(active: boolean): string {
   return cn(
-    "group/row flex items-center rounded-md transition-colors motion-reduce:transition-none",
+    "group/row flex min-w-0 items-center rounded-md transition-colors motion-reduce:transition-none",
     active ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/60",
   );
 }
@@ -35,9 +32,9 @@ function RowEmoji({ emoji, ref }: { emoji: string; ref: Ref<HTMLSpanElement> }) 
     <span
       ref={ref}
       aria-hidden
-      className="flex size-6 shrink-0 items-center justify-center rounded-md text-[15px] leading-none"
+      className="flex size-6 shrink-0 items-center justify-center self-start text-[15px] text-muted-foreground leading-none group-has-[[aria-current=page]]/row:text-primary"
     >
-      {agentChatEmojiGlyph(emoji)}
+      <AgentChatGlyph emoji={emoji} />
     </span>
   );
 }
@@ -54,16 +51,7 @@ export function AgentArchivedPill() {
   );
 }
 
-/**
- * One chat in the list (UI-SPEC § 4.3, D-05): the emoji (untinted, U-7), the title (600 while unread), one dot (pulsing
- * in the agent's colour while a turn runs, else the unread dot), the time, then the row's options button (§ 4.4). The
- * link's name says all of it in words (N5: "{title}{, working | , unread}{, pinned}, {full time}"), so no state is
- * colour or weight alone. While something in the chat waits for the viewer (07.24 D-04, UI-SPEC § 4.2: the inbox counts
- * an item there), "Needs you" takes the time's place and the name says ", needs you" after the title; the time stays
- * in the name and the `title`. The title is a text node, never markup (T-07.23-21-01). On a phone a 500 ms press on the row
- * opens the same menu as a sheet, and the click that follows the press does not open the chat. Rename swaps the link
- * for the title field in place (D-04); when it closes with focus nowhere (Enter, Escape), the link takes focus back.
- */
+/** The title has its own line. Time and pending decisions stay together below it, including in search. */
 export function AgentChatRow({
   row,
   agent,
@@ -95,6 +83,8 @@ export function AgentChatRow({
       data-needs-you={needsYou ? "true" : undefined}
       className={cn(
         agentRowClass(active),
+        "rounded-lg",
+        active && "bg-primary/[0.075] ring-1 ring-primary/10 ring-inset dark:bg-primary/15",
         !active && "has-[[data-popup-open]]:bg-sidebar-accent/60",
         !active && editing && "bg-sidebar-accent/60",
       )}
@@ -106,45 +96,46 @@ export function AgentChatRow({
           ref={linkRef}
           href={agentChatPath(row.agentId, row.id)}
           aria-current={active ? "page" : undefined}
+          title={chatTitle(row)}
           aria-label={needsYouName(rowAccessibleName(row, time.full), chatTitle(row), needsYou)}
           className={cn(AGENT_ROW_LINK_CLASS, "max-sm:select-none max-sm:[-webkit-touch-callout:none]")}
           {...press}
         >
           <RowEmoji emoji={row.emoji} ref={emojiRef} />
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-[14px] leading-5",
-              row.unread ? "font-semibold text-foreground" : "text-foreground/90",
-            )}
-          >
-            {chatTitle(row)}
-          </span>
-          {row.archived ? <AgentArchivedPill /> : null}
-          {dot ? (
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span
-              aria-hidden
-              data-dot={dot}
               className={cn(
-                "size-2 shrink-0 rounded-full",
-                dot === "working" && "animate-pulse motion-reduce:animate-none",
+                "line-clamp-2 text-sm leading-[19px] tracking-[-0.01em] wrap-anywhere",
+                row.unread ? "font-semibold text-foreground" : "text-foreground/90",
+                active && !row.unread && "font-medium",
               )}
-              style={{ backgroundColor: agentColorVar(agent.color) }}
-            />
-          ) : null}
-          {needsYou ? (
-            <span aria-hidden title={time.full} className="flex shrink-0">
-              <NeedsYouMarker variant="label" />
-            </span>
-          ) : (
-            <time
-              aria-hidden
-              dateTime={row.lastActivityAt}
-              title={time.full}
-              className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
             >
-              {time.short}
-            </time>
-          )}
+              {chatTitle(row)}
+            </span>
+            <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              {dot ? (
+                <span
+                  aria-hidden
+                  data-dot={dot}
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    dot === "working" && "animate-pulse motion-reduce:animate-none",
+                  )}
+                  style={{ backgroundColor: agentColorVar(agent.color) }}
+                />
+              ) : null}
+              <time
+                aria-hidden
+                dateTime={row.lastActivityAt}
+                title={time.full}
+                className="text-[11px] text-muted-foreground tabular-nums leading-4"
+              >
+                {time.short}
+              </time>
+              {needsYou ? <NeedsYouMarker variant="label" /> : null}
+              {row.archived ? <AgentArchivedPill /> : null}
+            </span>
+          </span>
         </Link>
       )}
       <AgentChatRowMenu
@@ -185,7 +176,7 @@ export function AgentChatRowRename({
 }) {
   const { mutateAsync } = useUpdateAgentChat();
   return (
-    <div className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 max-lg:min-h-11 max-md:min-h-14">
+    <div className="flex min-h-12 min-w-0 flex-1 items-center gap-2 px-2.5 max-lg:min-h-11 max-md:min-h-14">
       <RowEmoji emoji={row.emoji} ref={emojiRef} />
       <AiChatTitleInput
         chat={{ id: row.id, title: awaitsTitle(row) ? "" : row.title }}

@@ -48,11 +48,11 @@ export function ConnectorSetupCard({
     <div data-testid="connector-setup" data-state={view.state} className="min-w-0">
       <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
         <p className="break-words text-[13px] text-muted-foreground leading-5">
-          {`${agentName} can use ${view.serverName} with each person's own account, or with one fixed account you connect for everyone who talks to it.`}
+          {`Choose whether ${agentName} uses each person's ${view.serverName} account or one shared account.`}
         </p>
         <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs">
           <Globe className="size-3 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate font-mono">{view.host}</span>
+          <span className="min-w-0 wrap-anywhere">{view.host}</span>
           <span aria-hidden>·</span>
           <span>{view.authLabel}</span>
           <span aria-hidden>·</span>

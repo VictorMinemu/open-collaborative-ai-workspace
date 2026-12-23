@@ -180,7 +180,7 @@ export function OrgConnectionRow({
     <>
       <section
         aria-label={`Organization account on ${server.name}`}
-        className="mx-4 -mt-1 mb-3 flex flex-col gap-2.5 rounded-xl border bg-background px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3"
+        className="mx-4 mb-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3"
         data-testid="mcp-org-connection"
         data-status={status}
       >
@@ -188,7 +188,7 @@ export function OrgConnectionRow({
           <Building2 className="mt-1 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="grid min-w-0 gap-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-medium text-[13px]">Organization account</span>
+              <span className="sr-only">Organization account</span>
               <span
                 className={cn(
                   "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 font-semibold text-[11px]",
@@ -201,7 +201,7 @@ export function OrgConnectionRow({
               </span>
             </div>
             <p className="min-w-0 break-words text-muted-foreground text-xs" data-testid="mcp-org-account">
-              {line}
+              {signInBlocked && status === "not_connected" ? "Sign-in needs HTTPS on this workspace." : line}
             </p>
           </div>
         </div>

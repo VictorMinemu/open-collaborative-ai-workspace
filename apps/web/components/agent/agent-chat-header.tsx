@@ -73,7 +73,7 @@ export function AgentChatHeader({
   useToastClearance(header, "top");
   return (
     <header ref={header} data-testid="agent-chat-header" className="shrink-0">
-      <div className="@container/agent-header flex min-h-14 shrink-0 items-center gap-1 border-b px-2 pt-[env(safe-area-inset-top)] sm:px-4">
+      <div className="@container/agent-header flex min-h-14 shrink-0 items-center gap-1.5 border-b border-border/70 px-2 pt-[env(safe-area-inset-top)] sm:px-4">
         {backHref ? (
           <Link
             href={backHref}
@@ -229,7 +229,7 @@ function OpenChatHeader({
               data-testid="agent-chat-title"
               onClick={() => setEditing(true)}
               className={cn(
-                "min-w-0 truncate rounded-md px-1 py-0.5 text-left font-semibold text-[15px] tracking-tight outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 max-lg:min-h-11",
+                "min-w-0 truncate rounded-md px-1 py-0.5 text-left font-semibold text-base tracking-[-0.025em] outline-none transition-colors hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/30 max-lg:min-h-11",
                 pending && "text-muted-foreground",
               )}
             >

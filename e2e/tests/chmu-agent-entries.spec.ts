@@ -25,6 +25,8 @@ test("open every main shortcut, use its live controls and return without a stale
         const panel = page.getByTestId("agent-page");
         for (const name of ["approvals", "notices", "scheduled", "meetings", "usage", "files"] as const) {
           const entry = list.getByTestId(`agent-entry-${name}`);
+          if ((name === "meetings" || name === "usage") && !(await entry.isVisible()))
+            await list.getByTestId("agent-more-tools").press("Enter");
           await expect(entry).toBeVisible();
           await entry.press("Enter");
           await expect(panel).toHaveAttribute("data-page", name);

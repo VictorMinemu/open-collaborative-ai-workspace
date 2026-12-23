@@ -223,6 +223,11 @@ test("bot manager: a marketplace plugin's tool is enabled per bot, used through 
     const boss = await openAs(browser, ADMIN, project);
     let sheet = await openTeamBotSheet(boss.page, teamName);
     let tool = sheet.locator('[data-testid="tool-row"][data-tool="ocw_echo"]');
+    await sheet
+      .getByTestId("tool-source")
+      .filter({ has: boss.page.locator('[data-testid="tool-row"][data-tool="ocw_echo"]') })
+      .getByTestId("tool-source-toggle")
+      .click();
     await expect(tool).toBeVisible();
     await expect(tool.getByTestId("tool-effect")).toHaveText("Changes data");
     await expect(tool.getByTestId("tool-switch")).not.toBeChecked();

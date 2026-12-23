@@ -374,7 +374,8 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
       await expect(sheet.getByText(`For ${BOT} · MCP server`)).toBeVisible();
       const about = sheet.getByTestId("setup-about");
       await expect(about).toContainText("About this server");
-      await expect(about).toContainText("fake-mcp");
+      await expect(sheet.getByText("fake-mcp", { exact: false }).first()).toBeVisible();
+      await about.locator("summary").press("Enter");
       await expect(about).toContainText("Streamable HTTP");
       await expect(about).toContainText("Member key");
       const tools = sheet.getByTestId("setup-tools");
@@ -384,6 +385,8 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
       const note = tools.locator(
         `[data-testid="tool-row"][data-tool="${tool(seeded.holded.safeName, "write_note")}"]`,
       );
+      await expect(echo).toBeHidden();
+      await tools.getByTestId("tool-source-toggle").press("Enter");
       await expect(echo).toBeVisible();
       await expect(note).toBeVisible();
       await expect(note.getByTestId("tool-destructive")).toHaveText("Deletes data");
@@ -394,7 +397,7 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
       await expect(sheet.getByTestId("setup-rules")).toContainText("Approved by the person who asked.");
       await expect(radio(sheet, "setup-account-member")).toBeChecked();
       await expect(radio(sheet, "setup-account-fixed")).not.toBeChecked();
-      await expect(sheet.getByTestId("setup-account-fixed")).toContainText("A fixed account for this bot");
+      await expect(sheet.getByTestId("setup-account-fixed")).toContainText("One shared account");
       await expect(sheet.getByTestId("setup-shared-sentence")).toHaveCount(0);
       await reviewScreen(page, "0726-bot-connector-sheet", { root: SHEET });
 

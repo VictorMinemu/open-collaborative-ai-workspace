@@ -11,6 +11,7 @@ import {
 } from "@ocw/contracts";
 import {
   ArrowUpRight,
+  ChevronDown,
   CircleCheck,
   CircleX,
   Globe,
@@ -29,6 +30,7 @@ import { toast } from "sonner";
 import { shortToolName, ToolSourceBlock, toolGroupsOf } from "@/components/bots/tools-section";
 import { secretHint } from "@/components/connectors/connect-secret-dialog";
 import { McpToolsEmpty } from "@/components/mcp/mcp-tools-list";
+import { ToolDisclosure } from "@/components/mcp/tool-disclosure";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -200,13 +202,11 @@ function Footer({ onDone }: { onDone: () => void }) {
 }
 
 function Section({
-  n,
   id,
   title,
   aside,
   children,
 }: {
-  n: number;
   id: string;
   title: string;
   aside?: ReactNode;
@@ -214,14 +214,8 @@ function Section({
 }) {
   return (
     <section className="@container grid min-w-0 gap-3" data-testid={id} aria-labelledby={`${id}-title`}>
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 id={`${id}-title`} className="flex items-center gap-2 font-semibold text-sm">
-          <span
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-muted font-medium text-[11px] text-muted-foreground tabular-nums"
-            aria-hidden
-          >
-            {n}
-          </span>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 id={`${id}-title`} className="min-w-0 wrap-anywhere font-semibold text-sm">
           {title}
         </h3>
         {aside}
@@ -300,54 +294,54 @@ function Loaded({ setup, onDone }: { setup: BotConnectorSetup; onDone: () => voi
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="grid gap-1 border-b px-5 py-4 pr-14">
+      <div className="grid grid-cols-1 gap-1 border-b px-5 py-4 pr-14">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <SheetTitle className="min-w-0 break-words font-semibold text-lg">{server.name}</SheetTitle>
-          <Badge variant={status.variant} data-testid="setup-status">
+          <SheetTitle className="min-w-0 wrap-anywhere font-semibold text-lg">{server.name}</SheetTitle>
+          <Badge variant={status.variant} className="max-w-full whitespace-normal" data-testid="setup-status">
             {status.label}
           </Badge>
         </div>
-        <p className="text-muted-foreground text-xs">For {agent} · MCP server</p>
-        <Link
-          href={"/connectors/" + server.id}
-          className="inline-flex min-h-9 w-fit items-center text-primary text-sm hover:underline max-lg:min-h-11"
-          data-testid="setup-connector-page"
-        >
-          Open connector page
-        </Link>
+        <p className="text-muted-foreground text-xs wrap-anywhere">For {agent} · MCP server</p>
+        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-sm wrap-anywhere">
+          <Globe className="size-3.5 shrink-0" aria-hidden />
+          {server.host}
+        </span>
       </div>
 
-      <div className="grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-5 py-5">
-        <Section n={1} id="setup-about" title="About this server">
-          <dl className="grid gap-x-6 gap-y-2 @[30rem]:grid-cols-2">
-            <Fact label="Address">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0 truncate font-mono text-[13px]">{server.host}</span>
-              </span>
-            </Fact>
-            <Fact label="Transport">{TRANSPORT_WORDS[server.transport]}</Fact>
-            <Fact label="Sign-in">{MODE_WORDS[server.authMode]}</Fact>
-            <Fact label="Scopes">
-              <span className="break-words">
-                {server.scopes.length > 0 ? server.scopes.join(", ") : "None asked"}
-              </span>
-            </Fact>
-            <Fact label="Status">
-              {status.label}
-              {server.lastProbeAt ? (
-                <span className="text-muted-foreground tabular-nums">
-                  {` · checked ${timeFmt.format(new Date(server.lastProbeAt))}`}
-                </span>
-              ) : null}
-            </Fact>
-          </dl>
-        </Section>
-
-        <ToolsPart setup={setup} destructive={destructive} />
-        <RulesPart setup={setup} />
+      <div className="grid min-h-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-5 py-5">
+        {server.scopes.length > 0 ? (
+          <p className="text-sm wrap-anywhere">
+            <span className="font-medium">Requested permissions</span> {server.scopes.join(", ")}
+          </p>
+        ) : null}
         <AccountPart setup={setup} />
         <TestPart setup={setup} test={test} onTest={setTest} />
+        <RulesPart setup={setup} />
+        <ToolsPart setup={setup} destructive={destructive} />
+        <details className="@container group/server border-t pt-2" data-testid="setup-about">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between rounded-md font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+            About this server
+            <ChevronDown
+              aria-hidden
+              className="size-4 text-muted-foreground group-open/server:rotate-180 motion-safe:transition-transform motion-safe:duration-150"
+            />
+          </summary>
+          <dl className="grid grid-cols-1 gap-x-6 gap-y-2 @[30rem]:grid-cols-2">
+            <Fact label="Transport">{TRANSPORT_WORDS[server.transport]}</Fact>
+            <Fact label="Sign-in">{MODE_WORDS[server.authMode]}</Fact>
+            {server.scopes.length === 0 ? <Fact label="Scopes">None asked</Fact> : null}
+            {server.lastProbeAt ? (
+              <Fact label="Last checked">{timeFmt.format(new Date(server.lastProbeAt))}</Fact>
+            ) : null}
+          </dl>
+          <Link
+            href={`/connectors/${server.id}`}
+            className="inline-flex min-h-9 w-fit items-center text-primary text-sm hover:underline max-lg:min-h-11"
+            data-testid="setup-connector-page"
+          >
+            Open connector page
+          </Link>
+        </details>
       </div>
       <Footer onDone={onDone} />
     </div>
@@ -396,18 +390,7 @@ function ToolsPart({
     </>
   );
   return (
-    <Section
-      n={2}
-      id="setup-tools"
-      title={`Tools ${agent} may use`}
-      aside={
-        group ? (
-          <span className="text-muted-foreground text-xs tabular-nums">
-            {group.tools.filter((t) => t.effective).length} of {group.tools.length} on
-          </span>
-        ) : null
-      }
-    >
+    <Section id="setup-tools" title={`Tools ${agent} may use`}>
       {!view ? (
         caps.isError ? (
           <p className="text-muted-foreground text-sm" role="alert">
@@ -436,10 +419,23 @@ function RulesPart({ setup }: { setup: BotConnectorSetup }) {
   const access = useApprovalPolicyAccess();
   const { always, afterOutside, approver } = setup.rules;
   const none = always.length === 0 && afterOutside.length === 0;
-  const list = (names: string[]) => names.map(ruleName).join(", ");
+  const ruleList = (label: string, names: string[]) => {
+    if (names.length === 0) return null;
+    const text = (
+      <p className="wrap-anywhere">
+        {label}: {names.map(ruleName).join(", ")}.
+      </p>
+    );
+    return names.length > 3 ? (
+      <ToolDisclosure label={`${label} · ${names.length} tools`}>
+        <div className="px-3 pb-3">{text}</div>
+      </ToolDisclosure>
+    ) : (
+      text
+    );
+  };
   return (
     <Section
-      n={3}
       id="setup-rules"
       title="Approval rules"
       aside={
@@ -465,10 +461,8 @@ function RulesPart({ setup }: { setup: BotConnectorSetup }) {
           </p>
         ) : (
           <>
-            {always.length > 0 ? <p className="break-words">Always ask: {list(always)}.</p> : null}
-            {afterOutside.length > 0 ? (
-              <p className="break-words">Ask after outside content: {list(afterOutside)}.</p>
-            ) : null}
+            {ruleList("Always ask", always)}
+            {ruleList("Ask after outside content", afterOutside)}
             {approver ? (
               <p className="text-muted-foreground">
                 {approver === "asker" ? "Approved by the person who asked." : "Approved by an admin."}
@@ -577,7 +571,7 @@ function AccountPart({ setup }: { setup: BotConnectorSetup }) {
 
   if (account.mode === "organization") {
     return (
-      <Section n={4} id="setup-account" title="Account">
+      <Section id="setup-account" title={`Account ${agent} uses`}>
         <div role="radiogroup" aria-label={`Account ${agent} uses`} className="grid gap-2">
           <AccountCard
             name={name}
@@ -603,7 +597,7 @@ function AccountPart({ setup }: { setup: BotConnectorSetup }) {
   const fixed = account.mode === "fixed";
 
   return (
-    <Section n={4} id="setup-account" title="Account">
+    <Section id="setup-account" title={`Account ${agent} uses`}>
       <div
         role="radiogroup"
         aria-label={`Account ${agent} uses`}
@@ -614,7 +608,7 @@ function AccountPart({ setup }: { setup: BotConnectorSetup }) {
           name={name}
           testId="setup-account-member"
           label="Each person's own account"
-          hint={`Whoever talks to ${agent} connects their own ${service} account in Settings › Connections.`}
+          hint={`Each person connects ${service} in Settings › Connections.`}
           checked={account.mode === "member"}
           disabled={readOnly || busy}
           onChoose={() => choose("member")}
@@ -622,7 +616,7 @@ function AccountPart({ setup }: { setup: BotConnectorSetup }) {
         <AccountCard
           name={name}
           testId="setup-account-fixed"
-          label="A fixed account for this bot"
+          label="One shared account"
           hint={`One account for everyone who talks to ${agent}.`}
           checked={fixed}
           disabled={readOnly || fixedReason !== null || busy}
@@ -985,7 +979,7 @@ function TestPart({
   }
 
   return (
-    <Section n={5} id="setup-test" title="Test">
+    <section data-testid="setup-test" aria-label="Connection test">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Button
           variant="outline"
@@ -996,13 +990,15 @@ function TestPart({
           data-testid="setup-test-run"
         >
           {run.isPending ? <Spinner /> : <Stethoscope aria-hidden />}
-          Test
+          Test connection
         </Button>
         <span className="min-w-0 flex-1 text-muted-foreground text-xs">
-          Lists the tools with the account {setup.agentName} will use.
+          Checks which tools this account can use.
         </span>
       </div>
-      <div aria-live="polite">{result}</div>
-    </Section>
+      <div className="mt-2 empty:mt-0" aria-live="polite">
+        {result}
+      </div>
+    </section>
   );
 }

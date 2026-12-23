@@ -22,7 +22,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 /**
  * "Needs you" on the rows where an agent conversation shows (07.24 D-04; UI-SPEC § 4.1, § 4.2): an agent chat row with
- * something pending for the viewer shows the marker in place of its time and says so in its name; a team-bot DM row in
+ * something pending for the viewer shows the marker next to its time and says so in its name; a team-bot DM row in
  * the Chat sidebar shows the icon before its unread badge. The counts are the viewer's own inbox (`byConversation`),
  * seeded into the query cache; rendered to static markup as the web project's component tests do.
  */
@@ -77,13 +77,13 @@ afterAll(() => {
 });
 
 describe("AgentChatRow › Needs you (D-04, UI-SPEC § 4.2)", () => {
-  it("shows the marker in place of the time while something waits for the viewer", () => {
+  it("keeps the small timestamp under the title alongside a pending decision", () => {
     const out = row(chat(), { [CHAT]: 2 });
     expect(out).toContain('data-needs-you="true"');
     expect(out.match(/data-testid="needs-you-marker"/g)).toHaveLength(1);
     expect(out).toContain('data-variant="label"');
     expect(linkOf(out)).toContain("Needs you");
-    expect(linkOf(out)).not.toContain("<time");
+    expect(linkOf(out)).toMatch(/Morning summary<\/span><span[^>]*>.*<time[^>]+text-\[11px\]/);
   });
 
   it("shows the time and no marker at 0, absent or before the inbox loads", () => {

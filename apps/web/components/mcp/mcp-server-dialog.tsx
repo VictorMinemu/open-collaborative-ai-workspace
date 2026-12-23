@@ -719,12 +719,12 @@ function ServerForm({
   return (
     <form onSubmit={submit} noValidate className="flex min-h-0 flex-col">
       <DialogHeader>
-        <DialogTitle>{base ? `Edit ${base.name}` : "Add an MCP server"}</DialogTitle>
-        <DialogDescription>
-          Its tools become available to bots. Each tool stays off until someone who manages a bot turns it on.
-        </DialogDescription>
+        <DialogTitle className="min-w-0 [overflow-wrap:anywhere]">
+          {base ? `Edit ${base.name}` : "Add an MCP server"}
+        </DialogTitle>
+        <DialogDescription>Choose who can use this server and which account agents use.</DialogDescription>
       </DialogHeader>
-      <DialogBody className="grid gap-5">
+      <DialogBody className="grid grid-cols-1 gap-5 overscroll-contain">
         <FormField id="mcp-name" label="Name" error={errors.name}>
           <Input
             id="mcp-name"
@@ -744,42 +744,48 @@ function ServerForm({
 
         {!apiConnector ? (
           <>
-            <fieldset className="grid gap-2">
-              <legend className="mb-2 font-medium text-sm">Transport</legend>
-              <div className="grid gap-2 sm:grid-cols-3">
-                {TRANSPORTS.map((t) => {
-                  const unavailable = isSandboxedStdio(t.value) && !sandbox.available;
-                  const selected = transport === t.value;
-                  return (
-                    <label
-                      key={t.value}
-                      className={cn(
-                        "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
-                        selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
-                        (unavailable || (editing && !selected)) && "cursor-not-allowed opacity-60",
-                      )}
-                      data-testid={`mcp-transport-${t.value}`}
-                    >
-                      <input
-                        type="radio"
-                        name="mcp-transport"
-                        value={t.value}
-                        checked={selected}
-                        disabled={unavailable || (editing && !selected)}
-                        onChange={() => pickTransport(t.value)}
-                        className="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only"
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-medium text-[13px]">{t.label}</span>
-                        <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                          {unavailable ? "Sandbox not configured" : t.hint}
-                        </span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
+            {editing ? (
+              <p className="text-muted-foreground text-sm">
+                Transport{" "}
+                <span className="font-medium text-foreground">
+                  {TRANSPORTS.find((t) => t.value === transport)?.label}
+                </span>
+              </p>
+            ) : (
+              <fieldset className="grid min-w-0 gap-1">
+                <legend className="mb-1 font-medium text-sm">Transport</legend>
+                <div className="flex flex-wrap items-center gap-x-4">
+                  {TRANSPORTS.map((t) => {
+                    const unavailable = isSandboxedStdio(t.value) && !sandbox.available;
+                    return (
+                      <label
+                        key={t.value}
+                        className={cn(
+                          "inline-flex min-h-9 cursor-pointer flex-wrap items-center gap-x-2 text-[13px] max-md:min-h-11",
+                          unavailable && "cursor-not-allowed text-muted-foreground",
+                        )}
+                        data-testid={`mcp-transport-${t.value}`}
+                      >
+                        <input
+                          type="radio"
+                          name="mcp-transport"
+                          value={t.value}
+                          checked={transport === t.value}
+                          disabled={unavailable}
+                          onChange={() => pickTransport(t.value)}
+                          className="size-4 shrink-0 accent-primary"
+                        />
+                        {t.label}
+                        {unavailable ? <span className="text-xs">(Sandbox not configured)</span> : null}
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  {TRANSPORTS.find((t) => t.value === transport)?.hint}
+                </p>
+              </fieldset>
+            )}
 
             {sandboxed ? (
               <FormField id="mcp-sandbox" label="Vetted server" error={errors.sandboxServer}>
@@ -828,27 +834,6 @@ function ServerForm({
                 />
               </FormField>
             )}
-
-            <AuthModeCards
-              value={authMode}
-              onChange={(mode) => {
-                setAuthMode(mode);
-                clearError(
-                  "memberHeader",
-                  "memberPrefix",
-                  "issuer",
-                  "clientId",
-                  "scopes",
-                  "ccClientId",
-                  "ccSecret",
-                  "ccTokenUrl",
-                  "formFix",
-                );
-              }}
-              disabledReason={disabledReason}
-              server={serverLabel}
-              oauthAvailable={oauth.oauthAvailable}
-            />
           </>
         ) : null}
         <AudiencePicker
@@ -861,14 +846,34 @@ function ServerForm({
               : undefined
           }
         />
+        {!apiConnector ? (
+          <AuthModeCards
+            restricted={audience.kind !== "everyone"}
+            value={authMode}
+            onChange={(mode) => {
+              setAuthMode(mode);
+              clearError(
+                "memberHeader",
+                "memberPrefix",
+                "issuer",
+                "clientId",
+                "scopes",
+                "ccClientId",
+                "ccSecret",
+                "ccTokenUrl",
+                "formFix",
+              );
+            }}
+            disabledReason={disabledReason}
+            server={serverLabel}
+            oauthAvailable={oauth.oauthAvailable}
+          />
+        ) : null}
         {isPerMemberMode(authMode) ? (
-          <fieldset data-testid="account-choice" className="grid gap-2 text-[13px]">
-            <legend className="mb-2 font-semibold">When a person has more than one account</legend>
+          <fieldset data-testid="account-choice" className="flex min-w-0 flex-wrap gap-x-5 text-[13px]">
+            <legend className="mb-1 font-medium text-sm">Members with multiple accounts</legend>
             {(["default", "ask"] as const).map((value) => (
-              <label
-                key={value}
-                className="flex min-h-9 items-center gap-2 rounded-lg border px-3 py-2 max-lg:min-h-11"
-              >
+              <label key={value} className="flex min-h-9 cursor-pointer items-center gap-2 max-lg:min-h-11">
                 <input
                   type="radio"
                   name="account-choice"
@@ -987,7 +992,7 @@ function ServerForm({
             </div>
             {headers.length === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-3 text-muted-foreground text-xs">
-                No headers. Add one for an API key or a bearer token.
+                Add a header for an API key or bearer token.
               </p>
             ) : (
               <ul className="grid gap-2">

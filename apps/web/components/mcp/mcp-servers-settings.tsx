@@ -9,6 +9,7 @@ import {
   usesConnectorProxy,
 } from "@ocw/contracts";
 import {
+  ChevronRight,
   CircleAlert,
   CircleCheck,
   KeyRound,
@@ -19,6 +20,7 @@ import {
   ShieldCheck,
   Trash2,
   TriangleAlert,
+  UsersRound,
   X,
 } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -41,6 +43,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage, isApiError } from "@/lib/api";
+import { useOrgToolApprovalModes } from "@/lib/approval-policy-queries";
 import { reprobeRefusal } from "@/lib/connections-format";
 import { isNotConnected, useProbeConnector } from "@/lib/connector-queries";
 import {
@@ -61,7 +64,7 @@ import { useConnectorProposals } from "@/lib/proposal-queries";
 import { cn, relativeTime } from "@/lib/utils";
 import { AudienceChip } from "./audience-picker";
 import { McpServerDialog, TRANSPORTS } from "./mcp-server-dialog";
-import { McpToolsEmpty, McpToolsList } from "./mcp-tools-list";
+import { changesData, McpToolRows, McpToolsEmpty } from "./mcp-tools-list";
 import { OrgConnectionRow } from "./org-connection-row";
 import { PrivateHostsCard } from "./private-hosts-card";
 import { ProposalReviewSheet } from "./proposal-review-sheet";
@@ -70,16 +73,20 @@ import { ProposalsTab } from "./proposals-tab";
 type Flag = "orgEnabled" | "personalAllowed" | "trustedChaining";
 
 const FLAGS: Array<{ key: Flag; label: string; hint: string }> = [
-  { key: "orgEnabled", label: "Bots can use it", hint: "Off removes its tools from every bot" },
+  {
+    key: "orgEnabled",
+    label: "Enable for agents",
+    hint: "Turning this off removes the tools from all agents.",
+  },
   {
     key: "personalAllowed",
-    label: "Allow for personal bots",
-    hint: "Members may enable it in their own bot",
+    label: "Allow personal agents",
+    hint: "Members can enable these tools for their own agent.",
   },
   {
     key: "trustedChaining",
-    label: "Trust for chained calls",
-    hint: "Its output may lead to tools that change data in the same reply",
+    label: "Trust tool results",
+    hint: "Results can trigger changes to data in the same reply.",
   },
 ];
 
@@ -278,14 +285,16 @@ export function McpServersSettings() {
           </span>
           <div>
             <p className="font-medium text-sm">No MCP servers yet</p>
-            <p className="mt-0.5 text-muted-foreground text-sm">Add one and your bots can use its tools.</p>
+            <p className="mt-0.5 text-muted-foreground text-sm">
+              Connect a service to share its tools with agents.
+            </p>
           </div>
           <Button onClick={() => setEditing("new")} data-testid="mcp-add" className={TOUCH}>
             <Plus /> Add server
           </Button>
         </div>
       ) : (
-        <ul className="grid gap-3" aria-label="MCP servers" data-testid="mcp-server-list">
+        <ul className="grid min-w-0 grid-cols-1 gap-3" aria-label="MCP servers" data-testid="mcp-server-list">
           {servers.map((s) => (
             <li key={s.id}>
               <ServerCard
@@ -302,7 +311,7 @@ export function McpServersSettings() {
 
       <p className="flex items-start gap-1.5 text-muted-foreground text-xs">
         <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden />
-        Header values are encrypted, only delivered to your own bots' runtime and never shown again. Every
+        OCW encrypts headers and sends them only to your agents’ runtime. You can’t view saved values. Every
         tool call is checked and audited.
       </p>
     </>
@@ -313,10 +322,9 @@ export function McpServersSettings() {
       {banner ? <ArrivalBannerView banner={banner} onDismiss={() => setArrival(null)} /> : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="font-semibold text-[15px] tracking-tight">Connected servers</h2>
+          <h2 className="font-semibold text-[15px] tracking-tight">Agent connections</h2>
           <p className="mt-0.5 max-w-xl text-muted-foreground text-sm">
-            MCP servers give bots tools like search, tickets or docs. Each tool stays off until someone who
-            manages a bot turns it on.
+            Enable tools for each agent after you connect a server.
           </p>
         </div>
         {servers.length > 0 ? (
@@ -394,7 +402,7 @@ function McpServersTabs({ serversReady, children }: { serversReady: boolean; chi
             <ConversationBadge level="all" muted={false} unreadCount={pending} mentionCount={0} />
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="servers" className="grid gap-5">
+        <TabsContent value="servers" className="grid min-w-0 grid-cols-1 gap-5">
           {tab === "servers" ? children : null}
         </TabsContent>
         <TabsContent value="proposals">
@@ -446,7 +454,11 @@ function focusAfterDecision(decidedId: string) {
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  return <div className="mx-auto grid w-full max-w-4xl gap-5 px-4 py-6 sm:px-6 sm:py-8">{children}</div>;
+  return (
+    <div className="mx-auto grid w-full min-w-0 max-w-4xl grid-cols-1 gap-5 px-4 py-6 sm:px-6 sm:py-8">
+      {children}
+    </div>
+  );
 }
 
 /**
@@ -542,6 +554,11 @@ function ServerCard({
   const oauthBadge = server.oauthStatus ? OAUTH_BADGE[server.oauthStatus] : undefined;
   const preRegistered = server.oauthClients.find((c) => c.method === "pre_registered");
 
+  const [showDetails, setExpanded] = useState(false);
+  const approvalMode = useOrgToolApprovalModes();
+  const approvals = server.tools.filter((tool) => approvalMode(tool.openclawName) !== "never").length;
+  const writes = server.tools.filter(changesData).length;
+
   async function setFlag(key: Flag, value: boolean) {
     try {
       await update.mutateAsync({ [key]: value });
@@ -597,35 +614,32 @@ function ServerCard({
   return (
     <article
       className={cn(
-        "overflow-hidden rounded-2xl border bg-card shadow-xs",
+        "min-w-0 rounded-xl border bg-card",
         server.status === "error" && "border-destructive/30",
-        !server.orgEnabled && "opacity-90",
       )}
       data-testid="mcp-server"
       data-server={server.id}
       data-name={server.name}
       data-status={server.status}
     >
-      <div className="flex flex-wrap items-start gap-3 p-4">
-        <span
-          aria-hidden
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground"
-        >
-          <Plug className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 px-4 py-3">
+        <div className="grid min-w-0 flex-1 gap-1.5 max-sm:basis-full">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="truncate font-semibold text-[15px] tracking-tight">{server.name}</h3>
-            <AudienceChip audience={server.audience} />
-            <Badge variant={status.variant} data-testid="mcp-status" data-status={server.status}>
+            <h3 className="min-w-0 font-semibold text-[15px] tracking-tight [overflow-wrap:anywhere]">
+              {server.name}
+            </h3>
+            <Badge
+              variant={status.variant}
+              className={cn(
+                "max-w-full whitespace-normal leading-snug",
+                orgAccount && server.status === "pending" && "sr-only",
+              )}
+              data-testid="mcp-status"
+              data-status={server.status}
+            >
               {status.busy ? <Spinner className="size-3" /> : null}
               {status.label}
             </Badge>
-            {modeBadge ? (
-              <Badge variant="outline" data-testid="mcp-auth-badge" data-mode={server.authMode}>
-                {modeBadge}
-              </Badge>
-            ) : null}
             {oauthBadge ? (
               <Badge
                 className={oauthBadge.className}
@@ -635,58 +649,39 @@ function ServerCard({
                 {oauthBadge.label}
               </Badge>
             ) : null}
-            {!server.orgEnabled ? <Badge variant="outline">Off for bots</Badge> : null}
+            {!server.orgEnabled ? <Badge variant="outline">Off for agents</Badge> : null}
           </div>
-          <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
-            <span className="shrink-0">{transport}</span>
-            <span aria-hidden>·</span>
-            <span className="truncate font-mono" title={server.url ?? server.sandboxServer ?? undefined}>
-              {server.url ?? server.sandboxServer}
-            </span>
-          </p>
-          {perMember ? (
-            <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground text-xs">
-              <span data-testid="mcp-member-count">{memberCountLabel(server.memberConnections)}</span>
-              {preRegistered ? (
-                // On a phone the client takes its own line (no separator); on wider screens it follows the count.
-                <span className="truncate">
-                  <span aria-hidden className="max-sm:hidden">
-                    ·{" "}
-                  </span>
-                  Client: pre-registered ({hostOf(preRegistered.issuer)})
-                </span>
-              ) : null}
-            </p>
-          ) : null}
-          {server.authMode === "per_member_secret" && server.memberHeaderName ? (
-            <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Member key header">
-              <li
-                className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-xs"
-                data-testid="mcp-member-header-chip"
-              >
-                <KeyRound className="size-3 text-muted-foreground" aria-hidden />
-                <span className="font-mono">{server.memberHeaderName}</span>
-                <span className="text-muted-foreground">· each member's key</span>
-              </li>
-            </ul>
-          ) : null}
-          {!proxied && server.headers.length > 0 ? (
-            <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Headers">
-              {server.headers.map((h) => (
-                <li
-                  key={h.name}
-                  className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-xs"
-                  data-testid="mcp-header"
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+            <span className="inline-flex flex-wrap items-center gap-x-1.5">
+              {modeBadge ? (
+                <span
+                  className="font-medium text-foreground"
+                  data-testid="mcp-auth-badge"
+                  data-mode={server.authMode}
                 >
-                  <KeyRound className="size-3 text-muted-foreground" aria-hidden />
-                  <span className="font-mono">{h.name}</span>
-                  <span className="text-muted-foreground">• set</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+                  {modeBadge}
+                </span>
+              ) : (
+                <span>{server.headers.length ? "Shared headers" : "No headers"}</span>
+              )}
+              {perMember ? (
+                <span data-testid="mcp-member-count">{memberCountLabel(server.memberConnections)}</span>
+              ) : null}
+            </span>
+            <span className="inline-flex min-w-0 items-center gap-1">
+              <span className="sr-only">Access</span>
+              {server.audience && server.audience.kind !== "everyone" ? (
+                <AudienceChip audience={server.audience} />
+              ) : (
+                <>
+                  <UsersRound className="size-3.5 shrink-0" aria-hidden />
+                  Everyone in the organization
+                </>
+              )}
+            </span>
+          </div>
         </div>
-        <div className="flex w-full gap-1 sm:w-auto">
+        <div className="-mx-2 flex flex-wrap items-center gap-1">
           {!apiConnector ? (
             <Button
               variant="ghost"
@@ -694,10 +689,15 @@ function ServerCard({
               onClick={reprobe}
               disabled={probing || status.busy || (!proxied && !server.orgEnabled)}
               data-testid="mcp-reprobe"
-              className={cn("flex-1 sm:flex-none", TOUCH)}
-              title={proxied || server.orgEnabled ? undefined : "Turn it on for bots first"}
+              className={TOUCH}
+              aria-label={`Check ${server.name}`}
+              title={
+                proxied || server.orgEnabled
+                  ? "Check connection and refresh tools"
+                  : "Turn it on for agents first"
+              }
             >
-              <RefreshCw className={cn(probing && "animate-spin")} /> Re-probe
+              <RefreshCw className={cn(probing && "motion-safe:animate-spin")} /> Check
             </Button>
           ) : null}
           <Button
@@ -705,18 +705,21 @@ function ServerCard({
             size="sm"
             onClick={onEdit}
             data-testid="mcp-edit"
-            className={cn("flex-1 sm:flex-none", TOUCH)}
+            aria-label={`Edit ${server.name}`}
+            className={TOUCH}
           >
             <Pencil /> Edit
           </Button>
           <Button
             variant="ghost"
-            size="sm"
+            size="icon-sm"
             onClick={() => setConfirmDelete(true)}
             data-testid="mcp-delete"
-            className={cn("flex-1 hover:bg-destructive/10 hover:text-destructive sm:flex-none", TOUCH)}
+            aria-label={`Delete ${server.name}`}
+            title={`Delete ${server.name}`}
+            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive max-md:size-11"
           >
-            <Trash2 /> Delete
+            <Trash2 />
           </Button>
         </div>
       </div>
@@ -757,51 +760,127 @@ function ServerCard({
       {server.status === "error" && server.statusDetail ? (
         <p
           role="status"
-          className="mx-4 -mt-1 mb-3 rounded-lg bg-destructive/8 px-3 py-2 text-[13px] leading-snug"
+          className="mx-4 -mt-1 mb-3 rounded-lg bg-destructive/8 px-3 py-2 text-[13px] leading-snug [overflow-wrap:anywhere]"
           data-testid="mcp-status-detail"
         >
           {server.statusDetail}
         </p>
       ) : null}
 
-      <div className="grid gap-3 border-t bg-muted/20 px-4 py-3">
-        <div className="grid gap-2">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium">
-              {server.tools.length === 0
-                ? "No tools found yet"
-                : `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`}
+      <div className="grid grid-cols-1 gap-x-5 border-t px-4 py-1 sm:grid-cols-3 sm:py-2">
+        {FLAGS.map((f) => (
+          // biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label
+          <label
+            key={f.key}
+            className="flex min-w-0 cursor-pointer items-center justify-between gap-2 py-1 max-md:min-h-11"
+            title={f.hint}
+          >
+            <span className="min-w-0">
+              <span className="block font-medium text-[13px]">{f.label}</span>
+              <span
+                id={`mcp-hint-${server.id}-${f.key}`}
+                className={f.key === "trustedChaining" ? "block text-muted-foreground text-xs" : "sr-only"}
+              >
+                {f.hint}
+              </span>
             </span>
-            {server.probedAt ? (
-              <span className="text-muted-foreground">Checked {relativeTime(server.probedAt)}</span>
+            <Switch
+              checked={server[f.key]}
+              onCheckedChange={(v) => void setFlag(f.key, v)}
+              disabled={update.isPending}
+              aria-label={`${f.label}: ${server.name}`}
+              aria-describedby={`mcp-hint-${server.id}-${f.key}`}
+              data-testid={`mcp-flag-${f.key}`}
+            />
+          </label>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="flex min-h-10 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-b-xl border-t px-4 py-2 text-left text-[13px] outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+        aria-controls={`mcp-details-${server.id}`}
+        aria-expanded={showDetails}
+        data-testid="mcp-details"
+        onClick={() => setExpanded(!showDetails)}
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform",
+            showDetails && "rotate-90",
+          )}
+        />
+        <span className="font-medium">
+          {server.tools.length === 0
+            ? "Connection details"
+            : `${server.tools.length} ${server.tools.length === 1 ? "tool" : "tools"}`}
+        </span>
+        {writes > 0 ? <span className="text-muted-foreground">{writes} can change data</span> : null}
+        {approvals > 0 ? (
+          <span className="text-muted-foreground">{approvals} with approval rules</span>
+        ) : null}
+        {server.probedAt ? (
+          <span className="ml-auto text-muted-foreground text-xs">
+            Checked {relativeTime(server.probedAt)}
+          </span>
+        ) : null}
+        <span className="sr-only"> for {server.name}</span>
+      </button>
+      <div id={`mcp-details-${server.id}`} hidden={!showDetails}>
+        <div className="grid min-w-0 grid-cols-1 gap-2 px-4 pb-4">
+          <p className="flex min-w-0 flex-wrap items-baseline gap-1.5 text-muted-foreground text-xs">
+            <span className="shrink-0">{transport}</span>
+            {server.url || server.sandboxServer ? (
+              <>
+                <span aria-hidden>·</span>
+                <span
+                  className="min-w-0 font-mono [overflow-wrap:anywhere]"
+                  title={server.url ?? server.sandboxServer ?? undefined}
+                >
+                  {server.url ?? server.sandboxServer}
+                </span>
+              </>
             ) : null}
-          </div>
+          </p>
+          {perMember && preRegistered ? (
+            <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+              Client: pre-registered ({hostOf(preRegistered.issuer)})
+            </p>
+          ) : null}
+          {server.authMode === "per_member_secret" && server.memberHeaderName ? (
+            <ul className="flex flex-wrap gap-1.5" aria-label="Member key header">
+              <li
+                className="inline-flex max-w-full flex-wrap items-center gap-1.5 text-xs [overflow-wrap:anywhere]"
+                data-testid="mcp-member-header-chip"
+              >
+                <KeyRound className="size-3 text-muted-foreground" aria-hidden />
+                <span className="font-mono">{server.memberHeaderName}</span>
+                <span className="text-muted-foreground">· each member's key</span>
+              </li>
+            </ul>
+          ) : null}
+          {!proxied && server.headers.length > 0 ? (
+            <ul className="flex flex-wrap gap-1.5" aria-label="Headers">
+              {server.headers.map((h) => (
+                <li
+                  key={h.name}
+                  className="inline-flex max-w-full flex-wrap items-center gap-1.5 text-xs [overflow-wrap:anywhere]"
+                  data-testid="mcp-header"
+                >
+                  <KeyRound className="size-3 text-muted-foreground" aria-hidden />
+                  <span className="font-mono">{h.name}</span>
+                  <span className="text-muted-foreground">• set</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {server.tools.length > 0 ? (
-            <McpToolsList tools={server.tools} />
+            showDetails ? (
+              <McpToolRows source={server.name} tools={server.tools} approvalMode={approvalMode} />
+            ) : null
           ) : perMember ? (
             <McpToolsEmpty>Tools appear after the first member connects.</McpToolsEmpty>
           ) : null}
-        </div>
-        <div className="grid gap-2 sm:grid-cols-3">
-          {FLAGS.map((f) => (
-            // biome-ignore lint/a11y/noLabelWithoutControl: the Switch renders the control inside the label
-            <label
-              key={f.key}
-              className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border bg-background px-3 py-2 max-md:min-h-11"
-            >
-              <span className="min-w-0">
-                <span className="block font-medium text-[13px]">{f.label}</span>
-                <span className="block text-[11.5px] text-muted-foreground leading-snug">{f.hint}</span>
-              </span>
-              <Switch
-                checked={server[f.key]}
-                onCheckedChange={(v) => void setFlag(f.key, v)}
-                disabled={update.isPending}
-                aria-label={`${f.label}: ${server.name}`}
-                data-testid={`mcp-flag-${f.key}`}
-              />
-            </label>
-          ))}
         </div>
       </div>
 

@@ -1,8 +1,10 @@
 import type { ConnectorProposalAdminList, McpServerList, MeResponse } from "@ocw/contracts";
+import { McpServer } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
+import { approvalPolicyKeys } from "@/lib/approval-policy-queries";
 import { mcpKeys } from "@/lib/mcp-queries";
 import { proposalKeys } from "@/lib/proposal-queries";
 import { queryKeys } from "@/lib/queries";
@@ -191,7 +193,7 @@ describe("McpServersSettings: Servers / Proposals tabs via ?tab= (UI-SPEC § 7.3
     expect(proposals).toContain('data-testid="unread-badge"');
     expect(proposals).toContain('data-count="2"');
     expect(servers).toContain("max-lg:h-11");
-    expect(out.indexOf("Connected servers")).toBeLessThan(out.indexOf('data-testid="mcp-tab-servers"'));
+    expect(out.indexOf("Agent connections")).toBeLessThan(out.indexOf('data-testid="mcp-tab-servers"'));
     expect(out).toContain('aria-label="MCP servers"');
     expect(h.tabs?.value).toBe("servers");
     // The Servers panel: the existing list state, and no proposals.
@@ -333,5 +335,89 @@ describe("McpServersSettings: members never see the tabs (D-28)", () => {
     expect(h.sheet).toBeNull();
     const asked = vi.mocked(api.get).mock.calls.map(([path]) => String(path));
     expect(asked.some((path) => path.includes("/connector-proposals"))).toBe(false);
+  });
+});
+
+describe("MCP server summaries", () => {
+  function serverPage(overrides: Partial<McpServer>, approval = false) {
+    const qc = client(0);
+    const server = McpServer.parse({
+      id: P(1),
+      name: "Docs",
+      safeName: "m0123abcd",
+      transport: "streamable-http",
+      url: "https://docs.example/mcp",
+      sandboxServer: null,
+      headers: [],
+      orgEnabled: true,
+      personalAllowed: false,
+      trustedChaining: false,
+      status: "ready",
+      statusDetail: null,
+      probedAt: null,
+      tools: [
+        {
+          name: "save",
+          openclawName: "docs__save",
+          title: null,
+          description: null,
+          readOnly: true,
+          destructive: true,
+        },
+        {
+          name: "read",
+          openclawName: "docs__read",
+          title: null,
+          description: null,
+          readOnly: true,
+          destructive: false,
+        },
+      ],
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      ...overrides,
+    });
+    qc.setQueryData(mcpKeys.servers, { servers: [server], sandbox: { available: false, servers: [] } });
+    if (approval) {
+      qc.setQueryData(approvalPolicyKeys.access, { manageable: { organization: true } });
+      qc.setQueryData(approvalPolicyKeys.page("org"), {
+        policies: [{ toolPattern: "docs__save", mode: "always" }],
+      });
+    }
+    return render("", { qc });
+  }
+
+  it("separates the account from the audience and summarizes tools that can change data", () => {
+    const page = serverPage({
+      authMode: "per_member_oauth",
+      memberConnections: 2,
+      audience: { kind: "everyone" },
+    });
+    const summary = text(page.split('data-testid="mcp-details"')[0] ?? "");
+    expect(summary).toContain("Member sign-in");
+    expect(summary).toContain("2 members connected");
+    expect(summary).toContain("Everyone in the organization");
+    const details = elementOf(page, "mcp-details");
+    expect(details).toContain('aria-expanded="false"');
+    expect(text(details)).toContain("2 tools");
+    expect(text(details)).toContain("1 can change data");
+    expect(page).toContain('aria-label="Check Docs"');
+  });
+
+  it("summarizes approvals without expanding a server and never implies that a shared account grants wider access", () => {
+    const page = serverPage(
+      {
+        authMode: "org_secret",
+        headers: [{ name: "Authorization", hasValue: true }],
+        audience: { kind: "user", userId: P(4), name: "Ana" },
+      },
+      true,
+    );
+    expect(text(page)).toContain("Shared headers");
+    expect(text(page)).toContain("Only Ana");
+    expect(text(page)).not.toContain("Everyone in the organization");
+    expect(elementOf(page, "mcp-details")).toContain('aria-expanded="false"');
+    expect(text(elementOf(page, "mcp-details"))).toContain("1 with approval rules");
+    expect(page).not.toContain('data-testid="mcp-tools"');
   });
 });

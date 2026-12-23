@@ -64,7 +64,7 @@ export const AUTH_GROUPS: ReadonlyArray<{
 export const AUTH_MODES: readonly AuthCard[] = AUTH_GROUPS.flatMap((g) => g.cards);
 
 /** The line under the cards: what the chosen mode means for `server` (the server's name, or "this server"). */
-export function modeExplanation(mode: ConnectorAuthMode, server: string): string {
+export function modeExplanation(mode: ConnectorAuthMode, server: string, restricted = false): string {
   switch (mode) {
     case "provider_hosted":
       return "Advanced connection (Composio). Each member signs in with their own account.";
@@ -75,10 +75,17 @@ export function modeExplanation(mode: ConnectorAuthMode, server: string): string
     case "per_member_secret":
       return "Each member adds a key in Settings › Connections. OCW sends it as the header below; bots never see it.";
     case "org_oauth":
+      if (restricted) {
+        return "Only people with access can ask agents to use the organization’s account. The token stays on the server.";
+      }
       return "An admin signs in once with the organization's account. Every member's bots use it wherever organization tools are allowed. The token stays on the server.";
     case "org_client_credentials":
+      if (restricted) {
+        return `Only people with access can use these credentials through agents. OCW uses this client ID and secret to get tokens from ${server}.`;
+      }
       return `OCW gets tokens from ${server}'s sign-in server with this client ID and secret. Every member's bots use them wherever organization tools are allowed.`;
     default:
+      if (restricted) return `Only people with access can ask agents to call ${server} with these headers.`;
       return `Bots call ${server} with the headers below, whoever asks. Use it for shared tools.`;
   }
 }
@@ -92,12 +99,15 @@ const TOUCH = "max-md:h-11";
  */
 export function AuthModeCards({
   value,
+  restricted = false,
   onChange,
   disabledReason,
   server,
   oauthAvailable,
 }: {
   value: ConnectorAuthMode;
+  /** An organization credential never widens a restricted server audience. */
+  restricted?: boolean;
   onChange: (mode: ConnectorAuthMode) => void;
   /** Why a card can't be picked (it replaces the card's hint), or null. */
   disabledReason: (mode: ConnectorAuthMode) => string | null;
@@ -107,21 +117,24 @@ export function AuthModeCards({
   oauthAvailable: boolean;
 }) {
   return (
-    <fieldset className="grid gap-3" data-testid="mcp-auth-modes">
+    <fieldset className="grid min-w-0 grid-cols-1 gap-3" data-testid="mcp-auth-modes">
       <legend className="mb-2 font-medium text-sm">Authentication</legend>
       {AUTH_GROUPS.map((g) => (
         <fieldset key={g.key} className="grid min-w-0 gap-1.5" data-testid={g.testId}>
-          <legend className="mb-1.5 font-semibold text-muted-foreground text-xs">{g.legend}</legend>
+          <legend className="mb-1.5 font-semibold text-muted-foreground text-xs">
+            {restricted && g.key === "org" ? "Shared organization account" : g.legend}
+          </legend>
           <div className={cn("grid gap-2", g.cards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
             {g.cards.map((m) => {
               const reason = disabledReason(m.value);
+              const hint = restricted && m.value === "org_oauth" ? "An admin signs in once" : m.hint;
               const disabled = reason !== null;
               const selected = value === m.value;
               return (
                 <label
                   key={m.value}
                   className={cn(
-                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
+                    "flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1",
                     selected && "border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30",
                     disabled && "cursor-not-allowed opacity-60",
                   )}
@@ -139,9 +152,7 @@ export function AuthModeCards({
                   <span className="min-w-0">
                     <span className="block font-medium text-[13px]">{m.label}</span>
                     {/* A disabled option's reason replaces its hint, so it is read with the option. */}
-                    <span className="block text-[11.5px] text-muted-foreground leading-snug">
-                      {reason ?? m.hint}
-                    </span>
+                    <span className="block text-muted-foreground text-xs leading-snug">{reason ?? hint}</span>
                   </span>
                 </label>
               );
@@ -167,7 +178,7 @@ export function AuthModeCards({
         data-testid="mcp-auth-explanation"
       >
         <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span>{modeExplanation(value, server)}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{modeExplanation(value, server, restricted)}</span>
       </p>
     </fieldset>
   );

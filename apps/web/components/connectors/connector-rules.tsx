@@ -10,6 +10,7 @@ import { Building2, Check, Pencil, UserRound, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { buildTree } from "@/components/organization/unit-meta";
 import { PolicyRuleDialog } from "@/components/settings/policy-rule-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -240,6 +241,15 @@ function ToolRule({ row, name, service }: { row: ToolModeRow; name: string; serv
 export function ApprovalModesSection({ sheet }: { sheet: ConnectorSheet }) {
   const [pending, setPending] = useState(false);
   const refresh = useRefreshSheet();
+  const byTool = new Map(sheet.tools.map((t) => [t.tool, t]));
+  const { search, results, filtering } = useToolSearch(
+    sheet.modes,
+    `${sheet.server.name} approval`,
+    (row) => {
+      const tool = byTool.get(row.tool);
+      return [tool?.name ?? row.tool, tool?.description].join(" ");
+    },
+  );
   async function bulk() {
     setPending(true);
     try {
@@ -257,6 +267,18 @@ export function ApprovalModesSection({ sheet }: { sheet: ConnectorSheet }) {
       setPending(false);
     }
   }
+  const askForChanges =
+    !filtering && sheet.tools.some((t) => !t.readOnly || t.destructive) ? (
+      <Button
+        size="sm"
+        variant="ghost"
+        className="h-auto max-w-full w-fit whitespace-normal text-start max-lg:min-h-11"
+        onClick={() => void bulk()}
+        disabled={pending}
+      >
+        Ask me first for every tool that changes data
+      </Button>
+    ) : null;
   return (
     <section
       id="asks"
@@ -270,37 +292,38 @@ export function ApprovalModesSection({ sheet }: { sheet: ConnectorSheet }) {
       <p className="text-[13px] text-muted-foreground">
         What your agents do with {sheet.server.name} on their own, and when they ask you first.
       </p>
-      {sheet.tools.some((t) => !t.readOnly || t.destructive) ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-auto w-fit whitespace-normal text-start max-lg:min-h-11"
-          onClick={() => void bulk()}
-          disabled={pending}
+      {sheet.modes.length ? (
+        <ToolDisclosure
+          label={`Approval rules · ${sheet.modes.length} ${sheet.modes.length === 1 ? "tool" : "tools"}`}
         >
-          Ask me first for every tool that changes data
-        </Button>
-      ) : null}
-      {groups.map(([mode, title]) => {
-        const rows = sheet.modes.filter((r) => r.effective === mode);
-        return rows.length ? (
-          <div className="grid gap-1.5" key={mode}>
-            <h3 className="font-semibold text-muted-foreground text-xs uppercase tracking-wide">
-              {title} · {rows.length}
-            </h3>
-            <ul className="divide-y rounded-xl border bg-card">
-              {rows.map((r) => (
-                <ToolRule
-                  key={r.tool}
-                  name={sheet.tools.find((t) => t.tool === r.tool)?.name ?? r.tool}
-                  row={r}
-                  service={sheet.server.name}
-                />
-              ))}
-            </ul>
+          {search}
+          {askForChanges}
+          <div className="grid gap-3 p-3 empty:hidden">
+            {groups.map(([mode, title]) => {
+              const rows = results.filter((r) => r.effective === mode);
+              return rows.length ? (
+                <div className="grid gap-1.5" key={mode}>
+                  <h3 className="font-semibold text-muted-foreground text-xs uppercase tracking-wide">
+                    {title} · {rows.length}
+                  </h3>
+                  <ul className="divide-y">
+                    {rows.map((r) => (
+                      <ToolRule
+                        key={r.tool}
+                        name={byTool.get(r.tool)?.name ?? r.tool}
+                        row={r}
+                        service={sheet.server.name}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ) : null;
+            })}
           </div>
-        ) : null;
-      })}
+        </ToolDisclosure>
+      ) : (
+        askForChanges
+      )}
       {sheet.personalRuleCounts ? (
         <p className="text-muted-foreground text-xs">
           {sheet.personalRuleCounts} {sheet.personalRuleCounts === 1 ? "person asks" : "people ask"} first for

@@ -457,6 +457,7 @@ export function Composer({
   apiRef,
   testId = "composer",
   mentions = true,
+  privateAgent = false,
   specialMentions,
   memberCount,
   conversationId,
@@ -489,6 +490,7 @@ export function Composer({
   testId?: string;
   /** false hides the @ button (e.g. a direct chat with a bot, where nobody else can be mentioned). */
   mentions?: boolean;
+  privateAgent?: boolean;
   /** `@channel` / `@here` in the autocomplete (only when the caller may use them). */
   specialMentions?: SpecialMention[];
   /** Members of the conversation: above MENTION_ALL_WARN_AT, `@channel` / `@here` asks for confirmation. */
@@ -886,6 +888,9 @@ export function Composer({
         className={cn(
           "rounded-xl border bg-background p-1.5 pl-3 shadow-xs transition-[border-color,box-shadow] dark:bg-input/20",
           "focus-within:border-ring/60 focus-within:ring-[3px] focus-within:ring-ring/15",
+          privateAgent &&
+            !quick &&
+            "rounded-[22px] border-foreground/12 bg-card p-2 pl-4 shadow-[0_2px_5px_-2px_rgb(18_17_47/0.07),0_10px_30px_-10px_rgb(18_17_47/0.13)] focus-within:border-primary/45 focus-within:ring-primary/10 dark:bg-card dark:shadow-black/40",
           disabled && "opacity-60",
         )}
       >
@@ -895,7 +900,13 @@ export function Composer({
         {canAttach ? (
           <AttachmentTray queue={queue} onRemoved={() => pickAttachment.current?.focus()} />
         ) : null}
-        <div className={cn("flex items-end gap-1.5", controls && "@container flex-wrap justify-end")}>
+        <div
+          className={cn(
+            "flex items-end gap-1.5",
+            controls && "@container flex-wrap justify-end",
+            privateAgent && !quick && "items-center",
+          )}
+        >
           <textarea
             ref={ref}
             data-testid={testId}
@@ -934,11 +945,15 @@ export function Composer({
               controls ? "w-full basis-full" : "flex-1",
               quick ? "max-h-16" : "max-h-[var(--chat-editor,15rem)] max-lg:min-h-11 max-lg:text-base",
               "scrollbar-thin min-h-8 min-w-0 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed",
+              privateAgent && !quick && "text-[15px] placeholder:text-muted-foreground",
             )}
           />
           {controls ? (
             <div
-              className="mr-auto flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1 max-sm:basis-full"
+              className={cn(
+                "mr-auto flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1",
+                privateAgent ? "@container/controls -ml-1" : "max-sm:basis-full",
+              )}
               data-testid="chat-controls"
             >
               {controls}
@@ -1013,9 +1028,12 @@ export function Composer({
                 aria-hidden="true"
                 className={cn(
                   "inline-flex size-8 items-center justify-center rounded-lg transition-[background-color,color,opacity] group-focus-visible:ring-[3px] group-focus-visible:ring-ring/40",
+                  privateAgent && !quick && "rounded-full",
                   canSend
                     ? "bg-primary text-primary-foreground group-hover:bg-primary/90"
-                    : "bg-muted text-muted-foreground",
+                    : privateAgent && !quick
+                      ? "bg-primary/10 text-primary"
+                      : "bg-muted text-muted-foreground",
                 )}
               >
                 <ArrowUp className="size-4" strokeWidth={2.4} />
@@ -1028,7 +1046,11 @@ export function Composer({
         <p
           data-testid="composer-hint"
           data-mode={mode}
-          className={cn("mt-1.5 px-1 text-[11px] text-muted-foreground", !quick && "hidden md:block")}
+          className={cn(
+            "mt-1.5 px-1 text-[11px] text-muted-foreground",
+            !quick && "hidden md:block",
+            privateAgent && !quick && mode === "send" && "sr-only",
+          )}
         >
           {composerHint(
             mode,

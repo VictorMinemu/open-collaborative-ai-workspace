@@ -233,7 +233,7 @@ function AgentWorkspace({
       data-agent-list-column=""
       className={
         isDesktop
-          ? "flex w-64 max-w-[328px] shrink-0 flex-col border-r bg-sidebar/50 xl:w-72 dark:bg-sidebar/40"
+          ? "flex w-64 max-w-[328px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar xl:w-72"
           : "flex min-w-0 flex-1 flex-col"
       }
     >

@@ -3,6 +3,7 @@ import { type BotConnectorSetup, type ConnectorApprovalSetting, ConnectorPrefere
 import { useId } from "react";
 import { toast } from "sonner";
 import { shortToolName } from "@/components/approvals/tool-call-view";
+import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { isApiError } from "@/lib/api";
 import { useConnectorApproval } from "@/lib/bot-connector-queries";
 
@@ -54,37 +55,44 @@ export function ConnectorPreferenceRow({
 export function ConnectorPreferences({ setup }: { setup: BotConnectorSetup }) {
   const save = useConnectorApproval(setup.agentId, setup.server.id);
   const items = setup.preferences ?? [];
+  const { results, search } = useToolSearch(items, setup.server.name, (item) => shortToolName(item.tool));
   if (!items.length) return null;
   return (
     <div className="mt-3" data-testid="connector-preferences">
-      <h4 className="font-medium text-sm">When your agent asks</h4>
-      <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
-        Changes save immediately. Only calls you have approved with the same account and values can repeat.
-        Outside content and sensitive actions always require review.
-      </p>
-      <div className="mt-1 divide-y">
-        {items.map((item) => (
-          <ConnectorPreferenceRow
-            key={item.tool}
-            item={item}
-            busy={save.isPending}
-            onChange={(preference) =>
-              save.mutate(
-                { tool: item.tool, version: item.version, preference },
-                {
-                  onSuccess: () => toast.success("Approval preference saved"),
-                  onError: (err) =>
-                    toast.error(
-                      isApiError(err, 409)
-                        ? "This choice changed. Check the latest rule and try again."
-                        : "Couldn’t save this preference. Check the rule and try again.",
-                    ),
-                },
-              )
-            }
-          />
-        ))}
-      </div>
+      <ToolDisclosure
+        label={`When your agent asks · ${items.length} ${items.length === 1 ? "tool" : "tools"}`}
+      >
+        {search}
+        <div className="px-3">
+          <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
+            Changes save immediately. Only calls you have approved with the same account and values can
+            repeat. Outside content and sensitive actions always require review.
+          </p>
+          <div className="mt-1 divide-y">
+            {results.map((item) => (
+              <ConnectorPreferenceRow
+                key={item.tool}
+                item={item}
+                busy={save.isPending}
+                onChange={(preference) =>
+                  save.mutate(
+                    { tool: item.tool, version: item.version, preference },
+                    {
+                      onSuccess: () => toast.success("Approval preference saved"),
+                      onError: (err) =>
+                        toast.error(
+                          isApiError(err, 409)
+                            ? "This choice changed. Check the latest rule and try again."
+                            : "Couldn’t save this preference. Check the rule and try again.",
+                        ),
+                    },
+                  )
+                }
+              />
+            ))}
+          </div>
+        </div>
+      </ToolDisclosure>
     </div>
   );
 }

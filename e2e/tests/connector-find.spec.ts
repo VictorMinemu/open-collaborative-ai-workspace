@@ -612,7 +612,7 @@ test("with Holded in the catalog, an admin asking the team bot gets “Set up Ho
     await card.scrollIntoViewIfNeeded();
     await expect(card).toContainText("Set up Holded for Finanzas");
     await expect(card).toContainText(
-      "Finanzas can use Holded with each person's own account, or with one fixed account you connect for everyone who talks to it.",
+      "Choose whether Finanzas uses each person's Holded account or one shared account.",
     );
     await expect(card.getByTestId("connector-setup-denied")).toHaveCount(0);
     await reviewScreen(page, "0726-connector-setup-card", { root: SETUP, touch: SETUP });

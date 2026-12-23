@@ -271,16 +271,26 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(active.match(/aria-current="page"/g)).toHaveLength(1);
   });
 
+  it("keeps decisions and files visible while secondary tools open on their own routes", () => {
+    const out = render(page);
+    expect(out.indexOf("agent-entry-files")).toBeLessThan(out.indexOf("<details"));
+    expect(out.indexOf("<details")).toBeLessThan(out.indexOf("agent-entry-meetings"));
+    expect(out).toContain("More tools");
+    expect(out).not.toMatch(/<details[^>]* open/);
+    nav.pathname = "/agent/usage";
+    expect(render(page)).toMatch(/<details[^>]* open/);
+  });
+
   it("lists the shortcuts in order and activates Files on any Files route", () => {
     const out = render(page, null, 2, 5);
     const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries).toEqual([
       "agent-entry-approvals",
       "agent-entry-notices",
-      "agent-entry-meetings",
-      "agent-entry-usage",
       "agent-entry-scheduled",
       "agent-entry-files",
+      "agent-entry-meetings",
+      "agent-entry-usage",
       "agent-entry-follow-ups",
       "agent-entry-missions",
       "agent-entry-public-replies",
@@ -352,7 +362,7 @@ describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
   it("says how to start when there is no chat", () => {
     const out = render([{ pinned: [], chats: [], nextCursor: null }]);
     expect(out).toContain('data-testid="agent-chats-empty"');
-    expect(out).toContain("No chats yet. Start one with New chat — only you can read it.");
+    expect(out).toContain("Your chats will appear here.");
     expect(out).not.toContain('aria-label="Chats with');
   });
 });
@@ -453,8 +463,8 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
     expect(out).toContain(`title="${rowTime(row.lastActivityAt, NOW).full}"`);
   });
 
-  it("has the row sizes of § 4.3 (h-9 desktop, 44 px below 1024, 56 px on phones)", () => {
-    for (const c of ["h-9", "max-lg:min-h-11", "max-md:min-h-14", "px-2.5"]) {
+  it("allows two lines for chat titles and at least 56 px on phones", () => {
+    for (const c of ["min-h-12", "max-md:min-h-14", "px-2.5"]) {
       expect(AGENT_ROW_LINK_CLASS.split(" ")).toContain(c);
     }
   });
@@ -468,7 +478,7 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
   it("marks the open row aria-current=page with the active surface", () => {
     const out = renderRow(chat(1), { active: true });
     expect(out).toContain('aria-current="page"');
-    expect(out).toContain("bg-sidebar-accent text-sidebar-accent-foreground");
+    expect(out).toContain("bg-primary/[0.075]");
   });
 
   it("renders a title as text, never as markup", () => {
@@ -497,7 +507,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
     expect(renderToStaticMarkup(<FixedEntries entries={[]} />)).toBe("");
   });
 
-  it("renders a Shortcuts nav whose rows have a chat row's rhythm, then a divider", () => {
+  it("renders a compact Shortcuts nav with a labelled count and a divider", () => {
     const out = renderToStaticMarkup(
       <FixedEntries
         entries={[
@@ -517,10 +527,10 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
     expect(out).toContain('<nav aria-label="Shortcuts" data-testid="agent-fixed-entries"');
     expect(out).toContain('data-testid="agent-entry-approvals"');
     expect(out).toContain('href="/agent/approvals"');
-    expect(out).toContain(AGENT_ROW_LINK_CLASS);
+    expect(out).toContain("max-lg:min-h-11");
     expect(out).toContain("Approvals");
     expect(out).toContain('aria-label="Approvals, 3 waiting for you"');
-    expect(out).toMatch(/<span aria-hidden="true" class="[^"]*\bsize-6\b[^"]*\bbg-muted\b/);
+    expect(out).not.toContain("<details");
     expect(out).toContain("mx-2.5 my-2 border-b");
   });
 });

@@ -43,6 +43,8 @@ it("labels Automatic, shows all choices with their basis, and marks pending chan
     "Applies to the next answer",
   ])
     expect(trigger).toContain(part);
+  expect(trigger).toContain('aria-label="Model: Automatic · Balanced, cost not known"');
+  expect(trigger).not.toContain('data-testid="chat-model-factor"');
   const rows = render(<ModelOptions {...controls} />);
   for (const part of [
     "Cheapest",
@@ -77,18 +79,24 @@ it("preserves a removed choice as disabled, showing its replacement", () => {
 });
 
 it("keeps factor and effort names visible on narrow pages and abbreviates only a narrow dock", () => {
+  const priced: BotChatSettingsView = {
+    ...view,
+    current: { factor: { value: 1.4, basis: "usage" }, notAllowed: false },
+  };
   const page = render(
     <>
-      <ChatModelControl {...controls} />
+      <ChatModelControl {...controls} view={priced} />
       <EffortChip {...controls} />
     </>,
   );
   const dock = render(
     <>
-      <ChatModelControl {...controls} dock />
+      <ChatModelControl {...controls} view={priced} dock />
       <EffortChip {...controls} dock />
     </>,
   );
+  expect(page).toContain('data-testid="chat-model-factor"');
+  expect(page).toContain("×1.4");
   expect(page).not.toContain("hidden @min-[26rem]:inline");
   expect(dock.match(/hidden @min-\[26rem\]:inline/gu)).toHaveLength(2);
 });

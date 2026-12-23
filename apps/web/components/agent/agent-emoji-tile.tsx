@@ -1,6 +1,7 @@
 "use client";
 
 import { agentChatEmojiGlyph } from "@ocw/contracts";
+import { MessageSquareText } from "lucide-react";
 import type { ComponentProps, CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import { agentColorVar } from "./model";
@@ -10,6 +11,14 @@ import { agentColorVar } from "./model";
  * would be colour noise, U-7); the chat header shows it on the agent's soft colour (`header`). The emoji is stored as a
  * key of the closed list; an unknown key shows the chat glyph.
  */
+
+export function AgentChatGlyph({ emoji }: { emoji: string }) {
+  return emoji === "chat" ? (
+    <MessageSquareText aria-hidden className="size-[1.1em]" strokeWidth={1.75} />
+  ) : (
+    agentChatEmojiGlyph(emoji)
+  );
+}
 
 const SIZE = {
   row: "size-6 rounded-md text-[15px]",
@@ -43,7 +52,7 @@ export function AgentEmojiTile({
       className={cn("flex shrink-0 items-center justify-center leading-none", SIZE[size], className)}
       style={tint(color, tinted)}
     >
-      {agentChatEmojiGlyph(emoji)}
+      <AgentChatGlyph emoji={emoji} />
     </span>
   );
 }
@@ -69,7 +78,9 @@ export function AgentEmojiTileButton({
       )}
       style={tint(color, true)}
     >
-      <span aria-hidden>{agentChatEmojiGlyph(emoji)}</span>
+      <span aria-hidden>
+        <AgentChatGlyph emoji={emoji} />
+      </span>
     </button>
   );
 }

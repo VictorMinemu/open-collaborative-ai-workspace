@@ -39,7 +39,7 @@ export function EffortChip({ view, save, saving, dock }: SettingControlProps) {
           disabled={saving}
           data-testid="chat-effort-chip"
           aria-label={`How much to think: ${effortValue(view)}`}
-          className="shrink-0 max-lg:h-11"
+          className="shrink-0 max-lg:h-11 @max-[19rem]/controls:gap-1 @max-[19rem]/controls:px-1"
         >
           <span>
             <span className={dock ? "hidden @min-[26rem]:inline" : undefined}>Thinking: </span>

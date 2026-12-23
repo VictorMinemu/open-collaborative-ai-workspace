@@ -9,7 +9,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { BotSettingsSheet } from "@/components/bots/bot-settings-sheet";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
-import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import {
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -197,7 +197,7 @@ export function AgentSwitcher({
     >
       <AgentMark agent={current} ring="ring-sidebar" />
       <span
-        className="min-w-0 truncate font-semibold text-[14px] leading-5 max-lg:line-clamp-2 max-lg:whitespace-normal max-lg:[overflow-wrap:anywhere]"
+        className="min-w-0 truncate font-semibold text-[16px] tracking-tight leading-5 max-lg:line-clamp-2 max-lg:whitespace-normal max-lg:[overflow-wrap:anywhere]"
         data-testid="agent-name"
       >
         {current.name}
@@ -401,7 +401,7 @@ function AgentOptionContent({ option, ring }: { option: SwitcherOption; ring: st
 }
 
 /**
- * The agent's avatar (24 px) with its colour dot on the bottom-right. The dot's ring is the surface it sits on, so it
+ * The agent's avatar (28 px) with its colour dot on the bottom-right. The dot's ring is the surface it sits on, so it
  * reads as cut out of the avatar.
  */
 function AgentMark({
@@ -412,13 +412,12 @@ function AgentMark({
   ring: string;
 }) {
   return (
-    <span className="relative shrink-0" aria-hidden>
-      <PrincipalAvatar
-        kind="agent"
+    <span className="relative inline-flex shrink-0" aria-hidden>
+      <PrivateAgentAvatar
         name={agent.name}
         avatarUrl={agent.avatarUrl}
         seed={agent.id}
-        className="size-6 text-[13px]"
+        className="size-7 text-[14px]"
       />
       <AgentColorDot color={agent.color} className={cn("absolute -right-0.5 -bottom-0.5 ring-2", ring)} />
     </span>

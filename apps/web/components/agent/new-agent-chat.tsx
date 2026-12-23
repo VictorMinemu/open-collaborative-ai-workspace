@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
 import { ContextTray, ContextUnreadable } from "@/components/chat/context-tray";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
-import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
 import { errorMessage, isApiError } from "@/lib/api";
@@ -98,6 +98,7 @@ export function NewAgentChat({
         {pending ? (
           <div className="mt-auto">
             <MessageList
+              privateAgent
               messages={[]}
               pending={[pending]}
               me={me}
@@ -107,14 +108,13 @@ export function NewAgentChat({
             />
           </div>
         ) : (
-          <div className="mx-auto mt-auto mb-6 w-full max-w-md px-4 text-center">
+          <div className="mx-auto my-auto w-full max-w-lg px-5 py-8 text-center">
             <span className="relative inline-block">
-              <PrincipalAvatar
-                kind="agent"
+              <PrivateAgentAvatar
                 name={agent.name}
                 avatarUrl={agent.avatarUrl}
                 seed={agent.id}
-                className="size-12 text-2xl"
+                className="size-14 text-2xl"
               />
               <span
                 aria-hidden
@@ -122,19 +122,20 @@ export function NewAgentChat({
                 style={{ backgroundColor: agentColorVar(agent.color) }}
               />
             </span>
-            <h2 className="mt-3 font-semibold text-[18px] leading-6">New chat with {agent.name}</h2>
-            <p className="mt-1 text-muted-foreground text-sm">
-              Each chat keeps its own context. {agent.name} still remembers what you've told it in other
-              chats.
-            </p>
+            <h2 className="mt-4 text-balance font-semibold text-2xl tracking-tight wrap-anywhere sm:text-[28px]">
+              What should {agent.name} work on?
+            </h2>
+            <p className="mt-2 text-muted-foreground text-sm">Only you can read this chat.</p>
           </div>
         )}
       </div>
-      <div className="shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
+      <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
         {agent.status === "disabled" ? (
           <InactiveLine kind="agent">{`${agent.name} is turned off. Its chats stay readable here.`}</InactiveLine>
         ) : (
           <Composer
+            privateAgent
+            mentions={false}
             apiRef={composer}
             contextTray={
               <ContextTray
@@ -147,20 +148,12 @@ export function NewAgentChat({
                 }}
               />
             }
-            placeholder={`What should ${agent.name} work on?`}
+            placeholder={`Message ${agent.name}`}
             candidates={[]}
             onSend={(body) => send(body)}
             disabled={create.isPending}
             autoFocus={autoFocus}
-            footer={
-              <>
-                {unreadable ? <ContextUnreadable /> : null}
-                <p className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground md:block">
-                  <kbd className="font-sans font-medium">Enter</kbd> to send ·{" "}
-                  <kbd className="font-sans font-medium">Shift + Enter</kbd> for a new line
-                </p>
-              </>
-            }
+            footer={unreadable ? <ContextUnreadable /> : null}
           />
         )}
       </div>

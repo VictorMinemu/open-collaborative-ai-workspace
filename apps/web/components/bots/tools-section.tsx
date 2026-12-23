@@ -7,12 +7,13 @@ import {
   type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
 } from "@ocw/contracts";
-import { ArrowUpRight, Lock, Plug, Puzzle, Settings2, Wrench } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Lock, Plug, Puzzle, Settings2, Wrench } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 import { ConnectorSetupSheet } from "@/components/connectors/connector-setup-sheet";
 import { SideEffectBadge } from "@/components/mcp/mcp-tools-list";
+import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api";
@@ -100,7 +101,7 @@ export function toolGroupsOf(view: Pick<BotCapabilityView, "tools">): ToolSource
 }
 
 /**
- * One source's block (07.26-20, extracted from `ToolsSection` with no markup change): the header with Details (MCP
+ * One collapsible block per source, with Details (MCP
  * sources, 07.26 CD-8) and Manage, the bulk row, the source's reason and one switch per tool. It saves the bot's full
  * grant set through the same capabilities PATCH; the G3 sheet renders it for its one server, with `toolExtras` for the
  * destructive and approval chips and its own failure toast.
@@ -148,6 +149,14 @@ export function ToolSourceBlock({
     save(bulkGrants(view.tools, sourceTools, mode));
   }
 
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const { results, filtering, search } = useToolSearch(g.tools, g.name, (t) =>
+    [shortToolName(t), t.title, t.description].join(" "),
+  );
+  const enabled = g.tools.filter((t) => t.effective).length;
+  const writes = g.tools.filter((t) => t.sideEffecting).length;
+  const unavailable = g.tools.filter((t) => t.granted && !t.effective).length;
   const Icon = g.kind === "mcp" ? Plug : Puzzle;
   // One reason for the whole source (e.g. off for personal bots) reads once, above its tools.
   const first = g.tools[0]?.reason ?? null;
@@ -162,13 +171,40 @@ export function ToolSourceBlock({
         ? "/settings/marketplace"
         : null;
   return (
-    <div className="overflow-hidden rounded-lg border bg-card" data-testid="tool-source" data-source={g.name}>
-      <div className="flex items-center gap-2.5 border-b bg-muted/30 px-3 py-2">
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-medium text-[13px]">{g.name}</span>
-        <span className="shrink-0 text-[11px] text-muted-foreground">
-          {g.kind === "mcp" ? "MCP server" : "Plugin"}
-        </span>
+    <div className="min-w-0 rounded-lg border bg-card" data-testid="tool-source" data-source={g.name}>
+      <div className="flex flex-wrap items-center gap-x-1 px-2 py-1">
+        <button
+          type="button"
+          data-testid="tool-source-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-h-11 min-w-0 flex-1 basis-44 items-center gap-2 rounded-md px-1 py-1.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronRight
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform",
+              expanded && "rotate-90",
+            )}
+            aria-hidden
+          />
+          <span className="grid min-w-0 gap-0.5">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium text-[13px] wrap-anywhere">
+              <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              {g.name}
+              <span className="sr-only">{g.kind === "mcp" ? "MCP server" : "Plugin"}</span>
+            </span>
+            <span className="flex flex-wrap gap-x-2 text-muted-foreground text-xs tabular-nums">
+              <span>
+                {enabled} of {g.tools.length} on
+              </span>
+              {writes > 0 ? <span>{writes} can change data</span> : null}
+              {unavailable > 0 ? (
+                <span className="text-foreground">{unavailable} enabled but unavailable</span>
+              ) : null}
+            </span>
+          </span>
+        </button>
         {g.kind === "mcp" && onDetails ? (
           <Button
             type="button"
@@ -177,7 +213,7 @@ export function ToolSourceBlock({
             onClick={() => onDetails(g.sourceId)}
             aria-label={`Details for ${g.name}`}
             data-testid="tool-source-details"
-            className="-my-1 h-7 shrink-0 gap-1 px-2 text-[11px] max-lg:h-11"
+            className="ml-auto h-8 shrink-0 gap-1 px-2 text-xs max-lg:h-11"
           >
             <Settings2 aria-hidden />
             Details
@@ -186,100 +222,106 @@ export function ToolSourceBlock({
         {manageHref ? (
           <Link
             href={manageHref}
-            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-primary hover:underline max-lg:h-11 max-lg:px-2"
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5 px-1 text-xs text-primary hover:underline max-lg:h-11 max-lg:px-2"
           >
             Manage <ArrowUpRight className="size-3" aria-hidden />
           </Link>
         ) : null}
       </div>
-      {!readOnly && !sourceReason && g.tools.length > 1 ? (
-        <fieldset
-          className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-1.5 text-xs"
-          data-testid="tool-source-bulk"
-          disabled={update.isPending}
-        >
-          <legend className="sr-only">Turn on several {g.name} tools at once</legend>
-          <span className="mr-1 text-muted-foreground">Turn on:</span>
-          <BulkButton onClick={() => setSource(g.tools, "read")} testId="tools-bulk-read">
-            Read-only tools
-          </BulkButton>
-          <BulkButton onClick={() => setSource(g.tools, "all")} testId="tools-bulk-all">
-            All, including changes
-          </BulkButton>
-          <span className="mx-1 text-muted-foreground max-lg:hidden" aria-hidden>
-            ·
-          </span>
-          <BulkButton onClick={() => setSource(g.tools, "none")} testId="tools-bulk-none">
-            Turn all off
-          </BulkButton>
-        </fieldset>
-      ) : null}
       {sourceReason ? (
         <p
-          className="flex items-start gap-1.5 border-b bg-warning/8 px-3 py-2 text-foreground/85 text-xs leading-snug"
+          className="flex items-start gap-1.5 border-t bg-warning/8 px-3 py-2 text-foreground/85 text-xs leading-snug"
           data-testid="tool-source-reason"
         >
           <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
           {reasonText(sourceReason)}
         </p>
       ) : null}
-      <ul className="divide-y">
-        {g.tools.map((t) => {
-          const name = shortToolName(t);
-          const blocked = t.reason !== null && !t.granted;
-          const id = `tool-${view.agentId}-${t.sourceId}-${t.tool}`;
-          return (
-            <li
-              key={t.tool}
-              className="flex items-start gap-3 px-3 py-2.5"
-              data-testid="tool-row"
-              data-tool={t.tool}
-            >
-              {/* A blocked tool reads quieter through its name only: dimming the whole row put its badge and
+      <div id={listId} data-testid="tool-source-list" hidden={!expanded} className="border-t">
+        {search}
+        {!filtering && !readOnly && !sourceReason && g.tools.length > 1 ? (
+          <fieldset
+            className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-1.5 text-xs"
+            data-testid="tool-source-bulk"
+            disabled={update.isPending}
+          >
+            <legend className="sr-only">Turn on several {g.name} tools at once</legend>
+            <span className="mr-1 text-muted-foreground">Turn on:</span>
+            <BulkButton onClick={() => setSource(g.tools, "read")} testId="tools-bulk-read">
+              Read-only tools
+            </BulkButton>
+            <BulkButton onClick={() => setSource(g.tools, "all")} testId="tools-bulk-all">
+              All, including changes
+            </BulkButton>
+            <span className="mx-1 text-muted-foreground max-lg:hidden" aria-hidden>
+              ·
+            </span>
+            <BulkButton onClick={() => setSource(g.tools, "none")} testId="tools-bulk-none">
+              Turn all off
+            </BulkButton>
+          </fieldset>
+        ) : null}
+        <ul className="divide-y">
+          {results.map((t) => {
+            const name = shortToolName(t);
+            const blocked = t.reason !== null && !t.granted;
+            const id = `${listId}-${t.tool}`;
+            return (
+              <li
+                key={t.tool}
+                className="flex items-start gap-3 px-3 py-2.5"
+                data-testid="tool-row"
+                data-tool={t.tool}
+              >
+                {/* A blocked tool reads quieter through its name only: dimming the whole row put its badge and
                   description under AA contrast (axe, 07.5-15 full gate). The lock line and the disabled switch
                   say why. */}
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <label
-                    htmlFor={id}
-                    className={cn("font-medium font-mono text-[13px]", blocked && "text-muted-foreground")}
-                  >
-                    {name}
-                  </label>
-                  <SideEffectBadge sideEffecting={t.sideEffecting} />
-                  {toolExtras?.(t)}
-                </div>
-                {t.title || t.description ? (
-                  <p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
-                    {t.description ?? t.title}
-                  </p>
-                ) : null}
-                {t.reason && !sourceReason ? (
-                  <span
-                    className="mt-1.5 inline-flex max-w-full items-start gap-1.5 rounded-md bg-warning/12 px-2 py-1 text-foreground/85 text-xs leading-snug"
-                    data-testid="tool-reason"
-                  >
-                    <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
-                    <span>
-                      {t.granted ? "On, but unavailable: " : ""}
-                      {reasonText(t.reason)}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <label
+                      htmlFor={id}
+                      className={cn(
+                        "font-medium font-mono text-[13px] wrap-anywhere",
+                        blocked && "text-muted-foreground",
+                      )}
+                    >
+                      {name}
+                    </label>
+                    <SideEffectBadge sideEffecting={t.sideEffecting} />
+                    {toolExtras?.(t)}
+                  </div>
+                  {t.title || t.description ? (
+                    <p className="mt-0.5 line-clamp-2 text-muted-foreground text-xs leading-snug">
+                      {t.description ?? t.title}
+                    </p>
+                  ) : null}
+                  {t.reason && !sourceReason ? (
+                    <span
+                      className="mt-1.5 inline-flex max-w-full items-start gap-1.5 rounded-md bg-warning/12 px-2 py-1 text-foreground/85 text-xs leading-snug"
+                      data-testid="tool-reason"
+                    >
+                      <Lock className="mt-px size-3 shrink-0 text-warning" aria-hidden />
+                      <span>
+                        {t.granted ? "On, but unavailable: " : ""}
+                        {reasonText(t.reason)}
+                      </span>
                     </span>
-                  </span>
-                ) : null}
-              </div>
-              <Switch
-                id={id}
-                checked={t.granted}
-                onCheckedChange={(v) => toggle(t, v)}
-                disabled={readOnly || blocked || update.isPending}
-                aria-label={`Enable ${name}`}
-                data-testid="tool-switch"
-                className="mt-0.5"
-              />
-            </li>
-          );
-        })}
-      </ul>
+                  ) : null}
+                </div>
+                <Switch
+                  id={id}
+                  checked={t.granted}
+                  onCheckedChange={(v) => toggle(t, v)}
+                  disabled={readOnly || blocked || update.isPending}
+                  aria-label={`Enable ${name}`}
+                  data-testid="tool-switch"
+                  className="mt-0.5"
+                />
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </div>
   );
 }
@@ -304,36 +346,37 @@ function MiniAppTools({ policy }: { policy: NonNullable<BotCapabilityView["miniA
         ? "Approval after outside content"
         : null;
   return (
-    <div className="grid min-w-0 gap-2 rounded-xl border p-3 text-sm">
-      <p className="font-medium">Mini apps</p>
-      {!policy.available ? (
-        <p>Separate viewer and object storage required.</p>
-      ) : (
-        <>
-          <ul className="grid divide-y">
-            {MINI_APP_TOOL_NAMES.map((name) => (
-              <li key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <div className="grid gap-1">
-                  <span>{appToolLabels[name]}</span>
-                  <code className="text-muted-foreground text-xs">{name}</code>
-                </div>
-                <span className="text-muted-foreground text-xs">
-                  {!policy.tools.includes(name)
-                    ? "Unavailable"
-                    : name === "ocw_app_change" && approval
-                      ? approval
-                      : "Eligible"}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <p className="text-muted-foreground text-xs">
-            Your access and the bot’s rules apply on every turn. App links never grant access. Personal
-            entries stay in a private chat with the bot.
-          </p>
-        </>
-      )}
-    </div>
+    <ToolDisclosure label={policy.available ? "Mini apps" : "Mini apps · Unavailable"}>
+      <div className="grid min-w-0 gap-2 px-3 pb-3 text-sm">
+        {!policy.available ? (
+          <p>Separate viewer and object storage required.</p>
+        ) : (
+          <>
+            <ul className="grid divide-y">
+              {MINI_APP_TOOL_NAMES.map((name) => (
+                <li key={name} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                  <div className="grid gap-1">
+                    <span>{appToolLabels[name]}</span>
+                    <code className="text-muted-foreground text-xs">{name}</code>
+                  </div>
+                  <span className="text-muted-foreground text-xs">
+                    {!policy.tools.includes(name)
+                      ? "Unavailable"
+                      : name === "ocw_app_change" && approval
+                        ? approval
+                        : "Eligible"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-muted-foreground text-xs">
+              Your access and the bot’s rules apply on every turn. App links never grant access. Personal
+              entries stay in a private chat with the bot.
+            </p>
+          </>
+        )}
+      </div>
+    </ToolDisclosure>
   );
 }
 
@@ -355,7 +398,11 @@ export function ToolsSection({
   const groups = toolGroupsOf(view);
 
   return (
-    <section className="grid gap-2" data-testid="tools-section" aria-labelledby={`tools-${view.agentId}`}>
+    <section
+      className="grid min-w-0 grid-cols-1 gap-2"
+      data-testid="tools-section"
+      aria-labelledby={`tools-${view.agentId}`}
+    >
       <div className="flex items-baseline justify-between gap-2">
         <Heading id={`tools-${view.agentId}`} className="font-medium text-sm">
           {title}

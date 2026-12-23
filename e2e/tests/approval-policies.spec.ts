@@ -371,6 +371,9 @@ test("admin: Settings › MCP servers shows Needs approval and Asks after outsid
   const { page } = await openAs(browser, ADMIN, info.project.name);
   await page.goto(`${BASE_URL}/settings/mcp-servers`);
   const card = page.locator(`[data-testid="mcp-server"][data-name="${NORTHWIND_CRM}"]`);
+  await expect(card.getByTestId("mcp-details")).toHaveAttribute("aria-expanded", "false");
+  await expect(card.getByTestId("mcp-details")).toContainText("2 with approval rules");
+  await card.getByTestId("mcp-details").press("Enter");
   const toolRow = (name: string) => card.locator(`[data-testid="mcp-tool"][data-tool="${name}"]`);
   await expect(toolRow("write_note").getByTestId("tool-effect")).toHaveText("Changes data");
   await expect(toolRow("write_note").getByTestId("tool-needs-approval")).toHaveText("Needs approval");
@@ -462,6 +465,7 @@ test("review: the page, the rule dialog and the history at the project's width, 
   if (!mobile) {
     await page.goto(`${BASE_URL}/settings/mcp-servers`);
     const card = page.locator(`[data-testid="mcp-server"][data-name="${NORTHWIND_CRM}"]`);
+    await card.getByTestId("mcp-details").click();
     await expect(card.getByTestId("tool-needs-approval").first()).toBeVisible();
     await card.getByTestId("mcp-tools").scrollIntoViewIfNeeded();
     await captureReview(page, "mcp-tools-needs-approval-1440");

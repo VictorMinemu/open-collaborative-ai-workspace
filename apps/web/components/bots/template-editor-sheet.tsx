@@ -9,6 +9,7 @@ import {
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -274,6 +275,7 @@ export function TemplateEditorSheet({
   }
 
   const opts = options.data;
+  const tools = useToolSearch(opts?.tools ?? [], "template", (t) => [t.sourceName, t.toolName].join(" "));
   const created = template?.latest;
 
   return (
@@ -470,37 +472,42 @@ export function TemplateEditorSheet({
               ) : !opts || opts.tools.length === 0 ? (
                 <p className="text-muted-foreground text-sm">No tools yet</p>
               ) : (
-                <ul className="grid divide-y rounded-lg border" aria-label="Tools">
-                  {opts.tools.map((t) => {
-                    const key = toolKey(t);
-                    return (
-                      <li key={key}>
-                        <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2">
-                          <input
-                            type="checkbox"
-                            className="size-4 shrink-0 accent-primary"
-                            checked={values.tools.includes(key)}
-                            onChange={(e) => toggle("tools", key, e.target.checked)}
-                            data-testid="template-tool"
-                            data-tool={shortTool(t.toolName)}
-                            data-source={t.sourceName}
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate font-mono text-[13px]">
-                              {shortTool(t.toolName)}
+                <ToolDisclosure
+                  label={`${opts.tools.filter((t) => values.tools.includes(toolKey(t))).length} of ${opts.tools.length} tools selected`}
+                >
+                  {tools.search}
+                  <ul className="grid divide-y" aria-label="Tools">
+                    {tools.results.map((t) => {
+                      const key = toolKey(t);
+                      return (
+                        <li key={key}>
+                          <label className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2">
+                            <input
+                              type="checkbox"
+                              className="size-4 shrink-0 accent-primary"
+                              checked={values.tools.includes(key)}
+                              onChange={(e) => toggle("tools", key, e.target.checked)}
+                              data-testid="template-tool"
+                              data-tool={shortTool(t.toolName)}
+                              data-source={t.sourceName}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate font-mono text-[13px]">
+                                {shortTool(t.toolName)}
+                              </span>
+                              <span className="block truncate text-muted-foreground text-xs">
+                                {t.sourceName}
+                              </span>
                             </span>
-                            <span className="block truncate text-muted-foreground text-xs">
-                              {t.sourceName}
-                            </span>
-                          </span>
-                          {t.personalAllowed ? null : (
-                            <Badge variant="outline">Not for personal agents</Badge>
-                          )}
-                        </label>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            {t.personalAllowed ? null : (
+                              <Badge variant="outline">Not for personal agents</Badge>
+                            )}
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ToolDisclosure>
               )}
             </SheetSection>
 

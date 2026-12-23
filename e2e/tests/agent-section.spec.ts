@@ -188,6 +188,11 @@ test("tracer: Agent opens the newest chat, a message gets the reply, New chat cr
     await expect(page.getByTestId("nav-agent")).toHaveAttribute("aria-current", "page");
     const firstRow = page.locator(`[data-testid="agent-chat-row"][data-chat-id="${agent.dmId}"]`);
     await expect(firstRow.getByRole("link")).toHaveAttribute("aria-current", "page");
+    const titleBottom = await firstRow
+      .getByText("First chat", { exact: true })
+      .evaluate((title) => title.getBoundingClientRect().bottom);
+    const timeTop = await firstRow.locator("time").evaluate((time) => time.getBoundingClientRect().top);
+    expect(timeTop).toBeGreaterThanOrEqual(titleBottom);
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
     await expect(page.getByTestId("dm-intro")).toBeVisible();
 
@@ -199,7 +204,7 @@ test("tracer: Agent opens the newest chat, a message gets the reply, New chat cr
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/new`);
     const screen = page.getByTestId("agent-new-chat-screen");
     await expect(screen).toBeVisible();
-    await expect(screen.getByRole("heading", { name: /^New chat with / })).toBeVisible();
+    await expect(screen.getByRole("heading", { name: /^What should .* work on\?$/ })).toBeVisible();
     await sendAndAwaitReply(page, "Plan the Q1 launch");
     await expect(page).toHaveURL(new RegExp(`/agent/${agent.id}/c/[0-9a-f-]{36}$`));
     const newId = chatIdOf(page);
@@ -367,8 +372,8 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     // ---- New chat: the screen, then the first send creates the chat; its title and emoji arrive live
     await page.goto(`${BASE_URL}/agent/${nova.id}/new`);
     const screen = page.getByTestId("agent-new-chat-screen");
-    await expect(screen.getByRole("heading", { name: "New chat with Nova" })).toBeVisible();
-    await expect(page.getByTestId("composer")).toHaveAttribute("placeholder", "What should Nova work on?");
+    await expect(screen.getByRole("heading", { name: "What should Nova work on?" })).toBeVisible();
+    await expect(page.getByTestId("composer")).toHaveAttribute("placeholder", "Message Nova");
     await reviewScreen(page, "0723-agent-new-chat");
     await sendAndAwaitReply(page, "[[title-emoji:rocket]] Plan the Q1 launch");
     await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/[0-9a-f-]{36}$`));

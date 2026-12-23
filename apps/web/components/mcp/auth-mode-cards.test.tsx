@@ -14,8 +14,7 @@ import { AUTH_GROUPS, AUTH_MODES, McpServerDialog, serverFormInitial } from "./m
 
 /**
  * 07.26-09 Task 2 (D-25, D-28; UI-SPEC R14): the MCP dialog's sign-in cards and per-mode field blocks are extracted so
- * the proposal review sheet shows the same markup. The dialog's markup per mode was recorded before the extraction
- * (the inline snapshots below) and must not change. The panel dialog renders in place here (no portal in node).
+ * the proposal review sheet shows the same markup. The inline snapshots cover the shared mode controls. The panel dialog renders in place here (no portal in node).
  */
 
 vi.mock("@/components/ui/panel-dialog", () => {
@@ -109,10 +108,10 @@ describe("Editing an API connector", () => {
   );
 });
 
-describe("the dialog's markup before the extraction (R14: no visual change)", () => {
+describe("shared authentication markup in the dialog and review sheet", () => {
   it("the Authentication cards, a new server, sign-in unavailable", () => {
     expect(block(dialog(null, OAUTH_OFF), "mcp-auth-modes")).toMatchInlineSnapshot(
-      `"<fieldset class="grid gap-3" data-testid="mcp-auth-modes"><legend class="mb-2 font-medium text-sm">Authentication</legend><fieldset class="grid min-w-0 gap-1.5" data-testid="mcp-auth-group-org"><legend class="mb-1.5 font-semibold text-muted-foreground text-xs">For the whole organization</legend><div class="grid gap-2 sm:grid-cols-3"><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30" data-testid="mcp-auth-mode-org_secret"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" checked="" value="org_secret"/><span class="min-w-0"><span class="block font-medium text-[13px]">Organization headers</span><span class="block text-[11.5px] text-muted-foreground leading-snug">Fixed headers, like an API key</span></span></label><label class="flex items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 cursor-not-allowed opacity-60" data-testid="mcp-auth-mode-org_oauth"><input type="radio" disabled="" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="org_oauth"/><span class="min-w-0"><span class="block font-medium text-[13px]">Organization sign-in</span><span class="block text-[11.5px] text-muted-foreground leading-snug">Needs HTTPS</span></span></label><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1" data-testid="mcp-auth-mode-org_client_credentials"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="org_client_credentials"/><span class="min-w-0"><span class="block font-medium text-[13px]">Client credentials</span><span class="block text-[11.5px] text-muted-foreground leading-snug">A client ID and secret, no browser sign-in</span></span></label></div></fieldset><fieldset class="grid min-w-0 gap-1.5" data-testid="mcp-auth-group-member"><legend class="mb-1.5 font-semibold text-muted-foreground text-xs">Each member&#x27;s own account</legend><div class="grid gap-2 sm:grid-cols-2"><label class="flex items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 cursor-not-allowed opacity-60" data-testid="mcp-auth-mode-per_member_oauth"><input type="radio" disabled="" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="per_member_oauth"/><span class="min-w-0"><span class="block font-medium text-[13px]">Member sign-in</span><span class="block text-[11.5px] text-muted-foreground leading-snug">Needs HTTPS</span></span></label><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 transition-colors max-md:min-h-11 sm:flex-col sm:gap-1" data-testid="mcp-auth-mode-per_member_secret"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="per_member_secret"/><span class="min-w-0"><span class="block font-medium text-[13px]">Member key</span><span class="block text-[11.5px] text-muted-foreground leading-snug">Each person pastes their own key</span></span></label></div></fieldset><p role="note" class="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-[13px] leading-snug" data-testid="mcp-oauth-https-hint"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-triangle-alert lucide-alert-triangle mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg><span>Sign-in needs HTTPS. Run <code class="font-mono text-[12px]">pnpm ocw enable proxy</code> on the server, then reload this page.</span></p><p class="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground leading-snug" data-testid="mcp-auth-explanation"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg><span>Bots call this server with the headers below, whoever asks. Use it for shared tools.</span></p></fieldset>"`,
+      `"<fieldset class="grid min-w-0 grid-cols-1 gap-3" data-testid="mcp-auth-modes"><legend class="mb-2 font-medium text-sm">Authentication</legend><fieldset class="grid min-w-0 gap-1.5" data-testid="mcp-auth-group-org"><legend class="mb-1.5 font-semibold text-muted-foreground text-xs">For the whole organization</legend><div class="grid gap-2 sm:grid-cols-3"><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 border-primary/50 bg-brand-soft/40 ring-1 ring-primary/30" data-testid="mcp-auth-mode-org_secret"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" checked="" value="org_secret"/><span class="min-w-0"><span class="block font-medium text-[13px]">Organization headers</span><span class="block text-muted-foreground text-xs leading-snug">Fixed headers, like an API key</span></span></label><label class="flex items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 cursor-not-allowed opacity-60" data-testid="mcp-auth-mode-org_oauth"><input type="radio" disabled="" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="org_oauth"/><span class="min-w-0"><span class="block font-medium text-[13px]">Organization sign-in</span><span class="block text-muted-foreground text-xs leading-snug">Needs HTTPS</span></span></label><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1" data-testid="mcp-auth-mode-org_client_credentials"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="org_client_credentials"/><span class="min-w-0"><span class="block font-medium text-[13px]">Client credentials</span><span class="block text-muted-foreground text-xs leading-snug">A client ID and secret, no browser sign-in</span></span></label></div></fieldset><fieldset class="grid min-w-0 gap-1.5" data-testid="mcp-auth-group-member"><legend class="mb-1.5 font-semibold text-muted-foreground text-xs">Each member&#x27;s own account</legend><div class="grid gap-2 sm:grid-cols-2"><label class="flex items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1 cursor-not-allowed opacity-60" data-testid="mcp-auth-mode-per_member_oauth"><input type="radio" disabled="" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="per_member_oauth"/><span class="min-w-0"><span class="block font-medium text-[13px]">Member sign-in</span><span class="block text-muted-foreground text-xs leading-snug">Needs HTTPS</span></span></label><label class="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-card p-2.5 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring motion-safe:transition-colors max-md:min-h-11 sm:flex-col sm:gap-1" data-testid="mcp-auth-mode-per_member_secret"><input type="radio" class="mt-0.5 size-4 shrink-0 accent-primary sm:sr-only" name="mcp-auth-mode" value="per_member_secret"/><span class="min-w-0"><span class="block font-medium text-[13px]">Member key</span><span class="block text-muted-foreground text-xs leading-snug">Each person pastes their own key</span></span></label></div></fieldset><p role="note" class="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-[13px] leading-snug" data-testid="mcp-oauth-https-hint"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-triangle-alert lucide-alert-triangle mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg><span>Sign-in needs HTTPS. Run <code class="font-mono text-[12px]">pnpm ocw enable proxy</code> on the server, then reload this page.</span></p><p class="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-2 text-[13px] text-muted-foreground leading-snug" data-testid="mcp-auth-explanation"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-info mt-0.5 size-3.5 shrink-0" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg><span class="min-w-0 [overflow-wrap:anywhere]">Bots call this server with the headers below, whoever asks. Use it for shared tools.</span></p></fieldset>"`,
     );
   });
 
@@ -205,8 +204,22 @@ describe("AuthModeCards", () => {
     }
     expect(tagsOf(html, "mcp-oauth-https-hint")).toHaveLength(1);
     expect(html).toContain("Bots call this server with the headers below, whoever asks.");
-    // Exactly the dialog's markup, recorded above before the extraction.
+    // Exactly the dialog's markup.
     expect(block(html, "mcp-auth-modes")).toBe(block(dialog(null, OAUTH_OFF), "mcp-auth-modes"));
+  });
+
+  it("describes a shared account without promising access outside the selected audience", () => {
+    const html = cards({
+      value: "org_oauth",
+      restricted: true,
+      oauthAvailable: true,
+      disabledReason: () => null,
+    });
+    expect(html).toContain("Shared organization account");
+    expect(html).toContain("Only people with access");
+    expect(html).not.toContain("for everyone");
+    expect(html).not.toContain("Every member");
+    expect(html).not.toContain("For the whole organization");
   });
 
   it("picks the selected mode, hides the HTTPS hint when sign-in works, and explains the mode for the server", () => {
@@ -350,6 +363,19 @@ describe("serverFormInitial", () => {
     authMode: "per_member_oauth" as const,
     memberHeaderName: "X-Api-Key",
   };
+
+  it("shows the audience before sign-in options and the locked transport only when editing", () => {
+    const create = dialog(null);
+    expect(create.indexOf('data-testid="audience-picker"')).toBeGreaterThan(0);
+    expect(create.indexOf('data-testid="audience-picker"')).toBeLessThan(
+      create.indexOf('data-testid="mcp-auth-modes"'),
+    );
+    expect(create).toContain('data-testid="mcp-transport-streamable-http"');
+    const edit = dialog(server("per_member_oauth"));
+    expect(edit).toContain("Streamable HTTP");
+    expect(edit).not.toContain('name="mcp-transport"');
+    expect(edit).toContain('data-testid="account-choice"');
+  });
 
   it("a prefill fills a new server's form", () => {
     expect(serverFormInitial(null, PREFILL)).toMatchObject({

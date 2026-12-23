@@ -73,50 +73,30 @@ describe("the DM route (no chat): unchanged", () => {
 });
 
 describe("an agent chat in the Agent section (§ 5.4)", () => {
-  it("the first chat (the DM) keeps the existing bot intro", () => {
-    const intro = html(privateBotChatParts({ bot: NOVA, chat: chat({ isFirstChat: true }) }).intro);
-    expect(intro).toContain('data-testid="dm-intro"');
-    expect(intro).toContain("Your personal bot, Nova");
-    expect(intro).not.toContain("agent-chat-intro");
+  it("keeps the audience visible without repeating the header or promising memory", () => {
+    for (const isFirstChat of [true, false]) {
+      const intro = html(privateBotChatParts({ bot: NOVA, chat: chat({ isFirstChat }) }).intro);
+      expect(intro).toContain(isFirstChat ? 'data-testid="dm-intro"' : 'data-testid="agent-chat-intro"');
+      expect(intro).toContain("Only you can read this chat.");
+      expect(intro).not.toContain("Morning summary");
+      expect(intro).not.toContain("remembers");
+      expect(intro).not.toContain("Nova opened this chat.");
+    }
   });
 
-  it("another chat: emoji 32, the title as an 18/600 h2, its own context, the privacy box", () => {
-    const intro = html(privateBotChatParts({ bot: NOVA, chat: chat() }).intro);
-    expect(intro).toContain('data-testid="agent-chat-intro"');
-    expect(intro).toMatch(/<span[^>]*aria-hidden="true"[^>]*text-\[32px\][^>]*>📅<\/span>/);
-    expect(intro).toMatch(/<h2[^>]*text-\[18px\][^>]*font-semibold|<h2[^>]*font-semibold[^>]*text-\[18px\]/);
-    expect(intro).toContain(">Morning summary</h2>");
-    expect(intro).toContain(
-      "This chat keeps its own context. Nova still remembers what you&#x27;ve told it in other chats.",
-    );
-    expect(intro).toContain("Only you can read this chat — not other members, not admins.");
-    expect(intro).not.toContain("Nova opened this chat.");
-    expect(intro).not.toContain('data-testid="dm-intro"');
-  });
-
-  it("a chat the agent opened says so before the privacy box", () => {
-    const intro = html(privateBotChatParts({ bot: NOVA, chat: chat({ openedByAgent: true }) }).intro);
-    expect(intro).toContain("Nova opened this chat.");
-    expect(intro.indexOf("Nova opened this chat.")).toBeLessThan(
-      intro.indexOf("Only you can read this chat"),
-    );
-  });
-
-  it("a pending automatic title reads New chat", () => {
-    const intro = html(
-      privateBotChatParts({ bot: NOVA, chat: chat({ titleSource: "pending", title: "" }) }).intro,
-    );
-    expect(intro).toContain(">New chat</h2>");
-  });
-
-  it("the dock shows the compact intro: Only you can read this chat.", () => {
-    const intro = html(privateBotChatParts({ bot: NOVA, chat: chat(), variant: "dock" }).intro);
-    expect(intro).toContain('data-testid="agent-chat-intro"');
-    expect(intro).toContain('data-compact="true"');
-    expect(intro).toContain("Only you can read this chat.");
-    expect(intro).not.toContain("not other members, not admins");
-    expect(intro).not.toContain("text-[32px]");
-    expect(intro).toContain(">Morning summary</h2>");
+  it("keeps the agent-initiated origin on every surface, even before a title arrives", () => {
+    for (const variant of ["page", "window", "dock"] as const) {
+      const intro = html(
+        privateBotChatParts({
+          bot: NOVA,
+          variant,
+          chat: chat({ openedByAgent: true, title: "", titleSource: "pending" }),
+        }).intro,
+      );
+      expect(intro).toContain("Nova opened this chat.");
+      expect(intro).toContain("Only you can read this chat.");
+      expect(intro).not.toContain("New chat");
+    }
   });
 
   it("the composer reads Message {Agent}", () => {

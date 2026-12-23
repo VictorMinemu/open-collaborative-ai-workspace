@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CalendarDays,
   ChartNoAxesColumn,
+  ChevronDown,
   Files,
   Hand,
   ListChecks,
@@ -18,7 +19,7 @@ import { ConversationBadge } from "@/components/chat/conversation-badge";
 import { filesPath } from "@/lib/file-refs";
 import { useInboxTotal } from "@/lib/inbox-queries";
 import { useNoticeCount, useNoticeLiveUpdates } from "@/lib/notice-queries";
-import { AGENT_ROW_LINK_CLASS, agentRowClass } from "./agent-chat-row";
+import { agentRowClass } from "./agent-chat-row";
 import {
   approvalsPath,
   followUpsPath,
@@ -83,7 +84,7 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
       label: "Meetings",
       icon: CalendarDays,
       href: meetingsPath(),
-      active: pathname === meetingsPath() || pathname.startsWith(meetingsPath() + "/"),
+      active: isEntryPath(pathname, meetingsPath()),
       testId: "agent-entry-meetings",
     },
     {
@@ -161,47 +162,77 @@ export function fixedEntryName(e: Pick<AgentFixedEntry, "label" | "count" | "cou
   return e.countWords ? `${e.label}, ${count} ${e.countWords}` : `${e.label}, ${count}`;
 }
 
-/**
- * The fixed-entries slot between New chat and Pinned (UI-SPEC § 1, 07.23 § 4.2). With no entry it renders nothing: no
- * reserved gap, no divider (N2). Otherwise a "Shortcuts" nav of rows with a chat row's height and padding, then a
- * divider. The count is a `ConversationBadge` ("99+" past 99) hidden from assistive technology: the link's name says it.
- */
+const PRIMARY = new Set(["approvals", "notices", "scheduled", "files"]);
+
+function Shortcut({ entry }: { entry: AgentFixedEntry }) {
+  const Icon = entry.icon;
+  const count = entry.count ?? 0;
+  return (
+    <div className={agentRowClass(entry.active)}>
+      <Link
+        href={entry.href}
+        data-testid={entry.testId}
+        data-agent-entry={entry.id}
+        aria-label={fixedEntryName(entry)}
+        aria-current={entry.active ? "page" : undefined}
+        className="flex min-h-9 min-w-0 flex-1 scroll-my-1 items-center gap-1 rounded-md pl-2 pr-1 py-1 text-[13px] @max-[16rem]/shortcuts:pl-1.5 @max-[16rem]/shortcuts:text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+      >
+        <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 leading-5 max-lg:whitespace-normal [overflow-wrap:anywhere]">
+          {entry.label}
+        </span>
+        {count > 0 ? (
+          <span aria-hidden className="ml-auto flex shrink-0">
+            <ConversationBadge
+              level="all"
+              muted={false}
+              unreadCount={count}
+              mentionCount={0}
+              className="px-1"
+            />
+          </span>
+        ) : null}
+      </Link>
+    </div>
+  );
+}
+
+/** Keep decisions, notices and the two common destinations in reach while reserving the column for chats. */
 export function FixedEntries({ entries }: { entries: readonly AgentFixedEntry[] }) {
-  if (entries.length === 0) return null;
+  if (!entries.length) return null;
+  const primary = entries.filter((e) => PRIMARY.has(e.id));
+  const more = entries.filter((e) => !PRIMARY.has(e.id));
   return (
     <>
-      <nav aria-label="Shortcuts" data-testid="agent-fixed-entries" className="mt-2 grid gap-px">
-        {entries.map((e) => {
-          const Icon = e.icon;
-          const count = e.count ?? 0;
-          return (
-            <div key={e.id} className={agentRowClass(e.active)}>
-              <Link
-                href={e.href}
-                data-testid={e.testId}
-                data-agent-entry={e.id}
-                aria-label={fixedEntryName(e)}
-                aria-current={e.active ? "page" : undefined}
-                className={AGENT_ROW_LINK_CLASS}
-              >
-                <span
-                  aria-hidden
-                  className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"
-                >
-                  <Icon className="size-3.5 text-muted-foreground" />
-                </span>
-                <span className="min-w-0 flex-1 truncate font-medium text-[14px] leading-5 max-lg:whitespace-normal max-lg:[overflow-wrap:anywhere]">
-                  {e.label}
-                </span>
-                {count > 0 ? (
-                  <span aria-hidden className="ml-auto flex shrink-0">
-                    <ConversationBadge level="all" muted={false} unreadCount={count} mentionCount={0} />
-                  </span>
-                ) : null}
-              </Link>
+      <nav
+        aria-label="Shortcuts"
+        data-testid="agent-fixed-entries"
+        className="@container/shortcuts mt-2 grid gap-0.5"
+      >
+        <div className="grid grid-cols-[1.1fr_1fr] gap-0.5">
+          {primary.map((entry) => (
+            <Shortcut key={entry.id} entry={entry} />
+          ))}
+        </div>
+        {more.length > 0 ? (
+          <details className="group/tools" open={more.some((e) => e.active)}>
+            <summary
+              data-testid="agent-more-tools"
+              className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-[13px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 [&::-webkit-details-marker]:hidden"
+            >
+              <ChevronDown
+                aria-hidden
+                className="size-4 -rotate-90 group-open/tools:rotate-0 motion-safe:transition-transform motion-safe:duration-150"
+              />
+              More tools
+            </summary>
+            <div className="grid gap-px">
+              {more.map((entry) => (
+                <Shortcut key={entry.id} entry={entry} />
+              ))}
             </div>
-          );
-        })}
+          </details>
+        ) : null}
       </nav>
       <div aria-hidden className="mx-2.5 my-2 border-b" />
     </>

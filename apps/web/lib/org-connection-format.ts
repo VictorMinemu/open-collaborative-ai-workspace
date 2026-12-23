@@ -45,7 +45,7 @@ export function orgConnectionLine(c: OrgConnection, now: number = Date.now()): s
 export function notConnectedLine(mode: McpServer["authMode"], server: string): string {
   return mode === "org_client_credentials"
     ? "No client credentials yet."
-    : `Not connected. Bots can't use ${server} until an admin connects it.`;
+    : `An admin needs to connect ${server} for your agents.`;
 }
 
 const REASON: Record<ConnectorReconnectReason, string> = {
