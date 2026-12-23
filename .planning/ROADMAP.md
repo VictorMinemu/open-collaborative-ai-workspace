@@ -3241,31 +3241,31 @@ Plans:
 **Requirements**: CC-40, CC-41, CC-42, CC-43
 **Depends on:** Phase 07.43
 **Design:** docs/adr/0115-conversational-connectors.md
-**Plans:** 21 plans
+**Plans:** 21/21 plans executed
 
 Plans:
 
-- [ ] 07.44-01-PLAN.md — W1 · Tracer: hand-written definition on the fake REST API, http-api server + sha256 version + pinned account, bot read through the proxy and egress (audited), write refused until approved
-- [ ] 07.44-02-PLAN.md — W2 · Definition contract hardening: closed JSON Schema subset, refinements with issue codes, request builder against hostile values
-- [ ] 07.44-03-PLAN.md — W2 · Deterministic scan (secrets, smuggling, forbidden headers, injection warnings) in contracts + API host policy (https, public, non-platform, port 443)
-- [ ] 07.44-04-PLAN.md — W2 · Transport predicates (isApiConnector, mcpWireTransport) across every transport branch + Semgrep ocw.raw-transport
-- [ ] 07.44-05-PLAN.md — W2 · Fake REST API complete (auth kinds, echo, redirect, big/binary/slow bodies, OpenAPI documents) + hostile OpenAPI fixtures + e2e egress test host
-- [ ] 07.44-06-PLAN.md — W2 · api_connector_drafts table, owner-only RLS pair, upgrade and isolation gates
-- [ ] 07.44-07-PLAN.md — W3 · Executor hardening: every key kind, redaction, no redirects, caps, DNS rebinding, 401 → needs_reconnect; ocw_http_request refuses API connections
-- [ ] 07.44-08-PLAN.md — W3 · One version gate (contract, scan, host, host_changed) and approval grants bound to the version sha256
-- [ ] 07.44-09-PLAN.md — W3 · Drafting contracts: ocw_api_draft body and answers, limits, card preview, has_api outcome, builtin flags and label
-- [ ] 07.44-10-PLAN.md — W3 · OpenAPI in a bounded child: yaml 2.9.1 pin, local $ref only, index and candidate conversion under caps
-- [ ] 07.44-11-PLAN.md — W4 · Draft staging: scan, host and DNS checks before storing, 1 per turn and 10 a day, 14-day expiry, API-computed preview
-- [ ] 07.44-12-PLAN.md — W4 · OpenClaw ocw_api_draft tool, bootstrap slot and mirror parity, guard taint routing
-- [ ] 07.44-13-PLAN.md — W4 · Web preview in the connect card: host line, actions with Changes data, outside-content and warnings, Update confirmation
-- [ ] 07.44-14-PLAN.md — W4 · Work Zone parity: grant lists API tools, reads through the bridge, writes ask the author in every mode, plan mode refuses
-- [ ] 07.44-15-PLAN.md — W5 · Save from the card: draft hash-bound on the connect card, sealed key, key check, server + version + account with the request's audience, canary
-- [ ] 07.44-16-PLAN.md — W6 · Drafting route: OpenAPI fetch through egress, index → include, whole-definition path, limits, offered with ocw_connect
-- [ ] 07.44-17-PLAN.md — W6 · has_api hand-off replaces the 07.41 stub; existing API connections connect by key without a probe
-- [ ] 07.44-18-PLAN.md — W7 · Edits as new versions: editor rule (creator, mcp.manage, leads), diff card, chosen accounts move, conflicts refused
-- [ ] 07.44-19-PLAN.md — W8 · OAuth through the company's own app (pinned addresses, no discovery) and client credentials from the sealed field
-- [ ] 07.44-20-PLAN.md — W8 · E2E journeys: draft, save, read, approved write, refusals, edit, Work Zone read and write approval, 390px and axe
-- [ ] 07.44-21-PLAN.md — W9 · AGENTS.md Connectors row rewritten in place (199 lines, earlier tokens kept), full pnpm verify on the combined tree
+- [x] 07.44-01-PLAN.md — W1 · Tracer: hand-written definition on the fake REST API, http-api server + sha256 version + pinned account, bot read through the proxy and egress (audited), write refused until approved
+- [x] 07.44-02-PLAN.md — W2 · Definition contract hardening: closed JSON Schema subset, refinements with issue codes, request builder against hostile values
+- [x] 07.44-03-PLAN.md — W2 · Deterministic scan (secrets, smuggling, forbidden headers, injection warnings) in contracts + API host policy (https, public, non-platform, port 443)
+- [x] 07.44-04-PLAN.md — W2 · Transport predicates (isApiConnector, mcpWireTransport) across every transport branch + Semgrep ocw.raw-transport
+- [x] 07.44-05-PLAN.md — W2 · Fake REST API complete (auth kinds, echo, redirect, big/binary/slow bodies, OpenAPI documents) + hostile OpenAPI fixtures + e2e egress test host
+- [x] 07.44-06-PLAN.md — W2 · api_connector_drafts table, owner-only RLS pair, upgrade and isolation gates
+- [x] 07.44-07-PLAN.md — W3 · Executor hardening: every key kind, redaction, no redirects, caps, DNS rebinding, 401 → needs_reconnect; ocw_http_request refuses API connections
+- [x] 07.44-08-PLAN.md — W3 · One version gate (contract, scan, host, host_changed) and approval grants bound to the version sha256
+- [x] 07.44-09-PLAN.md — W3 · Drafting contracts: ocw_api_draft body and answers, limits, card preview, has_api outcome, builtin flags and label
+- [x] 07.44-10-PLAN.md — W3 · OpenAPI in a bounded child: yaml 2.9.1 pin, local $ref only, index and candidate conversion under caps
+- [x] 07.44-11-PLAN.md — W4 · Draft staging: scan, host and DNS checks before storing, 1 per turn and 10 a day, 14-day expiry, API-computed preview
+- [x] 07.44-12-PLAN.md — W4 · OpenClaw ocw_api_draft tool, bootstrap slot and mirror parity, guard taint routing
+- [x] 07.44-13-PLAN.md — W4 · Web preview in the connect card: host line, actions with Changes data, outside-content and warnings, Update confirmation
+- [x] 07.44-14-PLAN.md — W4 · Work Zone parity: grant lists API tools, reads through the bridge, writes ask the author in every mode, plan mode refuses
+- [x] 07.44-15-PLAN.md — W5 · Save from the card: draft hash-bound on the connect card, sealed key, key check, server + version + account with the request's audience, canary
+- [x] 07.44-16-PLAN.md — W6 · Drafting route: OpenAPI fetch through egress, index → include, whole-definition path, limits, offered with ocw_connect
+- [x] 07.44-17-PLAN.md — W6 · has_api hand-off replaces the 07.41 stub; existing API connections connect by key without a probe
+- [x] 07.44-18-PLAN.md — W7 · Edits as new versions: editor rule (creator, mcp.manage, leads), diff card, chosen accounts move, conflicts refused
+- [x] 07.44-19-PLAN.md — W8 · OAuth through the company's own app (pinned addresses, no discovery) and client credentials from the sealed field
+- [x] 07.44-20-PLAN.md — W8 · E2E journeys: draft, save, read, approved write, refusals, edit, Work Zone read and write approval, 390px and axe
+- [x] 07.44-21-PLAN.md — W9 · AGENTS.md Connectors row rewritten in place (199 lines, earlier tokens kept), full pnpm verify on the combined tree
 
 ### Phase 8: Device Trust, Protocol and Work Zone Permissions
 

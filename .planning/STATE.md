@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Phase 07.43 complete (15/15), ready for Phase 07.44
-last_updated: "2026-12-22T22:42:44.859Z"
-state_head: 9bfb371f94f055b66962ae696e540bc688d1042d
+stopped_at: Phase 07.44 implemented (21/21), mobile visual UAT pending
+last_updated: "2026-12-23T00:13:57Z"
+state_head: 765e65486d91e3c88e1cf2c60d209d2e2ed264aa
 progress:
   total_phases: 62
   completed_phases: 14
   total_plans: 1630
-  completed_plans: 1591
+  completed_plans: 1612
 last_activity: 2026-12-22
 current_phase: 07.44
 current_phase_name: connections-from-an-api
-last_activity_desc: Completed advanced connections and verified the admin notification and hosted consent flows.
+last_activity_desc: API connections implemented. Local checks and browser journeys passed. Mobile legibility awaits human review.
 ---
 
 # Project State
@@ -23,7 +23,7 @@ last_activity_desc: Completed advanced connections and verified the admin notifi
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Phase 07.44 — connections-from-an-api
+**Current focus:** Phase 07.44 — [mobile review](phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md) after 21 passing browser cases.
 
 ## Current Position
 
@@ -57,6 +57,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | 07.41 | 25 | - | - |
 | 07.42 | 19 | - | - |
 | 07.43 | 15 | - | - |
+| 07.44 | 21 | - | - |
 
 **Recent Trend:**
 
@@ -186,6 +187,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-22T20:48:05.329Z
-Stopped at: Phase 07.43 complete (15/15), ready for Phase 07.44
-Resume file: .planning/research/DELIVERY-QUEUE.md
+Last session: 2026-12-23T00:13:57Z
+Stopped at: Phase 07.44 implemented (21/21), mobile visual UAT pending
+Resume file: .planning/phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md
