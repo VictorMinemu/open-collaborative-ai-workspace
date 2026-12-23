@@ -1556,6 +1556,20 @@ function words(name: string): string[] {
  * on both hosts. A predicate change only: `DANGEROUS_TOOL_NAMES` and its mirrors stay identical.
  */
 export function isDangerousToolName(name: string, host: ToolHost = "cell"): boolean {
+  return dangerousName(name, host, false);
+}
+
+// Only logical tools routed through the private connector proxy. OpenClaw's own
+// messaging tools remain denied. The API requires confirmation for sends.
+export function isPrivateConnectorToolName(name: string): boolean {
+  if (!isConnectorLogicalTool(name)) return false;
+  if (!isDangerousToolName(name)) return true;
+  // Check the underlying operation too, so namespacing cannot hide sessions_send
+  // or another reserved native operation behind the connector prefix.
+  return !dangerousName(name.slice(name.indexOf("__") + 2), "cell", true);
+}
+
+function dangerousName(name: string, host: ToolHost, privateProxy: boolean): boolean {
   const lower = name.trim().toLowerCase();
   if (BUILTIN_NAMES.has(lower)) return false;
   const confined = host === "sandbox";
@@ -1567,7 +1581,8 @@ export function isDangerousToolName(name: string, host: ToolHost = "cell"): bool
   if (lower === "subagents" || lower.startsWith("conversations_") || lower.startsWith("agents_")) return true;
   const w = words(name);
   const has = (set: Set<string>) => w.some((x) => set.has(x));
-  if (has(ADMIN_WORDS) || has(MESSAGING_WORDS)) return true;
+  if (has(ADMIN_WORDS) || (!privateProxy && has(MESSAGING_WORDS))) return true;
+  if (privateProxy && (w.includes("sessions") || w.includes("session"))) return true;
   if (!confined && (has(SHELL_WORDS) || has(CONTROL_WORDS))) return true;
   if (!confined && has(FS_WORDS) && has(FS_MUTATIONS)) return true;
   if (has(CONFIG_WORDS) && has(CONFIG_MUTATIONS)) return true;

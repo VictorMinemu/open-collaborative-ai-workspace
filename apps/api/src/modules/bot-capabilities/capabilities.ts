@@ -11,8 +11,10 @@ import {
   DEFAULT_CAPABILITIES,
   type EffectiveCapability,
   isDangerousToolName,
+  isPrivateConnectorToolName,
   type ToolGrant,
   type ToolSourceKind,
+  usesConnectorProxy,
 } from "@ocw/contracts";
 
 /**
@@ -139,7 +141,7 @@ export function effectiveCapabilities(input: {
   };
 }
 
-const grantKey = (g: { sourceKind: string; sourceId: string; tool: string }) =>
+export const grantKey = (g: { sourceKind: string; sourceId: string; tool: string }) =>
   `${g.sourceKind}:${g.sourceId}:${g.tool}`;
 
 /**
@@ -156,16 +158,26 @@ export function effectiveTools(input: {
   policy: BotPolicy;
   catalog: readonly CatalogSource[];
   grants: readonly ToolGrant[];
+  /** Only receipt-backed proxy tools vetted for this owner, including editor choices. */
+  privateTools?: readonly ToolGrant[];
   humanToolAllowed: (tool: string) => boolean | null;
 }): CatalogTool[] {
   const granted = new Set(input.grants.map(grantKey));
+  const personal = new Set(input.privateTools?.map(grantKey));
   const out: CatalogTool[] = [];
   for (const source of input.catalog) {
     for (const t of source.tools) {
       const g = { sourceKind: source.sourceKind, sourceId: source.sourceId, tool: t.name };
       const isGranted = granted.has(grantKey(g));
       let reason: CapabilityDenialReason | null = null;
-      if (isDangerousToolName(t.name)) reason = "dangerous";
+      const privateProxy =
+        input.scope === "personal" &&
+        source.sourceKind === "mcp" &&
+        source.authMode &&
+        usesConnectorProxy(source.authMode) &&
+        personal.has(grantKey(g));
+      if (privateProxy ? !isPrivateConnectorToolName(t.name) : isDangerousToolName(t.name))
+        reason = "dangerous";
       else if (source.status !== USABLE_STATUS[source.sourceKind]) reason = "source_unavailable";
       else if (!source.orgEnabled) reason = "org_policy";
       else if (input.scope === "personal" && !source.personalAllowed) reason = "personal_policy";

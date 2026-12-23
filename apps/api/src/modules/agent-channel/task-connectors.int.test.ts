@@ -5,7 +5,7 @@ import { drainTaskJobs, taskEvents } from "../../testing-tasks";
 import { currentTurn } from "../bot-capabilities";
 import { createPermissionService } from "../organization";
 
-it("a private task keeps the owner's current connector reads across wakes and respects revocation", async () => {
+it("a private task keeps the owner's current connector tools across wakes and respects revocation", async () => {
   const f = await startConnectFixture();
   try {
     const { s, ana, novaId: agentId } = f;
@@ -48,7 +48,7 @@ it("a private task keeps the owner's current connector reads across wakes and re
       const wake = events[count - 1] as Json;
       expect(wake.conversation).toMatchObject({ id: chat, kind: "agent_chat" });
       expect(wake.turn.tainted).toBe(true);
-      expect(wake.turn.tools).not.toContain(`${notes}__create_record`);
+
       expect(wake.turn.tools.some((name: string) => name.startsWith("ocw_browser_"))).toBe(false);
       return wake;
     }
@@ -56,6 +56,10 @@ it("a private task keeps the owner's current connector reads across wakes and re
     const late = await connect("Calendar Events");
     const second = await next(first, 1);
     expect(second.turn.tools).not.toContain(`${late}__whoami`);
+    expect(second.turn.toolFlags[`${notes}__create_record`]).toMatchObject({
+      approval: "always",
+      sideEffecting: true,
+    });
     expect(second.turn.tools).toEqual(
       expect.arrayContaining([
         "ocw_connector_list",
@@ -89,7 +93,11 @@ it("a private task keeps the owner's current connector reads across wakes and re
     expect(await backgroundTools(s.orgB, second.eventId)).toEqual([]);
     expect(await backgroundTools(s.orgA, first.eventId)).not.toContain(`${notes}__whoami`);
     expect(await backgroundTools(s.orgA)).not.toContain(`${notes}__whoami`);
+    const miss = await ok(f.cell("/connectors/list", { ...bind(second), query: "meeting summary" }));
+    expect(miss.connectors).toEqual([]);
+    expect(miss.searchHints.map((c: Json) => c.connector).sort()).toEqual([notes, code].sort());
     const list = await ok(f.cell("/connectors/list", bind(second)));
+    expect(list.searchHints).toBeUndefined();
     const names = list.connectors.map((c: Json) => c.connector);
     expect(names).toEqual(expect.arrayContaining([notes, code]));
     expect(names).not.toContain(late);

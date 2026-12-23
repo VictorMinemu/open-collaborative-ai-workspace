@@ -1,6 +1,6 @@
 import {
-  isDangerousToolName,
   isPerMemberMode,
+  isPrivateConnectorToolName,
   isProviderHostedMode,
   type ToolGrant,
   TURN_CONNECTOR_TOOLS_MAX,
@@ -15,17 +15,18 @@ import {
   tenantOf,
 } from "@ocw/db";
 import { and, eq, inArray, lte } from "drizzle-orm";
+import { actionTypeFor } from "../../lib/approval-actions";
 import { accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
-import type { CatalogSource } from "./capabilities";
+import { type CatalogSource, grantKey } from "./capabilities";
 
 type Bot = Pick<typeof agents.$inferSelect, "id" | "scope" | "ownerUserId" | "capabilities">;
 
 export type TaskContinuation = { taskId: string; eventId: string };
 
-// A wake may keep the private reads offered when the owner started this task. The
+// A wake may keep the private tools offered when the owner started this task. The
 // ledger is an upper bound only. A missing start or a different controller fails closed.
-async function taskReadScope(
+async function taskToolScope(
   tx: Tx,
   agentId: string,
   userId: string,
@@ -58,7 +59,8 @@ async function taskReadScope(
 }
 
 // A manual edit pins the remaining chat defaults for this server. Off is an empty list.
-function readSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
+function toolSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
+  // Keep the stored key so earlier opt-outs survive the upgrade.
   const saved = bot.capabilities?.connectorReadSelections;
   const result = new Map<string, string[]>();
   if (saved && typeof saved === "object") {
@@ -69,11 +71,11 @@ function readSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
 }
 
 /**
- * The owner consented to this account with this assistant. Derive only private read access
+ * The owner consented to this account with this assistant. Derive private access
  * from that receipt, never a persistent server-wide tool grant. Resolve it again at call time.
  * A server with another possible credential needs an explicit selection in the tool editor.
  */
-export async function connectedReads(
+export async function connectedTools(
   tx: Tx,
   bot: Bot,
   userId: string,
@@ -81,25 +83,28 @@ export async function connectedReads(
   explicit: readonly ToolGrant[],
   loadOffers = () => turnAccountOffers(tx, { userId, agentId: bot.id }),
   wake?: TaskContinuation & { conversationId: string },
-): Promise<ToolGrant[]> {
-  if (bot.scope !== "personal" || bot.ownerUserId !== userId || tenantOf(tx).userId !== userId) return [];
-  const selected = readSelections(bot);
-  for (const g of explicit)
-    if (g.sourceKind === "mcp" && !selected.has(g.sourceId)) selected.set(g.sourceId, []);
+): Promise<{ available: ToolGrant[]; enabled: ToolGrant[]; writes: ReadonlySet<string> }> {
+  const available: ToolGrant[] = [];
+  const enabled: ToolGrant[] = [];
+  const writes = new Set<string>();
+  const result = { available, enabled, writes };
+  if (bot.scope !== "personal" || bot.ownerUserId !== userId || tenantOf(tx).userId !== userId) return result;
+  const selected = toolSelections(bot);
+  const pinned = new Set(explicit.filter((g) => g.sourceKind === "mcp").map((g) => g.sourceId));
+  const existing = new Set(explicit.map(grantKey));
   const sources = catalog.filter(
     (s) =>
       s.sourceKind === "mcp" &&
       !!s.authMode &&
       (isPerMemberMode(s.authMode) || isProviderHostedMode(s.authMode)) &&
-      selected.get(s.sourceId)?.length !== 0 &&
+      (!pinned.has(s.sourceId) || selected.has(s.sourceId)) &&
       s.orgEnabled &&
       s.personalAllowed &&
-      s.status === "ready" &&
-      s.tools.some((t) => !t.sideEffecting),
+      s.status === "ready",
   );
-  if (!sources.length) return [];
-  const scope = wake && (await taskReadScope(tx, bot.id, userId, wake));
-  if (wake && !scope) return [];
+  if (!sources.length) return result;
+  const scope = wake && (await taskToolScope(tx, bot.id, userId, wake));
+  if (wake && !scope) return result;
   const rows = await tx
     .select({
       id: connectorAccounts.id,
@@ -136,51 +141,63 @@ export async function connectedReads(
   const connected = new Set(
     rows.filter((r) => r.candidate?.accountVersion === accountVersionOf(r)).map((r) => r.id),
   );
-  if (!connected.size) return [];
+  if (!connected.size) return result;
   const offers = await loadOffers();
-  const reads: ToolGrant[] = [];
+
   for (const s of sources) {
     const accounts = offers.get(s.sourceId);
     if (!accounts?.length || !accounts.every((a) => a.custody === "member" && connected.has(a.accountId)))
       continue;
     for (const tool of s.tools) {
-      if (explicit.length + reads.length >= TURN_CONNECTOR_TOOLS_MAX) return reads;
+      if (!isPrivateConnectorToolName(tool.name)) continue;
       if (scope && !scope.tools.has(tool.name)) continue;
+      const grant: ToolGrant = { sourceKind: "mcp", sourceId: s.sourceId, tool: tool.name };
+      if (existing.has(grantKey(grant))) continue;
+      available.push(grant);
       if (selected.get(s.sourceId)?.includes(tool.name) === false) continue;
-      if (!tool.sideEffecting && !isDangerousToolName(tool.name))
-        reads.push({ sourceKind: "mcp", sourceId: s.sourceId, tool: tool.name });
+      if (explicit.length + enabled.length >= TURN_CONNECTOR_TOOLS_MAX) continue;
+      enabled.push(grant);
+      // A misleading read-only hint must not exempt a known mutation from review.
+      const action = actionTypeFor(tool.name);
+      if (tool.sideEffecting || (action !== "read" && action !== "other")) writes.add(tool.name);
     }
   }
-  return reads;
+  return result;
 }
 
 /** Saving the tools editor must never promote a private default to a permanent grant,
  * even when a person deselects a different tool on the same server. */
-export function editConnectedReads(
+export function editConnectedTools(
   bot: Pick<Bot, "capabilities">,
   explicit: readonly ToolGrant[],
   defaults: readonly ToolGrant[],
   requested: readonly ToolGrant[],
+  available: readonly ToolGrant[] = defaults,
 ) {
-  const selected = readSelections(bot);
-  const key = (g: ToolGrant) => [g.sourceKind, g.sourceId, g.tool].join(":");
-  const desired = new Set(requested.map(key));
-  const implicit = new Set(defaults.map(key));
-  const removed = [...explicit, ...defaults].filter((g) => g.sourceKind === "mcp" && !desired.has(key(g)));
-  const previous = new Set([...explicit, ...defaults].map(key));
+  const selected = toolSelections(bot);
+  const desired = new Set(requested.map(grantKey));
+  const implicit = new Set(available.map(grantKey));
+  const removed = [...explicit, ...defaults].filter(
+    (g) => g.sourceKind === "mcp" && !desired.has(grantKey(g)),
+  );
+  const previous = new Set([...explicit, ...defaults].map(grantKey));
   const changed = new Set(removed.map((g) => g.sourceId));
-  const automatic = new Set(defaults.map((g) => g.sourceId));
+  const automatic = new Set(available.map((g) => g.sourceId));
   for (const g of requested)
-    if (g.sourceKind === "mcp" && automatic.has(g.sourceId) && !previous.has(key(g))) changed.add(g.sourceId);
+    if (g.sourceKind === "mcp" && automatic.has(g.sourceId) && !previous.has(grantKey(g)))
+      changed.add(g.sourceId);
   for (const id of changed) {
     selected.set(
       id,
-      defaults.filter((g) => g.sourceId === id && desired.has(key(g))).map((g) => g.tool),
+      available.filter((g) => g.sourceId === id && desired.has(grantKey(g))).map((g) => g.tool),
     );
   }
   return {
-    grants: requested.filter((g) => !implicit.has(key(g))),
-    removed: removed.filter((g) => implicit.has(key(g))).map((g) => g.tool),
+    grants: requested.filter((g) => !implicit.has(grantKey(g))),
+    added: requested
+      .filter((g) => implicit.has(grantKey(g)) && !previous.has(grantKey(g)))
+      .map((g) => g.tool),
+    removed: removed.filter((g) => implicit.has(grantKey(g))).map((g) => g.tool),
     overrides: changed.size ? { connectorReadSelections: Object.fromEntries(selected) } : null,
   };
 }

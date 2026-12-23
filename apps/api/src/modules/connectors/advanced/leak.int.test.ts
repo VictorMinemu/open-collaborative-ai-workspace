@@ -144,7 +144,7 @@ it.each(["Settings", "chat"])(
         responses.push(JSON.stringify([...res.headers]), await res.clone().text());
       return res;
     });
-    async function cell(path: string, body?: unknown): Promise<Json> {
+    async function cell(path: string, body?: unknown, status = 200): Promise<Json> {
       const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
         method: body ? "POST" : "GET",
         headers: {
@@ -154,7 +154,7 @@ it.each(["Settings", "chat"])(
         body: body ? JSON.stringify(body) : undefined,
       });
       const result = (await res.json()) as Json;
-      expect(res.status, `${path} ${result.error?.code ?? ""}`).toBe(200);
+      expect(res.status, `${path} ${result.error?.code ?? ""}`).toBe(status);
       return result;
     }
     try {
@@ -233,13 +233,37 @@ it.each(["Settings", "chat"])(
       const read = server.safeName + "__" + tool;
       const write = server.safeName + "__GMAIL_SEND_EMAIL";
       expect(delivered.includes(read)).toBe(entry === "chat");
-      expect(delivered).not.toContain(write);
+      expect(delivered.includes(write)).toBe(entry === "chat");
       if (entry === "chat") {
         expect(delivered).toEqual(expect.arrayContaining(["ocw_connector_list", "ocw_connector_call"]));
         const list = await cell("/connectors/list", personal);
         const current = list.connectors.find((c: Json) => c.connector === server.safeName);
         expect(current?.tools.map((t: Json) => t.name)).toContain(tool);
-        expect(current?.tools.map((t: Json) => t.name)).not.toContain("GMAIL_SEND_EMAIL");
+        expect(current?.tools.map((t: Json) => t.name)).toContain("GMAIL_SEND_EMAIL");
+        const send = { connector: server.safeName, tool: "GMAIL_SEND_EMAIL", arguments: {} };
+        const pending = await cell("/connectors/call", { ...personal, ...send }, 409);
+        expect(pending.error.code).toBe("approval_required");
+        const approval = (
+          await s.su.query("select card_message_id,action_hash from app.approval_requests where id=$1", [
+            pending.error.details.approval.id,
+          ])
+        ).rows[0];
+        await ok(
+          s.sam.request("POST", `/api/v1/cards/${approval.card_message_id}/decision`, {
+            outcome: "approved",
+            actionHash: approval.action_hash,
+          }),
+        );
+        const replay = (
+          await s.su.query(
+            "select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$2",
+            [`cell:${s.orgA}`, approval.card_message_id],
+          )
+        ).rows[0].payload;
+        expect(replay.cardAction.grant.tool).toBe(write);
+        expect(
+          (await cell("/connectors/call", { ...personal, eventId: replay.eventId, ...send })).isError,
+        ).toBe(false);
         expect(
           (await cell("/connectors/call", { ...personal, connector: server.safeName, tool, arguments: {} }))
             .isError,
@@ -249,8 +273,22 @@ it.each(["Settings", "chat"])(
         expect(view.tools).toContainEqual(
           expect.objectContaining({ tool: read, granted: true, effective: true }),
         );
+        expect(view.tools).toContainEqual(
+          expect.objectContaining({ tool: write, granted: true, effective: true }),
+        );
         const retained = [{ sourceKind: "mcp", sourceId: server.id, tool: read }];
-        await ok(s.sam.request("PATCH", endpoint, { tools: retained }));
+        const all = [...retained, { sourceKind: "mcp", sourceId: server.id, tool: write }];
+        await ok(s.sam.request("PATCH", endpoint, { tools: all }));
+        const reduced = await ok(s.sam.request("PATCH", endpoint, { tools: retained }));
+        expect(reduced.tools).toContainEqual(
+          expect.objectContaining({ tool: write, granted: false, effective: false, reason: null }),
+        );
+        const disabled = await cell("/connectors/call", { ...personal, ...send }, 409);
+        expect(disabled.error.code).toBe("policy_changed");
+        const restored = await ok(s.sam.request("PATCH", endpoint, { tools: all }));
+        expect(restored.tools).toContainEqual(
+          expect.objectContaining({ tool: write, granted: true, effective: true }),
+        );
         expect(
           (await s.su.query("select 1 from app.bot_tool_grants where agent_id=$1", [nova.agent.id])).rowCount,
         ).toBe(0);
@@ -260,6 +298,8 @@ it.each(["Settings", "chat"])(
           (await s.su.query("select tools from app.agent_turns where event_id=$1", [later.eventId])).rows[0]
             .tools,
         ).not.toContain(read);
+        const noMail = await cell("/connectors/call", { ...later, ...send }, 409);
+        expect(noMail.error.code).toBe("not_in_turn");
       }
       const bot = await ok(
         s.victor.request("POST", "/api/v1/agents", {

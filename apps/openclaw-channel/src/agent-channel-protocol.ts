@@ -4902,6 +4902,17 @@ export type AgentVaultKey = z.infer<typeof AgentVaultKey>;
 
 export const AgentChannelConnectorListResponse = z.object({
   connectors: z.array(AgentChannelConnectorEntry).default([]),
+  searchHints: z
+    .array(
+      z.object({
+        connector: z.string().regex(CONNECTOR_SAFE_NAME),
+        name: z.string().max(80),
+        toolCount: z.number().int().positive(),
+      }),
+    )
+    .max(32)
+    .optional()
+    .catch(undefined),
   keys: z.array(AgentVaultKey).default([]),
   /** False: a null `inputSchema` was left out (ask for that tool), not "no arguments". Absent from older APIs. */
   schemas: z.boolean().optional().catch(undefined),
