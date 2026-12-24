@@ -120,6 +120,17 @@ describe("DaemonStatusPayload.accountSources (07.18.1-14)", () => {
     codex: { source: "none", resetsAt: null },
   };
 
+  it("carries a sandbox refusal through IPC even with a pooled account", () => {
+    const report = DaemonStatusPayload.parse({
+      ...base,
+      runtimes: [{ ...claude, id: "codex", loggedIn: true, unavailable: "sandbox_unavailable" }],
+    });
+    expect(onboardingRuntimeState(report.runtimes?.[0], { source: "pool" })).toEqual({
+      tone: "warn",
+      text: "Codex sandbox unavailable",
+    });
+  });
+
   it("parses with and without it; keeps only the source", () => {
     expect(DaemonStatusPayload.parse(base).accountSources).toBeUndefined();
     expect(DaemonStatusPayload.parse({ ...base, accountSources: fromDaemon }).accountSources).toEqual({

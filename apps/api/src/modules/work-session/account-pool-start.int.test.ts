@@ -273,6 +273,46 @@ describe("every turn carries the session's account (PD-03)", () => {
 });
 
 describe("no usable account (PD-16, E5, E6)", () => {
+  it("refuses a stale Codex selection before creating a session, then accepts a healthy report", async () => {
+    const dev = await connectDevice("Sandbox", "sandbox-repo", { accountPool: 1, codexLoggedIn: true });
+    try {
+      const report = async (blocked: boolean) => {
+        dev.device.send({
+          type: "capabilities",
+          catalogs: [],
+          fullAccessOptIn: false,
+          runtimeInfo: [
+            {
+              id: "codex",
+              installed: true,
+              loggedIn: true,
+              version: "0.172.0",
+              ...(blocked ? { unavailable: "sandbox_unavailable" as const } : {}),
+            },
+          ],
+        });
+        await eventually(async () => {
+          const row = await su.query("select runtime_info from app.devices where id=$1", [dev.deviceId]);
+          const info = row.rows[0].runtime_info;
+          return info.length === 1 && info[0].id === "codex" && !!info[0].unavailable === blocked;
+        });
+      };
+      await report(true);
+      expect(await fails(startOn(dev, { runtime: "codex" }), 409, "runtime_unavailable")).toContain(
+        "sandbox",
+      );
+      expect(dev.device.pending("session.start")).toHaveLength(0);
+      expect(
+        (await su.query("select id from app.work_sessions where device_id=$1", [dev.deviceId])).rows,
+      ).toHaveLength(0);
+      await report(false);
+      const started = await ok(startOn(dev, { runtime: "codex" }));
+      dev.device.ack((await dev.device.command("session.start", started.id)).id);
+    } finally {
+      await dev.device.close();
+    }
+  });
+
   it("fallback on and the device signed in: the device's own login", async () => {
     const a = await addToken("A", TA);
     await disable(a);

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Device,
   NO_POOL_ACCOUNT_TEXT,
   ORG_ACCOUNT_POOL_TEXT,
@@ -54,6 +55,7 @@ export function proposalStartText(p: {
 export type DeviceStateKind =
   | "online"
   | "offline"
+  | "sandbox_unavailable"
   | "signed_out"
   | "update_needed"
   | "no_account"
@@ -92,6 +94,7 @@ export function deviceStateOf(
   if (!online) return "offline";
   const account = runtimeAccountOf(view, live);
   if (account === null) return view.runtime.available ? "online" : "signed_out";
+  if (account === "sandbox_unavailable") return account;
   if (account === "update_needed") return "update_needed";
   // Review clients WR-05 (D-13): no pool account is ready and the policy allows no fallback to the device's login.
   if (account === "no_account") return "no_account";
@@ -113,7 +116,7 @@ export function liveStartBlock(
   if (device === "not_shared" || view.startBlocked === "device_not_shared") return "device_not_shared";
   if (view.startBlocked === "not_in_project") return "not_in_project";
   if (device === "offline") return "device_offline";
-  if (device === "signed_out" || device === "update_needed" || device === "no_account") {
+  if (device !== "online") {
     return "runtime_unavailable";
   }
   return null;
@@ -130,6 +133,7 @@ export function startBlockedText(
       return `${view.device.name} is offline. You can start it when the device is back.`;
     case "runtime_unavailable":
       // 07.18.1 (D-13): only an OCW update stands between this device and the org pool.
+      if (device === "sandbox_unavailable") return CODEX_SANDBOX_UNAVAILABLE_MESSAGE;
       if (device === "update_needed") return UPDATE_FOR_POOL_TEXT;
       if (device === "no_account") return NO_POOL_ACCOUNT_TEXT;
       return `${view.runtime.label} isn't signed in on ${view.device.name}.`;
@@ -170,6 +174,7 @@ export function failedStartText(
 const DEVICE_TEXT: Record<DeviceStateKind, (runtime: string) => string> = {
   online: () => "Online",
   offline: () => "Offline",
+  sandbox_unavailable: () => "Codex sandbox unavailable",
   signed_out: (runtime) => `${runtime} isn't signed in`,
   update_needed: () => UPDATE_FOR_POOL_TEXT,
   no_account: () => NO_POOL_ACCOUNT_TEXT,
@@ -195,7 +200,10 @@ export function DeviceState({
       data-state={state}
       className={cn(
         "inline-flex min-w-0 items-center gap-1.5",
-        (state === "signed_out" || state === "update_needed" || state === "no_account") &&
+        (state === "signed_out" ||
+          state === "update_needed" ||
+          state === "no_account" ||
+          state === "sandbox_unavailable") &&
           "text-amber-800 dark:text-amber-300",
         state === "not_shared" && "text-red-700 dark:text-red-400",
         className,
@@ -305,7 +313,9 @@ export function WorkZoneProposalView({
           term="Runtime"
           value={view.runtime.label}
           detail={
-            device === "signed_out" ? (
+            device === "sandbox_unavailable" ? (
+              <span className="text-amber-800 dark:text-amber-300">Cannot start sessions</span>
+            ) : device === "signed_out" ? (
               <span className="text-amber-800 dark:text-amber-300">isn't signed in</span>
             ) : device === "update_needed" ? (
               <span className="text-amber-800 dark:text-amber-300">{UPDATE_FOR_POOL_TEXT}</span>

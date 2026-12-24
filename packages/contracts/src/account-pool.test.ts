@@ -337,6 +337,15 @@ describe("model proxy pool vocabulary (07.18.1 D-08, D-12, D-13, D-14)", () => {
     expect(runtimeAccountState({ installed: false, loggedIn: true }, undefined)).toBe("not_installed");
   });
 
+  it("a sandbox refusal wins over the local login and account pool", () => {
+    const info = { ...installed(true), unavailable: "sandbox_unavailable" as const };
+    for (const source of [undefined, pool]) {
+      const state = runtimeAccountState(info, source);
+      expect(runtimeCanStart(state)).toBe(false);
+      expect(runtimeAccountStateText(state)).toContain("sandbox");
+    }
+  });
+
   it("words each state and starts only on the pool or the device's own login", () => {
     expect(runtimeAccountStateText("pool")).toBe("Org account pool");
     expect(runtimeAccountStateText("update_needed")).toBe(

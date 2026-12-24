@@ -80,6 +80,9 @@ describe("bounded Codex Linux sandbox qualification", () => {
         expect(cwd).not.toBe(folder);
         expect(options.env.HOME).toBe(cwd);
         expect(existsSync(options.env.CODEX_HOME!)).toBe(true);
+        expect(options.env.TMPDIR).not.toBe(cwd);
+        expect(existsSync(options.env.TMPDIR!)).toBe(true);
+        expect(options.env.CODEX_HOME!.startsWith(options.env.TMPDIR!)).toBe(false);
         expect(Object.keys(options.env).sort()).toEqual(["CODEX_HOME", "HOME", "LANG", "PATH", "TMPDIR"]);
         expect(JSON.stringify(options.env)).not.toContain("private-canary");
         return { ...success, stderr: helper === "bundled" ? "synthetic bundled helper warning" : "" };
@@ -163,6 +166,49 @@ describe("bounded Codex Linux sandbox qualification", () => {
     expect((await fakeDetect(ordinary)).unavailable).toBeUndefined();
     expect((await fakeDetect(transparent)).unavailable).toEqual("sandbox_unavailable");
     expect(run.mock.calls[1]?.[1]).toContain("--transparent-tcp");
+  });
+
+  it("shares concurrent inventory and catalog discovery without reporting a false sandbox refusal", async () => {
+    const run = vi.fn<ProbeExec>(async () => success);
+    const sandbox = new CodexSandboxProbe({ platform: "linux", release: "6.6", exec: run });
+    const runtime = new CodexRuntime({
+      codexPath: binary,
+      sandbox,
+      detect: async () => ({ id: "codex", installed: true, loggedIn: false, version: "0.172.0" }),
+    });
+    const [inventory, , status] = await Promise.all([runtime.detect(), runtime.catalog(), runtime.detect()]);
+    expect(inventory.unavailable).toBeUndefined();
+    expect(status.unavailable).toBeUndefined();
+    expect(runtime.executionUnavailable).toBeUndefined();
+    expect(run).toHaveBeenCalledOnce();
+    run.mockResolvedValue({ ...success, code: 1 });
+    expect((await runtime.detect()).unavailable).toBe("sandbox_unavailable");
+    expect(runtime.executionUnavailable).toBe("sandbox_unavailable");
+  });
+
+  it("never joins a pending detection across an install refresh", async () => {
+    const first = Promise.withResolvers<typeof success>();
+    const active = Promise.withResolvers<void>();
+    const run = vi
+      .fn<ProbeExec>(async () => success)
+      .mockImplementationOnce(() => {
+        active.resolve();
+        return first.promise;
+      });
+    const sandbox = new CodexSandboxProbe({ platform: "linux", release: "6.6", exec: run });
+    const runtime = new CodexRuntime({
+      codexPath: binary,
+      sandbox,
+      detect: async () => ({ id: "codex", installed: true, loggedIn: true, version: "0.172.0" }),
+    });
+    const old = runtime.detect();
+    await active.promise;
+    runtime.refreshInstall();
+    expect(runtime.executionUnavailable).toBe("sandbox_unavailable");
+    expect((await runtime.detect()).unavailable).toBeUndefined();
+    first.resolve(success);
+    expect((await old).unavailable).toBe("sandbox_unavailable");
+    expect(runtime.executionUnavailable).toBeUndefined();
   });
 
   it("never joins old version or login evidence to a replacement binary", async () => {
