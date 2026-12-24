@@ -164,7 +164,7 @@ test("an admin changes a teammate's role and the teammate's UI follows", async (
   await b.getByLabel("Your name").fill(teammate.name);
   await b.getByLabel("Choose a password").fill(teammate.password);
   await b.getByTestId("invite-form").getByRole("button", { name: /join/i }).click();
-  await expect(b).toHaveURL(/\/chat/);
+  await expect(b).toHaveURL(/\/agent/);
 
   // ---- the admin sees them join live, then makes them Team Lead
   const row = rowOf(a, teammate.name);

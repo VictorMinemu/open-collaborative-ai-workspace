@@ -125,7 +125,7 @@ export async function artifactActors(
     });
     defer(() => context.close());
     const page = await context.newPage();
-    await page.goto(origin + "/login");
+    await page.goto(origin + "/login?next=/chat");
     const form = page.getByTestId("login-form");
     await form.getByLabel("Email", { exact: true }).fill(person.user.email);
     await form.getByLabel("Password", { exact: true }).fill(person.user.password);

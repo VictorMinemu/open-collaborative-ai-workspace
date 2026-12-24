@@ -518,3 +518,10 @@ export function formatHalves(halves: number): string {
   if (Math.abs(halves) === 2) return `${halves / 2} day`;
   return `${halves / 2} days`;
 }
+
+/** A reviewed change to the organization fallback only. Group policies stay intact. */
+export const VacationAllowanceChange = z.strictObject({
+  expected: HrAbsencePolicy.nullable(),
+  daysPerYearHalves: AllowanceHalves.min(1),
+});
+export type VacationAllowanceChange = z.infer<typeof VacationAllowanceChange>;

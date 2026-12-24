@@ -2189,6 +2189,10 @@ describe("tenant isolation (RLS)", () => {
     const right = await seedDelgTenant(migrator);
     // Both sides need a different current host and requester. Give them genuine bound public keys.
     for (const { org, owner, reader, admin } of [left, right]) {
+      await migrator.query(
+        "insert into app.coordination_cases (organization_id,request_id,sender_id,recipient_id,subject,kind,state) values ($1,$2,$3,$4,'Review','request','requested')",
+        [org, randomUUID(), owner, reader],
+      );
       const device = randomUUID(),
         project = randomUUID(),
         request = randomUUID(),
@@ -2267,6 +2271,7 @@ describe("tenant isolation (RLS)", () => {
     }
     for (const { tbl } of tables) {
       const scoped =
+        tbl === "app.coordination_cases" ||
         artifactTables.has(tbl) ||
         launchTables.has(tbl) ||
         isDelgTable(tbl) ||

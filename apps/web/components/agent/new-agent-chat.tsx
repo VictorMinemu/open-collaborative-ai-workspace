@@ -16,6 +16,8 @@ import { useMe } from "@/lib/queries";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, agentColorVar } from "./model";
 
+import { type DeskHandle, Today } from "./today/today";
+
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -31,11 +33,13 @@ export function NewAgentChat({
   agent,
   header,
   autoFocus,
+  home = false,
   askHref,
 }: {
   agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color" | "status">;
   header: ReactNode;
   autoFocus: boolean;
+  home?: boolean;
   askHref?: string | null;
 }) {
   const router = useRouter();
@@ -81,7 +85,10 @@ export function NewAgentChat({
     [mutate, router, agent.id],
   );
 
-  const send = (body: string) =>
+  const desk = useRef<DeskHandle | null>(null);
+  const [working, setWorking] = useState(false);
+  const send = (body: string) => {
+    if (!attached.length && desk.current?.send(body)) return;
     submit({
       clientMessageId: newId(),
       attachedContext: attached,
@@ -90,9 +97,9 @@ export function NewAgentChat({
       failed: false,
       createdAt: new Date().toISOString(),
     });
-
+  };
   return (
-    <div className="flex min-w-0 flex-1 flex-col" data-testid="agent-new-chat-screen">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="agent-new-chat-screen">
       {header}
       <div className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto">
         {pending ? (
@@ -107,6 +114,8 @@ export function NewAgentChat({
               showThreadSummary={false}
             />
           </div>
+        ) : home ? (
+          <Today agent={agent} handle={desk} onBusy={setWorking} />
         ) : (
           <div className="mx-auto my-auto w-full max-w-lg px-5 py-8 text-center">
             <span className="relative inline-block">
@@ -128,6 +137,9 @@ export function NewAgentChat({
             <p className="mt-2 text-muted-foreground text-sm">Only you can read this chat.</p>
           </div>
         )}
+        {!pending && !home && !attached.length && (
+          <Today embedded agent={agent} handle={desk} onBusy={setWorking} />
+        )}
       </div>
       <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
         {agent.status === "disabled" ? (
@@ -148,10 +160,14 @@ export function NewAgentChat({
                 }}
               />
             }
-            placeholder={`Message ${agent.name}`}
+            placeholder={
+              home && typeof navigator !== "undefined" && navigator.language.startsWith("es")
+                ? `Escribe a ${agent.name}`
+                : `Message ${agent.name}`
+            }
             candidates={[]}
             onSend={(body) => send(body)}
-            disabled={create.isPending}
+            disabled={create.isPending || working}
             autoFocus={autoFocus}
             footer={unreadable ? <ContextUnreadable /> : null}
           />

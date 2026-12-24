@@ -430,7 +430,15 @@ export async function buildMentionEvents(
         })
       : null;
     const used = invocation?.state === "used" ? invocation : null;
-    const botTainted = taintedAtStart || used?.untrusted === true;
+    const caseBrief =
+      personMessage &&
+      conv.kind === "agent_chat" &&
+      a.scope === "personal" &&
+      a.ownerUserId === mention.author.id &&
+      tenantOf(tx).userId === mention.author.id
+        ? mention.caseBrief
+        : undefined;
+    const botTainted = !!caseBrief || taintedAtStart || used?.untrusted === true;
     // The event id first: the turn ledger row (`agent_turns`) is keyed by it. A wake brings its own (WR-09).
     const eventId = mention.eventId && delivered.length === 1 ? mention.eventId : randomUUID();
     const targets = mayConsult
@@ -565,6 +573,7 @@ export async function buildMentionEvents(
         contextRefs: aboutContext.length,
         // The asking human's zone (D-12, D-32); turnPolicy re-validates it and falls back to UTC.
         clientTimeZone: zone,
+        briefOnly: !!caseBrief,
         taintedAtStart: botTainted,
         unattended,
         localFolder,
@@ -666,6 +675,7 @@ export async function buildMentionEvents(
       ...(answersQuestion ? { answersQuestion } : {}),
       // Phase 07.25-29 (D-20): which file the question is about; the bot reads it only with its decided tools.
       ...(aboutFile ? { aboutFile } : {}),
+      ...(caseBrief ? { caseBrief } : {}),
       ...(aboutContext.length ? { aboutContext } : {}),
       ...(chatModel
         ? { model: chatModel.model, ...(chatModel.effort ? { effort: chatModel.effort } : {}) }

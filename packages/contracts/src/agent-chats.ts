@@ -10,6 +10,7 @@ import {
   PostMessageFields,
 } from "./chat";
 import { Id, IsoDateTime } from "./common";
+import { BRIEF_REQUEST } from "./coordination";
 
 export { AGENT_COLOR_LABELS, AGENT_COLORS, AgentColor, defaultAgentColor } from "./agent-colors";
 
@@ -180,7 +181,21 @@ export type AgentChatListResponse = z.infer<typeof AgentChatListResponse>;
  * strict so a thread reply is refused rather than silently dropped. `fileRef` (07.25 D-30) comes from there too.
  */
 export const CreateAgentChatRequest = z
-  .strictObject(PostMessageFields.omit({ threadRootId: true, quotedMessageId: true }).shape)
+  .strictObject({
+    ...PostMessageFields.omit({ threadRootId: true, quotedMessageId: true }).shape,
+    caseRef: z.strictObject({ id: Id, version: z.int().positive() }).optional(),
+  })
+  .refine(
+    (b) =>
+      !b.caseRef ||
+      (b.body === BRIEF_REQUEST &&
+        !b.fileRef &&
+        !b.attachmentIds?.length &&
+        !b.contextRefs?.length &&
+        !b.mentions.length &&
+        !b.learningInput),
+    "A private brief must be requested separately",
+  )
   .refine(hasMessageContent, EMPTY_MESSAGE_ISSUE);
 export type CreateAgentChatRequest = z.infer<typeof CreateAgentChatRequest>;
 

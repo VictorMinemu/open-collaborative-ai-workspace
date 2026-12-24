@@ -817,3 +817,50 @@ export const backgroundFailures = appSchema.table(
     index("background_failures_history_idx").on(t.organizationId, t.automationId, t.createdAt),
   ],
 );
+
+// Human decisions only. Private assistant threads have no foreign key or projection here.
+const participants = sql`nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id)
+ and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+ and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)`;
+export const coordinationCases = appSchema.table(
+  "coordination_cases",
+  {
+    id: id(),
+    organizationId: uuid("organization_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    senderId: uuid("sender_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    subject: text("subject").notNull(),
+    kind: text("kind").notNull(),
+    dueAt: ts("due_at"),
+    state: text("state").notNull(),
+    events: jsonb("events").notNull().default([]),
+    version: version(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    pgPolicy("case_participants", {
+      as: "restrictive",
+      for: "all",
+      to: "ocw_app",
+      using: participants,
+      withCheck: participants,
+    }),
+    check("different_participants", sql`sender_id <> recipient_id`),
+    unique("coordination_once").on(t.organizationId, t.senderId, t.requestId),
+    ...(
+      [
+        ["sender", t.senderId],
+        ["recipient", t.recipientId],
+      ] as const
+    ).flatMap(([name, col]) => [
+      foreignKey({
+        name: `coordination_${name}_fk`,
+        columns: [t.organizationId, col],
+        foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+      }).onDelete("cascade"),
+      index(`coordination_${name}_recent`).on(t.organizationId, col, t.updatedAt),
+    ]),
+  ],
+);

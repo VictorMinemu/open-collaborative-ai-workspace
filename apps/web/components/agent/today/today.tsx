@@ -1,0 +1,435 @@
+"use client";
+import {
+  BRIEF_REQUEST,
+  type CoordinationCase,
+  CoordinationInbox,
+  EventTypes,
+  type PersonalAgent,
+  topic,
+} from "@ocw/contracts";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { Composer } from "@/components/chat/composer";
+import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
+import { useCreateAgentChat } from "@/lib/agent-queries";
+import { api, isApiError } from "@/lib/api";
+import { useFollowUps } from "@/lib/follow-up-queries";
+import { hrKeys } from "@/lib/hr-queries";
+import { useInboxTotal } from "@/lib/inbox-queries";
+import { usePermissionCheck } from "@/lib/permissions";
+import { useMe, useMembers } from "@/lib/queries";
+import { useTopic } from "@/lib/realtime";
+import { checkChatIntent } from "@/lib/secret-preflight";
+import { agentChatPath, followUpsPath } from "../model";
+import { answer } from "./dialogue";
+import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
+import { attention, finished, intentFor } from "./model";
+import { detail } from "./people";
+
+export type DeskHandle = { send: (text: string) => boolean };
+type Props = {
+  embedded?: boolean;
+  createPersonal?: () => void;
+  unavailable?: string;
+  agent?: Pick<PersonalAgent, "name" | "id" | "avatarUrl" | "status">;
+  handle?: Ref<DeskHandle>;
+  onBusy?: (busy: boolean) => void;
+};
+type Line = { id: string; user: string; response: string };
+function readHours(key: string) {
+  try {
+    const n = Number(localStorage.getItem(key));
+    if ([4, 12, 24, 48].includes(n)) return n;
+  } catch {}
+  return 24;
+}
+
+export function Today(props: Props) {
+  const me = useMe({ enabled: false }).data;
+  if (!me) return null;
+  const scope = `${me.organization.id}/${me.user.id}`;
+  return (
+    <Desk
+      key={`${scope}/${props.agent?.id ?? "team"}`}
+      {...props}
+      scope={scope}
+      viewer={me.user.id}
+      first={me.user.name.split(" ")[0] ?? ""}
+      zone={me.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone}
+    />
+  );
+}
+function Desk({
+  embedded,
+  createPersonal,
+  unavailable,
+  agent,
+  handle,
+  scope,
+  viewer,
+  first,
+  zone,
+  onBusy,
+}: Props & { scope: string; viewer: string; first: string; zone: string }) {
+  const router = useRouter();
+  const requested = useSearchParams().get("request");
+  const qc = useQueryClient();
+  const [lines, setLines] = useState<Line[]>([]);
+  const [spanish, setSpanish] = useState(
+    () => typeof navigator !== "undefined" && navigator.language.startsWith("es"),
+  );
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const previous = useRef<Reply | undefined>(undefined);
+  const end = useRef<HTMLDivElement>(null);
+  const pref = `ocw.warningHours/${scope}`;
+  const [hours, setHours] = useState(() => readHours(pref));
+  const permitted = usePermissionCheck();
+  const can = permitted("member.read") && permitted("channel.read");
+  const write = permitted("channel.post");
+  const approvals = useInboxTotal();
+  const directory = useMembers();
+  const people = (directory.data?.members ?? []).filter((p) => p.status === "active" && p.userId !== viewer);
+  const create = useCreateAgentChat(agent?.id ?? "");
+  const active = agent && agent.status !== "disabled" ? agent.id : undefined;
+  const follow = useFollowUps(active ?? "", null, !!active && !embedded);
+  const checks =
+    follow.state.kind === "ready"
+      ? follow.state.data.items.filter(
+          (i) =>
+            i.status === "ready" ||
+            (i.status === "active" &&
+              i.criteria.some((c) => c.outcome === "changed" || c.outcome === "review")),
+        )
+      : [];
+  const inbox = useInfiniteQuery({
+    queryKey: ["coordination", scope],
+    initialPageParam: 0,
+    getNextPageParam: (page: CoordinationInbox, pages: CoordinationInbox[]) =>
+      page.more ? pages.length : undefined,
+    queryFn: ({ signal, pageParam }) =>
+      api.get(`/api/v1/coordination?page=${pageParam}`, { schema: CoordinationInbox, signal }),
+    enabled: can && (!embedded || !!requested || lines.length > 0),
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 30000,
+  });
+  useTopic(topic("user", viewer), (frame) => {
+    if (
+      can &&
+      (!embedded || !!requested || lines.length > 0) &&
+      frame.op === "ev" &&
+      frame.type === EventTypes.coordinationChanged
+    )
+      void inbox.refetch();
+  });
+  const unique = new Map<string, CoordinationCase>();
+  if (can && !inbox.error)
+    for (const page of inbox.data?.pages ?? [])
+      for (const c of page.cases) if ((unique.get(c.id)?.version ?? 0) < c.version) unique.set(c.id, c);
+  const all = [...unique.values()];
+  const status = (i: CoordinationCase) => attention(i, viewer, inbox.dataUpdatedAt, hours);
+  const priority = (c: CoordinationCase) => {
+    const n = [
+      "Review date change",
+      "Overdue",
+      "Due soon",
+      "Verify result",
+      "Review alternative",
+      "Request for you",
+      "For your information",
+      "Your commitment",
+    ].indexOf(status(c));
+    return n < 0 ? 10 : n;
+  };
+  const open = all.filter((c) => !finished(c)).sort((a, b) => priority(a) - priority(b));
+  const firstItem = requested ? unique.get(requested) : open[0];
+  const say = language(spanish);
+  const context: Context = {
+    say,
+    viewer,
+    people,
+    items: all,
+    hours,
+    zone,
+    agentId: active,
+    canWrite: can && write && !directory.isError,
+    name: (id) =>
+      directory.data?.members.find((p) => p.userId === id)?.displayName ?? say("Un compañero", "A teammate"),
+
+    setHours: (n) => {
+      localStorage.setItem(pref, String(n));
+      setHours(n);
+    },
+    prepare: async (c) => {
+      if (!active) return;
+      const { chat } = await create.mutateAsync({
+        body: BRIEF_REQUEST,
+        mentions: [],
+        caseRef: { id: c.id, version: c.version },
+        clientMessageId: crypto.randomUUID(),
+      });
+      router.push(`${agentChatPath(active, chat.id)}?request=${c.id}`);
+    },
+    refreshHr: () => {
+      void qc.invalidateQueries({ queryKey: hrKeys.all });
+      void qc.invalidateQueries({ queryKey: ["approvals"] });
+    },
+    refreshWork: () => {
+      void qc.invalidateQueries({ queryKey: ["background"] });
+      void qc.invalidateQueries({ queryKey: ["automations"] });
+    },
+  };
+  const initial = firstItem ? detail(context, firstItem) : undefined;
+
+  useEffect(() => {
+    if (lines.length || busy) end.current?.scrollIntoView({ block: "nearest" });
+  }, [lines, busy]);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!can || inbox.isError) {
+      previous.current = undefined;
+      setLines([]);
+    }
+  }, [can, inbox.isError]);
+  const send = (raw: string) => {
+    if (pending.current) return true;
+    const body = raw.trim();
+    const es = inSpanish(body, spanish);
+    const speak = language(es);
+    // A linked brief has an explicit case. Never infer a target from the inbox in a general chat.
+    const prior = previous.current ?? (embedded && !requested ? undefined : initial);
+    if (
+      embedded &&
+      !prior &&
+      !intentFor(body, []) &&
+      !/^(?:cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
+        plain(requestBody(body)),
+      )
+    )
+      return false;
+    const scoped = { ...context, say: speak };
+    let result: Reply | Promise<Reply> | undefined;
+    if (!checkChatIntent(body))
+      result = {
+        text: speak("Quita las credenciales antes de seguir.", "Remove credentials before continuing."),
+      };
+    else if (
+      createPersonal &&
+      !prior?.next &&
+      (/^(?:(?:quiero )?crea(?:r|me)? (?:mi|un) agente(?: personal)?|activa mi agente|create (?:my|a) (?:personal )?agent|set up my agent|crealo|create it)$/.test(
+        plain(requestBody(body)),
+      ) ||
+        (!initial && !lines.length && /^(?:si|yes|si,? por favor|yes,? please)$/.test(plain(body))))
+    ) {
+      result = confirm(
+        speak,
+        speak(
+          "Crearé tu agente personal en este espacio y abriré una conversación privada. ¿Lo creo?",
+          "I’ll create your personal agent in this workspace and open a private chat. Shall I create it?",
+        ),
+        /^(?:si|yes|crealo|create it|adelante|confirmo|confirm)$/,
+        async () => {
+          createPersonal();
+          return { text: speak("Estoy creando tu agente…", "I’m creating your agent…") };
+        },
+      );
+    } else if (/^(?:mas|ver mas|more|load more)$/.test(plain(body)) && inbox.hasNextPage) {
+      result = inbox.fetchNextPage().then(() => ({
+        text: speak(
+          "He cargado los siguientes encargos. ¿Qué quieres buscar?",
+          "I loaded older requests. What would you like to find?",
+        ),
+      }));
+    } else {
+      const latest = prior?.related && unique.get(prior.related.id);
+      const focused =
+        latest && prior?.related && latest.version > prior.related.version ? latest : prior?.related;
+      result = answer(scoped, body, prior, focused);
+    }
+    if (!result && active) {
+      if (embedded) {
+        previous.current = undefined;
+        setLines([]);
+      }
+      return false;
+    }
+    if (!result)
+      result = {
+        text: speak(
+          "Aquí puedo gestionar encargos y vacaciones. Para otras consultas necesitas activar tu agente personal.",
+          "I can handle team requests and leave here. Other questions need an active personal agent.",
+        ),
+      };
+    const id = crypto.randomUUID();
+    pending.current = true;
+    previous.current = undefined;
+    setSpanish(es);
+    setBusy(true);
+    onBusy?.(true);
+    setLines((old) => [...old.slice(-19), { id, user: body, response: "" }]);
+    const finish = (r: Reply) => {
+      if (!live.current) return;
+      previous.current = r;
+      setLines((old) => (old.length ? [...old.slice(0, -1), { id, user: body, response: r.text }] : []));
+      pending.current = false;
+      setBusy(false);
+      onBusy?.(false);
+      if (r.related && can) void inbox.refetch();
+    };
+    void Promise.resolve(result).then(finish, (err) => {
+      if (can) void inbox.refetch();
+      const text = isApiError(err, 409)
+        ? speak(
+            "Ha cambiado desde que lo revisaste. Vuelve a pedirme los detalles antes de decidir.",
+            "This changed since your review. Ask for the latest details before deciding.",
+          )
+        : isApiError(err, 403) || isApiError(err, 404)
+          ? speak(
+              "No tienes acceso a esa operación o ya no está disponible.",
+              "That operation is unavailable or no longer allowed.",
+            )
+          : isApiError(err, 400)
+            ? speak(
+                "No he podido validar los datos. Revisa las fechas y el texto.",
+                "I couldn’t validate those details. Check dates and wording.",
+              )
+            : speak(
+                "No pude comprobar el resultado. Revisa el estado antes de repetir la operación.",
+                "I couldn’t verify the result. Check the status before trying again.",
+              );
+      finish({ text });
+    });
+    return true;
+  };
+  useImperativeHandle(handle, () => ({ send }));
+  if (embedded && !lines.length) return null;
+  const risk = firstItem ? status(firstItem) : null;
+  return (
+    <>
+      <div
+        className={
+          embedded
+            ? "scrollbar-thin max-h-[36dvh] overflow-auto border-t py-3"
+            : "mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-7 px-5 py-10 sm:px-7"
+        }
+        data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
+      >
+        {!embedded && (
+          <div className="flex min-w-0 flex-col items-start gap-4">
+            {agent && (
+              <PrivateAgentAvatar
+                name={agent.name}
+                avatarUrl={agent.avatarUrl}
+                seed={agent.id}
+                className="size-11 text-lg"
+              />
+            )}
+            <div className="min-w-0 space-y-3">
+              <h2 className="text-[26px] leading-tight font-semibold tracking-tight text-balance wrap-anywhere sm:text-[32px]">
+                {say(`Hola, ${first}`, `Hello, ${first}`)}
+              </h2>
+              {createPersonal && !lines.length && (
+                <p className="max-w-prose text-base text-muted-foreground">
+                  {say(
+                    initial
+                      ? "Si quieres, también puedo crear tu agente personal."
+                      : "Todavía no tienes agente personal. ¿Quieres que prepare uno para ti?",
+                    initial
+                      ? "I can also set up your personal agent."
+                      : "You don’t have a personal agent yet. Would you like me to set one up?",
+                  )}
+                </p>
+              )}
+              {unavailable && <p className="max-w-prose text-sm text-muted-foreground">{unavailable}</p>}
+              {inbox.isError && can ? (
+                <p role="alert">
+                  {say(
+                    "No pude consultar tus encargos. Sigo aquí para ayudarte.",
+                    "I couldn’t check your team requests. I’m here to help.",
+                  )}
+                </p>
+              ) : can && inbox.isPending ? (
+                <p role="status" className="text-muted-foreground">
+                  {say("Estoy revisando tus pendientes…", "Checking what needs your attention…")}
+                </p>
+              ) : initial ? (
+                <div className="max-w-prose space-y-2 text-base leading-relaxed wrap-anywhere">
+                  {(risk === "Overdue" || risk === "Due soon") && (
+                    <p className="font-medium text-amber-700 dark:text-amber-400">
+                      {risk === "Overdue"
+                        ? say("El plazo ya ha vencido.", "The deadline has passed.")
+                        : say("Se acerca el plazo.", "The deadline is approaching.")}
+                    </p>
+                  )}
+                  <p className="whitespace-pre-wrap">{initial.text}</p>
+                  {open.length > 1 && (
+                    <p className="text-sm text-muted-foreground">
+                      {say(`Tienes ${open.length} asuntos abiertos.`, `You have ${open.length} open items.`)}
+                    </p>
+                  )}
+                </div>
+              ) : !lines.length && !createPersonal && !checks.length && !approvals ? (
+                <p className="text-lg text-muted-foreground">
+                  {say("¿Qué quieres resolver hoy?", "What would you like to get done today?")}
+                </p>
+              ) : null}
+              {approvals > 0 && (
+                <Link
+                  href="/agent/approvals"
+                  className="block text-sm text-primary underline-offset-4 hover:underline"
+                >
+                  {say(
+                    `Tienes ${approvals} decisiones pendientes de revisión.`,
+                    `You have ${approvals} decisions waiting for review.`,
+                  )}
+                </Link>
+              )}
+              {checks.slice(0, 2).map((i) => (
+                <Link
+                  key={i.id}
+                  className="block text-sm text-primary underline-offset-4 hover:underline"
+                  href={followUpsPath(i.agentId, i.id)}
+                >
+                  {say("He encontrado novedades en", "I found an update for")} “{i.terms.objective}”.
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+        <div role="log" aria-live="polite" className="grid gap-6 text-base leading-relaxed">
+          {lines.map((line) => (
+            <div className="grid min-w-0 gap-4 whitespace-pre-wrap wrap-anywhere" key={line.id}>
+              <p className="max-w-[88%] justify-self-end rounded-2xl rounded-br-sm bg-muted px-4 py-2.5">
+                {line.user}
+              </p>
+              <p className="max-w-prose">{line.response || say("Un momento…", "One moment…")}</p>
+            </div>
+          ))}
+          <div ref={end} />
+        </div>
+      </div>
+      {!handle && (
+        <div className="sticky bottom-0 mx-auto w-full max-w-3xl bg-background p-4">
+          <Composer
+            privateAgent
+            mentions={false}
+            placeholder={say("Escribe aquí…", "Write here…")}
+            candidates={[]}
+            onSend={send}
+            disabled={busy}
+            autoFocus={false}
+          />
+        </div>
+      )}
+    </>
+  );
+}

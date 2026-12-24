@@ -1,6 +1,7 @@
 import type { ApiModule } from "../../core";
 import type { TaskWakesDeps } from "../agent-channel";
 import type { BackgroundDeps } from "./access";
+import { registerCoordination } from "./coordination";
 import { verifyEvidence } from "./evidence";
 import { projectClaims } from "./evidence-view";
 
@@ -38,6 +39,7 @@ export function createBackgroundModule(deps: BackgroundDeps & TaskWakesDeps): Ap
   return {
     name: "background",
     register(app) {
+      registerCoordination(app, deps);
       registerSourceRoutes(app, deps);
       registerFollowUpRoutes(app, deps);
       registerMissionRoutes(app, deps, missionAcceptance(deps));

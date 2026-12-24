@@ -164,7 +164,13 @@ export function CompactPendingNote() {
   );
 }
 
+interface WorkDialogue {
+  content: ReactNode;
+  busy: boolean;
+  send: (text: string) => boolean;
+}
 export interface DirectChatBodyProps {
+  workDialogue?: WorkDialogue | undefined;
   quickDesktop?: boolean;
   conversationId: string;
   /** The header row above the messages; a function gets what only the body knows. */
@@ -220,6 +226,7 @@ export interface DirectChatBodyProps {
 export const DM_SCROLL_A11Y = { role: "region", "aria-label": "Messages", tabIndex: 0 } as const;
 
 export function DirectChatBody({
+  workDialogue,
   quickDesktop,
   conversationId,
   header,
@@ -781,6 +788,7 @@ export function DirectChatBody({
               ) : (
                 <>
                   {composerNote}
+                  {workDialogue?.content}
                   {compacting.pending ? <CompactPendingNote /> : null}
                   {queueEnabled ? (
                     <BotQueueLine
@@ -816,7 +824,22 @@ export function DirectChatBody({
                         ? feedbackChoices(messages.data?.messages ?? [], me.id, conversationId)
                         : []
                     }
-                    onSend={(body, _ids, files, marker) => send(body, files, marker)}
+                    disabled={!!workDialogue?.busy}
+                    onSend={(body, _ids, files, marker) => {
+                      // A queue update can arrive between a proposal and "cancel". Resolve plain
+                      // local replies first so they cannot leak into the running agent turn.
+                      // Quotes, explicit feedback, attachments and steering keep their original path.
+                      if (
+                        !files.length &&
+                        !attached.length &&
+                        !attachedFile &&
+                        !quote.draft &&
+                        !(marker.kind === "typed" && marker.feedback) &&
+                        workDialogue?.send(body)
+                      )
+                        return;
+                      send(body, files, marker);
+                    }}
                     {...(queueEnabled
                       ? {
                           mode: queue.mode,
@@ -1071,6 +1094,7 @@ export function privateBotChatParts({
 }
 
 export interface PrivateBotChatViewProps {
+  workDialogue?: WorkDialogue;
   conversationId: string;
   bot: PrivateBot;
   header: DirectChatBodyProps["header"];
@@ -1095,6 +1119,7 @@ export interface PrivateBotChatViewProps {
  * person can read it. The DM route renders it with its page header; the Agent section with the agent chat header.
  */
 export function PrivateBotChatView({
+  workDialogue,
   conversationId,
   bot,
   header,
@@ -1136,6 +1161,7 @@ export function PrivateBotChatView({
       placeholder={parts.placeholder}
       readOnly={parts.readOnly}
       inactiveLine={parts.inactiveLine}
+      workDialogue={asks && inSection && !parts.composerNote ? workDialogue : undefined}
       composerNote={parts.composerNote}
       composerApiRef={composerApi}
       {...(parts.commands || parts.botChat

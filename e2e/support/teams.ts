@@ -251,6 +251,6 @@ export async function acceptInviteFresh(
   await page.getByLabel("Your name").fill(person.name);
   await page.getByLabel("Choose a password").fill(person.password);
   await form.getByRole("button", { name: /join/i }).click();
-  await expect(page).toHaveURL(/\/chat/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/agent/, { timeout: 30_000 });
   return context;
 }

@@ -59,7 +59,9 @@ export function AgentChatHeader({
   backHref,
   onBack,
   typers = [],
+  home = false,
 }: {
+  home?: boolean;
   agent: { id: string; name: string; color: string };
   chat: AgentChatSummary | null;
   /** Below 768 the chat is its own screen: the back link to the list comes first (44 × 44). */
@@ -101,7 +103,7 @@ export function AgentChatHeader({
                   data-testid="agent-chat-title"
                   className="min-w-0 truncate px-1 py-0.5 font-semibold text-[15px] text-muted-foreground tracking-tight"
                 >
-                  New chat
+                  {home ? agent.name : "New chat"}
                 </span>
               </h1>
             </div>

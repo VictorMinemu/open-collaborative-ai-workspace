@@ -27,7 +27,7 @@ test("first-run setup creates the organization and its admin", async ({ page, re
     .getByRole("button", { name: /create|set up|continue/i })
     .click();
 
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
   await expect(page.getByTestId("app-shell")).toBeVisible();
   await expect(page.getByTestId("org-name").first()).toHaveText(ADMIN.orgName);
 });

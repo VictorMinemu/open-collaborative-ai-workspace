@@ -53,17 +53,8 @@ export interface NavItem {
   visible?: (me: MeResponse) => boolean;
 }
 
-/**
- * The Agent entry is hidden exactly when the organization allows no personal agents and the person has none (07.23
- * D-01, R1). Without the summary (an older API) it shows: the section explains itself.
- */
-const hasOrMayHaveAgent = (me: MeResponse) =>
-  !me.personalAgents || me.personalAgents.max > 0 || me.personalAgents.count > 0;
-
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: "chat", primary: true, label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
-  // Phase 07.23 (D-01): the member's personal agents and their chats, right after Chat; no permission (the API decides
-  // what each route answers), hidden by `visible` only.
+  // The first page also carries human decisions when personal agents are unavailable.
   {
     id: "agent",
     primary: true,
@@ -72,8 +63,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: BotMessageSquare,
     badge: "agentUnreadChats",
     dot: "agentNeedsYou",
-    visible: hasOrMayHaveAgent,
   },
+  { id: "chat", primary: true, label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
   {
     id: "work-zone",
     primary: true,

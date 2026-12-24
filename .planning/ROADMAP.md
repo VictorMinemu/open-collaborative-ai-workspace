@@ -3632,3 +3632,55 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 ‖
 *Roadmap created: 2026-09-10*
 *Restructured: 2026-10-02 (Phase 1 → MVP 0 Multiplayer AI Chat Slice); 2026-10-04 (Phase 1 → MVP 0 Collaborative Workspace Demo Slice, requirements re-mapped after the code audit)*
 *Source: .planning/REQUIREMENTS.md (140 v1 requirement IDs, 135 active), .planning/research/SUMMARY.md (12-phase suggestion), PRD v1.0 MVP 1 + MVP 2*
+
+## Agent-first operations
+
+The personal agent is the first signed-in page. The ordinary composer handles corrections and explicit confirmations. No department launchers are required. [Combined local checks](research/AGENT-FIRST-VERIFICATION.md) distinguish implementation evidence from pilot acceptance.
+
+### Phase 13: Agent first and human coordination
+
+**Goal**: Open a fresh private composer by default. Send a notice or request to an active colleague. Only the recipient commits and only the requester verifies a submitted result.
+
+**Plans**: 1 plan
+
+- [x] 13-01-PLAN.md — Agent first and human coordination
+
+### Phase 14: Proactive attention
+
+**Goal**: Surface accepted deadlines and conflicting dates on entry and while open. Keep unaccepted requests distinct.
+
+**Plans**: 1 plan
+
+- [x] 14-01-PLAN.md — Proactive attention
+
+### Phase 15: Learning and replay
+
+**Goal**: Reuse verified requests, compare warning windows against real outcomes with a sample size and exceptions.
+
+**Plans**: 1 plan
+
+- [x] 15-01-PLAN.md — Learning and replay
+
+### Phase 16: Conversational departments
+
+**Goal**: Draft a vacation allowance from conversation and route the reviewed change through existing HR permissions.
+
+**Plans**: 1 plan
+
+- [x] 16-01-PLAN.md — Conversational departments
+
+### Phase 17: Organizational insight
+
+**Goal**: Expose bottlenecks, coverage and tradeoffs from authorized cases.
+
+**Plans**: 1 plan
+
+- [x] 17-01-PLAN.md — Organizational insight
+
+### Phase 18: Sector onboarding
+
+**Goal**: Offer editable starting points for operations, services and people teams through conversation.
+
+**Plans**: 1 plan
+
+- [x] 18-01-PLAN.md — Sector onboarding

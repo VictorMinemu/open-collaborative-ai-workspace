@@ -1411,6 +1411,7 @@ export async function turnPolicy(
      * Phase 07.6 (D-02, D-07, P-11): the turn starts tainted (`agent_turns.tainted` at insert): a run started by a webhook
      * or a mail, or any turn in a thread that holds inbound content. Side-effecting calls are refused from the first one.
      */
+    briefOnly?: boolean;
     taintedAtStart?: boolean;
     /** Phase 07.6 (D-12): an automation run's turn (no person present): never the browser tools. */
     unattended?: boolean;
@@ -1520,7 +1521,7 @@ export async function turnPolicy(
   // limit, taint, memory, files); only the `agent_turns` row below keeps the real kind (never store "dm" for it).
   const capabilityKind = capabilityKindOf(p.conversationKind);
   // 07.27-30 (D-33): an invoked skill whose text is not the asker's own starts the turn tainted, like inbound content.
-  const taintedAtStart = p.taintedAtStart === true || p.invoked?.untrusted === true;
+  const taintedAtStart = p.briefOnly === true || p.taintedAtStart === true || p.invoked?.untrusted === true;
   // The kind the capability rules see: a "dm" shared by two or more humans is not a private chat (no memory).
   const scopeKind = await memoryScopeKind(tx, p.conversationId, capabilityKind);
   const board = await isBoardChannel(tx, p.conversationId, capabilityKind);
@@ -2069,55 +2070,73 @@ export async function turnPolicy(
       ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
   const connectorNotes = scopeKind === "dm" ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
-  const turn: TurnContext = {
-    ...(delegationSession && computed.toolFlags[BUILTIN_TOOLS.delegateBot] ? { delegationVersion: 1 } : {}),
-    ...(scopeKind === "dm" ? { privateBotChat: true } : {}),
-    ...(connectorNotes.length ? { connectorNotes } : {}),
-    tools: computed.tools,
-    toolFlags: computed.toolFlags,
-    ...(consult && !routineScope
-      ? {
-          consult: {
-            chainId: p.chain?.chainId ?? null,
-            depth,
-            targets: consultTargetsHere.slice(0, A2A_MAX_TARGETS),
-          },
-        }
-      : {}),
-    // D-09: the plugin starts its local taint from the server's.
-    ...(taintedAtStart ? { tainted: true } : {}),
-    memory,
-    now: computed.effective.dateTime.effective ? turnNow(p.clientTimeZone) : null,
-    maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
-    maxWebCalls: MAX_WEB_CALLS_PER_TURN,
-    // The separate budget of the sandbox calls (P-06), counted by the sandbox routes in `agent_turns.sandbox_calls`.
-    ...(computed.sandboxOffered ? { maxSandboxCalls: MAX_SANDBOX_CALLS_PER_TURN } : {}),
-    // The persona can tell people what it could not use here and why (06-10); never a reason to enable anything.
-    // Member-account entries (07.4-11, R7) travel on every delivery, so the persona can offer the share link.
-    ...(opts.audience || computed.withheld.length > 0 ? { withheld: computed.withheld } : {}),
-    ...(memoryFiles.length > 0 ? { memoryFiles } : {}),
-    ...(routineScope !== "memory" && files.attachments.length > 0 ? { attachments: files.attachments } : {}),
-    ...(routineScope !== "memory" && files.more > 0 ? { attachmentsMore: files.more } : {}),
-    ...(routineScope !== "memory" && files.offerRead
-      ? {
-          maxAttachmentReads: ATTACHMENT_READ_LIMITS.readsPerTurn,
-          maxAttachmentChars: ATTACHMENT_READ_LIMITS.charsPerTurn,
-        }
-      : {}),
-    ...(workZone && !routineScope ? { workZone } : {}),
-    ...(p.localFolder && computed.tools.includes(BUILTIN_TOOLS.localFolder)
-      ? { localFolder: p.localFolder }
-      : {}),
-    // The task's facts on every turn of the bot in its thread (control and view); its notes travel here only (P4).
-    ...(task?.task ? { task: task.task } : {}),
-    ...(task?.mission && computed.toolFlags[BUILTIN_TOOLS.missionProgress] ? { mission: task.mission } : {}),
-    // 07.26 (D-03, D-18): the interview's blocks and an import's review, as the caller decided them (never the HR agent).
-    ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
-    ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
-    ...(skills ? { skills } : {}),
-    ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
-    ...(invoked ? { invokedSkill: TurnInvokedSkill.parse(invoked.skill) } : {}),
-  };
+  // A brief is a fresh private reading turn. The ledger and the event share the same empty tool set.
+  const turn: TurnContext = p.briefOnly
+    ? {
+        tools: [],
+        toolFlags: {},
+        memory: [],
+        now: null,
+        privateBotChat: true,
+        tainted: true,
+        maxToolCalls: 0,
+        maxWebCalls: 0,
+      }
+    : {
+        ...(delegationSession && computed.toolFlags[BUILTIN_TOOLS.delegateBot]
+          ? { delegationVersion: 1 }
+          : {}),
+        ...(scopeKind === "dm" ? { privateBotChat: true } : {}),
+        ...(connectorNotes.length ? { connectorNotes } : {}),
+        tools: computed.tools,
+        toolFlags: computed.toolFlags,
+        ...(consult && !routineScope
+          ? {
+              consult: {
+                chainId: p.chain?.chainId ?? null,
+                depth,
+                targets: consultTargetsHere.slice(0, A2A_MAX_TARGETS),
+              },
+            }
+          : {}),
+        // D-09: the plugin starts its local taint from the server's.
+        ...(taintedAtStart ? { tainted: true } : {}),
+        memory,
+        now: computed.effective.dateTime.effective ? turnNow(p.clientTimeZone) : null,
+        maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
+        maxWebCalls: MAX_WEB_CALLS_PER_TURN,
+        // The separate budget of the sandbox calls (P-06), counted by the sandbox routes in `agent_turns.sandbox_calls`.
+        ...(computed.sandboxOffered ? { maxSandboxCalls: MAX_SANDBOX_CALLS_PER_TURN } : {}),
+        // The persona can tell people what it could not use here and why (06-10); never a reason to enable anything.
+        // Member-account entries (07.4-11, R7) travel on every delivery, so the persona can offer the share link.
+        ...(opts.audience || computed.withheld.length > 0 ? { withheld: computed.withheld } : {}),
+        ...(memoryFiles.length > 0 ? { memoryFiles } : {}),
+        ...(routineScope !== "memory" && files.attachments.length > 0
+          ? { attachments: files.attachments }
+          : {}),
+        ...(routineScope !== "memory" && files.more > 0 ? { attachmentsMore: files.more } : {}),
+        ...(routineScope !== "memory" && files.offerRead
+          ? {
+              maxAttachmentReads: ATTACHMENT_READ_LIMITS.readsPerTurn,
+              maxAttachmentChars: ATTACHMENT_READ_LIMITS.charsPerTurn,
+            }
+          : {}),
+        ...(workZone && !routineScope ? { workZone } : {}),
+        ...(p.localFolder && computed.tools.includes(BUILTIN_TOOLS.localFolder)
+          ? { localFolder: p.localFolder }
+          : {}),
+        // The task's facts on every turn of the bot in its thread (control and view); its notes travel here only (P4).
+        ...(task?.task ? { task: task.task } : {}),
+        ...(task?.mission && computed.toolFlags[BUILTIN_TOOLS.missionProgress]
+          ? { mission: task.mission }
+          : {}),
+        // 07.26 (D-03, D-18): the interview's blocks and an import's review, as the caller decided them (never the HR agent).
+        ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
+        ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
+        ...(skills ? { skills } : {}),
+        ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
+        ...(invoked ? { invokedSkill: TurnInvokedSkill.parse(invoked.skill) } : {}),
+      };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its
   // member data for every later turn here (the bot's history may hold what it read signed in).
   await tx.insert(agentTurns).values({

@@ -1,10 +1,10 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { BotMessageSquare, Lock, Plus } from "lucide-react";
+import { BotMessageSquare, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -16,15 +16,15 @@ import { usePermissions } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { AgentListHeader } from "./agent-list-header";
-import { ViewerShortcuts } from "./fixed-entries";
+
 import {
   type AgentEmptyCase,
   agentChatPath,
   agentEmptyCase,
-  agentPath,
   type CreateRefusal,
   createRefusal,
 } from "./model";
+import { Today } from "./today/today";
 
 const COPY: Record<AgentEmptyCase, { title: string; body: string }> = {
   create: {
@@ -50,21 +50,16 @@ const COPY: Record<AgentEmptyCase, { title: string; body: string }> = {
  * and permission enforced by the API), or the sentence that says why there is none. The case comes from the
  * organization's cap, the resolver's `bot.create_personal` and the create call's answer; the API decides again.
  */
-export function AgentHome({ max, selected, wide }: { max: number; selected: string | null; wide: boolean }) {
+export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const qc = useQueryClient();
   const router = useRouter();
   const perms = usePermissions();
   const create = useCreatePersonalBot();
   const [refused, setRefused] = useState<CreateRefusal | null>(null);
+
   const [failed, setFailed] = useState(false);
 
-  // A newly created agent appears in the list before its first DM opens. Keep
-  // the mutation mounted through that refetch and let it own the navigation.
-  const redirect = selected && !create.isPending && !create.isSuccess ? agentPath(selected) : null;
-  useEffect(() => {
-    if (redirect) router.replace(redirect);
-  }, [redirect, router]);
-  if (selected || perms.isPending) return <SectionSkeleton wide={wide} />;
+  if (perms.isPending) return <SectionSkeleton wide={wide} />;
   // A failed permissions fetch counts as allowed (P-08): the create call is decided by the API anyway.
   const permitted = perms.isError || (perms.data?.permissions.includes("bot.create_personal") ?? false);
   const which = agentEmptyCase({ max, permitted, refused });
@@ -95,31 +90,19 @@ export function AgentHome({ max, selected, wide }: { max: number; selected: stri
 
   return (
     <div data-testid="agent-empty" data-case={which} className="flex min-w-0 flex-1 flex-col">
-      <ViewerShortcuts />
-      <EmptyState icon={BotMessageSquare} title={copy.title} description={copy.body}>
-        {which === "create" ? (
-          <div className="grid justify-items-center gap-2">
-            <Button
-              data-testid="agent-create"
-              className="max-lg:h-11"
-              disabled={create.isPending}
-              onClick={run}
-            >
-              {create.isPending ? <Spinner /> : <Plus />}
-              {create.isPending ? "Creating your agent…" : "Create your agent"}
-            </Button>
-            {failed ? (
-              <p role="alert" className="text-[13px] text-destructive">
-                Couldn't create your agent. Try again.
-              </p>
-            ) : null}
-          </div>
-        ) : which === "off" ? (
-          <Link href="/chat" className={cn(buttonVariants({ variant: "outline" }), "max-lg:h-11")}>
-            Back to Chat
-          </Link>
-        ) : null}
-      </EmptyState>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <Today {...(which === "create" ? { createPersonal: run } : { unavailable: copy.body })} />
+        {create.isPending && (
+          <p role="status" className="px-4 pb-3 text-center text-sm">
+            Creating your agent…
+          </p>
+        )}
+        {failed && (
+          <p role="alert" className="px-4 pb-3 text-center text-sm text-destructive">
+            Couldn't create your agent. Try again.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

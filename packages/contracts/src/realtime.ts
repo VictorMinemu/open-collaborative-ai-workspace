@@ -317,6 +317,8 @@ export const EventTypes = {
   // Phase 07.24: user stream only, ids and state only (D-09). Never a title, body, question or answer.
   /** Durable on `user:<owner>`: a notice was written (NoticeCreatedEvent: id, kind, silent). */
   noticeCreated: "notice.created",
+  /** User stream only. Invalidate the participant view, without sending any case content. */
+  coordinationChanged: "coordination.changed",
   /** Durable on `user:<owner>`: a notice changed state (NoticeUpdatedEvent). */
   noticeUpdated: "notice.updated",
   /** Durable on `user:<owner>`: Clear all marked the person's open and seen notices done (NoticesClearedEvent). */

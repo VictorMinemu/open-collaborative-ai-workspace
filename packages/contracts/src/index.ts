@@ -40,6 +40,7 @@ export * from "./connector-accounts";
 export * from "./connector-directory";
 export * from "./connectors";
 export * from "./conversation-kinds";
+export * from "./coordination";
 export * from "./delegation";
 export * from "./delimited";
 export * from "./desktop-workspace";

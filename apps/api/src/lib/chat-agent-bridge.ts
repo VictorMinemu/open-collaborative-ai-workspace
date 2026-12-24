@@ -12,6 +12,7 @@ import type {
   ApprovalSummary,
   BotTaskWakeReason,
   ConnectLanguage,
+  CoordinationBrief,
   QuestionAnswerRequest,
   QuestionState,
   QuestionView,
@@ -45,6 +46,7 @@ export interface PrincipalRef {
 }
 
 export interface AgentMention {
+  caseBrief?: CoordinationBrief;
   organizationId: string;
   conversationId: string;
   /**

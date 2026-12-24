@@ -49,7 +49,7 @@ export default function SetupPage() {
     try {
       await setup.mutateAsync(result.data);
       toast.success(`Welcome to ${result.data.orgName}`, { description: "Your workspace is ready." });
-      router.replace("/chat");
+      router.replace("/agent");
     } catch (err) {
       if (isApiError(err, 401)) {
         setErrors({ token: "This setup token is not valid" });

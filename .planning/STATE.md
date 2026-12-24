@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Conversational connectors complete (07.40–07.44), mobile review passed
-last_updated: "2026-12-23T00:32:53.534Z"
-state_head: e727e1433a0bf41f291d931875a533a137cd6efe
+stopped_at: Agent-first operations through phase 18 implemented locally. See the verification record.
+last_updated: "2026-12-24T05:35:00.000Z"
+state_head: 278b6801f991bc4afd887809ce26b57e8a8e08bb
 progress:
-  total_phases: 62
-  completed_phases: 15
-  total_plans: 1630
-  completed_plans: 1612
-last_activity: 2026-12-22
-current_phase: 07.44
-current_phase_name: connections-from-an-api
-last_activity_desc: API connections implemented. Local checks and browser journeys passed. The user confirmed mobile legibility in both themes.
+  total_phases: 68
+  completed_phases: 21
+  total_plans: 1636
+  completed_plans: 1618
+last_activity: 2026-12-24
+current_phase: 18
+current_phase_name: sector-onboarding
+last_activity_desc: Agent-first operations implemented in phases 13–18. Earlier integration and platform work remains tracked separately.
 ---
 
 # Project State
@@ -23,7 +23,9 @@ last_activity_desc: API connections implemented. Local checks and browser journe
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Conversational connectors (07.40–07.44) complete. The [mobile review](phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md) passed alongside 21 browser cases.
+**Current focus:** Agent-first operations, phases 13–18. See the [local verification record](research/AGENT-FIRST-VERIFICATION.md).
+
+**Previous focus:** Conversational connectors (07.40–07.44) complete. The [mobile review](phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md) passed alongside 21 browser cases.
 
 ## Current Position
 
@@ -41,7 +43,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 
 **Velocity:**
 
-- Total plans completed: 1612
+- Total plans completed: 1618
 - Average duration: — min
 - Total execution time: 0.0 hours
 
@@ -188,6 +190,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T00:32:53.534Z
-Stopped at: Conversational connectors complete (07.40–07.44), mobile review passed
-Resume file: .planning/research/DELIVERY-QUEUE.md
+Last session: 2026-12-24T05:35:00.000Z
+Stopped at: Agent-first operations through phase 18 implemented locally. See the verification record.
+Resume file: .planning/research/AGENT-FIRST-VERIFICATION.md

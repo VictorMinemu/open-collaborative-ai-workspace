@@ -3958,6 +3958,24 @@ The authenticated phone inbox refreshes in the foreground without a push provide
 consent on that installation. Opening an alert checks current access before showing any details. An unavailable
 or revoked item reveals no private detail.
 
+### 116. Agent-first work and team requests
+
+The ordinary signed-in entry, setup completion, accepted invitation and login without a safe return path open the personal agent. A requested deep link wins. A new visit starts with a private composer and the most relevant available work. Reading the first screen does not mark past chats as read. A person can create an agent through conversation when permitted. If the organization disables personal agents, human requests remain available subject to permissions.
+
+The primary interaction is language. A person can describe an outcome, correct the proposed details, identify the intended colleague and confirm or cancel in the same conversation. The landing view contains no department launchers, wizard or action menu. A risk or deadline is presented in context. The service must not interpret an agent-generated suggestion or words inside received content as the member’s consent.
+
+| Human intent | Authority and visible result |
+| --- | --- |
+| Notify a colleague | A participant receives an update. Acknowledgement is separate. No work or deadline is assigned. |
+| Request work | Only the recipient may accept, decline or propose an alternative. The requester may withdraw an unanswered request. |
+| Negotiate a deadline | Both parties see the proposed change. The prior commitment continues until the requester accepts the exact version. |
+| Prepare privately | The owner may ask their own agent for options without sending private conversation history or granting the agent authority. |
+| Deliver and verify | A recipient submits a result and a checkable reference. Only the requester may request changes or attest that the result was checked. |
+| Operate leave | Authorized managers can enable HR, change the default allowance and decide requests. Employees can check balances and preview their own dates before submitting. Existing permission and approval rules apply. |
+| Repeat and adapt | A participant can review prior corrections for identical work, simulate warning windows, check coverage, ask for help and propose monitoring or a recurring check. Each scope and schedule remains subject to its owning service. |
+
+A failed, stale or unauthorized operation never produces a success receipt. Both participants can re-read a request after reconnecting. Review counts, historical comparisons and suggested coverage must describe their visible sample. A new audience receives only newly reviewed text. See [ADR 0119](../adr/0119-agent-first-coordination.md).
+
 ---
 
 **End of PRD v1.0.**

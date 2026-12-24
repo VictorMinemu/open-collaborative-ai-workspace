@@ -1,3 +1,4 @@
+import { HrAbsencePolicyList } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -810,4 +811,19 @@ describe("absence types and policies (D-41, PD-12, PD-13)", () => {
     });
     expect(write.status).toBe(403);
   });
+});
+
+it("applies only the reviewed vacation allowance, once, preserving policy terms", async () => {
+  const path = "/api/v1/hr/vacation-allowance";
+  const current = await admin.request("GET", "/api/v1/hr/absence-policies");
+  const expected =
+    HrAbsencePolicyList.parse(current.body).find((p) => p.typeKey === "vacation" && p.groupId === null) ??
+    null;
+  const daysPerYearHalves = expected?.daysPerYearHalves === 44 ? 48 : 44;
+  const change = { expected, daysPerYearHalves };
+  expect((await ana.client.request("PATCH", path, change)).status).toBe(403);
+  const saved = await admin.request("PATCH", path, change);
+  expect(saved.status).toBe(200);
+  expect(saved.body).toMatchObject({ ...expected, typeKey: "vacation", groupId: null, daysPerYearHalves });
+  expect((await admin.request("PATCH", path, change)).status).toBe(409);
 });
