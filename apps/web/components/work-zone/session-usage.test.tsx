@@ -32,7 +32,7 @@ const observed: WorkSessionUsage = {
 };
 const render = (
   usage: WorkSessionUsage | undefined,
-  source: Pick<WorkSession, "runtime" | "settings"> = session,
+  source: Pick<WorkSession, "runtime" | "settings"> & Partial<Pick<WorkSession, "status">> = session,
 ) => ({
   button: renderToStaticMarkup(
     <SessionUsageIndicator session={source} usage={usage} open={false} onOpen={() => {}} />,
@@ -148,6 +148,13 @@ describe("the authorized session usage projection", () => {
     });
     expect(text(initial.button)).toContain("Window unknown");
     expect(initial.button).not.toContain("1,000,000");
+  });
+  it("omits the window placeholder on failed startup and keeps confirmed usage visible", () => {
+    const failed = { ...session, runtime: "codex", status: "failed" } as const;
+    const { button } = render(undefined, { ...failed, settings: { ...failed.settings, effective: null } });
+    expect(button).toContain("Context");
+    expect(button).not.toContain("Window unknown");
+    expect(text(render(observed, failed).button)).toContain("200,000 window");
   });
   it("marks pending price coverage without hiding a settled amount or inferring an estimate", () => {
     const mixed = render({

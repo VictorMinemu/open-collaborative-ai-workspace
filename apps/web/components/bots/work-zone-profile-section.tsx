@@ -1096,7 +1096,9 @@ export function RuntimeChoice({
             <RuntimeLogo runtime={r} />
             <span className="grid min-w-0 flex-1 gap-0.5">
               <span className="truncate font-medium text-sm">{RUNTIMES[r].label}</span>
-              {ready ? null : state === "update_needed" || state === "no_account" ? (
+              {ready ? null : state === "update_needed" ||
+                state === "no_account" ||
+                state === "sandbox_unavailable" ? (
                 // 07.18.1 (D-13): the pool's own sentence; it wraps on a narrow row rather than being cut.
                 <span className="text-pretty text-amber-800 text-xs dark:text-amber-300">
                   {runtimeAccountStateText(state)}

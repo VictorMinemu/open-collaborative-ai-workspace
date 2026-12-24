@@ -188,6 +188,7 @@ export const RuntimeInfo = z.object({
   installed: z.boolean(),
   version: z.string().nullable(),
   loggedIn: z.boolean(),
+  unavailable: z.literal("sandbox_unavailable").optional(),
 });
 export type RuntimeInfo = z.infer<typeof RuntimeInfo>;
 

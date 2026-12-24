@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { deviceBarrier, grantSessionActions } from "../../testing-work-session-core";
-import { pairDevice } from "../../testing-workzone";
+import { connectWithProject, pairDevice } from "../../testing-workzone";
 
 let stack: TestStack;
 let owner: TestClient;
@@ -273,6 +273,48 @@ describe("Command outcomes", () => {
 
 describe("Device refusals", () => {
   setup();
+  it("keeps the first Codex prompt queued through sandbox refusal and dispatches it once on reopen", async () => {
+    const { token } = await pairDevice(stack, owner, "Sandbox host");
+    const { device, projectId } = await connectWithProject(
+      stack,
+      owner,
+      token,
+      { localId: "lp_codex", name: "Sandbox project" },
+      { codexLoggedIn: true, codexVersion: "0.172.0" },
+    );
+    peers.add(device);
+    const created = await owner.request("POST", root, {
+      projectId,
+      runtime: "codex",
+      prompt: "Original request",
+    });
+    expect(created.status).toBe(200);
+    const id = String(created.body!.id);
+    const refused = await device.command("session.start", id);
+    const error = "The Codex sandbox is unavailable on this device.";
+    device.ack(refused.id, false, error);
+    await deviceBarrier(device);
+    const failed = await detail(id);
+    expect(failed.session).toMatchObject({ status: "failed", lastError: error, queuedCount: 1 });
+    expect(failed.prompts).toMatchObject([{ status: "queued" }]);
+    expect(device.pending("prompt")).toHaveLength(0);
+    const next = await submit(id);
+    const reopened = await device.command("session.start", id);
+    device.ack(reopened.id);
+    const first = await device.command("prompt", id);
+    expect(first.payload.promptId).toBe(failed.prompts[0]!.id);
+    device.ack(first.id);
+    device.event(id, { type: "prompt.started", promptId: failed.prompts[0]!.id });
+    device.event(id, {
+      type: "prompt.completed",
+      promptId: failed.prompts[0]!.id,
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
+    expect((await device.command("prompt", id)).payload.promptId).toBe(next);
+    expect((await detail(id)).session.lastError).toBeNull();
+    expect(device.pending("prompt")).toHaveLength(0);
+  });
+
   it("does not resume an unbound thread on a pre-execution refusal", async () => {
     const { id, peer } = await create({ checkout: false });
     const task = await submit(id);

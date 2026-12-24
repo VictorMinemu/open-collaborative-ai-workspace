@@ -60,8 +60,8 @@ The script:
 - writes only to `~/.ocw/runtime/versions/<sha>/`, the `~/.ocw/runtime/current` link, `~/.ocw/runtime/install.json`
   and the launcher `~/.local/bin/ocw-runtime`;
 - never uses sudo and never changes system files. It warns when run as root.
-- checks Linux tools and the sandbox as the runtime account. A warning leaves Codex available and points
-  to the administrator step above.
+- checks Linux tools and the Claude Code sandbox as the runtime account. Codex has a separate
+  [sandbox check](#codex-sandbox-on-linux) when the runtime discovers it.
 
 If `~/.local/bin` is not on your PATH, the script prints the line to add to `~/.profile`.
 
@@ -282,6 +282,23 @@ Members who may use the server can take over its sessions: **Assign to me…** i
 theirs, and the running turn finishes first ([ADR-0047](adr/0047-work-zone-session-ownership-and-agent-rename.md)).
 Only sessions on a server can be assigned, never a session on someone's own computer. From runtime 0.5.3, which the
 server gets through its self-update (see [Updates](#updates)), the session's agent can also rename its session.
+
+## Codex sandbox on Linux
+
+An online device can still refuse to start Codex. The runtime checks that the selected CLI can run a
+read-only command in an empty directory. This check runs before a model turn in every permission mode,
+including Full access. A working account pool cannot resolve a sandbox failure.
+
+1. Run `ocw-runtime doctor` as the service account. Check the `codex` line separately from the device connection.
+2. If the sandbox is unavailable, check that the service account can run the selected Codex executable,
+   create private temporary directories and use Linux user namespaces. Review the host's AppArmor or
+   container policy. On Debian or Ubuntu, see the administrator preparation steps above. Keep host
+   protections enabled. WSL1 cannot run the sandbox.
+3. After repair, run `ocw-runtime updates check` on the running service and then `ocw-runtime doctor`.
+   The check also follows the configured CLI update policy. Confirm that Settings › Devices lists Codex
+   as ready and that New session offers its models.
+4. Review the failed session's queue before sending more work. A prompt that never started can still
+   be waiting there. A new prompt reopens the session and can dispatch the earlier one first.
 
 ## Sign in to Claude Code and Codex on the server
 
@@ -621,8 +638,8 @@ supervisor to verify the saved identity for this workspace.
 | `server` | The workspace answers `/health` |
 | `daemon` | The runtime is running and connected |
 | `service` | The service is installed and active (and lingering is on, on Linux) |
-| `claude-code`, `codex` | Installed, a supported version, signed in as the service's account |
-| `runtimes` | At least one of them is installed and signed in |
+| `claude-code`, `codex` | Installation, version, account availability and the Codex sandbox on Linux |
+| `runtimes` | At least one runtime can start a session |
 | `browser` | The Work Zone browser: off (ok), on and not yet downloaded (warn), or on and ready; a fail names the one line that fixes it ([Browser](#browser-for-work-zone-sessions)) |
 | `git` | git is installed; whether it can copy repositories from a Git URL ([Copies from a Git URL](#copies-from-a-git-url)) |
 | `projects` | Each registered repository exists and is a git repository |

@@ -23,8 +23,17 @@ import {
   sessionAccountLabel,
   sessionAccountTooltip,
   sessionBackLink,
+  sessionErrorText,
   sessionProject,
 } from "./session-view";
+
+it("explains a failed Codex start without inviting a duplicate prompt", () => {
+  const reason = "The Codex sandbox is unavailable on this device.";
+  expect(sessionErrorText(reason, 1)).toContain("still queued");
+  expect(sessionErrorText(reason, 0)).not.toContain("queued");
+  expect(sessionErrorText(reason, 0)).toContain("ocw-runtime doctor");
+  expect(sessionErrorText("Something else", 1)).toBe("Something else");
+});
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
 
@@ -237,6 +246,14 @@ describe("session header execution context", () => {
     expect(html).toContain("Model unknown");
     expect(html).not.toContain("next-model");
     expect(html).toContain("Ask first");
+  });
+
+  it("omits the model placeholder after startup fails but retains a reported model", () => {
+    const failed = { ...base, runtime: "codex", status: "failed" } as const;
+    const html = render({ ...failed, settings: { ...base.settings, effective: null, pending: false } });
+    expect(html).toContain("Codex");
+    expect(html).not.toMatch(/Model unknown|next-model/);
+    expect(render(failed)).toContain("active-model");
   });
 
   it("renders the current device with an offline indication even after the host reconnects", () => {

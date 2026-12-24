@@ -299,7 +299,7 @@ import {
   SkillBundleError,
   skillBundlesRoot,
 } from "./skills/bundle-cache.js";
-import { runTitle } from "./title.js";
+import { runTitle, TitleError } from "./title.js";
 import { RUNTIME_VERSION } from "./version.js";
 
 /** The bundle's version (07.12; `0.0.0-dev` under tsx), sent as `hello.device.daemonVersion`. */
@@ -1086,6 +1086,7 @@ export class Daemon {
   private detectCache: { at: number; value: { runtime: AgentRuntime; info: RuntimeInfo | null }[] } | null =
     null;
   private detectionsInFlight = 0;
+  private detectionGeneration = 0;
   /**
    * 07.18.1 (D-12, D-13): the server's last `account.sources` answer (what serves each runtime here), kept across a
    * disconnect (latest wins); null until one arrived. `status()` reports it, never the catalog credential.
@@ -2210,6 +2211,7 @@ export class Daemon {
   private async detectRuntimes(): Promise<RuntimeInfo[]> {
     if (this.folderService) return this.folderService.detect(this.runtimes);
     if (!this.detectCache || Date.now() - this.detectCache.at >= DETECT_CACHE_MS) {
+      const generation = ++this.detectionGeneration;
       this.detectionsInFlight++;
       try {
         const value = await Promise.all(
@@ -2218,7 +2220,9 @@ export class Daemon {
             info: await runtime.detect().catch(() => null),
           })),
         );
-        this.detectCache = { at: Date.now(), value };
+        // A slower inventory must never overwrite a newer check after maintenance.
+        if (generation === this.detectionGeneration) this.detectCache = { at: Date.now(), value };
+        return this.reportRuntimes(this.detectCache?.value ?? value);
       } finally {
         this.detectionsInFlight--;
       }
@@ -3597,6 +3601,14 @@ export class Daemon {
     if (this.revoked || !current()) return;
     const roots = this.rootsBySession.get(cmd.sessionId) ?? [];
     try {
+      // A title may arrive beside session.start. Only the running Codex session owns the
+      // account for this prompt. Keep the heuristic title if its launch was refused.
+      if (cmd.kind === "session.title" && SessionTitlePayload.parse(cmd.payload).runtime === "codex") {
+        await this.launching.get(cmd.sessionId)?.catch(() => undefined);
+        if (this.stopping || this.revoked || !current()) return;
+        if (!this.sessions.has(cmd.sessionId))
+          throw new TitleError("title_failed", "The Codex session is not active.");
+      }
       const active = this.sessions.get(cmd.sessionId);
       if (queued?.checkout && active !== queued) throw new Error("checkout_unavailable");
       if (this.folderService) {
@@ -4547,6 +4559,18 @@ export class Daemon {
     const adapter = this.runtimes.get(payload.runtime);
     if (!adapter) throw new Error(`runtime ${payload.runtime} is not available on this device`);
     const runtime: AgentRuntime = folder ? this.folderService!.executor(folder, adapter) : adapter;
+    // A queued start can outlive a transient failure or a CLI replacement. Requalify once inside
+    // the maintenance gate before touching an account or checkout. Never retry a provider turn.
+    if (!folder && runtime.id === "codex") {
+      const cached = this.detectCache?.value.find((d) => d.runtime === runtime);
+      if (runtime.executionUnavailable || cached?.info?.unavailable) {
+        const info = await runtime.detect().catch(() => null);
+        if (this.revoked || this.stopping || !current()) throw retiredDelivery;
+        if (!info?.installed || info.id !== runtime.id || info.unavailable)
+          throw new Error(CODEX_SANDBOX_UNAVAILABLE_MESSAGE);
+        if (cached) cached.info = info;
+      }
+    }
     // Only modes this device's adapter supports (replaces the old hard-coded rejection list, T-03.2-01-01).
     this.requireMode(runtime, payload.permissionMode, true);
 
@@ -5390,6 +5414,15 @@ export class Daemon {
       case "runtimeCheck": {
         if (!this.maintenance) throw new Error(RUNTIME_UPDATES_UNAVAILABLE_MESSAGE);
         await this.maintenance.check({ fresh: true });
+        // A host policy repair leaves the CLI version unchanged. Republish the catalog and
+        // effective modes on an explicit check so a blocked device can recover in place.
+        if (!this.folderService && this.runtimes.has("codex") && this.gates.get("codex")?.isOpen) {
+          this.detectCache = null;
+          if (this.isConnected) {
+            const frame = await this.capabilitiesFrame();
+            if (this.isConnected) this.send(frame);
+          }
+        }
         return this.runtimeUpdatesStatus(this.maintenance);
       }
       case "runtimeUpdate": {

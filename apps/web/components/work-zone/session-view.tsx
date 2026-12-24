@@ -2,6 +2,7 @@
 
 import { Menu } from "@base-ui/react/menu";
 import {
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Permission,
   WORK_PROMPT_MAX_IMAGES,
   type WorkApproval,
@@ -1038,7 +1039,8 @@ export function SessionContext({
   canViewChanges: boolean;
 }) {
   const { effective, requested, pending } = session.settings;
-  const model = effective?.model?.trim() || "Model unknown";
+  const model =
+    effective?.model?.trim() || (session.status === "failed" && !effective ? null : "Model unknown");
   const mode = effective?.permissionMode?.trim() || session.permissionMode;
   const online = hostAvailable(session);
   const branch =
@@ -1070,9 +1072,11 @@ export function SessionContext({
       </span>
       <span aria-hidden>·</span>
       <span data-testid="session-runtime">{RUNTIMES[session.runtime].label}</span>
-      <span data-testid="session-model" title={model} className="max-w-[14rem] truncate">
-        {model}
-      </span>
+      {model ? (
+        <span data-testid="session-model" title={model} className="max-w-[14rem] truncate">
+          {model}
+        </span>
+      ) : null}
       <span data-testid="session-mode">{modeLabel(mode)}</span>
       {pending ? (
         <span
@@ -1096,6 +1100,11 @@ export function SessionContext({
       {session.settledAt ? <span className="font-medium">Settled</span> : null}
     </div>
   );
+}
+
+export function sessionErrorText(message: string, queued: number): string {
+  if (message !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE) return message;
+  return `${message}${queued ? " Work is still queued." : ""} Ask the device owner to run ocw-runtime doctor.`;
 }
 
 function SessionHeader({
@@ -1351,7 +1360,15 @@ function SessionHeader({
       {panel !== "people" && people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
       <OfflineStatus status={session.status} offlineSince={session.offlineSince} />
       {session.lastError && (session.status === "failed" || session.status === "idle") ? (
-        <p className="mt-1 line-clamp-2 text-destructive text-xs">{session.lastError}</p>
+        <p
+          role="alert"
+          className={cn(
+            "mt-1 text-destructive text-xs",
+            session.lastError !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE && "line-clamp-2",
+          )}
+        >
+          {sessionErrorText(session.lastError, queued)}
+        </p>
       ) : null}
     </header>
   );
