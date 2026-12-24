@@ -103,6 +103,8 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
     `${summary}\n\n“${d.subject}”${deadline}\n\n${say("¿Lo envío?", "Should I send it?")}`,
     sendWords,
     async () => {
+      const invalid = await ctx.checkProcedure?.();
+      if (invalid) return invalid;
       const response = await api.post(route, { body: proposal.data, schema: CoordinationCase });
       return {
         text: notice
@@ -151,6 +153,14 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
   );
 }
 
+// The creation payload stays immutable. An approved counteroffer defines what the recipient promised.
+function agreedAlternative(item: CoordinationCase, say: Context["say"]) {
+  const offer = item.events.find(
+    (e, i) => e.action === "counter" && item.events[i + 1]?.action === "approve",
+  );
+  return offer ? say(`\nAlternativa acordada. “${offer.note}”`, `\nAgreed alternative. “${offer.note}”`) : "";
+}
+
 export function describe(ctx: Context, item: CoordinationCase) {
   const { say, name, viewer } = ctx;
   const mine = item.recipientId === viewer;
@@ -164,6 +174,7 @@ export function describe(ctx: Context, item: CoordinationCase) {
     ? say(`${who} te pide`, `${who} asks`)
     : say(`Le pediste a ${who}`, `You asked ${who}`);
   const subject = `“${item.subject}”`;
+  const agreed = agreedAlternative(item, say);
   const update = event?.note ? `\n“${event.note}”` : "";
   switch (item.state) {
     case "delivered":
@@ -192,6 +203,7 @@ export function describe(ctx: Context, item: CoordinationCase) {
             )
           : say(`${who} aceptó ${subject}.`, `${who} accepted ${subject}.`)) +
         when +
+        agreed +
         (event?.action === "revise" ? say("\nHan pedido cambios.", "\nChanges requested.") + update : "")
       );
     case "alternative":
@@ -203,6 +215,7 @@ export function describe(ctx: Context, item: CoordinationCase) {
               `You proposed a change to ${who} for ${subject}.`,
             )
           : say(`${who} propone un cambio para ${subject}.`, `${who} proposes a change to ${subject}.`)) +
+        agreed +
         update +
         (proposal
           ? say(`\nNueva fecha propuesta para el ${proposal}.`, `\nProposed date of ${proposal}.`)
@@ -222,10 +235,12 @@ export function describe(ctx: Context, item: CoordinationCase) {
           : say(
               `${who} entregó el resultado de ${subject}. ¿Lo has comprobado?`,
               `${who} submitted the result of ${subject}. Have you checked it?`,
-            )) + update
+            )) +
+        agreed +
+        update
       );
     case "verified":
-      return say(`Resultado verificado y cerrado. ${subject}`, `Verified and closed. ${subject}`);
+      return say(`Resultado verificado y cerrado. ${subject}`, `Verified and closed. ${subject}`) + agreed;
     case "acknowledged":
       return say(`Lectura confirmada. ${subject}`, `Acknowledged. ${subject}`);
     case "withdrawn":
@@ -415,7 +430,7 @@ export function decision(
         proposedDueAt ?? (action === "approve" ? c.events.at(-1)?.proposedDueAt : undefined) ?? c.dueAt;
       const prompt = [
         `${say(es, en)}.`,
-        `${who} · ${c.subject}`,
+        `${who} · ${c.subject}${agreedAlternative(c, say)}`,
         detailText,
         when ? format(when, say) : null,
         say("¿Lo confirmas?", "Do you confirm?"),

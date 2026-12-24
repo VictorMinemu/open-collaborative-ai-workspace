@@ -59,6 +59,7 @@ import {
   WORK_SESSION_UPLOAD_TOOL,
   withTurnScopedTools,
 } from "./turn-scoped-tools.js";
+import { briefGuidance, workGuidance } from "./work-guidance.js";
 import {
   WORK_SESSION_STATUS_LABELS,
   WORK_ZONE_MODE_LABELS,
@@ -1313,16 +1314,34 @@ export function mapMention(
       ...(h.timestamp !== undefined ? { timestamp: h.timestamp } : {}),
       messageId: h.id,
     })),
-    personaPrompt: buildPersonaPrompt(
-      bot ?? { displayName: event.agent.displayName, handle: event.agent.handle, instructions: "" },
-      {
-        direct,
-        aiChat,
-        tasks: taskGuidanceFor(turn, allowedTools, opts.taskTurn === true, chainHuman?.id ?? author.id),
-        hr: allowedTools.some((t) => t.startsWith(HR_TOOL_PREFIX)),
-        allowedTools,
-      },
-    ),
+    personaPrompt: [
+      buildPersonaPrompt(
+        bot ?? { displayName: event.agent.displayName, handle: event.agent.handle, instructions: "" },
+        {
+          direct,
+          aiChat,
+          tasks: taskGuidanceFor(turn, allowedTools, opts.taskTurn === true, chainHuman?.id ?? author.id),
+          hr: allowedTools.some((t) => t.startsWith(HR_TOOL_PREFIX)),
+          allowedTools,
+        },
+      ),
+      agentChat && event.caseBrief
+        ? briefGuidance(event.caseBrief.subject, event.caseBrief.state)
+        : direct &&
+            turn.privateBotChat &&
+            author.kind === "user" &&
+            !event.origin &&
+            !opts.taskTurn &&
+            !turn.task &&
+            !turn.tainted &&
+            !event.aboutFile &&
+            !event.aboutContext &&
+            !event.answersQuestion
+          ? workGuidance(event.message.text)
+          : null,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     turn,
     agentTools,
     // 07.7 (D-13): a question delivery is an unattended hop turn: never a browser tool (the API never offers one).

@@ -23,14 +23,19 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
+import { useAssistance } from "./assistance";
 import { answer } from "./dialogue";
 import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
 import { attention, finished, intentFor } from "./model";
 import { detail } from "./people";
+import { scheduleRisk } from "./signals";
+import { reviewSuggestion, type SuggestionTurn } from "./suggestions";
 
 export type DeskHandle = { send: (text: string) => boolean };
 type Props = {
   embedded?: boolean;
+  tail?: readonly SuggestionTurn[];
+  conversationId?: string;
   createPersonal?: () => void;
   unavailable?: string;
   agent?: Pick<PersonalAgent, "name" | "id" | "avatarUrl" | "status">;
@@ -63,6 +68,8 @@ export function Today(props: Props) {
 }
 function Desk({
   embedded,
+  tail,
+  conversationId,
   createPersonal,
   unavailable,
   agent,
@@ -82,8 +89,10 @@ function Desk({
   );
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const consumed = useRef<string | null>(null);
   const previous = useRef<Reply | undefined>(undefined);
   const end = useRef<HTMLDivElement>(null);
+  const inputBar = useRef<HTMLDivElement>(null);
   const pref = `ocw.warningHours/${scope}`;
   const [hours, setHours] = useState(() => readHours(pref));
   const permitted = usePermissionCheck();
@@ -147,7 +156,17 @@ function Desk({
   const open = all.filter((c) => !finished(c)).sort((a, b) => priority(a) - priority(b));
   const firstItem = requested ? unique.get(requested) : open[0];
   const say = language(spanish);
+  const { assistance, panel } = useAssistance(
+    scope,
+    viewer,
+    active,
+    can && !embedded && !inbox.isError,
+    write,
+    all,
+    say,
+  );
   const context: Context = {
+    ...(!embedded && can && !inbox.isError ? { assistance } : {}),
     say,
     viewer,
     people,
@@ -177,6 +196,9 @@ function Desk({
       void qc.invalidateQueries({ queryKey: hrKeys.all });
       void qc.invalidateQueries({ queryKey: ["approvals"] });
     },
+    refreshTemplates: () => {
+      void qc.invalidateQueries({ queryKey: ["record-templates"] });
+    },
     refreshWork: () => {
       void qc.invalidateQueries({ queryKey: ["background"] });
       void qc.invalidateQueries({ queryKey: ["automations"] });
@@ -185,7 +207,11 @@ function Desk({
   const initial = firstItem ? detail(context, firstItem) : undefined;
 
   useEffect(() => {
-    if (lines.length || busy) end.current?.scrollIntoView({ block: "nearest" });
+    const last = end.current;
+    if (!last || !(lines.length || busy)) return;
+    // The standalone composer sticks inside the scroller and can cover the final receipt.
+    last.style.scrollMarginBottom = `${inputBar.current?.offsetHeight ?? 0}px`;
+    last.scrollIntoView({ block: "nearest" });
   }, [lines, busy]);
   const live = useRef(true);
   useEffect(() => {
@@ -200,18 +226,61 @@ function Desk({
       setLines([]);
     }
   }, [can, inbox.isError]);
+  // Some models return only the draft line. Make the next step and its effect explicit.
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    const last = tail?.at(-1);
+    const draft =
+      embedded && tail && conversationId && active && !requested && !lines.length
+        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
+        : null;
+    if (!draft || !last || draft.id === consumed.current) {
+      setHint(null);
+      return;
+    }
+    const local = language(inSpanish(draft.text, spanish));
+    setHint(
+      draft.clarify
+        ? local(
+            "El borrador puede cambiar tu intención. Dime a quién quieres avisar o qué trabajo quieres pedir.",
+            "The draft may change your intent. Tell me who to notify or what work to request.",
+          )
+        : last.body.includes("?")
+          ? null
+          : local(
+              "¿Quieres revisar la propuesta? Todavía no he hecho cambios.",
+              "Would you like to review the proposal? Nothing has changed yet.",
+            ),
+    );
+    const timer = setTimeout(
+      () => setHint(null),
+      Math.max(0, Date.parse(last.createdAt) + 300000 - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [active, conversationId, embedded, lines.length, requested, spanish, tail, viewer]);
   const send = (raw: string) => {
     if (pending.current) return true;
     const body = raw.trim();
-    const es = inSpanish(body, spanish);
+    const suggestion =
+      embedded && tail && conversationId && active && !previous.current && !requested
+        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
+        : null;
+    const offered = suggestion && consumed.current !== suggestion.id ? suggestion : null;
+    const review =
+      offered &&
+      /^(?:si|vale|adelante|revisa(?:lo|la)?|hazlo|envialo|prepara(?:lo|la)?|de acuerdo|yes|ok|go ahead|review it|send it|do it|confirmo)$/.test(
+        plain(body),
+      );
+    const es = inSpanish(body, offered ? inSpanish(offered.text, spanish) : spanish);
     const speak = language(es);
     // A linked brief has an explicit case. Never infer a target from the inbox in a general chat.
     const prior = previous.current ?? (embedded && !requested ? undefined : initial);
     if (
       embedded &&
       !prior &&
+      !offered &&
       !intentFor(body, []) &&
-      !/^(?:cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
+      !/^(?:aprende el proceso |guarda el proceso |actualiza el proceso |usa el proceso |learn the process |use the process |mis procesos|cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
         plain(requestBody(body)),
       )
     )
@@ -222,7 +291,25 @@ function Desk({
       result = {
         text: speak("Quita las credenciales antes de seguir.", "Remove credentials before continuing."),
       };
-    else if (
+    else if (offered && review) {
+      consumed.current = offered.id;
+      result = offered.clarify
+        ? {
+            text: speak(
+              "La propuesta podría cambiar lo que pediste. No he hecho nada. ¿Quieres solo avisar, pedir trabajo o dejarlo aquí? Dime a quién y con qué mensaje.",
+              "That proposal could change your intent. Nothing happened. Should I just notify someone, ask for help or stop here? Tell me who and what to say.",
+            ),
+          }
+        : (answer(scoped, offered.text, undefined) ?? {
+            text: speak(
+              "No he podido preparar esa propuesta. No he hecho cambios.",
+              "I couldn’t prepare this proposal. Nothing changed.",
+            ),
+          });
+    } else if (offered && /^(no|cancela|cancel|descartalo|never mind)$/.test(plain(body))) {
+      consumed.current = offered.id;
+      result = { text: speak("Descartada. No he hecho cambios.", "Discarded. Nothing changed.") };
+    } else if (
       createPersonal &&
       !prior?.next &&
       (/^(?:(?:quiero )?crea(?:r|me)? (?:mi|un) agente(?: personal)?|activa mi agente|create (?:my|a) (?:personal )?agent|set up my agent|crealo|create it)$/.test(
@@ -311,7 +398,11 @@ function Desk({
     return true;
   };
   useImperativeHandle(handle, () => ({ send }));
-  if (embedded && !lines.length) return null;
+  const constraint =
+    firstItem && firstItem.kind === "request" && !finished(firstItem)
+      ? scheduleRisk(firstItem.subject, say)
+      : null;
+  if (embedded && !lines.length && !constraint && !hint) return null;
   const risk = firstItem ? status(firstItem) : null;
   return (
     <>
@@ -323,6 +414,20 @@ function Desk({
         }
         data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
       >
+        {hint && !lines.length && (
+          <p className="text-sm leading-relaxed" role="status">
+            {hint}
+          </p>
+        )}
+        {constraint && (
+          <p
+            role="status"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200"
+          >
+            <strong className="block">{say("Comprueba las fechas", "Check the dates")}</strong>
+            {constraint}
+          </p>
+        )}
         {!embedded && (
           <div className="flex min-w-0 flex-col items-start gap-4">
             {agent && (
@@ -382,6 +487,7 @@ function Desk({
                   {say("¿Qué quieres resolver hoy?", "What would you like to get done today?")}
                 </p>
               ) : null}
+              {panel}
               {approvals > 0 && (
                 <Link
                   href="/agent/approvals"
@@ -418,7 +524,7 @@ function Desk({
         </div>
       </div>
       {!handle && (
-        <div className="sticky bottom-0 mx-auto w-full max-w-3xl bg-background p-4">
+        <div ref={inputBar} className="sticky bottom-0 mx-auto w-full max-w-3xl bg-background p-4">
           <Composer
             privateAgent
             mentions={false}

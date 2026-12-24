@@ -74,7 +74,12 @@ it("allows only a participant to prepare the exact revision in an isolated priva
     }) as Promise<Res>;
   expect((await prepare(other.id)).status).toBe(404);
   expect((await prepare(mine.id, 2)).status).toBe(409);
-  const chat = await ok(prepare(mine.id));
+  const [chat, retry] = await Promise.all([ok(prepare(mine.id)), ok(prepare(mine.id))]);
+  expect(retry.chat.id).toBe(chat.chat.id);
+  expect(retry.message.id).toBe(chat.message.id);
+  const privateChat = `/api/v1/agent-chats/${chat.chat.id}`;
+  expect((await s.sam.request("GET", privateChat)).status).toBe(200);
+  expect((await s.victor.request("GET", privateChat)).status).toBe(404);
   const rows = await s.su.query(
     "select payload from app.stream_events where type='agent.mention.v1' and payload->'message'->>'id'=$1",
     [chat.message.id],

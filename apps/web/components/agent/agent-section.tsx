@@ -349,7 +349,16 @@ function AgentChatColumn({
       key={chatId}
       conversationId={chatId}
       workDialogue={{
-        content: <Today embedded agent={agent} handle={desk} onBusy={setWorking} />,
+        content: (tail) => (
+          <Today
+            embedded
+            tail={tail}
+            conversationId={chatId}
+            agent={agent}
+            handle={desk}
+            onBusy={setWorking}
+          />
+        ),
         busy: working,
         send: (body) => desk.current?.send(body) ?? false,
       }}

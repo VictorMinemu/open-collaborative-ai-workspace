@@ -3976,6 +3976,18 @@ The primary interaction is language. A person can describe an outcome, correct t
 
 A failed, stale or unauthorized operation never produces a success receipt. Both participants can re-read a request after reconnecting. Review counts, historical comparisons and suggested coverage must describe their visible sample. A new audience receives only newly reviewed text. See [ADR 0119](../adr/0119-agent-first-coordination.md).
 
+### 117. From a reported problem to a checked result
+
+A person can describe a problem in their private agent chat. A supported draft from the personal agent can open a review after the person asks for it. Show the intended colleague, wording, proposed deadline and whether the communication is informational or requests work. Only a subsequent human confirmation may send the reviewed request. A draft is not an acceptance. An approved counteroffer must remain visible to both participants until the result has been checked.
+
+A recipient may explicitly enable private preparation for up to three new requests over 30 minutes on the open home view. Explain the model usage, scope and stop command. Skip notices. A manual and automatic open for the same owner, agent and request revision must share a single brief. Keep the recipient’s prior corrections and conflicting commitments in the recipient’s view. The brief uses the restricted case projection and cannot change the shared record.
+
+A person can ask their agent to watch a topic in accessible channel posts, cards and channel files while the home view is open. Link each match to its source, qualify likely problems and distinguish a failed search from an empty result. An explicit delivery and installation pair can yield a conditional warning even when model advice conflicts with the dates. No private source is silently forwarded.
+
+An authorized manager may teach and revise a workspace procedure in conversation. Preview the proposed wording and audience before publication. A colleague can ask to reuse a published version, select a recipient, correct the wording and confirm the request. Stop if the template changed on recheck. Publication itself assigns no work. A procedure is a reusable instruction for a reviewed request. It grants no new permission to perform the underlying operation.
+
+See [ADR 0120](../adr/0120-reviewed-agent-proposals.md).
+
 ---
 
 **End of PRD v1.0.**

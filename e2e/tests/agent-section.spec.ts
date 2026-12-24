@@ -503,8 +503,38 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     await page.goto(`${BASE_URL}/agent`);
     const empty = page.getByTestId("agent-empty");
     await expect(empty).toHaveAttribute("data-case", "create");
-    await expect(empty).toContainText("I can create one");
+    await expect(empty).toContainText(
+      /Would you like me to set one up|I can also set up your personal agent/,
+    );
     await reviewScreen(page, "0723-agent-empty");
+    const composer = page.getByTestId("composer");
+    // Scroll a long conversation on the narrowest supported layout before the first agent exists.
+    const previousViewport = page.viewportSize();
+    await page.setViewportSize({ width: 360, height: 760 });
+    for (let n = 0; n < 4; n++) {
+      await composer.fill("Create my agent");
+      await composer.press("Enter");
+      const preview = empty
+        .getByRole("log")
+        .getByText(/Shall I create it/)
+        .nth(n);
+      await expect(preview).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [reply, field] = await Promise.all([preview.boundingBox(), composer.boundingBox()]);
+          return !!reply && !!field && reply.y + reply.height <= field.y;
+        })
+        .toBe(true);
+      await composer.fill("Cancel");
+      await composer.press("Enter");
+      await expect(
+        empty
+          .getByRole("log")
+          .getByText(/discarded the proposal/)
+          .nth(n),
+      ).toBeVisible();
+    }
+    if (previousViewport) await page.setViewportSize(previousViewport);
     await page.getByTestId("composer").fill("Create my agent");
     await page.getByTestId("composer").press("Enter");
     await expect(empty).toContainText("Shall I create it?");

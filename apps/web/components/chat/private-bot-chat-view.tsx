@@ -165,7 +165,7 @@ export function CompactPendingNote() {
 }
 
 interface WorkDialogue {
-  content: ReactNode;
+  content: (tail: readonly Message[]) => ReactNode;
   busy: boolean;
   send: (text: string) => boolean;
 }
@@ -788,7 +788,11 @@ export function DirectChatBody({
               ) : (
                 <>
                   {composerNote}
-                  {workDialogue?.content}
+                  {workDialogue?.content(
+                    !detached && !lost && !messages.isError && !queue.count && !queue.view?.runningEventId
+                      ? (messages.data?.messages ?? [])
+                      : [],
+                  )}
                   {compacting.pending ? <CompactPendingNote /> : null}
                   {queueEnabled ? (
                     <BotQueueLine

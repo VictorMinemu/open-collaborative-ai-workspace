@@ -3684,3 +3684,45 @@ The personal agent is the first signed-in page. The ordinary composer handles co
 **Plans**: 1 plan
 
 - [x] 18-01-PLAN.md — Sector onboarding
+
+## Assisted operations
+
+### Phase 19: Natural language in personal chats
+
+**Goal**: Turn an indirect request into an editable proposal through the existing private agent. Only the user can start a separate review.
+
+**Plans**: 1 plan
+
+- [x] 19-01-PLAN.md — Natural language in personal chats
+
+### Phase 20: Private preparation before a decision
+
+**Goal**: Prepare a private reply from overlapping commitments, previous corrections and alternatives for the recipient. Keep commitments and follow-up decisions with the people.
+
+**Plans**: 1 plan
+
+- [x] 20-01-PLAN.md — Private preparation before a decision
+
+### Phase 21: Proactive evidence from permitted sources
+
+**Goal**: Surface risks from authorized sources and current commitments, including source attribution and uncertainty. Keep evidence separate from outgoing drafts.
+
+**Plans**: 1 plan
+
+- [x] 21-01-PLAN.md — Proactive evidence from permitted sources
+
+### Phase 22: Processes taught in conversation
+
+**Goal**: Teach, revise and reuse organization-wide procedures with the template service and its version check. Preview the scope before publishing.
+
+**Plans**: 1 plan
+
+- [x] 22-01-PLAN.md — Processes taught in conversation
+
+### Phase 23: Cross-device and staging acceptance
+
+**Goal**: Exercise natural work from My Alter using synthetic identities and an offline model. Retain personal, human and general chat boundaries.
+
+**Plans**: 1 plan
+
+- [ ] 23-01-PLAN.md — Cross-device and staging acceptance. [Local pilot and open release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { answer } from "./dialogue";
 import { type Context, language, type Reply } from "./language";
+import { detail } from "./people";
 
 const person = (displayName: string): Member => ({
   userId: crypto.randomUUID(),
@@ -202,4 +203,82 @@ describe("spoken requests", () => {
     await say("No, déjalo", preview);
     expect(post).not.toHaveBeenCalled();
   });
+});
+
+describe("company playbooks", () => {
+  it("requires a manager and an explicit review before publishing a reusable process", async () => {
+    const get = vi.spyOn(api, "get").mockResolvedValue({ canManage: false, templates: [] });
+    const post = vi.spyOn(api, "post");
+    const text = "Aprende el proceso de montaje: confirma el material y adjunta el albarán";
+    expect((await say(text)).text).toContain("permiso");
+    get.mockResolvedValue({ canManage: true, templates: [] });
+    const draft = await say(text);
+    expect(draft.text).toContain("Toda la empresa podrá verlo");
+    expect(post).not.toHaveBeenCalled();
+    post.mockResolvedValue({ name: "Montaje", version: 1 });
+    await say("Publícalo", draft);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(
+      "/api/v1/record-templates",
+      expect.objectContaining({ body: expect.objectContaining({ unitId: null }) }),
+    );
+  });
+  it("reuses an approved procedure as data and checks its version before sending", async () => {
+    const row = {
+      name: "OCW · montaje",
+      description: "Confirma el material",
+      id: crypto.randomUUID(),
+      version: 1,
+      unitId: null,
+    };
+    const get = vi.spyOn(api, "get").mockResolvedValue({ canManage: false, templates: [row] });
+    const post = vi.spyOn(api, "post");
+    const prompt = await say("Usa el proceso de montaje");
+    const review = await say("Nacho", prompt);
+    expect(review.text).toContain(row.description);
+    get.mockResolvedValue({ canManage: false, templates: [{ ...row, version: 2 }] });
+    expect((await say("Envíalo", review)).text).toContain("cambiado");
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+it("limits private preparation and source checks to confirmed, reversible choices", async () => {
+  const assistance = { prepare: vi.fn(), watch: vi.fn() };
+  const desk = { ...ctx, assistance };
+  const opt = await answer(desk, "Prepárame automáticamente los próximos encargos", undefined);
+  expect(opt?.text).toContain("30 minutos");
+  expect(assistance.prepare).not.toHaveBeenCalled();
+  await answer(desk, "Cancela", opt);
+  expect(assistance.prepare).not.toHaveBeenCalled();
+  const fresh = await answer(desk, "Prepárame los próximos encargos", undefined);
+  await answer(desk, "Sí", fresh);
+  await answer(desk, "Sí", fresh);
+  expect(assistance.prepare.mock.calls).toEqual([[true]]);
+  await answer(desk, "Deja de preparar mis encargos", undefined);
+  expect(assistance.prepare).toHaveBeenLastCalledWith(false);
+  const watch = await answer(desk, "Vigila en mis fuentes suministro", undefined);
+  expect(assistance.watch).not.toHaveBeenCalled();
+  await answer(desk, "Sí", watch);
+  await answer(desk, "Deja de vigilar", undefined);
+  expect(assistance.watch.mock.calls).toEqual([["suministro"], [null]]);
+});
+
+it("keeps the agreed alternative in view for both participants up to verification", () => {
+  const note = "Comprobar si se puede adelantar el transporte sin coste";
+  const first = { action: "counter" as const, actorId: me.userId, at: item.createdAt, note };
+  const approved = { action: "approve" as const, actorId: nacho.userId, at: item.createdAt, note: "" };
+  const accepted = { ...item, state: "accepted" as const, events: [first, approved] };
+  const sender = { ...ctx, viewer: nacho.userId };
+  expect(detail(ctx, accepted).text).toContain(note);
+  expect(detail(sender, accepted).text).toContain(note);
+  const submitted = {
+    ...accepted,
+    state: "submitted" as const,
+    events: [...accepted.events, { ...first, action: "submit" as const, note: "Albarán 491" }],
+  };
+  expect(detail(sender, submitted).text).toContain(note);
+  expect(detail(sender, submitted).text).toContain("491");
+  expect(
+    detail(ctx, { ...item, state: "declined", events: [first, { ...approved, action: "decline" }] }).text,
+  ).not.toContain(note);
 });

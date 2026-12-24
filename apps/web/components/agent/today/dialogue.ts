@@ -2,7 +2,9 @@ import { type Context, cancel, plain, type Reply, requestBody } from "./language
 import { leave, reviews } from "./leave";
 import { finished, intentFor } from "./model";
 import { decision, detail, handoff, overview } from "./people";
+import { procedureCommand } from "./procedures";
 import { processRequest } from "./processes";
+import { assistanceCommand } from "./signals";
 
 export function answer(
   ctx: Context,
@@ -52,7 +54,7 @@ export function answer(
   }
   const request = intentFor(body, ctx.people);
   if (request) return request.kind === "vacation" ? leave(ctx, request) : handoff(ctx, request);
-  const process = processRequest(ctx, body);
+  const process = assistanceCommand(ctx, body) ?? procedureCommand(ctx, body) ?? processRequest(ctx, body);
   if (process) return process;
   if (focus) {
     if (

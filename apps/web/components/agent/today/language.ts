@@ -35,6 +35,7 @@ export type Reply = {
   related?: CoordinationCase;
 };
 export type Context = {
+  assistance?: import("./signals").Assistance;
   say: Say;
   viewer: string;
   items: CoordinationCase[];
@@ -49,6 +50,8 @@ export type Context = {
   prepare: (item: CoordinationCase) => Promise<void>;
   refreshHr: () => void;
   refreshWork: () => void;
+  refreshTemplates?: () => void;
+  checkProcedure?: () => Promise<Reply | undefined>;
 };
 export const cancel = (s: string) =>
   /^(?:no|no,? (?:gracias|dejalo|olvidalo|cancelalo)|cancel(?:a|ar|alo)?|dejalo|olvidalo|descarta(?:lo)?|never mind|stop|descartar|para)$/.test(

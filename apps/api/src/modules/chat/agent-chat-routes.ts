@@ -151,7 +151,10 @@ export function registerAgentChatRoutes(
           if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
 
           assertSafeChatText(req.body.body);
-          const { conversationId } = await createAgentChat(tx, deps, {
+          // Per-owner agent keys serialize a manual open racing an opted-in preparation.
+          const ref = req.body.caseRef;
+          const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
+            ...(ref ? { openKey: `coordination:${ref.id.toLowerCase()}:${ref.version}`, tainted: true } : {}),
             agentId: bot.id,
             ownerUserId: me,
             title: heuristicChatTitle(req.body.body),
@@ -164,7 +167,6 @@ export function registerAgentChatRoutes(
             notFoundMessage: "Conversation not found",
           });
           let brief: CoordinationBrief | undefined;
-          const ref = req.body.caseRef;
           if (ref) {
             await perms.assertCan(req, tx, "member.read");
             await perms.assertCan(req, tx, "channel.read");
@@ -189,15 +191,24 @@ export function registerAgentChatRoutes(
                   : e.note,
               })),
             });
-            await core.audit.record(tx, {
-              action: "coordination.prepare",
-              resourceType: "coordination_case",
-              resourceId: item.id,
-              agentId: bot.id,
-              metadata: { version: item.version, conversationId },
-            });
+            if (fresh)
+              await core.audit.record(tx, {
+                action: "coordination.prepare",
+                resourceType: "coordination_case",
+                resourceId: item.id,
+                agentId: bot.id,
+                metadata: { version: item.version, conversationId },
+              });
           }
-          const message = await postHumanMessageIn(req, tx, conv, facts, req.body, file, brief);
+          const message = await postHumanMessageIn(
+            req,
+            tx,
+            conv,
+            facts,
+            ref ? { ...req.body, clientMessageId: conversationId } : req.body,
+            file,
+            brief,
+          );
           const row = await agentChatOf(tx, conversationId);
           if (!row) throw new Error("agent chat vanished during its creation");
           // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the
