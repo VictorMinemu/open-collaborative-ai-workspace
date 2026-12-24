@@ -133,6 +133,7 @@ export function MessageActions({
   const react = actions.onReact;
   const more: Array<{ key: string; node: ReactNode }> = [];
   for (const [key, label, fn] of referenceOptions(actions)) {
+    if (compact && key === "copy-text") continue;
     if (fn)
       more.push({
         key,
@@ -224,6 +225,19 @@ export function MessageActions({
       )}
     >
       {messageTime}
+      {compact && actions.onCopyText ? (
+        <Tooltip content="Copy text">
+          <button
+            type="button"
+            aria-label="Copy text"
+            data-testid="copy-text"
+            onClick={actions.onCopyText}
+            className={toolbarButton}
+          >
+            <Copy className="size-[15px]" />
+          </button>
+        </Tooltip>
+      ) : null}
       {react ? (
         <>
           {QUICK_REACTIONS.map((emoji) => (

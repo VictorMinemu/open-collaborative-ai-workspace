@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { FixedEntries } from "./fixed-entries";
 
 it("retains stable entry identifiers and a visible name under narrow reflow", () => {
-  const labels = ["Meetings", "Your usage", "Approvals", "Jobs", "Docs"];
+  const labels = ["Meetings", "Your usage", "Pending", "Jobs", "Docs"];
   const html = renderToStaticMarkup(
     <FixedEntries
       entries={labels.map((label, key) => ({

@@ -5,7 +5,7 @@ export async function expectAgentShortcuts(page: Page, agentId: string) {
   const shortcuts = page.getByTestId("agent-fixed-entries");
   const selected = `/agent/${agentId}`;
   const expected = [
-    ["approvals", /^Approvals/, "/agent/approvals"],
+    ["approvals", /^Pending/, "/agent/approvals"],
     ["files", /^Docs$/, `${selected}/files`],
     ["scheduled", /^Jobs$/, `${selected}/scheduled`],
     ["meetings", /^Meetings$/, "/agent/meetings"],

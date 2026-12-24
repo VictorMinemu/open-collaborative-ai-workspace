@@ -67,7 +67,7 @@ import {
   MessageActions,
 } from "./message-actions";
 import { ResearchReport } from "./message-card";
-import { BotBadge, PrincipalAvatar, PrivateAgentAvatar } from "./principal-avatar";
+import { BotBadge, PrincipalAvatar } from "./principal-avatar";
 import { QueueStrip } from "./queue-strip";
 import { QuotePreview, type QuoteSubmission } from "./quote-preview";
 import { ReactionBar } from "./reactions";
@@ -367,36 +367,8 @@ const agentProse = "text-[15px] leading-[1.65] tracking-[-0.006em] [&>div>p:not(
 /** Identical geometry while sending, after acknowledgement and on retry. */
 function promptClass(quick: boolean) {
   return cn(
-    "ml-auto min-w-0 max-w-[min(88%,40rem)] rounded-[20px] rounded-br-md bg-primary/[0.075] px-4 py-2.5 wrap-anywhere ring-1 ring-inset ring-primary/[0.06] dark:bg-primary/20 dark:ring-primary/15",
+    "ml-auto min-w-0 max-w-[min(88%,40rem)] rounded-[18px] rounded-br-md bg-primary/[0.075] px-4 py-2.5 wrap-anywhere dark:bg-primary/20",
     quick && "rounded-xl px-3 py-2 [&_p]:text-[13px]",
-  );
-}
-
-function AgentAuthor({
-  name,
-  avatarUrl,
-  id,
-  live = false,
-  children,
-}: {
-  name: string;
-  avatarUrl: string | null | undefined;
-  id: string | null;
-  live?: boolean;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="mb-1 flex min-h-7 min-w-0 items-center gap-2 @[30rem]/thread:-ml-10 @[30rem]/thread:gap-3">
-      <PrivateAgentAvatar name={name} avatarUrl={avatarUrl} seed={id} className="size-7" />
-      <span
-        data-testid={live ? "message-author-live" : "message-author"}
-        className="truncate font-semibold text-[15px] tracking-tight"
-        title={name}
-      >
-        {name}
-      </span>
-      {children}
-    </div>
   );
 }
 
@@ -551,7 +523,6 @@ const MessageRow = memo(function MessageRow({
     }
   };
   const actionable = hasMessageActions(actions) && !editing;
-  const inAuthor = reply && !continuation && !deleted;
   const privateToolbar = !!timestamp && actionable;
   const touchActions = actionable ? (
     <button
@@ -561,7 +532,7 @@ const MessageRow = memo(function MessageRow({
       className={cn(
         "hidden size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:ring-2 [@media(hover:none)]:flex",
         outgoing && "order-first ml-auto",
-        inAuthor && "-my-2 -mr-2 ml-auto",
+        reply && "-ml-2",
       )}
       onClick={() => {
         setSheetUsed(true);
@@ -678,7 +649,6 @@ const MessageRow = memo(function MessageRow({
       <div
         className={cn(
           outgoing ? promptClass(quick) : "min-w-0 flex-1",
-          reply && "@[30rem]/thread:pl-10",
           outgoing && actionable && "[@media(hover:none)]:ml-0",
           outgoing && editing && "w-full",
         )}
@@ -686,7 +656,7 @@ const MessageRow = memo(function MessageRow({
       >
         {timestamp ? (
           <span className="sr-only">
-            {outgoing ? "You, " : null}
+            {outgoing ? "You, " : "Assistant, "}
             <time dateTime={message.createdAt}>{timestamp}</time>
           </span>
         ) : null}
@@ -707,11 +677,7 @@ const MessageRow = memo(function MessageRow({
             ) : null}
           </div>
         ) : null}
-        {outgoing || continuation || deleted ? null : reply ? (
-          <AgentAuthor name={author.displayName} avatarUrl={author.avatarUrl} id={author.id}>
-            {touchActions}
-          </AgentAuthor>
-        ) : (
+        {outgoing || reply || continuation || deleted ? null : (
           <div className="flex items-baseline gap-1.5">
             <span className="truncate font-semibold text-[14.5px] leading-6" data-testid="message-author">
               {author.displayName}
@@ -804,6 +770,7 @@ const MessageRow = memo(function MessageRow({
         ) : message.card ? (
           // An Agent Card (06-15): the body is its summary, given to screen readers by the card (never twice).
           <AgentCardView
+            privateConversationId={reply ? message.conversationId : undefined}
             workMessage={message}
             messageId={message.id}
             card={message.card}
@@ -861,18 +828,25 @@ const MessageRow = memo(function MessageRow({
         {editing || privateAgent ? null : (
           <ReactionBar message={message} meId={meId} canReact={reactable} onToggle={react} />
         )}
+        {reply && actionable ? (
+          <div className="hidden items-center gap-1 [@media(hover:none)]:flex">
+            {touchActions}
+            <time
+              aria-hidden
+              dateTime={message.createdAt}
+              className="text-[11px] text-muted-foreground tabular-nums"
+            >
+              {formatTime(message.createdAt)}
+            </time>
+          </div>
+        ) : null}
         {showThreadSummary && onOpenThread ? (
           <ThreadSummary message={message} typers={typers} onOpen={() => onOpenThread(message.id)} />
         ) : null}
       </div>
-      {!inAuthor && touchActions}
+      {!reply && touchActions}
       {privateToolbar ? (
-        <div
-          className={cn(
-            "flex min-w-0 [@media(hover:none)]:hidden",
-            outgoing ? "justify-end" : "@[30rem]/thread:pl-10",
-          )}
-        >
+        <div className={cn("flex min-w-0 [@media(hover:none)]:hidden", outgoing && "justify-end")}>
           <MessageActions
             actions={actions}
             quick={quick}
@@ -897,7 +871,7 @@ const MessageRow = memo(function MessageRow({
           heading={
             timestamp ? (
               <>
-                {outgoing ? "You" : author.displayName}
+                {outgoing ? "You" : "Assistant"}
                 <time
                   dateTime={message.createdAt}
                   className="mt-1 block font-normal text-muted-foreground text-xs"
@@ -966,7 +940,7 @@ function LiveActivityRowView({
     <div
       data-testid="bot-activity-row"
       data-agent-id={row.agentId}
-      className="mt-2 flex gap-3 px-4 py-1 pt-1.5 sm:px-5"
+      className={cn("flex gap-3 px-4 py-1 sm:px-5", continuation ? "mt-0" : "mt-2 pt-1.5")}
     >
       {privateAgent ? null : (
         <div className="w-9 shrink-0">
@@ -979,12 +953,8 @@ function LiveActivityRowView({
           />
         </div>
       )}
-      <div className={cn("min-w-0 flex-1", privateAgent && "@[30rem]/thread:pl-10")}>
-        {privateAgent ? (
-          continuation ? null : (
-            <AgentAuthor name={row.name} avatarUrl={row.avatarUrl} id={row.agentId} live />
-          )
-        ) : (
+      <div className="min-w-0 flex-1">
+        {privateAgent ? null : (
           <div className="flex items-baseline gap-1.5">
             <span
               data-testid="message-author-live"
@@ -1002,7 +972,7 @@ function LiveActivityRowView({
           </div>
         )}
         <BotActivityLive
-          authorVisible={privateAgent}
+          compact={privateAgent}
           startedAt={row.startedAt}
           bot={row.name}
           phrase={row.phrase}
@@ -1423,7 +1393,7 @@ export function MessageList({
   }
   return (
     <div
-      className={cn("flex flex-col pb-2", privateAgent && "@container/thread mx-auto w-full max-w-3xl pb-5")}
+      className={cn("flex flex-col pb-2", privateAgent && "mx-auto w-full max-w-3xl pb-3")}
       data-testid="message-list"
     >
       {intro}

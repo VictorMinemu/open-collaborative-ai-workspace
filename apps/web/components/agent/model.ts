@@ -240,18 +240,18 @@ const dayMonthYearFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month
 const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /**
- * A row's time (UI-SPEC § 4.3), in the viewer's local time with the list's group boundaries: since local midnight the
+ * A row's time (UI-SPEC § 4.3), in the viewer's local time with the list's group boundaries: under a named day show the
  * clock time ("8:00 AM", the message list's format), the seven days before it the short weekday ("Mon"), older dates
  * "12 Nov", another year "12 Nov 2025". `full` is the tooltip and the accessible text.
  */
-export function rowTime(iso: string, now: number): { short: string; full: string } {
+export function rowTime(iso: string, now: number, dayHeading = false): { short: string; full: string } {
   const at = new Date(iso);
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const week = new Date(today);
   week.setDate(week.getDate() - 7);
   const full = fullFmt.format(at);
-  if (at.getTime() >= today.getTime()) return { short: timeFmt.format(at), full };
+  if (dayHeading || at.getTime() >= today.getTime()) return { short: timeFmt.format(at), full };
   if (at.getTime() >= week.getTime()) return { short: weekdayFmt.format(at), full };
   if (at.getFullYear() === today.getFullYear()) return { short: dayMonthFmt.format(at), full };
   return { short: dayMonthYearFmt.format(at), full };

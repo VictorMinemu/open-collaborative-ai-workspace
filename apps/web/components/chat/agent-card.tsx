@@ -47,6 +47,7 @@ import {
   type LucideIcon,
   MessageCircleQuestionMark,
   Package,
+  PencilLine,
   Play,
   Plug,
   PlugZap,
@@ -139,6 +140,7 @@ import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
 import { MiniAppCard } from "./mini-app-card";
+import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { ProjectCard, projectPill } from "./project-card";
 import { QuestionCard, questionPillOf, useAskedViewer } from "./question-card";
@@ -1404,6 +1406,8 @@ const BROWSER_DONE: Record<NonNullable<AgentCardApprovalLink["browser"]>["action
 };
 
 function ToolCallCard({
+  privateChat,
+  mail,
   messageId,
   card,
   link,
@@ -1413,7 +1417,11 @@ function ToolCallCard({
   card: AgentCard;
   link: AgentCardApprovalLink;
   bot: string;
+  privateChat: boolean;
+  mail: MailPreview | null;
 }) {
+  const [editing, setEditing] = useState(false);
+  const editRef = useRef<HTMLButtonElement>(null);
   const me = useMe({ enabled: false }).data?.user.id ?? null;
   const now = useNow(link.status === "approved" ? link.useBy : link.expiresAt);
   const after = useFocusAfterDecision(!!card.decision);
@@ -1482,6 +1490,9 @@ function ToolCallCard({
     </dl>
   ) : null;
   const tool = fieldOf(card, "Tool") ?? "it";
+  const canEdit = mail?.editable && decider && !gone && !hidden && !masked;
+  const mailReview = mail && decider && !progress && showOpen && openTarget;
+  const editorOpen = canEdit && editing;
 
   const stateLine = (() => {
     switch (link.status) {
@@ -1527,7 +1538,24 @@ function ToolCallCard({
   return (
     <>
       <div className="grid gap-3 px-3.5 pb-3.5">
-        {display === "summary" ? (
+        {mail ? (
+          <div className="grid min-w-0 gap-2.5">
+            {actionFields.length > 2 ? (
+              <ToolFieldList fields={actionFields.slice(2)} section="action" />
+            ) : null}
+            {accountFact}
+            {pending || link.status === "failed" ? (
+              <MailFields fields={valueFields} editing={editorOpen} />
+            ) : (
+              <details>
+                <summary className="cursor-pointer text-sm font-medium">View email</summary>
+                <div className="pt-3">
+                  <MailFields fields={valueFields} />
+                </div>
+              </details>
+            )}
+          </div>
+        ) : display === "summary" ? (
           <>
             <ToolFieldList fields={actionFields} section="action" inline />
             {accountFact}
@@ -1541,7 +1569,15 @@ function ToolCallCard({
             </div>
             {valueFields.length > 0 ? (
               <div className="grid gap-2 border-t pt-3">
-                <SectionLabel>{browser ? `What ${bot} will type` : `What ${bot} will send`}</SectionLabel>
+                <SectionLabel>
+                  {privateChat
+                    ? browser
+                      ? "Text to enter"
+                      : "What will be sent"
+                    : browser
+                      ? `What ${bot} will type`
+                      : `What ${bot} will send`}
+                </SectionLabel>
                 <ToolFieldList fields={valueFields} section="value" />
               </div>
             ) : null}
@@ -1562,14 +1598,25 @@ function ToolCallCard({
           </CardLine>
         ) : null}
         {pending && display !== "summary" && (mayDecide || !known) ? (
-          <CardLine testId="agent-card-timer" icon={browser ? Timer : Clock}>
-            {browser
-              ? "Runs once, while the page is open"
-              : display === "review_only"
-                ? "Runs once"
-                : "Runs once, with exactly these values"}
-            {expires ? <> · {expires}</> : null}
-          </CardLine>
+          <div className="flex flex-wrap items-center justify-between gap-x-2">
+            <CardLine testId="agent-card-timer" icon={browser ? Timer : Clock}>
+              {browser
+                ? "Runs once, while the page is open"
+                : mail || display === "review_only"
+                  ? "Runs once"
+                  : "Runs once, with exactly these values"}
+              {expires ? <> · {expires}</> : null}
+            </CardLine>
+            {mailReview && !editorOpen ? (
+              <Link
+                href={mailReview}
+                data-testid="agent-card-open"
+                className="inline-flex min-h-8 items-center gap-1 rounded-sm text-xs font-medium text-primary hover:underline focus-visible:ring-2 max-lg:min-h-11"
+              >
+                Review <ArrowRight className="size-3.5" aria-hidden />
+              </Link>
+            ) : null}
+          </div>
         ) : null}
         {pending && known && !mayDecide && display !== "summary" ? (
           <CardLine testId="agent-card-waiting" icon={Hourglass}>
@@ -1595,7 +1642,23 @@ function ToolCallCard({
           </CardLine>
         ) : null}
       </div>
-      {showOpen || decider || card.decision ? (
+      {editorOpen && mail ? (
+        <div className="px-3.5 pb-3.5">
+          <PrivateMailEditor
+            mail={mail}
+            link={link}
+            messageId={messageId}
+            onDenied={() => {
+              setEditing(false);
+              after.arm();
+            }}
+            close={() => {
+              setEditing(false);
+              requestAnimationFrame(() => editRef.current?.focus());
+            }}
+          />
+        </div>
+      ) : showOpen || decider || card.decision ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {progress && showOpen ? (
             <PrivateQuorumReview
@@ -1608,7 +1671,7 @@ function ToolCallCard({
                   : "Review"
               }
             />
-          ) : showOpen && openTarget ? (
+          ) : !mailReview && showOpen && openTarget ? (
             <Link
               href={openTarget}
               data-testid="agent-card-open"
@@ -1624,8 +1687,26 @@ function ToolCallCard({
               <ArrowRight />
             </Link>
           ) : null}
+          {canEdit ? (
+            <Button
+              type="button"
+              ref={editRef}
+              data-testid="edit-mail"
+              variant="ghost"
+              size="sm"
+              onClick={() => setEditing(true)}
+              className="max-lg:h-11"
+            >
+              <PencilLine /> Edit
+            </Button>
+          ) : null}
           {decider ? (
-            <span className="flex items-center gap-2 max-sm:w-full @[26rem]:ml-auto">
+            <span
+              className={cn(
+                "flex items-center gap-2",
+                mail ? "ml-auto flex-wrap" : "max-sm:w-full @[26rem]:ml-auto",
+              )}
+            >
               <CardDecision
                 messageId={messageId}
                 link={link}
@@ -2195,6 +2276,7 @@ function AutomationProposalCard({
 }
 
 interface AgentCardViewProps {
+  privateConversationId?: string | undefined;
   workMessage?: Message;
   aiSource?: boolean;
   messageId: string;
@@ -2219,6 +2301,7 @@ export function AgentCardView(props: AgentCardViewProps) {
 }
 
 function OrdinaryAgentCard({
+  privateConversationId,
   messageId,
   card: listed,
   summary,
@@ -2330,6 +2413,7 @@ function OrdinaryAgentCard({
 
   const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
+  const mail = privateMail(card, viewerId, privateConversationId);
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
   const profileOpen =
@@ -2402,7 +2486,9 @@ function OrdinaryAgentCard({
           ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 py-1"
           : inlineSignIn
             ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3.5 text-card-foreground"
-            : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
+            : privateConversationId
+              ? "@container mt-1 w-full max-w-[36rem] overflow-hidden rounded-2xl border border-foreground/10 bg-card text-card-foreground shadow-(--shadow-raised)"
+              : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
       }
     >
       <p id={summaryId} className="sr-only">
@@ -2429,13 +2515,19 @@ function OrdinaryAgentCard({
               badge && "flex-wrap gap-y-1",
             )}
           >
-            {genericConnection ? null : connect ? (
+            {mail ? (
+              <MailSource
+                provider={mail.provider}
+                source={fieldOf(card, "Source") ?? mail.provider}
+                tool={fieldOf(card, "Tool") ?? ""}
+              />
+            ) : genericConnection ? null : connect ? (
               <PlugZap className="size-3.5 shrink-0" aria-hidden />
             ) : (
               <KindIcon className="size-3.5 shrink-0" aria-hidden />
             )}
             <span
-              className={genericConnection ? "sr-only" : cn("truncate", badge && "shrink-0")}
+              className={genericConnection || mail ? "sr-only" : cn("truncate", badge && "shrink-0")}
               data-testid="agent-card-kind"
             >
               {connect ? connectKindLabelOf(connect) : kind.label}
@@ -2443,7 +2535,8 @@ function OrdinaryAgentCard({
             {badge ? (
               <WorkspaceBadge
                 id={`${summaryId}-workspace`}
-                {...(connect ? { language: connectLanguageOf(connect), compact: true } : {})}
+                compact={!!privateConversationId || !!connect}
+                {...(connect ? { language: connectLanguageOf(connect) } : {})}
               />
             ) : null}
           </span>
@@ -2494,7 +2587,7 @@ function OrdinaryAgentCard({
             ) : connect ? (
               connectLeadOf(connect)
             ) : (
-              (automation?.title ?? card.title)
+              (mail?.action ?? automation?.title ?? card.title)
             )}
           </h3>
         )}
@@ -2571,7 +2664,15 @@ function OrdinaryAgentCard({
           ) : null}
         </ProjectCard>
       ) : link && linkedKind === "tool" ? (
-        <ToolCallCard messageId={messageId} card={card} link={link} bot={bot} />
+        <ToolCallCard
+          key={link.actionHash}
+          privateChat={!!privateConversationId}
+          mail={mail}
+          messageId={messageId}
+          card={card}
+          link={link}
+          bot={bot}
+        />
       ) : link && linkedKind === "work_zone" ? (
         <WorkZoneProposalCard messageId={messageId} card={card} link={link} bot={bot} />
       ) : link && automation ? (

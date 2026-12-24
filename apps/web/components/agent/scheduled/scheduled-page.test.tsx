@@ -283,6 +283,24 @@ describe("ScheduledRow (UI-SPEC § 7.3)", () => {
     expect(reasonLine({ ...skipped, lastRun: other })).toBeNull();
   });
 
+  it("opens a recurring job's own history without treating each run as another job", () => {
+    const lastRun = { status: "failed", at: "2025-12-10T08:00:00.000Z", reason: null } as const;
+    const job = item(26, {
+      actionKind: "agent_turn",
+      schedule: { cron: "0 9 * * *", timeZone: MADRID },
+      lastRun,
+    });
+    const html = renderRow(job);
+    expect(html).toContain(
+      'aria-label="Last run · Failed, Today, 09:00. Run history for Call the accountant 26"',
+    );
+    expect(html).toContain('data-testid="scheduled-row-history"');
+    expect(renderRow({ ...job, actionKind: "reminder" })).not.toContain(
+      'data-testid="scheduled-row-history"',
+    );
+    expect(renderRow({ ...job, lastRun: null })).not.toContain('data-testid="scheduled-row-history"');
+  });
+
   it("a Done row: the end time, Ended and the reason", () => {
     const done = item(8, {
       endedAt: "2025-12-10T09:30:00.000Z",
@@ -390,6 +408,21 @@ describe("ScheduledPage states (UI-SPEC § 7.5)", () => {
     expect(html).toContain("Webhook and mail automations are in Bots › Automations.");
     expect(html).toContain('href="/bots/automations"');
     expect(html).toContain('data-testid="scheduled-tabs"');
+  });
+
+  it("offers a recurring filter only for mixed schedules and keeps identical titles separate", () => {
+    const recurring = item(22, {
+      name: "Brief",
+      actionKind: "agent_turn",
+      schedule: { cron: "0 9 * * *", timeZone: MADRID },
+    });
+    const once = item(23, { name: "Brief" });
+    const mixed = renderPage("upcoming", { data: [once, recurring] });
+    expect(mixed).toContain('data-testid="scheduled-recurring"');
+    expect(mixed).toContain('aria-pressed="false"');
+    expect(count(mixed, 'data-testid="scheduled-row"')).toBe(2);
+    expect(renderPage("upcoming", { data: [once] })).not.toContain('data-testid="scheduled-recurring"');
+    expect(renderPage("upcoming", { data: [recurring] })).not.toContain('data-testid="scheduled-recurring"');
   });
 
   it("?tab= is the tab; anything else is Upcoming", () => {

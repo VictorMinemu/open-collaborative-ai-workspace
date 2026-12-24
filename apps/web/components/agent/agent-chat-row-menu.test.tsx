@@ -273,26 +273,26 @@ describe("the row menu", () => {
     expect(props.testId).toBe("agent-chat-row-menu");
     expect(props.prefix).toBe("agent-row");
     expect((props.chat as AgentChatSummary).title).toBe("Q1 launch plan");
-    expect(items.map((i) => i.id)).toEqual(["pin", "rename", "emoji", "unread", "archive"]);
+    expect(items.map((i) => i.id)).toEqual(["archive", "pin", "rename", "emoji", "unread"]);
     expect(items.map((i) => i.label)).toEqual([
+      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
       "Mark as unread",
-      "Archive",
     ]);
-    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["archive"]);
+    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["pin"]);
   });
 
   it("follows the chat: Unpin from top, Mark as read, Unarchive (an archived search result)", () => {
     const row = chat(1, { pinnedAt: at(8), unread: true, archived: true });
     renderRow(seeded([row]), row);
     expect(menuOf(id(1)).items.map((i) => i.label)).toEqual([
+      "Unarchive",
       "Unpin from top",
       "Rename",
       "Change icon",
       "Mark as read",
-      "Unarchive",
     ]);
   });
 
@@ -357,6 +357,9 @@ describe("long press on a phone", () => {
     renderRow(seeded([chat(1)]), chat(1));
     const link = linkOf(id(1));
     expect(link.onPointerDown).toBeUndefined();
+    const context = click();
+    link.onContextMenu?.(context);
+    expect(context.preventDefault).toHaveBeenCalledOnce();
     expect(link.onClickCapture).toBeUndefined();
   });
 });

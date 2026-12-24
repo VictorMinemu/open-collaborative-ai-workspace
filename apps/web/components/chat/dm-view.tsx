@@ -243,26 +243,15 @@ function DmConversation({
   }
   if (!dm || (!bot && !person && !group)) return <DmSkeleton />;
 
-  const personal = bot?.scope === "personal";
-  const title = bot?.name ?? person?.name ?? group?.name ?? "Direct message";
+  const title = bot ? "Private chat" : (person?.name ?? group?.name ?? "Direct message");
   const memberCount = (group?.members.length ?? 0) + 1;
   const privacyLine = bot
-    ? personal
-      ? "Personal bot · only you can see this chat"
-      : "Private chat · only you can see it"
+    ? "Only you can read this chat."
     : group
       ? "only members can see this"
       : `@${person?.handle} · only the two of you can see this`;
   const deactivated = person?.deactivated === true;
-  const headerAvatar = bot ? (
-    <PrincipalAvatar
-      kind="agent"
-      name={bot.name}
-      avatarUrl={bot.avatarUrl}
-      seed={bot.id}
-      className="size-8 text-base"
-    />
-  ) : person ? (
+  const headerAvatar = person ? (
     <PrincipalAvatar
       kind="user"
       name={person.name}
@@ -318,7 +307,11 @@ function DmConversation({
     <>
       <PageHeader
         icon={headerAvatar}
-        title={<span data-testid="dm-title">{title}</span>}
+        title={
+          <span data-testid="dm-title" title={bot?.name}>
+            {title}
+          </span>
+        }
         description={
           // Inline (not inline-flex) so a narrow header ellipsizes the line instead of clipping it.
           <span data-testid="dm-privacy">

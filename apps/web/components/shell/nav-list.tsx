@@ -110,26 +110,26 @@ export function NavLinkView({
       }
       onClick={onNavigate}
       className={cn(
-        "group relative flex min-h-9 min-w-0 items-center gap-3 rounded-lg px-2.5 font-medium max-lg:h-11 text-[13.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40",
+        "group relative flex min-h-9 min-w-0 items-center gap-2.5 rounded-lg px-2.5 font-medium max-lg:min-h-11 text-[13px] outline-none motion-safe:transition-colors focus-visible:ring-2 focus-visible:ring-sidebar-ring",
         active
-          ? "bg-brand-soft font-semibold text-brand-soft-foreground ring-1 ring-sidebar-primary/10 ring-inset"
+          ? "bg-brand-soft text-brand-soft-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
         !item.primary && !item.secondary && "lg:min-h-8",
         !item.primary && !item.secondary && !active && "font-normal text-[13px]",
-        onNavigate && "gap-1.5 px-1.5 text-[12.5px]",
+        onNavigate && "gap-1.5 px-1.5 text-[13px]",
         collapsed && "justify-center px-0",
       )}
     >
       <span className="relative flex shrink-0">
         <Icon
           className={cn(
-            "size-[18px] shrink-0 transition-colors",
+            "size-[18px] shrink-0 motion-safe:transition-colors",
             onNavigate && "size-4",
             active
               ? "text-brand-soft-foreground"
               : "text-muted-foreground group-hover:text-sidebar-accent-foreground",
           )}
-          strokeWidth={active ? 2.25 : 1.85}
+          strokeWidth={active ? 2 : 1.75}
         />
         {waiting > 0 ? (
           <span
@@ -208,7 +208,7 @@ export function NavList({
       aria-expanded={!folded}
       onClick={toggle}
       className={cn(
-        "col-span-full mt-1.5 flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 font-medium text-muted-foreground text-xs outline-none hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40 max-lg:min-h-11",
+        "col-span-full mt-1.5 flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 font-medium text-muted-foreground text-xs outline-none hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring max-lg:min-h-11",
         collapsed && "justify-center px-0",
         onNavigate && "mt-0 px-1.5",
       )}

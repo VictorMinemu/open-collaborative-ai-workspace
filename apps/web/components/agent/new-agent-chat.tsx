@@ -1,20 +1,20 @@
 "use client";
 
 import type { PersonalAgent } from "@ocw/contracts";
+import { LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
 import { ContextTray, ContextUnreadable } from "@/components/chat/context-tray";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
-import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
 import { errorMessage, isApiError } from "@/lib/api";
 import { askContextBody, useContextHandoff } from "@/lib/ask-context-store";
 import { useMe } from "@/lib/queries";
 import { checkChatIntent } from "@/lib/secret-preflight";
-import { agentChatPath, agentColorVar } from "./model";
+import { agentChatPath } from "./model";
 
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -109,29 +109,21 @@ export function NewAgentChat({
           </div>
         ) : (
           <div className="mx-auto my-auto w-full max-w-lg px-5 py-8 text-center">
-            <span className="relative inline-block">
-              <PrivateAgentAvatar
-                name={agent.name}
-                avatarUrl={agent.avatarUrl}
-                seed={agent.id}
-                className="size-14 text-2xl"
-              />
-              <span
-                aria-hidden
-                className="absolute right-0 bottom-0 size-3 rounded-full ring-2 ring-background"
-                style={{ backgroundColor: agentColorVar(agent.color) }}
-              />
-            </span>
-            <h2 className="mt-4 text-balance font-semibold text-2xl tracking-tight wrap-anywhere sm:text-[28px]">
-              What should {agent.name} work on?
+            <h2 className="text-balance font-semibold text-2xl tracking-tight sm:text-[28px]">
+              What should we work on?
             </h2>
-            <p className="mt-2 text-muted-foreground text-sm">Only you can read this chat.</p>
+            <p className="mt-2 inline-flex items-center gap-1.5 text-muted-foreground text-[13px]">
+              <LockKeyhole aria-hidden className="size-3.5" />
+              Only you can read this chat.
+            </p>
           </div>
         )}
       </div>
       <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pb-[max(env(safe-area-inset-bottom),12px)] sm:px-5">
         {agent.status === "disabled" ? (
-          <InactiveLine kind="agent">{`${agent.name} is turned off. Its chats stay readable here.`}</InactiveLine>
+          <InactiveLine kind="agent">
+            This assistant is turned off. Its chats stay readable here.
+          </InactiveLine>
         ) : (
           <Composer
             privateAgent
@@ -148,7 +140,7 @@ export function NewAgentChat({
                 }}
               />
             }
-            placeholder={`Message ${agent.name}`}
+            placeholder="Write a message"
             candidates={[]}
             onSend={(body) => send(body)}
             disabled={create.isPending}

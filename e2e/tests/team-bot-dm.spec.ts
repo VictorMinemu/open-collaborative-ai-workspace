@@ -132,8 +132,8 @@ test("team bot: each member gets a private chat from the card; histories stay se
     await channelBox.fill("");
 
     const samDm = await messageFromGallery(sam.page, name, mobile, `team-bot-dm-gallery-${tag}`);
-    await expect(sam.page.getByTestId("dm-title")).toHaveText(name);
-    await expect(sam.page.getByTestId("dm-privacy")).toHaveText("Private chat · only you can see it");
+    await expect(sam.page.getByTestId("dm-title")).toHaveText("Private chat");
+    await expect(sam.page.getByTestId("dm-privacy")).toHaveText("Only you can read this chat.");
 
     const box = sam.page.getByTestId("composer");
     await box.click();
@@ -190,7 +190,7 @@ test("team bot: each member gets a private chat from the card; histories stay se
     await alex.page.goto(`${BASE_URL}/chat/dm/${alexDm}`);
     await expect(alex.page.getByTestId("dm-view")).toBeVisible();
     expect(alexDm).not.toBe(samDm);
-    await expect(alex.page.getByTestId("dm-title")).toHaveText(name);
+    await expect(alex.page.getByTestId("dm-title")).toHaveText("Private chat");
     await expect(alex.page.getByTestId("dm-intro")).toBeVisible();
     await expect(alex.page.getByTestId("message")).toHaveCount(0);
     await expect(alex.page.getByText("status?")).toHaveCount(0);

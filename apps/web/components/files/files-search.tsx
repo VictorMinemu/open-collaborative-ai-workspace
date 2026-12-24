@@ -150,7 +150,7 @@ export function FilesSearch({
           value={query}
           onChange={(e) => change(e.target.value)}
           onKeyDown={onKeyDown}
-          className="h-8 pl-8 max-lg:h-11 max-lg:text-base"
+          className="h-9 pl-8 placeholder:text-muted-foreground max-lg:h-11 max-lg:text-base"
         />
       </div>
       <div

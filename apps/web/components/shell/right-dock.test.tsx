@@ -181,11 +181,11 @@ describe("Pin to the right as a chat menu row (below 768, § 5.2)", () => {
   const base = { togglePin: noop, rename: noop, emoji: noop, toggleUnread: noop, toggleArchive: noop };
   const row = { pinnedAt: null, unread: false, archived: false };
 
-  it("comes after Mark as unread and before the Archive separator", () => {
+  it("comes after Mark as unread with Archive first", () => {
     const items = agentChatMenuItems(row, { ...base, pinRight: { pinned: false, toggle: noop } });
-    expect(items.map((i) => i.id)).toEqual(["pin", "rename", "emoji", "unread", "pin-right", "archive"]);
-    expect(items[4]?.label).toBe("Pin to the right");
-    expect(items[4]?.separatorBefore).toBe(false);
+    expect(items.map((i) => i.id)).toEqual(["archive", "pin", "rename", "emoji", "unread", "pin-right"]);
+    expect(items[5]?.label).toBe("Pin to the right");
+    expect(items[5]?.separatorBefore).toBe(false);
     expect(agentChatMenuTestId("agent-chat", "pin-right")).toBe("agent-chat-pin-right");
   });
 

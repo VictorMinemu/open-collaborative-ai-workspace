@@ -87,7 +87,6 @@ import { MentionContext } from "./markdown";
 import { MessageList, type PendingMessage } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
-import { PrincipalAvatar } from "./principal-avatar";
 import { quoteFields, useQuoteDraft } from "./quote-preview";
 import { SteerConfirm } from "./steer-confirm";
 import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
@@ -915,40 +914,12 @@ export interface PrivateBot {
   scope?: "personal" | "team";
 }
 
-/** The start of a bot DM, and of a personal agent's first chat (its DM, R6): unchanged since 3.1. */
-function BotDmIntro({ bot }: { bot: PrivateBot }) {
-  const personal = bot.scope === "personal";
-  return (
-    <div className="px-4 pt-10 pb-4 sm:px-5" data-testid="dm-intro">
-      <PrincipalAvatar
-        kind="agent"
-        name={bot.name}
-        avatarUrl={bot.avatarUrl}
-        seed={bot.id}
-        className="size-14 text-2xl"
-      />
-      <h2 className="mt-3 font-semibold text-xl tracking-tight">
-        {personal ? `Your personal bot, ${bot.name}` : `Your private chat with ${bot.name}`}
-      </h2>
-      <p className="mt-1 max-w-xl text-muted-foreground text-sm">
-        {bot.name} answers every message here, no @mention needed.
-      </p>
-      <p className="mt-3 inline-flex max-w-xl items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-muted-foreground text-xs">
-        <ShieldCheck className="mt-px size-3.5 shrink-0 text-primary" />
-        <span>Nobody else can read this conversation — not other members, not admins.</span>
-      </p>
-    </div>
-  );
-}
-
-/** The header already identifies the chat. Keep its audience and any agent-initiated origin here. */
+/** Direct messages and private agent chats share the same quiet privacy line. */
 function AgentChatIntro({
-  bot,
   chat,
   variant,
 }: {
-  bot: PrivateBot;
-  chat: AgentChatSummary;
+  chat: AgentChatSummary | null | undefined;
   variant: ChatBodyVariant;
 }) {
   return (
@@ -957,13 +928,15 @@ function AgentChatIntro({
         "flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-5 pb-1 text-muted-foreground text-xs wrap-anywhere",
         GUTTER[variant],
       )}
-      data-testid={chat.isFirstChat && variant !== "dock" ? "dm-intro" : "agent-chat-intro"}
+      data-testid={!chat || (chat.isFirstChat && variant !== "dock") ? "dm-intro" : "agent-chat-intro"}
       data-compact={variant === "dock" || undefined}
     >
-      {chat.openedByAgent ? <span>{bot.name} opened this chat.</span> : null}
+      {chat?.openedByAgent ? <span>Your assistant opened this chat.</span> : null}
       <span className="inline-flex items-center gap-1.5">
         <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
-        Only you can read this chat.
+        {chat
+          ? "Only you can read this chat."
+          : "Nobody else can read this conversation — not other members, not admins."}
       </span>
     </div>
   );
@@ -1038,16 +1011,16 @@ export function privateBotChatParts({
       )}
     </div>
   ) : null;
-  const intro = chat ? <AgentChatIntro bot={bot} chat={chat} variant={variant} /> : <BotDmIntro bot={bot} />;
+  const intro = <AgentChatIntro chat={chat} variant={variant} />;
   return {
     intro,
-    placeholder: `Message ${bot.name}`,
+    placeholder: "Write a message",
     readOnly: archived || off,
     inactiveLine: off ? (
       <InactiveLine kind="agent">
         {inSection
-          ? `${bot.name} is turned off. Its chats stay readable here.`
-          : `${bot.name} is turned off. Its history stays readable here.`}
+          ? `This assistant is turned off. Its chats stay readable here.`
+          : `This assistant is turned off. Its history stays readable here.`}
       </InactiveLine>
     ) : null,
     // The owner's archive only hides the chat from the list: sending brings it back (D-05), so the composer stays.

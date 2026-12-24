@@ -45,6 +45,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsDesktop } from "@/hooks/use-media-query";
@@ -92,17 +93,17 @@ import { SharedUseDialog, type ShareRequest } from "./shared-use-dialog";
 const TOUCH = "max-md:h-11";
 
 const PILL: Record<ConnectorDisplayStatus, { icon: typeof CircleCheck; className: string }> = {
-  not_connected: { icon: CircleDashed, className: "bg-muted text-muted-foreground" },
-  unavailable: { icon: CircleDashed, className: "bg-muted text-muted-foreground" },
+  not_connected: { icon: CircleDashed, className: "text-muted-foreground" },
+  unavailable: { icon: CircleDashed, className: "text-muted-foreground" },
   connected: {
     icon: CircleCheck,
-    className: "bg-emerald-100 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-300",
+    className: "text-emerald-800 dark:text-emerald-300",
   },
   needs_reconnect: {
     icon: CircleAlert,
-    className: "bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300",
+    className: "text-amber-800 dark:text-amber-300",
   },
-  revoked: { icon: CircleX, className: "bg-red-100 text-red-800 dark:bg-red-400/15 dark:text-red-300" },
+  revoked: { icon: CircleX, className: "text-red-800 dark:text-red-300" },
 };
 
 /** What the page shows after coming back from a provider, a failed start or a share link: inline, read on arrival. */
@@ -197,6 +198,7 @@ export function ConnectionsSettings() {
   const [highlightShare, setHighlightShare] = useState<string | null>(null);
   const [share, setShare] = useState<PendingShare | null>(null);
   const [autoConnect, setAutoConnect] = useState<string | null>(null);
+  const [search = "", setSearch] = useState<string>();
   const [toProposals, setToProposals] = useState(false);
   // The installed sign-in's end shows the same banners a browser return shows.
   const signIn = useInstalledConnectorSignIn((end) => {
@@ -269,7 +271,10 @@ export function ConnectionsSettings() {
     if (connectorParam === lastConnectorParam.current) return;
     lastConnectorParam.current = connectorParam;
     const { highlight } = connectionsArrivalTargets(params);
-    if (highlight) setHighlightRef(highlight);
+    if (highlight) {
+      setSearch("");
+      setHighlightRef(highlight);
+    }
   }, [connectorParam]);
 
   const connectors = [...(q.data?.connectors ?? [])].sort(
@@ -573,10 +578,20 @@ export function ConnectionsSettings() {
   const httpsNotice =
     q.data && !oauth.oauthAvailable && connectors.some((c) => c.authMode === "per_member_oauth");
 
+  const total = connectors.length + hostedAccounts.length;
+  const showSearch = total >= 8 || !!search;
+  const query = search.trim().toLowerCase();
+  const accounts = hostedAccounts.filter((account) =>
+    [account.name, account.label].some((name) => name.toLowerCase().includes(query)),
+  );
+  const services = connectors.filter((c) =>
+    [c.name, c.accountLabel].some((name) => name?.toLowerCase().includes(query)),
+  );
+  const count = accounts.length + services.length;
   let list: ReactNode;
   if (q.isPending) {
     list = (
-      <div className="divide-y rounded-xl border bg-card shadow-xs" aria-busy>
+      <div className="divide-y divide-border/70" aria-busy>
         {[0, 1, 2].map((i) => (
           <div key={i} className="flex h-[72px] items-center gap-3 px-4 sm:px-5">
             <Skeleton className="size-9 rounded-lg motion-reduce:animate-none" />
@@ -634,16 +649,12 @@ export function ConnectionsSettings() {
     );
   } else {
     list = (
-      <ul
-        aria-label="Your accounts"
-        className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs"
-        data-testid="connections-list"
-      >
-        {hostedAccounts.map((account) => (
+      <ul aria-label="Your accounts" className="divide-y divide-border/70" data-testid="connections-list">
+        {accounts.map((account) => (
           <li key={account.id} className="flex min-w-0 items-center gap-3 px-4 py-3 sm:px-5">
             <span
               aria-hidden
-              className="grid size-9 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground"
+              className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground"
             >
               <Plug className="size-4" />
             </span>
@@ -675,7 +686,7 @@ export function ConnectionsSettings() {
             </Button>
           </li>
         ))}
-        {connectors.map((c) => (
+        {services.map((c) => (
           <ConnectorRow
             key={c.serverId}
             connector={c}
@@ -735,8 +746,7 @@ export function ConnectionsSettings() {
             Your accounts
           </h2>
           <p className="mt-0.5 text-muted-foreground text-sm">
-            Connect your own accounts so bots can act for you. What a bot reads with your account stays in
-            your private chats unless you allow a conversation.
+            Bots use these accounts in your private chats. You choose which other conversations can use them.
           </p>
         </div>
         {withdrawOnly ? (
@@ -765,7 +775,26 @@ export function ConnectionsSettings() {
             </span>
           </p>
         ) : null}
-        {list}
+        {showSearch && q.isSuccess ? (
+          <div>
+            <Input
+              type="search"
+              aria-label="Search connections"
+              placeholder="Search by service or account"
+              className="placeholder:text-muted-foreground max-lg:h-11 max-lg:text-base"
+              value={search}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+            />
+            <p role="status" className="mt-2 text-muted-foreground text-xs empty:mt-0">
+              {query
+                ? count
+                  ? `${count} of ${total} connections`
+                  : "No matching connections. Try another name."
+                : null}
+            </p>
+          </div>
+        ) : null}
+        {query && q.isSuccess && !count ? null : list}
       </section>
 
       {activeShares.length > 0 ? (
@@ -780,7 +809,7 @@ export function ConnectionsSettings() {
           </div>
           <ul
             aria-label="Allowed in shared conversations"
-            className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs"
+            className="divide-y divide-border/70"
             data-testid="shares-list"
           >
             {activeShares.map((s) => (
@@ -920,10 +949,7 @@ export function ConnectorPill({
   const Icon = p.icon;
   return (
     <span
-      className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-semibold text-xs",
-        p.className,
-      )}
+      className={cn("inline-flex min-h-5 items-center gap-1.5 font-medium text-xs", p.className)}
       data-testid={`connector-status-${serverId}`}
     >
       <Icon className="size-3.5" aria-hidden />
@@ -974,7 +1000,7 @@ function ConnectorRow({
         data-testid={"connector-row-" + c.serverId}
         data-status="not_available"
       >
-        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg border bg-muted/40">
+        <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/60">
           <Lock className="size-4 text-muted-foreground" />
         </span>
         <div className="min-w-0 flex-1 text-muted-foreground">
@@ -1151,7 +1177,7 @@ function ConnectorRow({
       <div className="flex items-start gap-3">
         <span
           aria-hidden
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground"
+          className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground"
         >
           <Plug className="size-4" />
         </span>
@@ -1177,7 +1203,10 @@ function ConnectorRow({
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
             <ConnectorPill view={view} serverId={c.serverId} />
-            <span className="text-muted-foreground text-xs" data-testid={`connector-meta-${c.serverId}`}>
+            <span
+              className="wrap-anywhere text-muted-foreground text-xs"
+              data-testid={`connector-meta-${c.serverId}`}
+            >
               {view.meta}
             </span>
           </div>

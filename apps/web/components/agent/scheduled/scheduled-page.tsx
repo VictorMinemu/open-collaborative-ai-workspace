@@ -2,7 +2,7 @@
 
 import { type AutomationModel, isKnownTimeZone, type ScheduledItem } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Plus, RotateCcw } from "lucide-react";
+import { CalendarClock, Plus, Repeat2, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -25,7 +25,7 @@ import { AgentPagePane } from "../agent-page-pane";
 import { PulseSettings } from "../background/pulse-settings";
 import { Routines } from "../background/routines";
 import { scheduledPath } from "../model";
-import { ScheduledRow, type ScheduledRowContext } from "./scheduled-row";
+import { ScheduledRow, type ScheduledRowContext, scheduleKindOf } from "./scheduled-row";
 
 const TABS: ReadonlyArray<{ value: ScheduledTab; label: string }> = [
   { value: "upcoming", label: "Upcoming" },
@@ -76,6 +76,11 @@ export function ScheduledPage({
   useAutomationLive();
   const list = useScheduled(agent.id, tab);
   const items = list.data?.items ?? [];
+  const [recurringOnly, setRecurringOnly] = useState(false);
+  const recurring = items.filter((item) => scheduleKindOf(item) === "repeats");
+  const mixed = recurring.length > 0 && recurring.length < items.length;
+  const filtered = recurringOnly && mixed;
+  const visibleItems = filtered ? recurring : items;
 
   const me = useMe({ enabled: false }).data;
   const deviceZone = browserTimeZone();
@@ -124,6 +129,7 @@ export function ScheduledPage({
       return;
     }
     opened.current = selected;
+    setRecurringOnly(false);
     setEditor({ kind: "edit", id: selected, tab: !task && showRuns ? "runs" : "settings" });
     setEditorOpen(true);
     if (!task)
@@ -165,31 +171,48 @@ export function ScheduledPage({
   );
 
   const tabs = (
-    <Tabs
-      value={tab}
-      onValueChange={(v) => {
-        const next = scheduledTabOf(String(v));
-        const path = scheduledPath(agent.id);
-        router.replace(next === "upcoming" ? path : `${path}?tab=${next}`, { scroll: false });
-      }}
-    >
-      <TabsList
-        aria-label="Jobs"
-        data-testid="scheduled-tabs"
-        className="h-auto max-w-full flex-wrap max-md:h-auto"
+    <div className="mx-auto flex w-full max-w-[45rem] flex-wrap items-center justify-between gap-x-1 pt-2">
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          const next = scheduledTabOf(String(v));
+          setRecurringOnly(false);
+          const path = scheduledPath(agent.id);
+          router.replace(next === "upcoming" ? path : `${path}?tab=${next}`, { scroll: false });
+        }}
       >
-        {TABS.map((t) => (
-          <TabsTrigger
-            key={t.value}
-            value={t.value}
-            data-value={t.value}
-            className="h-auto max-w-full flex-auto whitespace-normal py-1 [overflow-wrap:anywhere] max-lg:min-h-11 max-lg:px-4 max-md:h-auto max-md:after:inset-y-0"
-          >
-            {t.label}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-    </Tabs>
+        <TabsList
+          aria-label="Jobs"
+          data-testid="scheduled-tabs"
+          className="h-auto max-w-full flex-wrap max-md:h-auto"
+        >
+          {TABS.map((t) => (
+            <TabsTrigger
+              key={t.value}
+              value={t.value}
+              data-value={t.value}
+              className="h-auto max-w-full flex-auto whitespace-normal py-1 [overflow-wrap:anywhere] max-lg:min-h-11 max-lg:px-2 max-md:h-auto max-md:after:inset-y-0"
+            >
+              {t.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+      {mixed && list.isSuccess ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-pressed={filtered}
+          data-testid="scheduled-recurring"
+          className="gap-1.5 text-muted-foreground aria-pressed:bg-brand-soft aria-pressed:text-brand-soft-foreground max-lg:min-h-11"
+          onClick={() => setRecurringOnly(!filtered)}
+        >
+          <Repeat2 aria-hidden />
+          Recurring
+          <span className="tabular-nums">{recurring.length}</span>
+        </Button>
+      ) : null}
+    </div>
   );
 
   let body: ReactNode;
@@ -254,7 +277,7 @@ export function ScheduledPage({
         data-testid="scheduled-list"
         className="grid gap-px"
       >
-        {items.map((item) => (
+        {visibleItems.map((item) => (
           <ScheduledRow
             key={item.id}
             item={item}
@@ -276,7 +299,7 @@ export function ScheduledPage({
       backHref={backHref}
       actions={actions}
       tabs={tabs}
-      status=""
+      status={filtered ? `Showing ${visibleItems.length} of ${items.length} jobs` : ""}
     >
       {destination && ready && !tryDone && !selected ? (
         <p role="status" className="py-2 text-sm">
@@ -311,6 +334,7 @@ export function ScheduledPage({
           invalidateScheduled(qc, editor.kind === "edit" ? editor.id : undefined);
         }}
         onCreated={(a, opts) => {
+          setRecurringOnly(false);
           invalidateScheduled(qc, a.id);
           if (opts?.keepOpen) openEditor({ kind: "edit", id: a.id, tab: "settings" });
           else setEditorOpen(false);

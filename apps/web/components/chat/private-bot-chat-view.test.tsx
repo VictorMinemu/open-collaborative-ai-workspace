@@ -41,29 +41,31 @@ function chat(over: Partial<AgentChatSummary> = {}): AgentChatSummary {
 const html = (node: ReactNode) =>
   renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
 
-describe("the DM route (no chat): unchanged", () => {
-  it("the bot DM intro, Message {bot}, no note", () => {
+describe("the private DM route", () => {
+  it("a short privacy intro and neutral input", () => {
     const parts = privateBotChatParts({ bot: NOVA });
     const intro = html(parts.intro);
     expect(intro).toContain('data-testid="dm-intro"');
-    expect(intro).toContain("Your personal bot, Nova");
-    expect(intro).toContain("Nova answers every message here, no @mention needed.");
+    expect(intro).not.toContain("Nova");
+    expect(intro).not.toContain("avatar");
     expect(intro).toContain("Nobody else can read this conversation — not other members, not admins.");
-    expect(parts.placeholder).toBe("Message Nova");
+    expect(parts.placeholder).toBe("Write a message");
     expect(parts.composerNote).toBeNull();
     expect(parts.inactiveLine).toBeNull();
     expect(parts.readOnly).toBe(false);
   });
 
-  it("a team bot's private chat keeps its own heading", () => {
+  it("a team bot has the same compact privacy line", () => {
     expect(html(privateBotChatParts({ bot: { ...NOVA, scope: "team" } }).intro)).toContain(
-      "Your private chat with Nova",
+      "Nobody else can read",
     );
   });
 
   it("a turned-off bot: history stays readable, read only", () => {
     const parts = privateBotChatParts({ bot: { ...NOVA, status: "disabled" } });
-    expect(html(parts.inactiveLine)).toContain("Nova is turned off. Its history stays readable here.");
+    expect(html(parts.inactiveLine)).toContain(
+      "This assistant is turned off. Its history stays readable here.",
+    );
     expect(parts.readOnly).toBe(true);
   });
 
@@ -80,7 +82,7 @@ describe("an agent chat in the Agent section (§ 5.4)", () => {
       expect(intro).toContain("Only you can read this chat.");
       expect(intro).not.toContain("Morning summary");
       expect(intro).not.toContain("remembers");
-      expect(intro).not.toContain("Nova opened this chat.");
+      expect(intro).not.toContain("Your assistant opened this chat.");
     }
   });
 
@@ -93,14 +95,14 @@ describe("an agent chat in the Agent section (§ 5.4)", () => {
           chat: chat({ openedByAgent: true, title: "", titleSource: "pending" }),
         }).intro,
       );
-      expect(intro).toContain("Nova opened this chat.");
+      expect(intro).toContain("Your assistant opened this chat.");
       expect(intro).toContain("Only you can read this chat.");
       expect(intro).not.toContain("New chat");
     }
   });
 
-  it("the composer reads Message {Agent}", () => {
-    expect(privateBotChatParts({ bot: NOVA, chat: chat() }).placeholder).toBe("Message Nova");
+  it("keeps the composer free of repeated names", () => {
+    expect(privateBotChatParts({ bot: NOVA, chat: chat() }).placeholder).toBe("Write a message");
   });
 
   it("an archived chat: the note above the composer, and sending still works", () => {
@@ -122,7 +124,7 @@ describe("an agent chat in the Agent section (§ 5.4)", () => {
       bot: { ...NOVA, status: "disabled" },
       chat: chat({ archived: true }),
     });
-    expect(html(parts.inactiveLine)).toContain("Nova is turned off. Its chats stay readable here.");
+    expect(html(parts.inactiveLine)).toContain("This assistant is turned off. Its chats stay readable here.");
     expect(parts.readOnly).toBe(true);
     expect(parts.canAttach).toBe(false);
   });
@@ -220,7 +222,7 @@ describe("the interview strip in the composer's note slot (07.26-31)", () => {
       chat: chat(),
       onboarding: onboarding(running(C1)),
     });
-    expect(html(off.inactiveLine)).toContain("Nova is turned off. Its chats stay readable here.");
+    expect(html(off.inactiveLine)).toContain("This assistant is turned off. Its chats stay readable here.");
     expect(off.composerNote).toBeNull();
     const archivedDm = privateBotChatParts({
       bot: NOVA,

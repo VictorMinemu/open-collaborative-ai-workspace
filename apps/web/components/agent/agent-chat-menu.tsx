@@ -27,7 +27,7 @@ import {
   Shapes,
   UserPlus,
 } from "lucide-react";
-import { Fragment, type ReactElement, type RefObject } from "react";
+import { Fragment, type ReactElement, type RefObject, useEffect } from "react";
 import { toast } from "sonner";
 import { AiChatMenu, AiChatMenuItem, AiChatMenuSeparator } from "@/components/ai-chat/ai-chat-header";
 import { agentKeys, flattenAgentChats, useUpdateAgentChat } from "@/lib/agent-queries";
@@ -93,11 +93,7 @@ export interface AgentChatMenuActions {
   pinRight?: { pinned: boolean; toggle: () => void };
 }
 
-/**
- * The rows in the contract's order: Pin to top / Unpin from top, Rename, Change icon, Mark as unread / Mark as read,
- * (below 768, where the header has no room for its button) Pin to the right / Unpin from the right, — Archive /
- * Unarchive, — (below 1024, where the header has no Memory button) Memory, Agent settings.
- */
+/** Archive is first in both the row menu and the open chat's menu. */
 export function agentChatMenuItems(
   chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived">,
   actions: AgentChatMenuActions,
@@ -105,11 +101,18 @@ export function agentChatMenuItems(
   const pinned = chat.pinnedAt !== null;
   const items: AgentChatMenuItemDescriptor[] = [
     {
+      id: "archive",
+      label: chat.archived ? "Unarchive" : "Archive",
+      icon: chat.archived ? ArchiveRestore : Archive,
+      onSelect: actions.toggleArchive,
+      separatorBefore: false,
+    },
+    {
       id: "pin",
       label: pinned ? "Unpin from top" : "Pin to top",
       icon: pinned ? PinOff : Pin,
       onSelect: actions.togglePin,
-      separatorBefore: false,
+      separatorBefore: true,
     },
     { id: "rename", label: "Rename", icon: Pencil, onSelect: actions.rename, separatorBefore: false },
     { id: "emoji", label: "Change icon", icon: Shapes, onSelect: actions.emoji, separatorBefore: false },
@@ -150,13 +153,6 @@ export function agentChatMenuItems(
       },
     );
   }
-  items.push({
-    id: "archive",
-    label: chat.archived ? "Unarchive" : "Archive",
-    icon: chat.archived ? ArchiveRestore : Archive,
-    onSelect: actions.toggleArchive,
-    separatorBefore: true,
-  });
   if (actions.memory) {
     items.push({
       id: "memory",
@@ -202,9 +198,46 @@ export interface AgentChatActionDeps {
 const toastError = (sentence: string, err: unknown) =>
   toast.error(sentence, { description: errorMessage(err) });
 
+const archiveToastId = "agent-chat-archived";
+
+/** Tie the shortcut to the lifetime of the latest toast, even when its row has already unmounted. */
+function ArchiveShortcut({ agentId, undo }: { agentId: string; undo: () => Promise<void> }) {
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.key.toLowerCase() !== "z" ||
+        event.ctrlKey === event.metaKey ||
+        event.altKey ||
+        event.shiftKey
+      )
+        return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest("input,textarea,select,[role=textbox],[role=dialog],[role=menu]"))
+      )
+        return;
+      if (document.querySelector<HTMLElement>("[data-chat-list-agent]")?.dataset.chatListAgent !== agentId)
+        return;
+      event.preventDefault();
+      toast.dismiss(archiveToastId);
+      void undo();
+    };
+    document.addEventListener("keydown", keydown);
+    return () => document.removeEventListener("keydown", keydown);
+  }, [agentId, undo]);
+  return (
+    <kbd className="font-sans text-xs max-lg:hidden">{/Mac/.test(navigator.platform) ? "⌘ Z" : "Ctrl Z"}</kbd>
+  );
+}
+
 /** What the menu's rows (and the picker and the title field) do to one chat, with the contract's toasts. */
 export function agentChatActions(
-  chat: Pick<AgentChatSummary, "pinnedAt" | "unread" | "archived">,
+  chat: Pick<AgentChatSummary, "agentId" | "pinnedAt" | "unread" | "archived">,
   deps: AgentChatActionDeps,
 ) {
   const restore = async () => {
@@ -258,7 +291,18 @@ export function agentChatActions(
         return;
       }
       deps.onArchived?.();
-      toast("Chat archived", { action: { label: "Undo", onClick: () => restore() } });
+      let restored = false;
+      const undo = async () => {
+        if (restored) return;
+        restored = true;
+        await restore();
+      };
+      toast("Chat archived", {
+        id: archiveToastId,
+        duration: 6000,
+        description: <ArchiveShortcut agentId={chat.agentId} undo={undo} />,
+        action: { label: "Undo", onClick: undo },
+      });
     },
   };
 }

@@ -3,6 +3,14 @@
 import { hasChatSecret, Id, type ToolCallApprovalView } from "@ocw/contracts";
 import { create } from "zustand";
 
+/** Only the mail tools we can recognize unambiguously. */
+export function emailAction(tool: string) {
+  const match =
+    /^(?:m[0-9a-f]{8}__)?(?:(?:gmail|outlook)_)?(send_?(?:e?mail)|create_draft|draft_email)$/i.exec(tool);
+  if (!match) return null;
+  return /draft/i.test(match[1] ?? "") ? "Create draft" : "Send email";
+}
+
 /** Only offer a correction on a plain email the requester can take back to their own direct chat.
  * The complete, server-sanitized arguments may include a longer body than the 500-character preview.
  * A cut JSON document, markup or ambiguous fields fall back to the ordinary review. */
@@ -16,9 +24,7 @@ export function emailDraft(view: ToolCallApprovalView, viewer: string | null) {
     notices.maskedSecret ||
     view.tainted ||
     view.quorum ||
-    !/^(?:m[0-9a-f]{8}__)?(?:(?:gmail|outlook)_)?(?:send_?(?:e?mail)|create_draft|draft_email)$/i.test(
-      view.tool,
-    )
+    !emailAction(view.tool)
   )
     return null;
   const route = audience.messageRoute;
@@ -51,7 +57,14 @@ export function emailDraft(view: ToolCallApprovalView, viewer: string | null) {
       )
     )
       return null;
-    return { subject, body, route, conversationId: conversation.data, viewer };
+    const populated = (key: string) =>
+      fields.some(
+        ([name, value]) =>
+          name.toLowerCase() === key &&
+          (typeof value === "string" ? !!value.trim() : Array.isArray(value) && value.length > 0),
+      );
+    const copies = populated("bcc") ? "bcc" : populated("cc") ? "cc" : null;
+    return { subject, body, route, conversationId: conversation.data, viewer, copies };
   } catch {
     return null;
   }
@@ -62,7 +75,7 @@ export type EmailDraft = NonNullable<ReturnType<typeof emailDraft>>;
 export function revisionRequest(subject: string, body: string, reason: string) {
   return [
     "Please prepare a new email for my review with the original recipients. Do not send it.",
-    reason.trim() && `Reason for the edits: ${reason.trim()}`,
+    reason.trim() && `Requested changes: ${reason.trim()}`,
     `Subject: ${subject}`,
     body,
   ]

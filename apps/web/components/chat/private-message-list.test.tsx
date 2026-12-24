@@ -58,14 +58,16 @@ function render(
   );
 }
 
-it("aligns only the viewer's prompts to the right and keeps agent identity and accessible times", () => {
+it("aligns only the viewer's prompts to the right and keeps private answers anonymous with accessible times", () => {
   const out = render([prompt, answer, message("other", "Jo", "user", "Thanks", 3)], true);
   expect(out.match(/data-outgoing="true"/g)).toHaveLength(1);
   expect(out).toContain("ml-auto");
   expect(out).not.toContain(me.name);
   expect(out).toContain("You");
   expect(out).toContain(createdAt);
-  expect(out).toContain("Nova");
+  expect(out).not.toContain("Nova");
+  expect(out).toContain("Assistant, ");
+  expect(out).not.toContain("/thread:pl-10");
   expect(out).toContain("Jo");
   expect(out).toContain("message-more");
 });
@@ -86,19 +88,20 @@ it("retains ordinary author headers outside private agent chats", () => {
   expect(out).not.toContain("data-outgoing");
   expect(out).toContain(me.name);
   expect(out).toContain("bot-badge");
+  expect(out).toContain("Nova");
 });
 
-it("places one touch menu with the private agent author and respects a custom avatar", () => {
+it("keeps one touch menu below a private reply without a custom avatar", () => {
   const out = render(
     [{ ...answer, author: { kind: "agent", id: "agent", displayName: "Nova", avatarUrl: "🦉" } }],
     true,
   );
-  expect(out).toContain("🦉");
+  expect(out).not.toContain("🦉");
   expect(out.match(/data-testid="touch-message-actions"/g)).toHaveLength(1);
-  expect(out.indexOf("touch-message-actions")).toBeLessThan(out.indexOf("Two orders"));
+  expect(out.indexOf("touch-message-actions")).toBeGreaterThan(out.indexOf("Two orders"));
 });
 
-it("groups live work with the same private agent but keeps the next speaker explicit", () => {
+it("shows live activity without private bylines and keeps shared speakers explicit", () => {
   const row = {
     eventId: "event",
     conversationId: "chat",
@@ -115,9 +118,9 @@ it("groups live work with the same private agent but keeps the next speaker expl
   expect(out).not.toContain("message-author-live");
   expect(out).toContain("Using the connector list");
   expect(out).toContain("Nova is using the connector list");
-  expect(render([prompt], true, [], [row])).toContain("message-author-live");
+  expect(render([prompt], true, [], [row])).not.toContain("message-author-live");
   expect(render([answer], false, [], [row])).toContain("message-author-live");
-  expect(render([answer], true, [], [{ ...row, agentId: "another" }])).toContain("message-author-live");
+  expect(render([answer], true, [], [{ ...row, agentId: "another" }])).not.toContain("message-author-live");
 });
 
 it("reveals the actual private message time with compact actions and keeps the full date accessible", () => {
@@ -128,6 +131,7 @@ it("reveals the actual private message time with compact actions and keeps the f
   expect(out).not.toMatch(/add-reaction|quick-reaction|data-emoji|sheet-reactions/);
   expect(out).not.toContain('data-testid="response-helpful"');
   expect(out).toContain('data-testid="edit-message"');
+  expect(out.match(/data-testid="copy-text"/g)).toHaveLength(2);
   expect(out).toContain('data-testid="message-more"');
   const channel = render([prompt], false);
   expect(channel).not.toContain('data-testid="message-time"');
@@ -154,7 +158,7 @@ it("keeps acknowledgements and own feedback without an emoji bar on private mess
   expect(out).not.toMatch(/reaction-bar|reaction-chip|👀|👍/);
   expect(render([received, rated], false)).toContain('data-testid="reaction-bar"');
 });
-it("keeps text, cards and follow-up text in order under one private reply author", () => {
+it("keeps text, cards and follow-up text in order without private bylines", () => {
   const card = {
     ...answer,
     id: "3",
@@ -179,6 +183,6 @@ it("keeps text, cards and follow-up text in order under one private reply author
   expect(out.indexOf("Two orders")).toBeLessThan(out.indexOf("Deployment details"));
   expect(out.indexOf("Deployment details")).toBeLessThan(out.indexOf("Next steps"));
   expect(out.match(/data-testid="message-time"/g)).toHaveLength(4);
-  expect(out.match(/data-testid="message-author"/g)).toHaveLength(1);
+  expect(out).not.toContain('data-testid="message-author"');
   expect(out).not.toContain("quick-reaction");
 });
