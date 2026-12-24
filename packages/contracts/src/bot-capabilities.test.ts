@@ -63,7 +63,6 @@ import {
   ToolPattern,
   TURN_ATTACHMENT_NOTES,
   TURN_CATALOG_TOOLS_MAX,
-  TURN_CONNECTOR_TOOLS_MAX,
   TURN_INVOKED_SKILL_BYTES,
   TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
@@ -210,12 +209,19 @@ describe("update requests", () => {
     expect(UpdateBotCapabilitiesRequest.safeParse({ replyMode: "sometimes" }).success).toBe(false);
   });
 
-  it("a grant set may hold a big connector's tools: up to TURN_CONNECTOR_TOOLS_MAX (quick 261116-k3p part 2)", () => {
-    const grant = (i: number) => ({ sourceKind: "mcp", sourceId: ID, tool: `m3f9a12c4__t${i}` });
-    const many = Array.from({ length: TURN_CONNECTOR_TOOLS_MAX }, (_, i) => grant(i));
-    expect(UpdateBotCapabilitiesRequest.safeParse({ tools: many.slice(0, 300) }).success).toBe(true);
-    expect(UpdateBotCapabilitiesRequest.safeParse({ tools: many }).success).toBe(true);
-    expect(UpdateBotCapabilitiesRequest.safeParse({ tools: [...many, grant(-1)] }).success).toBe(false);
+  it("accepts large grant sets or one scoped source, never an ambiguous replacement", () => {
+    const tools = Array.from({ length: 12001 }, (_, i) => ({
+      sourceKind: "mcp",
+      sourceId: ID,
+      tool: `m3f9a12c4__t${i}`,
+    }));
+    const toolSelection = { sourceKind: "mcp", sourceId: ID, names: ["m3f9a12c4__OUTLOOK_SEND_EMAIL"] };
+    expect(UpdateBotCapabilitiesRequest.safeParse({ tools }).success).toBe(true);
+    expect(UpdateBotCapabilitiesRequest.safeParse({ toolSelection }).success).toBe(true);
+    expect(UpdateBotCapabilitiesRequest.safeParse({ tools, toolSelection }).success).toBe(false);
+    expect(
+      UpdateBotCapabilitiesRequest.safeParse({ toolSelection: { ...toolSelection, names: [""] } }).success,
+    ).toBe(false);
   });
 
   it("policy updates are partial and bounded", () => {
@@ -483,15 +489,14 @@ describe("agent channel additions are backward compatible", () => {
     const parsed = AgentMentionEvent.parse({ ...mentionEvent, turn });
     expect(parsed.turn).toEqual(turn);
     expect(AgentMentionEvent.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
-    const over = TURN_TOOLS_MAX + TURN_CONNECTOR_TOOLS_MAX + 1;
+    const over = TURN_TOOLS_MAX + 1;
     expect(TurnContext.safeParse({ ...turn, tools: Array(over).fill("x") }).success).toBe(false);
   });
 
-  it("a turn carries 128 OpenClaw tools plus a big proxied server's 300 logical tools (quick 261116-k3p)", () => {
+  it("a turn carries 128 OpenClaw tools plus logical tools from many proxied servers", () => {
     const openClaw = Array.from({ length: TURN_TOOLS_MAX }, (_, i) => `ocw_x_${i}`);
-    const logical = Array.from({ length: 300 }, (_, i) => `m1a2b3c4d__tool_${i}`);
+    const logical = Array.from({ length: 12001 }, (_, i) => `m${String(i % 50).padStart(8, "0")}__tool_${i}`);
     expect(TurnContext.safeParse({ ...turn, tools: [...openClaw, ...logical] }).success).toBe(true);
-    expect(TURN_CONNECTOR_TOOLS_MAX).toBe(1000);
   });
 
   it("isConnectorLogicalTool: the `m<8 hex>__<tool>` shape only", () => {

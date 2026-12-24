@@ -56,9 +56,10 @@ export function useUpdateBotCapabilities(agentId: string) {
       await qc.cancelQueries({ queryKey: key });
       const previous = qc.getQueryData<BotCapabilityView>(key);
       if (previous) {
-        const { tools, ...toggles } = body;
+        const { tools, toolSelection, ...toggles } = body;
         // A tool switch flips at once too; the server's view brings back the effective state and reasons.
         const granted = tools ? new Set(tools.map((g) => `${g.sourceKind}:${g.sourceId}:${g.tool}`)) : null;
+        const names = toolSelection && new Set(toolSelection.names);
         qc.setQueryData<BotCapabilityView>(key, {
           ...previous,
           capabilities: { ...previous.capabilities, ...toggles },
@@ -67,7 +68,13 @@ export function useUpdateBotCapabilities(agentId: string) {
                 ...t,
                 granted: granted.has(`${t.sourceKind}:${t.sourceId}:${t.tool}`),
               }))
-            : previous.tools,
+            : toolSelection && names
+              ? previous.tools.map((t) =>
+                  t.sourceId === toolSelection.sourceId && t.sourceKind === toolSelection.sourceKind
+                    ? { ...t, granted: names.has(t.tool) }
+                    : t,
+                )
+              : previous.tools,
         });
       }
       return { previous };

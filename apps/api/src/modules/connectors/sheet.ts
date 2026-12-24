@@ -42,7 +42,7 @@ export async function connectorNotesFor(tx: Tx, userId: string, tools: readonly 
   const serverIds = tx
     .select({ id: mcpServerTools.serverId })
     .from(mcpServerTools)
-    .where(inArray(mcpServerTools.openclawName, offered));
+    .where(sql`${mcpServerTools.openclawName} = any(${sql.param(offered)}::text[])`);
   return tx
     .select({ serverId: mcpServers.id, serverName: mcpServers.name, text: connectorMemberNotes.body })
     .from(connectorMemberNotes)

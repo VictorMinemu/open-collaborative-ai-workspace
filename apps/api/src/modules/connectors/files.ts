@@ -151,7 +151,12 @@ async function cardOf(reader: CardReader, id: string): Promise<CardFile | null> 
       destroy: mcpServerTools.destructive,
     })
     .from(mcpServerTools)
-    .where(and(eq(mcpServerTools.serverId, id), inArray(mcpServerTools.openclawName, [...row.tools])));
+    .where(
+      and(
+        eq(mcpServerTools.serverId, id),
+        sql`${mcpServerTools.openclawName} = any(${sql.param([...row.tools])}::text[])`,
+      ),
+    );
   const policies = await loadToolApprovalPolicies(tx, userId);
   const human = await loadPrincipalFacts(tx, { kind: "user", userId });
   const facts = { humanUserId: userId, humanUnitPaths: human.memberUnitPaths, agentUnitPath: null };

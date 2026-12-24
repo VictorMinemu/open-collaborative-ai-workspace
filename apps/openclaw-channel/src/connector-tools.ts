@@ -420,21 +420,30 @@ export function renderConnectorList(r: AgentChannelConnectorListResponse, filter
       lines.push(`- ${oneLine(k.name, 80)} [${k.handle}] — hosts: ${hosts || "none"}`);
     }
   }
+  if (r.nextOffset !== undefined)
+    lines.push(`More results: repeat ocw_connector_list with the same filters and offset ${r.nextOffset}.`);
   return lines.join("\n");
 }
 
 const LIST_DESCRIPTION =
   "List the connectors you can use for the person you are talking to (services connected with their own account), " +
   "their tools, and the keys you may use with ocw_http_request (by handle; you never see a key's value). Without " +
-  "parameters it lists connectors with tool details and additional names. Check those names and search with " +
+  "parameters it lists a page of connectors. Use connector alone to page through its tools. Search all pages with " +
   "connector and query before concluding an action is unavailable. Get the argument schema with connector and " +
   "tool before using ocw_connector_call.";
 
 /** The list request's filters, or why they are invalid (checked locally; the API re-validates everything). */
 export function listFiltersOf(
   p: Record<string, unknown>,
-): { filters: Pick<AgentChannelConnectorList, "connector" | "query" | "tool"> } | { error: string } {
-  const filters: Pick<AgentChannelConnectorList, "connector" | "query" | "tool"> = {};
+):
+  | { filters: Pick<AgentChannelConnectorList, "connector" | "query" | "tool" | "offset"> }
+  | { error: string } {
+  const filters: Pick<AgentChannelConnectorList, "connector" | "query" | "tool" | "offset"> = {};
+  if (p.offset !== undefined) {
+    if (typeof p.offset !== "number" || !Number.isSafeInteger(p.offset) || p.offset < 0)
+      return { error: "offset must be a nonnegative integer." };
+    filters.offset = p.offset;
+  }
   if (p.connector !== undefined) {
     const connector = typeof p.connector === "string" ? p.connector.trim() : "";
     if (!CONNECTOR_SAFE_NAME.test(connector)) {
@@ -474,6 +483,11 @@ function listTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
       type: "object",
       additionalProperties: false,
       properties: {
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Continue with the offset from the previous result, keeping the same filters.",
+        },
         connector: {
           type: "string",
           pattern: CONNECTOR_SAFE_NAME.source,

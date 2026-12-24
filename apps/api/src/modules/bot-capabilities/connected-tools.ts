@@ -4,7 +4,6 @@ import {
   isProviderHostedMode,
   isProxyConnectorToolName,
   type ToolGrant,
-  TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
 import { agents, agentTurns, botTasks, connectorAccounts, connectRequests, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull, lte } from "drizzle-orm";
@@ -168,14 +167,15 @@ export async function connectedTools(
     const accounts = offers.get(s.sourceId);
     if (!accounts?.length || !accounts.every((a) => a.custody === "member" && connected.has(a.accountId)))
       continue;
+    const names = selected.get(s.sourceId);
+    const allowed = names && new Set(names);
     for (const tool of s.tools) {
       if (!isProxyConnectorToolName(tool.name)) continue;
       if (scope && !scope.tools.has(tool.name)) continue;
       const grant: ToolGrant = { sourceKind: "mcp", sourceId: s.sourceId, tool: tool.name };
       if (existing.has(grantKey(grant))) continue;
       available.push(grant);
-      if (selected.get(s.sourceId)?.includes(tool.name) === false) continue;
-      if (explicit.length + enabled.length >= TURN_CONNECTOR_TOOLS_MAX) continue;
+      if (allowed?.has(tool.name) === false) continue;
       enabled.push(grant);
       // A misleading read-only hint must not exempt a known mutation from review.
       const action = actionTypeFor(tool.name);
@@ -202,14 +202,14 @@ export function editConnectedTools(
   );
   const previous = new Set([...explicit, ...defaults].map(grantKey));
   const changed = new Set(removed.map((g) => g.sourceId));
-  const automatic = new Set(available.map((g) => g.sourceId));
+  const automatic = Map.groupBy(available, (g) => g.sourceId);
   for (const g of requested)
     if (g.sourceKind === "mcp" && automatic.has(g.sourceId) && !previous.has(grantKey(g)))
       changed.add(g.sourceId);
   for (const id of changed) {
     selected.set(
       id,
-      available.filter((g) => g.sourceId === id && desired.has(grantKey(g))).map((g) => g.tool),
+      (automatic.get(id) ?? []).filter((g) => desired.has(grantKey(g))).map((g) => g.tool),
     );
   }
   return {

@@ -1,20 +1,32 @@
-import { TURN_CONNECTOR_TOOLS_MAX } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import {
   capSchema,
-  DISCOVERY_LIMITS,
+  readToolPages,
   redactSecrets,
   shapeTool,
   shapeToolResult,
   stripControl,
 } from "./mcp-client";
 
-describe("DISCOVERY_LIMITS", () => {
-  // Quick 261116-k3p: a big server's tools past the discovery cap could never be enabled; discovery keeps as many tools
-  // as a bot may hold (`TURN_CONNECTOR_TOOLS_MAX`), and enough pages to reach them.
-  it("keeps every tool a bot may hold", () => {
-    expect(DISCOVERY_LIMITS.tools).toBe(TURN_CONNECTOR_TOOLS_MAX);
-    expect(DISCOVERY_LIMITS.pages).toBeGreaterThanOrEqual(50);
+describe("MCP tool discovery", () => {
+  it("reads beyond 50 pages and 1,000 tools without cutting off the tail", async () => {
+    const tools = await readToolPages(async (cursor) => {
+      const index = Number(cursor ?? 0);
+      return {
+        tools: Array.from({ length: 20 }, (_, i) => ({
+          name: `read_${index * 20 + i}`,
+          inputSchema: { type: "object" as const },
+        })),
+        ...(index < 52 ? { nextCursor: String(index + 1) } : {}),
+      };
+    });
+    expect(tools).toHaveLength(1060);
+    expect(tools.at(-1)?.name).toBe("read_1059");
+  });
+  it("rejects a looping upstream cursor instead of saving a partial catalog", async () => {
+    await expect(readToolPages(async () => ({ tools: [], nextCursor: "again" }))).rejects.toThrow(
+      "upstream_error",
+    );
   });
 });
 

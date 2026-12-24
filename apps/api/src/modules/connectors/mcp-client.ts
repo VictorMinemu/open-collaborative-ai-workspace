@@ -9,7 +9,6 @@ import {
   jsonBytes,
   MCP_INPUT_SCHEMA_MAX_BYTES,
   mcpWireTransport,
-  TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
 import { type Egress, EgressRefusedError, hostPortOf } from "../../lib/egress";
 import { inventoryOutput } from "../../lib/reviewed-inventory";
@@ -35,13 +34,9 @@ const TRANSPORT_MAX_BYTES = 4 * 1024 * 1024;
 const CONTENT_MAX_BYTES = CONNECTOR_TOOL_LIMITS.contentBytes;
 const DESCRIPTION_MAX_CHARS = CONNECTOR_TOOL_LIMITS.descriptionChars;
 const CHALLENGE_MAX_CHARS = 1024;
-/**
- * Quick 261116-k3p: discovery keeps as many tools as a bot may hold (`TURN_CONNECTOR_TOOLS_MAX`); a big server's tools
- * past a smaller cap could never be enabled. Pages bound the `tools/list` round trips.
- */
-export const DISCOVERY_LIMITS = { tools: TURN_CONNECTOR_TOOLS_MAX, pages: 50 } as const;
-const MAX_PAGES = DISCOVERY_LIMITS.pages;
-const MAX_TOOLS = DISCOVERY_LIMITS.tools;
+// The transport bounds each response. Bound cumulative memory as well, without
+// silently accepting a partial catalog and deleting the remaining grants.
+export const DISCOVERY_LIMITS = { bytes: 32 * 1024 * 1024 } as const;
 const CLOSE_WITHIN_MS = 2_000;
 const CLIENT_INFO = { name: "ocw-connectors", version: "1.0.0" };
 const REDACTED = "[redacted]";
@@ -372,7 +367,7 @@ function toUpstreamError(
   return new McpUpstreamError("upstream_error");
 }
 
-/** The server's tools (paginated, at most 256), with capped schemas and read-only / destructive flags. */
+/** The server's tools (paginated under the request deadline), with capped schemas and read-only / destructive flags. */
 export async function listTools(
   egress: Egress,
   target: McpTarget,
@@ -388,30 +383,42 @@ export async function listTools(
       redact: [],
       ...(opts.signal ? { signal: opts.signal } : {}),
     },
-    async (client, options) => {
-      const tools: McpToolInfo[] = [];
-      let cursor: string | undefined;
-      for (let page = 0; page < MAX_PAGES && tools.length < MAX_TOOLS; page++) {
-        const res = await client.listTools(cursor ? { cursor } : undefined, options);
-        if (
-          opts.inventory &&
-          (res.nextCursor ||
-            res.tools.length !== 1 ||
-            res.tools[0]?.annotations?.destructiveHint !== false ||
-            res.tools[0].annotations?.readOnlyHint !== true ||
-            res.tools[0].annotations?.openWorldHint !== false)
-        )
-          throw new McpUpstreamError("upstream_error");
-        for (const tool of res.tools) {
-          const shaped = shapeTool(tool);
-          if (shaped && tools.length < MAX_TOOLS) tools.push(shaped);
-        }
-        cursor = res.nextCursor;
-        if (!cursor) break;
-      }
-      return tools;
-    },
+    (client, options) =>
+      readToolPages((cursor) => client.listTools(cursor ? { cursor } : undefined, options), opts.inventory),
   );
+}
+
+/** Finish the catalog or fail the refresh without replacing the saved catalog with a prefix. */
+export async function readToolPages(
+  page: (cursor?: string) => Promise<Pick<Awaited<ReturnType<Client["listTools"]>>, "nextCursor" | "tools">>,
+  inventory = false,
+): Promise<McpToolInfo[]> {
+  const tools: McpToolInfo[] = [];
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  let bytes = 0;
+  do {
+    const res = await page(cursor);
+    bytes += jsonBytes(res);
+    if (bytes > DISCOVERY_LIMITS.bytes || (res.nextCursor && seen.has(res.nextCursor)))
+      throw new McpUpstreamError("upstream_error");
+    if (
+      inventory &&
+      (res.nextCursor ||
+        res.tools.length !== 1 ||
+        res.tools[0]?.annotations?.destructiveHint !== false ||
+        res.tools[0].annotations?.readOnlyHint !== true ||
+        res.tools[0].annotations?.openWorldHint !== false)
+    )
+      throw new McpUpstreamError("upstream_error");
+    for (const tool of res.tools) {
+      const shaped = shapeTool(tool);
+      if (shaped) tools.push(shaped);
+    }
+    cursor = res.nextCursor;
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return tools;
 }
 
 /** Calls one tool; the result is shaped by `shapeToolResult` with the credential and `redact` removed. */
