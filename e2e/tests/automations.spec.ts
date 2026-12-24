@@ -128,9 +128,9 @@ test("Víctor opens Bots › Automations, creates “Weekly sales report”, run
   try {
     // ---- the section nav under the Bots header; the gallery is still there
     await page.goto(`${BASE_URL}/bots`);
-    const nav = page.getByRole("navigation", { name: "Bots sections" });
+    const nav = page.getByRole("navigation", { name: "Specialist sections" });
     await expect(nav).toBeVisible();
-    await expect(nav.getByRole("link", { name: "Bots" })).toHaveAttribute("aria-current", "page");
+    await expect(nav.getByRole("link", { name: "Directory" })).toHaveAttribute("aria-current", "page");
     await nav.getByRole("link", { name: "Automations" }).click();
     await expect(page).toHaveURL(/\/bots\/automations$/);
     await expect(nav.getByRole("link", { name: "Automations" })).toHaveAttribute("aria-current", "page");
@@ -407,11 +407,11 @@ test("the editor explains every rule: board column, not a member, personal agent
     await expect(delivery.getByRole("radio", { name: "A new chat each run" })).toBeChecked();
     await expect(delivery.getByRole("radio", { name: "Always the same chat" })).not.toBeChecked();
     await expect(delivery.locator('[data-value="new_chat"]')).toContainText(
-      "Each run opens its own chat in Agent, titled with this automation's name.",
+      "Each run opens its own chat in My Alter, titled with this automation's name.",
     );
     await sheet.getByTestId("automation-name-input").fill("Morning plan");
     await expect(delivery.locator('[data-value="new_chat"]')).toContainText(
-      "Each run opens its own chat in Agent, titled «Morning plan».",
+      "Each run opens its own chat in My Alter, titled «Morning plan».",
     );
     await sheet.getByTestId("target-picker").scrollIntoViewIfNeeded();
     await review(page, '[data-testid="automation-editor"]', "automation-editor-dm-personal", w);

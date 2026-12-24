@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentRoute } from "@/components/agent/model";
 import { ApiRequestError } from "@/lib/api";
 import { fileKeys } from "@/lib/file-query-keys";
+import { FILES_TREE_DEFAULT_EXPANDED } from "@/lib/files-tree";
 import { memoryKeys } from "@/lib/memory-queries";
 import { permissionKeys } from "@/lib/permissions";
 import { sandboxKeys } from "@/lib/sandbox-queries";
@@ -103,6 +104,7 @@ const quota = (over: Partial<SavedQuota> = {}): SavedQuota => ({
 type Seed = {
   sandbox?: SandboxStatusView | "404";
   uploads?: "error";
+  saved?: SavedFileList["items"];
   /** Sandbox listings by folder path ("" is the root), as `GET …/sandbox/files?path=` answers them. */
   sandboxLists?: Record<string, SandboxFileEntry[]>;
 };
@@ -147,7 +149,7 @@ function render(
       pages: [{ items: [], nextCursor: null }],
       pageParams: [null],
     });
-  qc.setQueryData<SavedFileList>(fileKeys.saved, { items: [] });
+  qc.setQueryData<SavedFileList>(fileKeys.saved, { items: seed.saved ?? [] });
   qc.setQueryData<SavedQuota>(fileKeys.savedQuota, quota());
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
@@ -214,7 +216,7 @@ describe("FilesPage", () => {
     expect(text(section(render({ root: null, ref: [] }, { sandboxLists: lists }), "files-tree"))).toContain(
       "q3-plan.md",
     );
-    keepFilesExpansion(AGENT, ["root:memory", "root:uploads"]);
+    keepFilesExpansion(AGENT, FILES_TREE_DEFAULT_EXPANDED);
     expect(
       text(section(render({ root: null, ref: [] }, { sandboxLists: lists }), "files-tree")),
     ).not.toContain("q3-plan.md");
@@ -234,14 +236,38 @@ describe("FilesPage", () => {
     expect(tree).toContain("Couldn't load your chat files.");
     expect(tree).toContain("Try again");
     expect(tree).toContain("Memory");
-    expect(tree).toContain("You & Nova");
+    expect(tree).toContain("Saved");
+  });
+
+  it("opens Docs on the six most recent files, with Memory folded away", () => {
+    const html = render(
+      { root: null, ref: [] },
+      {
+        saved: [
+          {
+            id: "5c2d7e10-1a2b-4c3d-8e4f-000000000005",
+            name: "offer.pdf",
+            folder: "contracts/",
+            size: 2048,
+            contentType: "application/pdf",
+            sha256: "a".repeat(64),
+            version: 1,
+            createdAt: "2026-12-01T10:00:00.000Z",
+            updatedAt: "2026-12-01T10:00:00.000Z",
+          },
+        ],
+      },
+    );
+    expect(text(section(html, "docs-recent"))).toContain("Recent files offer.pdf Saved / contracts");
+    expect(html).not.toContain('data-testid="files-empty"');
+    expect(html).not.toContain('data-kind="scope"');
   });
 
   it("nothing open shows the empty state", () => {
     const html = render({ root: null, ref: [] });
     const empty = text(section(html, "files-empty"));
     expect(empty).toContain("Pick a file to open it");
-    expect(empty).toContain("Nova's memory and sandbox, and the files in your chats, are all here.");
+    expect(empty).toContain("Find saved files and attachments from your chats with Nova in Uploads.");
   });
 
   it("a malformed ref is unavailable and never asks the API", () => {
@@ -249,7 +275,7 @@ describe("FilesPage", () => {
     const unavailable = text(section(html, "files-unavailable"));
     expect(unavailable).toContain("This file isn't available");
     expect(unavailable).toContain("It may have been deleted or moved, or you can't open it.");
-    expect(unavailable).toContain("Back to Files");
+    expect(unavailable).toContain("Back to Docs");
   });
 
   it("the Saved panel says nothing is saved yet and shows the quota line", () => {
@@ -257,7 +283,7 @@ describe("FilesPage", () => {
     const panel = text(section(html, "files-root-panel"));
     expect(panel).toContain("Nothing saved yet");
     expect(panel).toContain(
-      "Use Save to Files on any attachment to keep a copy here. Copies stay even if the message is deleted.",
+      "Use Save to Docs on any attachment to keep a copy here. Copies stay even if the message is deleted.",
     );
     expect(panel).toContain("0 B of 1 GB · 0 of 2,000 files");
   });

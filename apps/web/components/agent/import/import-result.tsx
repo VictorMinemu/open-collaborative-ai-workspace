@@ -95,7 +95,7 @@ const chatPath = (chatId: string) => `/agent/c/${encodeURIComponent(chatId)}`;
 
 /**
  * Imported (07.26 D-18, D-19; UI-SPEC § 4.10–4.13): the counts in group order, what happens next (the agent reads them
- * in a new chat, or reads them when it's back on), Open in Files at the import's folder, Open «Import from ‹source›»,
+ * in a new chat, or reads them when it's back on), Open in Docs at the import's folder, Open «Import from ‹source›»,
  * one Create automation… per routine and one Find a connector per service, and Undo import while it can be undone.
  * No component here creates an automation, a connector or a file by itself: every act is the person's own button.
  */

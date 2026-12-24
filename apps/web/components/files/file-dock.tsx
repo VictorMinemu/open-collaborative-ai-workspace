@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 /**
  * A file pinned in the right dock (07.25 D-24; UI-SPEC § 3.3.2): the `file` kind's `DockView`. The frame
  * (`right-dock.tsx`) keeps its region, separator, strip and sheet and takes its labels from `noun: "file"`; this view
- * gives it the header (type tile, name, "{Agent} · {location}" caption, Open in Files, Open in window, File actions,
+ * gives it the header (type tile, name, "{Agent} · {location}" caption, Open in Docs, Open in window, File actions,
  * Collapse, Close pinned file) and the body: the shared viewer in the dock host (its title row is this header) with the
  * Ask composer. A file that is gone or no longer readable, or whose agent is gone, is one unavailable state with Close.
  *
@@ -63,7 +63,7 @@ export function useStandaloneFileContext(
 ): FileHostContext {
   const agents = usePersonalAgents();
   const memory = useModule("memory");
-  // Only a chat attachment offers Save to Files, the one action the Saved quota decides.
+  // Only a chat attachment offers Save to Docs, the one action the Saved quota decides.
   const quota = useSavedQuota({ enabled: root === "attachment" });
   const savedFull = quota.data
     ? quota.data.usedBytes >= quota.data.maxBytes || quota.data.usedCount >= quota.data.maxCount
@@ -155,8 +155,8 @@ export function FileDock({
         {unavailable ? null : (
           <Link
             href={filesPath(agentId, root, ref)}
-            aria-label="Open in Files"
-            title="Open in Files"
+            aria-label="Open in Docs"
+            title="Open in Docs"
             data-testid="dock-open-files"
             className={iconButton}
             onClick={sheet ? chrome.onClose : undefined}

@@ -381,7 +381,7 @@ describe("NoticeRowMenu (UI-SPEC § 6.4)", () => {
     const cases = [
       ["system.account_needs_sign_in", "system", "Account sign-in", "Security notices can't be muted."],
       ["system.setup_token_expiring", "system", "Setup token expiry", "Security notices can't be muted."],
-      ["reminder", "reminder", "Reminders", "You set this reminder. Cancel it in Scheduled instead."],
+      ["reminder", "reminder", "Reminders", "You set this reminder. Cancel it in Tools → Jobs instead."],
       ["digest.daily", "system", "Daily summary", "Turn the daily summary off in Notice settings."],
     ] as const;
     for (const [kind, source, label, reason] of cases) {

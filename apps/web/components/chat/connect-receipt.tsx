@@ -59,7 +59,9 @@ export function ConnectReceipt({
   host,
   view,
   shown,
+  compact = false,
 }: {
+  compact?: boolean;
   host: ConnectHost;
   view: ReceiptView;
   shown: ConnectState;
@@ -143,7 +145,7 @@ export function ConnectReceipt({
         tabIndex={-1}
         className={`flex min-w-0 items-start gap-1.5 font-medium text-sm leading-5 outline-none ${view.toolsUnavailable ? "text-foreground" : "text-success-text"}`}
       >
-        <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
+        {compact && !view.toolsUnavailable ? null : <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />}
         <span className="min-w-0 break-words">
           {view.toolsUnavailable
             ? copyNodes(language, "tools_unavailable", { service: view.service })

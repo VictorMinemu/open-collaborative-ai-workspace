@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { LiveActivityRow } from "@/components/browser/bot-activity";
+import { feedbackOptions } from "./message-actions";
 import { MessageList, type PendingMessage } from "./message-list";
 
 vi.mock("next/navigation", () => ({
@@ -117,4 +118,67 @@ it("groups live work with the same private agent but keeps the next speaker expl
   expect(render([prompt], true, [], [row])).toContain("message-author-live");
   expect(render([answer], false, [], [row])).toContain("message-author-live");
   expect(render([answer], true, [], [{ ...row, agentId: "another" }])).toContain("message-author-live");
+});
+
+it("reveals the actual private message time with compact actions and keeps the full date accessible", () => {
+  const out = render([prompt, answer], true);
+  expect(out.match(/data-testid="message-time"/g)).toHaveLength(2);
+  expect(out).toContain("group-hover/message:opacity-100");
+  expect(out).toContain("group-focus-within/message:opacity-100");
+  expect(out).not.toMatch(/add-reaction|quick-reaction|data-emoji|sheet-reactions/);
+  expect(out).not.toContain('data-testid="response-helpful"');
+  expect(out).toContain('data-testid="edit-message"');
+  expect(out).toContain('data-testid="message-more"');
+  const channel = render([prompt], false);
+  expect(channel).not.toContain('data-testid="message-time"');
+  expect(channel.match(/data-testid="quick-reaction"/g)).toHaveLength(3);
+});
+
+it("keeps acknowledgements and own feedback without an emoji bar on private messages", () => {
+  const received = {
+    ...prompt,
+    reactions: [{ emoji: "👀", count: 1, mine: false, members: [{ kind: "agent" as const, id: "agent" }] }],
+  };
+  const rated = {
+    ...answer,
+    reactions: [{ emoji: "👍", count: 1, mine: true, members: [{ kind: "user" as const, id: me.id }] }],
+  };
+  const out = render([received, rated], true);
+  expect(out).toContain('data-testid="agent-acknowledged"');
+  const toggle = vi.fn();
+  expect(feedbackOptions(answer, toggle).map((o) => o.label)).toEqual(["Helpful", "Not helpful"]);
+  const feedback = feedbackOptions(rated, toggle);
+  expect(feedback.map((o) => o.label)).toEqual(["Remove “Helpful” feedback"]);
+  feedback[0]?.onClick();
+  expect(toggle).toHaveBeenCalledWith("👍");
+  expect(out).not.toMatch(/reaction-bar|reaction-chip|👀|👍/);
+  expect(render([received, rated], false)).toContain('data-testid="reaction-bar"');
+});
+it("keeps text, cards and follow-up text in order under one private reply author", () => {
+  const card = {
+    ...answer,
+    id: "3",
+    seq: 3,
+    body: "Card summary",
+    replyCount: 1,
+    card: {
+      kind: "deployment" as const,
+      title: "Deployment details",
+      fields: [],
+      status: "running" as const,
+      actions: [],
+      version: 1,
+      decision: null,
+      updatedAt: createdAt,
+      following: false,
+      viewerCan: [],
+    },
+  };
+  const followUp = message("agent", "Nova", "agent", "Next steps", 4);
+  const out = render([prompt, answer, card, followUp], true);
+  expect(out.indexOf("Two orders")).toBeLessThan(out.indexOf("Deployment details"));
+  expect(out.indexOf("Deployment details")).toBeLessThan(out.indexOf("Next steps"));
+  expect(out.match(/data-testid="message-time"/g)).toHaveLength(4);
+  expect(out.match(/data-testid="message-author"/g)).toHaveLength(1);
+  expect(out).not.toContain("quick-reaction");
 });

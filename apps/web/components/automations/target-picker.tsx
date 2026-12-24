@@ -287,8 +287,8 @@ function DmDeliveryChoice({
       value: "new_chat",
       label: "A new chat each run",
       hint: name
-        ? `Each run opens its own chat in Agent, titled «${name}».`
-        : "Each run opens its own chat in Agent, titled with this automation's name.",
+        ? `Each run opens its own chat in My Alter, titled «${name}».`
+        : "Each run opens its own chat in My Alter, titled with this automation's name.",
     },
     {
       value: "same",

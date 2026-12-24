@@ -181,7 +181,9 @@ test("the memory tree renders the same pixels after its rows moved to TreeRowVie
   const page = await signIn(browser, info.project.name);
   await page.goto(`${BASE_URL}/bots/${id}`);
   const tree = page.getByRole("tree", { name: `${TREELINE} memory files` });
-  await expect(tree.getByRole("treeitem", { name: "MEMORY.md", exact: true })).toBeVisible();
+  await expect(
+    tree.getByRole("treeitem", { name: "Long-term memory, MEMORY.md", exact: true }),
+  ).toBeVisible();
   await tree.getByRole("treeitem", { name: "suppliers, folder", exact: true }).click();
   await tree.getByRole("treeitem", { name: "deep, folder", exact: true }).click();
   await expect(tree.getByRole("treeitem", { name: "valves.md", exact: true })).toBeVisible();

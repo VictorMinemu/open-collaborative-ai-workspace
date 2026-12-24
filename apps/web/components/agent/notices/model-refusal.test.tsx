@@ -31,7 +31,7 @@ function render(link: Notice["link"]) {
 
 it("gives a precise remedy for a verified schedule without copying old provider details", () => {
   const out = render({ kind: "scheduled", agentId: randomUUID(), automationId: randomUUID() });
-  expect(out).toContain("Choose an allowed model in Scheduled before the next run.");
+  expect(out).toContain("Choose an allowed model in Tools → Jobs before the next run.");
   expect(out).not.toMatch(/Sensitive old title|Provider canary/);
 });
 it("keeps an unavailable refusal generic and unlinked", () => {

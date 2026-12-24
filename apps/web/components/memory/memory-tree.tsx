@@ -28,6 +28,7 @@ import {
   fileNodeId,
   importedBadgeOf,
   type MemoryNode,
+  memoryNodeLabel,
   scopeAccessibleName,
 } from "@/lib/memory-tree";
 import { cn } from "@/lib/utils";
@@ -99,9 +100,14 @@ export function memoryRowLabel(node: MemoryNode): string {
     const empty = node.loaded && (node.children?.length ?? 0) === 0;
     return `${scopeAccessibleName(node.scope)}${empty ? ", no files yet" : ""}`;
   }
-  if (node.kind === "folder") return `${node.name}, folder`;
+  const label = memoryNodeLabel(node);
+  if (node.kind === "folder") return `${label}, folder`;
   // 07.26 D-17: the badge is aria-hidden, so its word joins the row's name.
-  return importedBadgeOf(node.file) ? `${node.name}, imported` : node.name;
+  return importedBadgeOf(node.file)
+    ? `${node.name}, imported`
+    : label === node.name
+      ? label
+      : `${label}, ${node.name}`;
 }
 
 /**
@@ -205,7 +211,7 @@ export function MemoryTree({
 
   const tree = useTree<MemoryNode>({
     rootItemId: ROOT,
-    getItemName: (item) => item.getItemData().name,
+    getItemName: (item) => memoryNodeLabel(item.getItemData()),
     isItemFolder: (item) => item.getItemData().kind !== "file",
     dataLoader: {
       getItem: (id) => (id === ROOT ? ROOT_NODE : (index.get(id)?.node ?? ROOT_NODE)),
@@ -387,7 +393,11 @@ function TreeRow({
           </span>
         ) : (
           <TruncatedName className="flex-1">
-            {node.kind === "file" ? <FileName name={node.name} /> : node.name}
+            {node.kind === "file" && memoryNodeLabel(node) === node.name ? (
+              <FileName name={node.name} />
+            ) : (
+              <span title={node.name}>{memoryNodeLabel(node)}</span>
+            )}
           </TruncatedName>
         )}
       </TreeRowView>

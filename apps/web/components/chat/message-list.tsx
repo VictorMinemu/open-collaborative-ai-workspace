@@ -3,7 +3,7 @@
 import type { Attachment, LearningInput, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
 import { removeChatSecrets } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Bookmark, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
+import { AlertCircle, Bookmark, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
@@ -60,6 +60,7 @@ import { InvokedSkillChip } from "./invoked-skill-chip";
 import { Markdown } from "./markdown";
 import {
   DeleteMessageDialog,
+  feedbackOptions,
   hasMessageActions,
   type MessageActionSet,
   MessageActionSheet,
@@ -456,6 +457,11 @@ const MessageRow = memo(function MessageRow({
   const timestamp = outgoing || reply ? fullFmt.format(new Date(message.createdAt)) : undefined;
   const mutable = !readOnly && !deleted && !liveQueueState(message.botQueue?.state);
   const reactable = canReact && !deleted && !!meId;
+  const showReactions = reactable && !privateAgent;
+  const acknowledged =
+    outgoing &&
+    !deleted &&
+    message.reactions?.some((r) => r.emoji === "👀" && r.members.some((m) => m.kind === "agent"));
   const react = (emoji: string) =>
     void toggleReaction(qc, message, emoji, meId).catch((err) => toast.error(errorMessage(err)));
   const copyable =
@@ -498,8 +504,9 @@ const MessageRow = memo(function MessageRow({
               () => toast.error("Couldn't copy the link"),
             )
         : undefined,
-    onReact: reactable ? react : undefined,
-    onAddReaction: reactable ? () => setPickerOpen(true) : undefined,
+    onReact: showReactions ? react : undefined,
+    feedback: reactable && reply && !message.card ? feedbackOptions(message, react) : undefined,
+    onAddReaction: showReactions ? () => setPickerOpen(true) : undefined,
     onPin: reactable && !message.pinned ? () => void setPin(true) : undefined,
     onUnpin:
       !deleted && message.pinned && (canUnpinAny || pinnedBy?.get(message.id) === meId)
@@ -545,6 +552,7 @@ const MessageRow = memo(function MessageRow({
   };
   const actionable = hasMessageActions(actions) && !editing;
   const inAuthor = reply && !continuation && !deleted;
+  const privateToolbar = !!timestamp && actionable;
   const touchActions = actionable ? (
     <button
       type="button"
@@ -625,8 +633,13 @@ const MessageRow = memo(function MessageRow({
       }}
       className={cn(
         "group relative flex px-4 py-1 sm:px-5 [-webkit-touch-callout:none]",
-        privateAgent ? "gap-1.5" : "gap-3 transition-colors hover:bg-muted/45 dark:hover:bg-white/[0.025]",
+        privateAgent
+          ? "group/message gap-1.5"
+          : "gap-3 transition-colors hover:bg-muted/45 dark:hover:bg-white/[0.025]",
         continuation ? "py-0.5" : privateAgent ? "mt-5" : "mt-2 pt-1.5",
+        privateToolbar && "[@media(hover:hover)]:flex-col [@media(hover:hover)]:gap-0.5",
+        privateToolbar && !continuation && "[@media(hover:hover)]:mt-1",
+        privateToolbar && continuation && "[@media(hover:hover)]:gap-0 [@media(hover:hover)]:py-0",
         highlighted && "chat-flash",
         anchored && "chat-anchor",
         (editing || sheetOpen) && "bg-muted/45 dark:bg-white/[0.025]",
@@ -669,7 +682,7 @@ const MessageRow = memo(function MessageRow({
           outgoing && actionable && "[@media(hover:none)]:ml-0",
           outgoing && editing && "w-full",
         )}
-        title={timestamp}
+        title={privateToolbar ? undefined : timestamp}
       >
         {timestamp ? (
           <span className="sr-only">
@@ -835,13 +848,50 @@ const MessageRow = memo(function MessageRow({
         )}
         {!deleted && message.turnModel ? <AnswerModelLine model={message.turnModel} /> : null}
         {!deleted && queueStrip}
-        {editing ? null : <ReactionBar message={message} meId={meId} canReact={reactable} onToggle={react} />}
+        {acknowledged ? (
+          <span
+            className="mt-1 flex justify-end text-muted-foreground"
+            data-testid="agent-acknowledged"
+            title="Agent acknowledged this message"
+          >
+            <Eye aria-hidden className="size-3.5" />
+            <span className="sr-only">Agent acknowledged this message</span>
+          </span>
+        ) : null}
+        {editing || privateAgent ? null : (
+          <ReactionBar message={message} meId={meId} canReact={reactable} onToggle={react} />
+        )}
         {showThreadSummary && onOpenThread ? (
           <ThreadSummary message={message} typers={typers} onOpen={() => onOpenThread(message.id)} />
         ) : null}
       </div>
       {!inAuthor && touchActions}
-      {actionable ? <MessageActions actions={actions} quick={!!quick} /> : null}
+      {privateToolbar ? (
+        <div
+          className={cn(
+            "flex min-w-0 [@media(hover:none)]:hidden",
+            outgoing ? "justify-end" : "@[30rem]/thread:pl-10",
+          )}
+        >
+          <MessageActions
+            actions={actions}
+            quick={quick}
+            messageTime={
+              <time
+                dateTime={message.createdAt}
+                data-testid="message-time"
+                aria-hidden
+                title={timestamp}
+                className="mr-1.5 text-[11px] text-muted-foreground tabular-nums"
+              >
+                {formatTime(message.createdAt)}
+              </time>
+            }
+          />
+        </div>
+      ) : actionable ? (
+        <MessageActions actions={actions} quick={quick} />
+      ) : null}
       {sheetUsed && hasMessageActions(actions) ? (
         <MessageActionSheet
           heading={
@@ -863,7 +913,7 @@ const MessageRow = memo(function MessageRow({
           onOpenChange={setSheetOpen}
         />
       ) : null}
-      {pickerOpen ? <EmojiPicker open onOpenChange={setPickerOpen} onPick={react} /> : null}
+      {showReactions && pickerOpen ? <EmojiPicker open onOpenChange={setPickerOpen} onPick={react} /> : null}
       {lightbox !== null && !deleted ? (
         <Lightbox
           images={images}

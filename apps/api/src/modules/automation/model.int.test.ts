@@ -388,7 +388,7 @@ describe("a model the organization removed stops the run, with no fallback (D-15
       );
       expect(refused.rows).toHaveLength(1);
       const notice = refused.rows[0];
-      expect(notice.body).toBe("Choose an allowed model in Scheduled before the next run.");
+      expect(notice.body).toBe("Choose an allowed model in Tools → Jobs before the next run.");
       expect(JSON.stringify(notice)).not.toContain(HAIKU.modelId);
       expect(notice.title).not.toContain("Model checked at fire");
       const noticePath = `/api/v1/me/notices/${notice.id}`;

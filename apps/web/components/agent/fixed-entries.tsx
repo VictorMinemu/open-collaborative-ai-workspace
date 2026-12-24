@@ -1,12 +1,11 @@
 "use client";
 
 import {
-  Bell,
   CalendarClock,
   CalendarDays,
   ChartNoAxesColumn,
   ChevronDown,
-  Files,
+  FolderClosed,
   Hand,
   ListChecks,
   type LucideIcon,
@@ -15,17 +14,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useId, useState } from "react";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
 import { filesPath } from "@/lib/file-refs";
 import { useInboxTotal } from "@/lib/inbox-queries";
-import { useNoticeCount, useNoticeLiveUpdates } from "@/lib/notice-queries";
 import { agentRowClass } from "./agent-chat-row";
 import {
   approvalsPath,
   followUpsPath,
   meetingsPath,
   missionsPath,
-  noticesPath,
   publicRepliesPath,
   scheduledPath,
   usagePath,
@@ -45,19 +43,10 @@ export interface AgentFixedEntry {
   testId: string;
 }
 
-/**
- * The list's shortcuts (07.24 D-01, D-05, D-20; UI-SPEC § 1), in the 07.23 § 4.2 order: Approvals, then Notices (the
- * open notices not seen yet, kept live from the person's `user:` topic), then Scheduled and 07.25's Files (D-01; no count
- * on either: nothing waits for the person, N2); Follow-ups and Missions follow Files without restructuring
- * the list. `agentId` is the list's agent: Scheduled and Files are that agent's pages, so they show only with one
- * (Approvals and Notices are viewer-wide). A row is active when the page it opens is the one shown; Files also on every
- * deeper Files route (a root, a folder, a file).
- */
+/** Notices still resolve from existing links. The list only counts outstanding decisions. */
 export function useAgentFixedEntries(agentId: string | null): readonly AgentFixedEntry[] {
   const pathname = usePathname();
   const approvals = useInboxTotal();
-  useNoticeLiveUpdates();
-  const notices = useNoticeCount().data?.unseen ?? 0;
   return [
     {
       id: "approvals",
@@ -69,16 +58,26 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
       active: pathname === approvalsPath,
       testId: "agent-entry-approvals",
     },
-    {
-      id: "notices",
-      label: "Notices",
-      icon: Bell,
-      href: noticesPath,
-      count: notices,
-      countWords: "new",
-      active: pathname === noticesPath,
-      testId: "agent-entry-notices",
-    },
+    ...(agentId
+      ? [
+          {
+            id: "files",
+            label: "Docs",
+            icon: FolderClosed,
+            href: filesPath(agentId),
+            active: isEntryPath(pathname, filesPath(agentId)),
+            testId: "agent-entry-files",
+          },
+          {
+            id: "scheduled",
+            label: "Jobs",
+            icon: CalendarClock,
+            href: scheduledPath(agentId),
+            active: pathname === scheduledPath(agentId),
+            testId: "agent-entry-scheduled",
+          },
+        ]
+      : []),
     {
       id: "meetings",
       label: "Meetings",
@@ -97,22 +96,6 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
     },
     ...(agentId
       ? [
-          {
-            id: "scheduled",
-            label: "Scheduled",
-            icon: CalendarClock,
-            href: scheduledPath(agentId),
-            active: pathname === scheduledPath(agentId),
-            testId: "agent-entry-scheduled",
-          },
-          {
-            id: "files",
-            label: "Files",
-            icon: Files,
-            href: filesPath(agentId),
-            active: isEntryPath(pathname, filesPath(agentId)),
-            testId: "agent-entry-files",
-          },
           {
             id: "follow-ups",
             label: "Follow-ups",
@@ -162,7 +145,7 @@ export function fixedEntryName(e: Pick<AgentFixedEntry, "label" | "count" | "cou
   return e.countWords ? `${e.label}, ${count} ${e.countWords}` : `${e.label}, ${count}`;
 }
 
-const PRIMARY = new Set(["approvals", "notices", "scheduled", "files"]);
+const PRIMARY = new Set(["approvals", "files"]);
 
 function Shortcut({ entry }: { entry: AgentFixedEntry }) {
   const Icon = entry.icon;
@@ -175,9 +158,17 @@ function Shortcut({ entry }: { entry: AgentFixedEntry }) {
         data-agent-entry={entry.id}
         aria-label={fixedEntryName(entry)}
         aria-current={entry.active ? "page" : undefined}
-        className="flex min-h-9 min-w-0 flex-1 scroll-my-1 items-center gap-1 rounded-md pl-2 pr-1 py-1 text-[13px] @max-[16rem]/shortcuts:pl-1.5 @max-[16rem]/shortcuts:text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+        className="flex min-h-9 min-w-0 flex-1 scroll-my-1 items-center gap-1.5 rounded-lg pl-2 pr-1 py-1 text-[13px] @max-[16rem]/shortcuts:gap-1 @max-[16rem]/shortcuts:pl-1.5 @max-[16rem]/shortcuts:text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
       >
-        <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <Icon
+          aria-hidden
+          className={
+            entry.active
+              ? "size-4 shrink-0 text-primary"
+              : "size-4 shrink-0 text-muted-foreground group-hover/row:text-foreground"
+          }
+          strokeWidth={1.8}
+        />
         <span className="min-w-0 leading-5 max-lg:whitespace-normal [overflow-wrap:anywhere]">
           {entry.label}
         </span>
@@ -197,44 +188,65 @@ function Shortcut({ entry }: { entry: AgentFixedEntry }) {
   );
 }
 
-/** Keep decisions, notices and the two common destinations in reach while reserving the column for chats. */
-export function FixedEntries({ entries }: { entries: readonly AgentFixedEntry[] }) {
+/** Keep Approvals and Docs above the full-width Tools disclosure. Open Tools on a direct visit to a nested page. */
+export function FixedEntries({
+  entries,
+  returnTarget,
+}: {
+  entries: readonly AgentFixedEntry[];
+  returnTarget?: string | undefined;
+}) {
   if (!entries.length) return null;
   const primary = entries.filter((e) => PRIMARY.has(e.id));
   const more = entries.filter((e) => !PRIMARY.has(e.id));
+  const selected = more.find((e) => e.active);
   return (
     <>
       <nav
         aria-label="Shortcuts"
         data-testid="agent-fixed-entries"
-        className="@container/shortcuts mt-2 grid gap-0.5"
+        className={`@container/shortcuts mt-2 grid gap-0.5 ${primary.length > 1 ? "grid-cols-[1.1fr_1fr]" : "grid-cols-1"}`}
       >
-        <div className="grid grid-cols-[1.1fr_1fr] gap-0.5">
-          {primary.map((entry) => (
-            <Shortcut key={entry.id} entry={entry} />
-          ))}
-        </div>
+        {primary.map((entry) => (
+          <Shortcut key={entry.id} entry={entry} />
+        ))}
         {more.length > 0 ? (
-          <details className="group/tools" open={more.some((e) => e.active)}>
-            <summary
-              data-testid="agent-more-tools"
-              className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-md px-2 text-[13px] text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 [&::-webkit-details-marker]:hidden"
-            >
-              <ChevronDown
-                aria-hidden
-                className="size-4 -rotate-90 group-open/tools:rotate-0 motion-safe:transition-transform motion-safe:duration-150"
-              />
-              More tools
-            </summary>
-            <div className="grid gap-px">
-              {more.map((entry) => (
-                <Shortcut key={entry.id} entry={entry} />
-              ))}
-            </div>
-          </details>
+          <Tools
+            key={selected?.id ?? "closed"}
+            entries={more}
+            initialOpen={!!selected || more.some((entry) => entry.testId === returnTarget)}
+          />
         ) : null}
       </nav>
       <div aria-hidden className="mx-2.5 my-2 border-b" />
+    </>
+  );
+}
+
+function Tools({ entries, initialOpen }: { entries: readonly AgentFixedEntry[]; initialOpen: boolean }) {
+  const [open, setOpen] = useState(initialOpen);
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="agent-more-tools"
+        aria-expanded={open}
+        aria-controls={id}
+        className="group col-span-full flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-[13px] @max-[16rem]/shortcuts:gap-1 @max-[16rem]/shortcuts:pl-1.5 @max-[16rem]/shortcuts:text-xs text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <ChevronDown
+          aria-hidden
+          className="size-4 -rotate-90 group-aria-expanded:rotate-0 motion-safe:transition-transform motion-safe:duration-150"
+        />
+        Tools
+      </button>
+      <div id={id} className="col-span-full ml-4 border-l pl-1.5" hidden={!open}>
+        {entries.map((entry) => (
+          <Shortcut key={entry.id} entry={entry} />
+        ))}
+      </div>
     </>
   );
 }

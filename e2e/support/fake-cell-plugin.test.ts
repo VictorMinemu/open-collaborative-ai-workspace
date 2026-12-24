@@ -2690,7 +2690,7 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
 
       answer = refusedWith("tainted");
       expect(await call("ocw_reminder_create", run)).toEqual([
-        "Tool ocw_reminder_create: After reading outside content you can't set up something that runs later. Ask the person to set it up in Scheduled.",
+        "Tool ocw_reminder_create: After reading outside content you can't set up something that runs later. Ask the person to set it up in Tools → Jobs.",
       ]);
       answer = [403, { error: { code: "tainted", message: "x" } }];
       expect(await call("ocw_reminder_create", run)).toEqual(["Tool ocw_reminder_create: refused (tainted)"]);

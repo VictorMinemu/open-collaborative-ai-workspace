@@ -190,7 +190,7 @@ describe("FileDock: the dock's file item (§ 3.3.2)", () => {
     expect(header).toContain(">Nova · Uploads › Saved<");
     expect(header).toMatch(
       new RegExp(
-        `aria-label="Open in Files"[^>]*data-testid="dock-open-files"[^>]*href="${filesPath(BOT, "saved", SAVED)}"`,
+        `aria-label="Open in Docs"[^>]*data-testid="dock-open-files"[^>]*href="${filesPath(BOT, "saved", SAVED)}"`,
       ),
     );
     expect(header).toMatch(/aria-label="Open in window"[^>]*data-testid="dock-open-window"/);
@@ -376,14 +376,14 @@ describe("FileWindow: a file in its own window (§ 3.3.3, D-24, D-48)", () => {
     expect(typeof h.asks.at(-1)?.onOpenChat).toBe("function");
   });
 
-  it("a file that is gone or unreadable shows the unavailable state, without Back to Files", () => {
+  it("a file that is gone or unreadable shows the unavailable state, without Back to Docs", () => {
     h.state = { source: null, adapters: {}, status: "unavailable" };
     const html = renderWindow();
     expect(html).toContain('data-testid="file-window"');
     expect(html).toContain('data-testid="files-unavailable"');
     expect(html).toContain("This file isn&#x27;t available");
     expect(html).toContain("It may have been deleted or moved, or you can&#x27;t open it.");
-    expect(html).not.toContain("Back to Files");
+    expect(html).not.toContain("Back to Docs");
     expect(html).not.toContain('data-testid="file-viewer"');
   });
 

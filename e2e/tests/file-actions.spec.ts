@@ -345,7 +345,7 @@ test("the one menu shows each root's items: In chats and sandbox files say why t
 
   const page = await signIn(browser, info.project.name);
 
-  // ---- In chats: part of a message, so Rename…, Move… and Delete… say so; Save to Files is offered
+  // ---- In chats: part of a message, so Rename…, Move… and Delete… say so; Save to Docs is offered
   let viewer = await openFile(page, filesUrl(nova.id, "uploads", attachmentId));
   await expect(viewer).toHaveAttribute("data-root", "attachment");
   let menu = await openFileMenu(page, viewer);
@@ -368,7 +368,7 @@ test("the one menu shows each root's items: In chats and sandbox files say why t
   await reviewScreen(page, "0725-menu-sandbox", { touch: '[data-testid="file-action-menu"]' });
   await closeMenu(page);
 
-  // ---- Saved: Sam's own file, so it changes and sends; it is already saved (no Save to Files)
+  // ---- Saved: Sam's own file, so it changes and sends; it is already saved (no Save to Docs)
   viewer = await openFile(page, filesUrl(nova.id, "saved", notes.id));
   menu = await openFileMenu(page, viewer);
   await expect(menu).toHaveAttribute("data-root", "saved");
@@ -640,7 +640,7 @@ test("Send to a chat puts a copy in the picked chat's composer and nothing is po
 
 // ---------------------------------------------------------------- (g) the quota
 
-test("Saved near full reads Almost full in amber, and a Save to Files over the limit toasts the bytes sentence and saves nothing", async ({
+test("Saved near full reads Almost full in amber, and a Save to Docs over the limit toasts the bytes sentence and saves nothing", async ({
   browser,
 }, info) => {
   test.setTimeout(180_000);
@@ -894,11 +894,11 @@ test("files Nova sends through ocw_file_send and ocw_sandbox_share show as norma
   await expect(composer).toBeInViewport();
   await reviewScreen(page, "0725-bot-attachments", { touch: reply.getByTestId("message-attachments") });
 
-  // ---- Save to Files from the bot's file: toast, and the API lists it in Saved
+  // ---- Save to Docs from the bot's file: toast, and the API lists it in Saved
   const report = cards.filter({ hasText: "weekly-report.md" });
   const menu = await openFileMenu(page, report);
   await expect(menu).toHaveAttribute("data-root", "attachment");
   await menu.getByTestId("file-action-save").click();
-  await expect(toast(page, "Saved to Files")).toBeVisible({ timeout: 15_000 });
+  await expect(toast(page, "Saved to Docs")).toBeVisible({ timeout: 15_000 });
   await expect.poll(async () => (await savedList()).map((f) => f.name)).toContain("weekly-report.md");
 });

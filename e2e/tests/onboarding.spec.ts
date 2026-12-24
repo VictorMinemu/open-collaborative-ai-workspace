@@ -489,7 +489,7 @@ test.describe("the interview", () => {
       };
       expect(mine.result?.catalog.find((c) => c.name === holded.name)?.state).toBe("not_connected");
 
-      // ---- Open in Files opens Ana's PROFILE.md
+      // ---- Open in Docs opens Ana's PROFILE.md
       await body.getByTestId("profile-card-open").click();
       await expect(page).toHaveURL(
         new RegExp(`/agent/${nova.id}/files/memory/${scopeId}/PROFILE\\.md$`),

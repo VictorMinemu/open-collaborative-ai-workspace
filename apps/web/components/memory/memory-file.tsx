@@ -29,7 +29,7 @@ import { errorMessage, isApiError } from "@/lib/api";
 import { useMemoryDraft } from "@/lib/memory-draft";
 import { actorLabel } from "@/lib/memory-edit";
 import { useMemoryFile } from "@/lib/memory-queries";
-import { memoryHref, resolveMemoryLink } from "@/lib/memory-tree";
+import { memoryEntryLabel, memoryHref, resolveMemoryLink } from "@/lib/memory-tree";
 import { memoryMeter, memoryNotice } from "@/lib/text-file-adapter";
 import { cn, shortAge } from "@/lib/utils";
 import { useJournalHeading } from "./growth/growth-history";
@@ -358,6 +358,7 @@ function LoadedFile({
         scope={scope}
         path={path}
         name={name}
+        imported={file.outsideContent === true}
         stacked={stacked}
         onRevealFolder={onRevealFolder}
       />
@@ -539,6 +540,7 @@ function Breadcrumb({
   scope,
   path,
   name,
+  imported,
   stacked,
   onRevealFolder,
 }: {
@@ -546,11 +548,15 @@ function Breadcrumb({
   scope: MemoryScope;
   path: string;
   name: string;
+  imported: boolean;
   stacked: boolean;
   onRevealFolder?: (folder: string | null) => void;
 }) {
   const folders = path.split("/").slice(0, -1);
-  const crumbs = folders.map((label, i) => ({ label, folder: folders.slice(0, i + 1).join("/") }));
+  const crumbs = folders.map((name, i) => {
+    const folder = folders.slice(0, i + 1).join("/");
+    return { label: memoryEntryLabel(folder, name), folder };
+  });
   // Desktop shows up to 4 segments (scope, folders, file); the phone keeps the scope and the last two segments.
   const keep = stacked ? 1 : 2;
   const collapsed = crumbs.length > keep ? crumbs.slice(0, crumbs.length - keep) : [];
@@ -610,7 +616,7 @@ function Breadcrumb({
             title={name}
             className="min-w-0 truncate rounded-sm font-semibold text-[15px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
           >
-            {name}
+            {imported ? name : memoryEntryLabel(path, name)}
           </h1>
         </li>
       </ol>

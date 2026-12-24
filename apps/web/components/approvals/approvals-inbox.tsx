@@ -533,7 +533,7 @@ export function ApprovalsInbox({
     <div data-testid="approvals-inbox" className="flex min-h-0 flex-1 flex-col">
       <div className={cn("flex h-12 shrink-0 items-center px-4", stacked && "max-md:sr-only")}>
         <Heading className="truncate font-semibold text-muted-foreground text-xs uppercase tracking-wider">
-          Approvals
+          Action reviews
         </Heading>
       </div>
       <InboxTabs box={box} kind={kind} stacked={stacked} onChange={onChange} />

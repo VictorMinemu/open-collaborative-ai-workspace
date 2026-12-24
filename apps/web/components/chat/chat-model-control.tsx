@@ -142,14 +142,7 @@ export function ChatModelControl({ pending, ...props }: SettingControlProps & { 
           >
             {warning ? <TriangleAlert className="size-3.5 shrink-0" aria-hidden /> : null}
             <span className="min-w-0 truncate">
-              {current.modelMode === "auto" ? (
-                <>
-                  <span className="@max-[19rem]/controls:hidden">Automatic · </span>
-                  {AUTO_PREFERENCE_LABEL[current.autoPreference]}
-                </>
-              ) : (
-                label
-              )}
+              {current.modelMode === "auto" ? AUTO_PREFERENCE_LABEL[current.autoPreference] : label}
             </span>
             {priced && view.current.factor ? <Factor value={view.current.factor} compact={dock} /> : null}
             <ChevronDown className="size-3 shrink-0" aria-hidden />

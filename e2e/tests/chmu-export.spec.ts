@@ -68,7 +68,7 @@ test("portable copies include thread replies and reopen in Files with the exact 
       await expect(page.getByTestId("channel-menu")).toBeFocused();
       panel = await show(page);
       await panel.getByLabel(format, { exact: true }).check();
-      await panel.getByLabel("Save to Files", { exact: true }).check();
+      await panel.getByLabel("Save to Docs", { exact: true }).check();
       await expect(panel).toContainText("It stays in Files");
       const name = `Review-${Date.now()}`;
       await panel.getByTestId("export-name").fill(name);
@@ -82,7 +82,7 @@ test("portable copies include thread replies and reopen in Files with the exact 
       // The user sees this receipt only after the client has read and validated the entire response.
       // A debugger's second request for the same body can race its eviction.
       await expect(panel.getByRole("status")).toHaveText("Private copy saved in Files.");
-      const open = panel.locator("a").filter({ hasText: /^Open in Files$/u });
+      const open = panel.locator("a").filter({ hasText: /^Open in Docs$/u });
       await expect(open).toBeVisible();
       const href = await open.getAttribute("href");
       const match = /^\/agent\/([^/]+)\/files\/saved\/([^/]+)$/u.exec(href ?? "");
@@ -107,7 +107,7 @@ test("portable copies include thread replies and reopen in Files with the exact 
       await visit();
       panel = await show(page);
       await panel.getByLabel(format, { exact: true }).check();
-      await panel.getByLabel("Save to Files", { exact: true }).check();
+      await panel.getByLabel("Save to Docs", { exact: true }).check();
       await panel.getByTestId("export-name").fill(name);
       await panel.getByTestId("export-confirm").click();
       await expect(panel.getByRole("alert")).toContainText("different name");
@@ -128,7 +128,7 @@ test("portable copies include thread replies and reopen in Files with the exact 
     });
     await panel.getByTestId("export-confirm").click();
     await expect.poll(() => denied, { timeout: 15000 }).toBe(404);
-    expect(await page.getByText("Open in Files").count()).toBe(0);
+    expect(await page.getByText("Open in Docs").count()).toBe(0);
   } finally {
     await context.close();
     await f.close();

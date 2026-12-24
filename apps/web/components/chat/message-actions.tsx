@@ -13,6 +13,8 @@ import {
   Pin,
   PinOff,
   SmilePlus,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -57,6 +59,8 @@ export interface MessageActionSet {
   onCopyLink?: (() => void) | undefined;
   /** Toggles the viewer's reaction (CHAT-07): members who may post, on non-deleted messages. */
   onReact?: ((emoji: string) => void) | undefined;
+  /** Private agent replies keep a useful-response signal without the social reaction controls. */
+  feedback?: ReturnType<typeof feedbackOptions> | undefined;
   /** Opens the full picker from the touch sheet (the toolbar anchors its own picker). */
   onAddReaction?: (() => void) | undefined;
   /** Pins the message to its conversation (CHAT-13): members who may post. */
@@ -80,11 +84,27 @@ export const hasMessageActions = (a: MessageActionSet) =>
     a.onCopyText ||
     a.onCopyMarkdown ||
     a.onReact ||
+    a.feedback?.length ||
     a.onPin ||
     a.onUnpin ||
     a.onToggleSave ||
     a.onMarkUnread
   );
+
+/** Keep the two existing feedback signals behind More. Remove a prior rating before offering another. */
+export function feedbackOptions(message: Message, toggle: (emoji: string) => void) {
+  const options = [
+    { id: "response-helpful", emoji: "👍", label: "Helpful", Icon: ThumbsUp },
+    { id: "response-unhelpful", emoji: "👎", label: "Not helpful", Icon: ThumbsDown },
+  ];
+  const mine = options.filter((o) => message.reactions?.some((r) => r.mine && r.emoji === o.emoji));
+  return (mine.length ? mine : options).map(({ id, emoji, label, Icon }) => ({
+    id,
+    Icon,
+    label: mine.length ? `Remove “${label}” feedback` : label,
+    onClick: () => toggle(emoji),
+  }));
+}
 
 function referenceOptions(actions: MessageActionSet) {
   return [
@@ -96,9 +116,18 @@ function referenceOptions(actions: MessageActionSet) {
 const toolbarBase =
   "inline-flex size-11 shrink-0 items-center justify-center rounded-md lg:size-7 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-[popup-open]:bg-accent data-[popup-open]:text-foreground";
 
-/** Hover toolbar (top-right of a message row). Stays visible while its menu is open. */
-export function MessageActions({ actions, quick = false }: { actions: MessageActionSet; quick?: boolean }) {
-  const toolbarButton = cn(toolbarBase, quick && "size-11 lg:size-11");
+/** Private messages reserve a line for actions so the toolbar never covers text or card buttons. */
+export function MessageActions({
+  actions,
+  quick = false,
+  messageTime,
+}: {
+  actions: MessageActionSet;
+  quick?: boolean;
+  messageTime?: ReactNode;
+}) {
+  const compact = !!messageTime;
+  const toolbarButton = cn(toolbarBase, compact && "size-7", quick && "size-11 lg:size-11");
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const react = actions.onReact;
@@ -114,6 +143,17 @@ export function MessageActions({ actions, quick = false }: { actions: MessageAct
           </DropdownMenuItem>
         ),
       });
+  }
+  for (const { id, Icon, label, onClick } of actions.feedback ?? []) {
+    more.push({
+      key: id,
+      node: (
+        <DropdownMenuItem key={id} onClick={onClick} data-testid={id}>
+          <Icon />
+          {label}
+        </DropdownMenuItem>
+      ),
+    });
   }
   if (actions.onCopyLink) {
     more.push({
@@ -147,7 +187,7 @@ export function MessageActions({ actions, quick = false }: { actions: MessageAct
       ),
     });
   }
-  if (actions.onEdit) {
+  if (actions.onEdit && !compact) {
     more.push({
       key: "edit",
       node: (
@@ -177,10 +217,13 @@ export function MessageActions({ actions, quick = false }: { actions: MessageAct
       data-testid="message-toolbar"
       className={cn(
         // Pointer devices only (P-09): touch screens use the long-press sheet, so a tapped chip never pops it up.
-        "pointer-events-none absolute -top-5 right-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap justify-end gap-px lg:-top-3.5 lg:max-w-none rounded-lg border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:right-5 [@media(hover:none)]:hidden",
+        compact
+          ? "pointer-events-none flex max-w-full flex-wrap items-center gap-0.5 opacity-0 motion-safe:transition-opacity group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 [@media(hover:none)]:hidden"
+          : "pointer-events-none absolute -top-5 right-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap justify-end gap-px lg:-top-3.5 lg:max-w-none rounded-lg border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:right-5 [@media(hover:none)]:hidden",
         (menuOpen || pickerOpen) && "pointer-events-auto opacity-100",
       )}
     >
+      {messageTime}
       {react ? (
         <>
           {QUICK_REACTIONS.map((emoji) => (
@@ -363,6 +406,9 @@ export function MessageActionSheet({
           </div>
         ) : null}
         <div className="grid gap-0.5 border-t pt-2">
+          {actions.feedback?.map(({ id, Icon, label, onClick }) => (
+            <SheetRow key={id} icon={<Icon />} label={label} testId={id} onClick={run(onClick)} />
+          ))}
           {actions.onReply ? (
             <SheetRow
               icon={<MessageSquareReply />}

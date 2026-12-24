@@ -292,7 +292,7 @@ test("Sam approves his bot's note from the review and the bot runs it once", asy
     // ---- the nav badge: Approvals 1
     if (mobile) await sam.page.getByTestId("mobile-nav-trigger").click();
     const nav = sam.page.getByTestId("nav-approvals").filter({ visible: true }).first();
-    await expect(nav).toHaveAccessibleName("Approvals, 1 to review", { timeout: 15_000 });
+    await expect(nav).toHaveAccessibleName("Action reviews, 1 to review", { timeout: 15_000 });
     if (mobile) await sam.page.keyboard.press("Escape");
 
     // ---- a Work Zone proposal too, so the inbox shows both kinds
@@ -317,7 +317,7 @@ test("Sam approves his bot's note from the review and the bot runs it once", asy
       // count is aria-hidden; screen readers hear the count in words).
       await expect(sam.page.getByTestId("mobile-topbar-count")).toHaveText("2");
       await expect(sam.page.getByTestId("mobile-topbar-title").locator(".sr-only")).toHaveText(
-        "Approvals, 2 to review",
+        "Action reviews, 2 to review",
       );
     }
     await invariants(

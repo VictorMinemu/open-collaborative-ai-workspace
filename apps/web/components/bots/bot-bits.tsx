@@ -2,6 +2,7 @@
 
 import { type Agent, type AgentStatus, type ModelProviderKind, modelLabel } from "@ocw/contracts";
 import { Cpu, Globe } from "lucide-react";
+import { useState } from "react";
 import { UNIT_KIND_ICON, UNIT_KIND_LABEL } from "@/components/members/unit-chip";
 import { toneFor } from "@/components/ui/avatar";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -28,10 +29,18 @@ export function BotAvatar({
     md: "size-11 rounded-xl text-[22px]",
     lg: "size-14 rounded-2xl text-[28px]",
   }[size];
-  if (avatar && isUrl(avatar)) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const image = avatar && isUrl(avatar) ? avatar : null;
+  if (image && image !== failed) {
     return (
       // biome-ignore lint/performance/noImgElement: arbitrary remote avatar URLs, no Next image config
-      <img src={avatar} alt="" className={cn("shrink-0 border object-cover", box, className)} />
+      <img
+        src={image}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(image)}
+        alt=""
+        className={cn("shrink-0 border object-cover", box, className)}
+      />
     );
   }
   return (
@@ -39,13 +48,13 @@ export function BotAvatar({
       aria-hidden
       className={cn(
         "flex shrink-0 select-none items-center justify-center border border-black/5 font-semibold dark:border-white/10",
-        avatar ? "bg-gradient-to-br from-muted to-muted/40" : toneFor(seed ?? name),
+        avatar && !image ? "bg-gradient-to-br from-muted to-muted/40" : toneFor(seed ?? name),
         box,
-        !avatar && { sm: "text-[11px]", md: "text-sm", lg: "text-base" }[size],
+        (!avatar || image) && { sm: "text-[11px]", md: "text-sm", lg: "text-base" }[size],
         className,
       )}
     >
-      {avatar || initials(name)}
+      {(!image && avatar) || initials(name)}
     </span>
   );
 }

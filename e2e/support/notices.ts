@@ -1,6 +1,6 @@
 import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import { recordFrames } from "./agent-section";
-import { captureHeld, fixedEntry } from "./approvals-notices";
+import { captureHeld } from "./approvals-notices";
 import { asSuperuser } from "./superuser";
 
 /**
@@ -183,18 +183,6 @@ export async function unseenCount(api: APIRequestContext): Promise<number> {
   const res = await api.get("/api/v1/me/notices/count");
   expect(res.ok(), `notice count: ${res.status()}`).toBe(true);
   return ((await res.json()) as { unseen: number }).unseen;
-}
-
-/**
- * The count the Notices entry shows ("Notices, 3 new" → 3; "Notices" → 0). The entry sits at the top of the agent's
- * chat list: visible beside every agent page from 1024, and on the list screen (`/agent`) on a phone.
- */
-export async function noticeCount(page: Page): Promise<number> {
-  const name = (await fixedEntry(page, "notices").getAttribute("aria-label")) ?? "";
-  const m = name.match(/^Notices, (\d+) new$/);
-  if (m) return Number(m[1]);
-  expect(name, "the Notices entry's name").toBe("Notices");
-  return 0;
 }
 
 /**

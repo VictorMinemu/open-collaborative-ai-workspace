@@ -4,7 +4,6 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
   type AgentChatSummary,
   type AiChatSummary,
-  agentChatEmojiGlyph,
   INTERNAL_SEARCH_LIMITS,
   type SearchChannel,
   type SearchPerson,
@@ -36,6 +35,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { AgentChatGlyph } from "@/components/agent/agent-emoji-tile";
 import { chatTitle, rowTime } from "@/components/agent/model";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Button } from "@/components/ui/button";
@@ -704,7 +704,7 @@ function Row({
             aria-hidden
             className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-[16px] leading-none"
           >
-            {agentChatEmojiGlyph(chat.emoji)}
+            <AgentChatGlyph emoji={chat.emoji} />
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[14px] leading-5">{chatTitle(chat)}</span>

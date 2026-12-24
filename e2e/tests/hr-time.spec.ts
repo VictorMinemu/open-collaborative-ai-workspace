@@ -236,6 +236,7 @@ test("a person clocks in above their name, takes a meal break, and their other t
   await expect(clock).toContainText("Working");
   await expect(clock.getByRole("timer", { name: "Worked today" })).toBeVisible();
   const details = clock.getByTestId("hr-clock-details");
+  await expect(details).toHaveText("End");
   await expect(page.getByTestId("hr-clock-out")).toBeHidden();
   await details.click();
   await expect(page.getByTestId("hr-clock-out")).toBeVisible();
@@ -247,6 +248,10 @@ test("a person clocks in above their name, takes a meal break, and their other t
   await breakType.getByRole("menuitem", { name: "Meal", exact: true }).click();
   await expect(clock.getByTestId("hr-clock-primary")).toHaveText("Resume", { timeout: 15_000 });
   await expect(clock).toContainText("On break");
+  await details.click();
+  await expect(page.getByTestId("hr-clock-out")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("hr-clock-out")).toBeHidden();
   await clock.getByTestId("hr-clock-primary").click();
   await expect(clock.getByTestId("hr-clock-primary")).toHaveText("Pause", { timeout: 15_000 });
   await expect(clock).toContainText("Working");
@@ -263,7 +268,7 @@ test("a person clocks in above their name, takes a meal break, and their other t
   await expect(secondClock).toContainText("Working");
   await second.close();
 
-  // ---- Desktop: the collapsed rail keeps a dot and the worked time
+  // ---- Desktop: the collapsed rail keeps the clock icon and the worked time
   if (!mobile) {
     await page.locator('aside[aria-label="Workspace navigation"]').hover();
     await page.getByRole("button", { name: "Collapse sidebar" }).click();

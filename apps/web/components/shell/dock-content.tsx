@@ -1,11 +1,11 @@
 "use client";
 
-import { agentChatEmojiGlyph } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, PanelRightClose, X } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, type Ref, useCallback } from "react";
 import { AgentColorDot } from "@/components/agent/agent-color-dot";
+import { AgentChatGlyph } from "@/components/agent/agent-emoji-tile";
 import { agentChatPath, agentColorVar, chatTitle } from "@/components/agent/model";
 import { TurnActivityLine } from "@/components/agent/turn-activity-line";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
@@ -60,7 +60,7 @@ export interface DockView {
   accent: string | null;
   /** The tile's soft background (CSS value), or null. */
   soft: string | null;
-  glyph: string;
+  glyph: ReactNode;
   /** The collapsed strip shows this tile (on `bg-muted`) instead of the glyph: a file's type tile. */
   tile?: ReactNode;
   /** Something new arrived the person has not read (the collapsed strip's dot). */
@@ -91,7 +91,7 @@ export function DockContent({ item, children }: { item: DockItem; children: (vie
             <Link
               className={iconButton}
               href={sharedFilePath(item.target)}
-              aria-label="Open in Files"
+              aria-label="Open in Docs"
               prefetch={false}
               onClick={chrome.mode === "sheet" ? chrome.onClose : undefined}
             >
@@ -180,7 +180,7 @@ function AgentChatDock({
   const title = row && !unavailable ? chatTitle(row) : "";
   const accent = agent ? agentColorVar(agent.color) : null;
   const soft = agent ? agentColorVar(agent.color, "soft") : null;
-  const glyph = agentChatEmojiGlyph(row?.emoji ?? "chat");
+  const glyph = <AgentChatGlyph emoji={row?.emoji ?? "chat"} />;
 
   const header = (chrome: DockChrome) => {
     const sheet = chrome.mode === "sheet";
@@ -210,8 +210,8 @@ function AgentChatDock({
         {unavailable ? null : (
           <Link
             href={agentChatPath(agentId, chatId)}
-            aria-label="Open in Agent"
-            title="Open in Agent"
+            aria-label="Open in My Alter"
+            title="Open in My Alter"
             data-testid="dock-open-agent"
             className={iconButton}
             onClick={sheet ? chrome.onClose : undefined}

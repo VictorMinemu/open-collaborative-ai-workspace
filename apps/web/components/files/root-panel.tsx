@@ -85,7 +85,7 @@ export function RootPanel({
         ? {
             icon: FolderDown,
             title: "Nothing saved yet",
-            text: "Use Save to Files on any attachment to keep a copy here. Copies stay even if the message is deleted.",
+            text: "Use Save to Docs on any attachment to keep a copy here. Copies stay even if the message is deleted.",
           }
         : { icon: FolderDown, title: "Saved" };
   } else {

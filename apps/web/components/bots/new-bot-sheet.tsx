@@ -171,7 +171,9 @@ export function NewBotSheet({
             </span>
           )}
           <div className="min-w-0">
-            <SheetTitle>{step === "template" ? "New bot" : values.name || "Blank bot"}</SheetTitle>
+            <SheetTitle>
+              {step === "template" ? "New specialist" : values.name || "Blank specialist"}
+            </SheetTitle>
             <SheetDescription className="text-[13px]">
               {step === "template" ? "Pick a starting point. You can edit everything." : "Review and create."}
             </SheetDescription>
@@ -280,7 +282,7 @@ export function NewBotSheet({
                 className="flex-1 sm:flex-none"
               >
                 {create.isPending ? <Spinner /> : <Sparkles />}
-                Create bot
+                Create specialist
               </Button>
             </div>
           </div>

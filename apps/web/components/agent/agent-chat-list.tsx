@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
+import { useInboxByConversation } from "@/lib/inbox-queries";
 import { AgentChatRow } from "./agent-chat-row";
 import {
   AgentChatSearch,
@@ -23,28 +24,43 @@ import { newestFirst, splitPinned } from "./model";
 
 /** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
 export interface AgentChatSection {
-  key: "pinned" | AiChatGroupKey | "archived";
+  key: "waiting" | "yesterday" | "pinned" | AiChatGroupKey | "archived";
   label: string;
   chats: AgentChatSummary[];
 }
 
-/**
- * The list's groups (UI-SPEC § 4.1, D-05): Pinned (newest pin first, absent when none), then Today / Previous 7 days /
- * Older over the unpinned chats, newest activity first, empty groups left out. Every loaded row counts once; archived
- * rows are left out (an optimistic archive hides the row before the refetch), and a row is pinned by its own
- * `pinnedAt`, so an optimistic pin or unpin moves it at once.
- */
+/** Surface outstanding decisions even on older chats. Explicit pins keep their position. */
 export function agentChatSections(
   pinned: readonly AgentChatSummary[],
   chats: readonly AgentChatSummary[],
   now: number,
+  pending: Readonly<Record<string, number>> = {},
 ): AgentChatSection[] {
   const live = newestFirst(pinned, chats).filter((c) => !c.archived);
   const split = splitPinned(live);
-  const groups: AgentChatSection[] = groupAiChats<AgentChatSummary>(split.rest, now);
-  return split.pinned.length > 0
-    ? [{ key: "pinned", label: "Pinned", chats: split.pinned }, ...groups]
-    : groups;
+  const groups: AgentChatSection[] = [];
+  if (split.pinned.length) groups.push({ key: "pinned", label: "Pinned", chats: split.pinned });
+  const needsDecision = (chat: AgentChatSummary) => (pending[chat.id] ?? 0) > 0;
+  const waiting = split.rest.filter(needsDecision);
+  if (waiting.length) groups.push({ key: "waiting", label: "Needs you", chats: waiting });
+  for (const group of groupAiChats(
+    split.rest.filter((chat) => !needsDecision(chat)),
+    now,
+  )) {
+    if (group.key !== "week") {
+      groups.push(group);
+      continue;
+    }
+    const yesterday = new Date(now);
+    yesterday.setHours(0, 0, 0, 0);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const previousDay = (chat: AgentChatSummary) => Date.parse(chat.lastActivityAt) >= yesterday.getTime();
+    const recent = group.chats.filter(previousDay);
+    const rest = group.chats.filter((chat) => !previousDay(chat));
+    if (recent.length) groups.push({ key: "yesterday", label: "Yesterday", chats: recent });
+    if (rest.length) groups.push({ ...group, chats: rest });
+  }
+  return groups;
 }
 
 /**
@@ -67,16 +83,17 @@ export function AgentChatList({
 }) {
   const { query, pinned, chats } = useAgentChatRows(agent.id);
   const now = useMinuteClock();
+  const pending = useInboxByConversation();
   const search = useAgentSearch(agent.id);
   const searching = search.open && search.debounced !== "";
   const browseArchive = search.open && search.archived && !searching;
   const archived = useAgentChatRows(agent.id, { archived: true, enabled: browseArchive });
   const sections = useMemo(() => {
-    const live = agentChatSections(pinned, chats, now);
+    const live = agentChatSections(pinned, chats, now, pending);
     if (!browseArchive) return live;
     const rows = archivedSection(archived.pinned, archived.chats);
     return rows ? [...live, rows] : live;
-  }, [pinned, chats, now, browseArchive, archived.pinned, archived.chats]);
+  }, [pinned, chats, now, pending, browseArchive, archived.pinned, archived.chats]);
   const baseId = useId();
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
@@ -105,7 +122,7 @@ export function AgentChatList({
         className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[max(.75rem,env(safe-area-inset-bottom))]"
       >
         {/* The shortcuts sit above whatever the chats query shows (UI-SPEC § 1, R2); search results replace them. */}
-        {search.open ? null : <FixedEntries entries={fixedEntries} />}
+        {search.open ? null : <FixedEntries entries={fixedEntries} returnTarget={origin.returnTarget} />}
         {searching ? (
           <AgentChatSearchResults agent={agent} activeChatId={activeChatId} now={now} />
         ) : query.isPending ? (
@@ -156,6 +173,7 @@ export function AgentChatList({
                             row={c}
                             agent={agent}
                             active={c.id === activeChatId}
+                            inWaitingGroup={s.key === "waiting"}
                             now={now}
                           />
                         ))}

@@ -139,7 +139,7 @@ export function filesTreeConfig(model: FilesTreeModel, opts: FilesTreeConfigOpti
   let last: readonly string[] = opts.expanded;
   return {
     rootItemId: ROOT,
-    getItemName: (item) => item.getItemData().name,
+    getItemName: (item) => item.getItemData().label,
     isItemFolder: (item) => isFolderish(item.getItemData()),
     dataLoader: {
       getItem: (id) => get(id) ?? ROOT_NODE,
@@ -320,7 +320,7 @@ export function FilesTree({
   // widening every row past it (badges and ⋯ cut at the pane's edge).
   return (
     <div
-      {...tree.getContainerProps(`Files of ${agentName}`)}
+      {...tree.getContainerProps(`Docs for ${agentName}`)}
       role="tree"
       data-testid="files-tree"
       onKeyDown={onKeyDown}
@@ -453,7 +453,11 @@ function FilesRow({
       menuPushRight={!trailing}
     >
       <TruncatedName className={cn("flex-[1_1_auto]", node.hidden && "text-muted-foreground")}>
-        {node.label}
+        {node.root === "memory" && node.name !== node.label ? (
+          <span title={node.name}>{node.label}</span>
+        ) : (
+          node.label
+        )}
         {node.cardRef && node.root !== "skill-card" ? (
           <span className="text-muted-foreground">.card</span>
         ) : null}

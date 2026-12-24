@@ -49,7 +49,7 @@ async function bothThemes(page: Page, name: string) {
 
 async function openBots(page: Page) {
   await page.goto(`${BASE_URL}/bots`);
-  await expect(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
 }
 
 const cardOf = (page: Page, name: string) => page.getByTestId("bot-card").filter({ hasText: name }).first();

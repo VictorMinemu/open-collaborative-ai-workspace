@@ -45,6 +45,8 @@ it("labels Automatic, shows all choices with their basis, and marks pending chan
     expect(trigger).toContain(part);
   expect(trigger).toContain('aria-label="Model: Automatic · Balanced, cost not known"');
   expect(trigger).not.toContain('data-testid="chat-model-factor"');
+  expect(trigger.replace(/<[^>]*>/g, "")).not.toContain("Automatic ·");
+  expect(trigger.replace(/<[^>]*>/g, "")).toContain("Balanced");
   const rows = render(<ModelOptions {...controls} />);
   for (const part of [
     "Cheapest",

@@ -127,9 +127,29 @@ export function BotForm({
               </button>
             ))}
           </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-xs font-medium text-muted-foreground" htmlFor={id("avatar")}>
+              Image URL or custom emoji
+            </label>
+            {customAvatar ? (
+              <button
+                type="button"
+                className="text-xs font-medium text-primary hover:underline"
+                onClick={() => {
+                  setCustomAvatar("");
+                  onChange({ avatar: "🤖" });
+                }}
+              >
+                Reset avatar
+              </button>
+            ) : null}
+          </div>
           <Input
+            id={id("avatar")}
+            autoCapitalize="off"
+            spellCheck={false}
             aria-label="Custom avatar (emoji or image URL)"
-            placeholder="Or paste an emoji or image URL"
+            placeholder="https://…"
             value={customAvatar}
             onChange={(e) => {
               setCustomAvatar(e.target.value);
@@ -200,7 +220,7 @@ export function BotForm({
         <Input
           id={id("description")}
           value={values.description}
-          placeholder="What is this bot for?"
+          placeholder="What can it help with?"
           maxLength={500}
           onChange={(e) => onChange({ description: e.target.value })}
           aria-describedby={describedBy(id("description"), errors.description, "x")}

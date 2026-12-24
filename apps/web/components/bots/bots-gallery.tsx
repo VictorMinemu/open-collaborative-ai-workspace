@@ -49,13 +49,13 @@ export function BotsGallery() {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <PageHeader
-        title="Bots"
-        description="Teammates with their own identity. Message them privately or mention them in any channel."
+        title="Specialists"
+        description="Set up your personal assistant and the specialists your team can work with."
         icon={<Bot />}
         actions={
           canCreate ? (
             <Button size="sm" onClick={() => setCreating(true)} data-testid="new-bot">
-              <Plus /> New bot
+              <Plus /> New specialist
             </Button>
           ) : null
         }
@@ -76,7 +76,7 @@ export function BotsGallery() {
               </span>{" "}
               <span className="text-muted-foreground">
                 {pending > 0
-                  ? "New bots stay in Provisioning until OpenClaw connects."
+                  ? "New specialists stay in Provisioning until OpenClaw connects."
                   : "Mentions are queued until it reconnects."}
               </span>
             </p>
@@ -113,8 +113,8 @@ export function BotsGallery() {
           ) : (
             <EmptyState
               icon={Sparkles}
-              title="Create your first bot"
-              description="Bots are teammates with their own identity and permissions. Add them to channels and mention them like anyone else."
+              title="Create your first specialist"
+              description="Give a specialist a role, then invite it to a channel or start a private chat."
             >
               {canCreate ? null : (
                 <p className="text-muted-foreground text-sm">
@@ -124,17 +124,31 @@ export function BotsGallery() {
             </EmptyState>
           )
         ) : (
-          <Grid>
-            {list.map((a) => (
-              <BotCard
-                key={a.id}
-                agent={a}
-                highlight={fresh === a.id}
-                onOpen={() => setOpenId(a.id)}
-                onAddToChannel={() => setChannelFor(a)}
-              />
-            ))}
-          </Grid>
+          (["team", "personal"] as const).map((scope) => {
+            const members = list.filter((agent) => agent.scope === scope);
+            if (!members.length) return null;
+            return (
+              <section key={scope} aria-labelledby={`directory-${scope}`} className="pt-5">
+                <h2
+                  id={`directory-${scope}`}
+                  className="px-4 text-[15px] font-semibold tracking-tight sm:px-6"
+                >
+                  {scope === "team" ? "Team specialists" : members.length === 1 ? "My Alter" : "My Alters"}
+                </h2>
+                <Grid>
+                  {members.map((a) => (
+                    <BotCard
+                      key={a.id}
+                      agent={a}
+                      highlight={fresh === a.id}
+                      onOpen={() => setOpenId(a.id)}
+                      onAddToChannel={() => setChannelFor(a)}
+                    />
+                  ))}
+                </Grid>
+              </section>
+            );
+          })
         )}
         {agents.isError ? null : (
           <TemplatesSection
@@ -160,7 +174,7 @@ export function BotsGallery() {
 
 function Grid({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid gap-3 px-4 py-4 sm:grid-cols-2 sm:gap-4 sm:px-6 sm:py-6 xl:grid-cols-3 2xl:grid-cols-4">
+    <div className="grid gap-3 px-4 pt-3 pb-4 sm:px-6 grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))]">
       {children}
     </div>
   );

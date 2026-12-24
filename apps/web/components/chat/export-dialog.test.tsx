@@ -32,12 +32,12 @@ it("starts with an explicit choice, readable coverage and the exact action", () 
     "Markdown",
     "PDF",
     "Download Markdown",
-    "Save to Files",
+    "Save to Docs",
     "Cancel",
     "safe name",
   ])
     expect(html).toContain(label);
-  expect(html).not.toContain("Open in Files");
+  expect(html).not.toContain("Open in Docs");
   expect(markup("download", "pdf")).toContain("Download PDF");
 });
 it("explains independent retention and waits for a committed copy before linking", () => {
@@ -46,9 +46,9 @@ it("explains independent retention and waits for a committed copy before linking
     "This creates a private copy. It stays in Files if the conversation changes or disappears.",
   );
   expect(html).toContain("Save PDF to Files");
-  expect(html).not.toContain("Open in Files");
+  expect(html).not.toContain("Open in Docs");
   expect(markup("saved", "pdf", "preparing")).toContain("Preparing");
   expect(markup("saved", "pdf", "conflict")).toContain("different name");
   expect(markup("saved", "pdf", "secret")).toContain("Anyone who can open this file");
-  expect(markup("saved", "pdf", "saved")).toContain("Open in Files");
+  expect(markup("saved", "pdf", "saved")).toContain("Open in Docs");
 });

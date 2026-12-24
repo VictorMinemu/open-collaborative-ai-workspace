@@ -607,7 +607,7 @@ describe("FileViewer: Edit and Edit a copy (D-09, UI-SPEC § 4.5)", () => {
     expect(client.getQueryData(viewerTextKey(notes.locator))).toEqual({ text: "new", version: "a2" });
   });
 
-  it("Edit a copy shows its notice, then toasts Saved a copy to Files with Open", () => {
+  it("Edit a copy shows its notice, then toasts Saved a copy to Docs with Open", () => {
     const attached = item("plan.md", { locator: locator("attachment", ATTACHMENT), version: null });
     const editCopy = adapter("attachment::copy");
     useFileDraft
@@ -628,7 +628,7 @@ describe("FileViewer: Edit and Edit a copy (D-09, UI-SPEC § 4.5)", () => {
     (props.onSaved as (r: unknown) => void)({ text: "# Mine", version: 1, value: { id: savedId } });
     expect(onCopySaved).toHaveBeenCalledWith(savedId);
     const [message, options] = vi.mocked(toast).mock.calls.at(-1) ?? [];
-    expect(message).toBe("Saved a copy to Files");
+    expect(message).toBe("Saved a copy to Docs");
     const action = (options as { action: { label: string; onClick: () => void } }).action;
     expect(action.label).toBe("Open");
     action.onClick();

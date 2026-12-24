@@ -145,7 +145,7 @@ describe("fileActions › Uploads › In chats (attachment)", () => {
     expect(find(fileActions(sandbox(), ctx()), "go")).toBeUndefined();
   });
 
-  it("Save to Files: needs a personal agent, room in Saved, and a live file", () => {
+  it("Save to Docs: needs a personal agent, room in Saved, and a live file", () => {
     expect(find(fileActions(attachment(), ctx({ hasPersonalAgent: false })), "save")).toEqual({
       id: "save",
       ...off("Files needs a personal agent. Create one in Agent."),
@@ -167,7 +167,7 @@ describe("fileActions › Uploads › In chats (attachment)", () => {
 });
 
 describe("fileActions › Sandbox and Memory (D-44: only Garage objects are copied)", () => {
-  it("sandbox and memory: Save to Files and Send to a chat are Garage-only copies (D-44) with the § 11.3 reasons", () => {
+  it("sandbox and memory: Save to Docs and Send to a chat are Garage-only copies (D-44) with the § 11.3 reasons", () => {
     const sb = fileActions(sandbox(), ctx());
     expect(find(sb, "save")).toEqual({
       id: "save",
@@ -293,7 +293,7 @@ describe("fileActions › Mark as reviewed (07.26 D-17; UI-SPEC § 5.2, R11)", (
 });
 
 describe("fileActions › Saved", () => {
-  it("Saved: Save to Files hidden", () => {
+  it("Saved: Save to Docs hidden", () => {
     const actions = fileActions(saved(), ctx());
     expect(find(actions, "save")).toBeUndefined();
     for (const a of actions) expect(a).toEqual({ id: a.id, ...enabled });

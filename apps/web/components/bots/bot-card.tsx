@@ -112,8 +112,8 @@ export function BotCard({
       data-testid="bot-card"
       data-username={agent.username}
       className={cn(
-        "group relative flex min-w-0 flex-col rounded-2xl border bg-card p-4 shadow-xs transition-[border-color,box-shadow]",
-        "hover:border-foreground/15 hover:shadow-md",
+        "group relative flex min-w-0 flex-col rounded-2xl border bg-card p-4 transition-[border-color,box-shadow]",
+        "hover:border-foreground/20 hover:shadow-sm",
         agent.status === "disabled" && "opacity-70",
         highlight && "border-primary/50 ring-4 ring-primary/10",
       )}
@@ -140,9 +140,11 @@ export function BotCard({
         <StatusChip status={agent.status} message={agent.statusMessage} className="relative" />
       </div>
 
-      <p className="mt-3 line-clamp-2 min-h-[2.5rem] text-muted-foreground text-sm leading-5">
-        {agent.description || agent.instructions}
-      </p>
+      {agent.description ? (
+        <p className="mt-3 line-clamp-2 text-muted-foreground text-sm leading-5 [overflow-wrap:anywhere]">
+          {agent.description}
+        </p>
+      ) : null}
 
       {/* The actions drop to a right-aligned second row when the model chip would get less than 8rem (narrow cards). */}
       <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">

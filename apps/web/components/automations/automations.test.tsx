@@ -539,7 +539,7 @@ describe("where a personal agent's runs go (07.23 D-03, D-15, R12, UI-SPEC § 9.
     expect(fresh).toContain("border-primary/50");
     expect(same).not.toMatch(/<input[^>]*checked/);
     expect(text(fresh)).toBe(
-      "A new chat each run Each run opens its own chat in Agent, titled «Morning summary».",
+      "A new chat each run Each run opens its own chat in My Alter, titled «Morning summary».",
     );
     expect(text(same)).toBe("Always the same chat Every run goes to your first chat with Nova.");
   });
@@ -547,7 +547,7 @@ describe("where a personal agent's runs go (07.23 D-03, D-15, R12, UI-SPEC § 9.
   it("with no name yet the hint says the chat takes the automation's name", () => {
     const html = picker({ dmDelivery: "new_chat", automationName: "   " });
     expect(text(option(html, "new_chat"))).toContain(
-      "Each run opens its own chat in Agent, titled with this automation's name.",
+      "Each run opens its own chat in My Alter, titled with this automation's name.",
     );
   });
 

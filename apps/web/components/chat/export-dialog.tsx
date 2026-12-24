@@ -40,7 +40,7 @@ type FormProps = {
   cancel: () => void;
 };
 const formats = { markdown: "Markdown", pdf: "PDF" };
-const destinations = { download: "Download", saved: "Save to Files" };
+const destinations = { download: "Download", saved: "Save to Docs" };
 const fileName = (name: string, format: ExportFormat) => `${name.trim()}.${exportExtension(format)}`;
 function Options<T extends string>({
   title,
@@ -181,7 +181,7 @@ export function ExportForm(p: FormProps) {
         {finished ? (
           saved && p.fileHref ? (
             <Button className="min-h-11" render={<Link href={p.fileHref} />}>
-              Open in Files
+              Open in Docs
             </Button>
           ) : null
         ) : (

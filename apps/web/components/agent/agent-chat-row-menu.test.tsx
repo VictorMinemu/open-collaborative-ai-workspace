@@ -277,7 +277,7 @@ describe("the row menu", () => {
     expect(items.map((i) => i.label)).toEqual([
       "Pin to top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as unread",
       "Archive",
     ]);
@@ -290,7 +290,7 @@ describe("the row menu", () => {
     expect(menuOf(id(1)).items.map((i) => i.label)).toEqual([
       "Unpin from top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as read",
       "Unarchive",
     ]);
@@ -538,7 +538,7 @@ describe("the row menu's actions", () => {
 
 // ---------------------------------------------------------------- the emoji from the row (D-04, § 6)
 
-describe("Change emoji from the row", () => {
+describe("Change icon from the row", () => {
   const pickerOf = () => {
     const props = h.pickers.at(-1);
     if (!props) throw new Error("no picker");
@@ -557,7 +557,7 @@ describe("Change emoji from the row", () => {
     expect(picker.finalFocus).toEqual(expect.objectContaining({ current: null }));
   });
 
-  it("a pick updates the row at once; a refusal restores the old emoji and toasts Couldn't change the emoji", async () => {
+  it("a pick updates the row at once; a refusal restores the old emoji and toasts Couldn't change the icon", async () => {
     const row = chat(1, { emoji: "target" });
     const qc = seeded([row, chat(2)]);
     const answer = deferred<never>();
@@ -571,7 +571,7 @@ describe("Change emoji from the row", () => {
     );
     answer.reject(new Error("refused"));
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't change the emoji");
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't change the icon");
     expect(cachedRow(qc, id(1))?.emoji).toBe("target");
   });
 });
@@ -599,8 +599,8 @@ describe("Rename in the row", () => {
     const row = chat(1, { title: "Q1 launch plan", emoji: "target" });
     const html = renderRename(seeded([row]), row);
     expect(html).toContain('data-testid="agent-chat-row-title-input"');
-    expect(html).toContain("🎯");
-    expect(html.indexOf("🎯")).toBeLessThan(html.indexOf("agent-chat-row-title-input"));
+    expect(html).toContain('data-chat-icon="target"');
+    expect(html.indexOf('data-chat-icon="target"')).toBeLessThan(html.indexOf("agent-chat-row-title-input"));
     expect(html).not.toContain('data-link="row"');
     expect(inputOf().chat).toEqual({ id: id(1), title: "Q1 launch plan" });
   });

@@ -38,7 +38,7 @@ export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
  * to the list (< 768), and Undo returns to it only while the person is still where archiving took them. A row that is
  * not open only leaves the list.
  *
- * Change emoji opens the picker under the row's emoji (a sheet on phones, § 6, D-04), and closing it returns focus to
+ * Change icon opens the picker under the row's emoji (a sheet on phones, § 6, D-04), and closing it returns focus to
  * this button. Rename hands over to the row, which swaps its link for the title field.
  */
 export function AgentChatRowMenu({

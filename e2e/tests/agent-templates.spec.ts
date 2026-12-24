@@ -132,7 +132,7 @@ async function seedSource(
 
 async function openBots(page: Page) {
   await page.goto(`${BASE_URL}/bots`);
-  await expect(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
   await expect(page.getByTestId("templates-section")).toBeVisible();
 }
 
@@ -330,7 +330,7 @@ test("templates: a lead's template becomes a member's own agent; updates fork; c
 
   // ---- the member's sheet offers the update; the dialog lists what changes; Update applies it
   await m.page.reload();
-  await expect(m.page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+  await expect(m.page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
   await m.page
     .locator(`[data-testid="bot-card"]`)
     .filter({ hasText: name })
@@ -392,7 +392,7 @@ test("templates: a lead's template becomes a member's own agent; updates fork; c
   await expect(start.getByTestId("template-archived")).toHaveText("This template was archived.");
   await m.page.keyboard.press("Escape");
   await m.page.reload();
-  await expect(m.page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+  await expect(m.page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
   await expect(m.page.locator(`[data-template-id="${templateId}"]`)).toHaveCount(0);
   // The member's agent keeps working.
   const bot = (await (await memberApi.get(`/api/v1/agents/${botId}`)).json()) as { status: string };

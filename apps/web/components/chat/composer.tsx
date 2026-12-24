@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
+import { discardRevision, useEmailRevision } from "@/lib/email-revision";
 import type { FeedbackChoice } from "@/lib/growth-input";
 import {
   type SlashContext,
@@ -825,6 +826,9 @@ export function Composer({
 
   // Send to a chat (07.25-12, D-22): a copy left for this conversation joins the tray once attachments are on. It runs
   // after the queue's reset on a conversation change, so the copy survives the navigation that brought the person here.
+  const revision = useEmailRevision(({ pending }) =>
+    pending && pending.viewer === senderId && pending.conversationId === conversationId ? pending : null,
+  );
   const handoffs = useHandoffCount(conversationId);
   const addReady = queue.addReady;
   useEffect(() => {
@@ -845,6 +849,28 @@ export function Composer({
 
   return (
     <div className="relative">
+      {revision ? (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border bg-background px-3 py-2 text-sm">
+          <span className="mr-auto">Revised email ready</span>
+          <Button type="button" size="sm" variant="ghost" onClick={() => discardRevision(revision)}>
+            Discard
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || !!value || !!quoteDraft || queue.readyIds.length > 0}
+            onClick={() => {
+              exclude();
+              setValue(revision.text);
+              discardRevision(revision);
+              focus();
+            }}
+          >
+            Insert draft
+          </Button>
+        </div>
+      ) : null}
       {warned && hasChatSecret(value) ? (
         <ChatSecretWarning
           onEdit={() => {

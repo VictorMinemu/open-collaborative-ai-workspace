@@ -1,7 +1,7 @@
 "use client";
 
 import { MEMORY_ROOT_FILE } from "@ocw/contracts";
-import { ArrowUpRight, Lock, NotebookPen, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Lock, NotebookPen, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -70,9 +70,6 @@ export function MemoryPanel({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full max-w-full sm:w-[28rem]" data-testid="memory-panel">
         <div className="flex items-start gap-3 border-b px-5 py-4 pr-14">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/50">
-            <NotebookPen className="size-4 text-primary" aria-hidden />
-          </div>
           <div className="min-w-0 flex-1">
             <SheetTitle className="text-balance leading-snug">What {botName} remembers about you</SheetTitle>
             <SheetDescription className="mt-1 inline-flex items-center gap-1.5 text-xs">
@@ -108,20 +105,18 @@ export function MemoryPanel({
             </div>
           ) : items.length === 0 ? (
             <div className="flex flex-col items-center px-4 py-14 text-center">
-              <div className="mb-4 flex size-12 items-center justify-center rounded-2xl border bg-card shadow-sm">
-                <NotebookPen className="size-5 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-              </div>
+              <NotebookPen className="mb-3 size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
               <p className="max-w-64 text-balance text-muted-foreground text-sm" data-testid="memory-empty">
                 Nothing yet. Ask {botName} to remember something.
               </p>
               <OpenInMemory agentId={agentId} variant="outline" onlyIfExists className="mt-4" />
             </div>
           ) : (
-            <ul className="grid gap-2" aria-label={`Notes ${botName} keeps about you`}>
+            <ul className="divide-y divide-border/60" aria-label={`Notes ${botName} keeps about you`}>
               {items.map((item) => (
                 <li
                   key={item.id}
-                  className="group flex items-start gap-3 rounded-lg border bg-card px-3.5 py-3"
+                  className="flex items-start gap-3 py-3 first:pt-0"
                   data-testid="memory-item"
                 >
                   <div className="min-w-0 flex-1">
@@ -132,13 +127,13 @@ export function MemoryPanel({
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      className="-mt-1 -mr-1.5 shrink-0 text-muted-foreground hover:text-destructive"
+                      className="-mt-1 -mr-1.5 shrink-0 text-muted-foreground hover:text-destructive max-lg:size-11"
                       aria-label="Forget this note"
                       data-testid="memory-delete"
                       disabled={clear.isPending}
                       onClick={() => void forget(item.id)}
                     >
-                      <X />
+                      <Trash2 />
                     </Button>
                   </Tooltip>
                 </li>
@@ -146,21 +141,18 @@ export function MemoryPanel({
             </ul>
           )}
           {items.length > 0 ? (
-            <p className="mt-4 text-balance text-muted-foreground text-xs leading-relaxed">
-              {botName} saves a note when you ask it to remember something, and uses your notes only in this
-              private chat.
-            </p>
-          ) : null}
-          {items.length > 0 ? (
-            <p className="mt-2 text-balance text-muted-foreground text-xs" data-testid="memory-file-note">
-              Kept in your private memory file with {botName}.
+            <p
+              className="mt-3 text-pretty text-muted-foreground text-xs leading-relaxed"
+              data-testid="memory-file-note"
+            >
+              These notes are part of your private long-term memory with {botName}.
             </p>
           ) : null}
         </div>
 
         {items.length > 0 ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t bg-muted/30 px-5 py-3 pb-[max(env(safe-area-inset-bottom),12px)]"
+            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t px-5 py-3 pb-[max(env(safe-area-inset-bottom),12px)]"
             data-testid="memory-footer"
           >
             <span className="mr-auto text-muted-foreground text-xs tabular-nums" data-testid="memory-count">
@@ -168,9 +160,9 @@ export function MemoryPanel({
             </span>
             <OpenInMemory agentId={agentId} variant="ghost" className="max-lg:h-11" />
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
-              className="text-destructive hover:text-destructive max-lg:h-11"
+              className="text-muted-foreground hover:text-destructive max-lg:h-11"
               onClick={() => setConfirmAll(true)}
               data-testid="memory-clear-all"
             >

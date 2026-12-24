@@ -23,9 +23,9 @@ test("open every main shortcut, use its live controls and return without a stale
         await checkAgentList(page);
         const mobile = profile.width < 768;
         const panel = page.getByTestId("agent-page");
-        for (const name of ["approvals", "notices", "scheduled", "meetings", "usage", "files"] as const) {
+        for (const name of ["approvals", "files", "scheduled", "meetings", "usage"] as const) {
           const entry = list.getByTestId(`agent-entry-${name}`);
-          if ((name === "meetings" || name === "usage") && !(await entry.isVisible()))
+          if ((name === "scheduled" || name === "meetings" || name === "usage") && !(await entry.isVisible()))
             await list.getByTestId("agent-more-tools").press("Enter");
           await expect(entry).toBeVisible();
           await entry.press("Enter");
@@ -48,15 +48,6 @@ test("open every main shortcut, use its live controls and return without a stale
               panel.getByTestId("approvals-list").or(panel.getByTestId("approvals-empty")),
             ).toBeVisible();
             await expectAgentFocus(tabs.getByRole("tab", { name: "Waiting", exact: true }));
-          }
-          if (name === "notices") {
-            const settings = page.getByTestId("notices-settings");
-            await settings.click();
-            const sheet = page.getByTestId("notice-settings-sheet");
-            await expect(sheet.getByTestId("notice-digest-switch")).toBeVisible();
-            await expectAgentFit(page, sheet);
-            await page.keyboard.press("Escape");
-            await expectAgentFocus(settings);
           }
           if (name === "scheduled") {
             const tabs = panel.getByTestId("scheduled-tabs").getByRole("tab");
@@ -98,7 +89,7 @@ test("open every main shortcut, use its live controls and return without a stale
               await panel.getByTestId("agent-page-back").click();
               await expect(panel.getByTestId("files-level")).toHaveAttribute("data-level", "home");
             } else {
-              // Memory starts expanded, and a visit remembers the previous expansion.
+              // Memory starts collapsed, and a visit remembers the previous expansion.
               await expect(root).toHaveAttribute("aria-expanded", /^(true|false)$/u);
               const expanded = (await root.getAttribute("aria-expanded")) === "true";
               await root.click();
@@ -116,6 +107,17 @@ test("open every main shortcut, use its live controls and return without a stale
           observed(info, profile, name === "usage" ? "personal-usage" : name);
           if (name === "approvals") observed(info, profile, "reliability");
         }
+        // Legacy links still open the settings even while the shortcut is hidden.
+        await go(profile, "/agent/notices");
+        await expect(panel).toHaveAttribute("data-page", "notices");
+        const settings = page.getByTestId("notices-settings");
+        await settings.click();
+        const sheet = page.getByTestId("notice-settings-sheet");
+        await expect(sheet.getByTestId("notice-digest-switch")).toBeVisible();
+        await expectAgentFit(page, sheet);
+        await page.keyboard.press("Escape");
+        await expectAgentFocus(settings);
+        observed(info, profile, "notices");
       });
   } finally {
     await w.close();

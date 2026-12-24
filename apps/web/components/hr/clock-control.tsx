@@ -7,7 +7,7 @@ import {
   type HrClockView,
   type MeResponse,
 } from "@ocw/contracts";
-import { Ellipsis, Pause, Play, Square } from "lucide-react";
+import { History, Pause, Play, Square } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -44,17 +44,39 @@ export interface ClockControlViewProps {
   onTap: (action: HrClockAction, breakType?: string) => void;
 }
 
-const STATUS: Record<HrClockStatus, { label: string; dot: string }> = {
+const STATUS: Record<HrClockStatus, { label: string; tone: string }> = {
   working: {
     label: "Working",
-    dot: "bg-emerald-500",
+    tone: "text-emerald-700 dark:text-emerald-400",
   },
   on_break: {
     label: "On break",
-    dot: "bg-amber-500",
+    tone: "text-amber-700 dark:text-amber-400",
   },
-  off: { label: "Not working", dot: "bg-muted-foreground/60" },
+  off: { label: "Not working", tone: "text-muted-foreground" },
 };
+
+/** An open clock face and a punch mark. The adjacent text always carries the state. */
+function ClockMark({ status }: { status: HrClockStatus }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      className={cn("size-4 shrink-0", STATUS[status].tone)}
+    >
+      <path d="M14 3.2A9 9 0 1 0 20.8 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+      <path
+        d="M12 7.5v5l3 1.7"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="19.2" cy="4.8" r="2.7" fill="currentColor" />
+    </svg>
+  );
+}
 
 const PRIMARY: Record<HrClockStatus, { action: HrClockAction; label: string }> = {
   off: { action: "clock_in", label: "Clock in" },
@@ -123,12 +145,11 @@ function CollapsedClock(props: ClockControlViewProps & { view: Available }) {
         data-testid="hr-clock-collapsed"
         className="flex w-full flex-col items-center gap-0.5 rounded-lg py-1.5 text-sidebar-foreground outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40 data-popup-open:bg-sidebar-accent"
       >
-        <span className="flex items-center gap-1" aria-hidden>
-          <span className={cn("size-2 rounded-full", s.dot)} />
-          <span className="font-mono text-[11px] tabular-nums">{hm(worked)}</span>
+        <ClockMark status={view.status} />
+        <span className="text-[11px] font-medium tabular-nums" aria-hidden>
+          {hm(worked)}
         </span>
-        <span className="sr-only">{spoken}. </span>
-        <span className="text-[10px] text-muted-foreground">Clock</span>
+        <span className="sr-only">Clock. {spoken}.</span>
       </PopoverTrigger>
       <PopoverContent side="right" align="end" className="w-64 p-3">
         <PopoverTitle className="sr-only">Time clock</PopoverTitle>
@@ -151,7 +172,7 @@ function ClockAction({ view, pending, onTap }: PanelProps) {
       data-testid="hr-clock-primary"
       disabled={pending}
       onClick={chooseType ? undefined : () => onTap(primary.action)}
-      className="gap-1 rounded-lg px-2 text-xs shadow-none max-lg:h-11 has-[>svg]:px-2"
+      className="gap-1 rounded-lg px-2 text-xs shadow-none max-lg:h-11 has-[>svg]:px-1.5"
     >
       {view.status !== "off" ? <Icon aria-hidden className="size-3.5 fill-current" /> : null}
       {primary.label}
@@ -232,13 +253,13 @@ function ClockPanel(props: PanelProps) {
       <div
         className={cn(
           "flex min-h-12 items-center gap-1",
-          !collapsed && "rounded-xl bg-sidebar-accent/60 py-1 pl-2.5 pr-1",
+          !collapsed && "rounded-xl bg-sidebar-accent/60 py-1 pl-2 pr-1",
           !showDetails && "pr-2",
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", s.dot)} />
+          <div className="flex items-center gap-1 text-xs text-muted-foreground">
+            <ClockMark status={view.status} />
             {s.label}
           </div>
           <span
@@ -253,15 +274,29 @@ function ClockPanel(props: PanelProps) {
         {showDetails && !collapsed ? (
           <Popover>
             <PopoverTrigger
-              render={<Button variant="ghost" size="icon-sm" />}
-              aria-label={view.status === "off" ? "Time details" : "Time details and clock out"}
+              render={<Button variant="ghost" size="sm" />}
+              aria-label={view.status === "off" ? "Time details" : "End shift and view time details"}
               data-testid="hr-clock-details"
-              className="text-muted-foreground hover:text-foreground max-lg:size-11"
+              className={cn(
+                "min-w-8 gap-0.5 rounded-lg text-xs max-lg:h-11 max-lg:min-w-11 has-[>svg]:px-1",
+                view.status === "off"
+                  ? "text-muted-foreground hover:text-foreground"
+                  : "text-sidebar-foreground hover:bg-destructive/5 hover:text-destructive",
+              )}
             >
-              <Ellipsis aria-hidden />
+              {view.status === "off" ? (
+                <History aria-hidden />
+              ) : (
+                <>
+                  <Square aria-hidden className="size-2.5 fill-current" />
+                  End
+                </>
+              )}
             </PopoverTrigger>
             <PopoverContent side="top" align="end" className="grid w-52 gap-2 p-3">
-              <PopoverTitle className="font-medium text-sm">Today</PopoverTitle>
+              <PopoverTitle className="font-medium text-sm">
+                {view.status === "off" ? "Today" : "End shift?"}
+              </PopoverTitle>
               <ClockDetails {...props} />
             </PopoverContent>
           </Popover>

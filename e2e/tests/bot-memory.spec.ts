@@ -200,7 +200,7 @@ test("Sam's bot remembers what he asks, he sees it in the chat, and deleting it 
 
     // ---- 07.2-14: the panel says where the notes live and opens the private MEMORY.md in the viewer
     await expect(panel.getByTestId("memory-file-note")).toHaveText(
-      `Kept in your private memory file with ${bot.name}.`,
+      `These notes are part of your private long-term memory with ${bot.name}.`,
     );
     const openInMemory = panel.getByRole("button", { name: "Open in Memory" });
     await expect(openInMemory).toBeVisible();
