@@ -53,7 +53,16 @@ export function reviewSuggestion(
   )
     return null;
   const age = now - Date.parse(last.createdAt);
-  if (!Number.isFinite(age) || age < -30000 || age > 300000) return null;
+  const priorAge = now - Date.parse(prior.createdAt);
+  if (
+    !Number.isFinite(age) ||
+    age < -30000 ||
+    age > 300000 ||
+    !Number.isFinite(priorAge) ||
+    priorAge < age ||
+    priorAge > 300000
+  )
+    return null;
   const lines = last.body.trim().split(/\r?\n/);
   if (lines.filter((l) => /^(?:Propuesta|Proposal):/iu.test(l)).length !== 1) return null;
   const text = lines
@@ -73,7 +82,11 @@ export function reviewSuggestion(
   // Block a contradictory draft instead of rewriting or sending it on the member's behalf.
   const request = plain(prior.body);
   const stop =
-    /\b(?:no (?:le )?(?:avises|mandes|envies|hagas|publiques)|(?:do not|don't|don’t) (?:send|ask|tell|notify|publish))\b/.test(
+    /\b(?:no (?:le )?(?:avises|mandes|envies|hagas|publiques|pidas|digas|encargues|notifiques)|(?:do not|don't|don’t) (?:send|ask|tell|notify|publish))\b/.test(
+      request,
+    );
+  const conditional =
+    /\b(?:solo si|a menos que|siempre que|con la condicion|unicamente si|only if|unless|provided that)\b/.test(
       request,
     );
   const onlyNotice =
@@ -85,6 +98,7 @@ export function reviewSuggestion(
   );
   const clarify =
     stop ||
+    conditional ||
     (intent?.kind === "request" && onlyNotice) ||
     (intent?.kind === "notice" && asksForWork && !onlyNotice);
   return { text, id: last.id, clarify };

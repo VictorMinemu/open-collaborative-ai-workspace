@@ -1,20 +1,19 @@
 "use client";
 import {
-  BRIEF_REQUEST,
   type CoordinationCase,
-  CreateAgentChatResponse,
+  EventTypes,
+  PreparationStatus,
   SearchOverview,
+  topic as stream,
 } from "@ocw/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { agentKeys } from "@/lib/agent-queries";
+import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { agentChatPath } from "../model";
+import { useTopic } from "@/lib/realtime";
 import { format, type Say } from "./language";
-import { type Assistance, findSignals, nextBrief, type PreparationWindow } from "./signals";
+import { type Assistance, briefSuggestion, findSignals } from "./signals";
 
-type Draft = { id: string; version: number; chatId: string | null };
 export function useAssistance(
   scope: string,
   viewer: string,
@@ -25,12 +24,22 @@ export function useAssistance(
   say: Say,
 ) {
   const [topic, setTopic] = useState<string | null>(null);
-  const [grant, setGrant] = useState<PreparationWindow | null>(null);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
-  const processing = useRef(false);
   const qc = useQueryClient();
-  const [running, setRunning] = useState(false);
   const enabled = inboxAvailable && !!agent && canPost;
+  const key = ["coordination", scope, "preparation", viewer, agent] as const;
+  const preparation = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => api.get("/api/v1/preparation", { schema: PreparationStatus, signal }),
+    enabled,
+    refetchInterval: 60000,
+    retry: false,
+    gcTime: 0,
+  });
+  useTopic(stream("user", viewer), (frame) => {
+    if (enabled && frame.op === "ev" && frame.type === EventTypes.coordinationChanged)
+      void preparation.refetch();
+  });
+  const grant = enabled && !preparation.isError ? preparation.data : undefined;
   const search = useQuery({
     queryKey: ["private-evidence", scope, topic],
     queryFn: ({ signal }) =>
@@ -41,68 +50,17 @@ export function useAssistance(
     gcTime: 0,
   });
   useEffect(() => {
-    if (!inboxAvailable) {
-      setTopic(null);
-      setDrafts([]);
-    }
-    if (!enabled) setGrant(null);
-  }, [inboxAvailable, enabled]);
-  useEffect(() => {
-    if (!grant) return;
-    const t = setTimeout(() => setGrant(null), Math.max(0, grant.until - Date.now()));
-    return () => clearTimeout(t);
-  }, [grant]);
-  useEffect(() => {
-    if (
-      !enabled ||
-      !grant ||
-      !agent ||
-      running ||
-      processing.current ||
-      document.visibilityState !== "visible"
-    )
-      return;
-    const c = nextBrief(items, viewer, grant, Date.now());
-    if (!c) return;
-    processing.current = true;
-    setRunning(true);
-    setGrant(
-      grant.left <= 1 ? null : { ...grant, left: grant.left - 1, seen: new Set([...grant.seen, c.id]) },
-    );
-    const saved = (chatId: string | null) =>
-      setDrafts((old) => [...old.slice(-2), { id: c.id, version: c.version, chatId }]);
-    void api
-      .post(`/api/v1/agents/${agent}/chats`, {
-        body: {
-          body: BRIEF_REQUEST,
-          caseRef: { id: c.id, version: c.version },
-          mentions: [],
-          clientMessageId: crypto.randomUUID(),
-        },
-        schema: CreateAgentChatResponse,
-      })
-      .then(
-        ({ chat }) => {
-          saved(chat.id);
-          void qc.invalidateQueries({ queryKey: agentKeys.chats(agent) });
-          void qc.invalidateQueries({ queryKey: agentKeys.personal });
-        },
-        () => saved(null),
-      )
-      .finally(() => {
-        processing.current = false;
-        setRunning(false);
-      });
-  }, [enabled, grant, agent, items, viewer, running, qc]);
+    if (!inboxAvailable) setTopic(null);
+  }, [inboxAvailable]);
   const assistance: Assistance = {
     watch: setTopic,
-    prepare: (on) => {
-      const since = Date.now();
-      setGrant(
-        on && enabled
-          ? { since, until: since + 1800000, left: 3, seen: new Set(items.map((i) => i.id)) }
-          : null,
-      );
+    prepare: async (on) => {
+      const status = await api.post("/api/v1/preparation", {
+        body: on ? { enabled: true, agentId: agent, requestId: crypto.randomUUID() } : { enabled: false },
+        schema: PreparationStatus,
+      });
+      await qc.cancelQueries({ queryKey: key });
+      qc.setQueryData(key, status);
     },
   };
   const signals =
@@ -111,37 +69,37 @@ export function useAssistance(
       : [];
   const panel = (
     <>
-      {enabled && grant && (
+      {grant?.active && grant.expiresAt && (
         <p className="text-sm text-muted-foreground">
           {say(
-            "Preparación privada activa. Peticiones restantes, ",
-            "Private preparation enabled. Remaining requests, ",
+            `Preparación privada hasta ${format(grant.expiresAt, say)} · Quedan ${grant.remaining} de 3.`,
+            `Private preparation until ${format(grant.expiresAt, say)} · ${grant.remaining} of 3 left.`,
           )}
-          {grant.left}
         </p>
       )}
-      {agent &&
-        inboxAvailable &&
-        drafts.map((d) => {
-          const item = items.find((c) => c.id === d.id && c.version === d.version);
-          if (!item) return null;
-          return d.chatId ? (
-            <Link
-              key={d.id}
-              className="block text-sm font-medium text-primary hover:underline"
-              href={`${agentChatPath(agent, d.chatId)}?request=${d.id}`}
-            >
-              {say("He abierto una revisión privada de ", "I’ve opened a private review of ")}“{item.subject}”
-            </Link>
-          ) : (
-            <p key={d.id}>
-              {say(
-                "No pude preparar la petición. Sigue pendiente.",
-                "I couldn’t prepare this request. It remains open.",
-              )}
+      {grant?.briefs.map((brief) => {
+        const item = items.find((c) => c.id === brief.caseId);
+        if (!item) return null;
+        const suggestion = briefSuggestion(item, brief, viewer, say);
+        if (!suggestion) return null;
+        return (
+          <section
+            key={item.id}
+            className="space-y-1 border-l-2 border-primary/30 pl-3 text-sm wrap-anywhere"
+          >
+            <p className="text-xs text-muted-foreground">
+              {say("Solo para ti", "Only you")} · {format(brief.preparedAt, say)}
             </p>
-          );
-        })}
+            <Link href={`/agent?request=${item.id}`} className="font-medium hover:underline">
+              {item.subject}
+            </Link>
+            <p>{suggestion.reason}</p>
+            <p className="text-muted-foreground">
+              {say("Borrador sin enviar", "Unsent draft")} · “{suggestion.draft}”
+            </p>
+          </section>
+        );
+      })}
       {inboxAvailable && topic && (
         <div className="space-y-2 text-sm" aria-live="polite">
           <p className="font-medium">

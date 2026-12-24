@@ -24,7 +24,7 @@ import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
 import { useAssistance } from "./assistance";
-import { answer } from "./dialogue";
+import { answer, isDeskCommand } from "./dialogue";
 import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
 import { attention, finished, intentFor } from "./model";
 import { detail } from "./people";
@@ -200,6 +200,7 @@ function Desk({
       void qc.invalidateQueries({ queryKey: ["record-templates"] });
     },
     refreshWork: () => {
+      void qc.invalidateQueries({ queryKey: ["coordination", scope] });
       void qc.invalidateQueries({ queryKey: ["background"] });
       void qc.invalidateQueries({ queryKey: ["automations"] });
     },
@@ -279,6 +280,7 @@ function Desk({
       embedded &&
       !prior &&
       !offered &&
+      !isDeskCommand(body) &&
       !intentFor(body, []) &&
       !/^(?:aprende el proceso |guarda el proceso |actualiza el proceso |usa el proceso |learn the process |use the process |mis procesos|cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
         plain(requestBody(body)),
@@ -340,7 +342,22 @@ function Desk({
       const latest = prior?.related && unique.get(prior.related.id);
       const focused =
         latest && prior?.related && latest.version > prior.related.version ? latest : prior?.related;
-      result = answer(scoped, body, prior, focused);
+      // A status request can arrive during hydration. Preserve the actual names in its transcript.
+      if (!directory.data && isDeskCommand(body) && !prior?.next && can) {
+        result = directory.refetch({ throwOnError: true }).then(({ data }) => {
+          const members = data?.members.filter((p) => p.status === "active" && p.userId !== viewer) ?? [];
+          const ready = {
+            ...scoped,
+            people: members,
+            name: (id: string) => members.find((p) => p.userId === id)?.displayName ?? scoped.name(id),
+          };
+          return (
+            answer(ready, body, prior, focused) ?? {
+              text: speak("¿Qué quieres revisar?", "What should I review?"),
+            }
+          );
+        });
+      } else result = answer(scoped, body, prior, focused);
     }
     if (!result && active) {
       if (embedded) {

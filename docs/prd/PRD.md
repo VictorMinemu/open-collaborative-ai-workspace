@@ -3980,13 +3980,25 @@ A failed, stale or unauthorized operation never produces a success receipt. Both
 
 A person can describe a problem in their private agent chat. A supported draft from the personal agent can open a review after the person asks for it. Show the intended colleague, wording, proposed deadline and whether the communication is informational or requests work. Only a subsequent human confirmation may send the reviewed request. A draft is not an acceptance. An approved counteroffer must remain visible to both participants until the result has been checked.
 
-A recipient may explicitly enable private preparation for up to three new requests over 30 minutes on the open home view. Explain the model usage, scope and stop command. Skip notices. A manual and automatic open for the same owner, agent and request revision must share a single brief. Keep the recipient’s prior corrections and conflicting commitments in the recipient’s view. The brief uses the restricted case projection and cannot change the shared record.
+A recipient may explicitly enable private preparation for up to three new requests in a single 30-minute window, including while their app is closed. State the scope and stop command. Skip notices. Unattended work is a deterministic deadline check with a private, unsent suggestion. Manual model work is a separate request. Keep the recipient’s prior corrections and conflicting commitments in the recipient’s view. Neither preparation path changes the shared record.
 
 A person can ask their agent to watch a topic in accessible channel posts, cards and channel files while the home view is open. Link each match to its source, qualify likely problems and distinguish a failed search from an empty result. An explicit delivery and installation pair can yield a conditional warning even when model advice conflicts with the dates. No private source is silently forwarded.
 
 An authorized manager may teach and revise a workspace procedure in conversation. Preview the proposed wording and audience before publication. A colleague can ask to reuse a published version, select a recipient, correct the wording and confirm the request. Stop if the template changed on recheck. Publication itself assigns no work. A procedure is a reusable instruction for a reviewed request. It grants no new permission to perform the underlying operation.
 
 See [ADR 0120](../adr/0120-reviewed-agent-proposals.md).
+
+### 118. Company processes in the personal agent
+
+An employee can address a colleague by name or ask for a unit lead. Resolve ambiguous people and units before review, distinguish a substitute from the lead, and verify active membership and the selected role again at send time. Support an explicit, private, resumable draft per employee and organization. The draft expires after 24 hours. A stale device cannot send an older revision. No text from another person, a source or an agent is a confirmation.
+
+Either participant can privately bind a currently authorized board card or inbound feed to a request. Report only the observed fact, qualify its limitations and require a new review on a changed case or source. A withdrawn grant hides the observation. A person can remove their binding. Only the requester may verify submitted work.
+
+An authorized publisher can describe a procedure in conversation and review its exact instructions, stages, relative deadlines, internal and external paths, cancellation behavior and audience. Scope it to the company or a unit the publisher belongs to and can manage. Publish only on confirmation. Restoring a prior edition publishes another edition. A private suggestion based on repeated handovers never changes shared policy.
+
+A requester selects people and a shareable reference and confirms the initial requests and later releases together. Open the independent requests of one stage in parallel. Each recipient sees only their bilateral work. The requester can inspect status, replace an uncommitted recipient and approve the next stage by verifying every preceding result. Lost authority blocks future releases. Keep prior editions pinned to existing runs. On cancellation, withdraw outstanding requests, notify reachable participants with commitments and require a manual recovery record for work already undertaken. Never report cancellation as completion.
+
+Keep one natural-language entry point. The existing HR approval service owns leave and policy decisions. A generic work request cannot approve leave. Monitors and integrations retain their own permission, execution and audit controls. See [ADR 0121](../adr/0121-reviewed-company-processes.md).
 
 ---
 

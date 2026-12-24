@@ -2188,10 +2188,38 @@ describe("tenant isolation (RLS)", () => {
     const left = await seedDelgTenant(migrator);
     const right = await seedDelgTenant(migrator);
     // Both sides need a different current host and requester. Give them genuine bound public keys.
-    for (const { org, owner, reader, admin } of [left, right]) {
+    for (const { org, owner, reader, admin, actor } of [left, right]) {
       await migrator.query(
         "insert into app.coordination_cases (organization_id,request_id,sender_id,recipient_id,subject,kind,state) values ($1,$2,$3,$4,'Review','request','requested')",
         [org, randomUUID(), owner, reader],
+      );
+      const procedure = randomUUID();
+      const step = { role: "IT", work: "Review", hours: 24, when: "always", stage: 1 };
+      await migrator.query(
+        "insert into app.company_procedures (id,organization_id,name,key,version,editions) values ($1,$2,'Review','review',1,$3)",
+        [procedure, org, JSON.stringify([[step]])],
+      );
+      await migrator.query(
+        "insert into app.department_runs (organization_id,owner_id,request_id,definition_id,definition_version,name,reference,variant,recipients,steps,status) values ($1,$2,uuidv7(),$3,1,'Review','REF','internal',$4,$5,'active')",
+        [
+          org,
+          owner,
+          procedure,
+          [reader],
+          JSON.stringify([{ ...step, recipientId: reader, caseId: null, previous: [] }]),
+        ],
+      );
+      await migrator.query(
+        "insert into app.preparation_grants (organization_id,owner_user_id,agent_id,request_id,expires_at) values ($1,$2,$3,uuidv7(),now()+interval '15 minutes')",
+        [org, owner, actor],
+      );
+      await migrator.query(
+        "insert into app.coordination_drafts (organization_id,owner_id,expires_at) values ($1,$2,now()+interval '10 minutes')",
+        [org, owner],
+      );
+      await migrator.query(
+        "insert into app.coordination_source_proofs (organization_id,user_id,case_id,agent_id,source_kind,source_id,case_version) select $1,$2,id,$3,'board',uuidv7(),1 from app.coordination_cases where organization_id=$1 and sender_id=$2",
+        [org, owner, actor],
       );
       const device = randomUUID(),
         project = randomUUID(),
@@ -2272,6 +2300,11 @@ describe("tenant isolation (RLS)", () => {
     for (const { tbl } of tables) {
       const scoped =
         tbl === "app.coordination_cases" ||
+        tbl === "app.coordination_drafts" ||
+        tbl === "app.coordination_source_proofs" ||
+        tbl === "app.preparation_grants" ||
+        tbl === "app.company_procedures" ||
+        tbl === "app.department_runs" ||
         artifactTables.has(tbl) ||
         launchTables.has(tbl) ||
         isDelgTable(tbl) ||

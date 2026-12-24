@@ -3,11 +3,13 @@ import {
   CoordinationCase,
   CoordinationCreate,
   coordinationActions,
+  UnitRole,
 } from "@ocw/contracts";
 import { api } from "@/lib/api";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { type Context, confirm, dateOf, format, pick, plain, type Reply } from "./language";
 import { dateConflict, finished, type Handoff, intentFor, prepareDecision } from "./model";
+import { discardDraft, discardWords, saveDraft } from "./routing-draft";
 
 const route = "/api/v1/coordination";
 const sendWords =
@@ -21,8 +23,15 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
         "You don’t have permission to send messages here.",
       ),
     };
-  const person = people.find((p) => p.userId === d.recipientId);
+  const person = people.find((p) => p.userId === d.recipientId && p.status === "active");
   if (!person) {
+    if (d.recipientId)
+      return {
+        text: say(
+          "Esa persona ya no está disponible. Indícame otro destinatario.",
+          "That person is no longer available. Give me another recipient.",
+        ),
+      };
     const possible = people.filter((p) =>
       plain(d.subject).startsWith(`${plain(p.displayName).split(" ")[0]} `),
     );
@@ -76,6 +85,7 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
   const proposal = CoordinationCreate.safeParse({
     ...d,
     requestId: crypto.randomUUID(),
+    ...(ctx.draftVersion ? { draftVersion: ctx.draftVersion } : {}),
     dueAt: notice ? null : dueAt,
   });
   if (!proposal.success || !checkChatIntent(d.subject))
@@ -85,6 +95,11 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
         "Use up to 800 characters without credentials.",
       ),
     };
+  const role = d.routing
+    ? d.routing.role === UnitRole.enum.lead
+      ? say(`Responsable de ${d.routing.unitName}.\n`, `Lead of ${d.routing.unitName}.\n`)
+      : say(`Miembro de ${d.routing.unitName}.\n`, `Member of ${d.routing.unitName}.\n`)
+    : "";
   const summary = notice
     ? say(`Avisaré a ${who} sin pedirle trabajo.`, `I’ll notify ${who} without assigning work.`)
     : say(
@@ -98,9 +113,13 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
           `\nProposed deadline of ${format(dueAt, say)}.`,
         )
       : "";
+  const hint =
+    ctx.checkProcedure || ctx.draftVersion
+      ? ""
+      : say("Puedes cambiarlo o guardarlo como borrador. ", "You can edit this or save it as a draft. ");
   return confirm(
     say,
-    `${summary}\n\n“${d.subject}”${deadline}\n\n${say("¿Lo envío?", "Should I send it?")}`,
+    `${role}${summary}\n\n“${d.subject}”${deadline}\n\n${hint}${say("¿Lo envío?", "Should I send it?")}`,
     sendWords,
     async () => {
       const invalid = await ctx.checkProcedure?.();
@@ -120,6 +139,24 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
       };
     },
     (body) => {
+      const words = plain(body);
+      if (ctx.draftVersion && discardWords.test(words)) return discardDraft(ctx, ctx.draftVersion);
+      const { requestId: _, draftVersion: __, ...content } = proposal.data;
+      if (
+        !ctx.checkProcedure &&
+        /^(?:guarda(?:lo)?(?: como| el| mi| este)? borrador|guarda(?:lo)? para luego|guardalo|save (?:it as a |the |my |this |as a )?draft|save it(?: for later)?)$/.test(
+          words,
+        )
+      )
+        return saveDraft(ctx, content);
+      if (
+        d.routing &&
+        ctx.alternate &&
+        /^(?:otra persona|a otro|otra opcion|otra alternativa|alguien mas|otro responsable|someone else|another lead|another option)$/.test(
+          words,
+        )
+      )
+        return ctx.alternate(content);
       const corrected = body.replace(/^(?:no[, ]+)?(?:mejor|actually|instead|please)[, ]+/iu, "");
       const other = intentFor(corrected, people);
       if (other && other.kind !== "vacation") return handoff(ctx, other);
@@ -146,7 +183,8 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
       if (replace?.[1]) return handoff(ctx, { ...d, subject: replace[1] }, dueAt);
       if (/^(?:a |to |para )/i.test(corrected)) {
         const found = pick(people, corrected.replace(/^(?:a|to|para) /iu, ""), (p) => p.displayName);
-        if (found) return handoff(ctx, { ...d, recipientId: found.userId }, dueAt);
+        if (found)
+          return handoff(ctx, { kind: d.kind, subject: d.subject, recipientId: found.userId }, dueAt);
       }
       return;
     },
@@ -388,6 +426,21 @@ export function decision(
     return handoff(ctx, { kind: "request", recipientId: c.recipientId, subject: c.subject });
   if (!ctx.canWrite) return;
   const allowed = coordinationActions(c, ctx.viewer);
+  if (
+    (allowed.accept || allowed.approve) &&
+    /^(?:si|acepto|me encargo|apruebo|yes|i accept|i can take it)[, ]+(?:si|pero|solo si|siempre que|con la condicion|if|but|only if|provided)\b/.test(
+      input,
+    )
+  )
+    return {
+      text: say(
+        "Hay una condición. No he aceptado nada. ¿Qué alternativa quieres proponer?",
+        "That sounds conditional. I haven’t accepted anything. What alternative would you like to propose?",
+      ),
+      ...(allowed.counter
+        ? { next: (note: string) => decision(ctx, c, `propongo ${note}`) ?? detail(ctx, c) }
+        : {}),
+    };
   for (const action of Object.keys(allowed) as CoordinationAction[]) {
     const [pattern, es, en] = actions[action];
     const match = input.match(pattern);

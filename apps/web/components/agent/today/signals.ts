@@ -1,24 +1,62 @@
-import type { CoordinationCase, SearchOverview } from "@ocw/contracts";
+import type { CoordinationCase, PreparationBrief, SearchOverview } from "@ocw/contracts";
 import { hitPath } from "@/lib/search-model";
 import { type Context, confirm, plain, type Reply, type Say, spokenDay } from "./language";
 
-export type PreparationWindow = { since: number; until: number; seen: Set<string>; left: number };
-export function nextBrief(
-  items: readonly CoordinationCase[],
-  owner: string,
-  grant: PreparationWindow,
-  now: number,
-) {
-  if (grant.left <= 0 || now >= grant.until || now < grant.since) return;
-  return items.find(
-    (c) =>
-      c.recipientId === owner &&
-      c.state === "requested" &&
-      c.kind === "request" &&
-      c.version === 1 &&
-      !grant.seen.has(c.id) &&
-      Date.parse(c.createdAt) >= grant.since,
-  );
+export function briefSuggestion(item: CoordinationCase, brief: PreparationBrief, viewer: string, say: Say) {
+  if (
+    item.id !== brief.caseId ||
+    item.recipientId !== viewer ||
+    item.kind !== "request" ||
+    item.state !== "requested" ||
+    item.version !== brief.version
+  )
+    return;
+  const risk = scheduleRisk(item.subject, say);
+  if (risk)
+    return {
+      reason: risk,
+      draft: say(
+        "¿Podemos adelantar la entrega o mover el montaje?",
+        "Can we bring delivery forward or move installation?",
+      ),
+    };
+  switch (brief.deadline) {
+    case "missing":
+      return {
+        reason: say("Falta acordar el plazo.", "No deadline was specified."),
+        draft: say(
+          "¿Para cuándo lo necesitas y qué resultado esperas?",
+          "When do you need it and what result are you expecting?",
+        ),
+      };
+    case "overlap":
+      return {
+        reason: say(
+          "Detecté otro compromiso a menos de una hora del plazo.",
+          "I found another commitment within an hour of this deadline.",
+        ),
+        draft: say("¿Hay margen para ajustar el plazo?", "Is there flexibility on the deadline?"),
+      };
+    case "overdue":
+      return {
+        reason: say("El plazo ya había vencido.", "The deadline had already passed."),
+        draft: say(
+          "¿Sigue pendiente? Si es así, ¿qué nueva fecha te sirve?",
+          "Is this still needed? If so, what new date works?",
+        ),
+      };
+    case "upcoming":
+      return {
+        reason: say(
+          "Antes de aceptar, concreta qué se considerará terminado.",
+          "Clarify what counts as done before accepting.",
+        ),
+        draft: say(
+          "¿Qué necesitas recibir para darlo por terminado?",
+          "What would you like me to deliver for you to consider this complete?",
+        ),
+      };
+  }
 }
 
 export type Signal = { label: string; excerpt: string; href: string; risk: boolean; at: number };
@@ -49,8 +87,11 @@ export function findSignals(data: SearchOverview, now: number) {
   return [...signals.values()].sort((a, b) => Number(b.risk) - Number(a.risk) || b.at - a.at).slice(0, 3);
 }
 
-export type Assistance = { watch: (topic: string | null) => void; prepare: (enabled: boolean) => void };
-export function assistanceCommand(ctx: Context, body: string): Reply | undefined {
+export type Assistance = {
+  watch: (topic: string | null) => void;
+  prepare: (enabled: boolean) => Promise<void> | void;
+};
+export function assistanceCommand(ctx: Context, body: string): Reply | Promise<Reply> | undefined {
   const { say, assistance } = ctx;
   if (!assistance) return;
   const input = plain(body);
@@ -64,13 +105,12 @@ export function assistanceCommand(ctx: Context, body: string): Reply | undefined
     };
   }
   if (/^(?:deja de preparar(?: mis encargos)?|para la preparacion|stop preparing)$/.test(input)) {
-    assistance.prepare(false);
-    return {
+    return Promise.resolve(assistance.prepare(false)).then(() => ({
       text: say(
-        "No iniciaré más borradores. Los que ya empezaron siguen en tus chats privados.",
-        "I won’t start any more drafts. Existing drafts remain in your private chats.",
+        "He detenido la preparación y retirado los borradores automáticos. Tus chats siguen intactos.",
+        "I stopped preparation and cleared the automatic drafts. Your chats are unchanged.",
       ),
-    };
+    }));
   }
   if (
     /^(?:prepara(?:me)? (?:automaticamente )?(?:los |mis )?(?:proximos |nuevos )?encargos(?: automaticamente)?|prepare incoming requests)$/.test(
@@ -87,12 +127,12 @@ export function assistanceCommand(ctx: Context, body: string): Reply | undefined
     return confirm(
       say,
       say(
-        "Durante los próximos 30 minutos, mientras estés en esta portada, prepararé hasta tres peticiones nuevas con tu agente. Abriré un chat privado por petición, sin herramientas ni memoria. Puede consumir cuota. Nadie recibirá una respuesta ni quedarás comprometido. ¿Lo activo?",
-        "While this page stays open, for up to 30 minutes I’ll use your agent to prepare up to three incoming requests. One private chat per request, without tools or memory. Usage may apply. No replies or commitments. Enable it?",
+        "Durante 30 minutos prepararé hasta tres peticiones nuevas, incluso si cierras OCW. Compararé los plazos con tus compromisos recientes y te dejaré sugerencias privadas. Sin gastar cuota de IA, enviar mensajes ni aceptar trabajo. ¿Lo activo?",
+        "For 30 minutes I’ll prepare up to three new requests even when OCW is closed. I’ll compare deadlines with your recent commitments and leave private suggestions. No AI usage, messages or commitments. Enable it?",
       ),
       /^(?:si|yes|activalo|adelante|enable it)$/,
       async () => {
-        assistance.prepare(true);
+        await assistance.prepare(true);
         return {
           text: say(
             "Preparación activa. Puedes decirme «deja de preparar» en cualquier momento.",

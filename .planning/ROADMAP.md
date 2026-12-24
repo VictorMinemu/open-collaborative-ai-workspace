@@ -3726,3 +3726,53 @@ The personal agent is the first signed-in page. The ordinary composer handles co
 **Plans**: 1 plan
 
 - [ ] 23-01-PLAN.md — Cross-device and staging acceptance. [Local pilot and open release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
+
+## Persistent company operations
+
+### Phase 24: Private work with the app closed
+
+**Goal**: Persist opt-in, expiry and quota for private preparation. Trigger from incoming requests using control plane work. Never accept, send or charge an unbounded provider. Preserve on-demand review and stop.
+
+**Plans**: 1 plan
+
+- [x] [24-01-PLAN.md](phases/24-durable-preparation/24-01-PLAN.md) — Private work with the app closed
+
+### Phase 25: Conversational decisions and routing
+
+**Goal**: Resolve natural requests and roles under server authority. Disambiguate and preserve corrections and drafts across sessions. Prevent stale confirmations and privileged decisions from untrusted content.
+
+**Plans**: 1 plan
+
+- [x] [25-01-PLAN.md](phases/25-conversational-routing/25-01-PLAN.md) — Conversational decisions and routing
+
+### Phase 26: Source-backed verification
+
+**Goal**: Bind an authorized enterprise source to work by stable reference, recheck changes, handle withdrawal and distinguish verified facts from human signoff. Provide an actual conversational flow.
+
+**Plans**: 1 plan
+
+- [x] [26-01-PLAN.md](phases/26-source-proof/26-01-PLAN.md) — Source-backed verification
+
+### Phase 27: Multi-department processes
+
+**Goal**: Version process definitions, pin runs and separate department assignments. Handle parallel steps, gates, handovers, cancellation, deadlines and recovery using PostgreSQL.
+
+**Plans**: 1 plan
+
+- [x] [27-01-PLAN.md](phases/27-department-runs/27-01-PLAN.md) — Multi-department processes
+
+### Phase 28: Teach a company through conversation
+
+**Goal**: Teach and preview processes with roles and conditional steps. Simulate common cases, publish a reviewed version, run, revise, restore and suggest improvements from authorized history.
+
+**Plans**: 1 plan
+
+- [x] [28-01-PLAN.md](phases/28-company-teaching/28-01-PLAN.md) — Teach a company through conversation
+
+### Phase 29: Pilot readiness and product quality
+
+**Goal**: Check user journeys on the combined build. Exercise synthetic cases and recovery, measure results, document deployment and remaining real-world tests.
+
+**Plans**: 1 plan
+
+- [x] [29-01-PLAN.md](phases/29-pilot-acceptance/29-01-PLAN.md) — Pilot readiness and product quality. [Local acceptance and release limits](research/COMPANY-OPERATIONS-ACCEPTANCE.md).

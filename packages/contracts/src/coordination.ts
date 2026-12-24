@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
+import { UnitRole } from "./permissions";
 
 export const CoordinationKind = z.enum(["notice", "request"]);
 export const CoordinationState = z.enum([
@@ -14,15 +15,20 @@ export const CoordinationState = z.enum([
   "alternative",
   "at_risk",
 ]);
-export const CoordinationCreate = z
+export const CoordinationContent = z
   .strictObject({
-    requestId: Id,
     recipientId: Id,
     kind: CoordinationKind,
     subject: z.string().trim().min(1).max(800),
     dueAt: IsoDateTime.nullable(),
+    routing: z.strictObject({ unitId: Id, unitName: z.string().min(1).max(80), role: UnitRole }).optional(),
   })
   .refine((x) => x.kind === "request" || x.dueAt === null, "Notices cannot impose deadlines");
+export type CoordinationContent = z.infer<typeof CoordinationContent>;
+export const CoordinationCreate = CoordinationContent.safeExtend({
+  requestId: Id,
+  draftVersion: z.int().positive().optional(),
+});
 export type CoordinationCreate = z.infer<typeof CoordinationCreate>;
 export const CoordinationAction = z.enum([
   "acknowledge",

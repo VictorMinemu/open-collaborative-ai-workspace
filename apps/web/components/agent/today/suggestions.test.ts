@@ -50,6 +50,18 @@ it("ignores quoted, mixed, multiple and privileged outcomes", () => {
     expect(read({ ...suggestion, body })).toBeNull();
 });
 
+it("never turns a negation, a condition or a stale human turn into permission to send", () => {
+  for (const body of [
+    "No le pidas nada a Nacho",
+    "Pídeselo solo si el proveedor acepta",
+    "Only if the supplier agrees",
+    "Don't ask Nacho yet",
+  ]) {
+    expect(read(suggestion, { ...original, body })?.clarify).toBe(true);
+  }
+  expect(read(suggestion, { ...original, createdAt: "2020-01-01T00:00:00Z" })).toBeNull();
+});
+
 it.each([
   "Propuesta: Pídele a Víctor que revise el pedido y me proponga dos alternativas",
   "Propuesta: Avisa a Ana de que la reunión se adelanta a las cuatro",

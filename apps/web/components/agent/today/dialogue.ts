@@ -1,10 +1,13 @@
+import { companyCommand, isCompanyCommand } from "./company";
 import { type Context, cancel, plain, type Reply, requestBody } from "./language";
 import { leave, reviews } from "./leave";
 import { finished, intentFor } from "./model";
 import { decision, detail, handoff, overview } from "./people";
 import { procedureCommand } from "./procedures";
 import { processRequest } from "./processes";
+import { isRoutingCommand, routingCommand } from "./routing";
 import { assistanceCommand } from "./signals";
+import { isSourceProofCommand, sourceProofCommand } from "./source-proof";
 
 export function answer(
   ctx: Context,
@@ -20,6 +23,9 @@ export function answer(
       return { text: say("Lo dejo aquí. No he aplicado la propuesta.", "I’ve discarded the proposal.") };
     return prior.next(text);
   }
+  const special =
+    companyCommand(ctx, body) ?? routingCommand(ctx, body) ?? sourceProofCommand(ctx, body, focus);
+  if (special) return special;
   if (
     /^(?:mis pendientes|que (?:tengo|hay|me queda) (?:para hoy|pendiente|por hacer)|que hay de nuevo|que tengo hoy|ponme al dia|what.s pending|what do i have today|what.s new|catch me up)$/.test(
       s,
@@ -91,4 +97,16 @@ export function answer(
     if (list.length > 1) return overview({ ...ctx, items: list }, list.every(finished));
   }
   return;
+}
+
+export function isDeskCommand(text: string) {
+  const body = requestBody(text);
+  return (
+    isCompanyCommand(body) ||
+    isRoutingCommand(body) ||
+    isSourceProofCommand(body) ||
+    /^(?:(?:deja de )?prepara(?:r|me)? .*encargos|deja de preparar|para la preparacion|prepare incoming requests|stop preparing)/.test(
+      plain(body),
+    )
+  );
 }

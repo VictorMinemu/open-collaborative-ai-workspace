@@ -199,6 +199,8 @@ const ADVANCED_REQUESTS = "20261228100000_advanced_connection_requests";
 const API_CONNECTORS = "20261229090000_api_connectors";
 const API_CONNECTOR_DRAFTS = "20261229091000_api_connector_drafts";
 const API_CONNECTOR_OUTCOMES = "20261229092000_api_connector_outcomes";
+const COORDINATION_PREPARATION = "20261230091000_coordination_preparation";
+const COMPANY_OPERATIONS = "20261230092000_company_operations";
 const COORDINATION_CASES = "20261230090000_coordination_cases";
 const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 const POST_MIGRATE = join(
@@ -328,6 +330,8 @@ const HEAD_ONLY = [
   API_CONNECTOR_OUTCOMES,
   API_CLIENT_CREDENTIALS,
   COORDINATION_CASES,
+  COORDINATION_PREPARATION,
+  COMPANY_OPERATIONS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2565,6 +2569,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         API_CONNECTOR_OUTCOMES,
         API_CLIENT_CREDENTIALS,
         COORDINATION_CASES,
+        COORDINATION_PREPARATION,
+        COMPANY_OPERATIONS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

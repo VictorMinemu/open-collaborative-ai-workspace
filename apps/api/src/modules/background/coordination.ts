@@ -1,13 +1,10 @@
 import {
-  agreedDeadline,
   CoordinationCase,
   CoordinationCreate,
   CoordinationDecision,
-  CoordinationEvent,
   CoordinationInbox,
   CoordinationPage,
   coordinationActions,
-  EventTypes,
   hasChatSecret,
   Id,
 } from "@ocw/contracts";
@@ -17,17 +14,10 @@ import { z } from "zod";
 import { type App, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { BackgroundDeps } from "./access";
+import { advanceProcesses } from "./company-engine";
+import { notifyCoordination, view } from "./coordination-events";
+import { consumeRoutingDraft } from "./routing";
 
-type Row = typeof cases.$inferSelect;
-function view(row: Row) {
-  const { organizationId: _, requestId: __, ...safe } = row;
-  return CoordinationCase.parse({
-    ...safe,
-    dueAt: agreedDeadline(CoordinationEvent.array().parse(row.events), row.dueAt),
-    createdAt: new Date(row.createdAt).toISOString(),
-    updatedAt: new Date(row.updatedAt).toISOString(),
-  });
-}
 async function participants(tx: Tx, other: string) {
   const { userId } = tenantOf(tx);
   if (!userId || userId === other) throw notFound();
@@ -41,22 +31,10 @@ async function participants(tx: Tx, other: string) {
 function mine(id: string) {
   return or(eq(cases.senderId, id), eq(cases.recipientId, id));
 }
-export function registerCoordination(app: App, { core, perms }: BackgroundDeps) {
+export function registerCoordination(app: App, deps: BackgroundDeps) {
+  const { core, perms } = deps;
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
   const tags = ["background"];
-  const audit = async (tx: Tx, row: Row, action: string) => {
-    await core.audit.record(tx, {
-      action: `coordination.${action}`,
-      resourceId: row.id,
-      resourceType: "coordination_case",
-      metadata: { version: row.version, state: row.state },
-    });
-    // Acquire the two user stream locks in a stable order even for simultaneous opposite requests.
-    for (const participant of [row.senderId, row.recipientId].sort()) {
-      await core.realtime.appendEvent(tx, `user:${participant}`, EventTypes.coordinationChanged, {});
-    }
-    return view(row);
-  };
   app.get(
     "/coordination",
     { ...user, schema: { tags, querystring: CoordinationPage, response: { 200: CoordinationInbox } } },
@@ -109,7 +87,10 @@ export function registerCoordination(app: App, { core, perms }: BackgroundDeps) 
           })
           .onConflictDoNothing()
           .returning();
-        if (inserted) return audit(tx, inserted, kind);
+        if (inserted) {
+          await consumeRoutingDraft(tx, req.body, req, deps);
+          return notifyCoordination(core, tx, inserted, kind);
+        }
         const [prior] = await tx
           .select()
           .from(cases)
@@ -183,7 +164,8 @@ export function registerCoordination(app: App, { core, perms }: BackgroundDeps) 
           .where(and(eq(cases.id, row.id), eq(cases.version, version)))
           .returning();
         if (!updated) throw conflict("Review the latest update.");
-        return audit(tx, updated, action);
+        if (action === "verify") await advanceProcesses(tx, deps, updated);
+        return notifyCoordination(core, tx, updated, action);
       });
     },
   );

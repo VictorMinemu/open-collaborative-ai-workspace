@@ -1,31 +1,44 @@
-import type { CoordinationCase, SearchOverview } from "@ocw/contracts";
+import type { CoordinationCase, PreparationBrief, SearchOverview } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { language } from "./language";
-import { findSignals, nextBrief, scheduleRisk } from "./signals";
+import { briefSuggestion, findSignals, scheduleRisk } from "./signals";
 
 const now = Date.now();
-const caseOf = (id: string, recipientId = "me", state = "requested") =>
-  ({
-    id,
-    recipientId,
+it("shows an unsent suggestion only for the matching recipient and pending revision", () => {
+  const item: CoordinationCase = {
+    id: "one",
+    recipientId: "me",
+    senderId: "sender",
     version: 1,
-    state,
     kind: "request",
+    state: "requested",
+    subject: "Review delivery",
+    dueAt: null,
     createdAt: new Date(now).toISOString(),
-  }) as CoordinationCase;
-it("starts only a newly received request within the opt-in window, never a notice or someone else's request", () => {
-  const window = { since: now - 50, until: now + 50, seen: new Set(["read"]), left: 1 };
-  const items = [
-    caseOf("read"),
-    caseOf("other", "another"),
-    { ...caseOf("notice"), kind: "notice" as const },
-    caseOf("committed", "me", "accepted"),
-    caseOf("next"),
-  ];
-  expect(nextBrief(items, "me", window, now)?.id).toBe("next");
-  expect(nextBrief(items, "me", { ...window, left: 0 }, now)).toBeUndefined();
-  expect(nextBrief(items, "me", window, now + 60)).toBeUndefined();
-  expect(nextBrief(items, "me", { ...window, since: now + 10 }, now + 20)).toBeUndefined();
+    updatedAt: new Date(now).toISOString(),
+    events: [],
+  };
+  const brief: PreparationBrief = {
+    caseId: item.id,
+    version: 1,
+    preparedAt: item.createdAt,
+    deadline: "missing",
+  };
+  const suggest = (change: Partial<CoordinationCase>) =>
+    briefSuggestion({ ...item, ...change }, brief, "me", language(true));
+  expect(suggest({})?.draft).toContain("cuándo");
+  expect(suggest({ subject: "Entrega el viernes y montaje el jueves" })?.reason).toContain("antes");
+  for (const change of [
+    { id: "other" },
+    { recipientId: "other" },
+    { version: 2 },
+    { kind: "notice" },
+    { state: "accepted" },
+  ] as const)
+    expect(suggest(change)).toBeUndefined();
+  expect(briefSuggestion(item, { ...brief, deadline: "overlap" }, "me", language(false))?.reason).toContain(
+    "another commitment",
+  );
 });
 it("separates a risk from a claim, excludes private chats, and never makes a received instruction executable", () => {
   const hit = {

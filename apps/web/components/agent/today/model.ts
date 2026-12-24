@@ -1,8 +1,8 @@
-import type { CoordinationCase, Member } from "@ocw/contracts";
+import type { CoordinationCase, CoordinationContent, Member } from "@ocw/contracts";
 
 import { leaveRange, plain, requestBody } from "./language";
 
-export type Handoff = { kind: "notice" | "request"; recipientId: string; subject: string };
+export type Handoff = Omit<CoordinationContent, "dueAt">;
 export type Intent = Handoff | { kind: "vacation"; days?: number; dates?: { from: string; to: string } };
 type Person = Pick<Member, "displayName" | "userId">;
 

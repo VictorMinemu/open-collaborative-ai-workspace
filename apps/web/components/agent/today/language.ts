@@ -1,4 +1,4 @@
-import type { CoordinationCase, Member } from "@ocw/contracts";
+import type { CoordinationCase, CoordinationContent, Member } from "@ocw/contracts";
 
 export type Say = (es: string, en: string) => string;
 export function language(es: boolean): Say {
@@ -52,6 +52,8 @@ export type Context = {
   refreshWork: () => void;
   refreshTemplates?: () => void;
   checkProcedure?: () => Promise<Reply | undefined>;
+  draftVersion?: number;
+  alternate?: (current: CoordinationContent) => Reply | Promise<Reply>;
 };
 export const cancel = (s: string) =>
   /^(?:no|no,? (?:gracias|dejalo|olvidalo|cancelalo)|cancel(?:a|ar|alo)?|dejalo|olvidalo|descarta(?:lo)?|never mind|stop|descartar|para)$/.test(

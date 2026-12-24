@@ -2,18 +2,18 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Reviewed agent operations through phase 22 implemented locally. Phase 23 awaits staging authorization and device acceptance.
-last_updated: "2026-12-24T15:24:53.866Z"
-state_head: dc5dc665f0e573e9547480dbf2ead037defd28be
+stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
+last_updated: "2026-12-24T19:12:14+00:00"
+state_head: 34a8fa2bf75b3194ba9869cf528da7e70bdf43a3
 progress:
-  total_phases: 73
-  completed_phases: 25
-  total_plans: 1641
-  completed_plans: 1623
+  total_phases: 89
+  completed_phases: 21
+  total_plans: 1647
+  completed_plans: 1629
 last_activity: 2026-12-24
-current_phase: 23
-current_phase_name: acceptance-and-staging
-last_activity_desc: Local agent pilot in phases 19–23. The last plan records partial acceptance. Earlier platform work is tracked separately.
+current_phase: 29
+current_phase_name: pilot-acceptance
+last_activity_desc: Local company pilot verified. Aggregate counts follow the disk-based GSD roadmap analysis, which requires a passing verification record.
 ---
 
 # Project State
@@ -23,7 +23,9 @@ last_activity_desc: Local agent pilot in phases 19–23. The last plan records p
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Reviewed agent operations, phases 19–23. See [local verification and release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
+**Current focus:** Company operations, phases 24–29, passed [local acceptance](research/COMPANY-OPERATIONS-ACCEPTANCE.md). Earlier summaries lacking verification records remain unchanged.
+
+**Previous focus:** Reviewed agent operations, phases 19–23. See [local verification and release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
 
 **Previous focus:** Conversational connectors (07.40–07.44) complete. The [mobile review](phases/07.44-connections-from-an-api-the-agent-drafts-a-declarative-conne/07.44-UAT.md) passed alongside 21 browser cases.
 
@@ -190,6 +192,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T15:24:53.866Z
-Stopped at: Reviewed agent operations through phase 22 implemented locally. Phase 23 awaits staging authorization and device acceptance.
-Resume file: .planning/research/ASSISTED-OPERATIONS-VERIFICATION.md
+Last session: 2026-12-24T19:12:14+00:00
+Stopped at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
+Resume file: .planning/research/COMPANY-OPERATIONS-ACCEPTANCE.md
