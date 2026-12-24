@@ -189,7 +189,7 @@ test("date/time: every post carries the browser's time zone, and the bot's turn 
   });
   try {
     const page = await context.newPage();
-    await page.goto(`${BASE_URL}/login`);
+    await page.goto(`${BASE_URL}/login?next=/chat`);
     await page.getByLabel("Email").fill(SAM.email);
     await page.getByLabel("Password", { exact: true }).fill(SAM.password);
     await page

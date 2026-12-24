@@ -2,6 +2,9 @@ import {
   AgentChatListQuery,
   AgentChatListResponse,
   AgentChatSummary,
+  agreedDeadline,
+  CoordinationBrief,
+  CoordinationEvent,
   CreateAgentChatRequest,
   CreateAgentChatResponse,
   type FileRef,
@@ -12,6 +15,8 @@ import {
   UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
+import { coordinationCases } from "@ocw/db";
+import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
@@ -42,6 +47,7 @@ export type PostHumanMessageIn = (
   body: PostMessageRequest,
   /** Phase 07.25-29 (D-30): the question's file, decided by the route before its transaction (`body.fileRef`). */
   file?: ResolvedFileRef,
+  brief?: CoordinationBrief,
 ) => Promise<Message>;
 
 /**
@@ -145,7 +151,10 @@ export function registerAgentChatRoutes(
           if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
 
           assertSafeChatText(req.body.body);
-          const { conversationId } = await createAgentChat(tx, deps, {
+          // Per-owner agent keys serialize a manual open racing an opted-in preparation.
+          const ref = req.body.caseRef;
+          const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
+            ...(ref ? { openKey: `coordination:${ref.id.toLowerCase()}:${ref.version}`, tainted: true } : {}),
             agentId: bot.id,
             ownerUserId: me,
             title: heuristicChatTitle(req.body.body),
@@ -157,7 +166,49 @@ export function registerAgentChatRoutes(
             kinds: ["agent_chat"],
             notFoundMessage: "Conversation not found",
           });
-          const message = await postHumanMessageIn(req, tx, conv, facts, req.body, file);
+          let brief: CoordinationBrief | undefined;
+          if (ref) {
+            await perms.assertCan(req, tx, "member.read");
+            await perms.assertCan(req, tx, "channel.read");
+            const [item] = await tx
+              .select()
+              .from(coordinationCases)
+              .where(eq(coordinationCases.id, ref.id))
+              .for("share");
+            if (!item || (item.recipientId !== me && item.senderId !== me)) throw notFound();
+            if (item.version !== ref.version) throw conflict("Review the latest update first.");
+            const events = CoordinationEvent.array().parse(item.events);
+            brief = CoordinationBrief.parse({
+              subject: item.subject,
+              state: item.state,
+              direction: item.senderId === me ? "outgoing" : "incoming",
+              dueAt: agreedDeadline(events, item.dueAt),
+              updates: events.slice(-6).map((e) => ({
+                by: e.actorId === me ? "me" : "teammate",
+                action: e.action,
+                note: e.proposedDueAt
+                  ? `Proposed date: ${e.proposedDueAt}. ${e.note}`.slice(0, 1200)
+                  : e.note,
+              })),
+            });
+            if (fresh)
+              await core.audit.record(tx, {
+                action: "coordination.prepare",
+                resourceType: "coordination_case",
+                resourceId: item.id,
+                agentId: bot.id,
+                metadata: { version: item.version, conversationId },
+              });
+          }
+          const message = await postHumanMessageIn(
+            req,
+            tx,
+            conv,
+            facts,
+            ref ? { ...req.body, clientMessageId: conversationId } : req.body,
+            file,
+            brief,
+          );
           const row = await agentChatOf(tx, conversationId);
           if (!row) throw new Error("agent chat vanished during its creation");
           // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the

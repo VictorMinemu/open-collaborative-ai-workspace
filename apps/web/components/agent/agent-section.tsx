@@ -1,10 +1,11 @@
 "use client";
 
-import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
+import { type AgentChatSummary, Id, type PersonalAgent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useCallback, useEffect } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { PrivateBotChatView } from "@/components/chat/private-bot-chat-view";
 import { EmptyState } from "@/components/common/empty-state";
 import { FilesPage } from "@/components/files/files-page";
@@ -49,6 +50,7 @@ import { NoticesPage } from "./notices/notices-page";
 import { PersonalUsagePage } from "./personal-usage";
 import { QuickChat } from "./quick-chat";
 import { ScheduledPage } from "./scheduled/scheduled-page";
+import { type DeskHandle, Today } from "./today/today";
 
 /**
  * The Agent section (07.23 D-01, D-02; UI-SPEC § Routes, § 1): a person's personal agents, each with its chats.
@@ -125,8 +127,15 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
         />
       );
     }
-    // Personal agents live in the Bots module (07.3): with it off the section says so, like a bot DM does.
-    if (bots === "off") return <ModuleOff module="bots" />;
+    // Team requests remain human-to-human when the organization disables bots.
+    if (bots === "off")
+      return route.kind === "home" ? (
+        <div className="min-w-0 flex-1 overflow-auto">
+          <Today />
+        </div>
+      ) : (
+        <ModuleOff module="bots" />
+      );
     if (agents.isPending || bots === "loading" || (route.kind === "chatById" && chat.isPending)) {
       return <SectionSkeleton wide={isDesktop} />;
     }
@@ -136,14 +145,17 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
       return <MissionsPage agentId={route.botId} id={route.id} backHref={isDesktop ? null : "/chat"} />;
     if (agents.isError) return <AgentLoadError onRetry={() => void agents.refetch()} />;
     if (route.kind === "home") {
-      const selected = pickAgent(mine, readLastAgent());
-      return <AgentHome max={agents.data.max} selected={selected?.id ?? null} wide={isDesktop} />;
+      const enabled = mine.filter((bot) => bot.status !== "disabled");
+      const selected = pickAgent(enabled.length ? enabled : mine, readLastAgent());
+      if (selected)
+        return <AgentWorkspace agent={selected} route={route} chat={chat} isDesktop={isDesktop} />;
+      return <AgentHome max={agents.data.max} wide={isDesktop} />;
     }
     if (route.kind === "chatById" && (chat.isError || !agent)) return <AgentUnavailable kind="chat" />;
     if (!agent) {
       // A typed `/agent/<id>` with no agent at all reads as the empty state, never as someone else's agent.
       return mine.length === 0 ? (
-        <AgentHome max={agents.data.max} selected={null} wide={isDesktop} />
+        <AgentHome max={agents.data.max} wide={isDesktop} />
       ) : (
         <AgentUnavailable kind="agent" />
       );
@@ -248,16 +260,22 @@ function AgentWorkspace({
     chatColumn = (
       <AgentChatColumn agent={agent} chatId={openChatId} chat={chat} backHref={back} isDesktop={isDesktop} />
     );
-  } else if (route.kind === "new" || (route.kind === "agent" && list.query.isSuccess && !newest)) {
+  } else if (
+    route.kind === "home" ||
+    route.kind === "new" ||
+    (route.kind === "agent" && list.query.isSuccess && !newest)
+  ) {
     chatColumn = (
       <NewAgentChat
         key={askHref ?? agent.id}
         agent={agent}
+        home={route.kind === "home"}
         askHref={askHref}
         autoFocus={isDesktop || !!askHref}
         header={
           <AgentChatHeader
             agent={agent}
+            home={route.kind === "home"}
             chat={null}
             backHref={back}
             {...(askHref ? { onBack: () => router.back() } : {})}
@@ -294,6 +312,9 @@ function AgentChatColumn({
   isDesktop: boolean;
 }) {
   const qc = useQueryClient();
+  const desk = useRef<DeskHandle | null>(null);
+  const [working, setWorking] = useState(false);
+  const request = Id.safeParse(useSearchParams().get("request"));
   const markRead = useCallback((seq: number) => markAgentChatRead(qc, chatId, seq), [qc, chatId]);
   useForgetReportedReadOnHold(chatId);
   const linkFor = useCallback(
@@ -327,9 +348,35 @@ function AgentChatColumn({
     <PrivateBotChatView
       key={chatId}
       conversationId={chatId}
+      workDialogue={{
+        content: (tail) => (
+          <Today
+            embedded
+            tail={tail}
+            conversationId={chatId}
+            agent={agent}
+            handle={desk}
+            onBusy={setWorking}
+          />
+        ),
+        busy: working,
+        send: (body) => desk.current?.send(body) ?? false,
+      }}
       bot={{ ...agent, scope: "personal" }}
       chat={row}
-      header={(ctx) => <AgentChatHeader agent={agent} chat={row} backHref={backHref} typers={ctx.typers} />}
+      header={(ctx) => (
+        <>
+          <AgentChatHeader agent={agent} chat={row} backHref={backHref} typers={ctx.typers} />
+          {request.success && (
+            <Link
+              href={`/agent?request=${request.data}`}
+              className="flex min-h-11 items-center border-b px-4 text-sm font-medium text-primary hover:underline"
+            >
+              ← Return to team request
+            </Link>
+          )}
+        </>
+      )}
       variant="page"
       linkFor={linkFor}
       markRead={markRead}

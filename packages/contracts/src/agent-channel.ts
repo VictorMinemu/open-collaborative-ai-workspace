@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CheckedReference, RoutineTemplate } from "./background";
 import { PrivateTurns } from "./background-tasks";
+import { CoordinationBrief } from "./coordination";
 
 export { AgentBackgroundEvent, AgentHelperEvent } from "./background-tasks";
 
@@ -339,6 +340,7 @@ export const AgentMentionEvent = z.object({
    * only through its decided tools. Older plugins ignore it.
    */
   aboutFile: AboutFile.optional(),
+  caseBrief: CoordinationBrief.optional(),
   aboutContext: z.array(AboutContext).min(1).max(CONTEXT_REFS_MAX).optional(),
   effort: BotEffort.optional(),
 });

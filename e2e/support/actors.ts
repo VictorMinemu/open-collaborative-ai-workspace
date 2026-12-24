@@ -121,7 +121,7 @@ export async function openAs(
     ...(mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
   });
   const page = await context.newPage();
-  await page.goto(`${BASE_URL}/login`);
+  await page.goto(`${BASE_URL}/login?next=/chat`);
   await page.getByLabel("Email").fill(user.email);
   await page.getByLabel("Password", { exact: true }).fill(user.password);
   await page

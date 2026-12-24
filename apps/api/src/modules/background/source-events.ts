@@ -8,6 +8,7 @@ import type { BackgroundDeps } from "./access";
 import { advanceFollowUpClocks } from "./follow-up-clock";
 import { ongoing, readAgreement } from "./follow-ups";
 import { queueOccurrence, resolveActor } from "./occurrences";
+import { prepareIncoming } from "./preparation";
 import { resolveSource } from "./sources";
 
 type Source = Exclude<FollowUpSource, { kind: "date" }>;
@@ -99,6 +100,7 @@ export async function queueFollowUp(tx: Tx, deps: BackgroundDeps, id: string, no
 /** A tenant-only lookup yields opaque ids. Each matching agreement is then
  * re-authorized in its owner's transaction. One bounded page per job. */
 export async function sourceEvent(deps: BackgroundDeps, data: JobData<"background.source">, now: Date) {
+  if (data.kind === "coordination") return prepareIncoming(deps, data);
   const { core } = deps,
     { organizationId, after } = data;
   const page = await core.db.withTenant({ organizationId }, async (tx) => {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   absenceBalance,
   absenceWorkingDays,
@@ -6,13 +7,14 @@ import {
   HR_BUILTIN_ABSENCE_TYPES,
   HR_DEFAULT_SCHEDULE,
   type HrAbsencePolicy,
-  type HrAbsencePolicyPut,
+  HrAbsencePolicyPut,
   type HrAbsenceType,
   type HrAbsenceTypeCreate,
   type HrAbsenceTypePatch,
   type HrBalance,
   type HrEmployment,
   isBuiltinAbsenceType,
+  type VacationAllowanceChange,
 } from "@ocw/contracts";
 import {
   hrAbsencePolicies,
@@ -444,6 +446,7 @@ export async function putPolicy(
   userId: string,
   body: HrAbsencePolicyPut,
 ): Promise<HrAbsencePolicy> {
+  if (body.typeKey === "vacation" && body.groupId === null) await lockAllowance(tx);
   if (!(await liveAbsenceType(tx, body.typeKey))) {
     throw new HttpError(400, "unknown_absence_type", "Choose one of your organization's absence types");
   }
@@ -507,4 +510,34 @@ export async function putPolicy(
     metadata: { typeKey: row.typeKey, groupId: row.groupId },
   });
   return toPolicy(row);
+}
+
+// Serialize with the settings form even if the fallback row does not exist yet.
+async function lockAllowance(tx: Tx) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${tenantOf(tx).organizationId} || ':vacation',0))`,
+  );
+}
+export async function changeVacationAllowance(
+  core: Pick<Core, "audit">,
+  tx: Tx,
+  userId: string,
+  change: VacationAllowanceChange,
+) {
+  await lockAllowance(tx);
+  const [current] = await tx
+    .select()
+    .from(hrAbsencePolicies)
+    .where(and(eq(hrAbsencePolicies.typeKey, "vacation"), isNull(hrAbsencePolicies.groupId)))
+    .for("update");
+  const actual = current ? toPolicy(current) : null;
+  if (!isDeepStrictEqual(actual, change.expected))
+    throw conflict("The vacation policy changed. Review it again.");
+  const { id: _, ...previous } = actual ?? { id: null, typeKey: "vacation", groupId: null };
+  return putPolicy(
+    core,
+    tx,
+    userId,
+    HrAbsencePolicyPut.parse({ ...previous, daysPerYearHalves: change.daysPerYearHalves }),
+  );
 }

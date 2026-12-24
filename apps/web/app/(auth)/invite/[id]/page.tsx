@@ -51,7 +51,7 @@ export default function InvitePage() {
     try {
       const me = await accept.mutateAsync(result.data);
       toast.success(`Welcome to ${me.organization.name}`);
-      router.replace("/chat");
+      router.replace("/agent");
     } catch (err) {
       if (isApiError(err, 409) || isApiError(err, 410)) {
         await invitation.refetch();

@@ -197,6 +197,7 @@ async function dispatchDmMessage(
   message: MessageRow,
   question?: QuestionFile,
   eventId?: string,
+  caseBrief?: PostResult["caseBrief"],
 ) {
   const bot = dir.agents.get(p.agentId);
   if (!bot || bot.deleted || bot.status === "disabled") return false;
@@ -223,6 +224,7 @@ async function dispatchDmMessage(
       body: message.body,
       createdAt: new Date(message.createdAt).toISOString(),
       delivery: "dm",
+      ...(caseBrief ? { caseBrief } : {}),
       ...(eventId ? { eventId } : {}),
       ...(author.clientTimeZone ? { clientTimeZone: author.clientTimeZone } : {}),
       ...(question && (!question.onlyAgentId || question.onlyAgentId === p.agentId)
@@ -250,9 +252,20 @@ export async function queueOrDeliver(
   const running = await runningTurnOf(tx, p);
   if (!running && !pending.length) {
     await publishQueueChanged(tx, core, p);
-    await dispatchDmMessage(tx, core, p, dir, author, result.row, result.aboutFile);
+    await dispatchDmMessage(
+      tx,
+      core,
+      p,
+      dir,
+      author,
+      result.row,
+      result.aboutFile,
+      undefined,
+      result.caseBrief,
+    );
     return;
   }
+  if (result.caseBrief) throw new HttpError(409, "brief_busy", "Start a fresh private brief.");
   if (pending.length >= BOT_QUEUE_MAX) throw new HttpError(409, "queue_full", BOT_QUEUE_FULL_TEXT);
   const hasContext = !!(
     result.message.attachments?.length ||

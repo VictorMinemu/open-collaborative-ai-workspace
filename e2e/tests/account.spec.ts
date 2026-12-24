@@ -77,7 +77,7 @@ async function signIn(page: Page, user: { email: string; password: string }) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
   await expect(page.getByTestId("app-shell")).toBeVisible();
 }
 

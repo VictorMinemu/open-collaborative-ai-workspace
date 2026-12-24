@@ -3632,3 +3632,147 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 ‖
 *Roadmap created: 2026-09-10*
 *Restructured: 2026-10-02 (Phase 1 → MVP 0 Multiplayer AI Chat Slice); 2026-10-04 (Phase 1 → MVP 0 Collaborative Workspace Demo Slice, requirements re-mapped after the code audit)*
 *Source: .planning/REQUIREMENTS.md (140 v1 requirement IDs, 135 active), .planning/research/SUMMARY.md (12-phase suggestion), PRD v1.0 MVP 1 + MVP 2*
+
+## Agent-first operations
+
+The personal agent is the first signed-in page. The ordinary composer handles corrections and explicit confirmations. No department launchers are required. [Combined local checks](research/AGENT-FIRST-VERIFICATION.md) distinguish implementation evidence from pilot acceptance.
+
+### Phase 13: Agent first and human coordination
+
+**Goal**: Open a fresh private composer by default. Send a notice or request to an active colleague. Only the recipient commits and only the requester verifies a submitted result.
+
+**Plans**: 1 plan
+
+- [x] 13-01-PLAN.md — Agent first and human coordination
+
+### Phase 14: Proactive attention
+
+**Goal**: Surface accepted deadlines and conflicting dates on entry and while open. Keep unaccepted requests distinct.
+
+**Plans**: 1 plan
+
+- [x] 14-01-PLAN.md — Proactive attention
+
+### Phase 15: Learning and replay
+
+**Goal**: Reuse verified requests, compare warning windows against real outcomes with a sample size and exceptions.
+
+**Plans**: 1 plan
+
+- [x] 15-01-PLAN.md — Learning and replay
+
+### Phase 16: Conversational departments
+
+**Goal**: Draft a vacation allowance from conversation and route the reviewed change through existing HR permissions.
+
+**Plans**: 1 plan
+
+- [x] 16-01-PLAN.md — Conversational departments
+
+### Phase 17: Organizational insight
+
+**Goal**: Expose bottlenecks, coverage and tradeoffs from authorized cases.
+
+**Plans**: 1 plan
+
+- [x] 17-01-PLAN.md — Organizational insight
+
+### Phase 18: Sector onboarding
+
+**Goal**: Offer editable starting points for operations, services and people teams through conversation.
+
+**Plans**: 1 plan
+
+- [x] 18-01-PLAN.md — Sector onboarding
+
+## Assisted operations
+
+### Phase 19: Natural language in personal chats
+
+**Goal**: Turn an indirect request into an editable proposal through the existing private agent. Only the user can start a separate review.
+
+**Plans**: 1 plan
+
+- [x] 19-01-PLAN.md — Natural language in personal chats
+
+### Phase 20: Private preparation before a decision
+
+**Goal**: Prepare a private reply from overlapping commitments, previous corrections and alternatives for the recipient. Keep commitments and follow-up decisions with the people.
+
+**Plans**: 1 plan
+
+- [x] 20-01-PLAN.md — Private preparation before a decision
+
+### Phase 21: Proactive evidence from permitted sources
+
+**Goal**: Surface risks from authorized sources and current commitments, including source attribution and uncertainty. Keep evidence separate from outgoing drafts.
+
+**Plans**: 1 plan
+
+- [x] 21-01-PLAN.md — Proactive evidence from permitted sources
+
+### Phase 22: Processes taught in conversation
+
+**Goal**: Teach, revise and reuse organization-wide procedures with the template service and its version check. Preview the scope before publishing.
+
+**Plans**: 1 plan
+
+- [x] 22-01-PLAN.md — Processes taught in conversation
+
+### Phase 23: Cross-device and staging acceptance
+
+**Goal**: Exercise natural work from My Alter using synthetic identities and an offline model. Retain personal, human and general chat boundaries.
+
+**Plans**: 1 plan
+
+- [ ] 23-01-PLAN.md — Cross-device and staging acceptance. [Local pilot and open release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
+
+## Persistent company operations
+
+### Phase 24: Private work with the app closed
+
+**Goal**: Persist opt-in, expiry and quota for private preparation. Trigger from incoming requests using control plane work. Never accept, send or charge an unbounded provider. Preserve on-demand review and stop.
+
+**Plans**: 1 plan
+
+- [x] [24-01-PLAN.md](phases/24-durable-preparation/24-01-PLAN.md) — Private work with the app closed
+
+### Phase 25: Conversational decisions and routing
+
+**Goal**: Resolve natural requests and roles under server authority. Disambiguate and preserve corrections and drafts across sessions. Prevent stale confirmations and privileged decisions from untrusted content.
+
+**Plans**: 1 plan
+
+- [x] [25-01-PLAN.md](phases/25-conversational-routing/25-01-PLAN.md) — Conversational decisions and routing
+
+### Phase 26: Source-backed verification
+
+**Goal**: Bind an authorized enterprise source to work by stable reference, recheck changes, handle withdrawal and distinguish verified facts from human signoff. Provide an actual conversational flow.
+
+**Plans**: 1 plan
+
+- [x] [26-01-PLAN.md](phases/26-source-proof/26-01-PLAN.md) — Source-backed verification
+
+### Phase 27: Multi-department processes
+
+**Goal**: Version process definitions, pin runs and separate department assignments. Handle parallel steps, gates, handovers, cancellation, deadlines and recovery using PostgreSQL.
+
+**Plans**: 1 plan
+
+- [x] [27-01-PLAN.md](phases/27-department-runs/27-01-PLAN.md) — Multi-department processes
+
+### Phase 28: Teach a company through conversation
+
+**Goal**: Teach and preview processes with roles and conditional steps. Simulate common cases, publish a reviewed version, run, revise, restore and suggest improvements from authorized history.
+
+**Plans**: 1 plan
+
+- [x] [28-01-PLAN.md](phases/28-company-teaching/28-01-PLAN.md) — Teach a company through conversation
+
+### Phase 29: Pilot readiness and product quality
+
+**Goal**: Check user journeys on the combined build. Exercise synthetic cases and recovery, measure results, document deployment and remaining real-world tests.
+
+**Plans**: 1 plan
+
+- [x] [29-01-PLAN.md](phases/29-pilot-acceptance/29-01-PLAN.md) — Pilot readiness and product quality. [Local acceptance and release limits](research/COMPANY-OPERATIONS-ACCEPTANCE.md).

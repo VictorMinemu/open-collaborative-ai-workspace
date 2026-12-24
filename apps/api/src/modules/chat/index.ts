@@ -1,3 +1,4 @@
+import type { CoordinationBrief } from "@ocw/contracts";
 import { privatePerson } from "../identity";
 import { prepareContextRefs, withContextRefs, writeMessageContextRefs } from "./context-refs";
 
@@ -806,6 +807,7 @@ export function createChatModule(
     answer?: QuestionAnswerPost,
     file?: ResolvedFileRef,
     ordinary?: true,
+    caseBrief?: CoordinationBrief,
   ) {
     const member = "member" in poster ? poster.member : null;
     const auth =
@@ -950,7 +952,14 @@ export function createChatModule(
         if (answer) await dispatchQuestionAnswer(tx, dir, conv, result, author, answer);
         else if (member) await deliverMemberQuestion(tx, core, member, conv, dir, result);
       } else {
-        await afterHumanPost(tx, conv, dir, result, author, mentionAll);
+        await afterHumanPost(
+          tx,
+          conv,
+          dir,
+          caseBrief ? { ...result, caseBrief } : result,
+          author,
+          mentionAll,
+        );
       }
     }
     if (member) return result.message;
@@ -962,8 +971,8 @@ export function createChatModule(
     submitHumanMessage({ request }, ...args);
 
   /** A person's post (`postHumanMessageWith` without an answer), with the file its question is about, if any. */
-  const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body, file) =>
-    postHumanMessageWith(req, tx, conv, facts, body, undefined, file);
+  const postHumanMessageIn: PostHumanMessageIn = (req, tx, conv, facts, body, file, brief) =>
+    submitHumanMessage({ request: req }, tx, conv, facts, body, undefined, file, undefined, brief);
 
   /**
    * Phase 07.25-29 (D-30): a post's `fileRef` decided as the poster, before any transaction opens: 404 `file_not_found`

@@ -13,7 +13,7 @@ test("the drawer opened before /chat's redirect stays open; a navigation from it
 }, info) => {
   test.skip(info.project.name !== "mobile", "the drawer is the phone navigation");
 
-  await page.goto("/login");
+  await page.goto("/login?next=/chat");
   await page.getByLabel("Email").fill(ADMIN.email);
   await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
   await page

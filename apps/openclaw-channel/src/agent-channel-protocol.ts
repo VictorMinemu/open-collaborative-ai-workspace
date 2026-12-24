@@ -2011,6 +2011,23 @@ export const AgentMentionEvent = z.object({
    * fails the event. Older events without it still parse.
    */
   aboutFile: AboutFile.optional(),
+  caseBrief: z
+    .strictObject({
+      direction: z.enum(["incoming", "outgoing"]),
+      subject: z.string().max(800),
+      state: z.string().max(24),
+      dueAt: z.iso.datetime().nullable(),
+      updates: z
+        .array(
+          z.strictObject({
+            by: z.enum(["me", "teammate"]),
+            action: z.string().max(24),
+            note: z.string().max(1200),
+          }),
+        )
+        .max(6),
+    })
+    .optional(),
   aboutContext: z.array(AboutContext).min(1).max(CONTEXT_REFS_MAX).optional(),
   effort: BotEffort.optional(),
 });
@@ -6316,7 +6333,7 @@ const specUrl = draftText(2048).refine((s) => {
 });
 const operationKey = draftText(600).refine((s) => /^[A-Z]+ \/\S*$/u.test(s));
 export const apiOperationKey = (method: string, path: string) =>
-  operationKey.parse(method.toUpperCase() + " " + path);
+  operationKey.parse(`${method.toUpperCase()} ${path}`);
 const selection = z
   .strictObject({
     kind: z.literal("openapi"),

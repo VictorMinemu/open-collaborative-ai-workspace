@@ -27,6 +27,7 @@ import {
   HrMyAbsences,
   HrMyAbsencesQuery,
   IdParams,
+  VacationAllowanceChange,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
@@ -36,6 +37,7 @@ import type { ApprovalService } from "../approval";
 import { orgResource, type PermissionService } from "../organization";
 import {
   absenceTypes,
+  changeVacationAllowance,
   createAbsenceType,
   listPolicies,
   patchAbsenceType,
@@ -281,6 +283,16 @@ export function registerHrAbsenceRoutes(
       schema: { tags, body: HrAbsencePolicyPut, response: { 200: HrAbsencePolicy } },
     },
     async (req) => asManager(req, (tx) => putPolicy(core, tx, userOf(req), req.body)),
+  );
+
+  app.patch(
+    "/hr/vacation-allowance",
+    {
+      ...user,
+      preHandler: writeLimit,
+      schema: { tags, body: VacationAllowanceChange, response: { 200: HrAbsencePolicy } },
+    },
+    async (req) => asManager(req, (tx) => changeVacationAllowance(core, tx, userOf(req), req.body)),
   );
 
   // D-30, D-33: the managers' month of people × absences with the holidays.

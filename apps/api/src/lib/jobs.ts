@@ -257,6 +257,7 @@ export const JOB_QUEUES = {
   "memory_growth.completed": z.strictObject({ organizationId: Id, workSessionId: Id, receiptId: Id }),
   "background.tick": Empty,
   "background.source": z.discriminatedUnion("kind", [
+    z.strictObject({ organizationId: Id, kind: z.literal("coordination"), caseId: Id, recipientId: Id }),
     z.strictObject({ organizationId: Id, kind: z.literal("board"), messageId: Id, after: Id.optional() }),
     z.strictObject({ organizationId: Id, kind: z.literal("event"), eventId: Id, after: Id.optional() }),
   ]),

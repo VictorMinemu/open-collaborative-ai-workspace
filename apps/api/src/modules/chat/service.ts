@@ -1,3 +1,4 @@
+import type { CoordinationBrief } from "@ocw/contracts";
 import {
   type AgentCardInput,
   type ChannelLayout,
@@ -1144,6 +1145,7 @@ export interface PostInput {
 }
 
 export interface PostResult {
+  caseBrief?: CoordinationBrief;
   row: MessageRow;
   message: Message;
   created: boolean;

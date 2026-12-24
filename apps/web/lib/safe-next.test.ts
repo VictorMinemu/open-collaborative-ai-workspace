@@ -41,6 +41,6 @@ describe("safeNext", () => {
     "/..//evil.example",
     "/.//evil.example",
   ])("refuses %j", (next) => {
-    expect(safeNext(next, ORIGIN)).toBe("/chat");
+    expect(safeNext(next, ORIGIN)).toBe("/agent");
   });
 });

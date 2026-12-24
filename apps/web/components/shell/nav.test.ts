@@ -31,8 +31,8 @@ vi.mock("@/lib/inbox-queries", () => ({ useAgentNeedsYou: () => 0 }));
 describe("NAV_ITEMS", () => {
   it("prioritizes the four workspace destinations and keeps Teams for every member", () => {
     expect(NAV_ITEMS.filter((i) => i.primary).map((i) => i.id)).toEqual([
-      "chat",
       "agent",
+      "chat",
       "work-zone",
       "mini-apps",
     ]);
@@ -102,9 +102,9 @@ describe("the Agent entry", () => {
     expect(agent.secondary).toBeUndefined();
   });
 
-  it("is hidden only when the organization's cap is 0 and the person has no agent", () => {
+  it("keeps the team inbox reachable when the personal agent cap is zero", () => {
     const visible = (p?: MeResponse["personalAgents"]) => isVisible(agent, me(p));
-    expect(visible({ count: 0, max: 0, canCreate: false, unreadChats: 0 })).toBe(false);
+    expect(visible({ count: 0, max: 0, canCreate: false, unreadChats: 0 })).toBe(true);
     expect(visible({ count: 1, max: 0, canCreate: false, unreadChats: 0 })).toBe(true);
     expect(visible({ count: 0, max: 3, canCreate: true, unreadChats: 0 })).toBe(true);
     expect(visible({ count: 0, max: 3, canCreate: false, unreadChats: 0 })).toBe(true);

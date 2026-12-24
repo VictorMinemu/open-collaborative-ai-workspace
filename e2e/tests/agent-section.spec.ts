@@ -154,7 +154,7 @@ async function seedHome(sam: APIRequestContext, samId: string): Promise<Home> {
   return { nova, atlas, morning, heldEventId, ...chats };
 }
 
-test("tracer: Agent opens the newest chat, a message gets the reply, New chat creates a chat, an old DM link redirects", async ({
+test("tracer: Agent opens Today and the owner selects a chat, a message gets the reply, New chat creates a chat, an old DM link redirects", async ({
   browser,
 }, info) => {
   test.skip(info.project.name !== "desktop", "the 1440 tracer; the 390 screens follow");
@@ -182,8 +182,10 @@ test("tracer: Agent opens the newest chat, a message gets the reply, New chat cr
   try {
     const { page } = sam;
 
-    // ---- Agent in the nav → the agent's newest chat: its first chat (the DM), open beside the list
+    // Today leaves the newest chat unread until the owner explicitly opens it.
     await page.getByTestId("nav-agent").click();
+    await expect(page.getByTestId("agent-today")).toBeVisible();
+    await rowOf(page, agent.dmId).getByRole("link").click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`, { timeout: 15_000 });
     await expect(page.getByTestId("nav-agent")).toHaveAttribute("aria-current", "page");
     const firstRow = page.locator(`[data-testid="agent-chat-row"][data-chat-id="${agent.dmId}"]`);
@@ -249,10 +251,10 @@ test("home: the grouped list with unread and working rows, an open chat with its
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
     await expect(navAgent).toContainText("2");
     await navAgent.click();
-    await expect(page).toHaveURL(new RegExp(`/agent/${atlas.id}(/c/${atlas.dmId})?$`), { timeout: 15_000 });
-    // At 1440 the section opened Atlas's newest chat beside the list, which read it: Atlas's answer is unread again for
-    // the switcher's pill below (a phone shows the list only and reads nothing).
+    await expect(page.getByTestId("agent-today")).toBeVisible();
+    await expect(page).toHaveURL(`${BASE_URL}/agent`);
     if (!mobile) {
+      await rowOf(page, atlas.dmId).getByRole("link").click();
       await expect(page).toHaveURL(`${BASE_URL}/agent/${atlas.id}/c/${atlas.dmId}`);
       await expect
         .poll(async () => (await chatsOf(api, atlas.id)).find((c) => c.id === atlas.dmId)?.unread, {
@@ -501,9 +503,43 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     await page.goto(`${BASE_URL}/agent`);
     const empty = page.getByTestId("agent-empty");
     await expect(empty).toHaveAttribute("data-case", "create");
-    await expect(empty.getByRole("heading", { name: "Create your agent" })).toBeVisible();
+    await expect(empty).toContainText(
+      /Would you like me to set one up|I can also set up your personal agent/,
+    );
     await reviewScreen(page, "0723-agent-empty");
-    await page.getByTestId("agent-create").click();
+    const composer = page.getByTestId("composer");
+    // Scroll a long conversation on the narrowest supported layout before the first agent exists.
+    const previousViewport = page.viewportSize();
+    await page.setViewportSize({ width: 360, height: 760 });
+    for (let n = 0; n < 4; n++) {
+      await composer.fill("Create my agent");
+      await composer.press("Enter");
+      const preview = empty
+        .getByRole("log")
+        .getByText(/Shall I create it/)
+        .nth(n);
+      await expect(preview).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [reply, field] = await Promise.all([preview.boundingBox(), composer.boundingBox()]);
+          return !!reply && !!field && reply.y + reply.height <= field.y;
+        })
+        .toBe(true);
+      await composer.fill("Cancel");
+      await composer.press("Enter");
+      await expect(
+        empty
+          .getByRole("log")
+          .getByText(/discarded the proposal/)
+          .nth(n),
+      ).toBeVisible();
+    }
+    if (previousViewport) await page.setViewportSize(previousViewport);
+    await page.getByTestId("composer").fill("Create my agent");
+    await page.getByTestId("composer").press("Enter");
+    await expect(empty).toContainText("Shall I create it?");
+    await page.getByTestId("composer").fill("Yes");
+    await page.getByTestId("composer").press("Enter");
     await expect(page.getByText(/ is ready$/)).toBeVisible();
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
@@ -533,9 +569,13 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     );
     await page.goto(`${BASE_URL}/agent`);
     await expect(empty).toHaveAttribute("data-case", "create");
-    await page.getByTestId("agent-create").click();
+    await page.getByTestId("composer").fill("Create my agent");
+    await page.getByTestId("composer").press("Enter");
+    await expect(empty).toContainText("Shall I create it?");
+    await page.getByTestId("composer").fill("Yes");
+    await page.getByTestId("composer").press("Enter");
     await expect(empty).toHaveAttribute("data-case", "cap");
-    await expect(empty.getByRole("heading", { name: "No agent yet" })).toBeVisible();
+
     await expect(empty).toContainText(
       "Your organization has reached its limit of personal agents. Ask an admin to raise it.",
     );
@@ -964,6 +1004,74 @@ test("Stop: Working… · Stop, then Stopped; the turn's late tool call and post
     if (keepTyping) clearInterval(keepTyping);
     await sam.context.close();
     await cell.stop();
+    await api.dispose();
+  }
+});
+
+test("the first page opens private work, negotiates a deadline and returns the result to its requester", async ({
+  browser,
+}, info) => {
+  const { sam: api, samId } = await samApi();
+  const admin = await apiAs(ADMIN);
+  const agent = await freshNamedAgent(api, samId, "Nova", "rose");
+  await skipInterview(api, agent.id);
+  const sam = await openAs(browser, SAM, info.project.name);
+  const { page } = sam;
+  const route = "/api/v1/coordination";
+  const subject = `Review delivery ${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    const response = await admin.post(route, {
+      data: {
+        requestId: crypto.randomUUID(),
+        recipientId: samId,
+        subject,
+        kind: "request",
+        dueAt: new Date(Date.now() + 6 * 3600000).toISOString(),
+      },
+    });
+    expect(response.status()).toBe(201);
+    const { id } = await response.json();
+    await page.goto(BASE_URL);
+    await expect(page).toHaveURL(/\/agent$/);
+    const desk = page.getByTestId("agent-today");
+    const composer = page.getByTestId("composer");
+    const say = async (text: string, expected: RegExp) => {
+      await composer.fill(text);
+      await composer.press("Enter");
+      await expect(desk.getByRole("log").getByText(expected).last()).toBeVisible();
+      await expect(composer).toBeInViewport();
+    };
+    await expect(desk).toContainText(subject);
+    await expect(desk.getByRole("button")).toHaveCount(0);
+    await say("Me encargo", /Aceptarías el encargo/);
+    await say("Confirmo", /Te comprometiste/);
+    await say("Propongo cambiar la fecha por retraso del proveedor", /nueva fecha/);
+    await say("Mañana a las 17", /Solicitarías/);
+    await say("Confirmo", /Has propuesto/);
+    const decide = async (action: string, version: number) => {
+      const result = await admin.post(`${route}/${id}`, { data: { action, version } });
+      expect(result.ok()).toBeTruthy();
+    };
+    await decide("approve", 3);
+    await expect(
+      desk
+        .locator("p")
+        .filter({ hasText: /Te comprometiste/ })
+        .first(),
+    ).toBeVisible();
+    await page.goto(`${BASE_URL}/agent?request=${id}`);
+    await expect(desk).toContainText("You agreed to handle");
+    await say("Entrega el resultado. Albarán 491", /Compartirías/);
+    await say("Confirmo", /Enviaste el resultado/);
+    await decide("verify", 5);
+    await expect(desk).toContainText("Resultado verificado", { timeout: 12000 });
+    await say("Oye, avisa a Nacho de que llega mañana", /A quién te refieres|Avisaré/);
+    await say("Cancela", /No he aplicado/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  } finally {
+    await sam.context.close();
+    await admin.dispose();
     await api.dispose();
   }
 });
