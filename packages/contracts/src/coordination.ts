@@ -72,6 +72,8 @@ export const CoordinationEvent = z.strictObject({
   agreedDueAt: IsoDateTime.optional(),
 });
 export const CoordinationCase = z.strictObject({
+  /** Private receipt correlation, never exposed to the recipient. */
+  senderRequestId: Id.optional(),
   id: Id,
   senderId: Id,
   recipientId: Id,

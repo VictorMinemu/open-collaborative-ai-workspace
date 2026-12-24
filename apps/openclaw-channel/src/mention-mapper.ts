@@ -1216,6 +1216,8 @@ export function mapMention(
     onBehalfOf?: AgentTurnOrigin["onBehalfOf"];
     /** Code review WR-08: a turn of the task itself (a continuation, a Work Zone wake), not a person's message. */
     taskTurn?: boolean;
+    /** Cards, automations and consult replies reuse the mapper but carry no fresh human request. */
+    systemDelivery?: boolean;
   } = {},
 ): MappedMention {
   const direct = DIRECT_KINDS.has(event.conversation.kind);
@@ -1224,7 +1226,11 @@ export function mapMention(
   // In a DM or an AI chat `thread.rootMessageId` is the message itself (schema unchanged); the reply is flat.
   const threadRootId = direct || aiChat ? null : event.thread.rootMessageId;
   const author = event.message.author;
-  const turn = event.turn ?? EMPTY_TURN;
+  // A private briefing is always a read of the supplied case only, even on a mismatched cell/API version.
+  const turn: TurnContext =
+    agentChat && event.caseBrief
+      ? { ...EMPTY_TURN, privateBotChat: true, tainted: true }
+      : (event.turn ?? EMPTY_TURN);
   // The bot's configured tools: its snapshot plus the turn-scoped ones (turn-scoped-tools.ts, as reconciler.ts does).
   const agentTools = withTurnScopedTools(bot?.capabilities?.tools);
   const agentToolSet = new Set(agentTools);
@@ -1332,6 +1338,10 @@ export function mapMention(
             author.kind === "user" &&
             !event.origin &&
             !opts.taskTurn &&
+            !opts.systemDelivery &&
+            !turn.onboarding &&
+            !turn.importReview &&
+            !turn.invokedSkill &&
             !turn.task &&
             !turn.tainted &&
             !event.aboutFile &&
@@ -1494,7 +1504,7 @@ function signInHost(raw: string): string {
  */
 export function mapCardAction(event: AgentCardActionEvent, bot: CellAgent | undefined): MappedMention {
   const { cardAction, ...rest } = AgentCardActionEvent.parse(event);
-  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot);
+  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot, { systemDelivery: true });
   const decider = cardAction.decidedBy ? sanitizeName(cardAction.decidedBy.displayName) : undefined;
   const requester = base.sender.name;
   const grant = cardAction.grant;
@@ -1612,7 +1622,7 @@ function orderWith(order: string, sentences: readonly (string | null)[]): string
  */
 export function mapAutomationRun(event: AgentAutomationRunEvent, bot: CellAgent | undefined): MappedMention {
   const { automationRun, ...rest } = AgentAutomationRunEvent.parse(event);
-  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot);
+  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot, { systemDelivery: true });
   const blocks: ContextBlock[] = [
     {
       label: "Automation run",
@@ -1699,7 +1709,7 @@ export function mapAutomationItem(
   bot: CellAgent | undefined,
 ): MappedMention {
   const { automationItem, ...rest } = AgentAutomationItemEvent.parse(event);
-  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot);
+  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot, { systemDelivery: true });
   const allowedTools = base.allowedTools.filter((t) => !BROWSER_TOOLS.has(t));
   const order = `Standing order for ${base.sender.name}: ${automationItem.instructions}`;
   const guidance = [
@@ -1753,11 +1763,10 @@ export function mapAutomationItem(
  */
 export function mapConsultReply(event: AgentConsultReplyEvent, bot: CellAgent | undefined): MappedMention {
   const { consultReply, origin, ...rest } = AgentConsultReplyEvent.parse(event);
-  const base = mapMention(
-    { ...rest, type: AgentChannelEventTypes.mention },
-    bot,
-    origin ? { onBehalfOf: origin.onBehalfOf } : {},
-  );
+  const base = mapMention({ ...rest, type: AgentChannelEventTypes.mention }, bot, {
+    systemDelivery: true,
+    ...(origin ? { onBehalfOf: origin.onBehalfOf } : {}),
+  });
   const handle = blockHandle(consultReply.target.handle);
   const target = `@${handle}`;
   const answerLabel = `Answer from ${target}`;

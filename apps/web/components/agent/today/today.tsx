@@ -23,13 +23,16 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
+import { actOnReview, agentReview } from "./agent-review";
 import { useAssistance } from "./assistance";
-import { answer, isDeskCommand } from "./dialogue";
+import { answer } from "./dialogue";
 import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
-import { attention, finished, intentFor } from "./model";
-import { detail } from "./people";
+import { attention, finished } from "./model";
+import { decision, detail } from "./people";
+import { isDraftControl } from "./routing";
 import { scheduleRisk } from "./signals";
-import { reviewSuggestion, type SuggestionTurn } from "./suggestions";
+import { isSourceProofCommand } from "./source-proof";
+import type { SuggestionTurn } from "./suggestions";
 
 export type DeskHandle = { send: (text: string) => boolean };
 type Props = {
@@ -120,19 +123,13 @@ function Desk({
       page.more ? pages.length : undefined,
     queryFn: ({ signal, pageParam }) =>
       api.get(`/api/v1/coordination?page=${pageParam}`, { schema: CoordinationInbox, signal }),
-    enabled: can && (!embedded || !!requested || lines.length > 0),
+    enabled: can,
     retry: false,
     gcTime: 0,
     refetchInterval: 30000,
   });
   useTopic(topic("user", viewer), (frame) => {
-    if (
-      can &&
-      (!embedded || !!requested || lines.length > 0) &&
-      frame.op === "ev" &&
-      frame.type === EventTypes.coordinationChanged
-    )
-      void inbox.refetch();
+    if (can && frame.op === "ev" && frame.type === EventTypes.coordinationChanged) void inbox.refetch();
   });
   const unique = new Map<string, CoordinationCase>();
   if (can && !inbox.error)
@@ -154,19 +151,21 @@ function Desk({
     return n < 0 ? 10 : n;
   };
   const open = all.filter((c) => !finished(c)).sort((a, b) => priority(a) - priority(b));
-  const firstItem = requested ? unique.get(requested) : open[0];
+  const firstItem = requested ? unique.get(requested) : embedded ? undefined : open[0];
   const say = language(spanish);
-  const { assistance, panel } = useAssistance(
+  const { assistance, panel, enableAgentBriefs, agentBriefsActive } = useAssistance(
     scope,
     viewer,
     active,
-    can && !embedded && !inbox.isError,
+    can && !inbox.isError,
     write,
     all,
     say,
+    embedded,
   );
   const context: Context = {
-    ...(!embedded && can && !inbox.isError ? { assistance } : {}),
+    enableAgentBriefs,
+    ...(can && !inbox.isError ? { assistance } : {}),
     say,
     viewer,
     people,
@@ -174,7 +173,7 @@ function Desk({
     hours,
     zone,
     agentId: active,
-    canWrite: can && write && !directory.isError,
+    canWrite: can && write && !directory.isError && !inbox.isError,
     name: (id) =>
       directory.data?.members.find((p) => p.userId === id)?.displayName ?? say("Un compañero", "A teammate"),
 
@@ -227,90 +226,55 @@ function Desk({
       setLines([]);
     }
   }, [can, inbox.isError]);
-  // Some models return only the draft line. Make the next step and its effect explicit.
-  const [hint, setHint] = useState<string | null>(null);
+  // The model owns free-form turns, including edits. Local code only handles a review,
+  // a concrete decision on a visible case, or an explicit control such as revocation.
+  const [expired, setExpired] = useState<string | null>(null);
+  const last = tail?.at(-1);
+  const review =
+    embedded &&
+    conversationId &&
+    tail &&
+    active &&
+    !requested &&
+    !lines.length &&
+    last &&
+    last.id !== expired &&
+    last.id !== consumed.current
+      ? agentReview(context, tail, conversationId, Date.now())
+      : null;
   useEffect(() => {
-    const last = tail?.at(-1);
-    const draft =
-      embedded && tail && conversationId && active && !requested && !lines.length
-        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
-        : null;
-    if (!draft || !last || draft.id === consumed.current) {
-      setHint(null);
-      return;
-    }
-    const local = language(inSpanish(draft.text, spanish));
-    setHint(
-      draft.clarify
-        ? local(
-            "El borrador puede cambiar tu intención. Dime a quién quieres avisar o qué trabajo quieres pedir.",
-            "The draft may change your intent. Tell me who to notify or what work to request.",
-          )
-        : last.body.includes("?")
-          ? null
-          : local(
-              "¿Quieres revisar la propuesta? Todavía no he hecho cambios.",
-              "Would you like to review the proposal? Nothing has changed yet.",
-            ),
-    );
+    if (!review?.id || !last) return;
     const timer = setTimeout(
-      () => setHint(null),
+      () => setExpired(last.id),
       Math.max(0, Date.parse(last.createdAt) + 300000 - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [active, conversationId, embedded, lines.length, requested, spanish, tail, viewer]);
+  }, [last, review?.id]);
+  const hint = review?.hint;
   const send = (raw: string) => {
     if (pending.current) return true;
     const body = raw.trim();
-    const suggestion =
-      embedded && tail && conversationId && active && !previous.current && !requested
-        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
-        : null;
-    const offered = suggestion && consumed.current !== suggestion.id ? suggestion : null;
-    const review =
-      offered &&
-      /^(?:si|vale|adelante|revisa(?:lo|la)?|hazlo|envialo|prepara(?:lo|la)?|de acuerdo|yes|ok|go ahead|review it|send it|do it|confirmo)$/.test(
-        plain(body),
-      );
-    const es = inSpanish(body, offered ? inSpanish(offered.text, spanish) : spanish);
+    const es = inSpanish(body, last ? inSpanish(last.body, spanish) : spanish);
     const speak = language(es);
-    // A linked brief has an explicit case. Never infer a target from the inbox in a general chat.
-    const prior = previous.current ?? (embedded && !requested ? undefined : initial);
-    if (
-      embedded &&
-      !prior &&
-      !offered &&
-      !isDeskCommand(body) &&
-      !intentFor(body, []) &&
-      !/^(?:aprende el proceso |guarda el proceso |actualiza el proceso |usa el proceso |learn the process |use the process |mis procesos|cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
-        plain(requestBody(body)),
-      )
-    )
-      return false;
+    const prior = previous.current ?? initial;
     const scoped = { ...context, say: speak };
+    const normalized = plain(requestBody(body));
+    const stop =
+      /^(?:deja de preparar(?: mis encargos)?|para la preparacion|stop preparing|deja de vigilar|para la vigilancia|stop watching)$/.test(
+        normalized,
+      );
     let result: Reply | Promise<Reply> | undefined;
     if (!checkChatIntent(body))
       result = {
         text: speak("Quita las credenciales antes de seguir.", "Remove credentials before continuing."),
       };
-    else if (offered && review) {
-      consumed.current = offered.id;
-      result = offered.clarify
-        ? {
-            text: speak(
-              "La propuesta podría cambiar lo que pediste. No he hecho nada. ¿Quieres solo avisar, pedir trabajo o dejarlo aquí? Dime a quién y con qué mensaje.",
-              "That proposal could change your intent. Nothing happened. Should I just notify someone, ask for help or stop here? Tell me who and what to say.",
-            ),
-          }
-        : (answer(scoped, offered.text, undefined) ?? {
-            text: speak(
-              "No he podido preparar esa propuesta. No he hecho cambios.",
-              "I couldn’t prepare this proposal. Nothing changed.",
-            ),
-          });
-    } else if (offered && /^(no|cancela|cancel|descartalo|never mind)$/.test(plain(body))) {
-      consumed.current = offered.id;
-      result = { text: speak("Descartada. No he hecho cambios.", "Discarded. Nothing changed.") };
+    else if (stop) result = answer(scoped, body, undefined);
+    else if (review && tail && conversationId) {
+      const current = agentReview(scoped, tail, conversationId, Date.now());
+      if (current?.id === review.id) {
+        result = actOnReview(scoped, current, body);
+        if (result) consumed.current = review.id;
+      }
     } else if (
       createPersonal &&
       !prior?.next &&
@@ -342,22 +306,9 @@ function Desk({
       const latest = prior?.related && unique.get(prior.related.id);
       const focused =
         latest && prior?.related && latest.version > prior.related.version ? latest : prior?.related;
-      // A status request can arrive during hydration. Preserve the actual names in its transcript.
-      if (!directory.data && isDeskCommand(body) && !prior?.next && can) {
-        result = directory.refetch({ throwOnError: true }).then(({ data }) => {
-          const members = data?.members.filter((p) => p.status === "active" && p.userId !== viewer) ?? [];
-          const ready = {
-            ...scoped,
-            people: members,
-            name: (id: string) => members.find((p) => p.userId === id)?.displayName ?? scoped.name(id),
-          };
-          return (
-            answer(ready, body, prior, focused) ?? {
-              text: speak("¿Qué quieres revisar?", "What should I review?"),
-            }
-          );
-        });
-      } else result = answer(scoped, body, prior, focused);
+      if (!active || prior?.next || isDraftControl(body) || isSourceProofCommand(body))
+        result = answer(scoped, body, prior, focused);
+      else if (focused) result = decision(scoped, focused, body);
     }
     if (!result && active) {
       if (embedded) {
@@ -415,11 +366,12 @@ function Desk({
     return true;
   };
   useImperativeHandle(handle, () => ({ send }));
+  const showBriefLink = embedded && !requested && agentBriefsActive && panel;
   const constraint =
-    firstItem && firstItem.kind === "request" && !finished(firstItem)
+    !embedded && firstItem && firstItem.kind === "request" && !finished(firstItem)
       ? scheduleRisk(firstItem.subject, say)
       : null;
-  if (embedded && !lines.length && !constraint && !hint) return null;
+  if (embedded && !lines.length && !constraint && !hint && !showBriefLink) return null;
   const risk = firstItem ? status(firstItem) : null;
   return (
     <>
@@ -431,8 +383,9 @@ function Desk({
         }
         data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
       >
+        {showBriefLink}
         {hint && !lines.length && (
-          <p className="text-sm leading-relaxed" role="status">
+          <p className="mx-auto max-w-3xl px-5 text-sm text-muted-foreground leading-relaxed" role="status">
             {hint}
           </p>
         )}

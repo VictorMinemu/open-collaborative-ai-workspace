@@ -1,7 +1,7 @@
 "use client";
 
 import type { Attachment, LearningInput, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
-import { removeChatSecrets } from "@ocw/contracts";
+import { BRIEF_REQUEST, removeChatSecrets } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Bookmark, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -1126,9 +1126,11 @@ export function MessageList({
   onResend,
   quick = false,
   privateAgent = quick,
+  privateBrief = false,
 }: {
   /** A one-to-one agent conversation, including the first send before it has an id. */
   privateAgent?: boolean;
+  privateBrief?: boolean;
   queue?: BotQueueController;
   quick?: boolean;
   onResend?: (body: string) => void;
@@ -1267,6 +1269,35 @@ export function MessageList({
     if (newHere) {
       dividerShown = true;
       group.push(<NewMessagesDivider key={`new-${m.id}`} />);
+    }
+    // Retain the original instruction for inspection without attributing generated copy to the viewer.
+    if (
+      privateBrief &&
+      privateAgent &&
+      m === ordered[0] &&
+      m.authorKind === "user" &&
+      m.authorId === me.id &&
+      !m.editedAt &&
+      !m.deletedAt &&
+      m.body === BRIEF_REQUEST
+    ) {
+      group.push(
+        <details
+          key={m.id}
+          data-message-id={m.id}
+          data-private-brief
+          className="mx-auto my-2 max-w-prose px-4 text-center text-xs text-muted-foreground"
+        >
+          <summary className="cursor-pointer">
+            {typeof navigator !== "undefined" && navigator.language.startsWith("es")
+              ? "Instrucción de preparación privada"
+              : "Private briefing instruction"}
+          </summary>
+          <p className="mt-2">{m.body}</p>
+        </details>,
+      );
+      prev = { key: `system:${m.id}`, at, day };
+      continue;
     }
     // 07.27 (D-32, § 11.4): where the context was compacted, a divider every reader sees instead of a bubble.
     if (m.systemEvent === "context_compacted" && !m.deletedAt) {

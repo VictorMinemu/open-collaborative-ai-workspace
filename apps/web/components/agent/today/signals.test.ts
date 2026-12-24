@@ -1,45 +1,9 @@
-import type { CoordinationCase, PreparationBrief, SearchOverview } from "@ocw/contracts";
+import type { SearchOverview } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { language } from "./language";
-import { briefSuggestion, findSignals, scheduleRisk } from "./signals";
+import { findSignals, scheduleRisk } from "./signals";
 
 const now = Date.now();
-it("shows an unsent suggestion only for the matching recipient and pending revision", () => {
-  const item: CoordinationCase = {
-    id: "one",
-    recipientId: "me",
-    senderId: "sender",
-    version: 1,
-    kind: "request",
-    state: "requested",
-    subject: "Review delivery",
-    dueAt: null,
-    createdAt: new Date(now).toISOString(),
-    updatedAt: new Date(now).toISOString(),
-    events: [],
-  };
-  const brief: PreparationBrief = {
-    caseId: item.id,
-    version: 1,
-    preparedAt: item.createdAt,
-    deadline: "missing",
-  };
-  const suggest = (change: Partial<CoordinationCase>) =>
-    briefSuggestion({ ...item, ...change }, brief, "me", language(true));
-  expect(suggest({})?.draft).toContain("cuándo");
-  expect(suggest({ subject: "Entrega el viernes y montaje el jueves" })?.reason).toContain("antes");
-  for (const change of [
-    { id: "other" },
-    { recipientId: "other" },
-    { version: 2 },
-    { kind: "notice" },
-    { state: "accepted" },
-  ] as const)
-    expect(suggest(change)).toBeUndefined();
-  expect(briefSuggestion(item, { ...brief, deadline: "overlap" }, "me", language(false))?.reason).toContain(
-    "another commitment",
-  );
-});
 it("separates a risk from a claim, excludes private chats, and never makes a received instruction executable", () => {
   const hit = {
     messageId: "one",

@@ -169,6 +169,7 @@ interface WorkDialogue {
   send: (text: string) => boolean;
 }
 export interface DirectChatBodyProps {
+  privateBrief?: boolean;
   workDialogue?: WorkDialogue | undefined;
   quickDesktop?: boolean;
   conversationId: string;
@@ -225,6 +226,7 @@ export interface DirectChatBodyProps {
 export const DM_SCROLL_A11Y = { role: "region", "aria-label": "Messages", tabIndex: 0 } as const;
 
 export function DirectChatBody({
+  privateBrief = false,
   workDialogue,
   quickDesktop,
   conversationId,
@@ -742,6 +744,7 @@ export function DirectChatBody({
                       onRetry={retry}
                       showThreadSummary={false}
                       privateAgent={!!agentId}
+                      privateBrief={privateBrief}
                       quick={variant === "quick"}
                       intro={shown && shown.nextBefore === null ? intro : null}
                       readOnly={readOnly}
@@ -1134,6 +1137,7 @@ export function PrivateBotChatView({
       header={header}
       variant={variant}
       intro={parts.intro}
+      privateBrief={chat?.privateBrief === true}
       agentId={bot.id}
       placeholder={parts.placeholder}
       readOnly={parts.readOnly}

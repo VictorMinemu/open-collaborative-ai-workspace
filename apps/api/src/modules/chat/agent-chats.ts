@@ -321,5 +321,8 @@ export function agentChatSummary(
     running: viewer.running,
     openedByAgent: row.originKind === "chat_open" || row.originKind === "automation",
     isFirstChat: row.originKind === "dm",
+    ...(row.originKind === "human" && row.tainted && row.openKey?.startsWith("coordination:")
+      ? { privateBrief: true as const }
+      : {}),
   };
 }

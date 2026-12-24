@@ -15,7 +15,11 @@ export const PreparationBrief = z.strictObject({
 });
 export type PreparationBrief = z.infer<typeof PreparationBrief>;
 
+// Older clients validate the status strictly. Only include the window identity when requested.
+export const PreparationView = z.object({ window: z.literal("true").optional() });
+
 export const PreparationStatus = z.strictObject({
+  window: z.strictObject({ id: Id, agentId: Id }).optional(),
   active: z.boolean(),
   expiresAt: IsoDateTime.nullable(),
   remaining: z.int().min(0).max(3),

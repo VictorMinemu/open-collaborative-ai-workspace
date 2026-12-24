@@ -96,3 +96,47 @@ it("stops a model from silently mixing the source's notice and the member's requ
     )?.clarify,
   ).toBe(true);
 });
+
+it.each([
+  "Aprende el flujo de alta: pide a Sistemas que prepare un equipo",
+  "Inicia el flujo de alta para REF-125",
+  "Prepara mis encargos con IA",
+  "Revisa el flujo REF-125",
+  "Mis pendientes",
+  "Review pending leave",
+  "Simula el flujo de alta",
+])("accepts a bounded review of %s", (text) => {
+  expect(read({ ...suggestion, body: `Propuesta: ${text}` })?.text).toBe(text);
+});
+it("does not interpret multiple proposals or a message as a privileged action", () => {
+  for (const text of [
+    "Propuesta: Confirma la entrega",
+    "Aviso para Nacho: hola\nPropuesta: Mis pendientes",
+    "Propuesta: Aprueba las vacaciones de Ana",
+    "Propuesta: Cancela el flujo REF-125",
+  ])
+    expect(read({ ...suggestion, body: text })).toBeNull();
+});
+
+it("preserves workflow audience conditions for review while blocking changed conditions", () => {
+  const human = { ...original, body: "Aprende el flujo de alta, pide equipo solo si es interno" };
+  const candidate = (when: string) =>
+    read(
+      {
+        ...suggestion,
+        body: `Propuesta: Aprende el flujo de alta: pide a Sistemas que prepare un equipo ${when}`,
+      },
+      human,
+    );
+  expect(candidate("solo si es interno")?.clarify).toBe(false);
+  expect(candidate("solo si es externo")?.clarify).toBe(true);
+  expect(candidate("")?.clarify).toBe(true);
+});
+it("rejects unfilled placeholders before preview", () => {
+  expect(
+    read({
+      ...suggestion,
+      body: "Propuesta: Aprende el flujo de alta: pide a [equipo] que compre un equipo",
+    }),
+  ).toBeNull();
+});

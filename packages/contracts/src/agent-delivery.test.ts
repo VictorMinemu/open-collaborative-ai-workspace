@@ -1,0 +1,77 @@
+import { expect, it } from "vitest";
+import { type AgentDraftTurn, resolveDraftRecipient, reviewAgentDraft } from "./agent-delivery";
+
+const now = Date.now();
+const human: AgentDraftTurn = {
+  id: "human",
+  threadId: null,
+  conversationId: "chat",
+  authorKind: "user",
+  authorId: "me",
+  createdAt: new Date(now).toISOString(),
+  body: "Oye, avisa a Nacho de que el material llega el viernes.",
+  status: "sent",
+  editedAt: null,
+};
+const agent: AgentDraftTurn = {
+  ...human,
+  id: "model",
+  authorId: "agent",
+  authorKind: "agent",
+  body: "¿Lo envío así?\nAviso para Nacho: Hola, Nacho. El material llega el viernes.",
+};
+const review = (output: Partial<AgentDraftTurn> = {}, input: Partial<AgentDraftTurn> = {}) =>
+  reviewAgentDraft(
+    [
+      { ...human, ...input },
+      { ...agent, ...output },
+    ],
+    "me",
+    "agent",
+    "chat",
+    now,
+  );
+it("preserves the model's actual message, distinguishing a notice from a request", () => {
+  expect(review()).toEqual({
+    id: "model",
+    recipient: "Nacho",
+    subject: "Hola, Nacho. El material llega el viernes.",
+    kind: "notice",
+    clarify: false,
+  });
+  expect(
+    review(
+      { body: "Request for Sam Lee: Could you check the quote?" },
+      { body: "Ask Sam to check the quote." },
+    ),
+  ).toMatchObject({ kind: "request", clarify: false, recipient: "Sam Lee" });
+  expect(review({ body: "Petición para Nacho: ¿Puedes comprar material?" })?.clarify).toBe(true);
+  expect(review({}, { body: "No avises a Nacho todavía" })?.clarify).toBe(true);
+  expect(review({}, { body: "Solo si viene Nacho" })?.clarify).toBe(true);
+});
+it("rejects stale, quoted, ambiguous, unfinished and unrelated turns", () => {
+  for (const patch of [
+    { authorId: "other" },
+    { conversationId: "other" },
+    { status: "streaming" as const },
+    { hasQuote: true as const },
+    { editedAt: human.createdAt },
+    { threadId: "t" },
+    { body: `${agent.body}\nAviso para Ana: Otra cosa` },
+    { body: `Proposal: Tell Ana something\n${agent.body}` },
+    { body: `Aviso para Nacho: ${"a".repeat(801)}` },
+    { body: "Aviso para Nacho: fact\u202eabc" },
+  ])
+    expect(review(patch)).toBeNull();
+  expect(review({}, { createdAt: new Date(now - 300001).toISOString() })).toBeNull();
+});
+it("does not guess a recipient from a partial or ambiguous name", () => {
+  const people = [
+    { displayName: "Nacho Ruiz", userId: "1" },
+    { displayName: "Nacho López", userId: "2" },
+  ];
+  expect(resolveDraftRecipient("nacho lopez", people)).toBe("2");
+  expect(resolveDraftRecipient("Nacho", people)).toBeNull();
+  expect(resolveDraftRecipient("Nach", people)).toBeNull();
+  expect(resolveDraftRecipient("Nacho", people.slice(1))).toBe("2");
+});

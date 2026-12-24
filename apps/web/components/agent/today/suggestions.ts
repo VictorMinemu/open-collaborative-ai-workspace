@@ -1,25 +1,27 @@
-import { hasChatSecret, type Message } from "@ocw/contracts";
+import {
+  type AgentDraftTurn,
+  draftLabel,
+  hasChatSecret,
+  needsDraftClarification,
+  reviewedPair,
+} from "@ocw/contracts";
 import { plain } from "./language";
 import { intentFor } from "./model";
 
-export type SuggestionTurn = Pick<
-  Message,
-  | "id"
-  | "body"
-  | "authorKind"
-  | "authorId"
-  | "status"
-  | "conversationId"
-  | "createdAt"
-  | "deletedAt"
-  | "editedAt"
-  | "hasQuote"
-  | "quote"
-  | "threadId"
-  | "attachments"
->;
+export type SuggestionTurn = AgentDraftTurn;
 
-/** Model output can only start a fresh preview. Never feed it to a pending reply or case decision. */
+// These proposals can start a review only. Decisions and confirmations must come from the person.
+function reviewable(text: string) {
+  const s = plain(text);
+  return (
+    /^(?:aprende el proceso |learn the process |usa el proceso |use the process |vigila |watch |cada lunes |every monday |cada dia laborable |de lunes a viernes |every weekday |aprende el flujo de |inicia el flujo de |simula el flujo de |revisa el flujo |(?:learn|start|simulate|review) (?:the )?workflow )/.test(
+      s,
+    ) ||
+    /^(?:mis pendientes|catch me up|historial|show my history|mis flujos|my workflows|mis procesos|show my processes|mis vacaciones|my vacation balance|revisa las vacaciones pendientes|review pending leave|prepara mis encargos(?: con ia)?|prepare incoming requests(?: with ai)?)$/.test(
+      s,
+    )
+  );
+}
 export function reviewSuggestion(
   messages: readonly SuggestionTurn[],
   user: string,
@@ -27,79 +29,31 @@ export function reviewSuggestion(
   conversation: string,
   now: number,
 ) {
-  const last = messages.at(-1),
-    prior = messages.at(-2);
-  if (
-    !last ||
-    !prior ||
-    last.authorKind !== "agent" ||
-    last.authorId !== agent ||
-    prior.authorKind !== "user" ||
-    prior.authorId !== user
-  )
-    return null;
-  if (
-    [last, prior].some(
-      (m) =>
-        m.conversationId !== conversation ||
-        m.editedAt ||
-        m.deletedAt ||
-        m.hasQuote ||
-        m.quote ||
-        m.threadId ||
-        m.attachments?.length ||
-        !["sent", "completed"].includes(m.status),
-    )
-  )
-    return null;
-  const age = now - Date.parse(last.createdAt);
-  const priorAge = now - Date.parse(prior.createdAt);
-  if (
-    !Number.isFinite(age) ||
-    age < -30000 ||
-    age > 300000 ||
-    !Number.isFinite(priorAge) ||
-    priorAge < age ||
-    priorAge > 300000
-  )
-    return null;
+  const pair = reviewedPair(messages, user, agent, conversation, now);
+  if (!pair) return null;
+  const { last, prior } = pair;
   const lines = last.body.trim().split(/\r?\n/);
-  if (lines.filter((l) => /^(?:Propuesta|Proposal):/iu.test(l)).length !== 1) return null;
+  if (lines.filter((l) => draftLabel.test(l.trim())).length !== 1) return null;
   const text = lines
     .at(-1)
     ?.match(/^(?:Propuesta|Proposal):\s+(.{1,900})$/iu)?.[1]
     ?.trim();
-  if (!text || hasChatSecret(text) || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
+  if (!text || /\[[^\]]+\]/u.test(text) || hasChatSecret(text) || /[\p{Cc}\p{Cf}]/u.test(text)) return null;
   const intent = intentFor(text, []);
-  if (
-    !intent &&
-    !/^(?:aprende el proceso |learn the process |usa el proceso |use the process |vigila |watch |cada lunes |every monday |de lunes a viernes |every weekday )/.test(
-      plain(text),
-    )
-  )
-    return null;
-  // The supplier can report a delay while the member is asking a colleague for work.
-  // Block a contradictory draft instead of rewriting or sending it on the member's behalf.
-  const request = plain(prior.body);
-  const stop =
-    /\b(?:no (?:le )?(?:avises|mandes|envies|hagas|publiques|pidas|digas|encargues|notifiques)|(?:do not|don't|don’t) (?:send|ask|tell|notify|publish))\b/.test(
-      request,
-    );
-  const conditional =
-    /\b(?:solo si|a menos que|siempre que|con la condicion|unicamente si|only if|unless|provided that)\b/.test(
-      request,
-    );
-  const onlyNotice =
-    /\b(?:solo informativ[oa]|solo (?:un )?aviso|sin pedirle (?:trabajo|nada)|no le encargues nada|for information only|no action (?:needed|required)|just let .+ know)\b/.test(
-      request,
-    );
-  const asksForWork = /\b(?:(?:necesito|necesitamos|hace falta) que|i need .+ to|could you get .+ to)\b/.test(
-    request,
-  );
-  const clarify =
-    stop ||
-    conditional ||
-    (intent?.kind === "request" && onlyNotice) ||
-    (intent?.kind === "notice" && asksForWork && !onlyNotice);
-  return { text, id: last.id, clarify };
+  if (!intent && !reviewable(text)) return null;
+  // A condition in a workflow definition is reviewed data, never an authorization.
+  // Keep every non-workflow condition subject to the usual clarification check.
+  let source = prior.body;
+  if (/^(?:aprende el flujo de |learn (?:the )?workflow )/.test(plain(text))) {
+    const audience = /\b(?:solo si es (?:intern[oa]|extern[oa])|only if (?:internal|external))\b/gu;
+    const original = plain(source).match(audience) ?? [];
+    const proposed = plain(text).match(audience) ?? [];
+    if (original.length === proposed.length && original.every((term, i) => term === proposed[i]))
+      source = plain(source).replace(audience, " ");
+  }
+  return {
+    text,
+    id: last.id,
+    clarify: needsDraftClarification(source, intent?.kind === "vacation" ? undefined : intent?.kind),
+  };
 }

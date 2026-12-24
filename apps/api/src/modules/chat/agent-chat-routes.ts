@@ -15,8 +15,8 @@ import {
   UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
-import { coordinationCases } from "@ocw/db";
-import { eq } from "drizzle-orm";
+import { coordinationCases, preparationGrants } from "@ocw/db";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
@@ -170,13 +170,37 @@ export function registerAgentChatRoutes(
           if (ref) {
             await perms.assertCan(req, tx, "member.read");
             await perms.assertCan(req, tx, "channel.read");
+            if (ref.preparationId) {
+              // Lock in the same order as preparation delivery. Stop or replacement must serialize
+              // with this admission. The final recorded request is eligible even at zero quota.
+              const [grant] = await tx
+                .select({ briefs: preparationGrants.briefs })
+                .from(preparationGrants)
+                .where(
+                  and(
+                    eq(preparationGrants.id, ref.preparationId),
+                    eq(preparationGrants.ownerUserId, me),
+                    eq(preparationGrants.agentId, bot.id),
+                    isNull(preparationGrants.revokedAt),
+                    sql`${preparationGrants.expiresAt} > clock_timestamp()`,
+                  ),
+                )
+                .for("share");
+              if (!grant?.briefs.some((b) => b.caseId === ref.id && b.version === ref.version))
+                throw conflict("This request is outside the current preparation window.");
+            }
             const [item] = await tx
               .select()
               .from(coordinationCases)
               .where(eq(coordinationCases.id, ref.id))
               .for("share");
             if (!item || (item.recipientId !== me && item.senderId !== me)) throw notFound();
-            if (item.version !== ref.version) throw conflict("Review the latest update first.");
+            if (
+              item.version !== ref.version ||
+              (ref.preparationId &&
+                (item.recipientId !== me || item.kind !== "request" || item.state !== "requested"))
+            )
+              throw conflict("Review the latest update first.");
             const events = CoordinationEvent.array().parse(item.events);
             brief = CoordinationBrief.parse({
               subject: item.subject,
@@ -197,7 +221,11 @@ export function registerAgentChatRoutes(
                 resourceType: "coordination_case",
                 resourceId: item.id,
                 agentId: bot.id,
-                metadata: { version: item.version, conversationId },
+                metadata: {
+                  version: item.version,
+                  conversationId,
+                  ...(ref.preparationId ? { preparationId: ref.preparationId } : {}),
+                },
               });
           }
           const message = await postHumanMessageIn(

@@ -9,6 +9,7 @@ export * from "./agent-cards";
 export * from "./agent-chains";
 export * from "./agent-channel";
 export * from "./agent-chats";
+export * from "./agent-delivery";
 export * from "./agent-templates";
 export * from "./ai-chat";
 export * from "./ai-generation";

@@ -1,4 +1,5 @@
 import {
+  AgentDelivery,
   CoordinationCase,
   CoordinationCreate,
   CoordinationDecision,
@@ -10,10 +11,12 @@ import {
 } from "@ocw/contracts";
 import { coordinationCases as cases, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { BackgroundDeps } from "./access";
+import { authorizeAgentDelivery, confirmedDraft } from "./agent-delivery";
 import { advanceProcesses } from "./company-engine";
 import { notifyCoordination, view } from "./coordination-events";
 import { consumeRoutingDraft } from "./routing";
@@ -56,57 +59,71 @@ export function registerCoordination(app: App, deps: BackgroundDeps) {
           )
           .offset(req.query.page * 100)
           .limit(101);
-        return { cases: rows.slice(0, 100).map(view), more: rows.length > 100 };
+        return {
+          cases: rows.slice(0, 100).map((row) => ({
+            ...view(row),
+            ...(row.senderId === userId ? { senderRequestId: row.requestId } : {}),
+          })),
+          more: rows.length > 100,
+        };
       });
     },
   );
+  async function deliver(req: FastifyRequest, input: CoordinationCreate | AgentDelivery) {
+    if (hasChatSecret(input.subject)) throw badRequest("Remove sensitive text before sharing.");
+    return core.db.withTenant(tenant(req), async (tx) => {
+      await perms.assertCan(req, tx, "member.read");
+      await perms.assertCan(req, tx, "channel.read");
+      await perms.assertCan(req, tx, "channel.post");
+      const { organizationId, userId } = tenantOf(tx);
+      if (!userId) throw notFound();
+      const agent = "agentId" in input ? input : null;
+      if (agent) await authorizeAgentDelivery(tx, req, deps, agent);
+      await participants(tx, input.recipientId);
+      const body = "agentId" in input ? await confirmedDraft(tx, input) : input;
+      const { recipientId, subject, kind, requestId, dueAt } = body;
+      const [inserted] = await tx
+        .insert(cases)
+        .values({
+          organizationId,
+          senderId: userId,
+          recipientId,
+          subject,
+          kind,
+          requestId,
+          dueAt,
+          state: kind === "notice" ? "delivered" : "requested",
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (inserted) {
+        await consumeRoutingDraft(tx, body, req, deps);
+        return notifyCoordination(core, tx, inserted, kind, agent?.agentId);
+      }
+      const [prior] = await tx
+        .select()
+        .from(cases)
+        .where(and(eq(cases.senderId, userId), eq(cases.requestId, requestId)));
+      if (
+        !prior ||
+        prior.subject !== subject ||
+        prior.kind !== kind ||
+        prior.recipientId !== recipientId.toLowerCase() ||
+        (prior.dueAt && new Date(prior.dueAt).toISOString()) !== (dueAt && new Date(dueAt).toISOString())
+      )
+        throw conflict("This request has already been used.");
+      return view(prior);
+    });
+  }
   app.post(
     "/coordination",
     { ...user, schema: { tags, body: CoordinationCreate, response: { 201: CoordinationCase } } },
-    async (req, reply) => {
-      const { recipientId, subject, kind, requestId, dueAt } = req.body;
-      if (hasChatSecret(subject)) throw badRequest("Remove sensitive text before sharing.");
-      const result = await core.db.withTenant(tenant(req), async (tx) => {
-        await perms.assertCan(req, tx, "member.read");
-        await perms.assertCan(req, tx, "channel.read");
-        await perms.assertCan(req, tx, "channel.post");
-        const { organizationId, userId } = tenantOf(tx);
-        if (!userId) throw notFound();
-        await participants(tx, recipientId);
-        const [inserted] = await tx
-          .insert(cases)
-          .values({
-            organizationId,
-            senderId: userId,
-            recipientId,
-            subject,
-            kind,
-            requestId,
-            dueAt,
-            state: kind === "notice" ? "delivered" : "requested",
-          })
-          .onConflictDoNothing()
-          .returning();
-        if (inserted) {
-          await consumeRoutingDraft(tx, req.body, req, deps);
-          return notifyCoordination(core, tx, inserted, kind);
-        }
-        const [prior] = await tx
-          .select()
-          .from(cases)
-          .where(and(eq(cases.senderId, userId), eq(cases.requestId, requestId)));
-        if (
-          !prior ||
-          prior.subject !== subject ||
-          prior.kind !== kind ||
-          prior.recipientId !== recipientId.toLowerCase() ||
-          (prior.dueAt && new Date(prior.dueAt).toISOString()) !== (dueAt && new Date(dueAt).toISOString())
-        )
-          throw conflict("This request has already been used.");
-        return view(prior);
-      });
-      return reply.code(201).send(result);
-    },
+    async (req, reply) => reply.code(201).send(await deliver(req, req.body)),
+  );
+  app.post(
+    "/coordination/from-agent",
+    { ...user, schema: { tags, body: AgentDelivery, response: { 201: CoordinationCase } } },
+    async (req, reply) => reply.code(201).send(await deliver(req, req.body)),
   );
   app.post(
     "/coordination/:id",

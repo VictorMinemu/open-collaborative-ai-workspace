@@ -5,6 +5,7 @@ import {
   type PreparationBrief,
   PreparationConsent,
   PreparationStatus,
+  PreparationView,
 } from "@ocw/contracts";
 import { coordinationCases as cases, preparationGrants as grants, type Tx, tenantOf } from "@ocw/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -43,7 +44,12 @@ async function audit(
   await core.realtime.appendEvent(tx, `user:${row.ownerUserId}`, EventTypes.coordinationChanged, {});
 }
 
-async function status(tx: Tx, deps: BackgroundDeps, userId: string): Promise<PreparationStatus> {
+async function status(
+  tx: Tx,
+  deps: BackgroundDeps,
+  userId: string,
+  includeWindow: boolean,
+): Promise<PreparationStatus> {
   const [row] = await tx.select().from(grants).where(current(userId));
   if (!row || !(await personalOwner(tx, deps, row.agentId, deps.req))) return empty;
   const active = Date.parse(row.expiresAt) > Date.now() && row.briefs.length < 3;
@@ -63,6 +69,7 @@ async function status(tx: Tx, deps: BackgroundDeps, userId: string): Promise<Pre
         )
     : [];
   return {
+    ...(includeWindow ? { window: { id: row.id, agentId: row.agentId } } : {}),
     active,
     expiresAt: new Date(row.expiresAt).toISOString(),
     remaining: active ? 3 - row.briefs.length : 0,
@@ -149,7 +156,7 @@ export async function prepareIncoming(
 export function registerPreparation(app: App, deps: BackgroundDeps) {
   const { core, perms } = deps;
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
-  const schema = { tags: ["background"], response: { 200: PreparationStatus } };
+  const schema = { tags: ["background"], querystring: PreparationView, response: { 200: PreparationStatus } };
   app.get("/preparation", { ...user, schema }, async (req, reply) => {
     reply.header("cache-control", "no-store");
     return core.db.withTenant(tenant(req), async (tx) => {
@@ -158,7 +165,7 @@ export function registerPreparation(app: App, deps: BackgroundDeps) {
       await perms.assertCan(req, tx, "channel.post");
       const { userId } = tenantOf(tx);
       if (!userId) throw notFound();
-      return status(tx, { ...deps, req }, userId);
+      return status(tx, { ...deps, req }, userId, req.query.window === "true");
     });
   });
   app.post(
@@ -188,7 +195,7 @@ export function registerPreparation(app: App, deps: BackgroundDeps) {
         await requireOwner(tx, deps, agentId, req);
         const [old] = await tx.select().from(grants).where(current(userId)).for("update");
         if (old?.requestId === requestId && old.agentId === agentId)
-          return status(tx, { ...deps, req }, userId);
+          return status(tx, { ...deps, req }, userId, req.query.window === "true");
         if (old) {
           if (Date.parse(old.expiresAt) > Date.now() && old.briefs.length < 3)
             throw conflict("Preparation is already enabled.");
@@ -216,7 +223,7 @@ export function registerPreparation(app: App, deps: BackgroundDeps) {
             .where(and(current(userId), eq(grants.requestId, requestId), eq(grants.agentId, agentId)));
           if (!retry) throw conflict("Consent changed. Review the current preparation status.");
         }
-        return status(tx, { ...deps, req }, userId);
+        return status(tx, { ...deps, req }, userId, req.query.window === "true");
       });
     },
   );

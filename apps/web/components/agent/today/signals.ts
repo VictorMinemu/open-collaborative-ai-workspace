@@ -1,63 +1,6 @@
-import type { CoordinationCase, PreparationBrief, SearchOverview } from "@ocw/contracts";
+import type { SearchOverview } from "@ocw/contracts";
 import { hitPath } from "@/lib/search-model";
 import { type Context, confirm, plain, type Reply, type Say, spokenDay } from "./language";
-
-export function briefSuggestion(item: CoordinationCase, brief: PreparationBrief, viewer: string, say: Say) {
-  if (
-    item.id !== brief.caseId ||
-    item.recipientId !== viewer ||
-    item.kind !== "request" ||
-    item.state !== "requested" ||
-    item.version !== brief.version
-  )
-    return;
-  const risk = scheduleRisk(item.subject, say);
-  if (risk)
-    return {
-      reason: risk,
-      draft: say(
-        "¿Podemos adelantar la entrega o mover el montaje?",
-        "Can we bring delivery forward or move installation?",
-      ),
-    };
-  switch (brief.deadline) {
-    case "missing":
-      return {
-        reason: say("Falta acordar el plazo.", "No deadline was specified."),
-        draft: say(
-          "¿Para cuándo lo necesitas y qué resultado esperas?",
-          "When do you need it and what result are you expecting?",
-        ),
-      };
-    case "overlap":
-      return {
-        reason: say(
-          "Detecté otro compromiso a menos de una hora del plazo.",
-          "I found another commitment within an hour of this deadline.",
-        ),
-        draft: say("¿Hay margen para ajustar el plazo?", "Is there flexibility on the deadline?"),
-      };
-    case "overdue":
-      return {
-        reason: say("El plazo ya había vencido.", "The deadline had already passed."),
-        draft: say(
-          "¿Sigue pendiente? Si es así, ¿qué nueva fecha te sirve?",
-          "Is this still needed? If so, what new date works?",
-        ),
-      };
-    case "upcoming":
-      return {
-        reason: say(
-          "Antes de aceptar, concreta qué se considerará terminado.",
-          "Clarify what counts as done before accepting.",
-        ),
-        draft: say(
-          "¿Qué necesitas recibir para darlo por terminado?",
-          "What would you like me to deliver for you to consider this complete?",
-        ),
-      };
-  }
-}
 
 export type Signal = { label: string; excerpt: string; href: string; risk: boolean; at: number };
 export function findSignals(data: SearchOverview, now: number) {
@@ -94,6 +37,13 @@ export type Assistance = {
 export function assistanceCommand(ctx: Context, body: string): Reply | Promise<Reply> | undefined {
   const { say, assistance } = ctx;
   if (!assistance) return;
+  if (
+    /^(?:prepara mis encargos con ia|prepare incoming requests with ai)$/.test(plain(body)) &&
+    ctx.enableAgentBriefs &&
+    ctx.canWrite &&
+    ctx.agentId
+  )
+    return approveBriefs(ctx, ctx.enableAgentBriefs);
   const input = plain(body);
   if (/^(?:deja de vigilar|para la vigilancia|stop watching)$/.test(input)) {
     assistance.watch(null);
@@ -211,5 +161,28 @@ export function scheduleRisk(subject: string, say: Say) {
       `el montaje (${display(work)}) cae antes de la entrega (${display(incoming)}). Confirma si pueden adelantar el material o mover el montaje.`,
       `installation (${work}) precedes delivery (${incoming}). Check whether to expedite delivery or move installation.`,
     )
+  );
+}
+
+export function approveBriefs(ctx: Context, enable: () => Promise<boolean>): Reply {
+  const { say } = ctx;
+  return confirm(
+    say,
+    say(
+      "¿Autorizas a tu agente a leer y preparar en privado hasta tres peticiones pendientes o nuevas de esta ventana de 30 minutos? Mientras tengas el agente abierto en esta pestaña, usará tu modelo y puede consumir cuota. No enviará mensajes ni aceptará trabajo.",
+      "Allow your agent to privately read and prepare up to three pending or new requests in this 30-minute window? While the agent is open in this tab, it will use your model and may consume quota. It won’t send messages or accept work.",
+    ),
+    /^(?:si|yes|activalo|adelante|enable it|confirmo|confirm)$/,
+    async () => ({
+      text: (await enable())
+        ? say(
+            "Preparación con IA activa. Puedes decir «deja de preparar» cuando quieras.",
+            "AI preparation enabled. Say “stop preparing” at any time.",
+          )
+        : say(
+            "No se pudo activar. Comprueba los permisos o detén la preparación anterior.",
+            "Could not enable preparation. Check permissions or stop your previous preparation window.",
+          ),
+    }),
   );
 }

@@ -151,6 +151,8 @@ export const AgentChatSummary = z.object({
   openedByAgent: z.boolean(),
   /** The agent's original DM (R6): never deleted, always reachable. */
   isFirstChat: z.boolean(),
+  /** Server-created private case briefing. The opening prompt is a platform instruction. */
+  privateBrief: z.literal(true).optional(),
 });
 export type AgentChatSummary = z.infer<typeof AgentChatSummary>;
 
@@ -183,7 +185,8 @@ export type AgentChatListResponse = z.infer<typeof AgentChatListResponse>;
 export const CreateAgentChatRequest = z
   .strictObject({
     ...PostMessageFields.omit({ threadRootId: true, quotedMessageId: true }).shape,
-    caseRef: z.strictObject({ id: Id, version: z.int().positive() }).optional(),
+    // A proactive turn additionally requires a live grant that already contains this revision.
+    caseRef: z.strictObject({ id: Id, version: z.int().positive(), preparationId: Id.optional() }).optional(),
   })
   .refine(
     (b) =>

@@ -1,4 +1,4 @@
-import type { Message } from "@ocw/contracts";
+import { BRIEF_REQUEST, type Message } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
@@ -41,11 +41,13 @@ function render(
   privateAgent: boolean,
   pending: PendingMessage[] = [],
   live: LiveActivityRow[] = [],
+  privateBrief = false,
 ) {
   return renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
       <MessageList
         privateAgent={privateAgent}
+        privateBrief={privateBrief}
         messages={messages}
         pending={pending}
         live={live}
@@ -185,4 +187,14 @@ it("keeps text, cards and follow-up text in order without private bylines", () =
   expect(out.match(/data-testid="message-time"/g)).toHaveLength(4);
   expect(out).not.toContain('data-testid="message-author"');
   expect(out).not.toContain("quick-reaction");
+});
+
+it("distinguishes a platform briefing from an identical sentence typed by the user", () => {
+  const start = { ...prompt, body: BRIEF_REQUEST };
+  expect(render([start, answer], true)).toContain('data-outgoing="true"');
+  const shown = render([start, answer], true, [], [], true);
+  expect(shown).not.toContain('data-outgoing="true"');
+  expect(shown).toContain("data-private-brief");
+  expect(shown).toContain(answer.body);
+  expect(render([{ ...start, editedAt: createdAt }], true, [], [], true)).toContain('data-outgoing="true"');
 });
