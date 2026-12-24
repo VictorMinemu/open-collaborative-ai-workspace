@@ -245,7 +245,7 @@ test("a bot proposes a session and Sam starts it from the Approvals inbox", asyn
     // ---- the nav badge: Approvals 1 (never on Memory)
     if (mobile) await sam.page.getByTestId("mobile-nav-trigger").click();
     const nav = sam.page.getByTestId("nav-approvals").filter({ visible: true }).first();
-    await expect(nav).toHaveAccessibleName("Approvals, 1 to review", { timeout: 15_000 });
+    await expect(nav).toHaveAccessibleName("Action reviews, 1 to review", { timeout: 15_000 });
     await expect(nav.getByTestId("nav-approvals-count")).toHaveText("1");
     await expect(sam.page.getByTestId("nav-memory-count").filter({ visible: true })).toHaveCount(0);
     await nav.click();

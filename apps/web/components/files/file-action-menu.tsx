@@ -91,7 +91,7 @@ const ITEMS: Readonly<Record<FileActionId, { label: string; icon: ComponentType 
   go: { label: "Go to message", icon: ArrowUpRight },
   download: { label: "Download", icon: Download },
   ask: { label: "Ask about this", icon: MessageCircleQuestionMark },
-  save: { label: "Save to Files", icon: Save },
+  save: { label: "Save to Docs", icon: Save },
   memory: { label: "Save to memory…", icon: NotebookPen },
   send: { label: "Send to a chat…", icon: Send },
   share: { label: "Share", icon: Share2 },

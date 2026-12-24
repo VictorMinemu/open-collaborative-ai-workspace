@@ -5,7 +5,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 const SECTIONS = [
-  { id: "bots", label: "Bots", href: "/bots", icon: Bot },
+  { id: "bots", label: "Directory", href: "/bots", icon: Bot },
   { id: "automations", label: "Automations", href: "/bots/automations", icon: Zap },
 ] as const;
 
@@ -16,7 +16,7 @@ const SECTIONS = [
 export function BotsSectionNav({ active }: { active: (typeof SECTIONS)[number]["id"] }) {
   return (
     <nav
-      aria-label="Bots sections"
+      aria-label="Specialist sections"
       data-testid="bots-section-nav"
       className="flex h-12 shrink-0 items-stretch gap-1 border-b px-2 sm:px-4"
     >

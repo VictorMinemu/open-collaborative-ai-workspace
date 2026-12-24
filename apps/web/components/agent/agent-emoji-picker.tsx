@@ -9,14 +9,14 @@ import { cn } from "@/lib/utils";
 import { AgentChatGlyph } from "./agent-emoji-tile";
 
 /**
- * The chat emoji picker (07.23 D-04, UI-SPEC § 6): the closed 25-emoji grid of `AGENT_CHAT_EMOJI`, six per row, as a
+ * The chat emoji picker (07.23 D-04, UI-SPEC § 6): the closed 25-emoji grid of `AGENT_CHAT_EMOJI`, five per row, as a
  * popover anchored to its trigger from 640 px and a bottom sheet below. A listbox with roving focus: opening focuses
  * the current emoji, ←/→ move by one (wrapping rows), ↑/↓ by a row, Home/End to the ends; Enter, Space or a tap picks
  * and closes (focus returns to the trigger), Escape closes without a change. Only keys of the closed list can be
  * picked, and the API validates them again (T-07.23-23-01).
  */
 
-export const EMOJI_GRID_COLUMNS = 6;
+export const EMOJI_GRID_COLUMNS = 5;
 const COUNT = AGENT_CHAT_EMOJI.length;
 
 /** Where a navigation key moves the grid's focus from `index`; null for any other key. The edges hold. */
@@ -90,7 +90,7 @@ function indexOf(value: string): number {
 }
 
 /**
- * The grid itself: a listbox of 25 options (07.26's inbox starts a fifth row), the current one selected and the one
+ * The grid itself: a listbox of 25 options, the current one selected and the one
  * tab stop.
  */
 export function AgentEmojiGrid({
@@ -128,10 +128,10 @@ export function AgentEmojiGrid({
   return (
     <div
       role="listbox"
-      aria-label="Emoji"
+      aria-label="Chat icon"
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className={cn("grid grid-cols-6 outline-none", sheet ? "gap-2" : "gap-1")}
+      className={cn("grid grid-cols-5 outline-none", sheet ? "gap-2" : "gap-1")}
     >
       {AGENT_CHAT_EMOJI.map((e, i) => {
         const isSelected = i === selected;
@@ -146,14 +146,17 @@ export function AgentEmojiGrid({
             role="option"
             aria-selected={isSelected}
             aria-label={e.label}
+            title={e.label}
             tabIndex={i === active ? 0 : -1}
             data-testid="agent-emoji-option"
             data-key={e.key}
             onFocus={() => setActive(i)}
             onClick={() => onPick(e.key)}
             className={cn(
-              "flex size-10 items-center justify-center rounded-lg text-[22px] leading-none outline-none transition-[background-color,box-shadow] hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11",
-              isSelected && "bg-brand-soft ring-1 ring-primary/40",
+              "flex size-10 items-center justify-center rounded-lg text-[17px] leading-none outline-none transition-[background-color,box-shadow] hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:size-11",
+              isSelected
+                ? "bg-brand-soft text-brand-soft-foreground ring-1 ring-primary/40"
+                : "text-muted-foreground hover:text-foreground",
             )}
           >
             <span aria-hidden>
@@ -167,9 +170,9 @@ export function AgentEmojiGrid({
 }
 
 /**
- * The picker around the grid, controlled by the caller (the header tile, the Change emoji menu item, the row menu). A
+ * The picker around the grid, controlled by the caller (the header tile, the Change icon menu item, the row menu). A
  * pick closes it and calls `onPick` with a key different from `value`; the caller saves it optimistically and toasts
- * "Couldn't change the emoji" when the API refuses (the old emoji returns).
+ * "Couldn't change the icon" when the API refuses (the old emoji returns).
  *
  * The header gives a `trigger` (its emoji tile): the popover anchors to it and focus returns to it. A list row has no
  * trigger of its own (its emoji sits inside the row's link): it gives the emoji as `anchor` and its options button as
@@ -236,7 +239,7 @@ export function AgentEmojiPicker({
           className="h-auto max-h-[85dvh] gap-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
           <div className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" aria-hidden />
-          <SheetTitle className="px-5 pt-3 pr-12 pb-2 font-semibold text-[15px]">Choose an emoji</SheetTitle>
+          <SheetTitle className="px-5 pt-3 pr-12 pb-2 font-semibold text-[15px]">Choose an icon</SheetTitle>
           <div className="flex justify-center px-4 pb-1">{grid}</div>
         </SheetContent>
       </Sheet>
@@ -256,7 +259,7 @@ export function AgentEmojiPicker({
         {...(finalFocus ? { finalFocus } : {})}
         className="w-auto p-2"
       >
-        <PopoverTitle className="sr-only">Choose an emoji</PopoverTitle>
+        <PopoverTitle className="sr-only">Choose an icon</PopoverTitle>
         {grid}
       </PopoverContent>
     </Popover>

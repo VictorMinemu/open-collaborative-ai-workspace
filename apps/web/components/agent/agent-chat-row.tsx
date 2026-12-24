@@ -32,7 +32,7 @@ function RowEmoji({ emoji, ref }: { emoji: string; ref: Ref<HTMLSpanElement> }) 
     <span
       ref={ref}
       aria-hidden
-      className="flex size-6 shrink-0 items-center justify-center self-start text-[15px] text-muted-foreground leading-none group-has-[[aria-current=page]]/row:text-primary"
+      className="flex size-6 shrink-0 items-center justify-center self-start text-[16px] text-muted-foreground leading-none group-has-[[aria-current=page]]/row:text-primary"
     >
       <AgentChatGlyph emoji={emoji} />
     </span>
@@ -56,11 +56,13 @@ export function AgentChatRow({
   row,
   agent,
   active,
+  inWaitingGroup = false,
   now,
 }: {
   row: AgentChatSummary;
   agent: Pick<PersonalAgent, "color">;
   active: boolean;
+  inWaitingGroup?: boolean;
   now: number;
 }) {
   const sheet = useSheetSurface();
@@ -118,8 +120,9 @@ export function AgentChatRow({
                   aria-hidden
                   data-dot={dot}
                   className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    dot === "working" && "animate-pulse motion-reduce:animate-none",
+                    "size-2 shrink-0 rounded-full ring-2 ring-sidebar",
+                    dot === "working" &&
+                      "animate-pulse outline outline-1 outline-offset-2 outline-current motion-reduce:animate-none",
                   )}
                   style={{ backgroundColor: agentColorVar(agent.color) }}
                 />
@@ -132,7 +135,7 @@ export function AgentChatRow({
               >
                 {time.short}
               </time>
-              {needsYou ? <NeedsYouMarker variant="label" /> : null}
+              {needsYou && !inWaitingGroup ? <NeedsYouMarker variant="label" /> : null}
               {row.archived ? <AgentArchivedPill /> : null}
             </span>
           </span>

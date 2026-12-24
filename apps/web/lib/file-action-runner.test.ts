@@ -180,8 +180,8 @@ function fakes(item: FileItem, hostCtx: FileHostContext = ctx(), over: Partial<F
 /** Lets the runner's promise chains settle. */
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-describe("Save to Files (UI-SPEC § 10.2)", () => {
-  it("Save to Files toasts with Open → /agent/<agent>/files/saved/<id>", async () => {
+describe("Save to Docs (UI-SPEC § 10.2)", () => {
+  it("Save to Docs toasts with Open → /agent/<agent>/files/saved/<id>", async () => {
     const f = fakes(attachment());
     f.runner.run("save");
     await settle();
@@ -189,7 +189,7 @@ describe("Save to Files (UI-SPEC § 10.2)", () => {
     expect(f.toasts).toHaveLength(1);
     const t = f.toasts[0];
     expect(t?.kind).toBe("success");
-    expect(t?.message).toBe("Saved to Files");
+    expect(t?.message).toBe("Saved to Docs");
     expect(t?.action?.label).toBe("Open");
     t?.action?.onClick();
     expect(f.pushes).toEqual([`/agent/${NOVA}/files/saved/${SAVED_ID}`]);
@@ -199,7 +199,7 @@ describe("Save to Files (UI-SPEC § 10.2)", () => {
     g.ops.saveToFiles.mockResolvedValueOnce(savedFile({ name: "notes (2).md" }));
     g.runner.run("save");
     await settle();
-    expect(g.toasts[0]?.message).toBe("Saved to Files as “notes (2).md”");
+    expect(g.toasts[0]?.message).toBe("Saved to Docs as “notes (2).md”");
 
     // A second press while the first is pending does nothing.
     const h = fakes(attachment());

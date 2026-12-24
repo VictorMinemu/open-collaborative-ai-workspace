@@ -64,7 +64,7 @@ export function sandboxFileContext(p: {
     windows: p.windows,
     messageId: null,
     memoryOn: p.memoryOn,
-    // Save to Files never applies to a sandbox file (its own reason comes first).
+    // Save to Docs never applies to a sandbox file (its own reason comes first).
     savedFull: false,
     hasPersonalAgent: p.hasPersonalAgent,
     openedFrom: null,

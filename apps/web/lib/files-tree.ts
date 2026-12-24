@@ -14,7 +14,13 @@ import {
 } from "@ocw/contracts";
 import { formatBytes, middleEllipsis } from "@/components/chat/attachments/files";
 import type { FileLocator, FileRootKey } from "@/lib/file-refs";
-import { buildMemoryTree, importedBadgeOf, type MemoryNode, scopeAccessibleName } from "@/lib/memory-tree";
+import {
+  buildMemoryTree,
+  importedBadgeOf,
+  type MemoryNode,
+  memoryNodeLabel,
+  scopeAccessibleName,
+} from "@/lib/memory-tree";
 
 /**
  * The Files tree's pure model (Phase 07.25, D-02, D-04, D-31, D-45, UI-SPEC § 2.2-2.5): one description of every
@@ -139,8 +145,8 @@ export interface FilesTreeInput {
   now?: Date;
 }
 
-/** The rows the tree opens with: Memory and Uploads (UI-SPEC § 2.2); Sandbox, In chats and Saved start collapsed. */
-export const FILES_TREE_DEFAULT_EXPANDED: readonly string[] = Object.freeze(["root:memory", "root:uploads"]);
+/** Start with chat files and saved documents visible. Deep links reveal their own branch. */
+export const FILES_TREE_DEFAULT_EXPANDED: readonly string[] = Object.freeze(["root:uploads"]);
 
 /** The phone's level 0 (the three roots). */
 export const FILES_HOME_ID = "files:home";
@@ -263,6 +269,7 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
   const walk = (list: readonly MemoryNode[], parent: FilesNode, scopeId: string) => {
     for (const m of list) {
       const path = m.path ?? "";
+      const label = memoryNodeLabel(m);
       if (m.kind === "folder") {
         const ref = `${scopeId}/${path}/`;
         const id = `memory:${ref}`;
@@ -270,9 +277,9 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
           id,
           kind: "folder",
           root: "memory",
-          label: m.name,
+          label,
           name: m.name,
-          accessibleName: `${m.name}, folder`,
+          accessibleName: `${label}, folder`,
           ref,
           parent: parent.id,
           children: [],
@@ -286,9 +293,10 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
           id: `memory:${ref}`,
           kind: "file",
           root: "memory",
-          label: m.name,
+          label,
           name: m.name,
-          accessibleName: imported ? `${m.name}, imported` : m.name,
+          accessibleName: imported ? `${m.name}, imported` : label === m.name ? label : `${label}, ${m.name}`,
+          ...(label === m.name ? {} : { detail: m.name }),
           ...(imported ? { badge: { ...imported, testId: "file-imported" } } : {}),
           ref,
           locator: b.locator("memory", ref),
@@ -417,6 +425,28 @@ function addSandbox(b: Builder, sandbox: NonNullable<FilesTreeInput["sandbox"]>,
   fill(root, "");
 }
 
+/** Only display items still present in the active viewer's tree, even during a failed refetch. */
+export function recentDocs(
+  { uploads, saved, agentName }: Pick<FilesTreeInput, "uploads" | "saved" | "agentName">,
+  model: FilesTreeModel,
+) {
+  const rows: { node: FilesNode; date: string; source: string }[] = [];
+  for (const item of uploads.items) {
+    const node = model.nodes.get(`attachment:${item.attachmentId}`);
+    if (node?.locator) rows.push({ node, date: item.createdAt, source: chatTitle(item, agentName) });
+  }
+  for (const item of saved.files) {
+    const node = model.nodes.get(`saved:${item.id}`);
+    if (node?.locator)
+      rows.push({
+        node,
+        date: item.updatedAt,
+        source: item.folder ? `Saved / ${item.folder.replace(/\/$/, "")}` : "Saved",
+      });
+  }
+  return rows.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, 6);
+}
+
 function addInChats(
   b: Builder,
   parent: FilesNode,
@@ -539,7 +569,7 @@ function addSaved(b: Builder, parent: FilesNode, saved: FilesTreeInput["saved"])
 }
 
 export const ROOT_TITLES = {
-  automation: "Scheduled",
+  automation: "Jobs",
   connector: "Connectors",
   "skill-card": "Skills",
 } as const;
@@ -646,14 +676,6 @@ export function buildFilesTree(input: FilesTreeInput): FilesTreeModel {
   const b = new Builder(input.agentId, new Set(input.expanded));
   const now = input.now ?? new Date();
   const rootIds: string[] = [];
-  if (input.memory) {
-    addMemory(b, input.memory);
-    rootIds.push("root:memory");
-  }
-  if (input.sandbox) {
-    addSandbox(b, input.sandbox, input.agentName);
-    rootIds.push("root:sandbox");
-  }
   const uploads = b.add({
     id: "root:uploads",
     kind: "root",
@@ -694,6 +716,14 @@ export function buildFilesTree(input: FilesTreeInput): FilesTreeModel {
     icon: "folder-down",
   });
   addSaved(b, saved, input.saved);
+  if (input.sandbox) {
+    addSandbox(b, input.sandbox, input.agentName);
+    rootIds.push("root:sandbox");
+  }
+  if (input.memory) {
+    addMemory(b, input.memory);
+    rootIds.push("root:memory");
+  }
   for (const root of CARD_ROOTS) {
     const entries = input.cards?.[root];
     if (entries) rootIds.push(addCards(b, input, root, entries, now));
@@ -786,12 +816,13 @@ export function searchFilesTree(
   const local = (from: string, folder: (n: FilesNode) => string): FilesSearchResult[] => {
     const out: FilesSearchResult[] = [];
     for (const n of walkFiles(model, from)) {
-      const match = matchOf(n.name, q);
+      const name = n.root === "memory" && matchOf(n.label, q) ? n.label : n.name;
+      const match = matchOf(name, q);
       if (!match || !n.locator) continue;
       out.push({
         id: n.id,
         root: n.locator.root,
-        name: n.name,
+        name,
         match,
         folder: folder(n),
         icon: n.icon,
@@ -803,26 +834,6 @@ export function searchFilesTree(
   };
   const groups: FilesSearchGroup[] = [];
 
-  if (model.nodes.has("root:memory")) {
-    const results = local("root:memory", (n) =>
-      ancestors(model, n)
-        .map((a) => a.label)
-        .join(" › "),
-    );
-    if (results.length > 0) groups.push(cap({ root: "memory", label: "Memory", results, status: "ready" }));
-  }
-  if (model.nodes.has("root:sandbox")) {
-    const results = local("root:sandbox", (n) =>
-      ancestors(model, n)
-        .map((a) => a.name)
-        .join(" › "),
-    );
-    if (results.length > 0) {
-      groups.push(
-        cap({ root: "sandbox", label: "Sandbox", results, note: SANDBOX_SEARCH_NOTE, status: "ready" }),
-      );
-    }
-  }
   const chats: FilesSearchResult[] = (uploads?.status === "ready" ? uploads.items : []).flatMap((item) => {
     return [
       {
@@ -849,6 +860,26 @@ export function searchFilesTree(
   if (uploadResults.length > 0 || uploadsStatus !== "ready") {
     groups.push(cap({ root: "uploads", label: "Uploads", results: uploadResults, status: uploadsStatus }));
   }
+  if (model.nodes.has("root:sandbox")) {
+    const results = local("root:sandbox", (n) =>
+      ancestors(model, n)
+        .map((a) => a.name)
+        .join(" › "),
+    );
+    if (results.length > 0) {
+      groups.push(
+        cap({ root: "sandbox", label: "Sandbox", results, note: SANDBOX_SEARCH_NOTE, status: "ready" }),
+      );
+    }
+  }
+  if (model.nodes.has("root:memory")) {
+    const results = local("root:memory", (n) =>
+      ancestors(model, n)
+        .map((a) => a.label)
+        .join(" › "),
+    );
+    if (results.length > 0) groups.push(cap({ root: "memory", label: "Memory", results, status: "ready" }));
+  }
   return { groups, empty: groups.length === 0 };
 }
 
@@ -870,14 +901,14 @@ export function filesLevel(model: FilesTreeModel, nodeId: string | null): FilesL
   const pick = (ids: readonly string[]) =>
     ids.map((id) => model.nodes.get(id)).filter((n): n is FilesNode => n !== undefined);
   if (!node || node.kind === "file" || node.kind === "more" || node.kind === "status") {
-    return { node: null, title: "Files", backId: null, backLabel: "All chats", rows: pick(model.rootIds) };
+    return { node: null, title: "Docs", backId: null, backLabel: "All chats", rows: pick(model.rootIds) };
   }
   const parent = node.parent ? model.nodes.get(node.parent) : undefined;
   return {
     node,
     title: node.label,
     backId: parent ? parent.id : FILES_HOME_ID,
-    backLabel: `Back to ${parent ? parent.label : "Files"}`,
+    backLabel: `Back to ${parent ? parent.label : "Docs"}`,
     rows: pick(node.children ?? []),
   };
 }

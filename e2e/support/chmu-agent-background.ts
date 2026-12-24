@@ -59,7 +59,9 @@ export function backgroundScenarios() {
             }
             observed(info, profile, entry);
           }
-          await list.getByTestId("agent-entry-scheduled").click();
+          const jobs = list.getByTestId("agent-entry-scheduled");
+          if (!(await jobs.isVisible())) await list.getByTestId("agent-more-tools").press("Enter");
+          await jobs.click();
           const pulse = page.getByRole("region", { name: "Pulse", exact: true });
           const setup = pulse.getByRole("button", { name: "Set up pulse" });
           await setup.click();

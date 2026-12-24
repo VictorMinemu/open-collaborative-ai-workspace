@@ -148,7 +148,7 @@ export interface FileActionRunnerDeps {
   folder: string;
   /** The root's name in the move dialog and the toasts ("Saved", "Personal", "Sandbox (/workspace)"). */
   rootLabel: string;
-  /** Save to Files' pending flag; kept by the hook across renders. */
+  /** Save to Docs' pending flag; kept by the hook across renders. */
   saving?: { current: boolean };
   onSaving?(pending: boolean): void;
   ops: FileOps;
@@ -205,7 +205,7 @@ function limitWords(bytes: unknown): string {
   return `${unit === 0 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, "")} ${units[unit]}`;
 }
 
-/** The toast for a refused Save to Files (§ 10.2, § 12). */
+/** The toast for a refused Save to Docs (§ 10.2, § 12). */
 function saveRefusalText(err: unknown): string {
   if (isApiError(err)) {
     if (err.isNetwork) return OFFLINE;
@@ -266,7 +266,7 @@ export function createFileActionRunner(deps: FileActionRunnerDeps): FileActionRu
     try {
       const file = await ops.saveToFiles({ attachmentId: ref });
       const agentId = await ownAgent();
-      const message = file.name === item.name ? "Saved to Files" : `Saved to Files as “${file.name}”`;
+      const message = file.name === item.name ? "Saved to Docs" : `Saved to Docs as “${file.name}”`;
       toast.success(
         message,
         agentId
@@ -524,7 +524,7 @@ export interface FileActionRunner extends FileActionRunnerActions {
   expandFolder(folder: string): void;
   /** The memory scope's label (the delete dialog's words). */
   scopeLabel: string | null;
-  /** Save to Files is running. */
+  /** Save to Docs is running. */
   saving: boolean;
 }
 

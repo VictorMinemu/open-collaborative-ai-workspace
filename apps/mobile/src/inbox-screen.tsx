@@ -68,22 +68,11 @@ export function InboxScreen({ nav, inbox, tab, result, noticeChanged }: Props) {
   const refresh = () => nav.list(tab, inbox.tab);
   return (
     <Page title="Inbox" testID="ocw.inbox" onRefresh={refresh}>
-      <Stack row>
-        <Action
-          label={`Approvals (${inbox.total})`}
-          role="tab"
-          testID="ocw.approvals"
-          selected={approvals}
-          onPress={() => nav.list("approvals")}
-        />
-        <Action
-          label={`Notices (${inbox.unseen} new)`}
-          role="tab"
-          testID="ocw.notices"
-          selected={!approvals}
-          onPress={() => nav.list("notices")}
-        />
-      </Stack>
+      {approvals ? (
+        <Copy kind="label" testID="ocw.approvals">{`Approvals (${inbox.total})`}</Copy>
+      ) : (
+        <Action label="Back to approvals" testID="ocw.approvals" onPress={() => nav.list("approvals")} />
+      )}
       <Stack row>
         <Action label="Refresh" testID="ocw.refresh" onPress={refresh} />
         <Action label="Notifications" testID="ocw.notifications" onPress={() => nav.settings("refresh")} />

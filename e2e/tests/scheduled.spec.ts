@@ -36,7 +36,7 @@ import { ADMIN } from "./env";
 
 /**
  * Scheduled end to end (07.24, AGS2-04, AGS2-05; D-13…D-20, D-26, D-34). On the real stack with the fake cell, at 390
- * and 1440: Sam opens his personal agent's Scheduled page from the third fixed entry, creates a reminder through the
+ * and 1440: Sam opens his personal agent's Jobs page from Tools, creates a reminder through the
  * editor the page opens and cancels it (the tracer); Nova creates a reminder with `ocw_reminder_create` and proposes a
  * task Sam approves from Approvals; Sam cancels one and finds it under Done; Sam sets a Before a date task on a board's
  * date field (the board is only the source: each card opens a new chat with him); a team bot's automation runs once
@@ -114,7 +114,7 @@ async function cancelFromMenu(page: Page, row: Locator, name: string, kind: "rem
 
 const CANCELLED_ON = /Cancelled on (Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}/;
 
-test("tracer: Sam creates a reminder from his agent's Scheduled page and cancels it", async ({
+test("tracer: Sam creates a reminder from his agent's Jobs page and cancels it", async ({
   browser,
 }, info) => {
   test.setTimeout(150_000);
@@ -124,12 +124,14 @@ test("tracer: Sam creates a reminder from his agent's Scheduled page and cancels
 
   const { context, page } = await zoneContext(browser, MADRID, { project: info.project.name });
   try {
-    // ---- The third fixed entry opens the agent's Scheduled page, empty
+    // ---- Tools opens the agent's Jobs page, empty
     await page.goto(`${BASE_URL}/agent/${agent.id}`);
     // A wide screen opens the agent's newest chat first (07.23); the entry is pressed once that has happened.
     if (!mobile) await expect(page).toHaveURL(new RegExp(`/agent/${agent.id}/c/`), { timeout: 15_000 });
     const entry = fixedEntry(page, "scheduled");
-    await expect(entry).toHaveAccessibleName("Scheduled", { timeout: 15_000 });
+    await expect(entry).toBeHidden();
+    await page.getByTestId("agent-more-tools").click();
+    await expect(entry).toHaveAccessibleName("Jobs", { timeout: 15_000 });
     await entry.click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/scheduled`);
     await expect(page.getByTestId("agent-page")).toHaveAttribute("data-page", "scheduled");

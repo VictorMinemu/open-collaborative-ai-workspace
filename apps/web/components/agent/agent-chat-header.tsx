@@ -42,7 +42,7 @@ import { TurnActivityLine } from "./turn-activity-line";
 
 /**
  * The chat half of the Agent band (UI-SPEC § 5.1, U-1): one `h-14 border-b` row beside the list header, so the two read
- * as one top bar. The back link on phones, the emoji tile (a button: Change emoji, § 6), the `<h1>` title (a button:
+ * as one top bar. The back link on phones, the emoji tile (a button: Change icon, § 6), the `<h1>` title (a button:
  * Rename in place, the owner's title wins for good, D-04), the Archived badge, the Memory button from 1024 px and the
  * chat menu (§ 5.2). From 768 px Pin to the right (a toggle: the chat is the right dock's item, plan 30) and Open in a
  * window; below, Pin to the right is a menu row. Below 1024 px Memory is a menu row too.
@@ -208,8 +208,8 @@ function OpenChatHeader({
           <AgentEmojiTileButton
             emoji={chat.emoji}
             color={agent.color}
-            aria-label="Change emoji"
-            title="Change emoji"
+            aria-label="Change icon"
+            title="Change icon"
             data-testid="agent-chat-emoji"
           />
         }

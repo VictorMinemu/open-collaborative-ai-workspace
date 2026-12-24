@@ -22,6 +22,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { HostChip } from "@/components/browser/host-chip";
 import { buttonVariants } from "@/components/ui/button";
+import type { EmailDraft } from "@/lib/email-revision";
 import { cn } from "@/lib/utils";
 import { ArgumentsView } from "./arguments-view";
 import { QuorumProgress } from "./quorum-progress";
@@ -242,13 +243,13 @@ function FactCell({
     <div
       data-testid={testId}
       className={cn(
-        "grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 rounded-lg border p-4 shadow-xs dark:shadow-none max-sm:flex max-sm:min-h-14 max-sm:flex-wrap max-sm:content-center max-sm:items-baseline max-sm:gap-x-1.5 max-sm:py-2",
+        "flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 rounded-lg",
         warning
-          ? "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
-          : "bg-card",
+          ? "border border-amber-200 px-2 py-1 bg-amber-50 text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
+          : "py-1",
       )}
     >
-      <dt className="row-span-2 pt-0.5 max-sm:mr-1.5 max-sm:self-center max-sm:pt-0">
+      <dt className="mr-1 self-center">
         <Icon aria-hidden className={cn("size-4", warning ? "text-current" : "text-muted-foreground")} />
         <span className="sr-only">{term}</span>
       </dt>
@@ -337,7 +338,7 @@ function Notice({
       className={cn(
         "flex items-start gap-2 rounded-lg border px-3 py-2 text-sm",
         tone === "warning"
-          ? "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
+          ? "border border-amber-200 px-2 py-1 bg-amber-50 text-amber-900 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
           : "bg-muted/40 text-foreground dark:bg-white/[0.03]",
       )}
     >
@@ -350,6 +351,7 @@ function Notice({
 // ---------------------------------------------------------------- the view
 
 export function ToolCallView({
+  revision,
   folderReview,
   view,
   meId,
@@ -360,6 +362,7 @@ export function ToolCallView({
   /** A pending request's expiry: a browser action reads "Runs once, while the page is open · Expires in {n} min". */
   expiresAt?: string | null;
   folderReview?: ReactNode;
+  revision?: { draft: EmailDraft; action: ReactNode } | null;
 }) {
   if (view.tool === "ocw_local_folder" || view.source.kind === "local_folder")
     return (
@@ -381,7 +384,7 @@ export function ToolCallView({
       <dl
         aria-label="Who decides and who sees it"
         data-testid="approval-facts"
-        className={cn("grid grid-cols-1 gap-3 @md:grid-cols-2", view.tainted && "@3xl:grid-cols-3")}
+        className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b pb-3"
       >
         <FactCell
           testId="approval-fact-approvers"
@@ -399,7 +402,7 @@ export function ToolCallView({
               "Only you"
             ) : (
               <>
-                <span className="text-lg leading-6 tabular-nums">{readers}</span> people
+                <span className="tabular-nums">{readers}</span> people
               </>
             )
           }
@@ -416,6 +419,41 @@ export function ToolCallView({
           />
         ) : null}
       </dl>
+
+      {revision ? (
+        <section
+          aria-labelledby="tool-call-send"
+          className="grid min-w-0 gap-3 rounded-xl border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="tool-call-send"
+              className="min-w-0 flex-auto basis-40 font-semibold text-base tracking-tight"
+            >
+              <span className="sr-only">Subject </span>
+              <UntrustedText text={revision.draft.subject} />
+            </h2>
+            {revision.action}
+          </div>
+          <dl className="grid min-w-0 gap-1.5" data-testid="tool-call-preview">
+            {view.preview
+              .filter((f) => !["subject", "body", "message", "text"].includes(f.key))
+              .map((f) => (
+                <Field key={f.key} label={untrustedNodes(f.label)} testId={`preview-field-${f.key}`}>
+                  <PreviewValue value={f.value} />
+                </Field>
+              ))}
+          </dl>
+          <div className="border-t pt-3 text-sm leading-relaxed">
+            <UntrustedText text={revision.draft.body} clampLines={20} />
+          </div>
+          {view.truncated ? (
+            <p data-testid="tool-call-truncated" className="text-muted-foreground text-xs">
+              Check All arguments for any fields omitted or shortened in the preview.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
       <section aria-labelledby="tool-call-action" className="grid min-w-0 gap-3">
         <h2 id="tool-call-action" className={SECTION_TITLE}>
@@ -536,7 +574,7 @@ export function ToolCallView({
             </dl>
           </section>
         ) : null
-      ) : (
+      ) : revision ? null : (
         <section aria-labelledby="tool-call-send" className="grid min-w-0 gap-3">
           <h2 id="tool-call-send" className={SECTION_TITLE}>
             What {bot} will send

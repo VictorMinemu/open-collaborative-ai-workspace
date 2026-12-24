@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Files, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Folder, RotateCcw } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,7 +42,7 @@ export function FilesLevelList({
   children,
 }: FilesLevelListProps) {
   const [menuFor, setMenuFor] = useState<string | null>(null);
-  const LevelIcon = level.node ? filesNodeIcon(level.node) : Files;
+  const LevelIcon = level.node ? filesNodeIcon(level.node) : Folder;
   return (
     <div data-testid="files-level" data-level={level.node?.id ?? "home"} className="flex min-h-0 flex-col">
       {band ? (

@@ -346,6 +346,8 @@ describe("ScheduledPage states (UI-SPEC § 7.5)", () => {
   it("empty Upcoming: Nothing scheduled with New reminder and New task inside the empty state", () => {
     const html = renderPage("upcoming", { data: [] });
     expect(html).toContain('data-page="scheduled"');
+    expect(html.match(/<h1[^>]*>(.*?)<\/h1>/)?.[1]).toContain(">Jobs<");
+    expect(html).toContain('aria-label="Jobs"');
     const empty = html.slice(html.indexOf('data-testid="scheduled-empty"'));
     expect(empty).toContain("Nothing scheduled");
     expect(empty).toContain("Ask Nova to remind you, or set a reminder or a task here.");

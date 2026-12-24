@@ -40,21 +40,21 @@ describe("the emoji grid (UI-SPEC § 6)", () => {
   it("is one listbox of 25 options, each named by its label, six per row", () => {
     const html = renderToStaticMarkup(<AgentEmojiGrid value="target" onPick={() => {}} />);
     expect(html.match(/role="listbox"/g)).toHaveLength(1);
-    expect(html).toContain('aria-label="Emoji"');
-    expect(html).toContain("grid-cols-6");
+    expect(html).toContain('aria-label="Chat icon"');
+    expect(html).toContain("grid-cols-5");
     const options = optionsOf(html);
     expect(options).toHaveLength(25);
-    // 07.26 D-52: the import chat's inbox is the last option (the 25th cell starts a fifth row).
+    // 07.26 D-52: the import chat's inbox is the last option (the 25th cell ends the fifth row).
     expect(options[24]).toContain('data-key="inbox"');
-    expect(html).toContain("📥");
-    expect(EMOJI_GRID_COLUMNS).toBe(6);
+    expect(html).toContain('data-chat-icon="inbox"');
+    expect(EMOJI_GRID_COLUMNS).toBe(5);
     for (const [i, e] of AGENT_CHAT_EMOJI.entries()) {
       expect(options[i]).toContain('role="option"');
       expect(options[i]).toContain(`aria-label="${e.label}"`);
       expect(options[i]).toContain(`data-key="${e.key}"`);
     }
     expect(html).toContain('aria-label="Rocket"');
-    expect(html).toContain("🚀");
+    expect(html).toContain('data-chat-icon="rocket"');
   });
 
   it("marks only the current emoji selected, with the bot form's selection look, and is the one tab stop", () => {
@@ -95,14 +95,14 @@ describe("the grid's keys (roving focus)", () => {
     expect(press("ArrowLeft", "target").movedTo).toBe("alarm");
   });
 
-  it("ArrowDown and ArrowUp move by a row of six", () => {
-    expect(press("ArrowDown", "chat").movedTo).toBe("bell");
-    expect(press("ArrowUp", "bell").movedTo).toBe("chat");
+  it("ArrowDown and ArrowUp move by a row of five", () => {
+    expect(press("ArrowDown", "chat").movedTo).toBe("laptop");
+    expect(press("ArrowUp", "laptop").movedTo).toBe("chat");
   });
 
   it("ArrowRight on the last of a row moves to the next row's first, ArrowLeft back", () => {
-    expect(press("ArrowRight", "laptop").movedTo).toBe("bell");
-    expect(press("ArrowLeft", "bell").movedTo).toBe("laptop");
+    expect(press("ArrowRight", "target").movedTo).toBe("laptop");
+    expect(press("ArrowLeft", "laptop").movedTo).toBe("target");
   });
 
   it("Home and End go to the first and the last emoji", () => {
@@ -116,9 +116,9 @@ describe("the grid's keys (roving focus)", () => {
     expect(emojiGridMove(24, "ArrowRight")).toBe(24);
     expect(emojiGridMove(3, "ArrowUp")).toBe(3);
     expect(emojiGridMove(20, "ArrowDown")).toBe(20);
-    // The fifth row holds only inbox: ArrowDown reaches it from the cell above, and ArrowUp goes back.
-    expect(emojiGridMove(18, "ArrowDown")).toBe(24);
-    expect(emojiGridMove(24, "ArrowUp")).toBe(18);
+    // The final cell is inbox: ArrowDown reaches it from the cell above, and ArrowUp goes back.
+    expect(emojiGridMove(19, "ArrowDown")).toBe(24);
+    expect(emojiGridMove(24, "ArrowUp")).toBe(19);
   });
 
   it("Enter and Space pick the focused emoji", () => {
@@ -171,7 +171,7 @@ describe("the picker's actions", () => {
 describe("AgentEmojiTile", () => {
   it("renders the glyph of a key at the row size, untinted", () => {
     const html = renderToStaticMarkup(<AgentEmojiTile emoji="calendar" size="row" />);
-    expect(html).toContain("📅");
+    expect(html).toContain('data-chat-icon="calendar"');
     expect(html).toContain("size-6");
     expect(html).toContain("text-[15px]");
     expect(html).toContain('aria-hidden="true"');
@@ -180,31 +180,33 @@ describe("AgentEmojiTile", () => {
 
   it("renders the header size on the agent's soft colour when tinted", () => {
     const html = renderToStaticMarkup(<AgentEmojiTile emoji="rocket" size="header" color="violet" tinted />);
-    expect(html).toContain("🚀");
+    expect(html).toContain('data-chat-icon="rocket"');
     expect(html).toContain("size-8");
     expect(html).toContain("text-[18px]");
     expect(html).toContain("var(--agent-violet-soft");
   });
 
   it("an unknown key shows the chat glyph", () => {
-    expect(renderToStaticMarkup(<AgentEmojiTile emoji="nope" size="row" />)).toContain("💬");
+    expect(renderToStaticMarkup(<AgentEmojiTile emoji="nope" size="row" />)).toContain(
+      'data-chat-icon="chat"',
+    );
   });
 
-  it("the header button is named Change emoji, tinted, 44 px below 1024", () => {
+  it("the header button is named Change icon, tinted, 44 px below 1024", () => {
     const html = renderToStaticMarkup(
       <AgentEmojiTileButton
         emoji="target"
         color="amber"
-        aria-label="Change emoji"
+        aria-label="Change icon"
         data-testid="agent-chat-emoji"
       />,
     );
     expect(html).toMatch(/^<button\b/);
     expect(html).toContain('type="button"');
-    expect(html).toContain('aria-label="Change emoji"');
+    expect(html).toContain('aria-label="Change icon"');
     expect(html).toContain('data-testid="agent-chat-emoji"');
     expect(html).toContain("max-lg:size-11");
     expect(html).toContain("var(--agent-amber-soft");
-    expect(html).toContain("🎯");
+    expect(html).toContain('data-chat-icon="target"');
   });
 });

@@ -9,7 +9,7 @@ import { AgentWindow, agentWindowTitle } from "./agent-window";
 
 /**
  * 07.23-30 Task 3 (D-06, UI-SPEC § 7.7): the `?window=1` surface. One chat in a bare `<main>` named by its title, with a
- * 2 px agent-colour top border and an `h-12` header: the emoji tile (Change emoji), the title (an `<h1>`, renamable), the
+ * 2 px agent-colour top border and an `h-12` header: the emoji tile (Change icon), the title (an `<h1>`, renamable), the
  * agent caption and the chat menu, never Pin to the right, Open in a window or Agent settings. The body is the shared
  * private chat body in its window variant. Static markup in node (the chat body is stubbed: it has its own tests).
  */
@@ -95,7 +95,7 @@ describe("AgentWindow", () => {
     const html = render();
     expect(html).toContain('data-testid="agent-window-header"');
     expect(html).toMatch(/class="[^"]*\bh-12\b/);
-    expect(html).toMatch(/aria-label="Change emoji"[^>]*data-testid="agent-chat-emoji"/);
+    expect(html).toMatch(/aria-label="Change icon"[^>]*data-testid="agent-chat-emoji"/);
     expect(html).toMatch(/<h1[^>]*>.*data-testid="agent-chat-title"[^>]*>Morning summary<\/button>.*<\/h1>/);
     expect(html).toContain(">Nova<");
     expect(html).toMatch(/aria-label="Chat options"[^>]*data-testid="agent-chat-menu-button"/);
@@ -122,10 +122,10 @@ describe("AgentWindow", () => {
     expect(html).not.toContain("window-body");
   });
 
-  it("the document title is {emoji} {title} — {Agent}", () => {
-    expect(agentWindowTitle(chatRow(), "Nova")).toBe("📅 Morning summary — Nova");
+  it("the document title is {title} — {Agent}", () => {
+    expect(agentWindowTitle(chatRow(), "Nova")).toBe("Morning summary — Nova");
     expect(agentWindowTitle(chatRow({ titleSource: "pending", emoji: "chat" }), "Nova")).toBe(
-      "💬 New chat — Nova",
+      "New chat — Nova",
     );
   });
 });

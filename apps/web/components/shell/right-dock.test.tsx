@@ -216,13 +216,13 @@ describe("the dock (§ 7.1, § 7.3)", () => {
     expect(html).toMatch(/style="[^"]*width:400px/);
     expect(html).toContain("border-t-2");
     expect(html).toContain("border-top-color:var(--agent-violet, var(--muted-foreground))");
-    // Header: emoji tile, title, agent caption, Open in Agent, Collapse, Close.
-    expect(html).toContain("📅");
+    // Header: emoji tile, title, agent caption, Open in My Alter, Collapse, Close.
+    expect(html).toContain('data-chat-icon="calendar"');
     expect(html).toContain(">Morning summary<");
     expect(html).toContain(">Nova<");
     expect(html).toMatch(
       new RegExp(
-        `aria-label="Open in Agent"[^>]*data-testid="dock-open-agent"[^>]*href="/agent/${BOT}/c/${CHAT}"`,
+        `aria-label="Open in My Alter"[^>]*data-testid="dock-open-agent"[^>]*href="/agent/${BOT}/c/${CHAT}"`,
       ),
     );
     expect(html).toMatch(/aria-label="Collapse"[^>]*aria-expanded="true"[^>]*data-testid="dock-collapse"/);
@@ -334,7 +334,7 @@ describe("Open in a window (§ 5.1, § 7.3, § 7.6)", () => {
     expect(html.indexOf("agent-open-window")).toBeLessThan(html.indexOf("agent-chat-menu-button"));
   });
 
-  it("is in the dock's header, after Open in Agent", () => {
+  it("is in the dock's header, after Open in My Alter", () => {
     pin();
     const html = render(<RightDock />);
     expect(html).toMatch(/aria-label="Open in a window"[^>]*data-testid="dock-open-window"/);
@@ -410,7 +410,7 @@ describe("the collapsed strip (§ 7.4)", () => {
       /aria-label="Show pinned chat: Morning summary"[^>]*aria-expanded="false"[^>]*data-testid="dock-expand"/,
     );
     expect(html).toMatch(/aria-label="Close pinned chat"[^>]*data-testid="dock-close"/);
-    expect(html).toContain("📅");
+    expect(html).toContain('data-chat-icon="calendar"');
     expect(html).not.toContain('data-testid="right-dock"');
     expect(html).not.toContain('role="separator"');
     expect(html).not.toContain("dock-unread");

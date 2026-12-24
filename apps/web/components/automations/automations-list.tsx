@@ -122,8 +122,8 @@ export function AutomationsPage() {
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <PageHeader
-        title="Bots"
-        description="Teammates with their own identity. Message them privately or mention them in any channel."
+        title="Specialists"
+        description="Schedule work and choose where to deliver the results."
         icon={<Bot />}
         actions={empty ? null : newButton("max-sm:hidden")}
       />

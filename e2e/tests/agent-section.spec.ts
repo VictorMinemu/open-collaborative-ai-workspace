@@ -291,7 +291,7 @@ test("home: the grouped list with unread and working rows, an open chat with its
     if (!mobile) {
       // The open chat: opened by the scheduled task, its answer carries the readable chip.
       await expect(page.getByTestId("agent-chat-title")).toHaveText("Morning summary");
-      await expect(page.getByTestId("agent-chat-emoji")).toHaveText("📅");
+      await expect(page.getByTestId("agent-chat-emoji").locator('[data-chat-icon="calendar"]')).toBeVisible();
       await expect(page.getByTestId("agent-chat-intro")).toContainText("Nova opened this chat.");
       const chip = page.getByTestId("origin-chip").filter({ hasText: "Morning summary" });
       await expect(chip).toHaveText("From scheduled task «Morning summary»");
@@ -383,10 +383,10 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     const title = page.getByTestId("agent-chat-title");
     const tile = page.getByTestId("agent-chat-emoji");
     await expect(title).toHaveText("Plan the Q1", { timeout: 20_000 });
-    await expect(tile).toHaveText("🚀");
+    await expect(tile.locator('[data-chat-icon="rocket"]')).toBeVisible();
     if (!mobile) {
       await expect(rowOf(page, planId)).toContainText("Plan the Q1");
-      await expect(rowOf(page, planId)).toContainText("🚀");
+      await expect(rowOf(page, planId).locator('[data-chat-icon="rocket"]')).toBeVisible();
     }
 
     // ---- Rename in place (the header's input), Enter saves
@@ -398,7 +398,7 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     await input.press("Enter");
     await expect(title).toHaveText("Q1 launch plan");
 
-    // ---- The emoji grid: focus on the current emoji, arrows by 1 and 6, Enter picks and returns focus to the tile
+    // ---- The emoji grid: focus on the current emoji, arrows by 1 and 5, Enter picks and returns focus to the tile
     await tile.click();
     const picker = page.getByTestId("agent-emoji-picker");
     await expect(picker).toBeVisible();
@@ -410,21 +410,21 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     await page.keyboard.press("ArrowRight");
     await expect(option("idea")).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(option("email")).toBeFocused();
+    await expect(option("money")).toBeFocused();
     await page.keyboard.press("ArrowUp");
     await expect(option("idea")).toBeFocused();
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await expect(option("bell")).toBeFocused();
     await page.keyboard.press("ArrowUp");
-    await expect(option("chat")).toBeFocused();
+    await expect(option("sparkles")).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowDown");
     await expect(option("rocket")).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Enter");
     await expect(picker).toBeHidden();
-    await expect(tile).toHaveText("💡");
+    await expect(tile.locator('[data-chat-icon="idea"]')).toBeVisible();
     await expect(tile).toBeFocused();
 
     // ---- The owner's rename wins over an automatic title still in flight (the fake model answers it in about 4 s)
@@ -461,7 +461,7 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     await expect(menu.locator('[data-testid^="agent-row-"]')).toHaveText([
       "Pin to top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
@@ -723,7 +723,7 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
     const first = today.getByTestId("agent-chat-row").first();
     await expect(first).toHaveAttribute("data-chat-id", openedId, { timeout: 15_000 });
     await expect(first).toContainText(title);
-    await expect(first).toContainText("🤝");
+    await expect(first.locator('[data-chat-icon="handshake"]')).toBeVisible();
 
     // ---- The notice (07.24 D-30): "{Agent} opened «title»" in Sam's Notices, linking to the opened chat; no bell row
     await expect
@@ -758,7 +758,7 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
     await rowOf(page, openedId).click();
     await expect(page).toHaveURL(new RegExp(`/agent/(${nova.id}/)?c/${openedId}`), { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText(title);
-    await expect(page.getByTestId("agent-chat-emoji")).toHaveText("🤝");
+    await expect(page.getByTestId("agent-chat-emoji").locator('[data-chat-icon="handshake"]')).toBeVisible();
     await expect(page.getByTestId("agent-chat-intro")).toContainText("Nova opened this chat.");
     await expect(agentMessages(page, "I opened this chat to track the supplier follow-up")).toBeVisible();
     await reviewScreen(page, "0723-agent-opened");
@@ -806,7 +806,7 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
     const delivery = sheet.getByTestId("target-dm-delivery");
     await expect(delivery.locator('[data-value="new_chat"] input')).toBeChecked();
     await expect(delivery.locator('[data-value="same"] input')).not.toBeChecked();
-    await expect(delivery).toContainText(`Each run opens its own chat in Agent, titled «${name}».`);
+    await expect(delivery).toContainText(`Each run opens its own chat in My Alter, titled «${name}».`);
     await delivery.scrollIntoViewIfNeeded();
     await reviewScreen(page, "0723-automation-delivery", { root: '[data-testid="automation-editor"]' });
     await sheet.getByTestId("automation-submit").click();
@@ -846,7 +846,7 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
       runChats.push(chatId);
       const row = rowOf(page, chatId);
       await expect(row).toContainText(name);
-      await expect(row).toContainText("📅");
+      await expect(row.locator('[data-chat-icon="calendar"]')).toBeVisible();
       await row.getByRole("link").click();
       await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/${chatId}$`));
       await expect(page.getByTestId("agent-chat-title")).toHaveText(name);

@@ -105,7 +105,7 @@ test("models → one-click bot → ready via the cell → add to channel", async
       await page.request.delete(`${API_URL}/api/v1/agents/${a.id}`);
     }
     await page.goto("/bots");
-    await expect(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
     await page.getByTestId("new-bot").click();
     const sheet = page.getByTestId("new-bot-sheet");
     await expect(sheet.getByTestId("bot-presets")).toBeVisible();
@@ -121,7 +121,7 @@ test("models → one-click bot → ready via the cell → add to channel", async
 
     const card = page.getByTestId("bot-card").filter({ hasText: name }).first();
     await expect(card).toBeVisible();
-    await expect(page.getByRole("button", { name: "New bot", exact: true })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "New specialist", exact: true })).toHaveCount(1);
     const username = (await card.getAttribute("data-username")) ?? "";
     expect(username.startsWith(name.toLowerCase())).toBe(true);
     // Before any cell is connected it stays provisioning (unless an old cell is still connected).
@@ -275,7 +275,7 @@ test("a developer sees the bots gallery without management controls", async ({ p
     .click();
   await expect(page.getByTestId("app-shell")).toBeVisible();
   await page.goto("/bots");
-  await expect(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Specialists", exact: true })).toBeVisible();
   // Bot management, the runtime banner and the provider link come from the caller's permissions.
   await expect(page.getByTestId("new-bot")).toHaveCount(0);
   await expect(page.getByTestId("new-bot-empty")).toHaveCount(0);

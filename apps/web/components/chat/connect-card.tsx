@@ -68,6 +68,18 @@ export function connectShownState(view: View, now: number = Date.now()): Connect
   return Date.parse(view.expiresAt) <= now ? "expired" : view.state;
 }
 
+/** Show only routine outcomes inline. A different signed-in account or limited access needs the full card. */
+export function isCompactConnection(view: View): boolean {
+  if (!view.viewerIsAsker || view.state !== "done") return false;
+  if (view.widget === "choice") return true;
+  return (
+    view.widget === "receipt" &&
+    !view.toolsUnavailable &&
+    view.outcome !== "asked_admin" &&
+    !(view.outcome === "connected" && view.providerLabel !== null && view.label !== null)
+  );
+}
+
 /** The word a finished receipt's pill reads, from its outcome. */
 function outcomeKey(outcome: ConnectReceiptOutcome | undefined): ConnectCopyKey {
   switch (outcome) {
@@ -224,7 +236,6 @@ function SignInBody({
   return (
     <div className="grid min-w-0 gap-2" aria-busy={busy || undefined}>
       {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
-      {view.advancedOn ? <p className={BODY}>{copyNodes(language, "advanced_on")}</p> : null}
       {serverError || failed ? (
         <p data-testid="connect-error" className={BODY}>
           {copyNodes(language, errorKey(serverError?.code ?? "vendor_cancel"), { service: view.service })}
@@ -247,10 +258,10 @@ function SignInBody({
           disabled={busy}
           aria-describedby={describedBy}
           onClick={() => signIn.mutate({ requestId: view.requestId, actionHash: view.actionHash })}
-          className="w-full min-w-0 max-lg:h-11"
+          className="h-auto min-h-10 w-full min-w-0 py-2 max-lg:min-h-11"
         >
           {busy ? <Spinner className="motion-reduce:animate-none" /> : <Monogram service={view.service} />}
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 whitespace-normal text-balance leading-5 [overflow-wrap:anywhere]">
             {busy
               ? copyNodes(language, "opening", { service: buttonService })
               : failed
@@ -362,10 +373,21 @@ function WaitingAdmin({
     </>
   );
 }
-function AskerBody({ host, view, shown }: { host: ConnectHost; view: Asker; shown: ConnectState }) {
+function AskerBody({
+  host,
+  view,
+  shown,
+  compact,
+}: {
+  host: ConnectHost;
+  view: Asker;
+  shown: ConnectState;
+  compact: boolean;
+}) {
   if (CLOSED.includes(shown)) return <StateLine view={view} shown={shown} />;
   if (view.widget === "waiting_admin") return <WaitingAdmin host={host} view={view} />;
-  if (view.widget === "receipt") return <ConnectReceipt host={host} view={view} shown={shown} />;
+  if (view.widget === "receipt")
+    return <ConnectReceipt host={host} view={view} shown={shown} compact={compact} />;
   if (shown === "done") return <StateLine view={view} shown={shown} />;
   if (view.widget === "sign_in") return <SignInBody host={host} view={view} shown={shown} />;
   // Choice, secret and confirm own their frame (`ownFrameBody`); nothing else reaches here.
@@ -397,11 +419,14 @@ function ownFrameBody({
 export function ConnectCard({
   view,
   now,
+  compact = false,
   ...where
 }: {
   view: ConnectCardView;
   /** The frame's clock (`useNow`), so the pill and the body flip to Expired together. */
   now?: number;
+  /** The chat frame already insets a compact receipt or sign-in. */
+  compact?: boolean;
 } & ({ messageId: string; card: AgentCard } | { host: ConnectHost })) {
   const host: ConnectHost = "host" in where ? where.host : { messageId: where.messageId };
   const shown = connectShownState(view, now ?? Date.now());
@@ -419,7 +444,7 @@ export function ConnectCard({
     previousWaiter.current =
       view.viewerIsAsker && view.widget === "waiting_admin" && shown === "idle" ? view.requestId : null;
   }, [view, shown]);
-  const frame = "min-w-0 fade-in-0 animate-in duration-150 motion-reduce:animate-none";
+  const frame = "w-full min-w-0 fade-in-0 animate-in duration-150 motion-reduce:animate-none";
   if (!view.viewerIsAsker) {
     const language = browserLanguage();
     const open = shown === "idle" || shown === "pending" || shown === "failed";
@@ -457,8 +482,11 @@ export function ConnectCard({
           {own}
         </div>
       ) : (
-        <div key={`${view.widget}:${shown}`} className="grid min-w-0 gap-2 px-3.5 pb-3.5">
-          <AskerBody host={host} view={view} shown={shown} />
+        <div
+          key={`${view.widget}:${shown}`}
+          className={cn("grid min-w-0 gap-2", !compact && "px-3.5 pb-3.5")}
+        >
+          <AskerBody host={host} view={view} shown={shown} compact={compact} />
         </div>
       )}
     </div>

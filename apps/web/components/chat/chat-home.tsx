@@ -35,7 +35,7 @@ export function ChatHome() {
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <PageHeader title="Chat" icon={<MessagesSquare />} />
+      <PageHeader title="Team chat" icon={<MessagesSquare />} />
       {channels.isError ? (
         <EmptyState
           icon={MessagesSquare}

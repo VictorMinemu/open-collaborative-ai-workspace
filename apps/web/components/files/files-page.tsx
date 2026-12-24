@@ -12,7 +12,7 @@ import {
   viewerKindOf,
 } from "@ocw/contracts";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, Files, FileWarning } from "lucide-react";
+import { ChevronLeft, Ellipsis, FileWarning, Folder } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -49,7 +49,9 @@ import {
   type FilesSearchResult,
   type FilesTreeInput,
   type FilesTreeModel,
+  fileShortDate,
   filesLevel,
+  recentDocs,
 } from "@/lib/files-tree";
 import { memoryKeys, useMemoryFilesByScope } from "@/lib/memory-queries";
 import type { DockItem } from "@/lib/right-dock";
@@ -352,7 +354,7 @@ export function askPinItem(conversationId: string, agentId: string, isDesktop: b
   return isDesktop ? { kind: "agent_chat", conversationId, agentId } : null;
 }
 
-/** Whether the viewer's Saved files are at either limit (Save to Files and Edit a copy say so in the menu). */
+/** Whether the viewer's Saved files are at either limit (Save to Docs and Edit a copy say so in the menu). */
 const quotaFull = (q: SavedQuota | null) => !!q && (q.usedBytes >= q.maxBytes || q.usedCount >= q.maxCount);
 
 /** 4xx answers are decisions (404 = missing or not the viewer's), never retried. */
@@ -855,10 +857,45 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
       </div>
     ) : null;
 
+  // Reuse only listed files. Do not cache names or fetch previews for the landing page.
+  const recent = view.kind === "home" && !cardRoot && !query ? recentDocs(data.input, model) : [];
+  const recentList = recent.length ? (
+    <section
+      data-testid="docs-recent"
+      aria-label="Recent files"
+      className="mx-auto w-full max-w-3xl px-2 py-4 @[40rem]/files:px-6 @[40rem]/files:py-7"
+    >
+      <h2 className="mb-2 px-2 font-semibold text-[15px] tracking-tight">Recent files</h2>
+      <ul className="divide-y divide-border/60">
+        {recent.map(({ node, date, source }) => {
+          const Icon = filesNodeIcon(node);
+          return (
+            <li key={node.id}>
+              <button
+                type="button"
+                className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                onClick={(e) => onTreeOpen(node, e.detail === 0 ? "keyboard" : "pointer")}
+              >
+                <Icon aria-hidden className="size-[18px] shrink-0 text-muted-foreground" />
+                <span className="grid min-w-0 flex-1">
+                  <span className="truncate font-medium text-sm">{node.name}</span>
+                  <span className="truncate text-muted-foreground text-xs">{source}</span>
+                </span>
+                <time dateTime={date} className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                  {fileShortDate(date)}
+                </time>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  ) : null;
+
   const sharing = (
-    <div className="flex flex-wrap items-center justify-between gap-1 border-b px-3 py-1">
+    <div className="flex flex-wrap items-center justify-between gap-1 px-3 pb-1">
       <Link
-        className="flex min-h-11 min-w-0 items-center rounded-md text-sm font-medium hover:underline focus-visible:ring-2"
+        className="flex min-h-9 min-w-0 items-center rounded-md font-medium text-[13px] text-muted-foreground hover:text-foreground focus-visible:ring-2 max-lg:min-h-11"
         href="/agent/files/shared"
       >
         Shared with me
@@ -948,8 +985,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           page="files"
           layout="panes"
           band={false}
-          icon={Files}
-          title="Files"
+          icon={Folder}
+          title="Docs"
           backHref={null}
           status={status}
         >
@@ -964,8 +1001,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           page="files"
           layout="panes"
           band={false}
-          icon={Files}
-          title="Files"
+          icon={Folder}
+          title="Docs"
           backHref={null}
           status={status}
         >
@@ -994,10 +1031,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     const levelId = cardLevel ?? phoneLevelId(view, levelParam);
     const known = levelId === null || model.nodes.has(levelId);
     const level = filesLevel(model, known ? levelId : null);
-    const LevelIcon = level.node ? filesNodeIcon(level.node) : Files;
+    const LevelIcon = level.node ? filesNodeIcon(level.node) : Folder;
     const back =
       view.kind === "unavailable" || !known
-        ? { href: filesPath(agent.id), label: "Back to Files" }
+        ? { href: filesPath(agent.id), label: "Back to Docs" }
         : {
             href: level.backId === null ? agentPath(agent.id) : levelHref(agent.id, model, level.backId),
             label: level.backLabel,
@@ -1006,8 +1043,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
       <AgentPagePane
         page="files"
         layout="panes"
-        icon={known && view.kind !== "unavailable" ? LevelIcon : Files}
-        title={known && view.kind !== "unavailable" ? level.title : "Files"}
+        icon={known && view.kind !== "unavailable" ? LevelIcon : Folder}
+        title={known && view.kind !== "unavailable" ? level.title : "Docs"}
         backHref={back.href}
         backLabel={back.label}
         status={status}
@@ -1043,6 +1080,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                       {levelId === "root:sandbox" ? rootPanel("sandbox", "inline") : null}
                     </FilesLevelList>
                   ))}
+              {levelId === null ? recentList : null}
               {levelId === "group:saved" ? quotaRow("border-t px-4 py-3") : null}
             </>
           )}
@@ -1087,6 +1125,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
     (view.kind === "root" && view.root === "sandbox" && data.loadingSandbox)
   ) {
     pane = <ViewerLoading />;
+  } else if (recentList && twoPanes) {
+    pane = <div className="scrollbar-thin min-h-0 flex-1 overflow-auto">{recentList}</div>;
   } else {
     pane = (view.kind === "root" ? rootPanel(view.root, "panel") : null) ?? (
       <FilesEmpty agentName={agent.name} />
@@ -1094,7 +1134,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   }
 
   return (
-    <AgentPagePane page="files" layout="panes" icon={Files} title="Files" backHref={null} status={status}>
+    <AgentPagePane page="files" layout="panes" icon={Folder} title="Docs" backHref={null} status={status}>
       <div ref={panesRef} className="flex min-h-0 min-w-0 flex-1">
         <div
           className={cn(
@@ -1105,7 +1145,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           {searchField}
           {!query ? sharing : null}
           {query ? null : (
-            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">{tree}</div>
+            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">
+              {tree}
+              {!twoPanes ? recentList : null}
+            </div>
           )}
           {!query && expanded.includes("group:saved") ? quotaRow("shrink-0 border-t px-3 py-2") : null}
         </div>
@@ -1222,9 +1265,9 @@ function FilesEmpty({ agentName }: { agentName: string }) {
   return (
     <div data-testid="files-empty" className="flex min-h-0 flex-1 flex-col">
       <EmptyState
-        icon={Files}
+        icon={Folder}
         title="Pick a file to open it"
-        description={`${agentName}'s memory and sandbox, and the files in your chats, are all here.`}
+        description={`Find saved files and attachments from your chats with ${agentName} in Uploads.`}
       />
     </div>
   );
@@ -1240,7 +1283,7 @@ function FilesUnavailable({ agentId }: { agentId: string }) {
         description="It may have been deleted or moved, or you can't open it."
       >
         <Button variant="outline" className="max-lg:h-11" render={<Link href={filesPath(agentId)} />}>
-          Back to Files
+          Back to Docs
         </Button>
       </EmptyState>
     </div>

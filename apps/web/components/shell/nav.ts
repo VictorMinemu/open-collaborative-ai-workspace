@@ -1,7 +1,6 @@
 import type { MeResponse, Permission } from "@ocw/contracts";
 import {
   Bot,
-  BotMessageSquare,
   Hand,
   LayoutGrid,
   type LucideIcon,
@@ -10,7 +9,8 @@ import {
   NotebookText,
   Puzzle,
   Settings,
-  SquareTerminal,
+  Sparkles,
+  Terminal,
   UsersRound,
   Wallet,
 } from "lucide-react";
@@ -58,19 +58,19 @@ export const NAV_ITEMS: readonly NavItem[] = [
   {
     id: "agent",
     primary: true,
-    label: "Agent",
+    label: "My Alter",
     href: "/agent",
-    icon: BotMessageSquare,
+    icon: Sparkles,
     badge: "agentUnreadChats",
     dot: "agentNeedsYou",
   },
-  { id: "chat", primary: true, label: "Chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
+  { id: "chat", primary: true, label: "Team chat", href: "/chat", icon: MessagesSquare, also: ["/share/ai"] },
   {
     id: "work-zone",
     primary: true,
     label: "Work Zone",
     href: "/work-zone",
-    icon: SquareTerminal,
+    icon: Terminal,
     permission: "work_session.read",
   },
   {
@@ -94,7 +94,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: MessageSquareLock,
     anyOf: ["messaging.assign", "messaging.read"],
   },
-  { id: "bots", label: "Bots", href: "/bots", icon: Bot, permission: "bot.read" },
+  { id: "bots", label: "Specialists", href: "/bots", icon: Bot, permission: "bot.read" },
   {
     id: "memory",
     label: "Memory",
@@ -105,7 +105,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     id: "approvals",
-    label: "Approvals",
+    label: "Action reviews",
     href: "/approvals",
     icon: Hand,
     permission: "bot.read",

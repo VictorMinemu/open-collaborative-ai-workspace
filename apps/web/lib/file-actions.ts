@@ -207,7 +207,7 @@ function reviewRefusal(item: FileItem): FileReasonKey | null {
   return null;
 }
 
-/** Why Save to Files can't run on a chat attachment, or null (Saved and Memory never offer it). */
+/** Why Save to Docs can't run on a chat attachment, or null (Saved and Memory never offer it). */
 function saveRefusal(item: FileItem, ctx: FileHostContext): FileReasonKey | null {
   if (item.deleted) return "deleted";
   if (item.locator.root === "sandbox") return "saveSandbox";
@@ -233,7 +233,7 @@ function sendRefusal(item: FileItem): FileReasonKey | null {
 
 /**
  * The actions this file offers here, in D-21's order (Open, Open in panel, Open in window, Go to message | Download,
- * Ask about this, Save to Files, Save to memory…, Send to a chat…, Copy path | Mark as reviewed, Rename…, Move…,
+ * Ask about this, Save to Docs, Save to memory…, Send to a chat…, Copy path | Mark as reviewed, Rename…, Move…,
  * Delete…). Hidden actions
  * are absent (§ 11.2); disabled ones carry their reason (§ 11.3). Download, Open, Open in panel and Open in window are
  * never disabled. Memory offers no person proposals (D-28).

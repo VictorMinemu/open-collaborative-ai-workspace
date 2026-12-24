@@ -557,7 +557,7 @@ test.describe("import journeys", () => {
       // The result links the chat by its id alone (`/agent/c/<chatId>`); the agent page resolves its bot.
       await expect(page).toHaveURL(new RegExp(`/agent/(?:${w.nova.id}/)?c/${chatId}$`), WAIT);
       await expect(page.getByTestId("agent-chat-title")).toHaveText("Import from ChatGPT");
-      await expect(page.getByTestId("agent-chat-emoji")).toContainText("📥");
+      await expect(page.getByTestId("agent-chat-emoji").locator('[data-chat-icon="inbox"]')).toBeVisible();
       const summary = cardIn(page, "generic").filter({ hasText: "Imported from ChatGPT" });
       await expect(summary).toBeVisible(WAIT);
       await expect(summary).toContainText("Imported");

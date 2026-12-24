@@ -299,7 +299,7 @@ test("independent grants, folder editors, live search and immediate withdrawal",
       async () => {
         await expect(warm.getByTestId("file-viewer")).toHaveCount(0);
         await expect(warm.getByText(original)).toHaveCount(0);
-        const recovery = warm.getByRole("link", { name: "Back to Files", exact: true });
+        const recovery = warm.getByRole("link", { name: "Back to Docs", exact: true });
         await expect(recovery).toHaveCount(1);
         await expect(recovery).toBeFocused();
         await expect(recovery).toHaveAttribute("href", "/agent/files/shared");

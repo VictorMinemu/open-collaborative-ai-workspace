@@ -68,6 +68,7 @@ import {
   useDecideApproval,
   useReviewUpdates,
 } from "@/lib/approval-queries";
+import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { sessionHref } from "@/lib/work-zone-routes";
@@ -79,6 +80,7 @@ import { ApprovalOutcomeReport } from "./approval-permissions";
 import { DelegatedChangeActions, DelegatedChangeView } from "./delegated-change";
 import { LookupReview } from "./lookup-review";
 import { matchesPrivateReview, QuorumProgress, type ReviewPointer } from "./quorum-progress";
+import { ReviseEmail } from "./revise-email";
 import { browserNotUsedText, shortToolName, ToolCallView, waitingFor } from "./tool-call-view";
 import {
   type DeviceStateKind,
@@ -462,7 +464,7 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
   if (detail.view.type === "tool_call") {
     return (
       <ToolCallReview
-        key={detail.id}
+        key={detail.id + detail.actionHash}
         detail={detail}
         view={detail.view}
         stacked={stacked}
@@ -1268,6 +1270,8 @@ function ToolCallReview({
   const bot = view.agent.displayName;
   const canDecide = detail.viewerCan.includes("decide");
   const folder = useFolderReview(detail, view, me);
+  const router = useRouter();
+  const draft = status === "pending" && canDecide && !notice ? emailDraft(view, me) : null;
 
   // A decision made elsewhere (the card, another tab, another approver) arrives live: say so politely.
   const lastStatus = useRef(status);
@@ -1292,7 +1296,13 @@ function ToolCallReview({
     return () => window.clearTimeout(t);
   }, [deadline, refetch]);
 
-  const confirm = async (outcome: "approved" | "denied", note: string, scope: ApprovalScope) => {
+  const confirm = async (
+    outcome: "approved" | "denied",
+    note: string,
+    scope: ApprovalScope,
+    revision?: string,
+  ) => {
+    if (revision && (!draft || outcome !== "denied")) return;
     if (outcome === "approved" && folder.blocked) {
       setAsking(null);
       return;
@@ -1317,6 +1327,11 @@ function ToolCallReview({
       if (result.status === "denied") toast(said);
       else toast.success(said);
       announce(said);
+      if (draft && revision && result.status === "denied") {
+        leaveRevision(draft, revision);
+        router.push(draft.route);
+        return;
+      }
       await refetch();
       window.setTimeout(() => headingRef.current?.focus(), 0);
     } catch (err) {
@@ -1376,6 +1391,20 @@ function ToolCallReview({
         {detail.subagent ? <p className="text-sm font-medium">Requested by {detail.subagent.name}</p> : null}
         <ApprovalPrediction shadow={detail.shadow} />
         <ToolCallView
+          revision={
+            draft
+              ? {
+                  draft,
+                  action: (
+                    <ReviseEmail
+                      draft={draft}
+                      busy={decide.isPending}
+                      onRevise={(text) => void confirm("denied", "", "once", text)}
+                    />
+                  ),
+                }
+              : null
+          }
           folderReview={folder.content}
           view={view}
           meId={me}

@@ -357,14 +357,28 @@ test("a bot acknowledges the current message and sees a thumb only on the next h
       emoji: "👀",
     });
     expect(reaction.body).toEqual({ ok: true });
-    const seen = messageRow(page, turn.message.id).locator('[data-testid="reaction-chip"][data-emoji="👀"]');
-    await expect(seen).toBeVisible();
+    await expect(messageRow(page, turn.message.id).getByTestId("agent-acknowledged")).toBeVisible();
     const reply = await cell.reply(turn, "The notes are ready.");
     await cell.turnDone(turn, "replied");
-    const actions = await openMessageActions(page, reply.messageId, project);
-    await actions.locator('[data-testid="quick-reaction"][data-emoji="👍"]').click();
-    const thumb = messageRow(page, reply.messageId).locator('[data-testid="reaction-chip"][data-emoji="👍"]');
-    await expect(thumb).toBeVisible();
+    const feedback = async () => {
+      const actions = await openMessageActions(page, reply.messageId, project);
+      await expect(actions.getByTestId("quick-reaction")).toHaveCount(0);
+      await expect(actions.getByTestId("add-reaction")).toHaveCount(0);
+      if (project === "mobile") return actions.getByTestId("response-helpful");
+      await actions.getByTestId("message-more").click();
+      return page.getByTestId("message-menu").getByTestId("response-helpful");
+    };
+    const toggle = async (label: string) => {
+      const button = await feedback();
+      await expect(button).toHaveText(label);
+      const response = page.waitForResponse((res) =>
+        res.url().includes(`/messages/${reply.messageId}/reactions`),
+      );
+      await button.click();
+      expect((await response).ok()).toBeTruthy();
+    };
+    await toggle("Helpful");
+    await expect(messageRow(page, reply.messageId).getByTestId("reaction-bar")).toHaveCount(0);
     await captureReview(page, `approval-signals-${project === "desktop" ? 1440 : 390}`);
     const next = await send("What comes next?");
     expect(next.reactionSignals).toEqual([
@@ -377,8 +391,7 @@ test("a bot acknowledges the current message and sees a thumb only on the next h
     ).toHaveLength(2);
     await cell.reply(next, "The next step is ready.");
     await cell.turnDone(next, "replied");
-    await thumb.click();
-    await expect(thumb).toHaveCount(0);
+    await toggle("Remove “Helpful” feedback");
     const last = await send("Check again.");
     expect(last.reactionSignals).toBeUndefined();
     await cell.reply(last, "Checked.");

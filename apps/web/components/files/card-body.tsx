@@ -35,7 +35,7 @@ import { FileViewer } from "./file-viewer";
 import { MarkdownBody } from "./markdown-body";
 
 const labels = {
-  automation: "Open in Scheduled",
+  automation: "Open in Jobs",
   connector: "Open connector page",
   "skill-card": "Open skill",
 };
@@ -235,7 +235,7 @@ export function EmptyCardRoot({ root, agentId, name }: { root: CardRoot; agentId
     automation: [
       "Nothing scheduled",
       "Ask " + name + " to remind you of something or to run a task on a schedule.",
-      "Open Scheduled",
+      "Open Jobs",
       scheduledPath(agentId),
     ],
     connector: [
@@ -361,7 +361,7 @@ export function CardBody({
           </Button>
         ) : null}
         <Button className="max-lg:min-h-11" variant="link" onClick={close}>
-          Back to Files
+          Back to Docs
         </Button>
       </div>
     );

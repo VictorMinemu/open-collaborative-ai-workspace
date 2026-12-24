@@ -127,7 +127,7 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Pin to top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       unread ? "Mark as read" : "Mark as unread",
       "Archive",
     ]);
@@ -164,7 +164,7 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await page.getByTestId("agent-row-rename").click();
     const input = second.getByTestId("agent-chat-row-title-input");
     await expect(input).toBeFocused();
-    await expect(second).toContainText("📝");
+    await expect(second.locator('[data-chat-icon="memo"]')).toBeVisible();
     await expect(second.getByRole("link")).toHaveCount(0);
     await input.fill("Supplier contract v2");
     await input.press("Enter");
@@ -179,7 +179,7 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(second).toContainText("Supplier contract v2");
     await expect(second).not.toContainText("Not this");
 
-    // ---- Change emoji: the picker opens under the row's emoji, on the current one; a pick shows at once
+    // ---- Change icon: the picker opens under the row's emoji, on the current one; a pick shows at once
     await openRowMenu(second);
     await page.getByTestId("agent-row-emoji").click();
     const picker = page.getByTestId("agent-emoji-picker");
@@ -196,17 +196,17 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await page.keyboard.press("Escape");
     await expect(picker).toBeHidden();
     await expect(button).toBeFocused();
-    await expect(second).toContainText("📝");
+    await expect(second.locator('[data-chat-icon="memo"]')).toBeVisible();
     await openRowMenu(second);
     await page.getByTestId("agent-row-emoji").click();
     await option("rocket").click();
     await expect(picker).toBeHidden();
-    await expect(second).toContainText("🚀");
+    await expect(second.locator('[data-chat-icon="rocket"]')).toBeVisible();
 
     // ---- Both survive a reload
     await page.reload();
     await expect(second).toContainText("Supplier contract v2");
-    await expect(second).toContainText("🚀");
+    await expect(second.locator('[data-chat-icon="rocket"]')).toBeVisible();
     await expect(second).toHaveAttribute("data-pinned", "true");
 
     // ---- Archive the open chat from its row: the newest other chat opens; Undo brings it back
@@ -266,14 +266,14 @@ test("on a phone the button is always there at 44 px and a long press opens the 
     await page.waitForTimeout(300);
     await expect(page).toHaveURL(listUrl);
 
-    // ---- Change emoji from the sheet: the picker is a sheet too; a tap picks
+    // ---- Change icon from the sheet: the picker is a sheet too; a tap picks
     await expect(page.getByTestId("agent-row-emoji")).toBeVisible();
     await page.getByTestId("agent-row-emoji").click();
     const picker = page.getByTestId("agent-emoji-picker");
-    await expect(picker.getByRole("heading", { name: "Choose an emoji" })).toBeVisible();
+    await expect(picker.getByRole("heading", { name: "Choose an icon" })).toBeVisible();
     await picker.getByRole("option", { name: "Rocket" }).click();
     await expect(picker).toBeHidden();
-    await expect(second).toContainText("🚀");
+    await expect(second.locator('[data-chat-icon="rocket"]')).toBeVisible();
 
     // ---- Rename from the button's sheet, in place
     await button.click();

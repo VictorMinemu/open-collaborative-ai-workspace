@@ -8,7 +8,7 @@ import { ADMIN } from "./env";
  * chat in place (Escape cancels, the title persists), picks its emoji from the closed grid with the keyboard (focus
  * starts on the current emoji, arrows by 1 and 6, Home/End, Enter picks and returns focus to the tile, Escape changes
  * nothing), pins it from the chat menu, opens the picker from the menu, and archives it: the chat moves away, the toast
- * offers Undo, and Undo brings it back. On a phone the picker is a bottom sheet titled "Choose an emoji" with 44 px
+ * offers Undo, and Undo brings it back. On a phone the picker is a bottom sheet titled "Choose an icon" with 44 px
  * options. No messages are needed: the agent's first chat (its DM) has the same menu.
  */
 
@@ -68,11 +68,11 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await expect(title).toHaveText("Supplier contract");
 
     // ---- The emoji grid with the keyboard
-    await expect(tile).toHaveAccessibleName("Change emoji");
+    await expect(tile).toHaveAccessibleName("Change icon");
     await tile.click();
     const picker = page.getByTestId("agent-emoji-picker");
     await expect(picker).toBeVisible();
-    await expect(picker.getByRole("listbox", { name: "Emoji" })).toBeVisible();
+    await expect(picker.getByRole("listbox", { name: "Chat icon" })).toBeVisible();
     // 07.26 (D-52): the import chat's 📥 joined the grid as its last choice (25).
     await expect(picker.getByRole("option")).toHaveCount(25);
     const option = (key: string) => picker.locator(`[data-testid="agent-emoji-option"][data-key="${key}"]`);
@@ -81,6 +81,8 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await page.keyboard.press("ArrowRight");
     await expect(option("sparkles")).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(option("bell")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
     await expect(option("rocket")).toBeFocused();
     await page.keyboard.press("End");
     // 07.26 (D-52): End reaches the last choice, the import chat's 📥 (it was 🎨 before 07.26).
@@ -94,19 +96,21 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await tile.click();
     await expect(option("chat")).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(option("laptop")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
     await expect(option("bell")).toBeFocused();
     await page.keyboard.press("ArrowRight");
     await expect(option("rocket")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(picker).toBeHidden();
-    await expect(tile).toHaveText("🚀");
+    await expect(tile.locator('[data-chat-icon="rocket"]')).toBeVisible();
     await expect(tile).toBeFocused();
-    await expect(row).toContainText("🚀");
+    await expect(row.locator('[data-chat-icon="rocket"]')).toBeVisible();
 
     // ---- Both survive a reload (the owner's choice is stored)
     await page.reload();
     await expect(title).toHaveText("Supplier contract");
-    await expect(tile).toHaveText("🚀");
+    await expect(tile.locator('[data-chat-icon="rocket"]')).toBeVisible();
 
     // ---- The chat menu: the contract's items in order; Pin to top
     const menuButton = page.getByTestId("agent-chat-menu-button");
@@ -116,7 +120,7 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Pin to top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
@@ -129,7 +133,7 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await menuButton.click();
     await expect(page.getByTestId("agent-chat-pin")).toHaveText("Unpin from top");
 
-    // ---- Change emoji from the menu opens the picker on the current emoji
+    // ---- Change icon from the menu opens the picker on the current emoji
     await page.getByTestId("agent-chat-emoji-item").click();
     await expect(picker).toBeVisible();
     await expect(option("rocket")).toBeFocused();
@@ -169,7 +173,7 @@ test("on a phone the picker is a bottom sheet with 44 px options, and a tap pick
     await tile.click();
     const picker = page.getByTestId("agent-emoji-picker");
     await expect(picker).toBeVisible();
-    await expect(picker.getByRole("heading", { name: "Choose an emoji" })).toBeVisible();
+    await expect(picker.getByRole("heading", { name: "Choose an icon" })).toBeVisible();
     for (const box of await Promise.all(
       (await picker.getByRole("option").all()).map((o) => o.boundingBox()),
     )) {
@@ -178,7 +182,7 @@ test("on a phone the picker is a bottom sheet with 44 px options, and a tap pick
     }
     await picker.getByRole("option", { name: "Rocket" }).click();
     await expect(picker).toBeHidden();
-    await expect(tile).toHaveText("🚀");
+    await expect(tile.locator('[data-chat-icon="rocket"]')).toBeVisible();
 
     // The chat menu is a sheet titled with the chat.
     await page.getByTestId("agent-chat-menu-button").click();

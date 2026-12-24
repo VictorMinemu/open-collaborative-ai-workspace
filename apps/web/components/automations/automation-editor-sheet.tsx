@@ -515,8 +515,7 @@ export type EditorSection =
 
 /**
  * Which sections the editor shows (07.24 D-16, D-17, D-34, UI-SPEC § 8.1, § 8.2): Action first for a personal agent
- * only (a reminder is a per-person notice); a reminder then shows Basics, When and "Only you get this reminder, in
- * Notices." and hides Deliver to, For each new item, When it needs people, Runs as and Limits. Before a date replaces
+ * only (a reminder is a per-person notice); a reminder then shows Basics, When and "Only you get this reminder." and hides Deliver to, For each new item, When it needs people, Runs as and Limits. Before a date replaces
  * Deliver to with one line (`boardDateLineOf`) and opens nothing per item (its cards are the items). Model (D-15,
  * D-24) follows Deliver to only while the server offers it (`modelPerAutomation`) and only where the API takes a model:
  * a personal agent's scheduled run into its chats (a new chat each run; 400 `model_needs_new_chat` anywhere else, so
@@ -1612,7 +1611,7 @@ export function AutomationEditorSheet({
 
                 {has("reminder_line") ? (
                   <p className="text-[13px] text-muted-foreground" data-testid="automation-reminder-line">
-                    Only you get this reminder, in Notices.
+                    Only you get this reminder.
                   </p>
                 ) : null}
 

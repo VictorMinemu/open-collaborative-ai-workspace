@@ -1,6 +1,6 @@
 # Agent-first operations · local verification
 
-Work on 2026-12-24 used the local branch `feat/agent-first-processes` from `278b6801f` on `origin/staging`. The six plans extend the [PRD](../../docs/prd/PRD.md) in section 116. [ADR 0119](../../docs/adr/0119-agent-first-coordination.md) identifies the authority boundary and rollout order.
+Work on 2026-12-24 used the local branch `feat/agent-first-processes` from `278b6801f` on `origin/staging`. The branch subsequently integrated the My Alter navigation changes from staging at `cc86c4578`. My Alter opens first, with Team chat directly after it. The six plans extend the [PRD](../../docs/prd/PRD.md) in section 116. [ADR 0119](../../docs/adr/0119-agent-first-coordination.md) identifies the authority boundary and rollout order.
 
 ## What to reproduce
 

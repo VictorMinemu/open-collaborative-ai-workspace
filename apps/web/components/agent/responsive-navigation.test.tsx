@@ -54,7 +54,7 @@ it("keeps the active page heading and safe Back control reachable at enlarged te
 it("keeps a pending return through a cancelled layout pass without restoring it on another login or over a new action", () => {
   const memory = createListReturn();
   const here = "org/user/sam";
-  const target = { target: "agent-entry-notices", scrollTop: 74, offset: 44 };
+  const target = { target: "agent-entry-scheduled", scrollTop: 74, offset: 44 };
   memory.remember(here, target);
   expect(memory.peek(here)).toEqual(target);
   expect(memory.peek(here)).toEqual(target);

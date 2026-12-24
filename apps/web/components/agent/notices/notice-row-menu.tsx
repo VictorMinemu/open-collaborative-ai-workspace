@@ -24,7 +24,7 @@ export function muteReasonOf(kind: NoticeKind): string | null {
     case "system.setup_token_expiring":
       return "Security notices can't be muted.";
     case "reminder":
-      return "You set this reminder. Cancel it in Scheduled instead.";
+      return "You set this reminder. Cancel it in Tools → Jobs instead.";
     case "digest.daily":
       return "Turn the daily summary off in Notice settings.";
     default:

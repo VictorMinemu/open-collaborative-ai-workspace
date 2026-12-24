@@ -126,7 +126,7 @@ describe("the chat menu's items (one shared set)", () => {
     expect(items.map((i) => i.label)).toEqual([
       "Pin to top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as unread",
       "Archive",
       "Agent settings",
@@ -172,7 +172,7 @@ describe("the chat menu's items (one shared set)", () => {
     expect(items.map((i) => i.label)).toEqual([
       "Unpin from top",
       "Rename",
-      "Change emoji",
+      "Change icon",
       "Mark as read",
       "Unarchive",
     ]);
@@ -287,12 +287,12 @@ describe("the menu's actions", () => {
     expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't restore the chat");
   });
 
-  it("the emoji saves the key; a refusal toasts Couldn't change the emoji", async () => {
+  it("the emoji saves the key; a refusal toasts Couldn't change the icon", async () => {
     const d = deps();
     await agentChatActions(chat(), d).setEmoji("rocket");
     expect(d.update).toHaveBeenCalledExactlyOnceWith({ emoji: "rocket" });
     await agentChatActions(chat(), deps({ update: refused() })).setEmoji("rocket");
-    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't change the emoji");
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Couldn't change the icon");
   });
 
   it("rename saves the title (the field toasts its own refusal)", async () => {
@@ -339,15 +339,15 @@ describe("where archiving the open chat goes", () => {
 // ---------------------------------------------------------------- the header (§ 5.1)
 
 describe("AgentChatHeader", () => {
-  it("the title is a Rename button inside the h1, the tile a Change emoji button, then Chat options", () => {
+  it("the title is a Rename button inside the h1, the tile a Change icon button, then Chat options", () => {
     const html = wrap(<AgentChatHeader agent={AGENT} chat={chat()} backHref={null} />);
     expect(html).toMatch(/<h1\b[^>]*>\s*<button\b[^>]*data-testid="agent-chat-title"/);
     expect(html).toMatch(
       /<button\b[^>]*title="Rename"[^>]*data-testid="agent-chat-title"|data-testid="agent-chat-title"[^>]*title="Rename"/,
     );
     expect(html).toContain("Q1 launch plan");
-    expect(html).toMatch(/<button\b[^>]*aria-label="Change emoji"[^>]*data-testid="agent-chat-emoji"/);
-    expect(html).toContain("🎯");
+    expect(html).toMatch(/<button\b[^>]*aria-label="Change icon"[^>]*data-testid="agent-chat-emoji"/);
+    expect(html).toContain('data-chat-icon="target"');
     expect(html).toContain("var(--agent-violet-soft");
     expect(html).toMatch(/<button\b[^>]*aria-label="Chat options"[^>]*data-testid="agent-chat-menu-button"/);
     expect(html.indexOf("agent-chat-emoji")).toBeLessThan(html.indexOf("agent-chat-title"));
@@ -382,7 +382,7 @@ describe("AgentChatHeader", () => {
     const html = wrap(<AgentChatHeader agent={AGENT} chat={null} backHref={null} />);
     expect(html).toContain("New chat");
     expect(html).not.toMatch(/<button\b[^>]*data-testid="agent-chat-title"/);
-    expect(html).not.toContain("Change emoji");
+    expect(html).not.toContain("Change icon");
     expect(html).not.toContain("agent-chat-menu-button");
   });
 });

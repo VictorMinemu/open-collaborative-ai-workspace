@@ -1,5 +1,5 @@
 import type { MeResponse, Permission } from "@ocw/contracts";
-import { BotMessageSquare, Puzzle } from "lucide-react";
+import { Puzzle, Sparkles } from "lucide-react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -76,13 +76,28 @@ describe("NAV_ITEMS", () => {
 
 /** 07.23 D-01, R1, U-9: the Agent entry, its visibility from `/me` on first paint and its unread badge. */
 describe("the Agent entry", () => {
+  it("distinguishes team conversations, personal assistance, specialists and action reviews", () => {
+    for (const [id, label] of [
+      ["chat", "Team chat"],
+      ["agent", "My Alter"],
+      ["bots", "Specialists"],
+      ["approvals", "Action reviews"],
+    ]) {
+      expect(NAV_ITEMS.find((item) => item.id === id)?.label).toBe(label);
+    }
+  });
   const agent = NAV_ITEMS.find((i) => i.id === "agent");
   if (!agent) throw new Error("agent entry missing");
   const me = (personalAgents?: MeResponse["personalAgents"]) => ({ personalAgents }) as MeResponse;
 
-  it("links to /agent with the BotMessageSquare icon and the unread-chats badge, for every role", () => {
-    expect(agent).toMatchObject({ id: "agent", label: "Agent", href: "/agent", badge: "agentUnreadChats" });
-    expect(agent.icon).toBe(BotMessageSquare);
+  it("links to /agent with the Sparkles icon and the unread-chats badge, for every role", () => {
+    expect(agent).toMatchObject({
+      id: "agent",
+      label: "My Alter",
+      href: "/agent",
+      badge: "agentUnreadChats",
+    });
+    expect(agent.icon).toBe(Sparkles);
     expect(agent.permission).toBeUndefined();
     expect(agent.secondary).toBeUndefined();
   });
@@ -156,20 +171,20 @@ describe("the Agent entry › waiting for you", () => {
     expect(out).toContain("bg-amber-600");
     expect(out).toContain("dark:bg-amber-400");
     expect(out).toMatch(/data-testid="nav-agent-count"[^>]*>3</);
-    expect(linkOf(out)).toContain('aria-label="Agent, 3 unread chats, 2 waiting for you"');
+    expect(linkOf(out)).toContain('aria-label="My Alter, 3 unread chats, 2 waiting for you"');
   });
 
   it("shows no dot with nothing waiting, and the name is the unread one", () => {
     const out = view({ count: 3, waiting: 0 });
     expect(out).not.toContain("nav-agent-needs-you");
-    expect(linkOf(out)).toContain('aria-label="Agent, 3 unread chats"');
+    expect(linkOf(out)).toContain('aria-label="My Alter, 3 unread chats"');
   });
 
   it("names the waiting items alone when nothing is unread, with no count badge", () => {
     const out = view({ count: 0, waiting: 1 });
     expect(out).toContain('data-testid="nav-agent-needs-you"');
     expect(out).not.toContain("nav-agent-count");
-    expect(linkOf(out)).toContain('aria-label="Agent, 1 waiting for you"');
+    expect(linkOf(out)).toContain('aria-label="My Alter, 1 waiting for you"');
   });
 
   it("keeps the dot on the collapsed rail, below the count when both show", () => {
@@ -177,11 +192,11 @@ describe("the Agent entry › waiting for you", () => {
       html.match(/<span [^>]*data-testid="nav-agent-needs-you"[^>]*>/)?.[0] ?? "";
     const alone = view({ count: 0, waiting: 2, collapsed: true });
     expect(dotOf(alone)).toContain("-top-0.5");
-    expect(linkOf(alone)).toContain('aria-label="Agent, 2 waiting for you"');
+    expect(linkOf(alone)).toContain('aria-label="My Alter, 2 waiting for you"');
     const both = view({ count: 3, waiting: 2, collapsed: true });
     expect(dotOf(both)).toContain("-bottom-0.5");
     expect(both).toContain('data-testid="nav-agent-count"');
-    expect(linkOf(both)).toContain('aria-label="Agent, 3 unread chats, 2 waiting for you"');
+    expect(linkOf(both)).toContain('aria-label="My Alter, 3 unread chats, 2 waiting for you"');
     expect(dotOf(view({ count: 3, waiting: 2 }))).toContain("-top-0.5");
   });
 

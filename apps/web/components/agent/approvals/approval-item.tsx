@@ -2,6 +2,7 @@
 
 import {
   type ApprovalSummary,
+  ASK_LIMITS,
   advancedInboxMeta,
   connectLanguage,
   connectText,
@@ -11,12 +12,15 @@ import {
 
 import {
   ArrowUpRight,
+  ChevronRight,
   FolderPlus,
   FolderSync,
   Globe,
   Hand,
   IdCard,
   type LucideIcon,
+  Mail,
+  MailOpen,
   MessageCircleQuestionMark,
   NotebookPen,
   Package,
@@ -38,7 +42,8 @@ import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { QuestionCard } from "@/components/chat/question-card";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Badge } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { useApproval } from "@/lib/approval-queries";
@@ -51,6 +56,7 @@ import {
   type ItemDecisionResult,
   ItemOutcome,
   type ItemOutcomeKind,
+  itemOpenHref,
   OUTCOME_WORDS,
 } from "./approval-item-decision";
 
@@ -114,7 +120,13 @@ export function itemAge(iso: string, now: number): string {
 const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /** A question was posted `expiryDays` before it expires (D-11); the view carries only its expiry. */
-const QUESTION_LIFETIME_MS = 7 * DAY;
+const QUESTION_LIFETIME_MS = ASK_LIMITS.expiryDays * DAY;
+
+export function itemCreatedAt(item: InboxItem): string {
+  if (item.type === "connection_request") return item.request.openedAt;
+  if (item.type === "approval") return item.approval.createdAt;
+  return new Date(Date.parse(item.question.expiresAt) - QUESTION_LIFETIME_MS).toISOString();
+}
 
 /** The facts every item shows, from either kind of entry. */
 function itemFacts(item: InboxItem) {
@@ -127,7 +139,7 @@ function itemFacts(item: InboxItem) {
       context: advancedInboxMeta(language(), request),
       person: null,
       agent: null,
-      createdAt: request.openedAt,
+      createdAt: itemCreatedAt(item),
       expiresAt: request.expiresAt,
       chips: [],
     };
@@ -141,7 +153,7 @@ function itemFacts(item: InboxItem) {
       context: null,
       person: null,
       agent: { id: item.agent.id, name: item.agent.name, color: item.agent.color },
-      createdAt: new Date(new Date(q.expiresAt).getTime() - QUESTION_LIFETIME_MS).toISOString(),
+      createdAt: itemCreatedAt(item),
       expiresAt: q.expiresAt,
       chips: [] as NonNullable<NonNullable<ApprovalSummary["headline"]>["chips"]>,
     };
@@ -160,7 +172,7 @@ function itemFacts(item: InboxItem) {
     person: a.kind === "work_connector.call" ? a.requestedBy.displayName : null,
     agent:
       a.requestedBy.agentId && agentName ? { id: a.requestedBy.agentId, name: agentName, color: null } : null,
-    createdAt: a.createdAt,
+    createdAt: itemCreatedAt(item),
     expiresAt: a.expiresAt,
     chips: h?.chips ?? [],
   };
@@ -255,7 +267,11 @@ export function ApprovalItem({
   onActive,
   onReview,
   leaving = false,
+  read,
+  onToggleRead,
 }: {
+  read?: boolean | undefined;
+  onToggleRead?: (() => void) | undefined;
   item: InboxItem;
   onLeave: (id: string) => void;
   announce: (text: string) => void;
@@ -277,6 +293,8 @@ export function ApprovalItem({
   const color =
     facts.agent?.color ?? personal.data?.bots.find((b) => b.id === facts.agent?.id)?.color ?? null;
   const minutes = expiringMinutes(facts.expiresAt, now);
+  const readLabel = read ? "Mark as unread" : "Mark as read";
+  const ReadIcon = read ? MailOpen : Mail;
   const titleId = `${facts.id}-title`;
   const pointer = item.pointer;
   // Phones put the decisions first, in the DOM too (focus follows what is seen; never CSS `order`).
@@ -364,9 +382,10 @@ export function ApprovalItem({
         data-id={facts.id}
         data-kind={facts.kind}
         data-type={item.type}
-        className="grid gap-3 rounded-lg border bg-card p-4 shadow-xs"
+        className="grid min-w-0 grid-cols-1 gap-2.5 rounded-xl border bg-card px-3 py-3 sm:px-4"
+        data-read={read}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground text-xs">
           {facts.agent ? (
             <span className="flex min-w-0 items-center gap-1.5">
               <PrincipalAvatar kind="agent" name={facts.agent.name} className="size-5" />
@@ -389,7 +408,7 @@ export function ApprovalItem({
               {whereText(pointer.where)}
             </span>
           ) : null}
-          <span className="ml-auto shrink-0 tabular-nums">
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 tabular-nums">
             {minutes !== null ? (
               <span className="text-amber-800 dark:text-amber-300">Expires in {minutes} min</span>
             ) : (
@@ -397,6 +416,21 @@ export function ApprovalItem({
                 {itemAge(facts.createdAt, now)}
               </time>
             )}
+            {onToggleRead ? (
+              <Tooltip content={readLabel}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  data-testid="approval-item-read"
+                  aria-label={readLabel}
+                  aria-describedby={titleId}
+                  className={cn("-my-1 -mr-1 max-lg:size-11", !read && "text-primary")}
+                  onClick={onToggleRead}
+                >
+                  <ReadIcon className="size-4" aria-hidden />
+                </Button>
+              </Tooltip>
+            ) : null}
           </span>
         </div>
 
@@ -415,9 +449,30 @@ export function ApprovalItem({
             onSettled={() => onLeave(facts.id)}
           />
         ) : (
-          <div className="grid gap-1">
-            <h2 id={titleId} className="line-clamp-2 break-words font-semibold text-[14px] leading-5">
-              {item.type === "question" ? <UntrustedText text={facts.title} /> : facts.title}
+          <div className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
+            <h2 id={titleId} className="font-semibold text-[15px] leading-5 tracking-tight">
+              {item.type === "approval" &&
+              item.approval.kind === "tool.call" &&
+              pointer &&
+              item.decision === "inline" &&
+              !item.approval.quorum &&
+              !outcome ? (
+                <Link
+                  href={itemOpenHref(item)}
+                  data-testid="approval-title-link"
+                  className="flex min-h-7 items-center justify-between gap-2 rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="min-w-0">
+                    <span className="sr-only">Review </span>
+                    {facts.title}
+                  </span>
+                  <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              ) : item.type === "question" ? (
+                <UntrustedText text={facts.title} />
+              ) : (
+                facts.title
+              )}
             </h2>
             {facts.context ? <p className="text-[13px] text-muted-foreground">{facts.context}</p> : null}
           </div>
@@ -427,11 +482,11 @@ export function ApprovalItem({
         <ItemChips chips={facts.chips} approvalId={item.type === "approval" ? item.approval.id : null} />
 
         {settled && outcome ? (
-          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <ItemOutcome ref={outcomeRef} outcome={outcome} id={facts.id} />
           </div>
         ) : goToMessage || decisions ? (
-          <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {desktop ? goToMessage : null}
             {decisions}
             {desktop ? null : goToMessage}

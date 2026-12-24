@@ -13,7 +13,7 @@ import { cardFileItem, cardHostContext, FileCard } from "./file-card";
 /**
  * The chat file card (07.17.1.1 WR-06; 07.25-31, D-05, D-21, D-42; UI-SPEC § 9.4, § 10.1, § 11.3). Static markup in
  * node: the card with a chat host has the Open button, the ⋯ menu and the unchanged Download link in that order; the
- * menu offers Save to Files and refuses the change actions with "Part of a message."; a bot's file is the same card;
+ * menu offers Save to Docs and refuses the change actions with "Part of a message."; a bot's file is the same card;
  * a question shows the file it is about above its text. The menu itself is plan 22's (mocked here to its trigger); real
  * focus, the dialog and the search are the e2e's (`file-viewers.spec`).
  */
@@ -136,7 +136,7 @@ describe("FileCard in a chat that hosts the viewer (07.25-31, D-42, UI-SPEC § 1
     expect(classes).toContain("max-lg:size-11");
   });
 
-  it("the card menu offers Save to Files", () => {
+  it("the card menu offers Save to Docs", () => {
     const actions = fileActions(
       cardFileItem(README),
       cardHostContext({ conversationId: CONV, canPost: true }),

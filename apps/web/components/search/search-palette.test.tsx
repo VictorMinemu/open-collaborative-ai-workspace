@@ -113,7 +113,7 @@ describe("⌘K: Agent chats (UI-SPEC § 9.3)", () => {
     const row = out.slice(section);
     expect(row).toContain('role="option"');
     expect(row).toContain('data-kind="agent_chat"');
-    expect(row).toContain("📅");
+    expect(row).toContain('data-chat-icon="calendar"');
     expect(row).toContain("Acme 1");
     expect(row).toContain(`Nova · ${rowTime(T, NOW).short}<`);
     expect(row).not.toContain("Archived");

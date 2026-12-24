@@ -364,7 +364,7 @@ describe("FilesTree markup", () => {
       />,
     );
     expect(html).toContain('role="tree"');
-    expect(html).toContain('aria-label="Files of Nova"');
+    expect(html).toContain('aria-label="Docs for Nova"');
     expect(html).toContain('data-testid="files-tree"');
     const rows = html.match(/<div[^>]*data-testid="files-tree-row"[^>]*>/gu) ?? [];
     expect(rows.length).toBeGreaterThan(1);
@@ -573,7 +573,7 @@ describe("FilesLevelList", () => {
     expect(html).toContain('data-testid="files-level"');
     expect(html).toContain('<ul aria-label="Sandbox"');
     expect(html).toContain('data-testid="files-level-row"');
-    expect(html).toContain('aria-label="Back to Files"');
+    expect(html).toContain('aria-label="Back to Docs"');
     const reports = renderToStaticMarkup(
       <FilesLevelList level={filesLevel(m, "sandbox:reports/")} onOpen={noop} onBack={noop} />,
     );

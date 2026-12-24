@@ -27,7 +27,7 @@ it("offers three independent reviews and leaves all off while the interview runs
   const out = render(data.items);
   for (const { name } of ROUTINE_TEMPLATES) expect(out).toContain(`Review ${name}`);
   expect(out.match(/>Off</g)).toHaveLength(3);
-  expect(out).toContain("You can choose these later in Scheduled.");
+  expect(out).toContain("You can choose these later in Tools → Jobs.");
   expect(out).not.toMatch(/checked|Create routine|Enable all|Confirm profile/);
 });
 it("keeps a focus target for each saved routine when a refresh removes its review button", () => {
