@@ -42,7 +42,7 @@ import {
   isApprovableTool,
   isConnectorLogicalTool,
   isDangerousToolName,
-  isPrivateConnectorToolName,
+  isProxyConnectorToolName,
   MAX_SANDBOX_CALLS_PER_TURN,
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
@@ -405,9 +405,9 @@ describe("private MCP operations", () => {
     "offers %s through the proxy only",
     (name) => {
       const logical = `m1234abcd__${name}`;
-      expect(isPrivateConnectorToolName(logical)).toBe(true);
+      expect(isProxyConnectorToolName(logical)).toBe(true);
       expect(isDangerousToolName(logical)).toBe(true);
-      expect(isPrivateConnectorToolName(name)).toBe(false);
+      expect(isProxyConnectorToolName(name)).toBe(false);
     },
   );
   it.each([
@@ -419,7 +419,7 @@ describe("private MCP operations", () => {
     "m1234abcd__gateway_send",
     "m1234abcd__delete_file",
   ])("refuses %s", (name) => {
-    expect(isPrivateConnectorToolName(name)).toBe(false);
+    expect(isProxyConnectorToolName(name)).toBe(false);
   });
 });
 

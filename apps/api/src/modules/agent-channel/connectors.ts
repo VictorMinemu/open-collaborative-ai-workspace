@@ -489,7 +489,13 @@ async function listedConnectors(
   tx: Tx,
   perms: PermissionService,
   calls: ConnectorCallService,
-  ctx: { organizationId: string; userId: string; agentId: string; turn: AgentTurnRow },
+  ctx: {
+    organizationId: string;
+    userId: string;
+    agentId: string;
+    turn: AgentTurnRow;
+    structureOnly: boolean;
+  },
   tools: readonly string[],
   filter: ListFilter = {},
 ): Promise<Omit<AgentChannelConnectorListResponse, "keys">> {
@@ -590,13 +596,24 @@ async function listedConnectors(
     status: statuses.get(server.id) ?? "not_connected",
     tools: kept.slice(0, CONNECTOR_TOOL_LIMITS.toolsPerConnector).map((t) => ({
       name: shortName(server, t),
-      description: toolWords(server, t).slice(0, CONNECTOR_TOOL_LIMITS.descriptionChars),
+      description: ctx.structureOnly
+        ? ""
+        : toolWords(server, t).slice(0, CONNECTOR_TOOL_LIMITS.descriptionChars),
       inputSchema: withSchemas
-        ? unreviewedServer(server) && t.inputSchema
+        ? (ctx.structureOnly || unreviewedServer(server)) && t.inputSchema
           ? structuralInputSchema(t.inputSchema)
           : (t.inputSchema ?? null)
         : null,
     })),
+    // Only the detailed rows are paged. Keep the other matching names discoverable
+    // from the same live, turn-intersected offer, with no extra call or schemas.
+    ...(kept.length > CONNECTOR_TOOL_LIMITS.toolsPerConnector
+      ? {
+          otherToolNames: kept
+            .slice(CONNECTOR_TOOL_LIMITS.toolsPerConnector)
+            .map((t) => shortName(server, t)),
+        }
+      : {}),
     toolCount: serverTools.length,
     ...(kept.length > CONNECTOR_TOOL_LIMITS.toolsPerConnector ? { more: true } : {}),
   }));
@@ -696,7 +713,13 @@ export function registerConnectorRoutes(
             tx,
             perms,
             calls,
-            { organizationId: cell.organizationId, userId: turn.userId, agentId: turn.agentId, turn },
+            {
+              organizationId: cell.organizationId,
+              userId: turn.userId,
+              agentId: turn.agentId,
+              turn,
+              structureOnly: !flags.untrustedOutput,
+            },
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool },
           );
@@ -752,7 +775,7 @@ export async function callConnector(
   const decided = await core.db.withTenant(
     { organizationId: cell.organizationId, userId: humanUserId },
     async (tx): Promise<CallDecided> => {
-      const turn = await liveTurn(tx, core, body);
+      const turn = await liveTurn(tx, core, body, "update");
       if (!turn || turn.userId !== humanUserId) {
         await auditUnknownTurn(tx, core, { cell, tool: logical, reason: "no_trigger", metadata: meta });
         return { refused: "no_trigger" };
@@ -1004,6 +1027,17 @@ export async function callConnector(
       ) {
         return refuse("cap_reached", flags);
       }
+      // The turn is locked and the live account has been selected. Only a clean,
+      // human-directed call on the owner's account can omit the additional floor.
+      // Explicit policies and reviewer obligations are decided independently below.
+      const rule = now.connectorWriteRules.get(logical);
+      const direct =
+        asks &&
+        turn.originKind !== "task" &&
+        chosen.audienceKind === "owner" &&
+        !turn.tainted &&
+        !turn.sessionOutputRead;
+      const requireOwner = api?.floor || rule === "always" || (rule === "when_tainted" && !direct);
       const prepared = await toolApproval.prepareApprovalForCall(tx, {
         turn: { eventId: turn.eventId, agentId: turn.agentId },
         tool: logical,
@@ -1011,7 +1045,7 @@ export async function callConnector(
         // 07.40-14 (T-07.40-14-03): bound to the chosen account for every custody. Only the person's own default, or the
         // company account sealed before 07.40, may spend a grant signed before the account atom existed.
         connectionId: chosen.accountId,
-        ...(api?.floor || now.privateWrites.has(logical) ? { floor: "always" } : {}),
+        ...(requireOwner ? { floor: "always" } : {}),
         defaultAccount: chosen.custody === "org" ? chosen.legacyOrg : chosen.isDefault,
         toolCallId: body.toolCallId ?? null,
         source: { kind: "mcp", id: server.id, target: body.connector },

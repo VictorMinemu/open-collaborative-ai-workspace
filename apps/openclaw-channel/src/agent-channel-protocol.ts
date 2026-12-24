@@ -4888,6 +4888,7 @@ export const AgentChannelConnectorEntry = z.object({
   tools: z.array(AgentChannelConnectorTool).default([]),
   /** Every tool of this connector the turn offers (absent from older APIs). */
   toolCount: z.number().int().nonnegative().optional().catch(undefined),
+  otherToolNames: z.array(z.string().min(1).max(128)).max(1000).optional().catch(undefined),
   /** More tools match than `tools` lists. */
   more: z.boolean().optional().catch(undefined),
 });

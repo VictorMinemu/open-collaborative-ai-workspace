@@ -396,6 +396,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
           status: "connected",
           toolCount: 300,
           more: true,
+          otherToolNames: ["OUTLOOK_SEND_EMAIL", "OUTLOOK_SEND_DRAFT"],
           tools: [{ name: "listar_expedientes", description: "Lista expedientes", inputSchema: null }],
         },
       ],
@@ -408,6 +409,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     expect(r).toContain("ERP [m1a2b3c4d] — connected — 300 tools, 1 listed");
     expect(r).toMatch(/query/);
     expect(r).toContain("  - listar_expedientes: Lista expedientes");
+    expect(r).toContain("OUTLOOK_SEND_EMAIL, OUTLOOK_SEND_DRAFT");
     // A left-out schema is never shown as "no arguments".
     expect(r).not.toContain("Arguments: {}");
     expect(r).toMatch(/connector and tool.*arguments/i);

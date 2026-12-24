@@ -351,6 +351,8 @@ describe("a big connector's listing scales: counts, search, one tool's schema (q
     // The model is told the schemas were left out (not that the tools take no arguments).
     expect(r.body?.schemas).toBe(false);
     expect(toolsOf(r)[0]?.name).toBe("b000");
+    expect(listed(r)?.otherToolNames).toContain("b150");
+    expect(listed(r)?.otherToolNames).not.toContain("b000");
     expect(((r.body?.connectors ?? []) as Json[]).map((c) => c.connector)).toEqual([safe]);
   });
 
@@ -359,6 +361,7 @@ describe("a big connector's listing scales: counts, search, one tool's schema (q
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(listed(r)).toMatchObject({ toolCount: 300 });
     expect(listed(r)?.more ?? false).toBe(false);
+    expect(listed(r)?.otherToolNames).toBeUndefined();
     expect(toolsOf(r)).toEqual([
       { name: "b150", description: "Lista los EXPEDIENTES abiertos", inputSchema: SCHEMA },
     ]);

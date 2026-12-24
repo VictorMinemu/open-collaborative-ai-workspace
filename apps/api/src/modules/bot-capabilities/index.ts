@@ -18,6 +18,7 @@ import { createPermissionService } from "../organization";
 import { type ConfinedSource, registerBotCapabilityRoutes } from "./routes";
 
 export {
+  allowedCatalogToolName,
   type CatalogSource,
   confinedCapabilities,
   effectiveCapabilities,
