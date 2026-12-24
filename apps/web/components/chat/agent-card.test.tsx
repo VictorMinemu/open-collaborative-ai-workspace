@@ -1769,6 +1769,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     );
     expect(html).not.toContain('data-testid="agent-card-status"');
     expect(html).toContain('data-testid="agent-card-workspace"');
+    expect(html).toContain('data-compact-connection="true"');
     expect(textOf(html, "connect-state-line")).toContain("Opción elegida para Plaud");
   });
 
@@ -1779,6 +1780,8 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     });
     expect(html).toContain('data-kind="connect"');
     expect(textOf(html, "agent-card-kind")).toBe("Conexión");
+    expect(html).toContain('<span class="sr-only">Creada por el espacio de trabajo</span>');
+    expect(html).toContain('data-testid="connect-audience"');
     expect(html).toContain('data-testid="agent-card-workspace"');
     expect(html).toContain('data-testid="connect-card"');
     expect(html).toContain('aria-label="Status: Te toca a ti"');

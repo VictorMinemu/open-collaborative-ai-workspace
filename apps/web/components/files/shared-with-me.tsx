@@ -130,7 +130,7 @@ export function SharedUnavailable({ children }: { children?: ReactNode }) {
         href={root}
         className="inline-flex min-h-11 items-center rounded-md border px-4 font-medium hover:bg-muted focus:ring-2 focus:ring-ring focus:ring-offset-2"
       >
-        Back to Files
+        Back to Docs
       </Link>
     </div>
   );
@@ -360,7 +360,7 @@ export function SharedWithMe({ slug, agentId }: { slug: readonly string[]; agent
       status=""
       layout={list ? "column" : "panes"}
       backHref={back}
-      backLabel={list ? "Back to Files" : "Back to shared files"}
+      backLabel={list ? "Back to Docs" : "Back to shared files"}
     >
       {list ? (
         scope && status === "open" ? (

@@ -131,6 +131,8 @@ import {
   connectLanguageOf,
   connectLeadOf,
   connectPillOf,
+  connectShownState,
+  isCompactConnection,
 } from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
@@ -239,10 +241,12 @@ export function StatusPill({
   status,
   label,
   waiting,
+  quiet = false,
 }: {
   status: AgentCardStatus;
   label?: string | undefined;
   waiting?: boolean;
+  quiet?: boolean;
 }) {
   const s = STATUS[status] ?? STATUS.info;
   // 07.6 (R1): a platform-owned card's own word ("No reply", "Received"); the tone stays the status's.
@@ -253,7 +257,7 @@ export function StatusPill({
       aria-label={`Status: ${word}`}
       data-testid="agent-card-status"
       data-status={status}
-      className={cn(CARD_STATUS, s.tone)}
+      className={quiet ? "sr-only" : cn(CARD_STATUS, s.tone)}
     >
       {waiting ? (
         <Hourglass aria-hidden className="size-3.5" />
@@ -440,21 +444,25 @@ export function WorkspaceBadge({
   id,
   language = "en",
   note = connectText(language, "workspace_badge_note"),
+  compact = false,
 }: {
   id: string;
   language?: ConnectLanguage;
   note?: string;
+  compact?: boolean;
 }) {
+  const label = connectText(language, "workspace_badge");
   return (
     <>
       <Badge
         variant="outline"
         data-testid="agent-card-workspace"
         aria-describedby={id}
+        title={compact ? label : undefined}
         className="h-auto border-transparent bg-transparent px-0 py-0 font-normal text-muted-foreground normal-case tracking-normal"
       >
         <ShieldCheck aria-hidden />
-        {connectText(language, "workspace_badge")}
+        {compact ? <span className="sr-only">{label}</span> : label}
       </Badge>
       <span id={id} className="sr-only">
         {note}
@@ -2311,6 +2319,16 @@ function OrdinaryAgentCard({
   const connectOpen =
     connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
   const connectNow = useNow(connectOpen ? connect.expiresAt : null);
+  const compactConnection = !!connect && !card.notices?.length && isCompactConnection(connect);
+  const quietConnectionStatus =
+    compactConnection ||
+    (connect?.viewerIsAsker === true &&
+      connect.widget === "sign_in" &&
+      connectShownState(connect, connectNow) === "idle");
+  // An idle sign-in already names the service and the action. Put its shield beside the button.
+  const inlineSignIn = !compactConnection && quietConnectionStatus && !card.notices?.length;
+
+  const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
@@ -2378,18 +2396,29 @@ function OrdinaryAgentCard({
       data-approval-status={link?.status}
       aria-labelledby={`${summaryId}-title`}
       aria-describedby={summaryId}
-      className="@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
+      data-compact-connection={compactConnection || undefined}
+      className={
+        compactConnection
+          ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 py-1"
+          : inlineSignIn
+            ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3.5 text-card-foreground"
+            : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
+      }
     >
       <p id={summaryId} className="sr-only">
         {summary}
       </p>
       <div
         className={
-          signIn
-            ? "grid gap-2.5 px-3.5 pt-3"
-            : linkedKind || live || task || hr || question || own
-              ? "grid gap-2.5 px-3.5 pt-3 pb-3"
-              : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
+          compactConnection
+            ? "mt-0.5 shrink-0"
+            : inlineSignIn
+              ? "mt-2.5 shrink-0"
+              : signIn
+                ? "grid gap-2.5 px-3.5 pt-3"
+                : linkedKind || live || task || hr || question || own
+                  ? "grid gap-2.5 px-3.5 pt-3 pb-3"
+                  : "grid gap-2.5 px-3.5 pt-3 pb-3.5"
         }
       >
         <div className="flex min-w-0 items-center justify-between gap-2 flex-wrap gap-y-1.5">
@@ -2400,18 +2429,21 @@ function OrdinaryAgentCard({
               badge && "flex-wrap gap-y-1",
             )}
           >
-            {connect?.widget === "waiting_admin" || connect?.widget === "turn_on" ? (
+            {genericConnection ? null : connect ? (
               <PlugZap className="size-3.5 shrink-0" aria-hidden />
             ) : (
               <KindIcon className="size-3.5 shrink-0" aria-hidden />
             )}
-            <span className={cn("truncate", badge && "shrink-0")} data-testid="agent-card-kind">
+            <span
+              className={genericConnection ? "sr-only" : cn("truncate", badge && "shrink-0")}
+              data-testid="agent-card-kind"
+            >
               {connect ? connectKindLabelOf(connect) : kind.label}
             </span>
             {badge ? (
               <WorkspaceBadge
                 id={`${summaryId}-workspace`}
-                {...(connect ? { language: connectLanguageOf(connect) } : {})}
+                {...(connect ? { language: connectLanguageOf(connect), compact: true } : {})}
               />
             ) : null}
           </span>
@@ -2441,6 +2473,7 @@ function OrdinaryAgentCard({
               key={`${pillStatus}:${statusLabel ?? ""}`}
               status={pillStatus}
               label={statusLabel}
+              quiet={quietConnectionStatus}
               waiting={connect?.widget === "waiting_admin" && pillStatus === "pending"}
             />
           )}
@@ -2584,7 +2617,13 @@ function OrdinaryAgentCard({
       ) : connectorSetup ? (
         <ConnectorSetupCard messageId={messageId} card={card} view={connectorSetup} agent={agent} />
       ) : connect ? (
-        <ConnectCard messageId={messageId} card={card} view={connect} now={connectNow} />
+        <ConnectCard
+          messageId={messageId}
+          card={card}
+          view={connect}
+          now={connectNow}
+          compact={compactConnection || inlineSignIn}
+        />
       ) : hasActions || card.decision ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (

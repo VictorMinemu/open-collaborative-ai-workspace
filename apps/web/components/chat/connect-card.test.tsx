@@ -15,7 +15,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { connectRequestKeys, safeAuthorizeUrl } from "@/lib/connect-queries";
-import { ConnectCard, connectLeadOf, connectPillOf } from "./connect-card";
+import { ConnectCard, connectLeadOf, connectPillOf, isCompactConnection } from "./connect-card";
 
 /**
  * The `connect` card (07.41 D-03, D-05, R-03; UI-SPEC W2, W5, state vocabulary, read-only variant), rendered to static
@@ -200,8 +200,8 @@ it("shows the waiting card in both languages, sends one cancel and refreshes onl
   expect(text(render({ ...waiting, state: "expired" }))).toContain("No admin turned it on in time");
   expect(render({ ...waiting, state: "cancelled" })).not.toContain("<button");
   expect(render(reader("idle", "waiting_admin"))).not.toContain("<button");
-  expect(text(render(signIn({ advancedOn: true })))).toContain("Advanced connections are on.");
-  expect(text(render(signIn({ advancedOn: true }, "es")))).toContain(
+  expect(text(render(signIn({ advancedOn: true })))).not.toContain("Advanced connections are on.");
+  expect(text(render(signIn({ advancedOn: true }, "es")))).not.toContain(
     "Las conexiones avanzadas ya están activas.",
   );
 });
@@ -348,6 +348,15 @@ afterEach(() => {
   for (const fn of [api.get, api.post, api.put, api.del, api.patch]) vi.mocked(fn).mockReset();
 });
 
+it("keeps warnings, account mismatches, admin requests and read-only views out of the inline receipt", () => {
+  expect(isCompactConnection(receipt())).toBe(true);
+  expect(isCompactConnection(receipt({ toolsUnavailable: true }))).toBe(false);
+  expect(isCompactConnection(receipt({ providerLabel: "Personal", label: "Work" }))).toBe(false);
+  expect(isCompactConnection(receipt({ outcome: "asked_admin" }))).toBe(false);
+  expect(isCompactConnection(reader("done", "receipt"))).toBe(false);
+  expect(isCompactConnection(signIn())).toBe(false);
+});
+
 describe("connect card: sign-in (W2)", () => {
   it("the asker sees the monogram, Sign in with {Service}, the audience tied to the button, and no account hint without a label", () => {
     const out = render(signIn());
@@ -362,7 +371,8 @@ describe("connect card: sign-in (W2)", () => {
     expect(button.variant).toBe("outline");
     expect(button.size).toBe("lg");
     expect(String(button.className)).toContain("w-full");
-    expect(String(button.className)).toContain("max-lg:h-11");
+    expect(String(button.className)).toContain("max-lg:min-h-11");
+    expect(out).toContain("whitespace-normal");
     const described = String(button["aria-describedby"]).split(" ");
     const audience = described.map((id) => textById(out, id));
     expect(audience).toContain(

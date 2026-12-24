@@ -7,7 +7,7 @@ import { ledgerFor } from "../support/files-connectors";
 import { seedPersonalSkill } from "../support/skills";
 import { API_URL } from "./env";
 
-test("Scheduled, Connectors and Skills show decided cards and never another member's private schedule", async ({
+test("Jobs, Connectors and Skills show decided cards and never another member's private schedule", async ({
   browser,
 }) => {
   test.setTimeout(180000);
@@ -57,7 +57,7 @@ test("Scheduled, Connectors and Skills show decided cards and never another memb
       body: "## Review a billing period\n\n1. Group the receipts by client.\n2. Flag missing references and duplicate entries.\n3. Return a summary with totals in the original currency.\n",
     });
     await page.goto(root);
-    await expect(row("automation")).toContainText("Scheduled");
+    await expect(row("automation")).toContainText("Jobs");
     await expect(row("connector")).toContainText("Connectors");
     await expect(row("skill-card")).toContainText("Skills");
     if (!mobile) {

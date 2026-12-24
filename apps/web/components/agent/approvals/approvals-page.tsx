@@ -2,7 +2,7 @@
 
 import { type ConnectorProposalAdminView, Id, type InboxItem, inboxItemId as itemId } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { Hand, RotateCcw } from "lucide-react";
+import { CheckCheck, Hand, History, RotateCcw } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -29,7 +29,7 @@ import {
   useSkillReviewOfApproval,
 } from "@/lib/skill-surface-queries";
 import { AgentPagePane } from "../agent-page-pane";
-import { ApprovalItem, itemTitle } from "./approval-item";
+import { ApprovalItem, itemCreatedAt, itemTitle } from "./approval-item";
 import {
   type InboxApprovalItem,
   type ItemOutcomeKind,
@@ -37,6 +37,12 @@ import {
   OUTCOME_WORDS,
   openHrefOf,
 } from "./approval-item-decision";
+import { useInboxRead } from "./inbox-read";
+
+/** Only change visual order on request. Equal ages keep their server priority. */
+export function oldestFirst(items: readonly InboxItem[]) {
+  return [...items].sort((a, b) => Date.parse(itemCreatedAt(a)) - Date.parse(itemCreatedAt(b)));
+}
 
 /** How long an item shows Already decided, Expired or "You can't decide this anymore." before it leaves (UI-SPEC § 3.4). */
 export const OUTCOME_HOLD_MS = 3_000;
@@ -317,7 +323,7 @@ const firstControl = (li: Element | undefined): HTMLElement | null =>
 
 /**
  * `/agent/approvals` (07.24 D-01, D-02; UI-SPEC § 3): everything that waits for the viewer, from any agent and any
- * conversation, in the order the server sends, at most 100. No filter, no bulk action. An item
+ * conversation, at most 100 in server order by default. No bulk decisions. An item
  * decided here leaves at once (before the refetch confirms it) and the page's live region says so; one decided elsewhere
  * leaves with the live refetch, silently, unless the viewer is deciding it right then: it then stays until their
  * decision ends and shows its outcome (07.24-27, UI-SPEC § 3.4). A new item is announced ("New: {title}").
@@ -395,9 +401,11 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
   );
 
   const data = inbox.data;
+  const markers = useInboxRead();
+  const [oldest, setOldest] = useState(false);
   const shown = useMemo(
-    () => (data ? visibleItems(data.items, state.held, state.left) : []),
-    [data, state.held, state.left],
+    () => (data ? visibleItems(oldest ? oldestFirst(data.items) : data.items, state.held, state.left) : []),
+    [data, oldest, state.held, state.left],
   );
   const leftOfServed = data ? data.items.filter((i) => state.left.has(itemId(i))).length : 0;
   const total = data ? Math.max(0, data.total - leftOfServed) : 0;
@@ -491,9 +499,51 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
       </div>
     );
   } else {
+    const pending = data.items.map(itemId).filter((id) => !state.left.has(id) && !state.leaving.has(id));
+    const allRead = pending.every((id) => markers?.ids.has(id));
     body = (
       <>
-        <ul ref={listRef} aria-label="Waiting for you" data-testid="approvals-list" className="grid gap-3">
+        {shown.length > 1 ? (
+          <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-pressed={oldest}
+              data-testid="approvals-oldest"
+              onClick={() => setOldest(!oldest)}
+              className="px-2 text-muted-foreground text-xs aria-pressed:bg-accent aria-pressed:text-foreground max-lg:h-11 has-[>svg]:px-2"
+            >
+              <History aria-hidden /> Oldest first
+            </Button>
+            {markers ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="approvals-read"
+                aria-disabled={allRead}
+                className="ml-auto text-muted-foreground text-xs aria-disabled:cursor-default max-lg:h-11 has-[>svg]:px-2"
+                onClick={() => {
+                  if (allRead) return;
+                  markers.mark(pending, true);
+                  announce("Marked as read on this device. All requests are still pending.");
+                }}
+              >
+                <CheckCheck aria-hidden />{" "}
+                {allRead
+                  ? "Marked as read"
+                  : data.total > data.items.length
+                    ? "Mark shown as read"
+                    : "Mark all as read"}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        <ul
+          ref={listRef}
+          aria-label="Waiting for you"
+          data-testid="approvals-list"
+          className="grid grid-cols-1 gap-2"
+        >
           {shown.map((item, index) => {
             const id = itemId(item);
             const prev = shown[index - 1];
@@ -502,6 +552,16 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
               <ApprovalItem
                 key={id}
                 item={item}
+                read={markers?.ids.has(id)}
+                onToggleRead={
+                  markers
+                    ? () => {
+                        const read = !markers.ids.has(id);
+                        markers.mark([id], read);
+                        announce(read ? "Marked as read. Still pending." : "Marked as unread.");
+                      }
+                    : undefined
+                }
                 onLeave={onLeave}
                 announce={announce}
                 outcome={state.outcomes.get(id) ?? null}

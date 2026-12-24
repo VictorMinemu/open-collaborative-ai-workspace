@@ -21,7 +21,7 @@ it("retains the exact remedy for a model refused on either configured surface", 
     action: { kind: "choose_model" },
     cause: "model_not_allowed",
   };
-  expect(recoveryGuidance(refusal)).toContain("Choose an allowed model in Scheduled before the next run.");
+  expect(recoveryGuidance(refusal)).toContain("Choose an allowed model in Tools → Jobs before the next run.");
   expect(recoveryGuidance({ ...refusal, target: { kind: "automation", automationId } })).toContain(
     "Choose an allowed model in Automations before the next run.",
   );

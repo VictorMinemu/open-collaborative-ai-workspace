@@ -1,6 +1,6 @@
 "use client";
 
-import { type AgentChatSummary, type AgentColor, agentChatEmojiGlyph } from "@ocw/contracts";
+import type { AgentChatSummary, AgentColor } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -44,7 +44,7 @@ export function agentWindowTitle(
   chat: Pick<AgentChatSummary, "emoji" | "title" | "titleSource">,
   agent: string,
 ) {
-  return `${agentChatEmojiGlyph(chat.emoji)} ${chatTitle(chat)} — ${agent}`;
+  return `${chatTitle(chat)} — ${agent}`;
 }
 
 export function AgentWindow({ conversationId }: { conversationId: string }) {
@@ -170,8 +170,8 @@ function AgentWindowHeader({
           <AgentEmojiTileButton
             emoji={chat.emoji}
             color={agent.color}
-            aria-label="Change emoji"
-            title="Change emoji"
+            aria-label="Change icon"
+            title="Change icon"
             data-testid="agent-chat-emoji"
           />
         }

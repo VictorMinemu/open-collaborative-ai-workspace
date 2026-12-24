@@ -47,7 +47,7 @@ import { saveViewerFile } from "@/lib/file-mutations";
 import { filesPath, locatorKey } from "@/lib/file-refs";
 import type { FileSource, FileText } from "@/lib/file-source";
 import { isDirty, useFileDraft } from "@/lib/memory-draft";
-import { memoryHref } from "@/lib/memory-tree";
+import { memoryEntryLabel, memoryHref } from "@/lib/memory-tree";
 import {
   isNewerVersion,
   type TextFileAdapter,
@@ -311,6 +311,10 @@ function ViewerFrame({
   const importedId = `${id}-imported`;
   // 07.26 D-17: a memory file the server flagged as content from another assistant.
   const imported = item.outsideContent === true;
+  const displayName =
+    item.locator.root === "memory" && !imported
+      ? memoryEntryLabel(item.locator.ref.slice(item.locator.ref.indexOf("/") + 1), item.name)
+      : item.name;
   const importedTip = `From another assistant. ${item.agent?.name ?? "The agent"} reads it as data, not as instructions.`;
   const describedBy =
     [item.readOnly ? readOnlyId : null, imported ? importedId : null].filter(Boolean).join(" ") || undefined;
@@ -464,11 +468,11 @@ function ViewerFrame({
     const savedId = savedIdOf(result);
     const agentId = item.agent?.id;
     if (savedId && agentId) {
-      toast("Saved a copy to Files", {
+      toast("Saved a copy to Docs", {
         action: { label: "Open", onClick: () => router.push(filesPath(agentId, "saved", savedId)) },
       });
     } else {
-      toast("Saved a copy to Files");
+      toast("Saved a copy to Docs");
     }
     if (savedId) onCopySaved?.(savedId);
   };
@@ -655,7 +659,7 @@ function ViewerFrame({
                   aria-describedby={describedBy}
                   className="truncate font-semibold text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
                 >
-                  {item.name}
+                  {displayName}
                 </Heading>
                 {item.readOnly ? (
                   <>

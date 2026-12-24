@@ -157,7 +157,8 @@ test("automatic and fixed models, effort, cost history, policy fallback and the 
     const effort = page.getByTestId("chat-effort-chip");
     const choose = (ref: string) => page.locator(`[data-testid="chat-model-option"][data-model="${ref}"]`);
     const surface = '[data-testid="chat-model-surface"]';
-    await expect(chip).toContainText("Automatic · Balanced");
+    await expect(chip).toContainText("Balanced");
+    await expect(chip).toHaveAccessibleName(/^Model: Automatic · Balanced/);
     await expect(chip).toContainText("×1.4");
     await expect(chip.getByTestId("chat-model-factor")).toBeVisible();
     await expect(effort.getByText("Thinking:", { exact: true })).toBeVisible();

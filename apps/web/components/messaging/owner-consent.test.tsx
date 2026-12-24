@@ -20,3 +20,19 @@ it("uses an owner destination independent of operations and offers only valid de
     expect(markup).not.toContain("Inbox");
   }
 });
+
+it("shows the current account's delivery channel and first reply without mixing provider treatments", () => {
+  for (const provider of ["telegram", "whatsapp"] as const) {
+    const markup = render(
+      <ConsentReview
+        item={{ ...profile, provider, account: "Support", consent: "pending" }}
+        refresh={() => {}}
+      />,
+    );
+    expect(markup).toContain(`data-channel="${provider}"`);
+    expect(markup).toContain(provider === "telegram" ? "Telegram" : "WhatsApp Web");
+    expect(markup).toContain("Proposed public instructions");
+    expect(markup.split(profile.disclosure)).toHaveLength(2);
+    expect(markup).toContain("Daily limit per account");
+  }
+});

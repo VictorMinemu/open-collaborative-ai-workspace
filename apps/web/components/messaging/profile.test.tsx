@@ -20,7 +20,7 @@ describe("a public purpose", () => {
   });
   it("shows exactly the proposed public revision, allowed topics and disclosure", () => {
     const p = { ...profile, private: "PRIVATE_CANARY" };
-    const html = render(<PublicSummary profile={p} />);
+    const html = render(<PublicSummary profile={p} provider={account.provider} />);
     for (const field of [
       "Public support",
       "tickets",

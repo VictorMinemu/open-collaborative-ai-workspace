@@ -451,7 +451,7 @@ test.describe("Approvals", () => {
     }
   });
 
-  test("the fixed entries: Approvals with 3 waiting, Notices with 5 new, Scheduled, and a chat that needs Sam", async ({
+  test("the list prioritizes Approvals and Docs, hides Notices even with five new items and flags a chat that needs Sam", async ({
     browser,
   }, info) => {
     test.setTimeout(300_000);
@@ -493,8 +493,9 @@ test.describe("Approvals", () => {
       await expect(fixedEntry(page, "approvals")).toHaveAccessibleName("Approvals, 3 waiting for you", {
         timeout: 15_000,
       });
-      await expect(fixedEntry(page, "notices")).toHaveAccessibleName("Notices, 5 new", { timeout: 15_000 });
-      await expect(fixedEntry(page, "scheduled")).toHaveAccessibleName("Scheduled");
+      await expect(fixedEntry(page, "notices")).toHaveCount(0);
+      await expect(page.getByTestId("agent-entry-files")).toHaveAccessibleName("Docs");
+      await expect(fixedEntry(page, "scheduled")).toBeHidden();
       await expect(chatRow(page, asks)).toHaveAttribute("data-needs-you", "true");
       await expect(chatRow(page, notes)).not.toHaveAttribute("data-needs-you", "true");
       if (!mobile) {
@@ -607,6 +608,21 @@ test.describe("Approvals", () => {
       const hr = list.locator('[data-testid="approval-item"][data-kind="hr.month_confirm"]');
       await expect(hr).toHaveCount(1);
       await expect(hr.getByTestId("approval-item-open")).toBeVisible();
+      await expect(page.getByTestId("approval-item")).toHaveCount(7);
+      // Reading requests never approves, dismisses or hides them. Changes survive a reload for this viewer.
+      const oldest = page.getByTestId("approvals-oldest");
+      await oldest.click();
+      await expect(oldest).toHaveAttribute("aria-pressed", "true");
+      await oldest.click();
+      const read = page.getByTestId("approvals-read");
+      await read.click();
+      await expect(list.locator('[data-read="true"]')).toHaveCount(7);
+      await expect(inboxItem(page, exact).getByTestId("approval-item-approve")).toBeVisible();
+      await expect(page.getByTestId("approval-item-confirm")).toHaveCount(0);
+      await inboxItem(page, exact).getByRole("button", { name: "Mark as unread" }).click();
+      await page.reload();
+      await expect(inboxItem(page, exact)).toHaveAttribute("data-read", "false");
+      await expect(list.locator('[data-read="true"]')).toHaveCount(6);
       await expect(page.getByTestId("approval-item")).toHaveCount(7);
       await reviewScreen(page, "0724-approvals");
     } finally {

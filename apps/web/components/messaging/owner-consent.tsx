@@ -1,6 +1,6 @@
 "use client";
 import { type MessagingConsents as Consents, MessagingConsents, MessagingProfile } from "@ocw/contracts";
-import { ArrowLeft, FileCheck2, ShieldQuestion } from "lucide-react";
+import { ArrowLeft, FileCheck2, MessageCircle, Send, ShieldQuestion } from "lucide-react";
 import Link from "next/link";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,6 @@ import {
   note,
   root,
   rowClass,
-  sectionClass,
   useAction,
   usePrivateQuery,
 } from "./private";
@@ -33,12 +32,29 @@ export function ConsentReview({ item, refresh }: { item: Consents[number]; refre
       refresh,
     );
   }
+  const telegram = item.provider === "telegram";
+  const Channel = telegram ? Send : MessageCircle;
   return (
-    <section className={sectionClass}>
-      <h3 className="break-words font-semibold text-base">
-        {item.account} · {providers[item.provider]}
+    <section
+      className="@container grid min-w-0 gap-4 rounded-xl border bg-card p-4 sm:p-5"
+      data-channel={item.provider}
+    >
+      <h3 className="flex min-w-0 items-center gap-2.5">
+        <span
+          className={
+            telegram
+              ? "rounded-lg bg-sky-500/10 p-2 text-sky-700 dark:text-sky-300"
+              : "rounded-lg bg-emerald-500/10 p-2 text-emerald-700 dark:text-emerald-300"
+          }
+        >
+          <Channel className="size-4" aria-hidden />
+        </span>
+        <span className="grid min-w-0 gap-0.5">
+          <span className="font-semibold text-[15px] [overflow-wrap:anywhere]">{item.account}</span>
+          <span className="text-xs text-muted-foreground">{providers[item.provider]}</span>
+        </span>
       </h3>
-      <PublicSummary profile={item} />
+      <PublicSummary profile={item} provider={item.provider} />
       {item.consent === "pending" && (
         <>
           <p className={note}>
@@ -93,8 +109,7 @@ function List() {
   return (
     <div className={bodyClass}>
       <p className={note}>
-        Review the exact public purpose and limits for each of your personal agents. A material edit needs
-        your approval again.
+        Review what each assistant may say publicly. Changes to its scope require your approval again.
       </p>
       {data.length ? (
         data.map((item) => <ConsentReview key={item.id} item={item} refresh={reload} />)

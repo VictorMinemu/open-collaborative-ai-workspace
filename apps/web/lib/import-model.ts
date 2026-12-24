@@ -119,7 +119,7 @@ export const IMPORT_SENTENCES = {
   nextStep: (agent: string) =>
     `${agent} is reading them now in a new chat and will suggest updates to your profile.`,
   agentOff: (agent: string) => `${agent} is turned off. It reads them when it's back on.`,
-  openFiles: "Open in Files",
+  openFiles: "Open in Docs",
   openChat: (source: ImportSource) => `Open «Import from ${SOURCE_LABEL[source]}»`,
   routines: "Routines",
   services: "Services",

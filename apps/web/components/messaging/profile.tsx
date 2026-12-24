@@ -42,22 +42,38 @@ const status = {
   declined: "Declined",
   withdrawn: "Approval withdrawn",
 };
-export function PublicSummary({ profile }: { profile: MessagingProfile }) {
+export function PublicSummary({
+  profile,
+  provider,
+}: {
+  profile: MessagingProfile;
+  provider: MessagingAccount["provider"];
+}) {
   const { scope } = profile;
   const Icon = profile.consent === "approved" ? FileCheck2 : ShieldQuestion;
   return (
-    <div className="grid min-w-0 gap-3 break-words text-sm">
-      <div className={rowClass}>
-        <Icon size={16} aria-hidden />
-        <strong>{scope.name}</strong> · {status[profile.consent]} · Revision {profile.revision}
+    <div className="@container grid min-w-0 gap-3 break-words text-sm">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t pt-3">
+        <strong className="mr-auto min-w-0 [overflow-wrap:anywhere]">{scope.name}</strong>
+        <span className="inline-flex items-center gap-1.5 text-xs">
+          <Icon size={15} aria-hidden />
+          {status[profile.consent]}
+        </span>
+        <span className="text-xs text-muted-foreground">Revision {profile.revision}</span>
       </div>
-      <dl className="grid min-w-0 gap-2 [&_dd]:whitespace-pre-wrap [&_dd]:[overflow-wrap:anywhere] [&_dt]:text-muted-foreground [&_dt]:text-xs">
+      <dl className="grid min-w-0 gap-3 [&_dd]:whitespace-pre-wrap [&_dd]:[overflow-wrap:anywhere] [&_dt]:text-muted-foreground [&_dt]:text-xs">
         <div>
           <dt>Purpose</dt>
           <dd>{scope.purpose}</dd>
         </div>
         <div>
-          <dt>Approved public instructions</dt>
+          <dt>
+            {profile.consent === "pending"
+              ? "Proposed public instructions"
+              : profile.consent === "approved"
+                ? "Approved public instructions"
+                : "Public instructions"}
+          </dt>
           <dd>{scope.instructions}</dd>
         </div>
         <div>
@@ -70,8 +86,18 @@ export function PublicSummary({ profile }: { profile: MessagingProfile }) {
         </div>
         <div>
           <dt>First reply</dt>
-          <dd>{profile.disclosure}</dd>
+          <dd
+            className={
+              provider === "telegram"
+                ? "mt-1.5 w-fit max-w-full rounded-2xl rounded-bl-sm bg-sky-500/10 px-3.5 py-2.5 leading-relaxed"
+                : "mt-1.5 w-fit max-w-full rounded-xl rounded-tl-sm bg-emerald-500/10 px-3.5 py-2.5 leading-relaxed"
+            }
+          >
+            {profile.disclosure}
+          </dd>
         </div>
+      </dl>
+      <dl className="grid min-w-0 gap-3 border-t pt-3 @md:grid-cols-2 [&_dd]:[overflow-wrap:anywhere] [&_dt]:text-muted-foreground [&_dt]:text-xs">
         <div>
           <dt>Model</dt>
           <dd>
@@ -377,7 +403,7 @@ export function PublicProfiles({ account, refresh }: EditorProps) {
             <summary className="min-h-11 cursor-pointer py-3 font-medium">
               {p.scope.name} · {status[p.consent]}
             </summary>
-            <PublicSummary profile={p} />
+            <PublicSummary profile={p} provider={account.provider} />
           </details>
         ))}
         {editing ? (

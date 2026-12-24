@@ -33,6 +33,30 @@ export interface MemoryNode {
   fileCount?: number;
 }
 
+/** Human names for root entries only. Keep the real filename for editing and addressing. */
+export function memoryEntryLabel(path: string | undefined, name: string): string {
+  switch (path?.toLowerCase()) {
+    case "memory.md":
+      return "Long-term memory";
+    case "agents.md":
+      return "Agent instructions";
+    case "profile.md":
+      return "Profile";
+    case "weekly-log.md":
+      return "Weekly journal";
+    case "recent":
+    case "recent.md":
+    case "memory":
+      return "Recent notes";
+    default:
+      return name;
+  }
+}
+
+export function memoryNodeLabel(node: MemoryNode): string {
+  return node.file?.outsideContent ? node.name : memoryEntryLabel(node.path, node.name);
+}
+
 /** The Imported badge every name surface shows (07.26 D-17; UI-SPEC § 5.1). */
 export interface ImportedBadge {
   text: "Imported";

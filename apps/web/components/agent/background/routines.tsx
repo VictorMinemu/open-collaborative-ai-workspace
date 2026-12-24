@@ -46,7 +46,7 @@ export function Routines({ agentId, compact, agentName }: Props) {
     <details className="group mx-2 rounded-lg border bg-background px-3 text-sm">
       <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 py-2 font-medium lg:min-h-8">
         Optional routines
-        <span className="font-normal text-muted-foreground text-xs">Choose later in Scheduled</span>
+        <span className="font-normal text-muted-foreground text-xs">Choose later in Tools → Jobs</span>
       </summary>
       <div className="max-h-[30dvh] overflow-y-auto pb-2">{choices}</div>
     </details>
@@ -86,7 +86,7 @@ export function RoutineChoices({
   return (
     <>
       {compact ? (
-        <p className="mb-1 text-muted-foreground text-xs">You can choose these later in Scheduled.</p>
+        <p className="mb-1 text-muted-foreground text-xs">You can choose these later in Tools → Jobs.</p>
       ) : null}
       <ul className="min-w-0 divide-y">
         {ROUTINE_TEMPLATES.map((t) => {

@@ -1013,7 +1013,7 @@ async function proposeAutomation(
   if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
     return refuse(
       "routine_exists",
-      "This routine is already scheduled or awaiting a decision. Check Scheduled.",
+      "This routine is already scheduled or awaiting a decision. Check Tools → Jobs.",
     );
   const [draft] = await tx
     .insert(automationDrafts)

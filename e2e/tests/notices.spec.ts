@@ -22,7 +22,6 @@ import { cellToken } from "../support/bot-tools";
 import {
   captureWithToasts,
   muteKind,
-  noticeCount,
   noticeEventsIn,
   noticePrefs,
   noticesOf,
@@ -41,7 +40,7 @@ import { ADMIN } from "./env";
 /**
  * Notices end to end (07.24, AGS2-02, AGS2-06; D-05…D-09, D-25, D-30). On the real stack with the fake cell and the job
  * workers: a personal agent sends its owner a notice through `ocw_notice` (the real API decides and writes it), the
- * Notices entry counts it, `/agent/notices` shows it as plain text and Done moves it to Done (the tracer); a notice
+ * shortcut stays hidden, `/agent/notices` shows it as plain text and Done moves it to Done (the tracer); a notice
  * snoozed from its row leaves Open, and one snoozed for about a minute comes back through the `notice.unsnooze` job unseen,
  * raising the count and toasting once; a muted kind's next note is never written until it is unmuted in Notice
  * settings; Clear all moves every open notice to Done and leaves snoozed ones; with the daily summary on, notes arrive
@@ -126,12 +125,10 @@ async function gotoNotices(page: Page, tab: "open" | "snoozed" | "done" = "open"
   });
 }
 
-/** Sam's count where the person reads it: the API, and the Notices entry when it shows (from 1024 beside the page). */
+/** The unseen count still tracks deliveries independently of the hidden shortcut. */
 async function expectUnseen(page: Page, sam: APIRequestContext, n: number): Promise<void> {
   await expect.poll(() => unseenCount(sam), { timeout: 15_000, message: "the API's unseen count" }).toBe(n);
-  if (wideRows(page) && (await fixedEntry(page, "notices").isVisible())) {
-    await expect.poll(() => noticeCount(page), { timeout: 15_000, message: "the Notices entry" }).toBe(n);
-  }
+  await expect(fixedEntry(page, "notices")).toHaveCount(0);
 }
 
 async function closeAll(...contexts: Array<BrowserContext | null | undefined>): Promise<void> {
@@ -172,29 +169,24 @@ test("tracer: Sam's agent sends him a notice, he reads it in Notices and moves i
 
   const { context, page } = await openAs(browser, SAM, info.project.name);
   try {
-    // ---- The agent list counts the one new notice
     await page.goto(`${BASE_URL}/agent`);
-    const entry = fixedEntry(page, "notices");
-    await expect(entry).toHaveAccessibleName("Notices, 1 new", { timeout: 15_000 });
-
-    // ---- The entry opens the Notices page on Open, with the notice as plain text
-    await entry.click();
-    await expect(page).toHaveURL(`${BASE_URL}/agent/notices`);
-    await expect(page.getByTestId("agent-page")).toHaveAttribute("data-page", "notices");
-    await expect(fixedEntry(page, "notices")).toHaveAttribute("aria-current", "page");
+    await expect(fixedEntry(page, "approvals")).toBeVisible();
+    await expectUnseen(page, sam, 1);
+    // Existing deep links still open the list.
+    await gotoNotices(page);
     const row = noticeRow(page, id);
     await expect(row).toBeVisible();
     await expect(row).toHaveAttribute("data-kind", "agent.notice");
     await expect(row).toHaveAttribute("data-seen", "false");
     await expect(row).toContainText(text);
     // Opening the page marks nothing seen.
-    await expect(fixedEntry(page, "notices")).toHaveAccessibleName("Notices, 1 new");
+    await expectUnseen(page, sam, 1);
 
     // ---- Done: the row leaves Open and the count is gone
     await row.getByTestId("notice-done").click();
     await expect(row).toHaveCount(0);
     await expect(page.getByTestId("notices-empty")).toBeVisible();
-    await expect(fixedEntry(page, "notices")).toHaveAccessibleName("Notices");
+    await expectUnseen(page, sam, 0);
 
     // ---- The Done tab lists it
     await page.getByTestId("notices-tabs").getByRole("tab", { name: "Done" }).click();
@@ -250,13 +242,13 @@ test.describe("Notice journeys", () => {
       // ---- The second note is snoozed to 70 s from now through the API (the job's startAfter is that instant)
       await patchNotice(sam, second, { state: "snoozed", snoozedUntil: inMs(70_000).toISOString() });
       await page.goto(`${BASE_URL}/agent`);
-      await expect(fixedEntry(page, "notices")).toBeVisible({ timeout: 15_000 });
-      await expect.poll(() => noticeCount(page), { timeout: 15_000 }).toBe(0);
+      await expect(fixedEntry(page, "approvals")).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => unseenCount(sam), { timeout: 15_000 }).toBe(0);
       await recordToasts(page);
 
       // ---- It comes back by itself: the count rises by one and one toast says so
       await expect
-        .poll(() => noticeCount(page), {
+        .poll(() => unseenCount(sam), {
           timeout: 180_000,
           intervals: [2_000],
           message: "the snoozed notice back in Open",

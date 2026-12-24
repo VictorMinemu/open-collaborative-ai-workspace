@@ -1,23 +1,71 @@
 "use client";
 
-import { agentChatEmojiGlyph } from "@ocw/contracts";
-import { MessageSquareText } from "lucide-react";
+import type { AgentChatEmojiKey } from "@ocw/contracts";
+import {
+  AlarmClock,
+  Bell,
+  Brain,
+  Bug,
+  CalendarDays,
+  ChartSpline,
+  CircleCheck,
+  Globe,
+  Handshake,
+  Inbox,
+  Laptop,
+  LibraryBig,
+  Lightbulb,
+  type LucideIcon,
+  Mail,
+  MessageSquareText,
+  NotebookPen,
+  Package,
+  Palette,
+  Rocket,
+  Search,
+  Sparkles,
+  Target,
+  Users,
+  Wallet,
+  Wrench,
+} from "lucide-react";
 import type { ComponentProps, CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import { agentColorVar } from "./model";
 
-/**
- * A chat's emoji as a tile (07.23 D-04, UI-SPEC § 4.3, § 5.1). Rows show it untinted (`row`: a column of tinted tiles
- * would be colour noise, U-7); the chat header shows it on the agent's soft colour (`header`). The emoji is stored as a
- * key of the closed list; an unknown key shows the chat glyph.
- */
+// Preserve the stored keys. Only these individually imported SVGs belong to the picker.
+const CHAT_ICONS = {
+  chat: MessageSquareText,
+  sparkles: Sparkles,
+  calendar: CalendarDays,
+  alarm: AlarmClock,
+  target: Target,
+  laptop: Laptop,
+  bell: Bell,
+  rocket: Rocket,
+  idea: Lightbulb,
+  memo: NotebookPen,
+  books: LibraryBig,
+  check: CircleCheck,
+  chart: ChartSpline,
+  money: Wallet,
+  email: Mail,
+  search: Search,
+  wrench: Wrench,
+  bug: Bug,
+  globe: Globe,
+  people: Users,
+  handshake: Handshake,
+  package: Package,
+  brain: Brain,
+  art: Palette,
+  inbox: Inbox,
+} satisfies Record<AgentChatEmojiKey, LucideIcon>;
 
 export function AgentChatGlyph({ emoji }: { emoji: string }) {
-  return emoji === "chat" ? (
-    <MessageSquareText aria-hidden className="size-[1.1em]" strokeWidth={1.75} />
-  ) : (
-    agentChatEmojiGlyph(emoji)
-  );
+  const key = Object.hasOwn(CHAT_ICONS, emoji) ? (emoji as AgentChatEmojiKey) : "chat";
+  const Icon = CHAT_ICONS[key];
+  return <Icon aria-hidden data-chat-icon={key} className="size-[1.1em]" strokeWidth={1.8} />;
 }
 
 const SIZE = {
@@ -59,7 +107,7 @@ export function AgentEmojiTile({
 
 /**
  * The header's emoji tile as a button (UI-SPEC § 5.1): the agent's soft colour, 32 px on a desktop and 44 px below 1024.
- * The caller names it ("Change emoji") and makes it the picker's trigger; `ref` and the trigger props pass through.
+ * The caller names it ("Change icon") and makes it the picker's trigger; `ref` and the trigger props pass through.
  */
 export function AgentEmojiTileButton({
   emoji,

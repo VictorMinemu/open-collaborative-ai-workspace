@@ -174,7 +174,7 @@ export function ScheduledPage({
       }}
     >
       <TabsList
-        aria-label="Scheduled"
+        aria-label="Jobs"
         data-testid="scheduled-tabs"
         className="h-auto max-w-full flex-wrap max-md:h-auto"
       >
@@ -272,7 +272,7 @@ export function ScheduledPage({
     <AgentPagePane
       page="scheduled"
       icon={CalendarClock}
-      title="Scheduled"
+      title="Jobs"
       backHref={backHref}
       actions={actions}
       tabs={tabs}

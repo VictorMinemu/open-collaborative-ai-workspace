@@ -29,7 +29,7 @@ import {
 const COPY: Record<AgentEmptyCase, { title: string; body: string }> = {
   create: {
     title: "Create your agent",
-    body: "Your own AI agent. It keeps a separate chat for each piece of work, remembers what you tell it and can work for you on a schedule. Only you can read your chats.",
+    body: "Your Alter is a personal assistant. Give it a name, start a private chat or schedule recurring work.",
   },
   cap: {
     title: "No agent yet",
@@ -141,7 +141,7 @@ export function AgentUnavailable({ kind }: { kind: "agent" | "chat" }) {
         }
       >
         <Link href="/agent" className={cn(buttonVariants({ variant: "outline" }), "max-lg:h-11")}>
-          Back to Agent
+          Back to My Alter
         </Link>
       </EmptyState>
     </div>

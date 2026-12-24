@@ -2,7 +2,7 @@
 
 import { Id } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import { useMe } from "@/lib/queries";
 
 type Anchor = { target: string; scrollTop: number; offset: number };
@@ -56,6 +56,8 @@ export function useListReturn(agentId: string, waiting: boolean, unavailable: bo
   const me = useMe({ enabled: false });
   const client = useQueryClient();
   const scope = me.data && !me.isError ? [me.data.organization.id, me.data.user.id, agentId].join("/") : "";
+  // Reopen a nested shortcut on the first paint, before restoring the saved scroll offset.
+  const [returnTarget] = useState(() => (scope ? locationFor(client).peek(scope)?.target : undefined));
   const ref = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -78,9 +80,6 @@ export function useListReturn(agentId: string, waiting: boolean, unavailable: bo
       .closest("[data-agent-list-column]")
       ?.querySelector<HTMLElement>('[data-testid="agent-switcher"]');
     if (row && scroll.contains(row)) {
-      // A phone remounts the list with More tools closed. Reveal the saved link before measuring it.
-      const disclosure = row.closest("details");
-      if (disclosure) disclosure.open = true;
       scroll.scrollTop = anchor.scrollTop;
       scroll.scrollTop +=
         row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
@@ -127,5 +126,5 @@ export function useListReturn(agentId: string, waiting: boolean, unavailable: bo
       offset: row.getBoundingClientRect().top - scroll.getBoundingClientRect().top,
     });
   };
-  return { ref, scroller, onClickCapture };
+  return { ref, scroller, onClickCapture, returnTarget };
 }

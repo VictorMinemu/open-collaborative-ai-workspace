@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  type AgentChatSummary,
-  agentChatEmojiGlyph,
-  type ChannelSummary,
-  type DmSummary,
-} from "@ocw/contracts";
+import type { AgentChatSummary, ChannelSummary, DmSummary } from "@ocw/contracts";
 import { Hash, RotateCcw, Search, Users } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -17,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { AgentChatGlyph } from "@/components/agent/agent-emoji-tile";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Button } from "@/components/ui/button";
@@ -89,7 +85,7 @@ export function sendTargets(lists: SendTargetLists, q: string): SendTarget[] {
         title: c.title,
         agentId: c.agentId,
         agentName,
-        emoji: agentChatEmojiGlyph(c.emoji),
+        emoji: c.emoji,
         lastActivityAt: c.lastActivityAt,
       });
     }
@@ -316,11 +312,7 @@ function TargetRow({
       <TargetIcon target={t} />
       <span className="grid min-w-0 flex-1">
         <span className="truncate font-medium text-sm">
-          {t.kind === "channel"
-            ? `# ${t.title}`
-            : t.kind === "agent_chat"
-              ? `${t.emoji ?? ""} ${t.title}`
-              : t.title}
+          {t.kind === "channel" ? `# ${t.title}` : t.title}
         </span>
         <span className="truncate text-muted-foreground text-xs">{kind}</span>
       </span>
@@ -347,7 +339,13 @@ function TargetIcon({ target: t }: { target: SendTarget }) {
       aria-hidden
       className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
     >
-      {Icon ? <Icon className="size-4" /> : <span className="text-[15px] leading-none">{t.emoji}</span>}
+      {Icon ? (
+        <Icon className="size-4" />
+      ) : (
+        <span className="text-[15px] leading-none">
+          <AgentChatGlyph emoji={t.emoji ?? "chat"} />
+        </span>
+      )}
     </span>
   );
 }

@@ -70,7 +70,7 @@ describe("ClockControlView", () => {
     expect(buttons(m)[0]?.[0]).toContain("max-lg:h-11");
   });
 
-  it("keeps a quiet worked timer and moves shift details and clock-out behind More", () => {
+  it("shows the timer and an explicit End control while keeping Clock out inside the details", () => {
     const m = render(working);
     expect(text(m)).toContain("Working");
     expect(m).toMatch(/role="timer"/);
@@ -79,7 +79,9 @@ describe("ClockControlView", () => {
     expect(text(m)).not.toMatch(/Clock out|In 09:02|Breaks/);
     expect(buttons(m)[0]?.[1]).toBe("Pause");
     expect(buttons(m)[0]?.[0]).not.toContain("aria-haspopup");
-    expect(buttons(m)[1]?.[0]).toContain('aria-label="Time details and clock out"');
+    expect(buttons(m)[1]?.[1]).toBe("End");
+    expect(buttons(m)[1]?.[0]).toContain('aria-label="End shift and view time details"');
+    expect(buttons(m)[1]?.[0]).toContain('aria-expanded="false"');
   });
 
   it("offers break types only when Pause is opened", () => {
@@ -93,7 +95,8 @@ describe("ClockControlView", () => {
     const m = render({ ...working, status: "on_break" }, { elapsedSeconds: 65 });
     expect(text(m)).toContain("On break");
     expect(text(m)).toContain("4:12:00");
-    expect(buttons(m)[0]?.[1]).toBe("Resume");
+    expect(buttons(m).map(([, label]) => label)).toEqual(["Resume", "End"]);
+    expect(m).not.toContain('data-testid="hr-clock-out"');
     expect(buttons(m)[0]?.[0]).not.toContain("aria-haspopup");
   });
 
@@ -110,15 +113,15 @@ describe("ClockControlView", () => {
     expect(m).toContain('href="/hr/me/time?fix=2026-12-06"');
   });
 
-  it("collapsed: a coloured dot, 4:12, a screen-reader state and a Clock button", () => {
+  it("collapsed: a coloured clock, 4:12, a screen-reader state and a Clock button", () => {
     const m = render(working, { placement: "collapsed" });
     const t = text(m);
     expect(t).toContain("4:12");
     expect(t).toContain("Working, 4 h 12 min");
-    expect(m).toMatch(/class="sr-only"[^>]*>Working, 4 h 12 min/);
+    expect(m).toMatch(/class="sr-only"[^>]*>Clock. Working, 4 h 12 min/);
     const [trigger] = buttons(m);
     expect(trigger?.[1]).toContain("Clock");
-    expect(m).toMatch(/bg-emerald/);
+    expect(m).toMatch(/text-emerald/);
   });
 
   it("renders nothing for a clock that is not available", () => {

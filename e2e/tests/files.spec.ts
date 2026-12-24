@@ -114,12 +114,12 @@ test("Sam opens Files from Nova's fixed entries, expands Memory and a Markdown f
     if (!mobile) await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/`), { timeout: 15_000 });
     await expectAgentShortcuts(page, nova.id);
     const entry = page.getByTestId("agent-entry-files");
-    await expect(entry).toHaveAccessibleName("Files");
+    await expect(entry).toHaveAccessibleName("Docs");
     await entry.click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${nova.id}/files`);
     const agentPage = page.getByTestId("agent-page");
     await expect(agentPage).toHaveAttribute("data-page", "files");
-    await expect(agentPage.getByRole("heading", { level: 1 })).toHaveText("Files");
+    await expect(agentPage.getByRole("heading", { level: 1 })).toHaveText("Docs");
 
     if (!mobile) {
       // ---- Desktop: the tree, Memory → You & Nova → notes → plan.md
@@ -168,19 +168,19 @@ test("Sam opens Files from Nova's fixed entries, expands Memory and a Markdown f
       await expect(page).toHaveURL(`${BASE_URL}${filesUrl(nova.id, "memory", scopeId)}`);
       await back("Back to Memory").click();
       await expect(page).toHaveURL(`${BASE_URL}${filesUrl(nova.id, "memory")}`);
-      await back("Back to Files").click();
+      await back("Back to Docs").click();
       await expect(page).toHaveURL(`${BASE_URL}${filesUrl(nova.id)}`);
       await back("All chats").click();
       await expect(page).toHaveURL(`${BASE_URL}/agent/${nova.id}`);
     }
 
-    // ---- A ref that names nothing: one "isn't available" state, and Back to Files
+    // ---- A ref that names nothing: one "isn't available" state, and Back to Docs
     await page.goto(`${BASE_URL}${filesUrl(nova.id, "saved", randomUUID())}`);
     const unavailable = page.getByTestId("files-unavailable");
     await expect(unavailable).toBeVisible({ timeout: 15_000 });
     await expect(unavailable).toContainText("This file isn't available");
     await expect(unavailable).toContainText("It may have been deleted or moved, or you can't open it.");
-    await unavailable.getByRole("link", { name: "Back to Files" }).click();
+    await unavailable.getByRole("link", { name: "Back to Docs" }).click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${nova.id}/files`);
   } finally {
     await context.close();
@@ -376,6 +376,10 @@ test.describe("roots and their rules", () => {
         await reviewScreen(page, "0725-fixed-entries");
       }
 
+      const recents = page.getByTestId("docs-recent");
+      await expect(recents.getByRole("button", { name: /launch-plan\.txt/ })).toBeVisible();
+      await expect(recents.getByRole("button", { name: /contract-v2\.pdf/ })).toBeVisible();
+
       // File roots and the three read-only card roots share one ordered navigation list.
       const roots = page.locator(
         mobile
@@ -384,9 +388,9 @@ test.describe("roots and their rules", () => {
       );
       await expect(roots).toHaveCount(6, { timeout: 15_000 });
       expect(await roots.evaluateAll((els) => els.map((e) => e.getAttribute("data-root")))).toEqual([
-        "memory",
-        "sandbox",
         "uploads",
+        "sandbox",
+        "memory",
         "automation",
         "connector",
         "skill-card",
@@ -629,7 +633,7 @@ test.describe("Uploads", () => {
 });
 
 test.describe("sandbox folders and name search", () => {
-  test("a sandbox CSV opens as text beside its folder; searching plan shows Memory, Sandbox (with its note) and Uploads; Arrow Down then Enter opens the first", async ({
+  test("a sandbox CSV opens as text beside its folder; searching plan shows Uploads, Sandbox (with its note) and Memory; Arrow Down then Enter opens the first", async ({
     browser,
   }, info) => {
     test.setTimeout(180_000);
@@ -651,7 +655,7 @@ test.describe("sandbox folders and name search", () => {
         await levelRow(page, "sandbox", "folder", "data/").click();
         await expect(levelRow(page, "sandbox", "file", "data/plan-notes.txt")).toBeVisible();
         await page.getByRole("link", { name: "Back to Sandbox", exact: true }).click();
-        await page.getByRole("link", { name: "Back to Files", exact: true }).click();
+        await page.getByRole("link", { name: "Back to Docs", exact: true }).click();
         await expect(page).toHaveURL(`${BASE_URL}${filesUrl(w.nova.id)}`);
       } else {
         // ---- A deep link to the CSV reveals its folder (sizes on the rows) and opens in a table
@@ -684,7 +688,7 @@ test.describe("sandbox folders and name search", () => {
       await expect(results.getByRole("group")).toHaveCount(3, { timeout: 15_000 });
       expect(
         await results.getByRole("group").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label"))),
-      ).toEqual(["Memory", "Sandbox", "Uploads"]);
+      ).toEqual(["Uploads", "Sandbox", "Memory"]);
       const sandboxGroup = results.getByRole("group", { name: "Sandbox" });
       await expect(sandboxGroup).toContainText("Only folders you've opened are searched.");
       await expect(sandboxGroup.getByRole("option")).toHaveCount(2);
@@ -694,14 +698,12 @@ test.describe("sandbox folders and name search", () => {
       await expect(uploads).not.toContainText("Searching chat files…", { timeout: 15_000 });
       await reviewScreen(page, "0725-files-search");
 
-      // ---- Arrow Down then Enter opens the first result (Memory › notes/plan.md)
+      // ---- The first result is the saved document, before sandbox and memory.
       await search.press("ArrowDown");
       await expect(search).toHaveAttribute("aria-activedescendant", "files-search-option-0");
       await search.press("Enter");
-      await expect(page).toHaveURL(
-        `${BASE_URL}${filesUrl(w.nova.id, "memory", `${w.scopeId}/notes/plan.md`)}`,
-      );
-      await expectPlanOpen(page);
+      await expect(page).toHaveURL(`${BASE_URL}${filesUrl(w.nova.id, "saved", w.plan.id)}`);
+      await expect(page.getByTestId("file-viewer-name")).toHaveText("launch-plan.txt");
     } finally {
       await w.sam.dispose();
     }
@@ -722,7 +724,6 @@ test.describe("the tree by keyboard", () => {
       const { page } = await signIn(browser, info.project.name);
       await page.goto(`${BASE_URL}${filesUrl(w.nova.id)}`);
       await filesReady(page, false);
-      const memory = treeNode(page, "memory", "root", "");
       const uploads = treeNode(page, "uploads", "root", "");
       const inChats = treeNode(page, "attachment", "group", "");
       const saved = treeNode(page, "saved", "group", "");
@@ -754,7 +755,7 @@ test.describe("the tree by keyboard", () => {
 
       // ---- Home / End: the first and the last visible rows
       await page.keyboard.press("Home");
-      await expect(memory).toBeFocused();
+      await expect(uploads).toBeFocused();
       const skills = treeNode(page, "skill-card", "root", "");
       await expect(skills).toBeVisible({ timeout: 15_000 });
       await page.keyboard.press("End");
@@ -795,7 +796,7 @@ test.describe("the tree by keyboard", () => {
 });
 
 test.describe("deep links", () => {
-  test("a deep link to a Saved file that was deleted shows This file isn't available, with Back to Files", async ({
+  test("a deep link to a Saved file that was deleted shows This file isn't available, with Back to Docs", async ({
     browser,
   }, info) => {
     test.setTimeout(150_000);
@@ -817,7 +818,7 @@ test.describe("deep links", () => {
       await expect(unavailable).toContainText("This file isn't available");
       await expect(unavailable).toContainText("It may have been deleted or moved, or you can't open it.");
       await reviewScreen(page, "0725-files-unavailable");
-      await unavailable.getByRole("link", { name: "Back to Files" }).click();
+      await unavailable.getByRole("link", { name: "Back to Docs" }).click();
       await expect(page).toHaveURL(`${BASE_URL}${filesUrl(w.nova.id)}`);
     } finally {
       await w.sam.dispose();
@@ -826,7 +827,7 @@ test.describe("deep links", () => {
 });
 
 test.describe("the dock and the window", () => {
-  test("Open in panel pins the PDF beside a channel as Pinned file; Open in Files returns to it and the dock hides there", async ({
+  test("Open in panel pins the PDF beside a channel as Pinned file; Open in Docs returns to it and the dock hides there", async ({
     browser,
   }, info) => {
     test.setTimeout(180_000);

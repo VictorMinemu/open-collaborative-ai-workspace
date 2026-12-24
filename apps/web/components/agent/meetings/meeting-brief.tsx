@@ -115,7 +115,7 @@ export function noticeStatus(prefs: NoticePreferences, until: string | null) {
       (prefs.timeZone ? " · " + prefs.timeZone : "") +
       "."
     );
-  return "Reminders appear in Notices when the current time and access still match.";
+  return "You’ll get a reminder if the meeting time and your access stay the same.";
 }
 
 export function ReminderStatus({ id }: { id: string }) {
@@ -131,14 +131,8 @@ export function ReminderStatus({ id }: { id: string }) {
         {prefs.data && !prefs.isError && !snoozed.isError
           ? noticeStatus(prefs.data, entry?.snoozedUntil ?? null)
           : "Reminder preferences unavailable."}
-        {incomplete && " Open Notices to check earlier snoozes."}
+        {incomplete && " Earlier snoozes may not appear here."}
       </p>
-      <Link
-        href="/agent/notices"
-        className="inline-flex min-h-11 items-center justify-self-start font-medium text-foreground underline underline-offset-4"
-      >
-        Manage notices
-      </Link>
     </aside>
   );
 }

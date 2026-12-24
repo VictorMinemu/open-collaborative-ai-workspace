@@ -150,7 +150,7 @@ export interface ProfileCardViewProps {
   /** A lost race: "Already decided" replaces the footer for 3 s. */
   already: boolean;
   renameChecked: boolean;
-  /** Open in Files once saved (the owner's PROFILE.md), null while its scope is unknown. */
+  /** Open in Docs once saved (the owner's PROFILE.md), null while its scope is unknown. */
   openHref: string | null;
   now: number;
   /** Focus lands here after a decision made in this card. */
@@ -263,7 +263,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
             className={cn(buttonVariants({ variant: "outline", size: "sm" }), ACT, "@[26rem]:ml-auto")}
           >
             <FolderOpen aria-hidden />
-            Open in Files
+            Open in Docs
           </Link>
         ) : null}
       </div>
@@ -447,7 +447,7 @@ function refusalOf(err: unknown): AgentCardProfileView["refusal"] | null {
 /**
  * The profile card, wired: who the viewer is, the owner's name, Save (then the rename), Not now, Edit, the 3 s "Already
  * decided" and focus. `agent` is the card's author ({ id, name }); null only while it is unknown (no buttons need it
- * but the rename and Open in Files).
+ * but the rename and Open in Docs).
  */
 export function ProfileCard({
   messageId,

@@ -87,7 +87,7 @@ test("a model refused by current policy explains the repair to the owner without
     try {
       await page.goto(`${BASE_URL}/agent/notices`);
       const row = page.getByTestId("notice-row").filter({ hasText: "no longer allowed" });
-      const remedy = "Choose an allowed model in Scheduled before the next run.";
+      const remedy = "Choose an allowed model in Tools → Jobs before the next run.";
       await expect(row).toContainText(remedy);
       await page.reload();
       await expect(row).toContainText(remedy);

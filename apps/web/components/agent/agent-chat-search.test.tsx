@@ -270,7 +270,7 @@ describe("results (UI-SPEC § 4.5)", () => {
     const start = out.indexOf('data-kind="message"');
     const row = out.slice(start, out.indexOf("</a>", start));
     expect(row).toContain(`href="/agent/${AGENT}/c/${other.id}?m=${hit.messageId}"`);
-    expect(row).toContain("📅");
+    expect(row).toContain('data-chat-icon="calendar"');
     expect(row).toContain("Supplier call");
     expect(row).toContain('<span class="font-semibold text-foreground">Acme</span>');
     expect(row).toContain("Call ");

@@ -2,6 +2,7 @@ import type { ApprovalDetail, ToolCallApprovalView } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
+import { emailDraft, leaveRevision, revisionRequest, useEmailRevision } from "@/lib/email-revision";
 import { approvalWho, decisionNoticeOf, NoticeBox } from "./approval-review";
 import { ArgumentsView, formatBytes, tokenizeJson } from "./arguments-view";
 import { askedInText, sourceText, ToolCallView, targetOf, whyText } from "./tool-call-view";
@@ -394,5 +395,75 @@ describe("decision errors on the review", () => {
 
   it("keeps the detail helper honest", () => {
     expect(detailOf(toolView()).view.type).toBe("tool_call");
+  });
+});
+
+describe("private email corrections", () => {
+  const view = toolView({
+    tool: "m1a2b3c4d__GMAIL_SEND_EMAIL",
+    preview: [
+      { key: "recipient_email", label: "Recipient", value: "dev@example.com" },
+      { key: "subject", label: "Subject", value: "Report" },
+      { key: "body", label: "Body", value: "Hello…" },
+    ],
+    audience: { ...toolView().audience, messageRoute: `/chat/dm/${UNIT}?m=${BOT}` },
+    truncated: true,
+    argumentsJson: JSON.stringify({
+      recipient_email: "dev@example.com",
+      subject: "Report",
+      body: `Hello\n${"Details ".repeat(100)}`,
+    }),
+  });
+  it("uses the complete plain draft even if its preview is short, without changing the request", () => {
+    const draft = emailDraft(view, ME);
+    if (!draft) throw new Error("Missing draft");
+    const preview = html(<ToolCallView view={view} meId={ME} revision={{ draft, action: "Revise email" }} />);
+    expect(preview).toContain("dev@example.com");
+    expect(preview.indexOf("Revise email")).toBeLessThan(preview.indexOf("tool-call-action"));
+    expect(preview).toContain("tool-call-truncated");
+    expect(draft.body).toHaveLength(806);
+    expect(draft?.conversationId).toBe(UNIT);
+    const text = revisionRequest("Report", "Thanks", "Keep it short");
+    expect(text).toContain("Keep it short");
+    expect(text).toContain("Do not send");
+    expect(view.argumentsJson).not.toContain("Thanks");
+  });
+  it("keeps other readers, shared chats, masked, unsafe or ambiguous values on the standard review", () => {
+    expect(emailDraft(view, MARTA)).toBeNull();
+    for (const over of [
+      { tool: "create_invoice" },
+      { tainted: true },
+      { notices: { hiddenCharacters: true, maskedSecret: false } },
+      { notices: { hiddenCharacters: false, maskedSecret: true } },
+      { audience: toolView().audience },
+      { audience: { ...view.audience, origin: { kind: "group" as const, name: null } } },
+      { argumentsJson: view.argumentsJson.slice(0, 300) },
+      ...[{ body: "<p>hi</p>" }, { body: "hi", text: "hello" }, { body: { html: "Hello" } }].map(
+        (fields) => ({
+          argumentsJson: JSON.stringify({ to: "team@example.com", subject: "Email", ...fields }),
+        }),
+      ),
+    ])
+      expect(emailDraft({ ...view, ...over }, ME)).toBeNull();
+  });
+  it("expires a correction without discarding its replacement", () => {
+    vi.useFakeTimers();
+    try {
+      const draft = emailDraft(view, ME);
+      if (!draft) throw new Error("Missing draft");
+      leaveRevision(draft, "first");
+      vi.advanceTimersByTime(60_000);
+      leaveRevision(draft, "second");
+      vi.advanceTimersByTime(60_000);
+      expect(useEmailRevision.getState().pending).toEqual({
+        conversationId: UNIT,
+        viewer: ME,
+        text: "second",
+      });
+      vi.advanceTimersByTime(60_000);
+      expect(useEmailRevision.getState().pending).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

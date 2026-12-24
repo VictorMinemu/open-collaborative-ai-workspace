@@ -490,14 +490,14 @@ describe("ProfileCard: decided states", () => {
     edited,
   });
 
-  it("saved shows Open in Files", () => {
+  it("saved shows Open in Docs", () => {
     const { html } = renderCard(profile({ state: "saved", decided: decided(false) }));
     expect(html.slice(0, html.indexOf(">"))).toContain('data-state="saved"');
     expect(textOf(html)).toMatch(/Saved by you · /);
     expect(textOf(html)).not.toContain("with changes");
     const open = elementOf(html, "profile-card-open", "</a>");
     expect(open).toContain(`href="/agent/${NOVA}/files/memory/${SCOPE_ID}/PROFILE.md"`);
-    expect(textOf(open)).toContain("Open in Files");
+    expect(textOf(open)).toContain("Open in Docs");
     expect(html).not.toContain("profile-card-save");
     const { html: edited } = renderCard(profile({ state: "saved", decided: decided(true) }));
     expect(textOf(edited)).toMatch(/Saved by you with changes · /);

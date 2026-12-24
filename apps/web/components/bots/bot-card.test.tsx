@@ -2,7 +2,7 @@ import type { Agent } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MessageBotButton } from "./bot-card";
+import { BotCard, MessageBotButton } from "./bot-card";
 
 const mutate = vi.fn();
 const push = vi.fn();
@@ -79,4 +79,17 @@ describe("Message on a bot (07.23 UI-SPEC § 9.4)", () => {
     expect(html).not.toContain("/agent/");
     expect(html).toContain("Message");
   });
+});
+
+it("keeps configuration instructions out of the directory when the description is empty", () => {
+  const assistant = {
+    ...agent(NOVA, "Nova", "personal"),
+    instructions: "Internal prompt for test",
+    description: null,
+  };
+  const html = renderToStaticMarkup(
+    <BotCard agent={assistant} onOpen={() => {}} onAddToChannel={() => {}} />,
+  );
+  expect(html).not.toContain(assistant.instructions);
+  expect(html).toContain("Nova");
 });

@@ -335,7 +335,7 @@ export function modelRefusalText(link: NoticeLink | null) {
     title: "An automation didn't run because its model is no longer allowed.",
     body:
       link.kind === "scheduled"
-        ? "Choose an allowed model in Scheduled before the next run."
+        ? "Choose an allowed model in Tools → Jobs before the next run."
         : "Choose an allowed model in Automations before the next run.",
   };
 }

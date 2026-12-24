@@ -44,9 +44,11 @@ import {
   approvalsPageReducer,
   ConnectorReviewHost,
   initialPageState,
+  oldestFirst,
   proposalForItem,
   visibleItems,
 } from "./approvals-page";
+import { readMarkers, updateMarkers } from "./inbox-read";
 
 type Recorded = Record<string, unknown>;
 
@@ -243,6 +245,66 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
     expect(inline).toContain("Expires in 30 min");
     expect(h1Of(out)).toContain('<span class="sr-only">, 3 waiting for you</span>');
     expect(out).not.toContain("approvals-cap");
+  });
+
+  it("can prioritize older requests without changing the default expiry order", () => {
+    const recent = item(1, "open", { createdAt: at(-4) });
+    const older = item(2, "inline", { createdAt: at(-1500) });
+    const sameAge: InboxItem = {
+      type: "connection_request",
+      request: { id: id(3), waitingCount: 2, openedAt: at(-1500), expiresAt: at(30) },
+      pointer: null,
+    };
+    const items = [recent, older, sameAge];
+    expect(oldestFirst(items)).toEqual([older, sameAge, recent]);
+    expect(items).toEqual([recent, older, sameAge]);
+    const out = render({ data: list(items) });
+    expect(tagOf(out, "approvals-oldest")).toContain('aria-pressed="false"');
+    expect(itemIdsOf(out)).toEqual([id(1), id(2), id(3)]);
+  });
+
+  it("keeps only bounded read markers, never titles or decision data", () => {
+    const ids = Array.from({ length: 210 }, (_, i) => id(i));
+    const marked = updateMarkers(new Set(), ids, true);
+    expect(marked.size).toBe(200);
+    expect(marked.has(id(1))).toBe(false);
+    expect(marked.has(id(209))).toBe(true);
+    expect(updateMarkers(marked, [id(209)], false).has(id(209))).toBe(false);
+    expect(marked.has(id(209))).toBe(true);
+    expect(readMarkers(JSON.stringify([...marked]))).toEqual(marked);
+    for (const raw of [
+      null,
+      "broken",
+      JSON.stringify(ids),
+      JSON.stringify([id(3), "title"]),
+      JSON.stringify(item(1)),
+    ]) {
+      expect(readMarkers(raw).size).toBe(0);
+    }
+  });
+
+  it("offers a reading action on an Open-only row without changing the decision path", () => {
+    const qc = new QueryClient();
+    const toggle = vi.fn();
+    const onLeave = vi.fn();
+    const out = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <ApprovalItem
+          item={item(1, "open")}
+          read
+          onToggleRead={toggle}
+          announce={vi.fn()}
+          onLeave={onLeave}
+        />
+      </QueryClientProvider>,
+    );
+    expect(tagOf(out, "approval-item-read")).toContain('aria-label="Mark as unread"');
+    expect(tagOf(out, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
+    expect(out).not.toContain("approval-item-approve");
+    const press = h.controls.get("approval-item-read")?.onClick as ((event: unknown) => void) | undefined;
+    press?.({ nativeEvent: {} });
+    expect(toggle).toHaveBeenCalledOnce();
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
   it("shows the cap line", () => {
@@ -496,6 +558,7 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     expect(tool).toContain("Outside content");
     expect(tool).toMatch(/data-testid="approval-item-approve"[^>]*>.*Approve<\/button>/);
     expect(tool).toMatch(/data-testid="approval-item-deny"[^>]*>.*Deny<\/button>/);
+    expect(tool).not.toContain("approval-title-link");
     expect(tool).not.toContain("approval-item-review");
 
     const mem = itemOf(out, 2);
@@ -516,6 +579,7 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     const one = itemOf(out, 1);
     expect(tagOf(one, "approval-item-go")).toContain(`href="/chat/dm/${id(501)}?m=${id(601)}"`);
     expect(one).toContain("in #ops");
+    expect(tagOf(one, "approval-title-link")).toContain(`href="/approvals/${id(1)}"`);
     const two = itemOf(out, 2);
     expect(two).not.toContain("approval-item-go");
     expect(two).not.toContain("approval-item-where");

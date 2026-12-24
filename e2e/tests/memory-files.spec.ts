@@ -184,7 +184,10 @@ async function browseDesktop(page: Page) {
 
   // Desktop /memory opens the first scope's MEMORY.md.
   await expect(page.getByTestId("memory-file")).toHaveAttribute("data-path", "MEMORY.md");
-  await expect(row(page, "MEMORY.md", listed[0]?.id)).toHaveAttribute("aria-current", "page");
+  await expect(row(page, "Long-term memory, MEMORY.md", listed[0]?.id)).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 
   await row(page, `${MEMORY_TEAM}, team memory`).click();
   await expect(row(page, `${MEMORY_TEAM}, team memory`)).toHaveAttribute("aria-expanded", "true");
@@ -419,14 +422,14 @@ async function keyboardDesktop(page: Page) {
   // The file pane and the tree load apart: the open file's row exists only once its scope's file list arrives, and
   // until then the tree's one tab stop is its first row (with other specs' bot notebooks listed first, that list can
   // arrive after the file pane: WINDOWS #251). Tab is pressed only once the row is rendered and holds the tab stop.
-  const openRow = row(page, "MEMORY.md", seed.departmentScopeId);
+  const openRow = row(page, "Long-term memory, MEMORY.md", seed.departmentScopeId);
   await expect(openRow).toHaveAttribute("aria-current", "page");
   await expect(openRow).toHaveAttribute("tabindex", "0");
 
   // Tab from the search field lands on the open file's row (one tab stop).
   await page.getByRole("searchbox", { name: "Search memory" }).focus();
   await page.keyboard.press("Tab");
-  await expect.poll(() => focusedName(page)).toBe("MEMORY.md");
+  await expect.poll(() => focusedName(page)).toBe("Long-term memory, MEMORY.md");
   await page.keyboard.press("ArrowDown");
   await expect.poll(() => focusedName(page)).toBe(`${MEMORY_TEAM}, team memory`);
   await page.keyboard.press("ArrowRight");
@@ -467,15 +470,15 @@ async function keyboardDesktop(page: Page) {
   await expect(tree(page)).toMatchAriaSnapshot(`
     - tree "Memory files":
       - treeitem "Comercial, department memory" [expanded]
-      - treeitem "MEMORY.md"
+      - treeitem "Long-term memory, MEMORY.md"
       - treeitem "Ventas, team memory" [expanded]
-      - treeitem "MEMORY.md"
+      - treeitem "Long-term memory, MEMORY.md"
       - treeitem "clients, folder" [expanded]
       - treeitem "globex, folder"
       - treeitem "acme.md" [selected]
       - treeitem "team, folder"
       - treeitem "Organization, memory for everyone" [expanded]
-      - treeitem "MEMORY.md"
+      - treeitem "Long-term memory, MEMORY.md"
       - treeitem "notes, folder" [expanded]
       - treeitem "hostile.md"
       - treeitem "policies, folder" [expanded]
@@ -1022,7 +1025,7 @@ test("leaving Edit with unsaved changes asks first: tree, back and tabs; the dra
   const discard = page.getByRole("dialog", { name: "Discard unsaved changes?" });
   // An in-app way out: the tree (desktop) or Back to files (phone).
   if (mobile) await page.getByRole("button", { name: "Back to files" }).click();
-  else await row(page, "MEMORY.md", seed.ventasScopeId).click();
+  else await row(page, "Long-term memory, MEMORY.md", seed.ventasScopeId).click();
   await expect(discard).toBeVisible();
   await expect(discard).toContainText("Your changes to acme.md haven't been saved.");
   await expect(discard.getByRole("button", { name: "Keep editing" })).toBeFocused();

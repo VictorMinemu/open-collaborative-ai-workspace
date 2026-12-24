@@ -142,7 +142,7 @@ export function MyApprovalPermissions() {
       )}
       <ApprovalDeviceAlerts desktop={!!desktop} />
       <p className="text-[13px] text-muted-foreground">
-        Manage defaults on each connector. To change a scheduled task’s tools, edit the task in Scheduled.
+        Manage defaults on each connector. To change a scheduled task’s tools, edit the task in Tools → Jobs.
       </p>
     </section>
   );

@@ -60,7 +60,7 @@ test("a phone opens the requested week and falls back to the file title for a mi
       await page.reload();
       await expect(selected).toBeFocused();
       await page.goto(link("2026-W51"));
-      await expect(page.getByRole("heading", { name: "weekly-log.md", exact: true })).toBeFocused();
+      await expect(page.getByRole("heading", { name: "Weekly journal", exact: true })).toBeFocused();
       await expect(page.locator("#week-2026-W51")).toHaveCount(0);
       expect(await growthTrace()).toHaveLength(before);
     } finally {

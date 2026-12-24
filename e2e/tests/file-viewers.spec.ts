@@ -506,7 +506,7 @@ test("Edit a copy of a chat attachment shows the copy strip and Save copy create
   const host = '[data-testid="file-viewer-dialog"]';
   await reviewScreen(page, "0725-edit-copy", { root: host, touch: host });
   await save.click();
-  await expect(toastWith(page, "Saved a copy to Files")).toBeVisible();
+  await expect(toastWith(page, "Saved a copy to Docs")).toBeVisible();
   await expect(viewer.getByTestId("text-file-editor")).toHaveCount(0);
 
   const after = await savedNamed("draft", "md");

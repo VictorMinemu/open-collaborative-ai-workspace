@@ -24,7 +24,7 @@ import {
   Pin,
   PinOff,
   Settings2,
-  Smile,
+  Shapes,
   UserPlus,
 } from "lucide-react";
 import { Fragment, type ReactElement, type RefObject } from "react";
@@ -94,7 +94,7 @@ export interface AgentChatMenuActions {
 }
 
 /**
- * The rows in the contract's order: Pin to top / Unpin from top, Rename, Change emoji, Mark as unread / Mark as read,
+ * The rows in the contract's order: Pin to top / Unpin from top, Rename, Change icon, Mark as unread / Mark as read,
  * (below 768, where the header has no room for its button) Pin to the right / Unpin from the right, — Archive /
  * Unarchive, — (below 1024, where the header has no Memory button) Memory, Agent settings.
  */
@@ -112,7 +112,7 @@ export function agentChatMenuItems(
       separatorBefore: false,
     },
     { id: "rename", label: "Rename", icon: Pencil, onSelect: actions.rename, separatorBefore: false },
-    { id: "emoji", label: "Change emoji", icon: Smile, onSelect: actions.emoji, separatorBefore: false },
+    { id: "emoji", label: "Change icon", icon: Shapes, onSelect: actions.emoji, separatorBefore: false },
     {
       id: "unread",
       label: chat.unread ? "Mark as read" : "Mark as unread",
@@ -231,7 +231,7 @@ export function agentChatActions(
       try {
         await deps.update({ emoji });
       } catch (err) {
-        toastError("Couldn't change the emoji", err);
+        toastError("Couldn't change the icon", err);
       }
     },
     async toggleUnread() {

@@ -259,33 +259,34 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     );
   });
 
-  it("lists Approvals then Notices; Notices is named with its new count and active on /agent/notices", () => {
-    const out = render(page, null, 2, 5);
-    const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
-    expect(entries.slice(0, 2)).toEqual(["agent-entry-approvals", "agent-entry-notices"]);
-    const notices = (html: string) =>
-      html.match(/<a [^>]*data-testid="agent-entry-notices"[^>]*>/)?.[0] ?? "";
-    expect(notices(out)).toContain('href="/agent/notices"');
-    expect(notices(out)).toContain('aria-label="Notices, 5 new"');
-    expect(notices(render(page, null, 2, 1))).toContain('aria-label="Notices, 1 new"');
-    expect(notices(render(page, null, 2, 0))).toContain('aria-label="Notices"');
-    expect(notices(render(page, null, 2, null))).toContain('aria-label="Notices"');
-    expect(notices(out)).not.toContain("aria-current");
-
-    nav.pathname = "/agent/notices";
-    const active = render(page, null, 2, 5);
-    expect(notices(active)).toContain('aria-current="page"');
-    expect(active.match(/aria-current="page"/g)).toHaveLength(1);
+  it("keeps Notices out of both lists even with unseen notices or an old deep link", () => {
+    for (const path of ["/agent", "/agent/notices"]) {
+      nav.pathname = path;
+      const client = new QueryClient();
+      client.setQueryData(inboxKeys.all, { items: [], total: 2, byConversation: {} });
+      client.setQueryData(noticeKeys.count, { unseen: 5 });
+      const shortcuts = renderToStaticMarkup(
+        <QueryClientProvider client={client}>
+          <ViewerShortcuts />
+        </QueryClientProvider>,
+      );
+      for (const html of [render(page, null, 2, 5), shortcuts]) {
+        expect(html).not.toContain("agent-entry-notices");
+        expect(html).not.toContain("/agent/notices");
+        expect(html).toContain('aria-label="Approvals, 2 waiting for you"');
+      }
+    }
   });
 
   it("keeps decisions and files visible while secondary tools open on their own routes", () => {
     const out = render(page);
-    expect(out.indexOf("agent-entry-files")).toBeLessThan(out.indexOf("<details"));
-    expect(out.indexOf("<details")).toBeLessThan(out.indexOf("agent-entry-meetings"));
-    expect(out).toContain("More tools");
-    expect(out).not.toMatch(/<details[^>]* open/);
+    expect(out.indexOf("agent-entry-files")).toBeLessThan(out.indexOf("agent-more-tools"));
+    expect(out.indexOf("agent-more-tools")).toBeLessThan(out.indexOf("agent-entry-scheduled"));
+    expect(out.indexOf("agent-entry-scheduled")).toBeLessThan(out.indexOf("agent-entry-meetings"));
+    expect(out).toContain(">Tools<");
+    expect(out).toMatch(/agent-more-tools"[^>]*aria-expanded="false"/);
     nav.pathname = "/agent/usage";
-    expect(render(page)).toMatch(/<details[^>]* open/);
+    expect(render(page)).toMatch(/agent-more-tools"[^>]*aria-expanded="true"/);
   });
 
   it("lists the shortcuts in order and activates Files on any Files route", () => {
@@ -293,9 +294,8 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries).toEqual([
       "agent-entry-approvals",
-      "agent-entry-notices",
-      "agent-entry-scheduled",
       "agent-entry-files",
+      "agent-entry-scheduled",
       "agent-entry-meetings",
       "agent-entry-usage",
       "agent-entry-follow-ups",
@@ -306,15 +306,15 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
       html.match(new RegExp(`<a [^>]*data-testid="agent-entry-${which}"[^>]*>`))?.[0] ?? "";
     expect(link(out, "public-replies")).toContain('href="/agent/public-replies"');
     expect(link(out, "scheduled")).toContain(`href="/agent/${AGENT}/scheduled"`);
-    expect(link(out, "scheduled")).toContain('aria-label="Scheduled"');
+    expect(link(out, "scheduled")).toContain('aria-label="Jobs"');
     expect(link(out, "scheduled")).not.toContain("aria-current");
     expect(link(out, "files")).toContain(`href="/agent/${AGENT}/files"`);
-    expect(link(out, "files")).toContain('aria-label="Files"');
+    expect(link(out, "files")).toContain('aria-label="Docs"');
     expect(link(out, "files")).not.toContain("aria-current");
     // No count on either: nothing waits for the person (N2).
     for (const [which, label] of [
-      ["scheduled", "Scheduled"],
-      ["files", "Files"],
+      ["scheduled", "Jobs"],
+      ["files", "Docs"],
     ] as const) {
       const start = out.indexOf(`data-testid="agent-entry-${which}"`);
       const row = out.slice(start, out.indexOf("</a>", start));
@@ -324,6 +324,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
 
     nav.pathname = `/agent/${AGENT}/scheduled`;
     const scheduled = render(page, null, 2, 5);
+    expect(scheduled).toMatch(/agent-more-tools"[^>]*aria-expanded="true"/);
     expect(link(scheduled, "scheduled")).toContain('aria-current="page"');
     expect(scheduled.match(/aria-current="page"/g)).toHaveLength(1);
 
@@ -410,6 +411,25 @@ describe("agentChatSections (D-05)", () => {
   });
 });
 
+it("brings older decisions back once and distinguishes yesterday from the rest of the week", () => {
+  const pinned = chat(1, { pinnedAt: local(2026, 12, 3) });
+  const pending = chat(2, { lastActivityAt: local(2026, 11, 27) });
+  const yesterday = chat(3, { lastActivityAt: local(2026, 12, 8) });
+  const older = chat(4, { lastActivityAt: local(2026, 12, 5) });
+  const archived = chat(5, { archived: true });
+  const groups = agentChatSections([pinned], [older, archived, pending, yesterday], NOW, {
+    [pinned.id]: 1,
+    [pending.id]: 2,
+    [archived.id]: 1,
+  });
+  expect(groups.map((g) => [g.key, g.chats.map((c) => c.id)])).toEqual([
+    ["pinned", [pinned.id]],
+    ["waiting", [pending.id]],
+    ["yesterday", [yesterday.id]],
+    ["week", [older.id]],
+  ]);
+});
+
 describe("AgentChatRow (UI-SPEC § 4.3)", () => {
   const renderRow = (row: AgentChatSummary, el?: Partial<{ active: boolean }>) =>
     renderToStaticMarkup(
@@ -460,10 +480,10 @@ describe("AgentChatRow (UI-SPEC § 4.3)", () => {
     expect(out).toContain("motion-reduce:animate-none");
   });
 
-  it("shows the emoji untinted and the time with the full date as its title", () => {
+  it("shows the chat icon untinted and the time with the full date as its title", () => {
     const row = chat(1, { emoji: "target", lastActivityAt: local(2026, 11, 12) });
     const out = renderRow(row);
-    expect(out).toContain("🎯");
+    expect(out).toContain('data-chat-icon="target"');
     expect(out).not.toContain("-soft");
     expect(out).toContain(`dateTime="${row.lastActivityAt}"`);
     expect(out).toContain(">12 Nov</time>");
@@ -510,6 +530,22 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
     expect(out).not.toContain("agent-entry-files");
     expect(out).not.toContain("agent-entry-scheduled");
   });
+  it("opens Tools before restoring focus to a nested link on a phone", () => {
+    const item = {
+      id: "meetings",
+      label: "Meetings",
+      icon: Bell,
+      href: "/agent/meetings",
+      active: false,
+      testId: "agent-entry-meetings",
+    };
+    for (const target of ["agent-entry-meetings", "agent-entry-files"]) {
+      const html = renderToStaticMarkup(<FixedEntries entries={[item]} returnTarget={target} />);
+      const expanded = target === item.testId;
+      expect(html).toContain(`aria-expanded="${expanded}"`);
+      expect(html.includes('hidden=""')).toBe(!expanded);
+    }
+  });
   it("renders nothing for an empty list", () => {
     expect(renderToStaticMarkup(<FixedEntries entries={[]} />)).toBe("");
   });
@@ -537,7 +573,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
     expect(out).toContain("max-lg:min-h-11");
     expect(out).toContain("Approvals");
     expect(out).toContain('aria-label="Approvals, 3 waiting for you"');
-    expect(out).not.toContain("<details");
+    expect(out).not.toContain("agent-more-tools");
     expect(out).toContain("mx-2.5 my-2 border-b");
   });
 });

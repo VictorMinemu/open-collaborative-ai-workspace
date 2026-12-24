@@ -32,7 +32,7 @@ const enc = encodeURIComponent;
 const afterSaved = (qc: ReturnType<typeof useQueryClient>) =>
   void qc.invalidateQueries({ queryKey: fileKeys.saved });
 
-/** Save to Files: a server-side copy of a readable attachment into Saved (D-07, D-22). */
+/** Save to Docs: a server-side copy of a readable attachment into Saved (D-07, D-22). */
 export function useSaveToFiles() {
   const qc = useQueryClient();
   return useMutation({

@@ -435,7 +435,7 @@ export function ChatSidebar() {
   return (
     <>
       <SectionSidebar
-        title="Chat"
+        title="Team chat"
         actions={
           <Tooltip content="Create channel">
             <Button

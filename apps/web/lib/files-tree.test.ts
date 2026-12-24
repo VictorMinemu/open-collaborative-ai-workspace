@@ -9,6 +9,7 @@ import {
   fileFullDate,
   fileShortDate,
   filesLevel,
+  recentDocs,
   sandboxFolderPath,
   searchFilesTree,
 } from "./files-tree";
@@ -146,10 +147,35 @@ const children = (model: FilesTreeModel, nodeId: string) =>
   (node(model, nodeId).children ?? []).map((c) => node(model, c));
 const labels = (model: FilesTreeModel, nodeId: string) => children(model, nodeId).map((c) => c.label);
 
+describe("recentDocs", () => {
+  it("orders visible attachments and saved files by date, preserving source context", () => {
+    const data = input();
+    const recent = recentDocs(data, buildFilesTree(data));
+    expect(recent.map((row) => row.source)).toEqual([
+      "Supplier contract",
+      "Nova",
+      "Saved",
+      "Saved / contracts",
+      "Saved / contracts/2026",
+    ]);
+    expect(recent[0]?.node.locator?.ref).toBe(id(30));
+    expect(recent[2]?.node.locator?.ref).toBe(id(40));
+  });
+
+  it("drops stale entries and shows only the six latest documents", () => {
+    const data = input();
+    data.uploads.status = "error";
+    data.saved.files = Array.from({ length: 8 }, (_, i) => saved(60 + i, "", "notes.pdf"));
+    const recent = recentDocs(data, buildFilesTree(data));
+    expect(recent).toHaveLength(6);
+    expect(recent.every((row) => row.node.root === "saved")).toBe(true);
+  });
+});
+
 describe("buildFilesTree roots", () => {
   it("the Sandbox root is absent when the sandbox answer is absent", () => {
     const model = buildFilesTree(input({ sandbox: null }));
-    expect(model.rootIds).toEqual(["root:memory", "root:uploads"]);
+    expect(model.rootIds).toEqual(["root:uploads", "root:memory"]);
     for (const n of model.nodes.values()) {
       expect(n.label).not.toContain("Sandbox");
       expect(n.accessibleName).not.toContain("Sandbox");
@@ -162,7 +188,7 @@ describe("buildFilesTree roots", () => {
     const model = buildFilesTree(input({ memory: null, sandbox: null }));
     expect(model.rootIds).toEqual(["root:uploads"]);
     expect([...model.nodes.values()].some((n) => n.root === "memory")).toBe(false);
-    expect(buildFilesTree(input()).rootIds).toEqual(["root:memory", "root:sandbox", "root:uploads"]);
+    expect(buildFilesTree(input()).rootIds).toEqual(["root:uploads", "root:sandbox", "root:memory"]);
   });
 
   it("roots carry their heading data", () => {
@@ -179,13 +205,36 @@ describe("buildFilesTree roots", () => {
     expect(node(model, "group:saved")).toMatchObject({ kind: "group", root: "saved" });
   });
 
+  it("distinguishes instructions, notes and profile while preserving raw paths and imported names", () => {
+    const files = ["AGENTS.md", "recent/entry.md", "recent/AGENTS.md", "PROFILE.md"].map((path) =>
+      memFile(PERSONAL.id, path),
+    );
+    const model = buildFilesTree(
+      input({
+        memory: {
+          status: "ready",
+          scopes: [PERSONAL],
+          files: {
+            [PERSONAL.id]: [...files, { ...memFile(PERSONAL.id, "MEMORY.md"), outsideContent: true }],
+          },
+        },
+      }),
+    );
+    const entry = (path: string) => node(model, `memory:${PERSONAL.id}/${path}`);
+    expect(entry("AGENTS.md")).toMatchObject({ name: "AGENTS.md", label: "Agent instructions" });
+    expect(entry("recent/").label).toBe("Recent notes");
+    expect(entry("recent/AGENTS.md").label).toBe("AGENTS.md");
+    expect(entry("PROFILE.md").label).toBe("Profile");
+    expect(entry("MEMORY.md").label).toBe("MEMORY.md");
+  });
+
   it("memory follows /memory: scope order, root file first, folders before files, locators per file", () => {
     const model = buildFilesTree(input());
     expect(labels(model, "root:memory")).toEqual(["Personal", "Nova", "Sales"]);
     const personal = node(model, `memory:${PERSONAL.id}/`);
     expect(personal).toMatchObject({ kind: "scope", ref: `${PERSONAL.id}/`, scope: PERSONAL });
     expect(personal.accessibleName).toBe("You and Personal, private memory");
-    expect(labels(model, personal.id)).toEqual(["MEMORY.md", "notes"]);
+    expect(labels(model, personal.id)).toEqual(["Long-term memory", "notes"]);
     const notes = node(model, `memory:${PERSONAL.id}/notes/`);
     expect(notes).toMatchObject({
       kind: "folder",
@@ -388,12 +437,20 @@ describe("searchFilesTree", () => {
     items: [upload(30, "plan-draft.pdf", "Supplier contract", "2026-12-11T10:42:00.000Z")],
   };
 
+  it("finds the display label and real filename without changing the memory locator", () => {
+    const model = buildFilesTree(input());
+    const find = (query: string) => searchFilesTree(model, query).groups[0]?.results[0];
+    expect(find("long-term")?.name).toBe("Long-term memory");
+    expect(find("memory.md")?.name).toBe("MEMORY.md");
+    expect(find("long-term")?.locator).toEqual(find("memory.md")?.locator);
+  });
+
   it("search groups by root", () => {
     const model = buildFilesTree(input());
     const res = searchFilesTree(model, "plan", chatAnswer);
     expect(res.empty).toBe(false);
-    expect(res.groups.map((g) => g.label)).toEqual(["Memory", "Sandbox", "Uploads"]);
-    const [memory, sandbox, uploads] = res.groups;
+    expect(res.groups.map((g) => g.label)).toEqual(["Uploads", "Sandbox", "Memory"]);
+    const [uploads, sandbox, memory] = res.groups;
     expect(memory?.results.map((r) => [r.name, r.folder])).toEqual([
       ["plan-ideas.md", "Personal › notes"],
       ["q3-plan.md", "Sales › plans"],
@@ -415,7 +472,7 @@ describe("searchFilesTree", () => {
   it("matches case-insensitively and never searches a root the model does not hold", () => {
     const model = buildFilesTree(input({ sandbox: null }));
     const res = searchFilesTree(model, "PLAN");
-    expect(res.groups.map((g) => g.label)).toEqual(["Memory", "Uploads"]);
+    expect(res.groups.map((g) => g.label)).toEqual(["Uploads", "Memory"]);
     expect(res.groups.flatMap((g) => g.results).every((r) => r.root !== "sandbox")).toBe(true);
   });
 
@@ -426,9 +483,9 @@ describe("searchFilesTree", () => {
     expect(pending.groups.map((g) => [g.label, g.status])).toEqual([["Uploads", "pending"]]);
     const failed = searchFilesTree(model, "plan", { status: "error", items: [] });
     expect(failed.groups.map((g) => [g.label, g.status])).toEqual([
-      ["Memory", "ready"],
-      ["Sandbox", "ready"],
       ["Uploads", "error"],
+      ["Sandbox", "ready"],
+      ["Memory", "ready"],
     ]);
   });
 
@@ -456,17 +513,17 @@ describe("filesLevel", () => {
   it("level 0 lists the roots with their second lines and backs to All chats", () => {
     const model = buildFilesTree(input({ sandbox: { state: "stopped", folders: {} } }));
     const level = filesLevel(model, null);
-    expect(level).toMatchObject({ title: "Files", backId: null, backLabel: "All chats" });
+    expect(level).toMatchObject({ title: "Docs", backId: null, backLabel: "All chats" });
     expect(level.rows.map((r) => [r.label, r.detail])).toEqual([
-      ["Memory", "3 places"],
-      ["Sandbox", "Asleep"],
       ["Uploads", "In chats · Saved"],
+      ["Sandbox", "Asleep"],
+      ["Memory", "3 places"],
     ]);
     expect(filesLevel(model, FILES_HOME_ID).rows).toHaveLength(3);
     const running = filesLevel(buildFilesTree(input()), null);
     expect(running.rows[1]?.detail).toBe("Files");
     const one = buildFilesTree(input({ memory: { status: "ready", scopes: [PERSONAL], files: {} } }));
-    expect(filesLevel(one, null).rows[0]?.detail).toBe("1 place");
+    expect(filesLevel(one, null).rows[2]?.detail).toBe("1 place");
   });
 
   it("a folder level is titled with its name and backs to its parent", () => {
@@ -476,7 +533,7 @@ describe("filesLevel", () => {
     expect(level.rows.map((r) => r.label)).toEqual(["q3-plan.md", "sales.csv"]);
     expect(level.rows[0]?.detail).toBe("2 KB");
     const root = filesLevel(model, "root:sandbox");
-    expect(root).toMatchObject({ title: "Sandbox", backId: FILES_HOME_ID, backLabel: "Back to Files" });
+    expect(root).toMatchObject({ title: "Sandbox", backId: FILES_HOME_ID, backLabel: "Back to Docs" });
     const uploads = filesLevel(model, "group:attachment");
     expect(uploads.rows[0]?.detail).toBe(
       `in «Supplier contract» · ${fileShortDate("2026-12-11T10:42:00.000Z", NOW)}`,
@@ -485,12 +542,12 @@ describe("filesLevel", () => {
 
   it("an unknown level falls back to level 0", () => {
     const model = buildFilesTree(input());
-    expect(filesLevel(model, "sandbox:gone/").title).toBe("Files");
+    expect(filesLevel(model, "sandbox:gone/").title).toBe("Docs");
   });
 });
 
 describe("virtual file roots", () => {
-  it("adds only readable roots after Uploads and keeps cards out of byte operations", () => {
+  it("adds only readable roots after Memory and keeps cards out of byte operations", () => {
     const model = buildFilesTree(
       input({
         cards: {
@@ -507,7 +564,7 @@ describe("virtual file roots", () => {
         },
       }),
     );
-    expect(model.rootIds.slice(-3)).toEqual(["root:uploads", "root:automation", "root:connector"]);
+    expect(model.rootIds.slice(-3)).toEqual(["root:memory", "root:automation", "root:connector"]);
     const [row] = children(model, "root:automation");
     expect(row).toMatchObject({
       name: "Weekly invoices.card",
