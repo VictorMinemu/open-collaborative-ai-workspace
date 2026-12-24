@@ -6,7 +6,7 @@ import {
   ChartNoAxesColumn,
   ChevronDown,
   FolderClosed,
-  Hand,
+  Inbox,
   ListChecks,
   type LucideIcon,
   MessageSquareLock,
@@ -36,7 +36,7 @@ export interface AgentFixedEntry {
   icon: LucideIcon;
   href: string;
   count?: number;
-  /** What the count means, for the accessible name: "Approvals, 3 waiting for you". */
+  /** What the count means, for the accessible name: "Pending, 3 waiting for you". */
   countWords?: string;
   /** The row of the page being shown: the active surface and `aria-current="page"`. */
   active: boolean;
@@ -50,8 +50,8 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
   return [
     {
       id: "approvals",
-      label: "Approvals",
-      icon: Hand,
+      label: "Pending",
+      icon: Inbox,
       href: approvalsPath,
       count: approvals,
       countWords: "waiting for you",
@@ -138,7 +138,7 @@ export function ViewerShortcuts() {
 /** The Files page or anything under it (`/agent/<id>/files/…`), never a sibling that only starts with the same text. */
 const isEntryPath = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
-/** "Approvals, 3 waiting for you"; the label alone at 0 (the visual count is hidden from assistive technology). */
+/** "Pending, 3 waiting for you"; the label alone at 0 (the visual count is hidden from assistive technology). */
 export function fixedEntryName(e: Pick<AgentFixedEntry, "label" | "count" | "countWords">): string {
   const count = e.count ?? 0;
   if (count <= 0) return e.label;
@@ -188,7 +188,7 @@ function Shortcut({ entry }: { entry: AgentFixedEntry }) {
   );
 }
 
-/** Keep Approvals and Docs above the full-width Tools disclosure. Open Tools on a direct visit to a nested page. */
+/** Keep Pending and Docs above the full-width Tools disclosure. Open Tools on a direct visit to a nested page. */
 export function FixedEntries({
   entries,
   returnTarget,

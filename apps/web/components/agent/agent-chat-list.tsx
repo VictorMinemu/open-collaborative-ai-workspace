@@ -1,6 +1,8 @@
 "use client";
 
 import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
+import { ArrowLeft } from "lucide-react";
+import Link from "next/link";
 import { type FocusEvent, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { useMinuteClock } from "@/components/chat/views/all-view";
 import { Button } from "@/components/ui/button";
@@ -8,7 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useAgentChatRows } from "@/lib/agent-queries";
 import { type AiChatGroupKey, groupAiChats } from "@/lib/ai-chat-groups";
-import { useInboxByConversation } from "@/lib/inbox-queries";
+import { useInbox } from "@/lib/inbox-queries";
 import { AgentChatRow } from "./agent-chat-row";
 import {
   AgentChatSearch,
@@ -20,33 +22,27 @@ import {
 import { AgentListHeader } from "./agent-list-header";
 import { FixedEntries, useAgentFixedEntries } from "./fixed-entries";
 import { useListReturn } from "./list-return";
-import { newestFirst, splitPinned } from "./model";
+import { agentPath, newestFirst, splitPinned } from "./model";
 
 /** One group of the list: Pinned, then the date groups, then Archived while search browses the archive. */
 export interface AgentChatSection {
-  key: "waiting" | "yesterday" | "pinned" | AiChatGroupKey | "archived";
+  key: "yesterday" | "pinned" | AiChatGroupKey | "archived";
   label: string;
   chats: AgentChatSummary[];
 }
 
-/** Surface outstanding decisions even on older chats. Explicit pins keep their position. */
+/** A decision changes the secondary line, never the date or pin position. */
 export function agentChatSections(
   pinned: readonly AgentChatSummary[],
   chats: readonly AgentChatSummary[],
   now: number,
-  pending: Readonly<Record<string, number>> = {},
+  filter?: Readonly<Record<string, number>>,
 ): AgentChatSection[] {
   const live = newestFirst(pinned, chats).filter((c) => !c.archived);
-  const split = splitPinned(live);
+  const split = splitPinned(filter ? live.filter((chat) => (filter[chat.id] ?? 0) > 0) : live);
   const groups: AgentChatSection[] = [];
   if (split.pinned.length) groups.push({ key: "pinned", label: "Pinned", chats: split.pinned });
-  const needsDecision = (chat: AgentChatSummary) => (pending[chat.id] ?? 0) > 0;
-  const waiting = split.rest.filter(needsDecision);
-  if (waiting.length) groups.push({ key: "waiting", label: "Needs you", chats: waiting });
-  for (const group of groupAiChats(
-    split.rest.filter((chat) => !needsDecision(chat)),
-    now,
-  )) {
+  for (const group of groupAiChats(split.rest, now)) {
     if (group.key !== "week") {
       groups.push(group);
       continue;
@@ -83,21 +79,25 @@ export function AgentChatList({
 }) {
   const { query, pinned, chats } = useAgentChatRows(agent.id);
   const now = useMinuteClock();
-  const pending = useInboxByConversation();
+  const inbox = useInbox();
+  const pending = inbox.data?.byConversation;
   const search = useAgentSearch(agent.id);
+  const fixedEntries = useAgentFixedEntries(agent.id);
+  // This list filters only the current agent. The adjacent inbox still includes every server-authorized
+  // decision, even without a chat link or when the chat has not yet been paged in.
+  const pendingOnly = !search.open && fixedEntries.some((entry) => entry.id === "approvals" && entry.active);
   const searching = search.open && search.debounced !== "";
   const browseArchive = search.open && search.archived && !searching;
   const archived = useAgentChatRows(agent.id, { archived: true, enabled: browseArchive });
   const sections = useMemo(() => {
-    const live = agentChatSections(pinned, chats, now, pending);
+    const live = agentChatSections(pinned, chats, now, pendingOnly ? pending : undefined);
     if (!browseArchive) return live;
     const rows = archivedSection(archived.pinned, archived.chats);
     return rows ? [...live, rows] : live;
-  }, [pinned, chats, now, pending, browseArchive, archived.pinned, archived.chats]);
+  }, [pinned, chats, now, pendingOnly, pending, browseArchive, archived.pinned, archived.chats]);
   const baseId = useId();
   const navRef = useRef<HTMLElement>(null);
   const keepFocus = useKeepRowFocus(navRef);
-  const fixedEntries = useAgentFixedEntries(agent.id);
   const origin = useListReturn(
     agent.id,
     query.isPending || (browseArchive && archived.query.isPending),
@@ -111,6 +111,7 @@ export function AgentChatList({
       ref={origin.ref}
       onClickCapture={origin.onClickCapture}
       data-testid="agent-chat-list"
+      data-chat-list-agent={agent.id}
       onKeyDown={onSearchShortcut(agent.id)}
     >
       <AgentListHeader agent={agent} />
@@ -123,18 +124,33 @@ export function AgentChatList({
       >
         {/* The shortcuts sit above whatever the chats query shows (UI-SPEC § 1, R2); search results replace them. */}
         {search.open ? null : <FixedEntries entries={fixedEntries} returnTarget={origin.returnTarget} />}
+        {pendingOnly ? (
+          <Link
+            href={agentPath(agent.id)}
+            data-testid="agent-all-chats"
+            className="flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-muted-foreground text-xs hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-lg:min-h-11"
+          >
+            <ArrowLeft aria-hidden className="size-3.5" />
+            All chats
+          </Link>
+        ) : null}
         {searching ? (
           <AgentChatSearchResults agent={agent} activeChatId={activeChatId} now={now} />
-        ) : query.isPending ? (
+        ) : query.isPending || (pendingOnly && inbox.isPending) ? (
           <div className="grid gap-px pt-2" aria-hidden>
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <Skeleton key={i} className="h-12 max-md:h-14" />
             ))}
           </div>
-        ) : query.isError ? (
+        ) : query.isError || (pendingOnly && inbox.isError) ? (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed px-4 py-3">
             <span className="text-[13px] text-muted-foreground">Couldn't load your chats.</span>
-            <Button size="sm" variant="outline" className="max-lg:h-11" onClick={() => void query.refetch()}>
+            <Button
+              size="sm"
+              variant="outline"
+              className="max-lg:h-11"
+              onClick={() => void (query.isError ? query : inbox).refetch()}
+            >
               Try again
             </Button>
           </div>
@@ -143,9 +159,9 @@ export function AgentChatList({
             {sections.length === 0 ? (
               <p
                 data-testid="agent-chats-empty"
-                className="mt-2 rounded-lg border border-dashed px-4 py-6 text-center text-[13px] text-muted-foreground"
+                className="mt-2 px-4 py-6 text-center text-[13px] text-muted-foreground"
               >
-                Your chats will appear here.
+                {pendingOnly ? "No pending chats in this list." : "Your chats will appear here."}
               </p>
             ) : (
               <nav
@@ -173,7 +189,7 @@ export function AgentChatList({
                             row={c}
                             agent={agent}
                             active={c.id === activeChatId}
-                            inWaitingGroup={s.key === "waiting"}
+                            dayHeading={s.key === "yesterday"}
                             now={now}
                           />
                         ))}

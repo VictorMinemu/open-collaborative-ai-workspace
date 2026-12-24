@@ -358,7 +358,7 @@ export function quorumAction(progress: ApprovalSummary["quorum"]) {
   if (!progress?.canDecide || progress.state !== "pending") return null;
   return progress.requesterConfirmation?.canConfirm ? "Review and confirm" : "Review and vote";
 }
-function OpenLink({ href, label = "Open" }: { href: string; label?: string }) {
+function OpenLink({ href, label = "Review request" }: { href: string; label?: string }) {
   return (
     <Link
       href={href}
@@ -436,7 +436,7 @@ export function DecisionButtons({
       <Button
         ref={denyRef}
         size="sm"
-        variant="outline"
+        variant="ghost"
         className={cn(ACTION, "max-md:flex-1")}
         data-testid="approval-item-deny"
         disabled={busy}
@@ -761,7 +761,7 @@ export function ApprovalItemDecision({
     return label && item.approval.kind === "tool.call" ? (
       <PrivateQuorumReview pointer={item.approval} label={label} onActive={onActive} />
     ) : (
-      <OpenLink href={itemOpenHref(item)} label={label ?? "Open"} />
+      <OpenLink href={itemOpenHref(item)} label={label ?? "Review request"} />
     );
   }
   let labels = decisionLabelsOf(item.approval.kind);

@@ -42,7 +42,7 @@ export function RailContent({
               onClick={onToggle}
               aria-label={toggleLabel}
               aria-expanded={!collapsed}
-              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40 max-lg:size-11"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring max-lg:size-11"
             >
               <ToggleIcon className="size-4" />
             </button>
@@ -90,16 +90,15 @@ function RailSearchButton({ collapsed }: { collapsed: boolean }) {
         aria-keyshortcuts="Meta+K Control+K"
         onClick={() => palette.open()}
         className={cn(
-          "flex h-9 items-center gap-2.5 rounded-lg border border-sidebar-border bg-background shadow-xs max-lg:h-11 px-2.5 text-[13px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground focus-visible:ring-[3px] focus-visible:ring-sidebar-ring/40 dark:bg-background/50",
-          collapsed &&
-            "justify-center border-transparent bg-transparent px-0 shadow-none dark:bg-transparent",
+          "flex h-9 items-center gap-2.5 rounded-lg bg-sidebar-accent/50 max-lg:h-11 px-2.5 text-[13px] text-muted-foreground outline-none motion-safe:transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-background/50",
+          collapsed && "justify-center bg-transparent px-0 dark:bg-transparent",
         )}
       >
         <Search className="size-[17px] shrink-0" strokeWidth={1.9} />
         {collapsed ? null : (
           <>
             <span className="flex-1 truncate text-left">Search</span>
-            <kbd className="rounded border border-sidebar-border bg-sidebar px-1.5 font-mono text-[10.5px]">
+            <kbd aria-hidden className="font-sans text-xs tabular-nums">
               {shortcut}
             </kbd>
           </>

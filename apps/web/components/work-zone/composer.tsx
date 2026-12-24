@@ -569,7 +569,7 @@ export function Composer({
       className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4"
     >
       {above}
-      <div className="relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow] focus-within:border-ring/50 dark:shadow-none">
+      <div className="relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] motion-safe:transition-[border-color,box-shadow] focus-within:border-ring dark:shadow-none">
         <WorkGrowthFeedback
           canPrompt={
             canPrompt &&
@@ -685,7 +685,7 @@ export function Composer({
                 : `Ask ${RUNTIMES[session.runtime].label} to…`
           }
           aria-label="Prompt"
-          className="block max-h-[220px] min-h-[56px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[14px] outline-none placeholder:text-muted-foreground/70"
+          className="block max-h-[220px] min-h-[56px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base leading-relaxed outline-none placeholder:text-muted-foreground lg:text-sm"
         />
         {/* Session controls (D-16, ref-1): model · reasoning · permission, driven only by GET /controls. On a phone
             the bar takes two rows (model · reasoning, then permission and the actions) so no chip is cut. */}
@@ -810,13 +810,13 @@ export function Composer({
       {hint || showPending ? (
         <p
           data-testid="composer-hint"
-          className="flex min-w-0 items-center gap-2 px-3 pt-1.5 text-[11.5px] text-muted-foreground"
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pt-1.5 text-xs text-muted-foreground"
         >
           {showPending ? pendingMarker : null}
           {hint ? (
             <span
               data-problem={problem ? "true" : undefined}
-              className={cn(problem ? "min-w-0 break-words text-destructive" : "truncate")}
+              className={cn("min-w-0 wrap-anywhere", problem && "text-destructive")}
             >
               {hint}
             </span>

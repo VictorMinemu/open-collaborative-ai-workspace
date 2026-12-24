@@ -20,6 +20,12 @@ import { sandboxKeys } from "@/lib/sandbox-queries";
 import { askPinItem, FilesPage, folderImages, keepFilesExpansion } from "./files-page";
 import { quotaLine, SavedQuotaLine } from "./saved-quota-line";
 
+const viewport = vi.hoisted(() => ({ desktop: true }));
+vi.mock("@/hooks/use-media-query", async (original) => ({
+  ...(await original<typeof import("@/hooks/use-media-query")>()),
+  useIsDesktop: () => viewport.desktop,
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/agent/0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f/files",
@@ -261,6 +267,32 @@ describe("FilesPage", () => {
     expect(text(section(html, "docs-recent"))).toContain("Recent files offer.pdf Saved / contracts");
     expect(html).not.toContain('data-testid="files-empty"');
     expect(html).not.toContain('data-kind="scope"');
+  });
+
+  it("puts recent documents before folders on a phone without pushing browse off screen", () => {
+    viewport.desktop = false;
+    try {
+      const saved = Array.from({ length: 5 }, (_, i) => ({
+        id: `5c2d7e10-1a2b-4c3d-8e4f-00000000000${i}`,
+        name: `report-${i}.pdf`,
+        folder: "",
+        size: 2048,
+        contentType: "application/pdf",
+        sha256: "a".repeat(64),
+        version: 1,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        updatedAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+      }));
+      const html = render({ root: null, ref: [] }, { saved });
+      expect(html).toContain("report-4.pdf");
+      expect(html).not.toContain("report-1.pdf");
+      expect(html.indexOf('data-testid="docs-recent"')).toBeLessThan(
+        html.indexOf('data-testid="files-level"'),
+      );
+      expect(html).toContain("Show all 5");
+    } finally {
+      viewport.desktop = true;
+    }
   });
 
   it("nothing open shows the empty state", () => {

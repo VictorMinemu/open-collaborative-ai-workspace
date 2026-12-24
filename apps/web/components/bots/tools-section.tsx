@@ -15,6 +15,7 @@ import { ConnectorSetupSheet } from "@/components/connectors/connector-setup-she
 import { SideEffectBadge } from "@/components/mcp/mcp-tools-list";
 import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api";
 import { useUpdateBotCapabilities } from "@/lib/capability-queries";
@@ -100,6 +101,20 @@ export function toolGroupsOf(view: Pick<BotCapabilityView, "tools">): ToolSource
   return groups;
 }
 
+const describeTool = (t: CatalogTool) => [shortToolName(t), t.title, t.description].join(" ");
+
+// Keep the full source for counts, identities and grants. A filtered list is presentation only.
+export function matchingSources(groups: ToolSourceGroup[], value: string) {
+  const query = value.trim().toLowerCase();
+  return groups.flatMap((group) => {
+    const matches =
+      !query || group.name.toLowerCase().includes(query)
+        ? group.tools
+        : group.tools.filter((t) => describeTool(t).toLowerCase().includes(query));
+    return matches.length ? [{ group, matches }] : [];
+  });
+}
+
 /**
  * One collapsible block per source, with Details (MCP
  * sources, 07.26 CD-8) and Manage, the bulk row, the source's reason and one switch per tool. It saves the bot's full
@@ -109,6 +124,7 @@ export function toolGroupsOf(view: Pick<BotCapabilityView, "tools">): ToolSource
 export function ToolSourceBlock({
   view,
   group: g,
+  catalog,
   readOnly,
   onDetails,
   toolExtras,
@@ -116,6 +132,7 @@ export function ToolSourceBlock({
 }: {
   view: BotCapabilityView;
   group: ToolSourceGroup;
+  catalog?: { matches: CatalogTool[]; filtering: boolean } | undefined;
   readOnly: boolean;
   /** Opens the G3 sheet for this MCP server; no Details button without it. */
   onDetails?: ((serverId: string) => void) | undefined;
@@ -151,9 +168,9 @@ export function ToolSourceBlock({
 
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
-  const { results, filtering, search } = useToolSearch(g.tools, g.name, (t) =>
-    [shortToolName(t), t.title, t.description].join(" "),
-  );
+  const local = useToolSearch(g.tools, g.name, describeTool);
+  const results = catalog?.matches ?? local.results;
+  const filtering = catalog?.filtering ?? local.filtering;
   const enabled = g.tools.filter((t) => t.effective).length;
   const writes = g.tools.filter((t) => t.sideEffecting).length;
   const unavailable = g.tools.filter((t) => t.granted && !t.effective).length;
@@ -198,7 +215,13 @@ export function ToolSourceBlock({
               <span>
                 {enabled} of {g.tools.length} on
               </span>
-              {writes > 0 ? <span>{writes} can change data</span> : null}
+              {catalog?.filtering ? (
+                <span className="font-medium text-foreground">
+                  {results.length === 1 ? "1 match" : `${results.length} matches`}
+                </span>
+              ) : writes > 0 ? (
+                <span>{writes} can change data</span>
+              ) : null}
               {unavailable > 0 ? (
                 <span className="text-foreground">{unavailable} enabled but unavailable</span>
               ) : null}
@@ -238,7 +261,7 @@ export function ToolSourceBlock({
         </p>
       ) : null}
       <div id={listId} data-testid="tool-source-list" hidden={!expanded} className="border-t">
-        {search}
+        {catalog ? null : local.search}
         {!filtering && !readOnly && !sourceReason && g.tools.length > 1 ? (
           <fieldset
             className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-1.5 text-xs"
@@ -396,6 +419,11 @@ export function ToolsSection({
   const readOnly = forceReadOnly || !view.viewerCan.includes("bot.configure");
   const [details, setDetails] = useState<string | null>(null);
   const groups = toolGroupsOf(view);
+  const [search, setSearch] = useState("");
+  const searchable = groups.length > 1 && view.tools.length >= 8;
+  const query = searchable ? search.trim() : "";
+  const visible = matchingSources(groups, query);
+  const count = visible.reduce((total, { matches }) => total + matches.length, 0);
 
   return (
     <section
@@ -433,6 +461,25 @@ export function ToolsSection({
         </p>
       ) : null}
 
+      {searchable ? (
+        <div>
+          <Input
+            type="search"
+            aria-label="Search sources and tools"
+            placeholder="Search sources and tools"
+            className="placeholder:text-muted-foreground max-lg:h-11 max-lg:text-base"
+            value={search}
+            onChange={(event) => setSearch(event.currentTarget.value)}
+          />
+          <p role="status" className="mt-2 text-muted-foreground text-xs empty:mt-0">
+            {query
+              ? count
+                ? `${count} of ${view.tools.length} tools`
+                : "No matches. Try another name."
+              : null}
+          </p>
+        </div>
+      ) : null}
       {groups.length === 0 ? (
         <p
           className="flex items-start gap-2.5 rounded-lg border border-dashed px-3 py-3 text-muted-foreground text-xs leading-snug"
@@ -442,8 +489,15 @@ export function ToolsSection({
           No tools yet — an admin can add MCP servers or marketplace plugins.
         </p>
       ) : (
-        groups.map((g) => (
-          <ToolSourceBlock key={g.key} view={view} group={g} readOnly={readOnly} onDetails={setDetails} />
+        visible.map(({ group, matches }) => (
+          <ToolSourceBlock
+            key={group.key}
+            view={view}
+            group={group}
+            catalog={searchable ? { matches, filtering: !!query } : undefined}
+            readOnly={readOnly}
+            onDetails={setDetails}
+          />
         ))
       )}
       <ConnectorSetupSheet

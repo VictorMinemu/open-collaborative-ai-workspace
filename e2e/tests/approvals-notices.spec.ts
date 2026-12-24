@@ -188,7 +188,7 @@ test("tracer: Sam approves a pending memory proposal from Approvals and the card
     // ---- The agent list starts with Approvals and the one request waiting for Sam
     await page.goto(`${BASE_URL}/agent`);
     const entry = fixedEntry(page, "approvals");
-    await expect(entry).toHaveAccessibleName("Approvals, 1 waiting for you", { timeout: 15_000 });
+    await expect(entry).toHaveAccessibleName("Pending, 1 waiting for you", { timeout: 15_000 });
 
     // ---- The entry opens the viewer-wide page, and the request is there as an approval item
     await entry.click();
@@ -210,7 +210,7 @@ test("tracer: Sam approves a pending memory proposal from Approvals and the card
     // ---- The item leaves, the page is empty and the entry has no count any more
     await expect(item).toHaveCount(0);
     await expect(page.getByTestId("approvals-empty")).toBeVisible();
-    await expect(fixedEntry(page, "approvals")).toHaveAccessibleName("Approvals");
+    await expect(fixedEntry(page, "approvals")).toHaveAccessibleName("Pending");
 
     // ---- The card in the chat the agent asked from shows the decision
     await page.goto(`${BASE_URL}/agent/${agent.id}/c/${chatId}`);
@@ -423,7 +423,7 @@ test.describe("Approvals", () => {
       await page.goto(`${BASE_URL}/agent/${agent.id}${mobile ? "" : `/c/${waiting}`}`);
       const row = chatRow(page, waiting);
       await expect(row).toHaveAttribute("data-needs-you", "true", { timeout: 15_000 });
-      await expect(row.getByTestId("needs-you-marker")).toHaveText("Needs you");
+      await expect(row.getByTestId("needs-you-marker")).toHaveText("Review memory");
       await expect(chatRow(page, other)).not.toHaveAttribute("data-needs-you", "true");
 
       const nav = await agentNav(page);
@@ -439,6 +439,7 @@ test.describe("Approvals", () => {
       await approveInPlace(page, item);
       await expect(item).toHaveCount(0, { timeout: 15_000 });
       if (mobile) await page.getByTestId("agent-page-back").click();
+      else await page.getByTestId("agent-all-chats").click();
       await expect(chatRow(page, waiting)).toBeVisible({ timeout: 15_000 });
       await expect(chatRow(page, waiting)).not.toHaveAttribute("data-needs-you", "true", { timeout: 15_000 });
       await expect(chatRow(page, waiting).getByTestId("needs-you-marker")).toHaveCount(0);
@@ -490,14 +491,15 @@ test.describe("Approvals", () => {
       const mobile = info.project.name === "mobile";
       // 1440: the Approvals page beside the list (Approvals active); 390: the list itself.
       await page.goto(`${BASE_URL}/agent${mobile ? `/${agent.id}` : "/approvals"}`);
-      await expect(fixedEntry(page, "approvals")).toHaveAccessibleName("Approvals, 3 waiting for you", {
+      await expect(fixedEntry(page, "approvals")).toHaveAccessibleName("Pending, 3 waiting for you", {
         timeout: 15_000,
       });
       await expect(fixedEntry(page, "notices")).toHaveCount(0);
       await expect(page.getByTestId("agent-entry-files")).toHaveAccessibleName("Docs");
       await expect(fixedEntry(page, "scheduled")).toBeHidden();
       await expect(chatRow(page, asks)).toHaveAttribute("data-needs-you", "true");
-      await expect(chatRow(page, notes)).not.toHaveAttribute("data-needs-you", "true");
+      if (mobile) await expect(chatRow(page, notes)).not.toHaveAttribute("data-needs-you", "true");
+      else await expect(chatRow(page, notes)).toHaveCount(0);
       if (!mobile) {
         await expect(fixedEntry(page, "approvals")).toHaveAttribute("aria-current", "page");
         await expect(page.getByTestId("approval-item")).toHaveCount(3);

@@ -12,10 +12,10 @@ import {
   viewerKindOf,
 } from "@ocw/contracts";
 import { type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, Ellipsis, FileWarning, Folder } from "lucide-react";
+import { ChevronLeft, Ellipsis, FileWarning, Folder, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AgentPagePane } from "@/components/agent/agent-page-pane";
 import type { AgentRoute } from "@/components/agent/model";
 import { agentPath } from "@/components/agent/model";
@@ -711,6 +711,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   const [rowAct, setRowAct] = useState<{ node: FilesNode; action: FilesRowAction; seq: number } | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const recentId = useId();
   const [uploadsQuery, setUploadsQuery] = useState("");
   const uploadsSearch = useUploads(agent.id, uploadsQuery, { enabled: uploadsQuery !== "" });
   const panesRef = useRef<HTMLDivElement | null>(null);
@@ -859,15 +861,30 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
 
   // Reuse only listed files. Do not cache names or fetch previews for the landing page.
   const recent = view.kind === "home" && !cardRoot && !query ? recentDocs(data.input, model) : [];
+  const compactRecent = (!isDesktop || !twoPanes) && recent.length > 3;
+  const visibleRecent = compactRecent && !showAllRecent ? recent.slice(0, 3) : recent;
   const recentList = recent.length ? (
     <section
       data-testid="docs-recent"
       aria-label="Recent files"
       className="mx-auto w-full max-w-3xl px-2 py-4 @[40rem]/files:px-6 @[40rem]/files:py-7"
     >
-      <h2 className="mb-2 px-2 font-semibold text-[15px] tracking-tight">Recent files</h2>
-      <ul className="divide-y divide-border/60">
-        {recent.map(({ node, date, source }) => {
+      <div className="mb-1 flex min-h-8 flex-wrap items-center justify-between px-2">
+        <h2 className="font-semibold text-[15px] tracking-tight">Recent files</h2>
+        {compactRecent ? (
+          <button
+            type="button"
+            aria-expanded={showAllRecent}
+            aria-controls={recentId}
+            className="min-h-8 rounded-md px-1 text-muted-foreground text-xs hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+            onClick={() => setShowAllRecent((current) => !current)}
+          >
+            {showAllRecent ? "Show less" : `Show all ${recent.length}`}
+          </button>
+        ) : null}
+      </div>
+      <ul id={recentId} className="divide-y divide-border/60">
+        {visibleRecent.map(({ node, date, source }) => {
           const Icon = filesNodeIcon(node);
           return (
             <li key={node.id}>
@@ -878,8 +895,12 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
               >
                 <Icon aria-hidden className="size-[18px] shrink-0 text-muted-foreground" />
                 <span className="grid min-w-0 flex-1">
-                  <span className="truncate font-medium text-sm">{node.name}</span>
-                  <span className="truncate text-muted-foreground text-xs">{source}</span>
+                  <span className="truncate font-medium text-sm" title={node.name}>
+                    {node.name}
+                  </span>
+                  <span className="truncate text-muted-foreground text-xs" title={source}>
+                    {source}
+                  </span>
                 </span>
                 <time dateTime={date} className="shrink-0 text-muted-foreground text-xs tabular-nums">
                   {fileShortDate(date)}
@@ -895,9 +916,10 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
   const sharing = (
     <div className="flex flex-wrap items-center justify-between gap-1 px-3 pb-1">
       <Link
-        className="flex min-h-9 min-w-0 items-center rounded-md font-medium text-[13px] text-muted-foreground hover:text-foreground focus-visible:ring-2 max-lg:min-h-11"
+        className="flex min-h-9 min-w-0 items-center gap-2 rounded-md px-1 font-medium text-[13px] text-muted-foreground hover:text-foreground focus-visible:ring-2 max-lg:min-h-11"
         href="/agent/files/shared"
       >
+        <Users aria-hidden className="size-4 shrink-0" />
         Shared with me
       </Link>
       <NewSavedNote agentId={agent.id} />
@@ -1060,6 +1082,7 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                 <>
                   {searchField}
                   {!query ? sharing : null}
+                  {recentList}
                 </>
               ) : null}
               {query && levelId === null
@@ -1080,7 +1103,6 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
                       {levelId === "root:sandbox" ? rootPanel("sandbox", "inline") : null}
                     </FilesLevelList>
                   ))}
-              {levelId === null ? recentList : null}
               {levelId === "group:saved" ? quotaRow("border-t px-4 py-3") : null}
             </>
           )}
@@ -1146,8 +1168,8 @@ export function FilesPage({ agent, route }: { agent: PersonalAgent; route: Files
           {!query ? sharing : null}
           {query ? null : (
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">
-              {tree}
               {!twoPanes ? recentList : null}
+              {tree}
             </div>
           )}
           {!query && expanded.includes("group:saved") ? quotaRow("shrink-0 border-t px-3 py-2") : null}

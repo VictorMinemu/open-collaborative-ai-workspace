@@ -17,6 +17,7 @@ import { Check } from "lucide-react";
 import type * as ReactModule from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { nextPendingHref } from "@/components/approvals/approval-review";
 import type * as ButtonModule from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import type * as ApiModule from "@/lib/api";
@@ -202,7 +203,7 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
     expect(out.match(/data-skeleton=""/g)).toHaveLength(3);
     expect(out).toContain('data-testid="agent-page"');
     expect(out).toContain('data-page="approvals"');
-    expect(h1Of(out)).toContain("Approvals");
+    expect(h1Of(out)).toContain("Pending");
     expect(h1Of(out)).not.toContain("waiting for you");
     expect(out).not.toContain('data-testid="unread-badge"');
   });
@@ -573,12 +574,19 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     expect(auto).toMatch(/data-testid="approval-item-deny"[^>]*>.*Discard<\/button>/);
   });
 
-  it("Go to message links to the pointer's route, and is absent with its where-raised text without one", () => {
+  it("offers the next tool review in order and returns to Pending for other item types", () => {
+    const items = [toolCall(1), toolCall(2)];
+    expect(nextPendingHref(items, id(1))).toBe(`/approvals/${id(2)}`);
+    expect(nextPendingHref([toolCall(1)], id(1))).toBeNull();
+    expect(nextPendingHref([item(2)], id(1))).toBe("/agent/approvals");
+  });
+  it("View conversation links to the pointer's route, and is absent with its where-raised text without one", () => {
     const pointed = toolCall(1, pointerOf(1, { kind: "channel", name: "ops" }));
     const out = render({ data: list([pointed, toolCall(2)]) });
     const one = itemOf(out, 1);
     expect(tagOf(one, "approval-item-go")).toContain(`href="/chat/dm/${id(501)}?m=${id(601)}"`);
     expect(one).toContain("in #ops");
+    expect(one).toContain("View conversation");
     expect(tagOf(one, "approval-title-link")).toContain(`href="/approvals/${id(1)}"`);
     const two = itemOf(out, 2);
     expect(two).not.toContain("approval-item-go");

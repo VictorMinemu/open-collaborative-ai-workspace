@@ -125,11 +125,13 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     const unread = (await second.getAttribute("data-unread")) === "true";
     await page.keyboard.press("Enter");
     await expect(menu.getByRole("menuitem")).toHaveText([
+      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
       unread ? "Mark as read" : "Mark as unread",
-      "Archive",
+      "Invite a colleague",
+      "Hand off to a team bot",
     ]);
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
@@ -138,6 +140,12 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(menu).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(button).toBeFocused();
+
+    // Right click opens the same menu, without navigating the underlying chat.
+    await link.click({ button: "right" });
+    await expect(menu.getByRole("menuitem").first()).toHaveText("Archive");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
 
     // ---- Read state both ways (the dot follows)
     for (const next of unread ? ["false", "true"] : ["true", "false"]) {
@@ -186,7 +194,7 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(picker).toBeVisible();
     const option = (key: string) => picker.locator(`[data-testid="agent-emoji-option"][data-key="${key}"]`);
     await expect(option("memo")).toBeFocused();
-    const emojiBox = await second.getByText("📝").boundingBox();
+    const emojiBox = await second.locator('[data-chat-icon="memo"]').boundingBox();
     const pickerBox = await picker.boundingBox();
     expect(pickerBox && emojiBox).toBeTruthy();
     if (pickerBox && emojiBox) {
@@ -223,6 +231,11 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await openRowMenu(second);
     await page.getByTestId("agent-row-archive").click();
     await expect(second).toHaveCount(0);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    await first.getByRole("link").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(second).toBeVisible();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
   } finally {
     await sam.context.close();

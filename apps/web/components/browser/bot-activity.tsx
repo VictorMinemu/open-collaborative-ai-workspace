@@ -222,9 +222,9 @@ export function BotActivityLive({
   step,
   startedAt,
   stop,
-  authorVisible = false,
+  compact = false,
 }: {
-  authorVisible?: boolean;
+  compact?: boolean;
   bot: string;
   phrase: string;
   step: number;
@@ -233,12 +233,12 @@ export function BotActivityLive({
 }) {
   const label = liveLabel(bot, phrase, startedAt ? 0 : step);
   const spoken = useAnnouncement(label, phrase);
-  const visibleLabel = authorVisible ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : label;
+  const visibleLabel = compact ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : label;
   return (
     <div
       data-testid="bot-activity"
       data-state="running"
-      className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] text-muted-foreground"
+      className="flex min-w-0 items-center gap-2 py-1 text-[13px] text-muted-foreground"
     >
       <Spinner className="size-3.5 shrink-0 text-primary" />
       <span data-testid="bot-activity-live" aria-hidden className="min-w-0 [overflow-wrap:anywhere]">

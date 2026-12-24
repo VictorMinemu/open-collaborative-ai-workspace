@@ -22,7 +22,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 /**
  * "Needs you" on the rows where an agent conversation shows (07.24 D-04; UI-SPEC § 4.1, § 4.2): an agent chat row with
- * something pending for the viewer shows the marker next to its time and says so in its name; a team-bot DM row in
+ * something pending for the viewer shows the next decision instead of its time and says so in its name; a team-bot DM row in
  * the Chat sidebar shows the icon before its unread badge. The counts are the viewer's own inbox (`byConversation`),
  * seeded into the query cache; rendered to static markup as the web project's component tests do.
  */
@@ -53,11 +53,15 @@ function chat(over: Partial<AgentChatSummary> = {}): AgentChatSummary {
 }
 
 /** A query client whose inbox says `byConversation` (none: the inbox has not loaded). */
-function withInbox(node: ReactNode, byConversation?: Record<string, number>): string {
+function withInbox(
+  node: ReactNode,
+  byConversation?: Record<string, number>,
+  items: InboxList["items"] = [],
+): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (byConversation) {
     const total = Object.values(byConversation).reduce((a, b) => a + b, 0);
-    qc.setQueryData<InboxList>(inboxKeys.all, { items: [], total, byConversation });
+    qc.setQueryData<InboxList>(inboxKeys.all, { items, total, byConversation });
   }
   return renderToStaticMarkup(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
 }
@@ -77,13 +81,14 @@ afterAll(() => {
 });
 
 describe("AgentChatRow › Needs you (D-04, UI-SPEC § 4.2)", () => {
-  it("keeps the small timestamp under the title alongside a pending decision", () => {
+  it("uses the second line for the decision count when no item is in the loaded page", () => {
     const out = row(chat(), { [CHAT]: 2 });
     expect(out).toContain('data-needs-you="true"');
     expect(out.match(/data-testid="needs-you-marker"/g)).toHaveLength(1);
     expect(out).toContain('data-variant="label"');
-    expect(linkOf(out)).toContain("Needs you");
-    expect(linkOf(out)).toMatch(/Morning summary<\/span><span[^>]*>.*<time[^>]+text-\[11px\]/);
+    expect(linkOf(out)).toContain("2 pending");
+    expect(linkOf(out)).not.toContain("<time");
+    expect(linkOf(out)).toContain(`href="/agent/${AGENT}/c/${CHAT}"`);
   });
 
   it("shows the time and no marker at 0, absent or before the inbox loads", () => {
@@ -94,19 +99,63 @@ describe("AgentChatRow › Needs you (D-04, UI-SPEC § 4.2)", () => {
     }
   });
 
+  it("opens the exact readable question in this chat and keeps other questions out", () => {
+    const messageId = "7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e603";
+    const item = {
+      type: "question",
+      question: { id: messageId, question: "Which day?" },
+      pointer: {
+        conversationId: CHAT,
+        cardMessageId: messageId,
+        route: `/agent/c/${CHAT}?m=${messageId}`,
+        where: { kind: "agent_chat", name: null },
+      },
+    } as InboxList["items"][number];
+    const link = (items: InboxList["items"]) =>
+      linkOf(
+        withInbox(<AgentChatRow row={chat()} agent={agent} active={false} now={NOW} />, { [CHAT]: 1 }, items),
+      );
+    expect(link([item])).toContain(`href="/agent/${AGENT}/c/${CHAT}?m=${messageId}"`);
+    expect(link([item])).toContain("Answer question");
+    expect(link([{ ...item, pointer: null }])).not.toContain(messageId);
+    expect(link([{ ...item, pointer: { ...item.pointer!, conversationId: messageId } }])).not.toContain(
+      messageId,
+    );
+  });
+
+  it("names recognized email reviews without exposing tool arguments or inferring from the provider", () => {
+    const labelFor = (title: string) => {
+      const item = {
+        type: "approval",
+        approval: { kind: "tool.call", headline: { title } },
+        pointer: { conversationId: CHAT, cardMessageId: AGENT },
+      } as InboxList["items"][number];
+      return linkOf(
+        withInbox(<AgentChatRow row={chat()} agent={agent} active={false} now={NOW} />, { [CHAT]: 1 }, [
+          item,
+        ]),
+      );
+    };
+    expect(labelFor("Run send_email on Outlook")).toContain("Review email");
+    expect(labelFor("Run create_draft on Gmail")).toContain("Review email");
+    expect(labelFor("Run delete_message on Outlook")).toContain("Review action");
+    expect(labelFor("Run send_email on Outlook")).not.toContain("send_email");
+  });
+
   it("counts only its own conversation", () => {
     const out = row(chat(), { "7a1e2b3c-4d5e-4f60-8a71-92b3c4d5e602": 3 });
     expect(out).not.toContain("needs-you-marker");
   });
 
-  it("says needs you after the title and keeps the full time in the name and the title attribute", () => {
+  it("retains the full time in the accessible name", () => {
     const r = chat({ unread: true, pinnedAt: "2026-12-01T10:00:00.000Z" });
     const full = rowTime(r.lastActivityAt, NOW).full;
     const out = row(r, { [CHAT]: 1 });
-    const name = `Morning summary, needs you, unread, pinned, ${full}`;
-    expect(rowAccessibleName(r, full).replace("Morning summary", "Morning summary, needs you")).toBe(name);
+    const name = `Morning summary, Review request, unread, pinned, ${full}`;
+    expect(rowAccessibleName(r, full).replace("Morning summary", "Morning summary, Review request")).toBe(
+      name,
+    );
     expect(out).toContain(`aria-label="${name}"`);
-    expect(out).toContain(`title="${full}"`);
   });
 
   it("keeps the unread or working dot before the marker", () => {

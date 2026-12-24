@@ -30,7 +30,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 /**
  * The chat list as the product (07.23 D-05, D-11; UI-SPEC § 4.1-4.3, § 4.6): New chat, the fixed entries (07.24 D-01:
- * Approvals), Pinned, then Today / Previous 7 days / Older over the unpinned chats, then Load more. Rendered to static
+ * Pending), Pinned, then Today / Previous 7 days / Older over the unpinned chats, then Load more. Rendered to static
  * markup from a seeded query cache, as the web project's component tests do.
  */
 
@@ -70,13 +70,14 @@ function chat(n: number, over: Partial<AgentChatSummary> = {}): AgentChatSummary
 
 /**
  * The list over seeded pages (`null`: the chats still load; `"error"`: they failed), the viewer's inbox total (the
- * Approvals count) and unseen notices (the Notices count); `null`: not loaded yet.
+ * Pending count) and unseen notices (the Notices count); `null`: not loaded yet.
  */
 function render(
   pages: AgentChatListResponse[] | null | "error",
   activeChatId: string | null = null,
   approvals: number | null = 0,
   notices: number | null = 0,
+  byConversation: Record<string, number> = {},
 ): string {
   // `retryOnMount: false`: a seeded error stays an error on this first render instead of reading as a new load.
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
@@ -90,7 +91,7 @@ function render(
       pageParams: pages.map((_, i) => (i ? `c${i}` : null)),
     });
   }
-  if (approvals !== null) qc.setQueryData(inboxKeys.all, { items: [], total: approvals, byConversation: {} });
+  if (approvals !== null) qc.setQueryData(inboxKeys.all, { items: [], total: approvals, byConversation });
   if (notices !== null) qc.setQueryData(noticeKeys.count, { unseen: notices });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
@@ -122,7 +123,7 @@ afterEach(() => {
   agentSearch.reset();
 });
 
-/** The Approvals row: its wrapping surface and its link. */
+/** The Pending row: its wrapping surface and its link. */
 const approvalsRowOf = (html: string) => {
   const link = html.indexOf('data-testid="agent-entry-approvals"');
   return html.slice(html.lastIndexOf("<div", link), html.indexOf("</a>", link));
@@ -189,12 +190,12 @@ describe("AgentChatList: groups (UI-SPEC § 4.1, § 4.2)", () => {
   });
 });
 
-describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
+describe("AgentChatList: the Pending row (07.24 D-01, UI-SPEC § 1)", () => {
   const pinned = chat(1, { title: "Q1 launch plan", pinnedAt: "2026-12-01T10:00:00.000Z" });
   const today = chat(2, { title: "Morning summary" });
   const page = [{ pinned: [pinned], chats: [today], nextCursor: null }];
 
-  it("the Approvals row is first, above Pinned", () => {
+  it("the Pending row is first, above Pinned", () => {
     const out = render(page, null, 2);
     const entries = [...out.matchAll(/data-testid="(agent-entry-[a-z-]+)"/g)].map((m) => m[1]);
     expect(entries[0]).toBe("agent-entry-approvals");
@@ -207,7 +208,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(out.indexOf('aria-label="Shortcuts"')).toBeLessThan(out.indexOf('aria-label="Chats with Nova"'));
   });
 
-  it("the Approvals row is active on /agent/approvals", () => {
+  it("the Pending row is active on /agent/approvals", () => {
     nav.pathname = "/agent/approvals";
     const out = render(page, null, 2);
     expect(approvalsLinkOf(out)).toContain('aria-current="page"');
@@ -221,12 +222,42 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
     expect(home).not.toContain('aria-current="page"');
   });
 
+  it("filters to pending conversations only on the inbox route without losing the way back", () => {
+    nav.pathname = "/agent/approvals";
+    const pending = render(page, null, 3, 0, { [today.id]: 2 });
+    expect(rowIdsOf(pending)).toEqual([today.id]);
+    expect(groupsOf(pending)).toEqual(["today"]);
+    expect(pending).toContain("All chats");
+    const outside = render(page, null, 1, 0, { [id(9)]: 1 });
+    expect(rowIdsOf(outside)).toEqual([]);
+    expect(outside).toContain("All chats");
+    expect(outside).not.toContain("Your chats will appear here.");
+    nav.pathname = "/agent";
+    expect(rowIdsOf(render(page, null, 3, 0, { [today.id]: 2 }))).toEqual([pinned.id, today.id]);
+  });
+
+  it("does not announce an empty list before the inbox loads", () => {
+    nav.pathname = "/agent/approvals";
+    const result = render(page, null, null);
+    expect(result).not.toContain("No pending chats");
+    expect(result).not.toContain("Morning summary");
+    expect(result).toContain("All chats");
+  });
+
+  it("uses the local time below Yesterday, but the weekday in ungrouped pins", () => {
+    const yesterday = chat(3, { lastActivityAt: local(2026, 12, 8, 14) });
+    const pin = { ...pinned, lastActivityAt: yesterday.lastActivityAt };
+    const result = render([{ pinned: [pin], chats: [yesterday], nextCursor: null }]);
+    expect(rowOf(result, yesterday.id)).toContain(">2:00 PM</time>");
+    expect(rowOf(result, pin.id)).toContain(">Tue</time>");
+  });
+
   it("names the count and hides it at 0", () => {
-    expect(approvalsLinkOf(render(page, null, 3))).toContain('aria-label="Approvals, 3 waiting for you"');
-    expect(approvalsLinkOf(render(page, null, 1))).toContain('aria-label="Approvals, 1 waiting for you"');
+    expect(approvalsLinkOf(render(page, null, 3))).toContain('aria-label="Pending, 3 waiting for you"');
+    expect(approvalsLinkOf(render(page, null, 1))).toContain('aria-label="Pending, 1 waiting for you"');
 
     const none = render(page, null, 0);
-    expect(approvalsLinkOf(none)).toContain('aria-label="Approvals"');
+    expect(approvalsLinkOf(none)).toContain('aria-label="Pending"');
     expect(approvalsRowOf(none)).not.toContain('data-testid="unread-badge"');
 
     const many = approvalsRowOf(render(page, null, 100));
@@ -235,7 +266,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
       /<span aria-hidden="true" class="ml-auto flex shrink-0"><span data-testid="unread-badge"/,
     );
     // Not loaded yet: the label alone, never a guessed count.
-    expect(approvalsLinkOf(render(page, null, null))).toContain('aria-label="Approvals"');
+    expect(approvalsLinkOf(render(page, null, null))).toContain('aria-label="Pending"');
   });
 
   it("keeps the row while the chats load or fail", () => {
@@ -273,7 +304,7 @@ describe("AgentChatList: the Approvals row (07.24 D-01, UI-SPEC § 1)", () => {
       for (const html of [render(page, null, 2, 5), shortcuts]) {
         expect(html).not.toContain("agent-entry-notices");
         expect(html).not.toContain("/agent/notices");
-        expect(html).toContain('aria-label="Approvals, 2 waiting for you"');
+        expect(html).toContain('aria-label="Pending, 2 waiting for you"');
       }
     }
   });
@@ -411,22 +442,18 @@ describe("agentChatSections (D-05)", () => {
   });
 });
 
-it("brings older decisions back once and distinguishes yesterday from the rest of the week", () => {
+it("retains the day of pending chats and never duplicates a pin", () => {
   const pinned = chat(1, { pinnedAt: local(2026, 12, 3) });
   const pending = chat(2, { lastActivityAt: local(2026, 11, 27) });
   const yesterday = chat(3, { lastActivityAt: local(2026, 12, 8) });
   const older = chat(4, { lastActivityAt: local(2026, 12, 5) });
   const archived = chat(5, { archived: true });
-  const groups = agentChatSections([pinned], [older, archived, pending, yesterday], NOW, {
-    [pinned.id]: 1,
-    [pending.id]: 2,
-    [archived.id]: 1,
-  });
+  const groups = agentChatSections([pinned], [older, archived, pending, yesterday], NOW);
   expect(groups.map((g) => [g.key, g.chats.map((c) => c.id)])).toEqual([
     ["pinned", [pinned.id]],
-    ["waiting", [pending.id]],
     ["yesterday", [yesterday.id]],
     ["week", [older.id]],
+    ["older", [pending.id]],
   ]);
 });
 
@@ -556,7 +583,7 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
         entries={[
           {
             id: "approvals",
-            label: "Approvals",
+            label: "Pending",
             icon: Bell,
             href: "/agent/approvals",
             count: 3,
@@ -571,8 +598,8 @@ describe("FixedEntries (D-11, UI-SPEC § 4.2; 07.24 UI-SPEC § 1)", () => {
     expect(out).toContain('data-testid="agent-entry-approvals"');
     expect(out).toContain('href="/agent/approvals"');
     expect(out).toContain("max-lg:min-h-11");
-    expect(out).toContain("Approvals");
-    expect(out).toContain('aria-label="Approvals, 3 waiting for you"');
+    expect(out).toContain("Pending");
+    expect(out).toContain('aria-label="Pending, 3 waiting for you"');
     expect(out).not.toContain("agent-more-tools");
     expect(out).toContain("mx-2.5 my-2 border-b");
   });

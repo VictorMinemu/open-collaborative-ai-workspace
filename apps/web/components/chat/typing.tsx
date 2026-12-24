@@ -187,7 +187,10 @@ export function TypingIndicator({
           !privateChat.live.some((row) => (t.eventId ? row.eventId === t.eventId : row.agentId === t.id)),
       )
     : shown;
-  const label = typingLabel(fallback, inThreadHint);
+  const label =
+    privateChat && fallback.length === 1 && fallback[0]?.kind === "agent"
+      ? "Typing"
+      : typingLabel(fallback, inThreadHint);
   const targets = stop ? typingStopTargets(shown, stops, stop, Date.now()) : [];
   return (
     <div

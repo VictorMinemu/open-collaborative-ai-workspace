@@ -117,8 +117,8 @@ test("personal bot: one click in Agent → its first chat → answers without @m
     await expect(prompt).toBeVisible();
     await expect(prompt.getByTestId("message-author")).toHaveCount(0);
     const author = reply.first().getByTestId("message-author");
-    await expect(author).toHaveText("Sam's assistant");
-    const left = await author.evaluate((el) => el.getBoundingClientRect().left);
+    await expect(author).toHaveCount(0);
+    const left = await reply.first().evaluate((el) => el.getBoundingClientRect().left);
     const right = await prompt
       .getByText("hello there", { exact: true })
       .evaluate((el) => el.getBoundingClientRect().left);

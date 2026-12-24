@@ -118,13 +118,13 @@ test("the owner renames in place, picks an emoji with the keyboard, pins, and ar
     await menuButton.click();
     const menu = page.getByTestId("agent-chat-menu");
     await expect(menu.getByRole("menuitem")).toHaveText([
+      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
-      "Archive",
       "Agent settings",
       "Export conversation",
     ]);

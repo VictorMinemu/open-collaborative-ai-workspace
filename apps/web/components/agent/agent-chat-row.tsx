@@ -1,14 +1,14 @@
 "use client";
 
-import type { AgentChatSummary, PersonalAgent } from "@ocw/contracts";
+import type { AgentChatSummary, InboxItem, PersonalAgent } from "@ocw/contracts";
 import Link from "next/link";
 import { type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { AiChatTitleInput } from "@/components/ai-chat/ai-chat-header";
-import { NeedsYouMarker } from "@/components/shell/needs-you-marker";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
 import { useLongPress } from "@/hooks/use-long-press";
 import { useUpdateAgentChat } from "@/lib/agent-queries";
-import { useInboxByConversation } from "@/lib/inbox-queries";
+import { emailAction } from "@/lib/email-revision";
+import { useInbox } from "@/lib/inbox-queries";
 import { cn } from "@/lib/utils";
 import { AgentChatRowMenu } from "./agent-chat-row-menu";
 import { AgentChatGlyph } from "./agent-emoji-tile";
@@ -51,18 +51,18 @@ export function AgentArchivedPill() {
   );
 }
 
-/** The title has its own line. Time and pending decisions stay together below it, including in search. */
+/** The title has its own line. When a decision is pending, show the next action in place of the timestamp. */
 export function AgentChatRow({
   row,
   agent,
   active,
-  inWaitingGroup = false,
+  dayHeading = false,
   now,
 }: {
   row: AgentChatSummary;
   agent: Pick<PersonalAgent, "color">;
   active: boolean;
-  inWaitingGroup?: boolean;
+  dayHeading?: boolean;
   now: number;
 }) {
   const sheet = useSheetSurface();
@@ -72,9 +72,14 @@ export function AgentChatRow({
   const linkRef = useRef<HTMLAnchorElement>(null);
   const press = useLongPress(sheet, () => setMenuOpen(true));
   useFocusAfterRename(editing, linkRef);
-  const time = rowTime(row.lastActivityAt, now);
+  const time = rowTime(row.lastActivityAt, now, dayHeading);
   const dot = row.running ? "working" : row.unread ? "unread" : null;
-  const needsYou = (useInboxByConversation()[row.id] ?? 0) > 0;
+  const { data: inbox } = useInbox();
+  const count = inbox?.byConversation[row.id] ?? 0;
+  const item = count ? inbox?.items.find((request) => request.pointer?.conversationId === row.id) : undefined;
+  const action = count ? pendingAction(item, count) : null;
+  const href = agentChatPath(row.agentId, row.id);
+  const target = item?.pointer?.cardMessageId;
   return (
     <div
       data-testid="agent-chat-row"
@@ -82,7 +87,7 @@ export function AgentChatRow({
       data-unread={row.unread ? "true" : "false"}
       data-pinned={row.pinnedAt ? "true" : "false"}
       data-running={row.running ? "true" : "false"}
-      data-needs-you={needsYou ? "true" : undefined}
+      data-needs-you={action ? "true" : undefined}
       className={cn(
         agentRowClass(active),
         "rounded-lg",
@@ -96,12 +101,16 @@ export function AgentChatRow({
       ) : (
         <Link
           ref={linkRef}
-          href={agentChatPath(row.agentId, row.id)}
+          href={target ? `${href}?m=${encodeURIComponent(target)}` : href}
           aria-current={active ? "page" : undefined}
           title={chatTitle(row)}
-          aria-label={needsYouName(rowAccessibleName(row, time.full), chatTitle(row), needsYou)}
+          aria-label={pendingName(rowAccessibleName(row, time.full), chatTitle(row), action)}
           className={cn(AGENT_ROW_LINK_CLASS, "max-sm:select-none max-sm:[-webkit-touch-callout:none]")}
           {...press}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenuOpen(true);
+          }}
         >
           <RowEmoji emoji={row.emoji} ref={emojiRef} />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -127,15 +136,27 @@ export function AgentChatRow({
                   style={{ backgroundColor: agentColorVar(agent.color) }}
                 />
               ) : null}
-              <time
-                aria-hidden
-                dateTime={row.lastActivityAt}
-                title={time.full}
-                className="text-[11px] text-muted-foreground tabular-nums leading-4"
-              >
-                {time.short}
-              </time>
-              {needsYou && !inWaitingGroup ? <NeedsYouMarker variant="label" /> : null}
+              {action ? (
+                <span
+                  data-testid="needs-you-marker"
+                  data-variant="label"
+                  title={time.full}
+                  aria-hidden
+                  className="inline-flex min-w-0 items-center gap-1.5 font-medium text-xs text-primary leading-4"
+                >
+                  {!dot ? <span className="size-1.5 shrink-0 rounded-full bg-current" /> : null}
+                  {action}
+                </span>
+              ) : (
+                <time
+                  aria-hidden
+                  dateTime={row.lastActivityAt}
+                  title={time.full}
+                  className="text-[11px] text-muted-foreground tabular-nums leading-4"
+                >
+                  {time.short}
+                </time>
+              )}
               {row.archived ? <AgentArchivedPill /> : null}
             </span>
           </span>
@@ -154,12 +175,43 @@ export function AgentChatRow({
   );
 }
 
-/**
- * The row's name with ", needs you" right after its title (UI-SPEC § 4.2: "{title}, needs you{, unread}{, working}{,
- * pinned}, {full time}"); `rowAccessibleName` always starts with the title it shows.
- */
-function needsYouName(name: string, title: string, needsYou: boolean): string {
-  return needsYou ? `${title}, needs you${name.slice(title.length)}` : name;
+/** Keep server-provided tool names, arguments and questions out of compact list labels. */
+function pendingAction(item: InboxItem | undefined, count: number) {
+  if (count > 1) return `${count} pending`;
+  if (item?.type === "question") return "Answer question";
+  if (item?.type === "connection_request") return "Review connection";
+  if (item?.type !== "approval") return "Review request";
+  switch (item.approval.kind) {
+    case "skill.save":
+    case "skill.publish":
+      return "Review skill";
+    case "memory.write":
+      return "Review memory";
+    case "memory.profile":
+      return "Review profile";
+    case "automation.create":
+      return "Review job";
+    case "connector.add":
+      return "Review connection";
+    case "work_zone.start":
+      return "Review session";
+    case "work_project.create":
+    case "work_project.update":
+      return "Review project";
+    case "tool.call":
+    case "work_connector.call": {
+      // The inbox summary carries a display title, not the underlying arguments. Only use the
+      // recognized "Run <tool> on <source>" format for the hint. Routing always uses the pointer.
+      const tool = item.approval.headline?.title.match(/^Run (\S+) on /)?.[1];
+      return tool && emailAction(tool) ? "Review email" : "Review action";
+    }
+    default:
+      return "Review request";
+  }
+}
+
+function pendingName(name: string, title: string, action: string | null): string {
+  return action ? `${title}, ${action}${name.slice(title.length)}` : name;
 }
 
 /**

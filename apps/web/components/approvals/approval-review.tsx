@@ -8,6 +8,8 @@ import {
   type ApprovalRequestStatus,
   type ApprovalWorkCall,
   connectText,
+  type InboxItem,
+  inboxItemId,
   MINI_APP_APPROVAL_KINDS,
   type ToolCallApprovalView,
   type WorkZoneProposalView as WorkZoneProposal,
@@ -69,6 +71,7 @@ import {
   useReviewUpdates,
 } from "@/lib/approval-queries";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
+import { useInbox } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { sessionHref } from "@/lib/work-zone-routes";
@@ -78,6 +81,7 @@ import { ConnectorCallItem } from "../work-zone/connector-rows";
 import { RUNTIMES } from "../work-zone/meta";
 import { ApprovalOutcomeReport } from "./approval-permissions";
 import { DelegatedChangeActions, DelegatedChangeView } from "./delegated-change";
+import { emailAction } from "./email-provider";
 import { LookupReview } from "./lookup-review";
 import { matchesPrivateReview, QuorumProgress, type ReviewPointer } from "./quorum-progress";
 import { ReviseEmail } from "./revise-email";
@@ -1269,9 +1273,11 @@ function ToolCallReview({
   const status = detail.status;
   const bot = view.agent.displayName;
   const canDecide = detail.viewerCan.includes("decide");
+  const [editing, setEditing] = useState(false);
+  const [finished, setFinished] = useState(false);
   const folder = useFolderReview(detail, view, me);
   const router = useRouter();
-  const draft = status === "pending" && canDecide && !notice ? emailDraft(view, me) : null;
+  const draft = status === "pending" && canDecide && !notice && !finished ? emailDraft(view, me) : null;
 
   // A decision made elsewhere (the card, another tab, another approver) arrives live: say so politely.
   const lastStatus = useRef(status);
@@ -1302,7 +1308,8 @@ function ToolCallReview({
     scope: ApprovalScope,
     revision?: string,
   ) => {
-    if (revision && (!draft || outcome !== "denied")) return;
+    if (decide.isPending || finished || notice || (draft && editing && !revision)) return;
+    if (revision && (!draft || !editing || outcome !== "denied")) return;
     if (outcome === "approved" && folder.blocked) {
       setAsking(null);
       return;
@@ -1332,6 +1339,7 @@ function ToolCallReview({
         router.push(draft.route);
         return;
       }
+      setFinished(true);
       await refetch();
       window.setTimeout(() => headingRef.current?.focus(), 0);
     } catch (err) {
@@ -1353,7 +1361,7 @@ function ToolCallReview({
     <>
       <ReviewFrame
         detail={detail}
-        title={view.title}
+        title={draft ? "Review email" : view.title}
         back={back}
         testId="tool-call-view"
         headingRef={headingRef}
@@ -1377,15 +1385,19 @@ function ToolCallReview({
           ) : null
         }
         footer={
-          <ToolCallFooter
-            approvalBlocked={folder.blocked}
-            detail={detail}
-            view={view}
-            stacked={stacked}
-            canDecide={canDecide}
-            meId={me}
-            onAsk={setAsking}
-          />
+          status === "pending" && (notice || finished || (draft && editing)) ? null : (
+            <ToolCallFooter
+              next={finished}
+              mailAction={draft ? emailAction(view.tool) : null}
+              approvalBlocked={folder.blocked || decide.isPending}
+              detail={detail}
+              view={view}
+              stacked={stacked}
+              canDecide={canDecide}
+              meId={me}
+              onAsk={setAsking}
+            />
+          )
         }
       >
         {detail.subagent ? <p className="text-sm font-medium">Requested by {detail.subagent.name}</p> : null}
@@ -1395,9 +1407,12 @@ function ToolCallReview({
             draft
               ? {
                   draft,
+                  editing,
                   action: (
                     <ReviseEmail
                       draft={draft}
+                      editing={editing}
+                      onEditingChange={setEditing}
                       busy={decide.isPending}
                       onRevise={(text) => void confirm("denied", "", "once", text)}
                     />
@@ -1427,7 +1442,31 @@ function ToolCallReview({
   );
 }
 
+/** Only a pointer supplied by the inbox can navigate to another conversation. A
+ * tool review stays in this pane. Other items use their own review in Pending. */
+export function nextPendingHref(items: readonly InboxItem[], id: string) {
+  const item = items.find((entry) => inboxItemId(entry) !== id);
+  if (!item) return null;
+  if (item.type === "approval" && item.approval.kind === "tool.call")
+    return `/approvals/${encodeURIComponent(item.approval.id)}`;
+  return "/agent/approvals";
+}
+
+function NextPending({ id }: { id: string }) {
+  const inbox = useInbox();
+  if (!inbox.isSuccess || inbox.isFetching || inbox.isPaused) return null;
+  const href = nextPendingHref(inbox.data.items, id);
+  if (!href) return null;
+  return (
+    <Link href={href} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-lg:h-11")}>
+      {href === "/agent/approvals" ? "View pending" : "Next request"} <ArrowRight aria-hidden />
+    </Link>
+  );
+}
+
 function ToolCallFooter({
+  next,
+  mailAction,
   approvalBlocked,
   detail,
   view,
@@ -1436,6 +1475,8 @@ function ToolCallFooter({
   meId,
   onAsk,
 }: {
+  next: boolean;
+  mailAction: ReturnType<typeof emailAction>;
   approvalBlocked: boolean;
   detail: ApprovalDetail;
   view: ToolCallApprovalView;
@@ -1464,7 +1505,14 @@ function ToolCallFooter({
             className={cn("max-lg:h-11", stacked && "flex-1")}
             onClick={() => onAsk("approved")}
           >
-            <Check /> {view.folder ? "Approve once" : "Approve…"}
+            <Check />{" "}
+            {view.folder
+              ? "Approve once"
+              : mailAction
+                ? mailAction === "Send email"
+                  ? "Approve email…"
+                  : "Approve draft…"
+                : "Approve…"}
           </Button>
         </div>
       </FooterBar>
@@ -1544,7 +1592,15 @@ function ToolCallFooter({
   }
   return (
     <FooterBar stacked={stacked} state={status === "pending" ? "waiting" : "decided"}>
-      <div className={cn("flex min-h-16 items-center py-3", stacked && "min-h-11 py-0")}>{body}</div>
+      <div
+        className={cn(
+          "flex min-h-16 flex-wrap items-center justify-between gap-2 py-3",
+          stacked && "min-h-11 py-0",
+        )}
+      >
+        {body}
+        {next && status !== "pending" ? <NextPending id={detail.id} /> : null}
+      </div>
     </FooterBar>
   );
 }

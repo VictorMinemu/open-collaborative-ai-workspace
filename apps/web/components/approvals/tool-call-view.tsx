@@ -25,6 +25,7 @@ import { buttonVariants } from "@/components/ui/button";
 import type { EmailDraft } from "@/lib/email-revision";
 import { cn } from "@/lib/utils";
 import { ArgumentsView } from "./arguments-view";
+import { EmailProvider, emailAction } from "./email-provider";
 import { QuorumProgress } from "./quorum-progress";
 import { UntrustedText, untrustedNodes } from "./untrusted-text";
 
@@ -362,7 +363,7 @@ export function ToolCallView({
   /** A pending request's expiry: a browser action reads "Runs once, while the page is open · Expires in {n} min". */
   expiresAt?: string | null;
   folderReview?: ReactNode;
-  revision?: { draft: EmailDraft; action: ReactNode } | null;
+  revision?: { draft: EmailDraft; action: ReactNode; editing?: boolean } | null;
 }) {
   if (view.tool === "ocw_local_folder" || view.source.kind === "local_folder")
     return (
@@ -379,162 +380,203 @@ export function ToolCallView({
   const readers = view.audience.detailReaders;
   const policy = view.policy;
   const why = whyText(view);
-  return (
-    <div data-testid="tool-call-body" className="@container grid min-w-0 gap-6">
-      <dl
-        aria-label="Who decides and who sees it"
-        data-testid="approval-facts"
-        className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b pb-3"
-      >
-        <FactCell
-          testId="approval-fact-approvers"
-          icon={UserCheck}
-          term="Who approves"
-          value={approvalWho(view, meId)}
-          detail="approve this"
-        />
-        <FactCell
-          testId="approval-fact-readers"
-          icon={Users}
-          term="Who can see the details"
-          value={
-            readers <= 1 ? (
-              "Only you"
-            ) : (
-              <>
-                <span className="tabular-nums">{readers}</span> people
-              </>
-            )
-          }
-          detail="can see the details"
-        />
-        {view.tainted ? (
-          <FactCell
-            testId="approval-fact-taint"
-            icon={TriangleAlert}
-            term="Content"
-            value="Read outside content"
-            detail="in this turn"
-            warning
-          />
+  const argumentsView = <ArgumentsView json={view.argumentsJson} bytes={view.argumentsBytes} />;
+  const actionDetails = (
+    <section aria-labelledby="tool-call-action" className="grid min-w-0 gap-3">
+      <h2 id="tool-call-action" className={SECTION_TITLE}>
+        Action
+      </h2>
+      <dl className="grid min-w-0 gap-2.5">
+        <Field label="Tool" testId="tool-call-tool">
+          <span className="break-all font-medium font-mono text-[13px]">
+            {untrustedNodes(shortToolName(view.tool))}
+          </span>
+        </Field>
+        <Field label="Source" testId="tool-call-source">
+          <span className="inline-flex min-w-0 items-start gap-1.5">
+            <SourceIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 break-words">{untrustedNodes(sourceText(view, meId))}</span>
+          </span>
+        </Field>
+        {browser ? (
+          <>
+            <Field label="Action" testId="tool-call-browser-action">
+              {BROWSER_ACTION_WORD[browser.action]}
+            </Field>
+            {browser.element ? (
+              <Field label="Element" testId="tool-call-browser-element">
+                <UntrustedText text={`${browser.element.role} “${browser.element.name}”`.trim()} />
+              </Field>
+            ) : null}
+            {browser.option !== null ? (
+              <Field label="Option" testId="tool-call-browser-option">
+                <UntrustedText text={browser.option} />
+              </Field>
+            ) : null}
+            <Field label="Page" testId="tool-call-browser-page">
+              <HostChip host={browser.host} secure={browser.secure} className="text-[13px]" />
+            </Field>
+            <Field label="Session" testId="tool-call-browser-session">
+              <span className="inline-flex min-w-0 items-start gap-1.5">
+                {browser.signedIn ? (
+                  <LockKeyhole aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                ) : null}
+                <span className="min-w-0 break-words">{browserSessionText(view, meId)}</span>
+              </span>
+            </Field>
+          </>
         ) : null}
+        {target && !browser ? (
+          <Field label="Target" testId="tool-call-target">
+            <span className="break-all font-mono text-[13px]">{untrustedNodes(target)}</span>
+          </Field>
+        ) : null}
+        <Field label="Asked in" testId="tool-call-asked-in">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="min-w-0 break-words">{askedInText(view, meId)}</span>
+            {view.audience.messageRoute ? (
+              <Link
+                href={view.audience.messageRoute}
+                data-testid="tool-call-open-message"
+                className={cn(
+                  buttonVariants({ variant: "link", size: "sm" }),
+                  "h-auto px-0 has-[>svg]:px-0 max-lg:min-h-11",
+                )}
+              >
+                Open message <ArrowRight aria-hidden />
+              </Link>
+            ) : null}
+          </span>
+        </Field>
+        <Field label="Why" testId="tool-call-why">
+          {policy?.viewerCanManage ? (
+            <Link
+              href={`/settings/approval-policies?scope=${encodeURIComponent(policy.scopeUnitId ?? "org")}&tool=${encodeURIComponent(policy.pattern).replace(/%2A/g, "*")}`}
+              className="inline-flex items-center rounded-sm underline decoration-muted-foreground/50 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11"
+            >
+              {why}
+            </Link>
+          ) : (
+            why
+          )}
+        </Field>
       </dl>
+    </section>
+  );
+  return (
+    <div data-testid="tool-call-body" className={cn("@container grid min-w-0", revision ? "gap-4" : "gap-6")}>
+      {revision && readers === 1 && !view.tainted && approvalWho(view, meId) === "You" ? (
+        <p data-testid="approval-facts" className="flex items-center gap-1.5 text-muted-foreground text-xs">
+          <LockKeyhole aria-hidden className="size-3.5 shrink-0" />
+          Only you can see and approve these details.
+        </p>
+      ) : (
+        <dl
+          aria-label="Who decides and who sees it"
+          data-testid="approval-facts"
+          className="flex flex-wrap items-center gap-x-6 gap-y-1 border-b pb-3"
+        >
+          <FactCell
+            testId="approval-fact-approvers"
+            icon={UserCheck}
+            term="Who approves"
+            value={approvalWho(view, meId)}
+            detail="approve this"
+          />
+          <FactCell
+            testId="approval-fact-readers"
+            icon={Users}
+            term="Who can see the details"
+            value={
+              readers <= 1 ? (
+                "Only you"
+              ) : (
+                <>
+                  <span className="tabular-nums">{readers}</span> people
+                </>
+              )
+            }
+            detail="can see the details"
+          />
+          {view.tainted ? (
+            <FactCell
+              testId="approval-fact-taint"
+              icon={TriangleAlert}
+              term="Content"
+              value="Read outside content"
+              detail="in this turn"
+              warning
+            />
+          ) : null}
+        </dl>
+      )}
 
       {revision ? (
         <section
-          aria-labelledby="tool-call-send"
-          className="grid min-w-0 gap-3 rounded-xl border bg-card p-4"
+          aria-label="Email review"
+          className="grid min-w-0 gap-3 rounded-xl border bg-card p-4 [overflow-wrap:anywhere]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2
-              id="tool-call-send"
-              className="min-w-0 flex-auto basis-40 font-semibold text-base tracking-tight"
-            >
-              <span className="sr-only">Subject </span>
-              <UntrustedText text={revision.draft.subject} />
-            </h2>
-            {revision.action}
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">
+            <EmailProvider name={view.source.name} />
+            <span aria-hidden>·</span>
+            <span className="font-medium text-foreground">{emailAction(view.tool)}</span>
           </div>
-          <dl className="grid min-w-0 gap-1.5" data-testid="tool-call-preview">
+          <dl className="grid min-w-0 gap-1" data-testid="tool-call-preview">
+            {view.account && "name" in view.account && own(view, meId) ? (
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <dt className="text-muted-foreground text-xs">Account</dt>
+                <dd className="min-w-0 text-sm">{untrustedNodes(view.account.name)}</dd>
+              </div>
+            ) : null}
+            {target ? (
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <dt className="text-muted-foreground text-xs">Target</dt>
+                <dd className="min-w-0 text-sm">{untrustedNodes(target)}</dd>
+              </div>
+            ) : null}
             {view.preview
               .filter((f) => !["subject", "body", "message", "text"].includes(f.key))
               .map((f) => (
-                <Field key={f.key} label={untrustedNodes(f.label)} testId={`preview-field-${f.key}`}>
-                  <PreviewValue value={f.value} />
-                </Field>
+                <div
+                  key={f.key}
+                  data-testid={`preview-field-${f.key}`}
+                  className="flex min-w-0 flex-wrap items-baseline gap-x-2"
+                >
+                  <dt className="text-muted-foreground text-xs">{untrustedNodes(f.label)}</dt>
+                  <dd className="min-w-0 text-sm">
+                    <PreviewValue value={f.value} />
+                  </dd>
+                </div>
               ))}
           </dl>
-          <div className="border-t pt-3 text-sm leading-relaxed">
-            <UntrustedText text={revision.draft.body} clampLines={20} />
-          </div>
+          {revision.draft.copies ? (
+            <Notice icon={TriangleAlert} tone="warning">
+              {revision.draft.copies === "bcc"
+                ? "This email includes blind copies. Check the Bcc list."
+                : "Recipients can see the Cc list."}
+            </Notice>
+          ) : null}
+          {revision.editing ? null : (
+            <div className="grid min-w-0 gap-2 border-t pt-3">
+              <h2 id="tool-call-send" className="min-w-0 font-semibold text-base tracking-tight">
+                <span className="sr-only">Subject </span>
+                <UntrustedText text={revision.draft.subject} />
+              </h2>
+              <div className="text-sm leading-relaxed">
+                <UntrustedText text={revision.draft.body} clampLines={20} />
+              </div>
+            </div>
+          )}
+          {revision.action}
           {view.truncated ? (
             <p data-testid="tool-call-truncated" className="text-muted-foreground text-xs">
-              Check All arguments for any fields omitted or shortened in the preview.
+              Open Action details to check fields shortened or omitted in the preview.
             </p>
           ) : null}
         </section>
       ) : null}
 
-      <section aria-labelledby="tool-call-action" className="grid min-w-0 gap-3">
-        <h2 id="tool-call-action" className={SECTION_TITLE}>
-          Action
-        </h2>
-        <dl className="grid min-w-0 gap-2.5">
-          <Field label="Tool" testId="tool-call-tool">
-            <span className="break-all font-medium font-mono text-[13px]">
-              {untrustedNodes(shortToolName(view.tool))}
-            </span>
-          </Field>
-          <Field label="Source" testId="tool-call-source">
-            <span className="inline-flex min-w-0 items-start gap-1.5">
-              <SourceIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 break-words">{untrustedNodes(sourceText(view, meId))}</span>
-            </span>
-          </Field>
-          {browser ? (
-            <>
-              <Field label="Action" testId="tool-call-browser-action">
-                {BROWSER_ACTION_WORD[browser.action]}
-              </Field>
-              {browser.element ? (
-                <Field label="Element" testId="tool-call-browser-element">
-                  <UntrustedText text={`${browser.element.role} “${browser.element.name}”`.trim()} />
-                </Field>
-              ) : null}
-              {browser.option !== null ? (
-                <Field label="Option" testId="tool-call-browser-option">
-                  <UntrustedText text={browser.option} />
-                </Field>
-              ) : null}
-              <Field label="Page" testId="tool-call-browser-page">
-                <HostChip host={browser.host} secure={browser.secure} className="text-[13px]" />
-              </Field>
-              <Field label="Session" testId="tool-call-browser-session">
-                <span className="inline-flex min-w-0 items-start gap-1.5">
-                  {browser.signedIn ? (
-                    <LockKeyhole aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  ) : null}
-                  <span className="min-w-0 break-words">{browserSessionText(view, meId)}</span>
-                </span>
-              </Field>
-            </>
-          ) : null}
-          {target && !browser ? (
-            <Field label="Target" testId="tool-call-target">
-              <span className="break-all font-mono text-[13px]">{untrustedNodes(target)}</span>
-            </Field>
-          ) : null}
-          <Field label="Asked in" testId="tool-call-asked-in">
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="min-w-0 break-words">{askedInText(view, meId)}</span>
-              {view.audience.messageRoute ? (
-                <Link
-                  href={view.audience.messageRoute}
-                  data-testid="tool-call-open-message"
-                  className={cn(
-                    buttonVariants({ variant: "link", size: "sm" }),
-                    "h-auto px-0 has-[>svg]:px-0 max-lg:min-h-11",
-                  )}
-                >
-                  Open message <ArrowRight aria-hidden />
-                </Link>
-              ) : null}
-            </span>
-          </Field>
-          <Field label="Why" testId="tool-call-why">
-            {policy?.viewerCanManage ? (
-              <Link
-                href={`/settings/approval-policies?scope=${encodeURIComponent(policy.scopeUnitId ?? "org")}&tool=${encodeURIComponent(policy.pattern).replace(/%2A/g, "*")}`}
-                className="inline-flex items-center rounded-sm underline decoration-muted-foreground/50 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11"
-              >
-                {why}
-              </Link>
-            ) : (
-              why
-            )}
-          </Field>
-        </dl>
-      </section>
+      {!revision ? actionDetails : null}
 
       <RequestNotices notices={view.notices} testId="tool-call-notices" />
 
@@ -598,11 +640,25 @@ export function ToolCallView({
         </section>
       )}
 
-      <ArgumentsView json={view.argumentsJson} bytes={view.argumentsBytes} />
+      {revision ? (
+        <details className="min-w-0">
+          <summary className="min-h-9 cursor-pointer rounded-sm text-[13px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11">
+            Action details
+          </summary>
+          <div className="grid min-w-0 gap-4">
+            {actionDetails}
+            {argumentsView}
+          </div>
+        </details>
+      ) : (
+        argumentsView
+      )}
 
-      <p data-testid="tool-call-written-by" className="-mt-3 text-muted-foreground text-xs">
-        Written by {bot}. These exact values run once if you approve.
-      </p>
+      {revision?.editing ? null : (
+        <p data-testid="tool-call-written-by" className="-mt-3 text-muted-foreground text-xs">
+          Written by {bot}. These exact values run once if you approve.
+        </p>
+      )}
     </div>
   );
 }
