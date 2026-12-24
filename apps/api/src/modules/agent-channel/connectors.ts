@@ -28,7 +28,7 @@ import {
   type Tx,
   toolCallApprovals,
 } from "@ocw/db";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
@@ -435,10 +435,12 @@ const stricter = (a: TurnToolFlags | undefined, b: TurnToolFlags | undefined): T
 });
 
 /** `ocw_connector_list`'s optional filters (quick 261116-k3p part 2), as the request carries them. */
-type ListFilter = Pick<AgentChannelConnectorList, "connector" | "query" | "tool">;
+type ListServer = Pick<ServerRow, "id" | "name" | "safeName" | "authMode" | "registryName">;
+type ListTool = Pick<ToolRow, "openclawName" | "description" | "title">;
+type ListFilter = Pick<AgentChannelConnectorList, "connector" | "query" | "tool" | "offset">;
 
 /** A connector tool's name as the model uses it (its logical name without `<safe>__`). */
-const shortName = (server: ServerRow, tool: ToolRow) => tool.openclawName.slice(server.safeName.length + 2);
+const shortName = (server: ListServer, tool: ListTool) => tool.openclawName.slice(server.safeName.length + 2);
 
 /**
  * 07.41 review MD-05: a public-list server a member installed (`registry_name`) was reviewed by nobody. The model
@@ -446,10 +448,10 @@ const shortName = (server: ServerRow, tool: ToolRow) => tool.openclawName.slice(
  * allowlist of structure (`structuralInputSchema`). Read here as well as at the store (`replaceServerTools`), so rows
  * stored before that change are covered too.
  */
-const unreviewedServer = (server: ServerRow) => server.registryName !== null;
+const unreviewedServer = (server: ListServer) => server.registryName !== null;
 
 /** The words of a tool the model may read: its description (else its title), none for an unreviewed server. */
-const toolWords = (server: ServerRow, tool: ToolRow) =>
+const toolWords = (server: ListServer, tool: ListTool) =>
   unreviewedServer(server) ? "" : (tool.description ?? tool.title ?? "");
 
 /**
@@ -457,8 +459,8 @@ const toolWords = (server: ServerRow, tool: ToolRow) =>
  * case-insensitive match `ocw_connector_call` would resolve), then the `query` as a case-insensitive substring of the
  * name or the words the model may read (`toolWords`).
  */
-function filteredTools(server: ServerRow, tools: readonly ToolRow[], filter: ListFilter): ToolRow[] {
-  let kept = [...tools];
+function filteredTools(server: ListServer, tools: ListTool[], filter: ListFilter): ListTool[] {
+  let kept = tools;
   if (filter.tool !== undefined) {
     const named = filter.tool;
     const exact = kept.filter((t) => shortName(server, t) === named);
@@ -508,32 +510,60 @@ async function listedConnectors(
   );
   if (offered.size === 0) return { connectors: [], schemas: true };
   const rows = await tx
-    .select({ server: mcpServers, tool: mcpServerTools })
+    .select({
+      server: {
+        id: mcpServers.id,
+        name: mcpServers.name,
+        safeName: mcpServers.safeName,
+        authMode: mcpServers.authMode,
+        registryName: mcpServers.registryName,
+      },
+      tool: {
+        openclawName: mcpServerTools.openclawName,
+        description: mcpServerTools.description,
+        title: mcpServerTools.title,
+      },
+    })
     .from(mcpServerTools)
     .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
     .where(
       and(
         inArray(mcpServers.authMode, [...CONNECTOR_PROXY_MODES]),
         usableMcpServerSql(ctx.userId),
-        inArray(mcpServerTools.openclawName, [...offered]),
+        sql`${mcpServerTools.openclawName} = any(${sql.param([...offered])}::text[])`,
       ),
     )
-    .orderBy(asc(mcpServers.name), asc(mcpServerTools.openclawName));
-  const byServer = new Map<string, { server: ServerRow; tools: ToolRow[] }>();
+    .orderBy(asc(mcpServers.name), asc(mcpServers.id), asc(mcpServerTools.openclawName));
+  const byServer = new Map<string, { server: ListServer; tools: ListTool[] }>();
   for (const r of rows) {
     const entry = byServer.get(r.server.id) ?? { server: r.server, tools: [] };
     entry.tools.push(r.tool);
     byServer.set(r.server.id, entry);
   }
   const filtering = filter.query !== undefined || filter.tool !== undefined;
-  const groups = [...byServer.values()]
+  const matches = [...byServer.values()]
     .map((g) => ({ ...g, kept: filteredTools(g.server, g.tools, filter) }))
     // A search lists only the connectors with a match; without one, every connector of the turn (with its count).
-    .filter((g) => !filtering || g.kept.length > 0)
-    .slice(0, CONNECTOR_TOOL_LIMITS.connectors);
+    .filter((g) => !filtering || g.kept.length > 0);
+  // Apply the cursor only after intersecting the delivered turn with live access and filtering.
+  // One page bounds total names even when many servers are installed.
+  const offset = filter.offset ?? 0;
+  const start = filter.connector ? 0 : offset;
+  const groups = matches.slice(start, start + CONNECTOR_TOOL_LIMITS.connectors);
+  const pageSize = filter.connector ? CONNECTOR_LIST_LIMITS.namesPerPage : CONNECTOR_TOOL_LIMITS.connectors;
+  const count = filter.connector ? (groups[0]?.kept.length ?? 0) : matches.length;
+  const next = offset + pageSize < count ? { nextOffset: offset + pageSize } : {};
+  const nameBudget = Math.floor(CONNECTOR_LIST_LIMITS.namesPerPage / Math.max(groups.length, 1));
+  const details = Math.min(CONNECTOR_TOOL_LIMITS.toolsPerConnector, nameBudget);
+  const skip = filter.connector ? offset : 0;
+  const truncated = new Set<string>();
+  for (const group of groups) {
+    if (group.kept.length > skip + nameBudget) truncated.add(group.server.id);
+    group.kept = group.kept.slice(skip, skip + nameBudget);
+  }
   // An empty search says nothing about connectivity. Reuse the authorized rows from this
   // claim, without a second list call or disclosing account labels, schemas or credentials.
-  if (filtering && !groups.length && byServer.size) {
+  if (filtering && !matches.length && byServer.size) {
     const searchHints = [...byServer.values()]
       .slice(0, CONNECTOR_TOOL_LIMITS.connectors)
       .map(({ server, tools }) => ({
@@ -543,11 +573,28 @@ async function listedConnectors(
       }));
     return { connectors: [], schemas: true, searchHints };
   }
-  const listedCount = groups.reduce(
-    (n, g) => n + Math.min(g.kept.length, CONNECTOR_TOOL_LIMITS.toolsPerConnector),
-    0,
-  );
+  const listedCount = groups.reduce((n, g) => n + Math.min(g.kept.length, details), 0);
   const withSchemas = filter.tool !== undefined || listedCount <= CONNECTOR_LIST_LIMITS.schemasUpTo;
+  // Fetch schemas only for a short, authorized page, never for the whole catalog.
+  const names = groups.flatMap((g) => g.kept.slice(0, details).map((t) => t.openclawName));
+  const schemas = new Map(
+    withSchemas && names.length
+      ? (
+          await tx
+            .select({ name: mcpServerTools.openclawName, schema: mcpServerTools.inputSchema })
+            .from(mcpServerTools)
+            .where(
+              and(
+                inArray(
+                  mcpServerTools.serverId,
+                  groups.map((g) => g.server.id),
+                ),
+                inArray(mcpServerTools.openclawName, names),
+              ),
+            )
+        ).map((t) => [t.name, t.schema] as const)
+      : [],
+  );
   // 07.40 (D-03, D-04): each server reports the accounts a call could use here (the same resolver and filter as
   // `ocw_connector_call`), own first, then shared by rank, at most five labels, never another person's; its status is the
   // one the call would meet without a label. A bot's fixed account is the only one used (07.26 D-31): no labels then.
@@ -564,10 +611,7 @@ async function listedConnectors(
     // The organization's checks are per tool: an account usable for one listed tool is listed.
     let kept: AccountCandidate[] = [];
     let all: AccountCandidate[] = [];
-    for (const t of (g.kept.length > 0 ? g.kept : g.tools).slice(
-      0,
-      CONNECTOR_TOOL_LIMITS.toolsPerConnector,
-    )) {
+    for (const t of (g.kept.length > 0 ? g.kept : g.tools).slice(0, details)) {
       const usable = await calls.candidatesFor(tx, {
         principal: here.principal,
         server: g.server,
@@ -589,35 +633,35 @@ async function listedConnectors(
         })),
       );
   }
+  function schemaFor(server: ListServer, t: ListTool) {
+    const schema = schemas.get(t.openclawName);
+    return schema && (ctx.structureOnly || unreviewedServer(server))
+      ? structuralInputSchema(schema)
+      : (schema ?? null);
+  }
   const connectors = groups.map(({ server, tools: serverTools, kept }) => ({
     connector: server.safeName,
     ...(accountMap.has(server.id) ? { accounts: accountMap.get(server.id) } : {}),
     name: server.name,
     status: statuses.get(server.id) ?? "not_connected",
-    tools: kept.slice(0, CONNECTOR_TOOL_LIMITS.toolsPerConnector).map((t) => ({
+    tools: kept.slice(0, details).map((t) => ({
       name: shortName(server, t),
       description: ctx.structureOnly
         ? ""
         : toolWords(server, t).slice(0, CONNECTOR_TOOL_LIMITS.descriptionChars),
-      inputSchema: withSchemas
-        ? (ctx.structureOnly || unreviewedServer(server)) && t.inputSchema
-          ? structuralInputSchema(t.inputSchema)
-          : (t.inputSchema ?? null)
-        : null,
+      inputSchema: schemaFor(server, t),
     })),
-    // Only the detailed rows are paged. Keep the other matching names discoverable
+    // Keep the other matching names on this page discoverable
     // from the same live, turn-intersected offer, with no extra call or schemas.
-    ...(kept.length > CONNECTOR_TOOL_LIMITS.toolsPerConnector
+    ...(kept.length > details
       ? {
-          otherToolNames: kept
-            .slice(CONNECTOR_TOOL_LIMITS.toolsPerConnector)
-            .map((t) => shortName(server, t)),
+          otherToolNames: kept.slice(details).map((t) => shortName(server, t)),
         }
       : {}),
     toolCount: serverTools.length,
-    ...(kept.length > CONNECTOR_TOOL_LIMITS.toolsPerConnector ? { more: true } : {}),
+    ...(kept.length > details || truncated.has(server.id) ? { more: true } : {}),
   }));
-  return { connectors, schemas: withSchemas };
+  return { connectors, schemas: withSchemas, ...next };
 }
 
 async function recordCredentialRefusal(tx: Tx, core: Core, turn: AgentTurnRow, account: AccountReference) {
@@ -721,7 +765,7 @@ export function registerConnectorRoutes(
               structureOnly: !flags.untrustedOutput,
             },
             now.tools.filter((t) => offeredOnTurn.has(t)),
-            { connector: body.connector, query: body.query, tool: body.tool },
+            { connector: body.connector, query: body.query, tool: body.tool, offset: body.offset },
           );
           const keys = now.keys.usable.slice(0, CONNECTOR_TOOL_LIMITS.keys).map((k) => ({
             handle: k.handle,

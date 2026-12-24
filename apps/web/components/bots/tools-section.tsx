@@ -4,7 +4,6 @@ import {
   type BotCapabilityView,
   type CatalogTool,
   MINI_APP_TOOL_NAMES,
-  type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
 } from "@ocw/contracts";
 import { ArrowUpRight, ChevronRight, Lock, Plug, Puzzle, Settings2, Wrench } from "lucide-react";
@@ -23,13 +22,6 @@ import { useCan } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { reasonText } from "./capability-reason";
 
-const grantOf = (t: Pick<CatalogTool, "sourceKind" | "sourceId" | "tool">): ToolGrant => ({
-  sourceKind: t.sourceKind,
-  sourceId: t.sourceId,
-  tool: t.tool,
-});
-const keyOf = (t: ToolGrant) => `${t.sourceKind}:${t.sourceId}:${t.tool}`;
-
 /** MCP tools are `<safeServerName>__<tool>`; people know them by the server's own name. */
 export function shortToolName(t: Pick<CatalogTool, "sourceKind" | "tool">): string {
   if (t.sourceKind !== "mcp") return t.tool;
@@ -39,20 +31,14 @@ export function shortToolName(t: Pick<CatalogTool, "sourceKind" | "tool">): stri
 
 export type BulkMode = "read" | "all" | "none";
 
-/**
- * The bot's full grant set after one per-source bulk action: `read` turns on the source's read-only tools and off the
- * ones that change data, `all` turns every available tool on, `none` turns them all off. A blocked tool (a reason and
- * not granted) is never turned on; other sources keep their grants.
- */
-export function bulkGrants(all: CatalogTool[], sourceTools: CatalogTool[], mode: BulkMode): ToolGrant[] {
-  const inSource = new Set(sourceTools.map(keyOf));
-  const others = all.filter((t) => t.granted && !inSource.has(keyOf(t))).map(grantOf);
+/** A bulk edit describes only this source. The server preserves all other grants. */
+export function bulkToolNames(sourceTools: CatalogTool[], mode: BulkMode): string[] {
   const on = sourceTools.filter((t) => {
     if (mode === "none") return false;
     if (t.reason !== null && !t.granted) return false;
     return mode === "all" || !t.sideEffecting;
   });
-  return [...others, ...on.map(grantOf)];
+  return on.map((t) => t.tool);
 }
 
 /** A quiet text button for the per-source bulk actions: a 44 px target below `lg` (07.26 UI-SPEC § 8 Phone). */
@@ -88,17 +74,17 @@ export interface ToolSourceGroup {
 
 /** The bot's tools grouped by source, in the order the API lists them. */
 export function toolGroupsOf(view: Pick<BotCapabilityView, "tools">): ToolSourceGroup[] {
-  const groups: ToolSourceGroup[] = [];
+  const groups = new Map<string, ToolSourceGroup>();
   for (const t of view.tools) {
     const key = `${t.sourceKind}:${t.sourceId}`;
-    let g = groups.find((x) => x.key === key);
+    let g = groups.get(key);
     if (!g) {
       g = { key, kind: t.sourceKind, sourceId: t.sourceId, name: t.sourceName, tools: [] };
-      groups.push(g);
+      groups.set(key, g);
     }
     g.tools.push(t);
   }
-  return groups;
+  return [...groups.values()];
 }
 
 const describeTool = (t: CatalogTool) => [shortToolName(t), t.title, t.description].join(" ");
@@ -145,9 +131,9 @@ export function ToolSourceBlock({
   const canMcp = useCan("mcp.manage");
   const canPlugins = useCan("plugin.manage");
 
-  function save(tools: ToolGrant[]) {
+  function save(names: string[]) {
     update.mutate(
-      { tools },
+      { toolSelection: { sourceKind: g.kind, sourceId: g.sourceId, names } },
       {
         onError: (err) =>
           onSaveError
@@ -158,12 +144,12 @@ export function ToolSourceBlock({
   }
 
   function toggle(tool: CatalogTool, on: boolean) {
-    const others = view.tools.filter((t) => t.granted && keyOf(t) !== keyOf(tool)).map(grantOf);
-    save(on ? [...others, grantOf(tool)] : others);
+    const others = g.tools.filter((t) => t.granted && t.tool !== tool.tool).map((t) => t.tool);
+    save(on ? [...others, tool.tool] : others);
   }
 
   function setSource(sourceTools: CatalogTool[], mode: BulkMode) {
-    save(bulkGrants(view.tools, sourceTools, mode));
+    save(bulkToolNames(sourceTools, mode));
   }
 
   const [expanded, setExpanded] = useState(false);

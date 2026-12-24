@@ -4,7 +4,7 @@ import { ArrowUpRight, Bot, ChevronLeft, Lock, Plug, Settings2 } from "lucide-re
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { type BulkMode, bulkGrants } from "@/components/bots/tools-section";
+import { type BulkMode, bulkToolNames } from "@/components/bots/tools-section";
 import { ToolDisclosure, useToolSearch } from "@/components/mcp/tool-disclosure";
 import { PageHeader } from "@/components/shell/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -73,7 +73,13 @@ function BotRow({ bot, sheet }: { bot: SheetBot; sheet: ConnectorSheet }) {
     const source = tools.filter((t) => t.sourceKind === "mcp" && t.sourceId === sheet.server.id);
     const mode: BulkMode = level === "off" ? "none" : level === "read" ? "read" : "all";
     try {
-      await update.mutateAsync({ tools: bulkGrants(tools, source, mode) });
+      await update.mutateAsync({
+        toolSelection: {
+          sourceKind: "mcp",
+          sourceId: sheet.server.id,
+          names: bulkToolNames(source, mode),
+        },
+      });
       await refresh();
       toast.success("Updated " + bot.name + "’s tools.");
     } catch {

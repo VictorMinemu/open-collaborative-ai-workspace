@@ -20,7 +20,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import { activeApprovalTask, approvalParent, approvalSourceTurn } from "../approval";
 import { accountCandidates, pickAccount } from "../connectors";
@@ -156,7 +156,7 @@ export async function connectorAuthorities(
     .where(
       and(
         serverId ? eq(mcpServers.id, serverId) : undefined,
-        inArray(mcpServerTools.openclawName, [...names]),
+        sql`${mcpServerTools.openclawName} = any(${sql.param([...names])}::text[])`,
         eq(mcpServers.status, "ready"),
         eq(mcpServers.orgEnabled, true),
       ),

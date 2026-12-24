@@ -4879,6 +4879,7 @@ export type AgentChannelConnectorList = {
   eventId: string;
   agentId: string;
   connector?: string;
+  offset?: number;
   query?: string;
   tool?: string;
 };
@@ -4905,7 +4906,7 @@ export const AgentChannelConnectorEntry = z.object({
   tools: z.array(AgentChannelConnectorTool).default([]),
   /** Every tool of this connector the turn offers (absent from older APIs). */
   toolCount: z.number().int().nonnegative().optional().catch(undefined),
-  otherToolNames: z.array(z.string().min(1).max(128)).max(1000).optional().catch(undefined),
+  otherToolNames: z.array(z.string().min(1).max(128)).optional().catch(undefined),
   /** More tools match than `tools` lists. */
   more: z.boolean().optional().catch(undefined),
 });
@@ -4919,6 +4920,7 @@ export const AgentVaultKey = z.object({
 export type AgentVaultKey = z.infer<typeof AgentVaultKey>;
 
 export const AgentChannelConnectorListResponse = z.object({
+  nextOffset: z.number().int().positive().optional(),
   connectors: z.array(AgentChannelConnectorEntry).default([]),
   searchHints: z
     .array(

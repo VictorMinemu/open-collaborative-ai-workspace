@@ -41,7 +41,6 @@ import {
   DEFAULT_BOT_CONVERSATIONS,
   MAX_TOOL_CALLS_PER_TURN,
   SearchProvider,
-  TURN_CONNECTOR_TOOLS_MAX,
   TurnContext,
 } from "./bot-capabilities";
 import {
@@ -1699,6 +1698,7 @@ export const CONNECTOR_TOOL_LIMITS = {
 export const CONNECTOR_LIST_LIMITS = {
   queryChars: 100,
   schemasUpTo: 8,
+  namesPerPage: 320,
 } as const;
 
 /**
@@ -1712,6 +1712,8 @@ export const AgentChannelConnectorList = z
     eventId: Id,
     agentId: Id,
     connector: ConnectorSafeName.optional(),
+    /** Without a connector, offset counts matching servers. With one it counts matching tools. */
+    offset: z.number().int().nonnegative().optional(),
     query: z.string().trim().min(1).max(CONNECTOR_LIST_LIMITS.queryChars).optional(),
     tool: z.string().min(1).max(128).optional(),
   })
@@ -1743,13 +1745,14 @@ export const AgentChannelConnectorEntry = z.object({
   /** Quick 261116-k3p part 2: every tool of this connector offered on the turn, listed or not. */
   toolCount: z.number().int().nonnegative().optional(),
   /** Names only, from the same authorized and filtered result as the detailed rows. */
-  otherToolNames: z.array(z.string().min(1).max(128)).max(TURN_CONNECTOR_TOOLS_MAX).optional(),
+  otherToolNames: z.array(z.string().min(1).max(128)).max(CONNECTOR_LIST_LIMITS.namesPerPage).optional(),
   /** More tools match than `tools` lists: search with `query` or name one `tool`. */
   more: z.boolean().optional(),
 });
 export type AgentChannelConnectorEntry = z.infer<typeof AgentChannelConnectorEntry>;
 
 export const AgentChannelConnectorListResponse = z.object({
+  nextOffset: z.number().int().positive().optional(),
   connectors: z.array(AgentChannelConnectorEntry).max(CONNECTOR_TOOL_LIMITS.connectors),
   /** On a search miss, only connectors in the live offer within the requested connector scope. */
   searchHints: z

@@ -57,7 +57,6 @@ import {
   TASK_TOOL_NAMES,
   type TaskToolName,
   TURN_CATALOG_TOOLS_MAX,
-  TURN_CONNECTOR_TOOLS_MAX,
   TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
@@ -445,9 +444,9 @@ function assemble(
     toolFlags[name] = flags;
     slots++;
   };
-  /** A proxied logical tool: its own bound (`TURN_CONNECTOR_TOOLS_MAX`), never a provider slot (quick 261116-k3p). */
+  /** A proxied logical tool: never consumes a native provider slot. */
   const addConnector = (name: string, flags: TurnToolFlags) => {
-    if (toolFlags[name] || connectorTools.size >= TURN_CONNECTOR_TOOLS_MAX) return;
+    if (toolFlags[name]) return;
     tools.push(name);
     toolFlags[name] = flags;
     connectorTools.add(name);
@@ -514,9 +513,8 @@ function assemble(
   // The bot's MCP and plugin tools last, up to `TURN_CATALOG_TOOLS_MAX` provider slots (quick 261113-e6s): the rest of
   // the turn is kept for the turn-scoped platform tools `computeTurn` adds afterwards (`TURN_PLATFORM_RESERVE`), so an
   // organization tool never takes a platform capability's place. A proxied source's logical tools are not OpenClaw
-  // tools (the plugin reaches every one through `ocw_connector_call`): they take no slot and are never cut by the cap,
-  // only by `TURN_CONNECTOR_TOOLS_MAX` (quick 261116-k3p). Before, a big organization-account server's tools past the
-  // cap were dropped from the turn and refused although enabled.
+  // tools (the plugin reaches every one through `ocw_connector_call`): they take no slot.
+  // Catalog results are paginated separately.
   for (const source of catalog) {
     const proxied = proxiedSource(source);
     if (cellWide && proxied) continue;
@@ -536,8 +534,7 @@ function assemble(
  * offered, so the bot cannot call it. The turn-scoped platform tools (sandbox, Work Zone sessions, tasks, ...) have
  * their own reserved slots; a board, automation or record tool `assemble` adds on some turns takes one of the catalog's.
  * Only in-cell tools (organization MCP servers rendered in the cell, plugins) are ever over it: per-member connectors'
- * and organization-account servers' tools are proxied, take no slot and have their own bound
- * (`TURN_CONNECTOR_TOOLS_MAX`, above any grant set), quick 261116-k3p.
+ * and organization-account servers' tools are proxied and take no slot.
  */
 export function toolsOverLimit(
   effective: BotCapabilityView["effective"],
@@ -601,23 +598,35 @@ function organizationGroupCheck(
     humanUserId: string;
     facts: Awaited<ReturnType<typeof loadBotFacts>>;
     audience: TurnAudience | null;
+    tools?: string[];
   },
 ): (tool: string) => Promise<AccountGroupReason | null> {
   const audience = p.audience;
   const others = audience ? [...new Set(audience.userIds)].filter((id) => id !== p.humanUserId) : [];
+  // Share the resolver's facts within this offer only. The proxy still rechecks a single tool at call time.
+  async function commonTools(tools: string[]) {
+    let kept = tools;
+    for (const userId of others) {
+      const resource = agentResource(p.facts, userId);
+      kept = await perms.filterFor(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: userId },
+        kept,
+        "bot.tool.use",
+        (tool) => ({ ...resource, tool }),
+      );
+      if (!kept.length) break;
+    }
+    return new Set(kept);
+  }
+  let shared: Promise<Set<string>> | undefined;
   return async (tool) => {
     if (!audience) return null;
     if (audience.unbounded) return "shared_with_group";
-    for (const userId of others) {
-      const d = await perms.decide(
-        tx,
-        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: userId },
-        "bot.tool.use",
-        { ...agentResource(p.facts, userId), tool },
-      );
-      if (!d.allowed) return "not_every_participant";
-    }
-    return null;
+    if (!others.length) return null;
+    if (p.tools) shared ??= commonTools(p.tools);
+    const allowed = await (shared ?? commonTools([tool]));
+    return allowed.has(tool) ? null : "not_every_participant";
   };
 }
 
@@ -700,7 +709,7 @@ export async function computeTurn(
     human: { internet },
   });
 
-  const catalog = await loadCatalog(tx);
+  const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
@@ -796,6 +805,7 @@ export async function computeTurn(
   }
   /** The organization-resource checks of one tool in a shared AI chat (one rule with the connector proxy). */
   const groupCheck = organizationGroupCheck(tx, perms, {
+    tools: candidates.map((t) => t.tool),
     agentId: row.id,
     humanUserId: p.humanUserId,
     facts,
@@ -854,10 +864,13 @@ export async function computeTurn(
     name: s.sourceName.slice(0, 80),
   });
   const allowed = new Set<string>();
-  for (const t of candidates) {
-    if (t.sourceKind === "mcp" && !availableMcp.has(t.sourceId)) continue;
-    const d = await perms.decide(tx, as, "bot.tool.use", { ...resource, tool: t.tool });
-    if (!d.allowed) {
+  // Resolve the principal and rules once per turn decision, still testing every individual tool.
+  const usableCandidates = candidates.filter((t) => t.sourceKind !== "mcp" || availableMcp.has(t.sourceId));
+  const permitted = new Set(
+    await perms.filterFor(tx, as, usableCandidates, "bot.tool.use", (t) => ({ ...resource, tool: t.tool })),
+  );
+  for (const t of usableCandidates) {
+    if (!permitted.has(t)) {
       if (audience) withhold(t.tool, "denied_for_you");
       continue;
     }
@@ -2293,7 +2306,7 @@ export async function cellAgentCapabilities(
   const rows = await tx.select().from(agents).where(isNull(agents.deletedAt));
   const policy = await loadPolicy(tx);
   const configured = await internetConfigured(tx, env, policy);
-  const catalog = await loadCatalog(tx);
+  const catalog = await loadCatalog(tx, { descriptions: false });
   const grantsByAgent = await loadAllGrants(tx);
   // Agents holding a keychain grant (07.4-11): ids only. Grants on personal keys are owner-only in PostgreSQL
   // (WINDOWS #182), so this user-less session asks the definer function, which returns agent ids and nothing else.

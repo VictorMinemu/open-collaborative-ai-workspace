@@ -2,7 +2,7 @@ import type { BotCapabilityView, CatalogTool } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { bulkGrants, matchingSources, ToolsSection, toolGroupsOf } from "./tools-section";
+import { bulkToolNames, matchingSources, ToolsSection, toolGroupsOf } from "./tools-section";
 
 /**
  * The bot's Tools section (owner report 2026-11-11): per-source "Turn on: Read-only tools / All, including changes /
@@ -38,29 +38,20 @@ const erp = [
 ];
 const docs = [tool(DOCS, "search", { granted: true, effective: true })];
 const all = [...erp, ...docs];
-const names = (g: Array<{ tool: string }>) => g.map((t) => t.tool).sort();
-
-describe("bulkGrants", () => {
-  it("read: the source's read-only tools on, its tools that change data off, other sources kept", () => {
-    expect(names(bulkGrants(all, erp, "read"))).toEqual(
-      ["docs__search", "erp__listar_expedientes", "erp__quien_soy"].sort(),
-    );
+describe("bulkToolNames", () => {
+  it("submits only read-only tools from the edited source", () => {
+    expect(bulkToolNames(erp, "read")).toEqual(["erp__listar_expedientes", "erp__quien_soy"]);
   });
-
-  it("all: every available tool of the source on, never a blocked one", () => {
-    expect(names(bulkGrants(all, erp, "all"))).toEqual(
-      [
-        "docs__search",
-        "erp__borrar_pedido",
-        "erp__crear_pedido",
-        "erp__listar_expedientes",
-        "erp__quien_soy",
-      ].sort(),
-    );
+  it("includes every available tool except blocked tools", () => {
+    expect(bulkToolNames(erp, "all")).toEqual([
+      "erp__listar_expedientes",
+      "erp__quien_soy",
+      "erp__crear_pedido",
+      "erp__borrar_pedido",
+    ]);
   });
-
-  it("none: the source's tools off, other sources kept", () => {
-    expect(names(bulkGrants(all, erp, "none"))).toEqual(["docs__search"]);
+  it("sends an empty selection to turn off this source", () => {
+    expect(bulkToolNames(erp, "none")).toEqual([]);
   });
 });
 
