@@ -29,6 +29,7 @@ import {
   HR_TOOL_FLAGS,
   HR_TOOL_NAMES,
   isConnectorLogicalTool,
+  isDangerousToolName,
   isPerMemberMode,
   isPrivateBotChat,
   LOCAL_FOLDER_FLAGS,
@@ -55,7 +56,6 @@ import {
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   type TaskToolName,
-  type ToolGrant,
   TURN_CATALOG_TOOLS_MAX,
   TURN_CONNECTOR_TOOLS_MAX,
   TURN_PLATFORM_RESERVE,
@@ -75,7 +75,6 @@ import {
   type TurnToolFlags,
   type TurnWithheldResource,
   type TurnWorkZone,
-  usesConnectorProxy,
   WORK_PROJECT_TOOL_FLAGS,
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
@@ -98,6 +97,7 @@ import {
 import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Env } from "../../config/env";
 import type { Core } from "../../core";
+import { actionTypeFor } from "../../lib/approval-actions";
 import { type AttachmentRow, objectStorageConfigured } from "../artifact";
 import { channelFacts, createConversationAccess } from "../chat";
 import { type AccountOffer, connectorNotesFor } from "../connectors";
@@ -132,6 +132,7 @@ import {
   directDelegationTurn,
   effectiveCapabilities,
   effectiveTools,
+  proxiedSource,
   readCapabilities,
   taskPolicyFor,
   grantKey as toolKey,
@@ -180,7 +181,7 @@ export interface TurnKeys {
  * re-check (07.4-12: a per-member tool withheld here as `member_account` is refused with that reason).
  */
 export type CurrentTurnTools = TurnTools & {
-  privateWrites: ReadonlySet<string>;
+  connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -307,12 +308,8 @@ const BOARD_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true
 const HTTP_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: true };
 /** `ocw_connector_list` with only keychain handles to list (names and handles people wrote): trusted, changes nothing. */
 const LIST_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
-/**
- * `ocw_connector_list` once it lists per-member connectors (07.4-11, WINDOWS 184): their tool names, descriptions and
- * argument schemas come from the third-party MCP server, so the list is untrusted content and taints the turn like any
- * MCP output. It still changes nothing. Read-then-write flows are unaffected (the first connector call taints anyway);
- * a direct write after the list needs a connector trusted for chained calls, as every MCP write does (Pitfall 6).
- */
+/** Full connector descriptions and schemas contain outside text. Owner discovery
+ * uses LIST_FLAGS only when the API serves the structural projection instead. */
 const LIST_CONNECTORS_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: false };
 /**
  * `ocw_work_zone_projects` (07.5-08, D-03): the API's own list of the human's projects (names and ids only), trusted and
@@ -379,16 +376,6 @@ export function confinedCellTools(
 ): string[] {
   if (!sandboxdConfigured) return [];
   return [...(caps.sandbox ? SANDBOX_TOOL_NAMES : []), ...(caps.browser ? BROWSER_TOOL_NAMES : [])];
-}
-
-/**
- * Whether the API calls a catalog source's server itself through the connector proxy (07.4 D-01; 07.14 D-04): a
- * per-member connector or an organization-account server (`org_oauth`, `org_client_credentials`). Its tools are offered
- * under logical `<safe>__<tool>` names with `ocw_connector_list` / `ocw_connector_call`, and never in the cell-wide view
- * (they are not OpenClaw tools, and the credential never reaches the cell).
- */
-function proxiedSource(source: CatalogSource): boolean {
-  return source.sourceKind === "mcp" && source.authMode !== undefined && usesConnectorProxy(source.authMode);
 }
 
 /**
@@ -569,7 +556,7 @@ export function toolsOverLimit(
 }
 
 interface ComputedTurn extends AssembledTools {
-  privateWrites: ReadonlySet<string>;
+  connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -714,8 +701,7 @@ export async function computeTurn(
   });
 
   const catalog = await loadCatalog(tx);
-  let privateWrites: ReadonlySet<string> = new Set();
-  let privateTools: ToolGrant[] = [];
+  const connectorWriteRules = new Map<string, "always" | "when_tainted">();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -732,9 +718,8 @@ export async function computeTurn(
   ) {
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
-    privateTools = defaults.enabled;
-    privateWrites = defaults.writes;
-    grants.push(...privateTools);
+    for (const name of defaults.writes) connectorWriteRules.set(name, "always");
+    grants.push(...defaults.enabled);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
   const candidates = effectiveTools({
@@ -743,7 +728,6 @@ export async function computeTurn(
     policy,
     catalog,
     grants,
-    privateTools,
     humanToolAllowed: () => null,
   }).filter((t) => t.effective);
   const withheld: Withheld = [];
@@ -962,11 +946,36 @@ export async function computeTurn(
     automations,
     p.recordUpdate === true,
   );
-  // A private default makes the operation discoverable. Only the account owner
-  // can authorize a change, including after listing tools has tainted this turn.
-  for (const name of privateWrites) {
-    if (assembled.connectorTools.has(name))
-      assembled.toolFlags[name] = { untrustedOutput: true, sideEffecting: true, approval: "always" };
+  // Structural discovery in an interactive owner chat must not turn a direct
+  // request into a read-then-write. Real provider results still taint the turn.
+  const directOwner =
+    row.scope === "personal" &&
+    row.ownerUserId === p.humanUserId &&
+    p.conversationKind === "dm" &&
+    !p.unattended;
+  if (directOwner && assembled.connectorTools.size && assembled.toolFlags[BUILTIN_TOOLS.connectorList])
+    assembled.toolFlags[BUILTIN_TOOLS.connectorList] = LIST_FLAGS;
+  const directSources = new Set(catalog.filter((s) => s.personalMcpActions).map((s) => s.sourceId));
+  for (const { tool, sourceId, sideEffecting } of candidates) {
+    if (!assembled.connectorTools.has(tool)) continue;
+    // A provider's read-only hint cannot make a send safe after outside content.
+    const action = actionTypeFor(tool);
+    const memberSource =
+      directSources.has(sourceId) && row.scope === "personal" && row.ownerUserId === p.humanUserId;
+    const direct = directOwner && memberSource;
+    if (
+      action === "send" ||
+      (isDangerousToolName(tool) && (sideEffecting || action !== "read")) ||
+      (memberSource && (sideEffecting || (action !== "read" && action !== "other")))
+    )
+      connectorWriteRules.set(tool, direct ? "when_tainted" : "always");
+    const rule = connectorWriteRules.get(tool);
+    if (rule)
+      assembled.toolFlags[tool] = {
+        untrustedOutput: true,
+        sideEffecting: true,
+        approval: rule,
+      };
   }
   // Bot sandboxes (07.8-05, D-09, D-12, P-05) and browsers (07.8-14): offered only when the resolver grants
   // `sandbox.use` / `browser.use` to the bot acting for this human (07.3 module denies included), the organization
@@ -1035,7 +1044,7 @@ export async function computeTurn(
     botName: row.name,
     dailyLimit: effectiveDailyLimit(row.scope, caps, policy),
     withheld,
-    privateWrites,
+    connectorWriteRules,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
@@ -1135,7 +1144,7 @@ export async function currentTurn(
     ? {
         tools: turn.tools,
         toolFlags: turn.toolFlags,
-        privateWrites: turn.privateWrites,
+        connectorWriteRules: turn.connectorWriteRules,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1143,7 +1152,7 @@ export async function currentTurn(
     : {
         tools: [],
         toolFlags: {},
-        privateWrites: new Set(),
+        connectorWriteRules: new Map(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,

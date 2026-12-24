@@ -9,6 +9,7 @@ import {
   tenantOf,
 } from "@ocw/db";
 import { and, asc, eq, ne } from "drizzle-orm";
+import { personalMcpActions } from "../../lib/approval-actions";
 import type { CatalogSource } from "./capabilities";
 
 /**
@@ -43,6 +44,7 @@ export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
       personalAllowed: s.personalAllowed,
       trustedChaining: s.trustedChaining,
       authMode: s.authMode,
+      personalMcpActions: personalMcpActions(s),
       ...(isApiConnector(s.transport) ? { alwaysAskWrites: true } : {}),
       tools: serverTools
         .filter((t) => t.serverId === s.id)

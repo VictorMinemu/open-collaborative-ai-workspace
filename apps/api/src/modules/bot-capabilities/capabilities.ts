@@ -11,7 +11,7 @@ import {
   DEFAULT_CAPABILITIES,
   type EffectiveCapability,
   isDangerousToolName,
-  isPrivateConnectorToolName,
+  isProxyConnectorToolName,
   type ToolGrant,
   type ToolSourceKind,
   usesConnectorProxy,
@@ -35,6 +35,7 @@ export interface CatalogSource {
   trustedChaining: boolean;
   /** The proxy requires approval for every write, even after a list or read. */
   alwaysAskWrites?: boolean;
+  personalMcpActions?: boolean;
   /**
    * MCP sources (Phase 07.4, D-01): whose credential the server is called with. `org_secret` is rendered in the cell;
    * a per-member connector is called by the API with the asking member's account. Absent (plugins) = organization.
@@ -42,6 +43,15 @@ export interface CatalogSource {
    */
   authMode?: ConnectorAuthMode;
   tools: Array<{ name: string; title: string | null; description: string | null; sideEffecting: boolean }>;
+}
+
+/** Only the API proxy can dispatch remote operations. A namespaced cell tool is still native. */
+export function proxiedSource(source: CatalogSource): boolean {
+  return source.sourceKind === "mcp" && source.authMode !== undefined && usesConnectorProxy(source.authMode);
+}
+
+export function allowedCatalogToolName(source: CatalogSource, name: string): boolean {
+  return proxiedSource(source) ? isProxyConnectorToolName(name) : !isDangerousToolName(name);
 }
 
 const SHAPE = BotCapabilities.shape;
@@ -158,26 +168,16 @@ export function effectiveTools(input: {
   policy: BotPolicy;
   catalog: readonly CatalogSource[];
   grants: readonly ToolGrant[];
-  /** Only receipt-backed proxy tools vetted for this owner, including editor choices. */
-  privateTools?: readonly ToolGrant[];
   humanToolAllowed: (tool: string) => boolean | null;
 }): CatalogTool[] {
   const granted = new Set(input.grants.map(grantKey));
-  const personal = new Set(input.privateTools?.map(grantKey));
   const out: CatalogTool[] = [];
   for (const source of input.catalog) {
     for (const t of source.tools) {
       const g = { sourceKind: source.sourceKind, sourceId: source.sourceId, tool: t.name };
       const isGranted = granted.has(grantKey(g));
       let reason: CapabilityDenialReason | null = null;
-      const privateProxy =
-        input.scope === "personal" &&
-        source.sourceKind === "mcp" &&
-        source.authMode &&
-        usesConnectorProxy(source.authMode) &&
-        personal.has(grantKey(g));
-      if (privateProxy ? !isPrivateConnectorToolName(t.name) : isDangerousToolName(t.name))
-        reason = "dangerous";
+      if (!allowedCatalogToolName(source, t.name)) reason = "dangerous";
       else if (source.status !== USABLE_STATUS[source.sourceKind]) reason = "source_unavailable";
       else if (!source.orgEnabled) reason = "org_policy";
       else if (input.scope === "personal" && !source.personalAllowed) reason = "personal_policy";

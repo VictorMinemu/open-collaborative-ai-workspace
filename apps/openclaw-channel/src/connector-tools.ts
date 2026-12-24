@@ -393,6 +393,12 @@ export function renderConnectorList(r: AgentChannelConnectorListResponse, filter
           "  Accounts " +
             c.accounts.map((a) => oneLine(a.name, 60) + (a.default ? " (default)" : "")).join(", "),
         );
+      if (c.otherToolNames?.length) {
+        lines.push(
+          "  More tools (use connector and tool for arguments): " +
+            c.otherToolNames.map((name) => oneLine(name, 128)).join(", "),
+        );
+      }
       for (const tool of c.tools) {
         const description = oneLine(tool.description, 300);
         // A schema the listing left out is never shown as "no arguments" (`{}`).
@@ -420,8 +426,9 @@ export function renderConnectorList(r: AgentChannelConnectorListResponse, filter
 const LIST_DESCRIPTION =
   "List the connectors you can use for the person you are talking to (services connected with their own account), " +
   "their tools, and the keys you may use with ocw_http_request (by handle; you never see a key's value). Without " +
-  "parameters it lists every connector with its first tools; search a big connector's tools with connector and " +
-  "query; get one tool's argument schema with connector and tool; then use ocw_connector_call.";
+  "parameters it lists connectors with tool details and additional names. Check those names and search with " +
+  "connector and query before concluding an action is unavailable. Get the argument schema with connector and " +
+  "tool before using ocw_connector_call.";
 
 /** The list request's filters, or why they are invalid (checked locally; the API re-validates everything). */
 export function listFiltersOf(

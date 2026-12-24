@@ -119,7 +119,7 @@ async function scanRedis(s: AdvancedStack, keys: string[], expectSession: boolea
   expect(cached).toBe(expectSession);
 }
 
-it.each(["Settings", "chat"])(
+it.each(["Settings", "chat", "legacy"])(
   "%s keeps project keys and provider sessions out of storage, model, cell, logs, and Device Link",
   async (entry) => {
     const model = await startFakeModel();
@@ -223,24 +223,32 @@ it.each(["Settings", "chat"])(
         )
       ).rows[0];
       expect(server.status).toBe("ready");
+      const read = server.safeName + "__GMAIL_FETCH_EMAILS";
+      const write = server.safeName + "__GMAIL_SEND_EMAIL";
+      if (entry === "legacy") {
+        // The previous "All" action persisted every selectable tool except the blocked send.
+        await s.su.query(
+          "insert into app.bot_tool_grants (organization_id,agent_id,source_kind,source_id,tool_name,created_by) values ($1,$2,'mcp',$3,$4,$5)",
+          [s.orgA, nova.agent.id, server.id, read, s.samId],
+        );
+      }
       const tool = "GMAIL_FETCH_EMAILS";
-      // The next private turn must be able to use a connection made with this assistant.
-      // A settings-only connection carries no consent to give any assistant tools.
-      const personal = await turn(nova.agent.id, nova.dmId, "Check my mail");
+      // Both entry points work in the owner's private chat with their personal assistant.
+      const personal = await turn(nova.agent.id, nova.dmId, "Send mail");
       const delivered = (
         await s.su.query("select tools from app.agent_turns where event_id=$1", [personal.eventId])
       ).rows[0].tools;
-      const read = server.safeName + "__" + tool;
-      const write = server.safeName + "__GMAIL_SEND_EMAIL";
-      expect(delivered.includes(read)).toBe(entry === "chat");
-      expect(delivered.includes(write)).toBe(entry === "chat");
-      if (entry === "chat") {
+      expect(delivered).toEqual(expect.arrayContaining([read, write]));
+      {
         expect(delivered).toEqual(expect.arrayContaining(["ocw_connector_list", "ocw_connector_call"]));
         const list = await cell("/connectors/list", personal);
         const current = list.connectors.find((c: Json) => c.connector === server.safeName);
         expect(current?.tools.map((t: Json) => t.name)).toContain(tool);
         expect(current?.tools.map((t: Json) => t.name)).toContain("GMAIL_SEND_EMAIL");
         const send = { connector: server.safeName, tool: "GMAIL_SEND_EMAIL", arguments: {} };
+        // Catalog discovery alone does not require a second confirmation. A real
+        // connector result is outside content and the next write still needs review.
+        expect((await cell("/connectors/call", { ...personal, ...send })).isError).toBe(false);
         const pending = await cell("/connectors/call", { ...personal, ...send }, 409);
         expect(pending.error.code).toBe("approval_required");
         const approval = (
@@ -290,8 +298,9 @@ it.each(["Settings", "chat"])(
           expect.objectContaining({ tool: write, granted: true, effective: true }),
         );
         expect(
-          (await s.su.query("select 1 from app.bot_tool_grants where agent_id=$1", [nova.agent.id])).rowCount,
-        ).toBe(0);
+          (await s.su.query("select tool_name from app.bot_tool_grants where agent_id=$1", [nova.agent.id]))
+            .rows,
+        ).toEqual(entry === "legacy" ? [{ tool_name: read }] : []);
         await ok(s.sam.request("PATCH", endpoint, { tools: [] }));
         const later = await turn(nova.agent.id, nova.dmId, "Check my mail again");
         expect(
@@ -301,6 +310,15 @@ it.each(["Settings", "chat"])(
         const noMail = await cell("/connectors/call", { ...later, ...send }, 409);
         expect(noMail.error.code).toBe("not_in_turn");
       }
+      // Neither an account linked to Nova nor a Settings sign-in grants a second bot implicit access.
+      const second = await ok(s.sam.request("POST", "/api/v1/agents/personal", { name: "Second" }));
+      await s.su.query("update app.agents set status='ready' where id=$1", [second.agent.id]);
+      const other = await turn(second.agent.id, second.dmId, "Check my mail");
+      const otherTools = (
+        await s.su.query("select tools from app.agent_turns where event_id=$1", [other.eventId])
+      ).rows[0].tools;
+      expect(otherTools).not.toContain(read);
+      expect(otherTools).not.toContain(write);
       const bot = await ok(
         s.victor.request("POST", "/api/v1/agents", {
           name: "Scout",
@@ -315,7 +333,7 @@ it.each(["Settings", "chat"])(
       );
       await ok(
         s.victor.request("PATCH", `/api/v1/agents/${bot.id}/capabilities`, {
-          tools: [{ sourceKind: "mcp", sourceId: server.id, tool: `${server.safeName}__${tool}` }],
+          tools: [read, write].map((tool) => ({ sourceKind: "mcp", sourceId: server.id, tool })),
         }),
       );
       const botCall = async () =>
@@ -340,6 +358,18 @@ it.each(["Settings", "chat"])(
       );
       expect(binding).toEqual([member.id, "provider", new Date(member.connected_at).toISOString()]);
       expect((await botCall()).isError).toBe(false);
+      const sendTurn = await turn(bot.id, dm.id, "Send mail");
+      const pending = await cell(
+        "/connectors/call",
+        {
+          ...sendTurn,
+          connector: server.safeName,
+          tool: "GMAIL_SEND_EMAIL",
+          arguments: {},
+        },
+        409,
+      );
+      expect(pending.error.code).toBe("approval_required");
       await cell("/cell");
       const host = await bridgeHost(s, s.victor, [s.samId]);
       try {

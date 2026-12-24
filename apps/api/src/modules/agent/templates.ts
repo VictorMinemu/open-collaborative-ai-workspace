@@ -15,7 +15,6 @@ import {
   EventTypes,
   type InstantiateAgentTemplateRequest,
   type InstantiateAgentTemplateResponse,
-  isDangerousToolName,
   PER_MEMBER_MODES,
   type Permission,
   type ToolGrant,
@@ -38,7 +37,13 @@ import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf, type Core } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
-import { loadCatalog, loadGrants, loadPolicy, replaceGrants } from "../bot-capabilities";
+import {
+  allowedCatalogToolName,
+  loadCatalog,
+  loadGrants,
+  loadPolicy,
+  replaceGrants,
+} from "../bot-capabilities";
 import {
   agentResource,
   agentTemplateResource,
@@ -256,16 +261,16 @@ async function assertVersionRefs(
   if (body.toolGrants.length > 0) {
     const catalog = await loadCatalog(tx);
     for (const g of body.toolGrants) {
-      if (isDangerousToolName(g.toolName)) {
-        throw badRequest(`The tool ${g.toolName} can never be enabled on a bot`, "dangerous_tool");
-      }
-      const known = catalog.some(
+      const known = catalog.find(
         (src) =>
           src.sourceKind === g.sourceKind &&
           src.sourceId === g.sourceId &&
           src.tools.some((t) => t.name === g.toolName),
       );
       if (!known) throw badRequest(`Unknown tool ${g.toolName}`, "unknown_tool");
+      if (!allowedCatalogToolName(known, g.toolName)) {
+        throw badRequest(`The tool ${g.toolName} can never be enabled on a bot`, "dangerous_tool");
+      }
     }
   }
   const connectorIds = [...new Set(body.requiredConnectorIds)];
@@ -508,7 +513,7 @@ export async function templateOptions(
   const catalog = await loadCatalog(tx);
   const tools = catalog.flatMap((src) =>
     src.tools
-      .filter((t) => !isDangerousToolName(t.name))
+      .filter((t) => allowedCatalogToolName(src, t.name))
       .map((t) => ({
         sourceKind: src.sourceKind,
         sourceId: src.sourceId,
@@ -593,7 +598,7 @@ async function planFor(core: Core, req: FastifyRequest, tx: Tx, v: VersionRow): 
         !!src &&
         src.orgEnabled &&
         src.personalAllowed &&
-        !isDangerousToolName(g.toolName) &&
+        allowedCatalogToolName(src, g.toolName) &&
         src.tools.some((t) => t.name === g.toolName);
       if (usable) toolGrants.push(asToolGrant(g));
       else skipped.push({ kind: "tool", id: g.toolName, reason: "not_personal_allowed" });

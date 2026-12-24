@@ -40,6 +40,7 @@ import {
   DEFAULT_BOT_CONVERSATIONS,
   MAX_TOOL_CALLS_PER_TURN,
   SearchProvider,
+  TURN_CONNECTOR_TOOLS_MAX,
   TurnContext,
 } from "./bot-capabilities";
 import {
@@ -1739,6 +1740,8 @@ export const AgentChannelConnectorEntry = z.object({
   tools: z.array(AgentChannelConnectorTool).max(CONNECTOR_TOOL_LIMITS.toolsPerConnector),
   /** Quick 261116-k3p part 2: every tool of this connector offered on the turn, listed or not. */
   toolCount: z.number().int().nonnegative().optional(),
+  /** Names only, from the same authorized and filtered result as the detailed rows. */
+  otherToolNames: z.array(z.string().min(1).max(128)).max(TURN_CONNECTOR_TOOLS_MAX).optional(),
   /** More tools match than `tools` lists: search with `query` or name one `tool`. */
   more: z.boolean().optional(),
 });

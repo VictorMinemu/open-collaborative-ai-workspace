@@ -11,7 +11,6 @@ import {
   cellTopic,
   Id,
   IdParams,
-  isDangerousToolName,
   MAX_DAILY_LIMIT,
   MemoryList,
   Ok,
@@ -36,10 +35,10 @@ import {
 } from "../organization";
 import { loadSandboxPolicy } from "../sandbox";
 import {
+  allowedCatalogToolName,
   confinedCapabilities,
   effectiveCapabilities,
   effectiveTools,
-  grantKey,
   readCapabilities,
 } from "./capabilities";
 import { loadCatalog, loadGrants, replaceGrants } from "./catalog";
@@ -235,7 +234,6 @@ async function capabilityView(
     policy,
     catalog,
     grants,
-    privateTools: defaults.available,
     humanToolAllowed: (tool) => toolAllowed.get(tool) ?? null,
   });
   const usable = new Set(
@@ -369,24 +367,22 @@ export function registerBotCapabilityRoutes(
         let edit: ReturnType<typeof editConnectedTools> | undefined;
         if (body.tools) {
           const catalog = await loadCatalog(tx);
-          const privateKeys = new Set<string>();
           if (row.scope === "personal") {
             const explicit = await loadGrants(tx, row.id);
             const defaults = await connectedTools(tx, row, auth.userId, catalog, explicit);
-            for (const g of defaults.available) privateKeys.add(grantKey(g));
             edit = editConnectedTools(row, explicit, defaults.enabled, body.tools, defaults.available);
           }
           for (const g of body.tools) {
-            if (isDangerousToolName(g.tool) && !privateKeys.has(grantKey(g))) {
-              throw badRequest(`The tool ${g.tool} can never be enabled on a bot`, "dangerous_tool");
-            }
-            const known = catalog.some(
+            const known = catalog.find(
               (s) =>
                 s.sourceKind === g.sourceKind &&
                 s.sourceId === g.sourceId &&
                 s.tools.some((t) => t.name === g.tool),
             );
             if (!known) throw badRequest(`Unknown tool ${g.tool}`, "unknown_tool");
+            if (!allowedCatalogToolName(known, g.tool)) {
+              throw badRequest(`The tool ${g.tool} can never be enabled on a bot`, "dangerous_tool");
+            }
           }
         }
 

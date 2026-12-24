@@ -1,4 +1,24 @@
-import type { ApprovalActionType } from "@ocw/contracts";
+import {
+  type ApprovalActionType,
+  type ConnectorAuthMode,
+  type ConnectorTransport,
+  isApiConnector,
+  isPerMemberMode,
+  isProviderHostedMode,
+} from "@ocw/contracts";
+
+/** Only reviewed member connectors qualify for the personal assistant's direct action default. */
+export function personalMcpActions(server: {
+  authMode: ConnectorAuthMode;
+  transport: ConnectorTransport;
+  registryName: string | null;
+}): boolean {
+  return (
+    server.registryName === null &&
+    !isApiConnector(server.transport) &&
+    (isPerMemberMode(server.authMode) || isProviderHostedMode(server.authMode))
+  );
+}
 
 export function approvalWords(s: string): string {
   return s

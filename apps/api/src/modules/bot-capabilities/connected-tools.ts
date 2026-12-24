@@ -1,20 +1,13 @@
 import {
+  isDangerousToolName,
   isPerMemberMode,
-  isPrivateConnectorToolName,
   isProviderHostedMode,
+  isProxyConnectorToolName,
   type ToolGrant,
   TURN_CONNECTOR_TOOLS_MAX,
 } from "@ocw/contracts";
-import {
-  type agents,
-  agentTurns,
-  botTasks,
-  connectorAccounts,
-  connectRequests,
-  type Tx,
-  tenantOf,
-} from "@ocw/db";
-import { and, eq, inArray, lte } from "drizzle-orm";
+import { agents, agentTurns, botTasks, connectorAccounts, connectRequests, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, isNull, lte } from "drizzle-orm";
 import { actionTypeFor } from "../../lib/approval-actions";
 import { accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
@@ -71,8 +64,9 @@ function toolSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
 }
 
 /**
- * The owner consented to this account with this assistant. Derive private access
- * from that receipt, never a persistent server-wide tool grant. Resolve it again at call time.
+ * A chat receipt binds the account version to that assistant. For Settings sign-ins
+ * without a receipt, only an unambiguous personal assistant can inherit private defaults.
+ * Recompute at call time. Never turn a default into a persistent server-wide grant.
  * A server with another possible credential needs an explicit selection in the tool editor.
  */
 export async function connectedTools(
@@ -92,12 +86,21 @@ export async function connectedTools(
   const selected = toolSelections(bot);
   const pinned = new Set(explicit.filter((g) => g.sourceKind === "mcp").map((g) => g.sourceId));
   const existing = new Set(explicit.map(grantKey));
+  // A legacy "All" selection could never include messaging operations. Only fill that
+  // gap when every previously selectable tool is still granted and no opt-out exists.
+  const hadAll = (s: CatalogSource) => {
+    const previous = s.tools.filter((t) => !isDangerousToolName(t.name));
+    return (
+      previous.length > 0 &&
+      previous.every((t) => existing.has(grantKey({ sourceKind: "mcp", sourceId: s.sourceId, tool: t.name })))
+    );
+  };
   const sources = catalog.filter(
     (s) =>
       s.sourceKind === "mcp" &&
       !!s.authMode &&
       (isPerMemberMode(s.authMode) || isProviderHostedMode(s.authMode)) &&
-      (!pinned.has(s.sourceId) || selected.has(s.sourceId)) &&
+      (!pinned.has(s.sourceId) || selected.has(s.sourceId) || hadAll(s)) &&
       s.orgEnabled &&
       s.personalAllowed &&
       s.status === "ready",
@@ -109,28 +112,30 @@ export async function connectedTools(
     .select({
       id: connectorAccounts.id,
       connectedAt: connectorAccounts.connectedAt,
+      createdBy: connectorAccounts.createdBy,
+      receipt: connectRequests.id,
+      agentId: connectRequests.agentId,
       candidate: connectRequests.candidate,
     })
-    .from(connectRequests)
-    .innerJoin(
-      connectorAccounts,
+    .from(connectorAccounts)
+    .leftJoin(
+      connectRequests,
       and(
         eq(connectorAccounts.id, connectRequests.accountId),
         eq(connectorAccounts.serverId, connectRequests.serverId),
+        eq(connectRequests.askerUserId, userId),
+        eq(connectRequests.intent, "connect"),
+        eq(connectRequests.widget, "receipt"),
+        eq(connectRequests.state, "done"),
+        eq(connectRequests.outcome, "connected"),
       ),
     )
     .where(
       and(
         inArray(
-          connectRequests.serverId,
+          connectorAccounts.serverId,
           sources.map((s) => s.sourceId),
         ),
-        eq(connectRequests.askerUserId, userId),
-        eq(connectRequests.agentId, bot.id),
-        eq(connectRequests.intent, "connect"),
-        eq(connectRequests.widget, "receipt"),
-        eq(connectRequests.state, "done"),
-        eq(connectRequests.outcome, "connected"),
         eq(connectorAccounts.custody, "member"),
         eq(connectorAccounts.ownerUserId, userId),
         eq(connectorAccounts.audienceKind, "owner"),
@@ -139,8 +144,23 @@ export async function connectedTools(
       ),
     );
   const connected = new Set(
-    rows.filter((r) => r.candidate?.accountVersion === accountVersionOf(r)).map((r) => r.id),
+    rows
+      .filter((r) => r.agentId === bot.id && r.candidate?.accountVersion === accountVersionOf(r))
+      .map((r) => r.id),
   );
+  // Never reinterpret a different assistant's receipt or an outdated version as a Settings sign-in.
+  const settings = rows.filter((r) => r.receipt === null && r.createdBy === userId);
+  if (settings.length) {
+    const personal = await tx
+      .select({ id: agents.id, templateVersion: agents.templateVersion, createdBy: agents.createdBy })
+      .from(agents)
+      .where(and(eq(agents.ownerUserId, userId), eq(agents.scope, "personal"), isNull(agents.deletedAt)))
+      .limit(2);
+    const only = personal.length === 1 ? personal[0] : undefined;
+    if (only?.id === bot.id && only.createdBy === userId && only.templateVersion === null) {
+      for (const row of settings) connected.add(row.id);
+    }
+  }
   if (!connected.size) return result;
   const offers = await loadOffers();
 
@@ -149,7 +169,7 @@ export async function connectedTools(
     if (!accounts?.length || !accounts.every((a) => a.custody === "member" && connected.has(a.accountId)))
       continue;
     for (const tool of s.tools) {
-      if (!isPrivateConnectorToolName(tool.name)) continue;
+      if (!isProxyConnectorToolName(tool.name)) continue;
       if (scope && !scope.tools.has(tool.name)) continue;
       const grant: ToolGrant = { sourceKind: "mcp", sourceId: s.sourceId, tool: tool.name };
       if (existing.has(grantKey(grant))) continue;

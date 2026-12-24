@@ -321,6 +321,37 @@ const find = (list: ReturnType<typeof tools>, name: string) => {
 };
 
 describe("effectiveTools", () => {
+  it.each(["provider_hosted", "per_member_oauth", "org_oauth"] as const)(
+    "allows granted mailbox actions on %s through the proxy with normal policy checks",
+    (authMode) => {
+      const names = ["CREATE_DRAFT", "REPLY_EMAIL", "SEND_DRAFT", "SEND_EMAIL"].map(
+        (op) => `m3f9a12c4__OUTLOOK_${op}`,
+      );
+      const server = mcp({
+        authMode,
+        personalAllowed: true,
+        tools: names.map((name) => ({ name, title: null, description: null, sideEffecting: true })),
+      });
+      const grants = names.map((name) => grant("mcp", MCP_ID, name));
+      expect(
+        tools("personal", [server], grants)
+          .filter((t) => t.effective)
+          .map((t) => t.tool),
+      ).toEqual(names);
+      const send = "m3f9a12c4__OUTLOOK_SEND_EMAIL";
+      expect(
+        find(
+          tools("team", [server], grants, () => false),
+          send,
+        ).reason,
+      ).toBe("denied_for_you");
+      expect(find(tools("team", [server], []), send).effective).toBe(false);
+      expect(find(tools("team", [{ ...server, authMode: "org_secret" }], grants), send).reason).toBe(
+        "dangerous",
+      );
+    },
+  );
+
   it("a granted tool of a ready, org-enabled MCP server is effective", () => {
     const list = tools("team", [mcp()], [grant("mcp", MCP_ID, "m3f9a12c4__echo")]);
     expect(find(list, "m3f9a12c4__echo")).toMatchObject({

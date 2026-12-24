@@ -8,6 +8,7 @@ import {
 import { agents, connectorApprovalPreferences, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { personalMcpActions } from "../../lib/approval-actions";
 import { conflict, forbidden, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import { usableMcpServerSql } from "../mcp";
@@ -47,10 +48,14 @@ export async function personalRulesFor(
     .select({
       tool: mcpServerTools.openclawName,
       destructive: mcpServerTools.destructive,
+      authMode: mcpServers.authMode,
+      transport: mcpServers.transport,
+      registryName: mcpServers.registryName,
       preference: connectorApprovalPreferences.preference,
       version: connectorApprovalPreferences.version,
     })
     .from(mcpServerTools)
+    .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
     .leftJoin(
       connectorApprovalPreferences,
       and(
@@ -68,7 +73,9 @@ export async function personalRulesFor(
     out.set(tool, {
       owner,
       destructive,
-      asksByDefault: destructive || asksByDefault(tool) || tool === "ocw_http_request",
+      asksByDefault:
+        !(owner && row && personalMcpActions(row)) &&
+        (destructive || asksByDefault(tool) || tool === "ocw_http_request"),
       preference: owner ? (row?.preference ?? "default") : "default",
       version: owner ? (row?.version ?? 0) : 0,
     });
