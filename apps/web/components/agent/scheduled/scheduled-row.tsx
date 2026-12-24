@@ -1,9 +1,17 @@
 "use client";
 
 import { type AutomationModel, isKnownTimeZone, onceInstant, type ScheduledItem } from "@ocw/contracts";
-import { AlarmClock, CalendarCheck, CalendarClock, CalendarDays, type LucideIcon } from "lucide-react";
+import {
+  AlarmClock,
+  CalendarCheck,
+  CalendarClock,
+  CalendarDays,
+  History,
+  type LucideIcon,
+} from "lucide-react";
 import { StatusMark } from "@/components/automations/automations-list";
 import { Badge } from "@/components/ui/badge";
+import { RESULT_TONE, runResult } from "@/lib/automation-queries";
 import { cn } from "@/lib/utils";
 import { calendarDayLabel, inPersonZone, localDateOf, scheduleSummary, zoneCity } from "../time";
 import { ScheduledRowMenu } from "./scheduled-row-menu";
@@ -175,6 +183,10 @@ export function ScheduledRow({
   const attention = ended ? null : reasonLine(item);
   const at = ended ? item.endedAt : item.nextRunAt;
   const when = at ? scheduledWhen(at, ctx.personZone, ctx.deviceZone, ctx.now) : null;
+  // One history per automation ID, including when two different jobs share a display name.
+  const last = item.actionKind !== "reminder" && item.lastRun;
+  const result = last ? runResult(last.status) : null;
+  const ranAt = last ? scheduledWhen(last.at, ctx.personZone, ctx.deviceZone, ctx.now) : null;
   const marked = !ended && item.status !== "active";
 
   const state = ended
@@ -197,7 +209,7 @@ export function ScheduledRow({
       data-ended={ended || undefined}
       data-status={item.status}
       className={cn(
-        "group/row relative grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 rounded-lg px-3 py-3",
+        "group/row relative grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2 rounded-lg px-1 py-2.5 sm:gap-x-3 sm:px-3",
         "[grid-template-areas:'icon_main_menu'_'icon_when_menu']",
         "sm:grid-cols-[auto_minmax(0,1fr)_auto_auto] sm:items-center sm:[grid-template-areas:'icon_main_when_menu']",
       )}
@@ -212,13 +224,16 @@ export function ScheduledRow({
       />
       <span
         aria-hidden
-        className="pointer-events-none relative flex size-8 shrink-0 items-center justify-center self-start rounded-lg bg-muted [grid-area:icon] sm:self-center"
+        className="pointer-events-none relative flex h-5 shrink-0 items-center justify-center self-start [grid-area:icon] sm:self-center"
       >
         <Icon className="size-4 text-muted-foreground" />
       </span>
       <div className="pointer-events-none relative grid min-w-0 gap-0.5 [grid-area:main]">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-semibold text-[14px] leading-5" data-testid="scheduled-row-name">
+          <span
+            className="line-clamp-2 wrap-anywhere font-medium text-sm leading-5"
+            data-testid="scheduled-row-name"
+          >
             {item.name}
           </span>
           {ended ? (
@@ -228,7 +243,7 @@ export function ScheduledRow({
           ) : null}
         </span>
         <span
-          className="text-[12px] text-muted-foreground leading-4 sm:truncate"
+          className="wrap-anywhere text-xs text-muted-foreground leading-4 sm:line-clamp-2"
           data-testid="scheduled-row-summary"
         >
           {summary}
@@ -247,16 +262,32 @@ export function ScheduledRow({
           </span>
         ) : null}
       </div>
-      <div className="pointer-events-none relative mt-1 flex min-w-0 items-center [grid-area:when] sm:mt-0 sm:justify-end">
+      <div className="pointer-events-none relative mt-1 flex min-w-0 flex-wrap items-center gap-x-3 [grid-area:when] sm:mt-0 sm:flex-col sm:items-end">
         {marked ? (
           <StatusMark status={item.status} />
         ) : when ? (
           <span
-            className="whitespace-nowrap text-[13px] text-muted-foreground tabular-nums sm:text-foreground"
+            className="wrap-anywhere text-[13px] text-muted-foreground tabular-nums sm:text-foreground"
             data-testid="scheduled-row-when"
           >
             {when}
           </span>
+        ) : null}
+        {result ? (
+          <button
+            type="button"
+            className={cn(
+              "pointer-events-auto relative inline-flex min-h-6 items-center gap-1 rounded-md text-xs text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11",
+              result.tone === "failed" && RESULT_TONE.failed.text,
+            )}
+            data-testid="scheduled-row-history"
+            aria-label={`Last run · ${result.label}, ${ranAt}. Run history for ${item.name}`}
+            title={`Run history · ${ranAt}`}
+            onClick={onRuns}
+          >
+            <History aria-hidden className="size-3.5 shrink-0" />
+            Last run · {result.label}
+          </button>
         ) : null}
       </div>
       <div className="relative z-10 flex items-start justify-end [grid-area:menu] sm:items-center">

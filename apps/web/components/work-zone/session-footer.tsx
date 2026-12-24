@@ -30,7 +30,7 @@ export function SessionFooter({
       className="scrollbar-thin mx-3 flex h-8 min-w-0 items-center gap-3 overflow-x-auto rounded-b-xl border border-t-0 bg-muted/30 px-3.5 text-[12px] text-muted-foreground max-sm:h-11 max-sm:gap-2 sm:mx-5"
     >
       <Tooltip content={session.worktree ? "Own git worktree" : "Project checkout"}>
-        <span className="flex min-w-0 shrink items-center gap-1.5 overflow-hidden">
+        <span className="flex shrink-0 items-center gap-1.5">
           {session.worktree ? (
             <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
           ) : (
@@ -49,9 +49,9 @@ export function SessionFooter({
           title={`${d.files} changed file${d.files === 1 ? "" : "s"}`}
           className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums"
         >
-          <GitPullRequestArrow aria-hidden className="size-3.5 text-violet-600 dark:text-violet-400" />
-          <span className="text-emerald-600 dark:text-emerald-400">+{d.additions}</span>{" "}
-          <span className="text-red-600 dark:text-red-400">−{d.deletions}</span>
+          <GitPullRequestArrow aria-hidden className="size-3.5 text-muted-foreground" />
+          <span className="text-emerald-800 dark:text-emerald-300">+{d.additions}</span>{" "}
+          <span className="text-red-700 dark:text-red-300">−{d.deletions}</span>
         </span>
       ) : null}
     </div>

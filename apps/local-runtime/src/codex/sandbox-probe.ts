@@ -128,6 +128,9 @@ export class CodexSandboxProbe {
     try {
       root = mkdtempSync(join(tmpdir(), "ocw-codex-sandbox-"));
       const home = join(root, "profile");
+      // Codex refuses to create its helper aliases under TMPDIR. Keep both directories private and disposable.
+      const temp = join(root, "tmp");
+      mkdirSync(temp, { mode: 0o700 });
       mkdirSync(home, { mode: 0o700 });
       accessSync(root, constants.W_OK);
       // The directory is writable outside the sandbox. It must be read-only inside it.
@@ -154,7 +157,7 @@ export class CodexSandboxProbe {
         timeout,
         (this.options.exec ?? run)(file, args, deadline, {
           cwd: root,
-          env: { HOME: root, CODEX_HOME: home, TMPDIR: root, LANG: "C", PATH: searchPath() },
+          env: { HOME: root, CODEX_HOME: home, TMPDIR: temp, LANG: "C", PATH: searchPath() },
           maxBuffer: MAX_OUTPUT,
           signal: controller.signal,
         }),

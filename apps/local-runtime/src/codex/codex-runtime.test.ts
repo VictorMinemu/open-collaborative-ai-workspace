@@ -3864,7 +3864,21 @@ describe("CodexRuntime.generateTitle — a proxied session's title runs through 
     await runtime.stopAll();
   });
 
-  it("a session on the device's own login, or no session, keeps today's title env", async () => {
+  it("never falls back to the device login for a title whose Codex session is gone", async () => {
+    const { runtime, servers, next } = poolSetup();
+    next.push(titleServer);
+    await expect(
+      runtime.generateTitle({
+        prompt: "Fix the login",
+        model: "gpt-test",
+        signal: new AbortController().signal,
+        sessionId: "missing",
+      }),
+    ).rejects.toMatchObject({ code: "unknown_session" });
+    expect(servers).toHaveLength(0);
+  });
+
+  it("a session on the device's own login keeps its title env", async () => {
     const { start, runtime, servers, next } = poolSetup();
     await start(null);
     next.push(titleServer);

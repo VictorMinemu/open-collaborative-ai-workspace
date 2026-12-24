@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   type AuthzDenial,
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type ContextWindow,
   type ControlDenialReason,
   type CreateWorkSessionRequest,
@@ -353,6 +354,7 @@ export async function checkoutOffer(
     .find((r) => r.id === s.runtime);
   if (
     !runtime?.installed ||
+    runtime.unavailable ||
     (!runtime.loggedIn && !s.poolAccountId) ||
     compatibilityOf(hub.runtimeManifest, s.runtime, runtime.version) === "broken"
   )
@@ -656,6 +658,8 @@ export async function createWorkSession(
       message: `${RUNTIME_LABEL[runtimeId]} is not installed on ${d.name}`,
     };
   }
+  if (runtime.unavailable)
+    return { ok: false, code: "runtime_unavailable", message: CODEX_SANDBOX_UNAVAILABLE_MESSAGE };
   // 07.11 (D-04, PD-13): a version the manifest marks `broken` refuses; `unsupported` and `unknown` still start.
   if (compatibilityOf(hub.runtimeManifest, runtimeId, runtime.version) === "broken") {
     return {

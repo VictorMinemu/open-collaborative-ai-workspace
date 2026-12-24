@@ -868,6 +868,19 @@ describe("ocw-runtime doctor says what serves each runtime (07.18.1 D-12, D-13)"
         }),
     });
 
+  it("preserves a sandbox refusal from daemon status even with a working pool and login", async () => {
+    const report = await runDoctor(
+      withSources({ source: "device_login" }, POOL, [{ ...codexReady, unavailable: "sandbox_unavailable" }]),
+    );
+    expect(check(report, "codex")).toMatchObject({
+      status: "fail",
+      summary: expect.stringContaining("sandbox"),
+    });
+    expect(check(report, "codex").fix).toContain("user namespaces");
+    expect(check(report, "runtimes").status).toBe("fail");
+    expect(check(report, "runtimes").summary).not.toContain("signed in");
+  });
+
   it("a signed-out Claude Code the pool serves is ok: Org account pool, and counts as ready", async () => {
     const report = await runDoctor(withSources(POOL));
     expect(check(report, "claude-code")).toMatchObject({

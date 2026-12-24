@@ -36,6 +36,7 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { expiringMinutes } from "@/components/approvals/approval-review";
+import { EmailProviderIcon } from "@/components/approvals/email-provider";
 import { QuorumProgress } from "@/components/approvals/quorum-progress";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
@@ -230,10 +231,13 @@ function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: strin
         }
         const Icon = chip.icon ? CHIP_ICON[chip.icon] : Plug;
         return (
-          <Badge key={`s-${chip.label}`} variant="outline" className="h-5 max-w-full px-1.5">
-            {Icon ? <Icon aria-hidden /> : null}
-            <span className="truncate">{chip.label}</span>
-          </Badge>
+          <span
+            key={`s-${chip.label}`}
+            className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <EmailProviderIcon name={chip.label} fallback={Icon ?? Plug} />
+            <span className="[overflow-wrap:anywhere]">{chip.label}</span>
+          </span>
         );
       })}
     </div>
@@ -311,10 +315,13 @@ export function ApprovalItem({
       <Link
         href={pointer.route}
         data-testid="approval-item-go"
-        className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "max-lg:h-11 max-md:w-full")}
+        className={cn(
+          buttonVariants({ variant: "ghost", size: "sm" }),
+          "text-muted-foreground max-lg:h-11 max-md:w-full",
+        )}
       >
         <ArrowUpRight />
-        Go to message
+        View conversation
       </Link>
     ) : null;
   // Focus lands on the outcome line when this item's own decision was refused (the pressed button is gone).
@@ -382,7 +389,7 @@ export function ApprovalItem({
         data-id={facts.id}
         data-kind={facts.kind}
         data-type={item.type}
-        className="grid min-w-0 grid-cols-1 gap-2.5 rounded-xl border bg-card px-3 py-3 sm:px-4"
+        className="grid min-w-0 grid-cols-1 gap-2.5 rounded-xl border bg-card p-3 transition-colors focus-within:border-ring/50 motion-reduce:transition-none sm:p-4"
         data-read={read}
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground text-xs">
@@ -460,13 +467,12 @@ export function ApprovalItem({
                 <Link
                   href={itemOpenHref(item)}
                   data-testid="approval-title-link"
-                  className="flex min-h-7 items-center justify-between gap-2 rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-h-7 items-center justify-between gap-2 rounded-sm outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
                 >
-                  <span className="min-w-0">
-                    <span className="sr-only">Review </span>
-                    {facts.title}
+                  <span className="min-w-0">{facts.title}</span>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium tracking-normal text-primary">
+                    Review <ChevronRight aria-hidden className="size-3.5" />
                   </span>
-                  <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 </Link>
               ) : item.type === "question" ? (
                 <UntrustedText text={facts.title} />

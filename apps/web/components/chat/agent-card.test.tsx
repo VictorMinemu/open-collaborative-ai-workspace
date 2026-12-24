@@ -42,6 +42,7 @@ function render(
   summary = "Deploying api v2.3 to production",
   viewer: {
     me?: string;
+    privateConversationId?: string;
     authorName?: string;
     author?: { id: string; name: string };
     reportLinkFor?: (id: string) => string;
@@ -59,6 +60,7 @@ function render(
     <QueryClientProvider client={qc}>
       <AgentCardView
         messageId={MESSAGE_ID}
+        privateConversationId={viewer.privateConversationId}
         card={card}
         summary={summary}
         reportLinkFor={viewer.reportLinkFor}
@@ -2151,4 +2153,51 @@ describe("Mini app history", () => {
       );
     },
   );
+});
+
+describe("private mail approval", () => {
+  const viewer = { me: ME, privateConversationId: MESSAGE_ID };
+  const fields = [
+    { label: "Tool", value: "send_email" },
+    { label: "Source", value: "Outlook · your account" },
+    { label: "To", value: "laura@atlas.example" },
+    { label: "Cc", value: "team@example.org" },
+    { label: "Subject", value: "Delivery date" },
+    { label: "Body", value: "Hello Laura,\nWe will send the proposal on Friday." },
+  ];
+  it("keeps every field, provenance, review, and explicit approval alongside the editor", () => {
+    const out = render(toolCard({ fields }), "Review mail", viewer);
+    expect(out).toContain('data-testid="mail-preview"');
+    expect(out).toContain('data-testid="edit-mail"');
+    for (const { value } of fields) expect(out).toContain(value);
+    expect(out).toContain("agent-card-workspace");
+    expect(out).toContain("agent-card-approve");
+    expect(out).toContain("agent-card-open");
+    expect(out).toContain("agent-card-timer");
+  });
+  it("collapses the reviewed email after a decision and never leaves an active edit button", () => {
+    const out = render(toolCard({ fields }, { status: "denied" }), "", viewer);
+    expect(out).toContain("View email");
+    expect(out).not.toContain('data-testid="edit-mail"');
+    expect(out).not.toContain('data-testid="agent-card-approve"');
+  });
+  it("keeps explicit field labels for ambiguous messages and hides editing without a destination", () => {
+    const ambiguous = [...fields, { label: "Text", value: "Second body" }];
+    const out = render(toolCard({ fields: ambiguous }), "", viewer);
+    expect(out).not.toContain('data-testid="mail-preview"');
+    expect(out).toContain("Second body");
+    const missing = fields.filter((f) => f.label !== "To");
+    expect(render(toolCard({ fields: missing }), "", viewer)).not.toContain('data-testid="edit-mail"');
+  });
+  it("never offers inline editing on untrusted, hidden, shared, partial or non-requester views", () => {
+    for (const out of [
+      render(toolCard({ fields }), "", { me: ME }),
+      render(toolCard({ fields }), "", { ...viewer, me: MESSAGE_ID }),
+      render(toolCard({ fields }, { warnings: ["Outside content"] }), "", viewer),
+      render(toolCard({ fields }, { display: "review_only" }), "", viewer),
+      render(toolCard({ fields }, { display: "summary" }), "", viewer),
+      render(toolCard({ fields, platformOwned: false }), "", viewer),
+    ])
+      expect(out).not.toContain('data-testid="edit-mail"');
+  });
 });

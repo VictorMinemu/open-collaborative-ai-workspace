@@ -2,7 +2,7 @@ import type { BotCapabilityView, CatalogTool } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { bulkGrants, ToolsSection } from "./tools-section";
+import { bulkGrants, matchingSources, ToolsSection, toolGroupsOf } from "./tools-section";
 
 /**
  * The bot's Tools section (owner report 2026-11-11): per-source "Turn on: Read-only tools / All, including changes /
@@ -94,6 +94,19 @@ describe("ToolsSection", () => {
     expect(html).toContain("2 can change data");
     expect(html).toContain("1 enabled but unavailable");
     expect(html).toContain("1 of 1 on");
+  });
+
+  it("offers a single search across a large catalog and keeps source grants intact", () => {
+    const catalog = [...all, tool(ERP, "report"), tool(DOCS, "update", { title: "Edit workbook" })];
+    const html = render(view({ tools: catalog }));
+    expect(html).toContain('aria-label="Search sources and tools"');
+    const sources = toolGroupsOf(view({ tools: catalog }));
+    const result = matchingSources(sources, " workbook ");
+    expect(result).toHaveLength(1);
+    expect(result[0]?.group).toBe(sources[1]);
+    expect(result[0]?.matches.map((t) => t.tool)).toEqual(["docs__update"]);
+    expect(matchingSources(sources, "ERP")[0]?.matches).toHaveLength(6);
+    expect(matchingSources(sources, "unknown")).toEqual([]);
   });
 
   it("offers a named search within large sources", () => {

@@ -5,6 +5,8 @@ import { ApiRequestError } from "@/lib/api";
 import { emailDraft, leaveRevision, revisionRequest, useEmailRevision } from "@/lib/email-revision";
 import { approvalWho, decisionNoticeOf, NoticeBox } from "./approval-review";
 import { ArgumentsView, formatBytes, tokenizeJson } from "./arguments-view";
+import { EmailProviderIcon, emailAction } from "./email-provider";
+import { ReviseEmail } from "./revise-email";
 import { askedInText, sourceText, ToolCallView, targetOf, whyText } from "./tool-call-view";
 
 vi.mock("next/link", () => ({
@@ -427,6 +429,55 @@ describe("private email corrections", () => {
     expect(text).toContain("Keep it short");
     expect(text).toContain("Do not send");
     expect(view.argumentsJson).not.toContain("Thanks");
+  });
+  it("distinguishes named mail actions from arbitrary tools and unknown providers", () => {
+    expect(emailAction("m1a2b3c4d__GMAIL_SEND_EMAIL")).toBe("Send email");
+    expect(emailAction("outlook_create_draft")).toBe("Create draft");
+    expect(emailAction("test_outlook_send_email")).toBeNull();
+    expect(html(<EmailProviderIcon name="My mail server" />)).toContain("lucide-mail");
+    expect(html(<EmailProviderIcon name="Outlook" />)).not.toContain("lucide-mail");
+  });
+  it("keeps changes separate from the original authorization in chat and in the review", () => {
+    const draft = emailDraft(view, ME);
+    if (!draft) throw new Error("Missing draft");
+    const props = { draft, busy: false, editing: true, onEditingChange: () => {}, onRevise: () => {} };
+    const chat = html(<ReviseEmail {...props} inChat />);
+    expect(chat).toContain("Ask for changes (optional)");
+    expect(chat).toContain("Decline and prepare revision");
+    expect(chat).not.toContain("open chat");
+    expect(html(<ReviseEmail {...props} />)).toContain("Deny original and open chat");
+    expect(
+      emailDraft(
+        {
+          ...view,
+          argumentsJson: JSON.stringify({ ...JSON.parse(view.argumentsJson), bcc: ["admin@example.com"] }),
+        },
+        ME,
+      )?.copies,
+    ).toBe("bcc");
+  });
+  it("keeps recipients, provider and copy warnings above the draft and technical details", () => {
+    const email = {
+      ...view,
+      source: { ...view.source, name: "Gmail" },
+      preview: [...view.preview, { key: "cc", label: "Cc", value: "team@example.com" }],
+      argumentsJson: JSON.stringify({ ...JSON.parse(view.argumentsJson), cc: ["team@example.com"] }),
+    };
+    const draft = emailDraft(email, ME);
+    if (!draft) throw new Error("Missing draft");
+    const preview = html(<ToolCallView view={email} meId={ME} revision={{ draft, action: "Edit" }} />);
+    expect(preview).toContain("Send email");
+    expect(preview.indexOf("Gmail")).toBeLessThan(preview.indexOf("dev@example.com"));
+    expect(preview.indexOf("dev@example.com")).toBeLessThan(preview.indexOf("Report"));
+    expect(preview).toContain("team@example.com");
+    expect(preview).toContain("Recipients can see the Cc list.");
+    expect(preview).toContain("Action details");
+    const editing = html(
+      <ToolCallView view={email} meId={ME} revision={{ draft, action: "Editing", editing: true }} />,
+    );
+    expect(editing).toContain("Editing");
+    expect(editing).not.toContain('id="tool-call-send"');
+    expect(editing).toContain("team@example.com");
   });
   it("keeps other readers, shared chats, masked, unsafe or ambiguous values on the standard review", () => {
     expect(emailDraft(view, MARTA)).toBeNull();

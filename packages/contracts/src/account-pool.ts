@@ -531,6 +531,7 @@ export function accountSourceLabel(preview: AccountSourcePreview): string {
 /** Where a runtime on a device would get its account, as every device surface says it (D-12). */
 export type RuntimeAccountState =
   | "not_installed"
+  | "sandbox_unavailable"
   | "pool"
   | "own_login"
   | "update_needed"
@@ -539,14 +540,15 @@ export type RuntimeAccountState =
 
 /**
  * The single rule every device surface uses (D-12): the device's own report (`installed`, `loggedIn`; structural, so
- * this file keeps its import rule) and the server's preview for that runtime. Not installed wins; then the server's
+ * this file keeps its import rule) and the server's preview for that runtime. Installation and execution readiness take precedence over the server's
  * answer (pool, update needed, no account); without one (an older API), the device's own login decides as before.
  */
 export function runtimeAccountState(
-  info: { installed: boolean; loggedIn: boolean } | undefined,
+  info: { installed: boolean; loggedIn: boolean; unavailable?: "sandbox_unavailable" } | undefined,
   source: AccountSourcePreview | undefined,
 ): RuntimeAccountState {
   if (!info?.installed) return "not_installed";
+  if (info.unavailable) return info.unavailable;
   switch (source?.source) {
     case "pool":
       return "pool";
@@ -561,6 +563,7 @@ export function runtimeAccountState(
 
 const RUNTIME_ACCOUNT_STATE_TEXT: Readonly<Record<RuntimeAccountState, string>> = {
   not_installed: "not installed",
+  sandbox_unavailable: "Codex sandbox unavailable",
   pool: ORG_ACCOUNT_POOL_TEXT,
   own_login: DEVICE_LOGIN_TEXT,
   update_needed: UPDATE_FOR_POOL_TEXT,

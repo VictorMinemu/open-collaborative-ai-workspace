@@ -199,7 +199,7 @@ function QuickSession({
         intro={null}
         header={header}
         pinsName={agent.name}
-        placeholder={`Message ${agent.name}`}
+        placeholder="Write a message"
         composerApiRef={composer}
         canAttach={false}
         readOnly={off}
@@ -248,7 +248,7 @@ function QuickSession({
             attachments={false}
             autoFocus
             apiRef={composer}
-            placeholder={`Message ${agent.name}`}
+            placeholder="Write a message"
             disabled={create.isPending}
             mode="send"
             quick={bridge ? "desktop" : "browser"}

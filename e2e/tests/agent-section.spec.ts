@@ -292,7 +292,7 @@ test("home: the grouped list with unread and working rows, an open chat with its
       // The open chat: opened by the scheduled task, its answer carries the readable chip.
       await expect(page.getByTestId("agent-chat-title")).toHaveText("Morning summary");
       await expect(page.getByTestId("agent-chat-emoji").locator('[data-chat-icon="calendar"]')).toBeVisible();
-      await expect(page.getByTestId("agent-chat-intro")).toContainText("Nova opened this chat.");
+      await expect(page.getByTestId("agent-chat-intro")).toContainText("Your assistant opened this chat.");
       const chip = page.getByTestId("origin-chip").filter({ hasText: "Morning summary" });
       await expect(chip).toHaveText("From scheduled task «Morning summary»");
       await expect(chip).toHaveAttribute("data-readable", "true");
@@ -374,8 +374,8 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     // ---- New chat: the screen, then the first send creates the chat; its title and emoji arrive live
     await page.goto(`${BASE_URL}/agent/${nova.id}/new`);
     const screen = page.getByTestId("agent-new-chat-screen");
-    await expect(screen.getByRole("heading", { name: "What should Nova work on?" })).toBeVisible();
-    await expect(page.getByTestId("composer")).toHaveAttribute("placeholder", "Message Nova");
+    await expect(screen.getByRole("heading", { name: "What should we work on?" })).toBeVisible();
+    await expect(page.getByTestId("composer")).toHaveAttribute("placeholder", "Write a message");
     await reviewScreen(page, "0723-agent-new-chat");
     await sendAndAwaitReply(page, "[[title-emoji:rocket]] Plan the Q1 launch");
     await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/[0-9a-f-]{36}$`));
@@ -459,13 +459,13 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
     const menu = await openMenu();
     // A dropdown of menu items from 640 px; below, a bottom sheet of buttons titled with the chat (`AiChatMenu`).
     await expect(menu.locator('[data-testid^="agent-row-"]')).toHaveText([
+      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
-      "Archive",
     ]);
     if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(7);
     await reviewScreen(page, "0723-agent-row-menu", { touch: menu });
@@ -784,12 +784,12 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
       false,
     );
 
-    // ---- The opened chat: "Nova opened this chat." and the agent's first message
+    // ---- The opened chat: "Your assistant opened this chat." and the agent's first message
     await rowOf(page, openedId).click();
     await expect(page).toHaveURL(new RegExp(`/agent/(${nova.id}/)?c/${openedId}`), { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText(title);
     await expect(page.getByTestId("agent-chat-emoji").locator('[data-chat-icon="handshake"]')).toBeVisible();
-    await expect(page.getByTestId("agent-chat-intro")).toContainText("Nova opened this chat.");
+    await expect(page.getByTestId("agent-chat-intro")).toContainText("Your assistant opened this chat.");
     await expect(agentMessages(page, "I opened this chat to track the supplier follow-up")).toBeVisible();
     await reviewScreen(page, "0723-agent-opened");
   } finally {
@@ -880,7 +880,7 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
       await row.getByRole("link").click();
       await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/c/${chatId}$`));
       await expect(page.getByTestId("agent-chat-title")).toHaveText(name);
-      await expect(page.getByTestId("agent-chat-intro")).toContainText("Nova opened this chat.");
+      await expect(page.getByTestId("agent-chat-intro")).toContainText("Your assistant opened this chat.");
       await cell.replyToRun(run, MORNING_TEXT);
       await cell.turnDone(run, "replied");
       await waitRun(api, automationId, runId, (r) => r.status === "answered");

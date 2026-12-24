@@ -918,7 +918,7 @@ export function Composer({
           "focus-within:border-ring/60 focus-within:ring-[3px] focus-within:ring-ring/15",
           privateAgent &&
             !quick &&
-            "rounded-[22px] border-foreground/12 bg-card p-2 pl-4 shadow-[0_2px_5px_-2px_rgb(18_17_47/0.07),0_10px_30px_-10px_rgb(18_17_47/0.13)] focus-within:border-primary/45 focus-within:ring-primary/10 dark:bg-card dark:shadow-black/40",
+            "rounded-[22px] border-foreground/12 bg-card p-2 pl-4 shadow-(--shadow-composer) focus-within:border-primary/55 focus-within:ring-primary/10 dark:bg-card motion-reduce:transition-none",
           disabled && "opacity-60",
         )}
       >
@@ -973,7 +973,7 @@ export function Composer({
               controls ? "w-full basis-full" : "flex-1",
               quick ? "max-h-16" : "max-h-[var(--chat-editor,15rem)] max-lg:min-h-11 max-lg:text-base",
               "scrollbar-thin min-h-8 min-w-0 resize-none overflow-x-hidden text-ellipsis bg-transparent py-1.5 text-[14.5px] leading-[1.45] outline-none placeholder:truncate placeholder:text-muted-foreground/70 disabled:cursor-not-allowed",
-              privateAgent && !quick && "text-[15px] placeholder:text-muted-foreground",
+              privateAgent && !quick && "text-[15px] max-md:text-base placeholder:text-muted-foreground",
             )}
           />
           {controls ? (

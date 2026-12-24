@@ -159,8 +159,8 @@ test("a member asks Scout to use their CRM account before connecting it: the con
     expect(url.pathname).toBe("/settings/connections");
     expect(url.searchParams.get("connector")).toBe(serverId);
     expect(url.searchParams.get("return")).toBe(`/chat/dm/${dm.id}?m=${asked.id}`);
-    // The bot's message carries the card under Scout's name; the summary is the screen-reader description.
-    await expect(row.getByTestId("message-author")).toHaveText(BOT);
+    // The private message carries the card without a byline; the summary is the screen-reader description.
+    await expect(row.getByTestId("message-author")).toHaveCount(0);
     await expect(
       row.getByText(`${BOT} needs your ${CONNECTOR} account to do this.`, { exact: false }),
     ).toHaveClass(/sr-only/);

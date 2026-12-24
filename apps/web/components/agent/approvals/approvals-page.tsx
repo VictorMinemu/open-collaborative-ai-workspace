@@ -317,9 +317,13 @@ export function SkillReviewHost({
   );
 }
 
-/** The first control of an item (its first link or enabled button), where focus goes when its neighbour leaves. */
+/** Prefer review over secondary controls when a neighbouring request leaves. */
 const firstControl = (li: Element | undefined): HTMLElement | null =>
-  li?.querySelector<HTMLElement>("a[href], button:not([disabled])") ?? null;
+  li?.querySelector<HTMLElement>(
+    '[data-testid="approval-title-link"], [data-testid="approval-item-open"], [data-testid="approval-item-review"]',
+  ) ??
+  li?.querySelector<HTMLElement>("a[href], button:not([disabled])") ??
+  null;
 
 /**
  * `/agent/approvals` (07.24 D-01, D-02; UI-SPEC § 3): everything that waits for the viewer, from any agent and any
@@ -542,7 +546,7 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
           ref={listRef}
           aria-label="Waiting for you"
           data-testid="approvals-list"
-          className="grid grid-cols-1 gap-2"
+          className="grid grid-cols-1 gap-3"
         >
           {shown.map((item, index) => {
             const id = itemId(item);
@@ -605,7 +609,7 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
     <AgentPagePane
       page="approvals"
       icon={Hand}
-      title="Approvals"
+      title="Pending"
       count={total}
       countWords="waiting for you"
       tabs={
@@ -616,7 +620,7 @@ export function ApprovalsPage({ backHref }: { backHref: string | null }) {
             router.replace(v === "waiting" ? pathname : `${pathname}?view=${String(v)}`, { scroll: false })
           }
         >
-          <TabsList aria-label="Approvals" data-testid="approval-tabs">
+          <TabsList aria-label="Pending requests" data-testid="approval-tabs">
             <TabsTrigger value="waiting">Waiting</TabsTrigger>
             <TabsTrigger value="reliability">Reliability</TabsTrigger>
             <TabsTrigger value="permissions">Permissions</TabsTrigger>

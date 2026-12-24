@@ -464,6 +464,21 @@ describe("connector sign-in in the installed desktop app (ADR-0116)", () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
 
+  it("finds accounts by name or personal label in a long list", () => {
+    const connectors = Array.from({ length: 8 }, (_, i) => ({
+      ...oauthConnector,
+      serverId: SERVER.slice(0, -1) + i,
+      name: "Source " + i,
+      accountLabel: i === 2 ? "Team studio" : null,
+    }));
+    expect(render({ connectors })).toContain('aria-label="Search connections"');
+    h.seeds.set(undefined, "studio");
+    const html = render({ connectors });
+    expect(html).toContain("Source 2");
+    expect(html).not.toContain("Source 3");
+    expect(html).toContain("1 of 8 connections");
+  });
+
   it("shows the normal Connect button, never the browser hand-off", () => {
     h.installed = true;
     h.desktop = { isDesktop: true };

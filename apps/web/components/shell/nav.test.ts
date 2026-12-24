@@ -202,7 +202,7 @@ describe("the Agent entry › waiting for you", () => {
 
   it("is a 44 px target below 1024, where the drawer and the tablet rail are touched (07.24-40)", () => {
     for (const collapsed of [false, true]) {
-      expect(linkOf(view({ count: 1, waiting: 1, collapsed }))).toMatch(/class="[^"]*\bmax-lg:h-11\b/);
+      expect(linkOf(view({ count: 1, waiting: 1, collapsed }))).toMatch(/class="[^"]*\bmax-lg:min-h-11\b/);
     }
   });
 

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   AccountPoolPreview,
   type AccountSourcePreview,
+  CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   compatibilityOf,
   RUNTIME_COMPATIBILITY_MANIFEST,
   RUNTIME_ROUTES,
@@ -20,7 +21,7 @@ import {
   type RuntimeCompatibilityManifest,
   RuntimeDistManifest,
   type RuntimeId,
-  type RuntimeInfo,
+  RuntimeInfo,
   RuntimeUpdatesLevel,
   type RuntimeUpdatesLevelSource,
   runtimeAccountState,
@@ -135,16 +136,7 @@ export const DaemonStatusView = z.object({
   connected: z.boolean(),
   serverUrl: z.string().optional(),
   deviceName: z.string().optional(),
-  runtimes: z
-    .array(
-      z.object({
-        id: z.enum(["claude-code", "codex"]),
-        installed: z.boolean(),
-        version: z.string().nullable(),
-        loggedIn: z.boolean(),
-      }),
-    )
-    .default([]),
+  runtimes: z.array(RuntimeInfo).default([]),
   projects: z.number().optional(),
   runtimeUpdates: z
     .object({
@@ -729,6 +721,11 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
   const { account, prefix } = await ctx.signIn();
   if (!info.installed)
     return warn(`${label} is not installed for ${account}`, runtimeInstallLine(id, account));
+  if (info.unavailable)
+    return fail(
+      CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
+      "Check Linux user namespaces and the Codex sandbox as the runtime account. See docs/SERVER.md.",
+    );
   const version = info.version ?? "(unknown version)";
   const compat = await ctx.compatibility(id, info);
   if (compat === "broken") {
@@ -778,8 +775,10 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
 async function checkRuntimes(ctx: Context): Promise<Finding> {
   const ready: string[] = [];
   let claudeByEnvToken = false;
+  let sandboxBlocked = false;
   for (const id of ["claude-code", "codex"] as const) {
     const info = await ctx.runtime(id);
+    if (info.unavailable) sandboxBlocked = true;
     if (!info.installed || (await ctx.compatibility(id, info)) === "broken") continue;
     // 07.18.1 (D-12): a runtime the org pool serves here is ready without a sign-in on this device. Review clients
     // IN-04: and one the server says nothing can serve (no account ready, or only an update away) is not, signed in
@@ -796,6 +795,7 @@ async function checkRuntimes(ctx: Context): Promise<Finding> {
       "Start a session from the web to confirm, or sign in as shown under claude-code",
     );
   }
+  if (sandboxBlocked) return fail("No coding runtime is ready", "See the Codex sandbox check above.");
   return fail(
     "No coding runtime is installed and signed in",
     `Install and sign in to Claude Code or Codex as ${account} (see the two checks above)`,

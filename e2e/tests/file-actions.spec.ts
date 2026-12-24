@@ -886,7 +886,7 @@ test("files Nova sends through ocw_file_send and ocw_sandbox_share show as norma
     .poll(() => img.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 15_000 })
     .toBeGreaterThan(0);
   // A reply taller than the screen scrolls inside the message list: the composer stays on screen (1440 too).
-  const composer = page.getByRole("textbox", { name: "Message Nova" });
+  const composer = page.getByRole("textbox", { name: "Write a message" });
   await expect(composer).toBeInViewport();
   // The last card into view: it fits the message list, so only the list scrolls (never the page shell).
   await cards.last().scrollIntoViewIfNeeded();

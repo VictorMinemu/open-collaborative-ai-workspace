@@ -88,11 +88,12 @@ export interface OnboardingRuntimeLine {
  * API), the device's own login decides as before 07.18.1.
  */
 export function onboardingRuntimeState(
-  r: Pick<RuntimeInfo, "installed" | "loggedIn" | "version"> | undefined,
+  r: Pick<RuntimeInfo, "installed" | "loggedIn" | "version" | "unavailable"> | undefined,
   source: DesktopAccountSource | undefined,
 ): OnboardingRuntimeLine {
   if (!r) return { tone: "off", text: "Checking…" };
   if (!r.installed) return { tone: "off", text: "Not installed" };
+  if (r.unavailable) return { tone: "warn", text: "Codex sandbox unavailable" };
   switch (source?.source) {
     case "pool":
       return {

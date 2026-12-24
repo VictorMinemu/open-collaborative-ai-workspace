@@ -184,6 +184,13 @@ describe("the runtime chip (D-12, D-13)", () => {
 describe("whose subscription each runtime runs on (DeviceFacts)", () => {
   const facts = (d: Device, owned = true) => text(render(<DeviceFacts device={d} owned={owned} />));
 
+  it("never marks blocked Codex as ready or using a subscription", () => {
+    const r = codex({ loggedIn: true, unavailable: "sandbox_unavailable" });
+    const d = device({ runtimes: [r], accountSources: sources({ codex: POOL }) });
+    expect(text(chip(d, r))).toContain("sandbox");
+    expect(facts(d)).not.toContain("Codex runs on");
+  });
+
   it("lists a pool-served runtime as the organization's account pool", () => {
     const d = device({
       runtimes: [claude(), codex({ loggedIn: true })],

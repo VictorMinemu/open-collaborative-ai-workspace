@@ -684,7 +684,20 @@ export class CodexRuntime implements AgentRuntime {
       throw new RuntimeError(CODEX_SANDBOX_UNAVAILABLE_MESSAGE, "runtime_unavailable");
   }
 
-  async detect(): Promise<RuntimeInfo> {
+  // Inventory, catalog and shim discovery can overlap. Starting another probe would invalidate
+  // the first caller's evidence and cache a false refusal in the daemon.
+  private detection: Promise<RuntimeInfo> | null = null;
+
+  detect(): Promise<RuntimeInfo> {
+    if (this.detection) return this.detection;
+    const pending = this.discover().finally(() => {
+      if (this.detection === pending) this.detection = null;
+    });
+    this.detection = pending;
+    return pending;
+  }
+
+  private async discover(): Promise<RuntimeInfo> {
     if (this.opts.detect) {
       const qualify = this.sandbox?.begin(this.codexPath ?? "codex");
       const info = await this.opts.detect();
@@ -816,8 +829,11 @@ export class CodexRuntime implements AgentRuntime {
    */
   async generateTitle(req: TitleRequest): Promise<string> {
     this.requireSandbox();
+    const s = req.sessionId ? this.get(req.sessionId) : undefined;
     const catalog = await this.cachedOrCollect();
     this.requireSandbox();
+    if (s && (s.stopping || s.finished || this.sessions.get(s.id) !== s))
+      throw new RuntimeError("The Codex session is not active.", "unknown_session");
     const row = catalog?.models.find((m) => m.id === req.model);
     const effort =
       [...(row?.efforts ?? [])].sort((a, b) => effortRank(a.value) - effortRank(b.value))[0]?.value ?? null;
@@ -825,7 +841,6 @@ export class CodexRuntime implements AgentRuntime {
       this.opts.spawnAppServer ?? (({ cwd, env, args }) => this.spawnReal(cwd, env, args));
     // 07.18.1 (D-12): a proxied session's title runs through the proxy on its newest credential, never on the device
     // owner's login; every other title keeps today's env.
-    const s = req.sessionId ? this.sessions.get(req.sessionId) : undefined;
     const newest = s ? (s.pendingAccount !== undefined ? s.pendingAccount : s.account) : null;
     const proxy = newest?.kind === "proxy" ? newest : null;
     const proxyArgs = proxy ? codexProxyArgs(proxy.baseUrl) : null;
@@ -1401,6 +1416,7 @@ export class CodexRuntime implements AgentRuntime {
   /** After an update: find the CLI again (unless configured) and collect a fresh catalog next time. */
   refreshInstall(): void {
     this.sandbox?.invalidate();
+    this.detection = null;
     this.codexPath = this.opts.codexPath ?? findExecutable("codex");
     this.catalogCache = null;
   }

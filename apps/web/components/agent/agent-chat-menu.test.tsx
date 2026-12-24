@@ -120,35 +120,35 @@ describe("AiChatTitleInput with and without onSave (R5)", () => {
 // ---------------------------------------------------------------- the shared items (§ 4.4, § 5.2)
 
 describe("the chat menu's items (one shared set)", () => {
-  it("come in order with separators before Archive and Agent settings", () => {
+  it("come in order with separators after Archive and before Agent settings", () => {
     const items = agentChatMenuItems(chat(), { ...actionsStub, settings: noop });
-    expect(items.map((i) => i.id)).toEqual(["pin", "rename", "emoji", "unread", "archive", "settings"]);
+    expect(items.map((i) => i.id)).toEqual(["archive", "pin", "rename", "emoji", "unread", "settings"]);
     expect(items.map((i) => i.label)).toEqual([
+      "Archive",
       "Pin to top",
       "Rename",
       "Change icon",
       "Mark as unread",
-      "Archive",
       "Agent settings",
     ]);
-    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["archive", "settings"]);
+    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["pin", "settings"]);
   });
 
   it("below 1024 px the header adds Memory before Agent settings, so a phone still reaches the memory panel (07.23-35)", () => {
     const memory = vi.fn();
     const items = agentChatMenuItems(chat(), { ...actionsStub, memory, settings: noop });
     expect(items.map((i) => i.id)).toEqual([
+      "archive",
       "pin",
       "rename",
       "emoji",
       "unread",
-      "archive",
       "memory",
       "settings",
     ]);
     const row = items.find((i) => i.id === "memory");
     expect(row?.label).toBe("Memory");
-    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["archive", "memory"]);
+    expect(items.filter((i) => i.separatorBefore).map((i) => i.id)).toEqual(["pin", "memory"]);
     row?.onSelect();
     expect(memory).toHaveBeenCalledTimes(1);
     expect(agentChatMenuTestId("agent-chat", "memory")).toBe("agent-chat-memory");
@@ -156,11 +156,11 @@ describe("the chat menu's items (one shared set)", () => {
 
   it("the row menu has no Agent settings", () => {
     expect(agentChatMenuItems(chat(), actionsStub).map((i) => i.id)).toEqual([
+      "archive",
       "pin",
       "rename",
       "emoji",
       "unread",
-      "archive",
     ]);
   });
 
@@ -170,11 +170,11 @@ describe("the chat menu's items (one shared set)", () => {
       actionsStub,
     );
     expect(items.map((i) => i.label)).toEqual([
+      "Unarchive",
       "Unpin from top",
       "Rename",
       "Change icon",
       "Mark as read",
-      "Unarchive",
     ]);
   });
 
@@ -200,13 +200,13 @@ describe("the chat menu's items (one shared set)", () => {
   });
 
   it("test ids: agent-chat- in the header (the item is emoji-item beside the tile), agent-row- in the list", () => {
-    const ids = ["pin", "rename", "emoji", "unread", "archive", "settings"] as const;
+    const ids = ["archive", "pin", "rename", "emoji", "unread", "settings"] as const;
     expect(ids.map((id) => agentChatMenuTestId("agent-chat", id))).toEqual([
+      "agent-chat-archive",
       "agent-chat-pin",
       "agent-chat-rename",
       "agent-chat-emoji-item",
       "agent-chat-unread",
-      "agent-chat-archive",
       "agent-chat-settings",
     ]);
     expect(agentChatMenuTestId("agent-row", "emoji")).toBe("agent-row-emoji");
@@ -251,6 +251,7 @@ describe("the menu's actions", () => {
     expect(action.label).toBe("Undo");
     await action.onClick();
     expect(d.update).toHaveBeenLastCalledWith({ archived: false });
+    await action.onClick();
     expect(d.onRestored).toHaveBeenCalledTimes(1);
   });
 

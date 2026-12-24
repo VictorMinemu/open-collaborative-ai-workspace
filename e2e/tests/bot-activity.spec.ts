@@ -265,7 +265,7 @@ test("while the turn runs Sam sees the live label; the reply replaces it with th
       await expect.poll(pending).toBe(true);
       await expect(live).toHaveCount(1, { timeout: 20_000 });
       await expect(label).toHaveText("Writing reports/late.csv");
-      await expect(live.getByTestId("message-author-live")).toHaveText(BOT);
+      await expect(live.getByTestId("message-author-live")).toHaveCount(0);
       const announcement = live.getByTestId("bot-activity-announce");
       await expect(announcement).toHaveAttribute("aria-live", "polite");
       await expect(announcement).toHaveText(first);

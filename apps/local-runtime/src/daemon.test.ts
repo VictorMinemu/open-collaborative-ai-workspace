@@ -5216,6 +5216,102 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     );
   }, 40_000);
 
+  it("a Codex title waits for its launch and never runs after a refused start", async () => {
+    await updatesDaemon();
+    const projectLocalId = await addProject();
+    const model = (await codex.catalog()).models[0]!.id;
+    const generate = vi.spyOn(codex, "generateTitle");
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    vi.spyOn(codex, "start").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      throw new Error("The Codex sandbox is unavailable on this device.");
+    });
+    await daemon.start();
+    await server.frame("capabilities");
+    const sessionId = randomUUID();
+    const title = (id: string) =>
+      server.send({
+        id,
+        sessionId,
+        kind: "session.title",
+        payload: { runtime: "codex", model, prompt: "Fix the login redirect bug" },
+      });
+    server.send({
+      id: "launch",
+      sessionId,
+      kind: "session.start",
+      payload: { projectLocalId, runtime: "codex", permissionMode: "default" },
+    });
+    await entered.promise;
+    title("during");
+    release.resolve();
+    expect(await ackOf("launch")).toMatchObject({ ok: false });
+    expect(await ackOf("during")).toMatchObject({ ok: false });
+    title("after");
+    expect(await ackOf("after")).toMatchObject({ ok: false });
+    expect(generate).not.toHaveBeenCalled();
+    await startOn(sessionId, "codex", projectLocalId);
+    title("recovered-title");
+    expect(await ackOf("recovered-title")).toMatchObject({ ok: true });
+    expect(generate).toHaveBeenCalledOnce();
+  });
+
+  it("a local runtime check republishes recovered Codex capabilities without restarting the service", async () => {
+    await updatesDaemon();
+    const detect = vi.spyOn(codex, "detect").mockResolvedValue({
+      id: "codex",
+      installed: true,
+      version: "0.172.0",
+      loggedIn: true,
+      unavailable: "sandbox_unavailable",
+    });
+    await daemon.start();
+    const first = await server.frame("capabilities");
+    expect(first.runtimeInfo?.find((r) => r.id === "codex")?.unavailable).toBe("sandbox_unavailable");
+    detect.mockRestore();
+    expect(await controlRequest(socketPath(), { cmd: "runtimeCheck" })).toMatchObject({ ok: true });
+    const recovered = await server.frame("capabilities", (f) =>
+      f.catalogs.some((c) => c.runtime === "codex"),
+    );
+    expect(recovered.runtimeInfo?.find((r) => r.id === "codex")?.unavailable).toBeUndefined();
+  });
+
+  it("rechecks a withdrawn sandbox at launch and starts once only after successful qualification", async () => {
+    await updatesDaemon();
+    const projectLocalId = await addProject();
+    const launch = vi.spyOn(codex, "start");
+    let blocked = false;
+    Object.defineProperty(codex, "executionUnavailable", {
+      get: () => (blocked ? "sandbox_unavailable" : undefined),
+    });
+    const detect = vi.spyOn(codex, "detect");
+    await daemon.start();
+    await server.frame("capabilities");
+    blocked = true;
+    const send = (id: string) => {
+      server.send({
+        id,
+        kind: "session.start",
+        sessionId: id,
+        payload: { projectLocalId, runtime: "codex", permissionMode: "default" },
+      });
+      return server.frame("ack", (f) => f.commandId === id);
+    };
+    expect(await send("blocked")).toMatchObject({
+      ok: false,
+      error: "The Codex sandbox is unavailable on this device.",
+    });
+    expect(launch).not.toHaveBeenCalled();
+    detect.mockImplementationOnce(async () => {
+      blocked = false;
+      return { id: "codex", installed: true, loggedIn: true, version: "0.172.0" };
+    });
+    expect(await send("recovered")).toMatchObject({ ok: true });
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
   it("refreshes a sandbox refusal after maintenance and reconnect without fetching its catalog", async () => {
     await updatesDaemon();
     const catalog = vi.spyOn(codex, "catalog");

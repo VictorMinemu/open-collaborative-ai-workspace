@@ -292,6 +292,23 @@ describe("Work Zone proposal review and the account pool (07.18.1-14)", () => {
     accountSources: { "claude-code": claude, codex: { source: "device_login" as const } },
   });
 
+  it("keeps Start blocked while the live Codex sandbox is unavailable", () => {
+    const v = view({ runtime: { id: "codex", label: "Codex", available: true } });
+    const state = deviceStateOf(
+      v,
+      {
+        status: "online",
+        runtimes: [
+          { id: "codex", installed: true, loggedIn: true, version: null, unavailable: "sandbox_unavailable" },
+        ],
+        accountSources: { "claude-code": POOL, codex: POOL },
+      },
+      true,
+    );
+    expect(liveStartBlock(v, state, true)).toBe("runtime_unavailable");
+    expect(startBlockedText("runtime_unavailable", v, state)).toContain("sandbox");
+  });
+
   it("not signed in, served by the pool: online, and Start is not blocked", () => {
     const v = view();
     expect(deviceStateOf(v, live(POOL), true)).toBe("online");

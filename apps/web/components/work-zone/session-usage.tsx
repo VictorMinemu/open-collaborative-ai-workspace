@@ -8,7 +8,7 @@ import { usagePending } from "@/lib/use-live-session";
 import { RUNTIMES } from "./meta";
 
 type Source = {
-  session: Pick<WorkSession, "runtime" | "settings">;
+  session: Pick<WorkSession, "runtime" | "settings"> & Partial<Pick<WorkSession, "status">>;
   usage: WorkSessionUsage | undefined;
 };
 type Cost = NonNullable<WorkSessionUsage["yourCost"]>;
@@ -96,7 +96,9 @@ export function SessionUsageIndicator({
         Context
       </span>
       <span className="font-medium text-foreground">{view.count}</span>
-      <span>{view.window ? `${view.window} window` : "Window unknown"}</span>
+      {session.status === "failed" && !session.settings.effective ? null : (
+        <span>{view.window ? `${view.window} window` : "Window unknown"}</span>
+      )}
       {session.settings.pending ? <span>Settings pending</span> : null}
       {view.cost !== null ? <span>Your cost {view.cost}</span> : null}
       {view.observed && (usage?.completeness === "partial" || usagePending(usage)) ? (

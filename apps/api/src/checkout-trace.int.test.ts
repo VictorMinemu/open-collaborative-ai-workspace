@@ -433,7 +433,16 @@ it("admits one capped launch and prompt while a second session competes for the 
   expect(readFileSync(join(project, "launches"), "utf8")).toBe("1");
   expect(runtime.launches[0]).toEqual({ mode: "plan", original: true, pid: process.pid });
   runtime.release.resolve();
-  await eventually(async () => (await state(sessionId))?.status === "idle");
+  // This member can prompt but cannot queue. The idle event can arrive before the
+  // separate launch receipt that authorizes immediate dispatch.
+  await eventually(() =>
+    stack.built.core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+      const { rows } = await tx.execute(
+        sql`select status from app.work_sessions where id=${sessionId} for update`,
+      );
+      return rows[0]?.status === "idle" && stack.built.deviceHub.readyForPrompt(tx, deviceId, sessionId);
+    }),
+  );
   const id = await prompt(sessionId);
   await eventually(async () => (await state(sessionId))?.usage === 1);
   expect(await state(sessionId)).toMatchObject({ permission_mode: "plan", messages: 1, usage: 1 });
