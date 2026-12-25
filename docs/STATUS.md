@@ -920,7 +920,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
     connector; Undo for 30 days keeps edited files.
   - **System skills** (module `skills`): `about-ocw` ("About OCW") is listed on every bot turn and read with
     `ocw_skill_read`; the internal `onboarding` skill rides only interview turns; a drift test keeps its pages and tools
-    true. Since ADR-0125 `ocw-memory` ("Memory") is listed too: the turn's instructions send the agent to it, and it saves
+    true. Since ADR-0126 `ocw-memory` ("Memory") is listed too: the turn's instructions send the agent to it, and it saves
     what the person states without being asked. Chat Markdown opens allow-listed relative links in the app.
   - **Connector find:** `ocw_connector_find` searches the catalog, the official MCP registry (`OCW_MCP_REGISTRY_URL`,
     through egress, cached, `off` for air-gapped installs), a 21-entry reviewed directory and the keychain; the model sees

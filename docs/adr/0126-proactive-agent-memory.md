@@ -1,4 +1,4 @@
-# ADR 0125 — Agents save memory without being asked
+# ADR 0126 — Agents save memory without being asked
 
 ## Status
 
