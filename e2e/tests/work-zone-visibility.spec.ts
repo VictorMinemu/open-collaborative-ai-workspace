@@ -630,7 +630,7 @@ test("the chip and its sheet keep the header calm at 390 and the icon readable i
       .getByTestId("login-form")
       .getByRole("button", { name: /sign in|log in/i })
       .click();
-    await expect(page).toHaveURL(/\/chat/);
+    await expect(page).toHaveURL(/\/agent/);
     await page.goto(`/work-zone/${id}`);
     await expect(page.getByTestId("session-title")).toHaveText(`Calm header ${run}`);
     const box = await chip(page).boundingBox();
@@ -780,6 +780,8 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
       document.documentElement.style.fontSize = size;
     }, original);
     await page.setViewportSize(viewport);
+    // A key pressed while the phone sheet still gives way to the desktop panel is lost with the sheet.
+    if (info.project.name === "desktop") await expect(page.getByTestId("visibility-sheet")).toHaveCount(0);
     await expect(panel(page)).toHaveAttribute("data-editable", "true", { timeout });
     await page.getByTestId("visibility-option-project").locator("input").press("Space");
     await expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout });

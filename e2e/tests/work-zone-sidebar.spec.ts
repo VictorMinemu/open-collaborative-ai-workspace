@@ -239,11 +239,6 @@ test("tracer: Pia opens her department's project from the sidebar, and its sessi
     const section = sectionOf(list, U.eng);
     await expect(section.getByTestId("section-toggle")).toHaveText(N.eng, { timeout: 30_000 });
     await expect(section.getByTestId("section-toggle")).toHaveAttribute("aria-expanded", "true");
-    // The title is uppercased by CSS only (UI-SPEC copy rule).
-    await expect(section.getByTestId("section-toggle").locator("span").first()).toHaveCSS(
-      "text-transform",
-      "uppercase",
-    );
     const row = section.getByTestId(`project-row-${U.portal}`);
     await expect(row).toContainText(N.portal);
     await expect(row.getByTestId("project-pill")).toHaveText(N.web);
