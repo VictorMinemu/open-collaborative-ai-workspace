@@ -57,13 +57,25 @@ describe("actions a person accepts on their own connector", () => {
     "DISABLE_USER",
     "RESET_WORKSPACE",
     "CLEAR_AND_UPDATE_SHEET",
+    "UPDATE_AND_CLEAR_SHEET",
+    "CREATE_OR_CANCEL_SUBSCRIPTION",
+    "LIST_MEMBERS_DELETE_ALL",
+    "LIST_INVITE_MEMBER",
   ])("announces %s even when the provider calls it harmless", (name) => {
     expect(dangerousAction(`m1234abcd__${name}`, false)).toBe(true);
     expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(true);
   });
-  it.each(["GMAIL_LIST_SEND_AS", "GET_SHARE_LINK", "LIST_POST_COMMENTS"])("still reads %s directly", (name) =>
-    expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
+  it.each(["GMAIL_LIST_SEND_AS", "GET_SHARE_LINK", "LIST_POST_COMMENTS"])(
+    "reads %s directly only when the catalog says it is read-only",
+    (name) => {
+      expect(dangerousAction(`m1234abcd__${name}`, false, true)).toBe(false);
+      expect(dangerousAction(`m1234abcd__${name}`)).toBe(true);
+    },
   );
+  it("never lets a read-only mark lift an action that leads or is chained", () => {
+    expect(dangerousAction("m1234abcd__DELETE_LIST", false, true)).toBe(true);
+    expect(dangerousAction("m1234abcd__FETCH_AND_SEND", false, true)).toBe(true);
+  });
   it.each(["TRELLO_ADD_CARD_TO_LIST", "CREATE_LIST"])("keeps the everyday edit %s direct", (name) =>
     expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
   );

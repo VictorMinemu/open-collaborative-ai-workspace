@@ -25,7 +25,8 @@ OCW offers every enabled connector tool. The control plane decides what needs th
 - On the owner's own reviewed connector, a dangerous action posts the existing approval card. It runs once, with the
   exact approved arguments, after the owner accepts. Dangerous means sending, sharing, publishing, deleting, paying,
   and changes to access or credentials. Reads and everyday edits run directly. The provider's destructive mark
-  decides only when the tool's name does not, because a missing hint is stored as destructive.
+  decides only when the tool's name does not, because a missing hint is stored as destructive. A name that mixes a
+  read with a dangerous verb (`LIST_DELETE_ITEM`) runs directly only when the catalog marks the tool read-only.
 - In the owner's private chat, an edit through any other connector asks after outside content. It is no longer refused.
 
 Organization rules, independent reviewers, personal rules and revocations apply as before. A team agent and an

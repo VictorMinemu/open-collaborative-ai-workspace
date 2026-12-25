@@ -71,8 +71,7 @@ export function actionTypeFor(tool: string): ApprovalActionType {
   return "other";
 }
 
-const READS = "get|list|search|find|fetch|read|lookup|query|count";
-const READ_VERB = new RegExp(`(?:^|_)(?:${READS})(?:_|$)`);
+const READ_VERB = /(?:^|_)(?:get|list|search|find|fetch|read|lookup|query|count)(?:_|$)/;
 const EDIT_VERB = /(?:^|_)(?:add|append|create|draft|edit|save|set|tag|update|write)(?:_|$)/;
 /** Reversible housekeeping: a provider's explicit "not destructive" keeps these direct. */
 const TIDY = "archive|close|merge|move|stop";
@@ -80,33 +79,27 @@ const ALWAYS =
   "broadcast|buy|cancel|charge|clear|deliver|delete|destroy|disable|drop|empty|erase|forward|grant|invite|kill|pay|post|publish|purchase|purge|refund|remove|reply|reset|revoke|send|share|transfer|trash|truncate|wipe|withdraw";
 const ALWAYS_VERB = new RegExp(`(?:^|_)(?:${ALWAYS})(?:_|$)`);
 const RISKY_VERB = new RegExp(`(?:^|_)(?:${ALWAYS}|${TIDY})(?:_|$)`);
-const ENDS_RISKY = new RegExp(`_(?:${ALWAYS}|${TIDY})$`);
-/** A noun that looks like a read verb (LIST_DELETE_ITEM): only verbs that hardly ever describe what is being read. */
-const NOUN_THEN_RISKY = new RegExp(
-  `(?:^|_)(?:${READS})_(?:cancel|clear|delete|destroy|disable|erase|kill|publish|purge|remove|reset|revoke|send(?!_as(?:_|$))|truncate|wipe)(?:_|$)`,
-);
 
 /**
  * Whether an owner's action on their own connector is announced on a card and waits for their acceptance (ADR-0125):
  * sending, sharing, publishing, deleting, paying, and changes to access or credentials. Reads and everyday edits run
- * directly. Pass the provider's own tool name, never the shortened one. A name led by a read verb is a read whatever
- * it lists (LIST_SENT_MESSAGES, GET_POSTS), unless an action comes before it, follows it as a verb, ends the name or
- * is chained (CLEAR_LIST, LIST_DELETE_ITEM, LIST_DELETE, FETCH_AND_SEND). The provider's `destructive` mark can add a
- * card but never lift one from a name led by a dangerous verb; it is also the catalog's value for a missing hint, so
- * it counts only when the name leaves a doubt.
+ * directly. Pass the provider's own tool name, never the shortened one. A name led by a read verb is a read
+ * (LIST_SENT_MESSAGES), but one that also holds a dangerous verb (LIST_DELETE_ITEM, GET_SHARE_LINK) is a read only
+ * when the catalog marks it read-only. No mark lifts the card from a dangerous verb that leads or is chained
+ * (CLEAR_LIST, FETCH_AND_SEND). `destructive` is also the catalog's value for a missing hint, so it counts only when
+ * the name leaves a doubt.
  */
-export function dangerousAction(tool: string, destructive = false): boolean {
+export function dangerousAction(tool: string, destructive = false, readOnly = false): boolean {
   const words = approvalWords(tool).replace(/_\d+$/, "");
   const verb = READ_VERB.exec(words);
   const before = verb ? words.slice(0, verb.index) : words;
   const risky = RISKY_VERB.test(before);
   const edit = EDIT_VERB.exec(before);
   const chained = /_(?:and|then|or)_/.test(words);
-  if (verb && !risky && !edit && !chained && !ENDS_RISKY.test(words) && !NOUN_THEN_RISKY.test(words))
-    return false;
+  if (verb && !risky && !edit && !chained && (readOnly || !RISKY_VERB.test(words))) return false;
   const action = actionTypeFor(words);
   if (action !== "read" && action !== "write" && action !== "other") return true;
   const always = ALWAYS_VERB.exec(words);
-  if (always && (!edit || always.index < edit.index)) return true;
+  if (always && (!edit || chained || always.index < edit.index)) return true;
   return destructive && (risky || !edit);
 }
