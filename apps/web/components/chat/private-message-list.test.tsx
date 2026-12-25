@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { LiveActivityRow } from "@/components/browser/bot-activity";
+import { WidgetAnswer } from "../agent/widgets/answer";
+import { WidgetInbox } from "../agent/widgets/inbox";
 import { feedbackOptions } from "./message-actions";
 import { MessageList, type PendingMessage } from "./message-list";
 
@@ -42,11 +44,13 @@ function render(
   pending: PendingMessage[] = [],
   live: LiveActivityRow[] = [],
   privateBrief = false,
+  widgetAgentId?: string,
 ) {
   return renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
       <MessageList
         privateAgent={privateAgent}
+        widgetAgentId={widgetAgentId}
         privateBrief={privateBrief}
         messages={messages}
         pending={pending}
@@ -197,4 +201,79 @@ it("distinguishes a platform briefing from an identical sentence typed by the us
   expect(shown).toContain("data-private-brief");
   expect(shown).toContain(answer.body);
   expect(render([{ ...start, editedAt: createdAt }], true, [], [], true)).toContain('data-outgoing="true"');
+});
+
+it("renders literal figures only in a paired personal reply, never a write control", () => {
+  const q = { ...prompt, body: "Hazme un gráfico de ventas. Marzo 40, Abril 60" };
+  const a = {
+    ...answer,
+    body: '\x60\x60\x60ocw-widget\n{"source":"message","title":"Ventas","view":"bars","points":["Marzo 40","Abril 60"]}\n\x60\x60\x60',
+  };
+  const show = (messages: Message[]) => render(messages, true, [], [], false, "agent");
+  const out = show([q, a]);
+  expect(out).toContain('data-testid="chat-widget"');
+  expect(out).toContain("Ventas");
+  expect(out).not.toContain("ocw-widget");
+  expect(out).not.toContain("Enviar");
+  for (const messages of [
+    [a],
+    [q, { ...a, authorId: "different" }],
+    [{ ...q, editedAt: createdAt }, a],
+    [{ ...q, body: "Abril 60" }, a],
+    [q, { ...a, body: a.body.replace("40", "48") }],
+    [q, { ...a, body: a.body.replace("bars", "delete") }],
+  ])
+    expect(show(messages)).not.toContain('data-testid="chat-widget"');
+  expect(render([q, a], false)).not.toContain('data-testid="chat-widget"');
+  expect(render([q, a], true, [], [], true, "agent")).not.toContain('data-testid="chat-widget"');
+});
+
+it("requires this viewer's complete authorized inbox and suppresses cross-org and partial results", () => {
+  const q = { ...prompt, body: "¿Cómo va Alex?" };
+  const a = {
+    ...answer,
+    body: '\x60\x60\x60ocw-widget\n{"source":"requests","person":"Alex","views":["summary","status","trend"]}\n\x60\x60\x60',
+  };
+  const snapshot = {
+    scope: "org/owner",
+    people: [{ userId: "p", displayName: "Alex Kim" }],
+    items: [
+      {
+        id: "r",
+        senderId: "owner",
+        recipientId: "p",
+        subject: "private note",
+        kind: "request" as const,
+        state: "accepted" as const,
+        version: 1,
+        events: [],
+        createdAt,
+        updatedAt: createdAt,
+        dueAt: null,
+      },
+    ],
+    at: Date.parse(createdAt),
+    loading: false,
+    more: false,
+    busy: false,
+    load: () => {},
+  };
+  const show = (value: typeof snapshot | null) =>
+    renderToStaticMarkup(
+      <WidgetInbox.Provider value={value}>
+        <WidgetAnswer question={q} answer={a} viewer="owner" />
+      </WidgetInbox.Provider>,
+    );
+  expect(show(snapshot)).toContain("Tus encargos a Alex Kim");
+  expect(show(snapshot)).not.toContain("private note");
+  for (const value of [
+    null,
+    { ...snapshot, scope: "elsewhere/owner" },
+    { ...snapshot, scope: "org/other" },
+    { ...snapshot, more: true },
+    { ...snapshot, loading: true },
+  ]) {
+    expect(show(value)).not.toContain("Alex Kim");
+    expect(show(value)).not.toContain('data-testid="chat-widget"');
+  }
 });

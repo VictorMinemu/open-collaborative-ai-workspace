@@ -164,6 +164,7 @@ Recent decisions affecting current work:
 | 261119-ngw | Bot sessions run in place in projects without git, also when the device never said (live git re-detection; API learns from the refusal) | 2026-11-19 | (PR) | [261119-ngw-bot-sessions-run-in-place-in-projects-without-git](./quick/261119-ngw-bot-sessions-run-in-place-in-projects-without-git/) |
 | 261126-f6s | Work Zone browser large view: Expand button, opened by Take control on desktop | 2026-11-26 | (PR) | [261126-f6s-work-zone-browser-large-view-and-auto-ex](./quick/261126-f6s-work-zone-browser-large-view-and-auto-ex/) |
 | 261221-m6u | Desktop app does every member action the web does (generic installed pass-through, ADR-0116); connector sign-in completes in the desktop via loopback release | 2026-12-21 | 3db896349 | [261221-m6u-unify-desktop-and-web-actions-generic-in](./quick/261221-m6u-unify-desktop-and-web-actions-generic-in/) |
+| 261224-q27 | Inline personal message review and source-bound data widgets | 2026-12-24 | (local) | [261224-q27-personal-chat-widgets](./quick/261224-q27-personal-chat-widgets/) |
 
 ### Roadmap Evolution
 

@@ -34,6 +34,7 @@ export * from "./bot-work-zone";
 export * from "./chat";
 export * from "./chat-export";
 export * from "./chat-secret";
+export * from "./chat-widget";
 export * from "./common";
 export * from "./company-processes";
 export * from "./connect";

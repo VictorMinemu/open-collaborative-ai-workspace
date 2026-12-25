@@ -164,7 +164,11 @@ export function CompactPendingNote() {
 }
 
 interface WorkDialogue {
-  content: (tail: readonly Message[]) => ReactNode;
+  content: (
+    tail: readonly Message[],
+    renderChat: (panel: ReactNode) => ReactNode,
+    editMessage: (placeholder: string) => void,
+  ) => ReactNode;
   busy: boolean;
   send: (text: string) => boolean;
 }
@@ -281,6 +285,7 @@ export function DirectChatBody({
     [directory, me.id],
   );
   const [lost, setLost] = useState(false);
+  const [editingDraft, setEditingDraft] = useState<{ id: string; placeholder: string } | null>(null);
   const messages = useMessages(conversationId, !lost);
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
@@ -680,7 +685,7 @@ export function DirectChatBody({
       }
     : undefined;
 
-  return (
+  const renderChat = (panel: ReactNode) => (
     <MentionContext.Provider value={mentionCtx}>
       {/* min-h-0: inside a column (the Agent section's chat column from 768) a chat taller than the screen scrolls in
           its list instead of growing the column and pushing the composer below the fold. */}
@@ -745,6 +750,7 @@ export function DirectChatBody({
                       showThreadSummary={false}
                       privateAgent={!!agentId}
                       privateBrief={privateBrief}
+                      widgetAgentId={workDialogue && !privateBrief ? agentId : undefined}
                       quick={variant === "quick"}
                       intro={shown && shown.nextBefore === null ? intro : null}
                       readOnly={readOnly}
@@ -790,11 +796,7 @@ export function DirectChatBody({
               ) : (
                 <>
                   {composerNote}
-                  {workDialogue?.content(
-                    !detached && !lost && !messages.isError && !queue.count && !queue.view?.runningEventId
-                      ? (messages.data?.messages ?? [])
-                      : [],
-                  )}
+                  {panel}
                   {compacting.pending ? <CompactPendingNote /> : null}
                   {queueEnabled ? (
                     <BotQueueLine
@@ -812,7 +814,11 @@ export function DirectChatBody({
                   <Composer
                     privateAgent={!!agentId}
                     quoteDraft={quote.draft}
-                    placeholder={placeholder}
+                    placeholder={
+                      editingDraft && editingDraft.id === ctx.latestMessageId
+                        ? editingDraft.placeholder
+                        : placeholder
+                    }
                     candidates={candidates ?? []}
                     mentions={mentions}
                     conversationId={conversationId}
@@ -919,6 +925,22 @@ export function DirectChatBody({
       </div>
     </MentionContext.Provider>
   );
+  if (!workDialogue || inactiveLine) return renderChat(null);
+  const tail =
+    !detached &&
+    !readOnly &&
+    !privateBrief &&
+    !messages.isError &&
+    !pending.length &&
+    !queue.count &&
+    !queue.view?.runningEventId
+      ? (messages.data?.messages ?? [])
+      : [];
+  return workDialogue.content(tail, renderChat, (placeholder) => {
+    if (!ctx.latestMessageId) return;
+    setEditingDraft({ id: ctx.latestMessageId, placeholder });
+    composerApi.current?.focus();
+  });
 }
 
 /** The read-only line that replaces the composer when the other side can't answer any more. */

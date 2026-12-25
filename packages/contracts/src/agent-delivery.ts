@@ -126,7 +126,7 @@ export function reviewAgentDraft(
   now: number,
 ) {
   const pair = reviewedPair(messages, user, agent, conversation, now);
-  if (!pair) return null;
+  if (!pair || /^[ \t]*(?:```|~~~)/m.test(pair.last.body)) return null;
   const { last, prior } = pair;
   const lines = last.body.trim().split(/\r?\n/);
   if (lines.filter((l) => draftLabel.test(l.trim())).length !== 1) return null;

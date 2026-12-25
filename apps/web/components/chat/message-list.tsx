@@ -7,6 +7,8 @@ import { AlertCircle, Bookmark, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } fro
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
+import { DraftBody } from "@/components/agent/today/draft-body";
+import { WidgetAnswer } from "@/components/agent/widgets/answer";
 import {
   BotActivity,
   BotActivityLive,
@@ -355,6 +357,7 @@ interface RowProps {
   taskHref?: string | null | undefined;
   queueStrip?: ReactNode;
   privateAgent: boolean;
+  widget?: { question: Message | undefined } | undefined;
   quick: boolean;
   steered?: ReactNode;
 }
@@ -395,6 +398,7 @@ const MessageRow = memo(function MessageRow({
   queueStrip,
   quick,
   privateAgent,
+  widget,
   steered,
 }: RowProps) {
   const author = message.author ?? {
@@ -807,6 +811,12 @@ const MessageRow = memo(function MessageRow({
             <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
             <EditedMarker editedAt={message.editedAt} />
           </div>
+        ) : widget && reply ? (
+          <WidgetAnswer question={widget.question} answer={message} viewer={meId} />
+        ) : reply && message.body ? (
+          <DraftBody messageId={message.id}>
+            <Markdown body={message.body} className={!quick ? agentProse : undefined} />
+          </DraftBody>
         ) : message.body ? (
           <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
         ) : null}
@@ -1127,10 +1137,12 @@ export function MessageList({
   quick = false,
   privateAgent = quick,
   privateBrief = false,
+  widgetAgentId,
 }: {
   /** A one-to-one agent conversation, including the first send before it has an id. */
   privateAgent?: boolean;
   privateBrief?: boolean;
+  widgetAgentId?: string | null | undefined;
   queue?: BotQueueController;
   quick?: boolean;
   onResend?: (body: string) => void;
@@ -1242,7 +1254,7 @@ export function MessageList({
   let neighbour: string | null = null;
   let wantNext = false;
   let dividerShown = false;
-  for (const m of ordered) {
+  for (const [index, m] of ordered.entries()) {
     const waiting = !!queue && liveQueueState(m.botQueue?.state);
     if (waiting && !allQueued && (m.botQueue?.position ?? 0) > QUEUED_SHOWN && anchorId !== m.id) continue;
     const group = waiting ? waitingRows : rows;
@@ -1319,6 +1331,16 @@ export function MessageList({
         key={m.id}
         quick={quick}
         message={m}
+        widget={
+          widgetAgentId &&
+          privateAgent &&
+          !privateBrief &&
+          m.authorKind === "agent" &&
+          m.authorId === widgetAgentId &&
+          m.body.trimStart().startsWith("\x60\x60\x60ocw-widget")
+            ? { question: ordered[index - 1] }
+            : undefined
+        }
         privateAgent={privateAgent}
         continuation={continuation}
         typers={typers}

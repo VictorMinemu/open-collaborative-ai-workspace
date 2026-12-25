@@ -1,20 +1,13 @@
 "use client";
-import {
-  BRIEF_REQUEST,
-  type CoordinationCase,
-  CoordinationInbox,
-  EventTypes,
-  type PersonalAgent,
-  topic,
-} from "@ocw/contracts";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { BRIEF_REQUEST, type CoordinationCase, EventTypes, type PersonalAgent, topic } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Composer } from "@/components/chat/composer";
 import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { useCreateAgentChat } from "@/lib/agent-queries";
-import { api, isApiError } from "@/lib/api";
+import { isApiError } from "@/lib/api";
 import { useFollowUps } from "@/lib/follow-up-queries";
 import { hrKeys } from "@/lib/hr-queries";
 import { useInboxTotal } from "@/lib/inbox-queries";
@@ -23,9 +16,11 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
-import { actOnReview, agentReview } from "./agent-review";
+import { useCoordinationInbox, WidgetInbox } from "../widgets/inbox";
+import { actOnReview, agentReview, approvesMessage } from "./agent-review";
 import { useAssistance } from "./assistance";
 import { answer } from "./dialogue";
+import { DeliveryCard, type DeliveryPreview, DraftContext } from "./draft-body";
 import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
 import { attention, finished } from "./model";
 import { decision, detail } from "./people";
@@ -36,6 +31,8 @@ import type { SuggestionTurn } from "./suggestions";
 
 export type DeskHandle = { send: (text: string) => boolean };
 type Props = {
+  renderChat?: (panel: ReactNode) => ReactNode;
+  editMessage?: (placeholder: string) => void;
   embedded?: boolean;
   tail?: readonly SuggestionTurn[];
   conversationId?: string;
@@ -45,7 +42,7 @@ type Props = {
   handle?: Ref<DeskHandle>;
   onBusy?: (busy: boolean) => void;
 };
-type Line = { id: string; user: string; response: string };
+type Line = { id: string; user: string; response: string; preview?: DeliveryPreview };
 function readHours(key: string) {
   try {
     const n = Number(localStorage.getItem(key));
@@ -56,7 +53,7 @@ function readHours(key: string) {
 
 export function Today(props: Props) {
   const me = useMe({ enabled: false }).data;
-  if (!me) return null;
+  if (!me) return props.renderChat?.(null) ?? null;
   const scope = `${me.organization.id}/${me.user.id}`;
   return (
     <Desk
@@ -70,6 +67,8 @@ export function Today(props: Props) {
   );
 }
 function Desk({
+  renderChat,
+  editMessage,
   embedded,
   tail,
   conversationId,
@@ -116,18 +115,7 @@ function Desk({
               i.criteria.some((c) => c.outcome === "changed" || c.outcome === "review")),
         )
       : [];
-  const inbox = useInfiniteQuery({
-    queryKey: ["coordination", scope],
-    initialPageParam: 0,
-    getNextPageParam: (page: CoordinationInbox, pages: CoordinationInbox[]) =>
-      page.more ? pages.length : undefined,
-    queryFn: ({ signal, pageParam }) =>
-      api.get(`/api/v1/coordination?page=${pageParam}`, { schema: CoordinationInbox, signal }),
-    enabled: can,
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 30000,
-  });
+  const inbox = useCoordinationInbox(scope, can);
   useTopic(topic("user", viewer), (frame) => {
     if (can && frame.op === "ev" && frame.type === EventTypes.coordinationChanged) void inbox.refetch();
   });
@@ -173,7 +161,7 @@ function Desk({
     hours,
     zone,
     agentId: active,
-    canWrite: can && write && !directory.isError && !inbox.isError,
+    canWrite: can && write && directory.isSuccess && inbox.isSuccess,
     name: (id) =>
       directory.data?.members.find((p) => p.userId === id)?.displayName ?? say("Un compañero", "A teammate"),
 
@@ -242,16 +230,24 @@ function Desk({
     last.id !== consumed.current
       ? agentReview(context, tail, conversationId, Date.now())
       : null;
+  const originTime = tail?.at(-2)?.createdAt;
   useEffect(() => {
-    if (!review?.id || !last) return;
+    if (!review?.id || !last || !originTime) return;
     const timer = setTimeout(
       () => setExpired(last.id),
-      Math.max(0, Date.parse(last.createdAt) + 300000 - Date.now()),
+      Math.max(0, Date.parse(originTime) + 300000 - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [last, review?.id]);
-  const hint = review?.hint;
-  const send = (raw: string) => {
+  }, [last, originTime, review?.id]);
+  const latest = lines.at(-1)?.preview;
+  const preview =
+    renderChat && editMessage && last
+      ? (review?.preview ?? (latest?.id === last.id && can && !inbox.isError ? latest : undefined))
+      : undefined;
+  const hint = preview ? undefined : review?.hint;
+  const send = (raw: string, clicked?: { send: string }) => {
+    if (clicked && (!review?.delivery || clicked.send !== review.id || consumed.current === review.id))
+      return true;
     if (pending.current) return true;
     const body = raw.trim();
     const es = inSpanish(body, last ? inSpanish(last.body, spanish) : spanish);
@@ -264,7 +260,8 @@ function Desk({
         normalized,
       );
     let result: Reply | Promise<Reply> | undefined;
-    if (!checkChatIntent(body))
+    let sending: DeliveryPreview | undefined;
+    if (!clicked && !checkChatIntent(body))
       result = {
         text: speak("Quita las credenciales antes de seguir.", "Remove credentials before continuing."),
       };
@@ -272,7 +269,14 @@ function Desk({
     else if (review && tail && conversationId) {
       const current = agentReview(scoped, tail, conversationId, Date.now());
       if (current?.id === review.id) {
-        result = actOnReview(scoped, current, body);
+        result = actOnReview(scoped, current, clicked ?? body);
+        if (
+          result &&
+          current.delivery &&
+          preview?.state === "ready" &&
+          approvesMessage(clicked ?? body, current.id)
+        )
+          sending = { ...preview, state: "sending" };
         if (result) consumed.current = review.id;
       }
     } else if (
@@ -310,6 +314,10 @@ function Desk({
         result = answer(scoped, body, prior, focused);
       else if (focused) result = decision(scoped, focused, body);
     }
+    if (!result && clicked) {
+      setExpired(clicked.send);
+      return true;
+    }
     if (!result && active) {
       if (embedded) {
         previous.current = undefined;
@@ -330,11 +338,22 @@ function Desk({
     setSpanish(es);
     setBusy(true);
     onBusy?.(true);
-    setLines((old) => [...old.slice(-19), { id, user: body, response: "" }]);
+    const line = (response: string, draft?: DeliveryPreview): Line => ({
+      id,
+      user: body,
+      response,
+      ...(draft ? { preview: draft } : {}),
+    });
+    setLines((old) => [...old.slice(-19), line("", sending)]);
     const finish = (r: Reply) => {
       if (!live.current) return;
       previous.current = r;
-      setLines((old) => (old.length ? [...old.slice(0, -1), { id, user: body, response: r.text }] : []));
+      const receipt: DeliveryPreview | undefined = sending
+        ? r.related
+          ? { ...sending, state: "sent" }
+          : { ...sending, state: "blocked", reason: r.text }
+        : undefined;
+      setLines((old) => (old.length ? [...old.slice(0, -1), line(r.text, receipt)] : []));
       pending.current = false;
       setBusy(false);
       onBusy?.(false);
@@ -371,9 +390,9 @@ function Desk({
     !embedded && firstItem && firstItem.kind === "request" && !finished(firstItem)
       ? scheduleRisk(firstItem.subject, say)
       : null;
-  if (embedded && !lines.length && !constraint && !hint && !showBriefLink) return null;
+  const visible = lines.filter((l) => !l.preview);
   const risk = firstItem ? status(firstItem) : null;
-  return (
+  const panelContent = (
     <>
       <div
         className={
@@ -482,7 +501,7 @@ function Desk({
           </div>
         )}
         <div role="log" aria-live="polite" className="grid gap-6 text-base leading-relaxed">
-          {lines.map((line) => (
+          {visible.map((line) => (
             <div className="grid min-w-0 gap-4 whitespace-pre-wrap wrap-anywhere" key={line.id}>
               <p className="max-w-[88%] justify-self-end rounded-2xl rounded-br-sm bg-muted px-4 py-2.5">
                 {line.user}
@@ -500,12 +519,56 @@ function Desk({
             mentions={false}
             placeholder={say("Escribe aquí…", "Write here…")}
             candidates={[]}
-            onSend={send}
+            onSend={(body) => send(body)}
             disabled={busy}
             autoFocus={false}
           />
         </div>
       )}
     </>
+  );
+  const dialogue =
+    embedded && !visible.length && !constraint && !hint && !showBriefLink ? null : panelContent;
+  if (!renderChat) return dialogue;
+  const cardLanguage = language(last ? inSpanish(last.body, spanish) : spanish);
+  const intro = last?.body.trim().split(/\r?\n/).slice(0, -1).join("\n").trim();
+  const slot =
+    preview && editMessage
+      ? {
+          id: preview.id,
+          body: (
+            <>
+              {intro && <p className="mb-3 whitespace-pre-wrap wrap-anywhere">{intro}</p>}
+              <DeliveryCard
+                preview={preview}
+                say={cardLanguage}
+                onSend={() => send("", { send: preview.id })}
+                onEdit={() =>
+                  editMessage(
+                    cardLanguage("¿Qué cambiarías del mensaje?", "What should I change about the message?"),
+                  )
+                }
+              />
+            </>
+          ),
+        }
+      : null;
+  const snapshot =
+    can && !inbox.error && !directory.error
+      ? {
+          scope,
+          people,
+          items: all,
+          at: inbox.dataUpdatedAt,
+          loading: !inbox.data || !directory.data,
+          more: inbox.hasNextPage,
+          busy: inbox.isFetching,
+          load: () => void inbox.fetchNextPage(),
+        }
+      : null;
+  return (
+    <WidgetInbox.Provider value={snapshot}>
+      <DraftContext.Provider value={slot}>{renderChat(dialogue)}</DraftContext.Provider>
+    </WidgetInbox.Provider>
   );
 }

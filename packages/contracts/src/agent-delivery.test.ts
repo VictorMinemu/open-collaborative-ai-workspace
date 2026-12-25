@@ -75,3 +75,9 @@ it("does not guess a recipient from a partial or ambiguous name", () => {
   expect(resolveDraftRecipient("Nach", people)).toBeNull();
   expect(resolveDraftRecipient("Nacho", people.slice(1))).toBe("2");
 });
+
+it("never derives a delivery from a widget or fenced example with a trailing action", () => {
+  for (const block of ["\x60\x60\x60ocw-widget\n{}\n\x60\x60\x60", "~~~code\nexample\n~~~"]) {
+    expect(review({ body: `${block}\nAviso para Nacho: Hola` })).toBeNull();
+  }
+});

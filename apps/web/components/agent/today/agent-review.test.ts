@@ -91,3 +91,43 @@ it("does not send stale, ambiguous, cancelled, contradictory or unauthorized dra
   await actOnReview(ctx, current(), "No");
   expect(post).not.toHaveBeenCalled();
 });
+
+it("requires the matching visible send button and makes receipts read-only", async () => {
+  const post = vi.spyOn(api, "post").mockResolvedValue({ id: crypto.randomUUID(), state: "delivered" });
+  const review = current();
+  expect(review?.preview).toMatchObject({ recipient: p.displayName, state: "ready", kind: "notice" });
+  await actOnReview(ctx, review, { send: "obsolete" });
+  await actOnReview(ctx, agentReview({ ...ctx, canWrite: false }, [user, draft], chat, Date.now()), {
+    send: draft.id,
+  });
+  expect(post).not.toHaveBeenCalled();
+  await actOnReview(ctx, review, { send: draft.id });
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/coordination/from-agent",
+    expect.objectContaining({ body: review?.delivery }),
+  );
+  const prior = {
+    senderId: ctx.viewer,
+    recipientId: p.userId,
+    senderRequestId: draft.id,
+    kind: "notice",
+    subject: review?.delivery?.subject,
+  } as Context["items"][number];
+  const receipt = agentReview({ ...ctx, items: [prior] }, [user, draft], chat, Date.now());
+  expect(receipt?.preview?.state).toBe("sent");
+  expect(receipt?.delivery).toBeUndefined();
+  await actOnReview(ctx, receipt, { send: draft.id });
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("does not attach a send control to a chart or a reply containing code", () => {
+  for (const prefix of ["```ocw-widget\n{}\n```", "```text"]) {
+    const mixed = { ...draft, body: `${prefix}\n${draft.body}` };
+    expect(agentReview(ctx, [user, mixed], chat, Date.now())).toBeNull();
+  }
+});
+it("renders an ambiguous recipient as a read-only draft", () => {
+  const review = agentReview({ ...ctx, people: [p, p] }, [user, draft], chat, Date.now());
+  expect(review?.delivery).toBeUndefined();
+  expect(review?.preview).toMatchObject({ state: "blocked", reason: review?.hint });
+});

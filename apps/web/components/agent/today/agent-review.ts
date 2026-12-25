@@ -6,6 +6,7 @@ import {
 } from "@ocw/contracts";
 import { api } from "@/lib/api";
 import { answer } from "./dialogue";
+import type { DeliveryPreview } from "./draft-body";
 import { type Context, cancel, plain, type Reply } from "./language";
 import { saveDraft } from "./routing-draft";
 import { reviewSuggestion, type SuggestionTurn } from "./suggestions";
@@ -15,6 +16,7 @@ type Review = {
   hint: string;
   blocked?: boolean;
   delivery?: AgentDelivery;
+  preview?: DeliveryPreview;
   proposal?: string;
   recipient?: string;
 };
@@ -30,7 +32,8 @@ export function agentReview(
   now: number,
 ): Review | null {
   const { say, viewer, agentId } = ctx;
-  if (!agentId) return null;
+  // Code samples and read-only widget replies can never carry an approval action.
+  if (!agentId || /^[ \t]*(?:```|~~~)/m.test(tail.at(-1)?.body ?? "")) return null;
   const draft = reviewAgentDraft(tail, viewer, agentId, conversation, now);
   const proposal = draft ? null : reviewSuggestion(tail, viewer, agentId, conversation, now);
   const item = draft ?? proposal;
@@ -53,20 +56,37 @@ export function agentReview(
     return {
       id,
       blocked: true,
+      preview: {
+        id,
+        recipient: ctx.name(existing.recipientId),
+        kind: existing.kind,
+        subject: existing.subject,
+        state: "sent",
+      },
       hint: say("Ya se entregó a ", "Already delivered to ") + ctx.name(existing.recipientId),
     };
   const recipientId = resolveDraftRecipient(draft.recipient, ctx.people);
-  if (!recipientId || !ctx.canWrite)
+  if (!recipientId || !ctx.canWrite) {
+    const reason = !ctx.canWrite
+      ? say("El envío no está disponible.", "Sending is unavailable.")
+      : say(
+          "Falta identificar a una sola persona. Dime el nombre completo.",
+          "I need one exact match. Give me the full name.",
+        );
     return {
       id,
       blocked: true,
-      hint: !ctx.canWrite
-        ? say("El envío no está disponible.", "Sending is unavailable.")
-        : say(
-            "Falta identificar a una sola persona. Dime el nombre completo.",
-            "I need one exact match. Give me the full name.",
-          ),
+      hint: reason,
+      preview: {
+        id,
+        recipient: draft.recipient,
+        kind: draft.kind,
+        subject: draft.subject,
+        state: "blocked",
+        reason,
+      },
     };
+  }
   const recipient = ctx.name(recipientId);
   const hint =
     draft.kind === "notice"
@@ -76,6 +96,7 @@ export function agentReview(
     id,
     recipient,
     hint: `${hint} · ${recipient} · ${say("Sin enviar", "Unsent")}`,
+    preview: { id, recipient, kind: draft.kind, subject: draft.subject, state: "ready" },
     delivery: {
       conversationId: conversation,
       agentId,
@@ -87,23 +108,28 @@ export function agentReview(
   };
 }
 
+export function approvesMessage(body: string | { send: string }, id: string) {
+  return typeof body === "string" ? send.test(plain(body)) : body.send === id;
+}
+
 export function actOnReview(
   ctx: Context,
   review: Review | null,
-  body: string,
+  body: string | { send: string },
 ): Reply | Promise<Reply> | undefined {
   if (!review) return;
   const { say } = ctx;
-  const text = plain(body);
+  if (typeof body !== "string" && (!review.delivery || body.send !== review.id)) return;
+  const text = typeof body === "string" ? plain(body) : "";
   // A refusal is part of the conversation. Preserve it across reloads and later edits.
-  if (cancel(body)) return;
+  if (typeof body === "string" && cancel(body)) return;
   if (review.blocked) return send.test(text) || accept.test(text) ? { text: review.hint } : undefined;
   if (review.delivery) {
     const { recipientId, kind, subject } = review.delivery;
     if (!ctx.canWrite) return;
     if (/^(?:guarda(?:lo)?(?: como)? borrador|guardalo|save (?:it as a )?draft|save it)$/.test(text))
       return saveDraft(ctx, { recipientId, kind, subject, dueAt: null });
-    if (!send.test(text)) return;
+    if (!approvesMessage(body, review.id)) return;
     return api
       .post("/api/v1/coordination/from-agent", { body: review.delivery, schema: CoordinationCase })
       .then((related) => {

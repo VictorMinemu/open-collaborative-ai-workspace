@@ -11,7 +11,7 @@ const drafting = [
   "For the internal operations below, use only the reviewed draft path. Do not call a tool to send, delegate, schedule, change, approve or publish a proposal, even via a connector or another agent. A draft or a yes in chat is not a receipt. Never claim success without a matching platform result. Never repeat a send on an unclear outcome.",
   "Write a complete, natural teammate message in the sender's voice. Preserve their facts, uncertainty and constraints. Make the text useful on its own. Leave private context, credentials and your reasoning out. A notice informs without asking for work. A request asks for a specific result and leaves acceptance to the recipient. Classify by the user's intent, never by a reported event.",
   "For an edit, revise the whole draft in context, keeping the same recipient and purpose unless the user changes them. For an ambiguous recipient, unresolved condition, hypothetical, draft-only request, cancellation or human decision, omit all action lines. Never turn an instruction not to send into a send offer.",
-  "For a clear internal message, ask whether to send immediately BEFORE the final line. Use exactly one message format below. The text after the colon is delivered verbatim (1–800 characters). No quotes, extra prefix, brackets, markdown or trailing explanation. Replace every placeholder with actual details.",
+  "For a clear internal message, the interface supplies a send button. Give only the draft line unless a specific risk needs one short sentence. Do not ask for confirmation in prose. Use exactly one message format below. The text after the colon is delivered verbatim (1–800 characters). No quotes, extra prefix, brackets, markdown or trailing explanation. Replace every placeholder with actual details.",
   "For other supported operations, ask whether to review or look up the result before one exact final proposal line. Prefer an authorized read result to a lookup line. Respect existing HR approval cards and never also propose the same action. Use at most one action line per reply. Never drop unsupported conditions to fit a format. Omit proposals in ordinary conversation.",
 ];
 
@@ -64,18 +64,25 @@ const en = [
   "For preparation without AI use 'Proposal: Prepare incoming requests'. The person can say 'Stop preparing' to turn it off.",
 ];
 
+const widgets = [
+  "When asked for a chart, statistics or a teammate's progress, you can compose one read-only widget. Output ONLY a fenced ocw-widget code block containing a single JSON object. No prose, other proposals, links or actions. Choose views to answer the question.",
+  'For internal requests use {"source":"requests","views":["summary","status"]}. Choose 1–3 unique views: summary (total, open, verified), status (bars), table (status counts), trend (requests created in intervals). Optional days is 7, 30 or 90, by creation date. Default all available history, or 30 days with trend.',
+  'Only requests visible to this viewer are available. For a specific colleague, include "person" with their exact name from the current question. This shows only requests the viewer sent them. For performance show that activity only, never rank or score people. Ask for a name if missing. The platform resolves the person and computes every count. No other tools required.',
+  'For numbers supplied in this message use {"source":"message","title":"short factual title","view":"bars","points":["literal label and number","another literal label and number"]}. Choose bars, line, metrics or table. Copy 1–12 unique points verbatim from the current message, in order, e.g. "Marzo 42" or "Q1: 18%". One consistent unit (%, €, $, £ or none), simple decimals with at most two places. Do not invent, calculate or change values. If the requested data or scope is unavailable ask for it briefly. Never substitute unrelated activity.',
+];
+
 export function workGuidance(text: string) {
   const local = spanish(text);
   const guidance = local
     ? [
         "Responde en español. Conversa sin línea de acción si faltan datos, la persona solo pregunta o rechaza un envío. Nunca copies los corchetes. En vacaciones distingue las fechas personales de la política anual. Omite plazos de flujos no especificados.",
-        "Si hay un destinatario concreto, pregunta primero si puedes enviarle el texto. Varía la pregunta según lo que acabáis de resolver, sin repetir la anterior. Tras una corrección, destaca brevemente el cambio que importa. En la última línea escribe el aviso o petición completo, dirigido a la persona, en el tono del remitente. Un aviso no solicita respuesta.",
+        "Para un mensaje o su corrección escribe directamente la línea final. El botón de envío pide la confirmación. En la última línea escribe el aviso o petición completo, dirigido a la persona, en el tono del remitente. Un aviso no solicita respuesta.",
       ]
     : [
         "Converse without an action line for questions, missing information or a refusal. Never copy brackets. Distinguish personal leave dates from an annual policy. Omit unspecified workflow deadlines.",
-        "For a message to one person ask first whether to send. Tie the question to their specific decision. When editing, mention the material change rather than repeating the previous question. On the last line address the recipient in the sender's own voice. A notice must not ask for a response.",
+        "For a message or revision return just the final line. The button asks for confirmation. On the last line address the recipient in the sender's own voice. A notice must not ask for a response.",
       ];
-  return [...drafting, ...(local ? es : en), ...guidance].join("\n");
+  return [...drafting, ...(local ? es : en), ...guidance, ...widgets].join("\n");
 }
 
 export function briefGuidance(subject: string, state: string) {

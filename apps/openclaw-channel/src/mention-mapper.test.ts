@@ -3402,7 +3402,9 @@ describe("agent-written workplace drafts", () => {
     expect(personaPrompt).toContain("Petición para [persona]:");
     expect(personaPrompt).not.toContain("Propuesta: Avisa a");
     expect(personaPrompt).toContain("1–800");
-    expect(personaPrompt).toContain("ask whether to send");
+    expect(personaPrompt).toContain("send button");
+    expect(personaPrompt).toContain("ocw-widget");
+    expect(personaPrompt).toContain("never rank");
     expect(personaPrompt).toContain("Do not call a tool to send");
     expect(allowedTools).toEqual([]);
   });
