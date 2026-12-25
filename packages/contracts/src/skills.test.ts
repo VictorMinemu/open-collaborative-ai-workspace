@@ -41,7 +41,11 @@ describe("skill names (D-21, D-22)", () => {
     ]) {
       expect(SkillName.safeParse(name).success, name).toBe(false);
     }
-    expect(SYSTEM_SKILLS).toEqual({ aboutOcw: "about-ocw", onboarding: "onboarding" });
+    expect(SYSTEM_SKILLS).toEqual({
+      aboutOcw: "about-ocw",
+      ocwMemory: "ocw-memory",
+      onboarding: "onboarding",
+    });
     for (const name of Object.values(SYSTEM_SKILLS)) expect(SkillName.safeParse(name).success).toBe(true);
   });
 

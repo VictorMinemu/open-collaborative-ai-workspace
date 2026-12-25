@@ -77,15 +77,17 @@ const LIST_DESCRIPTION =
 const WRITE_DESCRIPTION =
   "Write to your own memory: your private memory with the person you are talking to (scope personal; only they and " +
   "you can see it) or your own notebook (scope agent). mode append adds to the end of a file (creating it); mode " +
-  "replace rewrites a whole file and needs expectedVersion, the version you read. Keep it short, durable and in plain " +
-  "Markdown. For team, project, department or organization memory use ocw_memory_propose instead. Never store " +
+  "replace rewrites a whole file and needs expectedVersion, the version you read. Use it on your own initiative to " +
+  "record decisions, outcomes and corrections as they happen, and to fix notes that are out of date. Keep it short, " +
+  "durable and in plain Markdown. For team, project, department or organization memory use ocw_memory_propose instead. Never store " +
   "secrets, passwords or keys.";
 
 const PROPOSE_DESCRIPTION =
   "Propose a change to shared memory (a team, project, department or organization scope, or any scope you may not " +
   "write directly). A person always reviews and approves it before the workspace saves it; nothing changes until then. " +
   "op create makes a new file, replace rewrites a file (give baseVersion, the version you read), append adds to the " +
-  "end. Add a short reason for the approver. Never include secrets, passwords or keys.";
+  "end. Propose on your own initiative when a shared decision or lasting fact is confirmed. Add a short reason for the " +
+  "approver. Never include secrets, passwords or keys.";
 
 const READ_DESCRIPTION =
   "Read one memory file. Memory is Markdown files kept by the workspace, per scope: your private memory with the " +

@@ -166,6 +166,7 @@ Recent decisions affecting current work:
 | 261221-m6u | Desktop app does every member action the web does (generic installed pass-through, ADR-0116); connector sign-in completes in the desktop via loopback release | 2026-12-21 | 3db896349 | [261221-m6u-unify-desktop-and-web-actions-generic-in](./quick/261221-m6u-unify-desktop-and-web-actions-generic-in/) |
 | 261224-q27 | Inline personal message review and source-bound data widgets | 2026-12-24 | (local) | [261224-q27-personal-chat-widgets](./quick/261224-q27-personal-chat-widgets/) |
 | 261225-0xj | Composable widgets, editable drafts and capability-aware agent memory | 2026-12-25 | (local) | [261225-0xj-composable-widgets-and-agent-memory](./quick/261225-0xj-composable-widgets-and-agent-memory/) |
+| 261225-pam | Agents save memory without being asked, by the ocw-memory system skill (ADR-0125) | 2026-12-25 | (local) | [261225-pam-proactive-agent-memory](./quick/261225-pam-proactive-agent-memory/) |
 
 ### Roadmap Evolution
 

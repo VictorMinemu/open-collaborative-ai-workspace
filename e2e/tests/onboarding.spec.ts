@@ -606,12 +606,12 @@ test.describe("the interview", () => {
 
       // ---- (e) "/" lists both commands, profile first
       // 07.27 (D-31, D-32): the Commands group now ends with `/compact`, followed by a Skills group with the agent's
-      // effective skills (here the built-in `about-ocw` the server lists), so the listbox reads "Commands and skills".
+      // effective skills (here the built-in `about-ocw` and `ocw-memory` the server lists), so the listbox reads "Commands and skills".
       const box = await draft(page, "/");
       const menu = page.getByTestId("slash-menu");
       await expect(menu).toBeVisible();
       const rows = menu.getByTestId("slash-option");
-      await expect(rows).toHaveCount(4);
+      await expect(rows).toHaveCount(5);
       await expect(menu).toHaveAccessibleName("Commands and skills");
       await expect(rows.nth(0)).toHaveAttribute("data-command", "profile");
       await expect(rows.nth(1)).toHaveAttribute("data-command", "import");
@@ -619,6 +619,7 @@ test.describe("the interview", () => {
       await expect(rows.nth(2)).toContainText("/compact");
       await expect(rows.nth(3)).toHaveAttribute("data-command", "skill");
       await expect(rows.nth(3)).toContainText("/about-ocw");
+      await expect(rows.nth(4)).toContainText("/ocw-memory");
       await expect(menu.locator('[data-testid="slash-option"][data-command="profile"]')).toContainText(
         "Set up my profile",
       );
@@ -759,15 +760,16 @@ test.describe("the interview", () => {
       await expect(box).toBeVisible(WAIT);
       await box.click();
       await box.fill("/");
-      // 07.27 (D-31, D-32): a team-bot DM's menu holds `/compact` and that bot's skills (the built-in `about-ocw`),
+      // 07.27 (D-31, D-32): a team-bot DM's menu holds `/compact` and that bot's skills (the built-in ones),
       // never the owner's `/profile` or `/import`; "/perfil" matches no row, so it closes and sends as a message.
       const finMenu = anaPage.page.getByTestId("slash-menu");
       const finRows = finMenu.getByTestId("slash-option");
-      await expect(finRows).toHaveCount(2, WAIT);
+      await expect(finRows).toHaveCount(3, WAIT);
       await expect(finMenu).toHaveAccessibleName("Commands and skills");
       await expect(finRows.nth(0)).toHaveAttribute("data-command", "compact");
       await expect(finRows.nth(1)).toHaveAttribute("data-command", "skill");
       await expect(finRows.nth(1)).toContainText("/about-ocw");
+      await expect(finRows.nth(2)).toContainText("/ocw-memory");
       await expect(finMenu.locator('[data-command="profile"], [data-command="import"]')).toHaveCount(0);
       await box.fill("/perfil");
       await expect(anaPage.page.getByTestId("slash-menu")).toHaveCount(0);
