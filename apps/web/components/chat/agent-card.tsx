@@ -1027,7 +1027,8 @@ const isBlock = (value: string) => value.includes("\n") || value.length > 160;
 const HIDDEN_MARKER = /⟨U\+[0-9A-F]{4,6}⟩/;
 
 /**
- * A field list of an action card: label-left from 26rem, label over value below; values 14/400 through
+ * Short argument pairs share a line when they fit. Action details keep their aligned columns.
+ * Labels sit above values below 26rem. Values use 14/400 through
  * `UntrustedText`, block values clamped to 6 lines with Show more (display only: the full value is in the card).
  */
 export function ToolFieldList({
@@ -1049,7 +1050,9 @@ export function ToolFieldList({
   return (
     <dl
       className={cn(
-        "grid min-w-0 gap-y-2.5 @[26rem]:gap-y-1.5",
+        section === "value"
+          ? "flex min-w-0 flex-wrap items-start gap-x-6 gap-y-1.5"
+          : "grid min-w-0 gap-y-2.5 @[26rem]:gap-y-1.5",
         inline && "@[26rem]:grid-cols-2 @[26rem]:gap-x-4",
       )}
     >
@@ -1063,13 +1066,15 @@ export function ToolFieldList({
             // biome-ignore lint/suspicious/noArrayIndexKey: fields have no id and are replaced as a whole
             key={`${i}:${f.label}`}
             className={cn(
-              "grid min-w-0 gap-y-0.5 @[26rem]:gap-x-3",
-              inline
-                ? "@[26rem]:grid-cols-[auto_minmax(0,1fr)]"
-                : "@[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]",
+              "min-w-0 gap-y-0.5",
+              section === "value" && !block
+                ? "flex max-w-full flex-col gap-x-2 @[26rem]:flex-row @[26rem]:flex-wrap @[26rem]:items-baseline"
+                : inline
+                  ? "grid @[26rem]:gap-x-3 @[26rem]:grid-cols-[auto_minmax(0,1fr)]"
+                  : "grid basis-full @[26rem]:gap-x-3 @[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]",
             )}
           >
-            <dt className="break-words pt-px text-muted-foreground text-xs leading-5">{f.label}</dt>
+            <dt className="min-w-0 wrap-anywhere pt-px text-muted-foreground text-xs leading-5">{f.label}</dt>
             <dd
               data-testid={`agent-card-${section}-field-${keyOf(f.label)}`}
               className={cn(

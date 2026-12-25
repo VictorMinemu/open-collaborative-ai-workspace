@@ -12,6 +12,9 @@ import { Button } from "@/components/ui/button";
 import { approvalDetailOptions } from "@/lib/approval-queries";
 import { decideCard, refreshCard } from "@/lib/card-queries";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
+import { cn } from "@/lib/utils";
+
+const recipient = /^(to|recipient email|recipients)$/i;
 
 export function privateMail(card: AgentCard, viewer: string | null, conversationId?: string) {
   const link = card.approval;
@@ -37,7 +40,7 @@ export function privateMail(card: AgentCard, viewer: string | null, conversation
   if (
     fields.filter((f) => /^subject$/i.test(f.label)).length !== 1 ||
     fields.filter((f) => /^(body|text|message)$/i.test(f.label)).length !== 1 ||
-    !fields.some((f) => /^(to|recipient email|recipients)$/i.test(f.label))
+    !fields.some((f) => recipient.test(f.label))
   )
     return null;
   const editable =
@@ -53,7 +56,7 @@ export type MailPreview = NonNullable<ReturnType<typeof privateMail>>;
 /** Display every exact field in server order, including copies, attachments, account and destination. */
 export function MailFields({ fields, editing }: { fields: AgentCard["fields"]; editing?: boolean }) {
   return (
-    <dl data-testid="mail-preview" className="grid min-w-0 gap-2.5">
+    <dl data-testid="mail-preview" className="flex min-w-0 flex-wrap items-start gap-x-6 gap-y-1">
       {fields.map((field, index) => {
         const subject = /^subject$/i.test(field.label);
         const body = /^(body|text|message)$/i.test(field.label);
@@ -63,7 +66,13 @@ export function MailFields({ fields, editing }: { fields: AgentCard["fields"]; e
           <div
             // biome-ignore lint/suspicious/noArrayIndexKey: the server returns an ordered snapshot without field IDs.
             key={index}
-            className={subject || body ? "grid min-w-0" : "flex min-w-0 flex-wrap items-baseline gap-x-2"}
+            className={cn(
+              "min-w-0 max-w-full",
+              subject || body ? "grid basis-full" : "flex flex-wrap items-baseline gap-x-2",
+              (copy || recipient.test(field.label) || field.value.includes("\n")) && "basis-full",
+              subject && "mt-1.5",
+              body && "my-1.5",
+            )}
           >
             <dt
               className={
@@ -77,9 +86,11 @@ export function MailFields({ fields, editing }: { fields: AgentCard["fields"]; e
               {field.label}
             </dt>
             <dd
-              className={
-                subject ? "text-[15px] font-semibold tracking-tight" : "min-w-0 text-sm leading-relaxed"
-              }
+              className={cn(
+                "min-w-0 text-sm",
+                subject && "text-[15px] font-semibold tracking-tight",
+                body && "leading-relaxed",
+              )}
             >
               <UntrustedText text={field.value} />
             </dd>

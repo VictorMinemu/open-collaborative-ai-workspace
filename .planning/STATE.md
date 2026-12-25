@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 milestone: v1.0
 status: executing
 stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-last_updated: "2026-12-24T19:12:14+00:00"
-state_head: 34a8fa2bf75b3194ba9869cf528da7e70bdf43a3
+last_updated: "2026-12-25T21:56:14.614Z"
+state_head: 6c642426a070602e008c82188663584ed96c8df7
 progress:
   total_phases: 89
   completed_phases: 21
@@ -169,6 +169,7 @@ Recent decisions affecting current work:
 | 261225-pam | Agents save memory without being asked, by the ocw-memory system skill (ADR-0126) | 2026-12-25 | (local) | [261225-pam-proactive-agent-memory](./quick/261225-pam-proactive-agent-memory/) |
 | 261225-wzp | Work Zone lists and the open session stay on screen while a device or the connection drops | 2026-12-25 | (PR) | [261225-wzp-keep-work-zone-lists-on-screen](./quick/261225-wzp-keep-work-zone-lists-on-screen/) |
 | 261225-shf | Personal projects on my computers (ADR-0106) can be shared with people and teams, one folder at a time (ADR-0127) | 2026-12-25 | (PR) | [261225-shf-share-personal-projects](./quick/261225-shf-share-personal-projects/) |
+| 261225-nfi | Compact short fields in mail previews and tool cards | 2026-12-25 | (local) | [261225-nfi-compact-short-fields-in-chat-widgets](./quick/261225-nfi-compact-short-fields-in-chat-widgets/) |
 
 ### Roadmap Evolution
 

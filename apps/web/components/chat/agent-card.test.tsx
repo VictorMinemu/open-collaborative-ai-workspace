@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
-import { AgentCardView, cardExpiresIn } from "./agent-card";
+import { AgentCardView, cardExpiresIn, ToolFieldList } from "./agent-card";
+import { MailFields } from "./private-mail";
 import { researchStopMutation, TaskStopButton } from "./task-card";
 
 /**
@@ -2167,6 +2168,34 @@ describe("private mail approval", () => {
     { label: "Subject", value: "Delivery date" },
     { label: "Body", value: "Hello Laura,\nWe will send the proposal on Friday." },
   ];
+  it("wraps short fields as intact pairs and reserves a row for each multiline value", () => {
+    const options = [
+      { label: "Is html", value: "false" },
+      { label: "Save to sent items", value: "true" },
+      { label: "To name", value: "Nacho" },
+    ];
+    const values = [...fields.slice(2), ...options];
+    for (const list of [
+      <MailFields key="mail" fields={values} />,
+      <ToolFieldList key="tool" fields={values} section="value" />,
+    ]) {
+      const html = renderToStaticMarkup(list);
+      expect(html).toMatch(/<dl[^>]*class="[^"]*flex-wrap/);
+      const pairs = [...html.matchAll(/<div class="([^"]*)"><dt[^>]*>([^<]*)<\/dt><dd[^>]*>(.*?)<\/dd>/gs)];
+      expect(pairs.map(([, , label]) => label)).toEqual(values.map((field) => field.label));
+      for (const [, layout, label, content] of pairs) {
+        if (label === "Body") expect(layout).toContain("basis-full");
+        const option = options.find((field) => field.label === label);
+        if (option) {
+          expect(layout).not.toContain("basis-full");
+          expect(content).toContain(option.value);
+        }
+      }
+    }
+    const editing = renderToStaticMarkup(<MailFields fields={values} editing />);
+    expect(editing).not.toMatch(/Delivery date|Hello Laura/);
+    for (const field of options) expect(editing).toContain(field.value);
+  });
   it("keeps every field, provenance, review, and explicit approval alongside the editor", () => {
     const out = render(toolCard({ fields }), "Review mail", viewer);
     expect(out).toContain('data-testid="mail-preview"');
