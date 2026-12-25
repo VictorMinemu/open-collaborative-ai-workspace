@@ -722,7 +722,7 @@ export function useLiveSession(id: string) {
       if (!current.viewer || current.login !== scope.login) return;
       resync.current = { id, login: current.login, resume };
       dispatch({ kind: "clear-private" });
-      resetSessionRights(qc, id, "refresh");
+      resetSessionRights(qc, id, "refresh", "reconnected");
     },
     {
       presence: true,

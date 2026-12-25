@@ -591,6 +591,13 @@ function LoadedSession({
     scope.current() &&
     !query.data?.rightsPending &&
     !state.rightsPending;
+  // Writing goes on through an interruption with the last confirmed rights: the message waits in this browser and the
+  // API decides when it arrives. Every other action waits for the new read.
+  const interrupted = !rightsReady && query.data?.interrupted === true;
+  const writes = `${canPrompt}:${canQueue}`;
+  const [confirmed, setConfirmed] = useState({ writes: "", canPrompt: false, canQueue: false });
+  if (rightsReady && confirmed.writes !== writes) setConfirmed({ writes, canPrompt, canQueue });
+  const write = interrupted ? confirmed : { canPrompt, canQueue };
   const usage = rightsReady ? query.data?.sessionUsage : undefined;
   const people = useSessionPeople(state.session, state.prompts, viewerId, rightsReady);
   const showCheckout = isCheckoutSession(session, {
@@ -945,10 +952,11 @@ function LoadedSession({
                     rightsReady && !queueChecking && !query.isFetching && canPrompt,
                   )}
                   checkingRights={!rightsReady}
+                  interrupted={interrupted}
                   canConfigure={online && viewerCan.includes("work_session.configure")}
-                  canPrompt={canPrompt}
+                  canPrompt={write.canPrompt}
                   target={target}
-                  canQueue={canQueue}
+                  canQueue={write.canQueue}
                   canSteer={canSteer}
                   canReplace={canInterrupt && canQueue && viewerCan.includes("work_session.reorder_queue")}
                   apiRef={composer}

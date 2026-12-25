@@ -85,11 +85,45 @@ test("a device or the connection dropping never blanks the Work Zone", async ({ 
     await context.setOffline(true);
     await page.waitForTimeout(3000);
     await expect.soft(composer).toHaveValue("A note I have not sent");
+    // Writing goes on: a message sent now waits in view, another can be edited, and each is queued once on return.
+    await page.getByTestId("send-prompt").click();
+    await expect(composer).toHaveValue("");
+    await composer.fill("Second message");
+    await composer.press("Enter");
+    const held = page.getByTestId("held-prompt");
+    await expect(held).toHaveCount(2);
+    await expect(held.first()).toContainText("Waiting for the connection");
     await shot(page, `steady-${tag}-session-connection-lost`);
+    await held.last().getByRole("button", { name: "Edit message" }).click();
+    await expect(composer).toHaveValue("Second message");
     await Promise.all([listRead(page), context.setOffline(false)]);
+    await expect(held).toHaveCount(0, { timeout: 30_000 });
+    await expect
+      .poll(async () => {
+        const detail = (await (await api.get(`/api/v1/work-sessions/${id}`)).json()) as {
+          prompts: { body: string }[];
+        };
+        return detail.prompts.map((p) => p.body);
+      })
+      .toEqual(["A note I have not sent"]);
+    await expect(composer).toHaveValue("Second message");
+    await composer.fill("A note I have not sent");
     await Promise.all([listRead(page), device.shutdown()]);
     await expect.soft(composer).toHaveValue("A note I have not sent");
     expect.soft(await session(), "the open session").toEqual([]);
+
+    // An open transcript stays through an interruption and a device update.
+    if (tag === "mobile") await page.getByTestId("mobile-nav-trigger").click();
+    await page.getByTestId("work-history-open").click();
+    await page.getByTestId("work-history-query").fill(title);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.getByTestId("work-history-hit").first().click();
+    const transcript = await watch(page, '[data-testid="event-stream"]', "Session history");
+    await context.setOffline(true);
+    await page.waitForTimeout(3000);
+    await Promise.all([listRead(page), context.setOffline(false)]);
+    await Promise.all([listRead(page), device.restart()]);
+    expect.soft(await transcript(), "the open transcript").toEqual([]);
   } finally {
     await context.close();
     if (id) await api.post(`/api/v1/work-sessions/${id}/archive`, { data: {} });

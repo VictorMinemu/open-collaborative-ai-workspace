@@ -8,7 +8,7 @@ import {
   type WorkSessionDiff,
   type WorkSessionList,
 } from "@ocw/contracts";
-import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "./api";
 import { handOverFirstPrompt, takeFirstPromptDraft } from "./first-prompt-draft";
@@ -1568,6 +1568,59 @@ describe("device projections and live session access", () => {
         expect(view.shown()).toMatchObject({ attention: row.attention, pendingApprovals: 1, viewerCan: [] });
       } finally {
         for (const f of off) f();
+        view.stop();
+      }
+    });
+
+    it("an interruption keeps the transcript and says that no right was lost, until access really changes", async () => {
+      const view = mount();
+      const transcript = [...wzKeys.history, currentCheckoutViewer(view.qc), A];
+      const search = [...wzKeys.history, currentCheckoutViewer(view.qc), "search"];
+      const detail = {
+        session: row,
+        prompts: [],
+        approvals: [],
+        events: [],
+        viewerCan: ["work_session.prompt"],
+      };
+      const read = () =>
+        view.qc.getQueryData<{ interrupted?: true; rightsPending?: true }>(wzKeys.session(A));
+      const off = new QueryObserver(view.qc, {
+        queryKey: wzKeys.session(A),
+        queryFn: async () => detail,
+        staleTime: Infinity,
+        initialData: detail,
+      }).subscribe(() => {});
+      const open = [transcript, search].map((queryKey) =>
+        new QueryObserver(view.qc, { queryKey, queryFn: skipToken }).subscribe(() => {}),
+      );
+      view.qc.setQueryData(transcript, { items: ["read"] });
+      view.qc.setQueryData(search, { items: ["found"] });
+      get.mockResolvedValue(list(row));
+      try {
+        const down = syncWorkSessionConnection(view.qc, "reconnecting", false);
+        expect(read()).toMatchObject({ rightsPending: true, interrupted: true });
+        await onWorkRightsFrame(
+          view.qc,
+          currentCheckoutViewer(view.qc),
+          { op: "ev", type: EventTypes.workSessionUpdated, topic: "user:member", seq: 1, data: row },
+          () => {},
+        );
+        syncWorkSessionConnection(view.qc, "open", down);
+        expect(view.qc.getQueryData(transcript)).toEqual({ items: ["read"] });
+        expect(view.qc.getQueryData(search)).toEqual({ items: ["found"] });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(read()?.interrupted).toBeUndefined();
+        // An access change is not an interruption, not even when the connection fails before it is settled.
+        onWorkZoneOrgFrame(view.qc, "member", frame(EventTypes.permissionRulesUpdated));
+        expect(view.qc.getQueryData(transcript)).toBeUndefined();
+        resetSessionRights(view.qc, A, "refresh");
+        syncWorkSessionConnection(view.qc, "reconnecting", false);
+        expect(read()).toMatchObject({ rightsPending: true });
+        expect(read()?.interrupted).toBeUndefined();
+      } finally {
+        off();
+        for (const f of open) f();
         view.stop();
       }
     });

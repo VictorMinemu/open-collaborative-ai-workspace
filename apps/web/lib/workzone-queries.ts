@@ -62,6 +62,7 @@ import type { TranscriptRead } from "./live-answers";
 import { queryKeys, signedInMe, useMe } from "./queries";
 import { useRealtimeStatus, useTopic } from "./realtime";
 import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
+import { clearHeldPrompts, undelivered } from "./work-outbox";
 import { needsWorkNotice, WORK_DENIED } from "./work-session-rights";
 
 export const wzKeys = {
@@ -541,6 +542,8 @@ type SessionRead = TranscriptRead & {
   checkoutReader?: { viewer: string; owner: string };
   /** UI intent only. The matching detail must grant access before displaying any changes. */
   checkingChanges?: true;
+  /** Only the connection failed: nothing says that this viewer lost any right. */
+  interrupted?: true;
 };
 
 export function checkoutViewer(me: MeResponse | null) {
@@ -630,6 +633,7 @@ function sessionAccess(qc: QueryClient) {
     pendingNotices.delete(qc);
     deciding.delete(qc);
     useFirstPromptDraft.setState({ drafts: {} });
+    if (viewer) clearHeldPrompts();
     clearSessionMutations(qc);
     for (const query of cache.getAll()) {
       const [area, kind] = query.queryKey;
@@ -790,7 +794,8 @@ function useHistoryResult<T>(id?: string) {
     viewer,
     pending: result.isFetching,
     error: result.isError,
-    data: result.isError ? undefined : result.data,
+    // A page that never arrived does not take away the ones on screen. A refusal does.
+    data: result.isError && !undelivered(result.error) ? undefined : result.data,
   };
 }
 
@@ -1143,7 +1148,7 @@ export function activeTurn(prompts: readonly WorkPrompt[]): ActiveTurn | undefin
     : undefined;
 }
 
-type PromptIntent = CreatePromptRequest & { operationId: string };
+export type PromptIntent = CreatePromptRequest & { operationId: string };
 /** An uncertain response may be retried, but never against a successor turn or a newer revision. */
 export function preparePrompt(
   input: Omit<CreatePromptRequest, "operationId">,
@@ -1787,15 +1792,19 @@ export function resetSessionRights(
   read: "normal" | "reconnected" | "offline" | "refused" | "failed" = "normal",
 ) {
   const rereads = read === "normal" || read === "reconnected";
+  // The connection says nothing about this viewer's access: its row keeps its place in the sidebar, and an open
+  // transcript stays. A refused read of the session clears both.
+  const connection = read === "offline" || read === "reconnected" || read === "failed";
   retireScope(sessionAccess(qc), id, read === "refused" ? "viewer" : mode);
-  clearHistory(qc, id);
+  if (!connection) clearHistory(qc, id);
   clearSessionMutations(qc, id);
-  if (mode === "removed") takeFirstPromptDraft(id);
+  if (mode === "removed") {
+    takeFirstPromptDraft(id);
+    clearHeldPrompts(id);
+  }
   const notices = pendingNotices.get(qc);
   if (notices) for (const item of notices) if (item.id === id) notices.delete(item);
   resetDiffViews(qc, id, mode === "removed" ? "removed" : "clear");
-  // The connection says nothing about this viewer's access, so its row keeps its place in the sidebar.
-  const connection = read === "offline" || read === "reconnected" || read === "failed";
   clearSessionListRow(qc, id, connection ? "offline" : mode);
   for (const queryKey of [wzKeys.session(id), ...sessionDependents(id)]) {
     for (const query of qc.getQueryCache().findAll({ queryKey })) {
@@ -1827,6 +1836,8 @@ export function resetSessionRights(
           const pending: SessionRead = {
             ...rest,
             rightsPending: true,
+            // An access change that is still unconfirmed outlives the connection.
+            interrupted: connection && (!cached.rightsPending || cached.interrupted) ? true : undefined,
             checkingChanges: rereads ? true : undefined,
             earlierPrefixes: undefined,
             assistantPrefixes: undefined,
@@ -1877,7 +1888,7 @@ export async function onWorkRightsFrame(
   if (frame.type === EventTypes.workSessionUpdated) {
     const session = WorkSession.safeParse(frame.data);
     if (session.success) {
-      clearHistory(qc, session.data.id);
+      // The API sends a session only to the people who may read it, so an open transcript stays.
       discardClosedViews(qc, session.data.id);
       resetCheckoutViews(qc, session.data.id, "refresh", session.data);
     }
@@ -1915,7 +1926,7 @@ export async function onWorkRightsFrame(
 }
 
 function resetOpenSessions(qc: QueryClient, read: "normal" | "reconnected" | "offline") {
-  clearHistory(qc);
+  if (read === "normal") clearHistory(qc);
   discardClosedViews(qc);
   resetDiffViews(qc);
   for (const query of qc.getQueryCache().findAll({ queryKey: ["wz", "session"] })) {
@@ -2006,7 +2017,10 @@ export function useWorkZoneOrgSync() {
   const refresh = (revoked: boolean) => {
     if (!viewer || viewer !== currentCheckoutViewer(qc)) return;
     resetOpenSessions(qc, revoked ? "normal" : "reconnected");
-    if (!revoked) withdrawRowActions(qc);
+    if (!revoked) {
+      clearHistory(qc, "search");
+      withdrawRowActions(qc);
+    }
     refreshWorkLists(qc, revoked);
     void qc.invalidateQueries({ queryKey: wzKeys.projects });
   };
