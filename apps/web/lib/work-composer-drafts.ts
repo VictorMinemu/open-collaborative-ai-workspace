@@ -77,7 +77,8 @@ function prune(drafts: Map<string, ComposerDraft>, now: number): Map<string, Com
   return new Map(kept);
 }
 
-function persistable(text: string): boolean {
+/** A text holding a secret or too long stays out of browser storage. */
+export function persistable(text: string): boolean {
   return text.length <= DRAFT_MAX_CHARS && checkChatIntent(text);
 }
 

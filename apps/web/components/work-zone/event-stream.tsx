@@ -489,7 +489,13 @@ function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose
           Back to latest
         </Button>
       </div>
-      {error ? <p role="alert">This match is no longer available. Search again.</p> : null}
+      {error ? (
+        <p role="alert">
+          {data
+            ? "More events could not be loaded. Try again."
+            : "This match is no longer available. Search again."}
+        </p>
+      ) : null}
       {data?.before ? (
         <Button
           variant="outline"

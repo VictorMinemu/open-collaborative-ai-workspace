@@ -8,8 +8,8 @@ import {
   type WorkSessionDiff,
   type WorkSessionList,
 } from "@ocw/contracts";
-import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MutationObserver, QueryClient, QueryObserver, skipToken } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api } from "./api";
 import { handOverFirstPrompt, takeFirstPromptDraft } from "./first-prompt-draft";
 import { queryKeys } from "./queries";
@@ -47,6 +47,7 @@ import {
   syncWorkSessionConnection,
   workSessionOptions,
   workSessionScope,
+  workSessionsOptions,
   wzKeys,
 } from "./workzone-queries";
 
@@ -1452,7 +1453,7 @@ describe("device projections and live session access", () => {
           onWorkZoneOrgFrame(qc, "member", frame);
           onWorkProjectFrame(qc, frame);
         }
-        expect(qc.getQueryData(devices)).toBeUndefined();
+        expect(qc.getQueryData(devices)).toEqual(cached);
         await vi.advanceTimersByTimeAsync(4);
       }
       await vi.advanceTimersByTimeAsync(100);
@@ -1463,6 +1464,235 @@ describe("device projections and live session access", () => {
       qc.clear();
       vi.useRealTimers();
     }
+  });
+  describe("lists stay on screen (a device or the connection drops)", () => {
+    const devices = deviceListKey("org", "member", "login");
+    const row = session(A, "2026-12-25T10:00:00.000Z", {
+      viewerCan: ["work_session.read"],
+      canRename: true,
+      canArchive: true,
+      pendingApprovals: 1,
+      attention: { approval: true, lastTurnEndedAt: null },
+    });
+    const frame = (type: string, seq = 1) =>
+      ({ op: "ev", type, topic: "org:org", seq, data: { userId: "member" } }) as const;
+    const get = vi.mocked(api.get);
+    function mount() {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      qc.setQueryData(queryKeys.me, {
+        organization: { id: "org" },
+        user: { id: "member" },
+        sessionId: "login",
+      });
+      qc.setQueryData(wzKeys.sessions, list(row));
+      qc.setQueryData(devices, cached);
+      const sessions = new QueryObserver<WorkSessionList>(qc, {
+        ...workSessionsOptions(qc),
+        staleTime: Infinity,
+      });
+      const deviceRead = vi.fn(async () => cached);
+      const off = [
+        sessions.subscribe(() => {}),
+        new QueryObserver(qc, { queryKey: devices, queryFn: deviceRead, staleTime: Infinity }).subscribe(
+          () => {},
+        ),
+      ];
+      return {
+        qc,
+        deviceRead,
+        shown: () => sessions.getCurrentResult().data?.sessions[0],
+        result: () => sessions.getCurrentResult(),
+        stop() {
+          for (const f of off) f();
+          qc.clear();
+        },
+      };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
+      get.mockReset();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a device going offline changes nothing on screen until the new lists arrive", async () => {
+      const view = mount();
+      get.mockResolvedValue(list({ ...row, deviceOnline: false }));
+      try {
+        onWorkZoneOrgFrame(view.qc, "member", frame(EventTypes.deviceUpdated));
+        expect(view.shown()).toEqual(row);
+        expect(view.qc.getQueryData(devices)).toEqual(cached);
+        // The device's sessions report their own change in the same burst. That patch must not replace the read.
+        view.qc.setQueryData<WorkSessionList>(wzKeys.sessions, (old) =>
+          applySessionFrame(old, updated({ ...row, updatedAt: "2026-12-25T10:00:01.000Z" })),
+        );
+        await vi.advanceTimersByTimeAsync(500);
+        expect(get).toHaveBeenCalledOnce();
+        expect(view.deviceRead).toHaveBeenCalledOnce();
+        expect(view.shown()?.deviceOnline).toBe(false);
+      } finally {
+        view.stop();
+      }
+    });
+
+    it("the open session keeps its content, rights and changes when a device goes offline", async () => {
+      const view = mount();
+      const detail = {
+        session: { ...row, branch: "main", diffStat: { files: 1, additions: 1, deletions: 0 } },
+        prompts: [],
+        approvals: [],
+        events: [],
+        lastSeq: 4,
+        viewerCan: ["work_session.read", "work_session.diff_view"],
+      } as WorkSessionDetail;
+      const read = vi.fn(async () => detail);
+      const patch = diffOptions(view.qc, A, true).queryKey;
+      view.qc.setQueryData(wzKeys.session(A), detail);
+      view.qc.setQueryData(patch, { patch: "diff" });
+      const off = [
+        new QueryObserver(view.qc, { queryKey: wzKeys.session(A), queryFn: read, staleTime: Infinity }),
+        new QueryObserver(view.qc, { ...diffOptions(view.qc, A, true), staleTime: Infinity }),
+      ].map((o) => o.subscribe(() => {}));
+      get.mockResolvedValue(list(row));
+      try {
+        onWorkZoneOrgFrame(view.qc, "member", frame(EventTypes.deviceUpdated));
+        expect(view.qc.getQueryData(wzKeys.session(A))).toEqual(detail);
+        expect(view.qc.getQueryData(patch)).toEqual({ patch: "diff" });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(read).toHaveBeenCalledOnce();
+        // Nor does its row leave "Needs you" while the connection is down or coming back.
+        const down = syncWorkSessionConnection(view.qc, "reconnecting", false);
+        expect(view.shown()).toMatchObject({ attention: row.attention, pendingApprovals: 1, viewerCan: [] });
+        syncWorkSessionConnection(view.qc, "open", down);
+        expect(view.shown()).toMatchObject({ attention: row.attention, pendingApprovals: 1, viewerCan: [] });
+      } finally {
+        for (const f of off) f();
+        view.stop();
+      }
+    });
+
+    it("an interruption keeps the transcript and says that no right was lost, until access really changes", async () => {
+      const view = mount();
+      const transcript = [...wzKeys.history, currentCheckoutViewer(view.qc), A];
+      const search = [...wzKeys.history, currentCheckoutViewer(view.qc), "search"];
+      const detail = {
+        session: row,
+        prompts: [],
+        approvals: [],
+        events: [],
+        viewerCan: ["work_session.prompt"],
+      };
+      const read = () =>
+        view.qc.getQueryData<{ interrupted?: true; rightsPending?: true }>(wzKeys.session(A));
+      const off = new QueryObserver(view.qc, {
+        queryKey: wzKeys.session(A),
+        queryFn: async () => detail,
+        staleTime: Infinity,
+        initialData: detail,
+      }).subscribe(() => {});
+      const open = [transcript, search].map((queryKey) =>
+        new QueryObserver(view.qc, { queryKey, queryFn: skipToken }).subscribe(() => {}),
+      );
+      view.qc.setQueryData(transcript, { items: ["read"] });
+      view.qc.setQueryData(search, { items: ["found"] });
+      get.mockResolvedValue(list(row));
+      try {
+        const down = syncWorkSessionConnection(view.qc, "reconnecting", false);
+        expect(read()).toMatchObject({ rightsPending: true, interrupted: true });
+        await onWorkRightsFrame(
+          view.qc,
+          currentCheckoutViewer(view.qc),
+          { op: "ev", type: EventTypes.workSessionUpdated, topic: "user:member", seq: 1, data: row },
+          () => {},
+        );
+        syncWorkSessionConnection(view.qc, "open", down);
+        expect(view.qc.getQueryData(transcript)).toEqual({ items: ["read"] });
+        expect(view.qc.getQueryData(search)).toEqual({ items: ["found"] });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(read()?.interrupted).toBeUndefined();
+        // An access change is not an interruption, not even when the connection fails before it is settled.
+        onWorkZoneOrgFrame(view.qc, "member", frame(EventTypes.permissionRulesUpdated));
+        expect(view.qc.getQueryData(transcript)).toBeUndefined();
+        resetSessionRights(view.qc, A, "refresh");
+        syncWorkSessionConnection(view.qc, "reconnecting", false);
+        expect(read()).toMatchObject({ rightsPending: true });
+        expect(read()?.interrupted).toBeUndefined();
+      } finally {
+        off();
+        for (const f of open) f();
+        view.stop();
+      }
+    });
+
+    it("a failed refresh after a device update keeps the last list", async () => {
+      const view = mount();
+      get.mockRejectedValue(new ApiRequestError(503, "unavailable", "Try again"));
+      try {
+        onWorkZoneOrgFrame(view.qc, "member", frame(EventTypes.deviceUpdated));
+        await vi.advanceTimersByTimeAsync(500);
+        expect(get).toHaveBeenCalledOnce();
+        expect(view.shown()).toEqual(row);
+      } finally {
+        view.stop();
+      }
+    });
+
+    it.each(["closed", "reconnecting"] as const)(
+      "%s keeps every row in place without its actions, then restores them",
+      async (status) => {
+        const view = mount();
+        get.mockResolvedValue(list(row));
+        try {
+          const down = syncWorkSessionConnection(view.qc, status, false);
+          expect(view.shown()).toEqual({ ...row, viewerCan: [], canRename: false, canArchive: false });
+          expect(view.qc.getQueryData(devices)).toEqual(cached);
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(get).not.toHaveBeenCalled();
+          syncWorkSessionConnection(view.qc, "open", down);
+          expect(view.shown()).toBeDefined();
+          await vi.advanceTimersByTimeAsync(500);
+          expect(view.shown()).toEqual(row);
+        } finally {
+          view.stop();
+        }
+      },
+    );
+
+    it.each([
+      EventTypes.permissionRulesUpdated,
+      EventTypes.unitsUpdated,
+      EventTypes.workProjectUpdated,
+      EventTypes.memberUpdated,
+    ])("%s withdraws the actions at once and drops a row the new read omits", async (type) => {
+      const view = mount();
+      get.mockResolvedValue(list());
+      try {
+        onWorkZoneOrgFrame(view.qc, "member", frame(type));
+        expect(view.shown()).toMatchObject({ id: A, viewerCan: [], canRename: false, canArchive: false });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(view.result().data).toEqual(list());
+      } finally {
+        view.stop();
+      }
+    });
+
+    it("an access change whose replacement read fails clears the list, and a refusal always does", async () => {
+      for (const [type, status] of [
+        [EventTypes.permissionRulesUpdated, 503],
+        [EventTypes.deviceUpdated, 403],
+      ] as const) {
+        const view = mount();
+        get.mockRejectedValue(new ApiRequestError(status, "failed", "Failed"));
+        try {
+          onWorkZoneOrgFrame(view.qc, "member", frame(type));
+          await vi.advanceTimersByTimeAsync(500);
+          expect(view.result()).toMatchObject({ isError: true, data: undefined });
+        } finally {
+          view.stop();
+        }
+      }
+    });
   });
   it("isolates the device query by workspace, person and sign-in", () => {
     const current = deviceListKey("org", "owner", "login");

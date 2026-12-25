@@ -167,6 +167,7 @@ Recent decisions affecting current work:
 | 261224-q27 | Inline personal message review and source-bound data widgets | 2026-12-24 | (local) | [261224-q27-personal-chat-widgets](./quick/261224-q27-personal-chat-widgets/) |
 | 261225-0xj | Composable widgets, editable drafts and capability-aware agent memory | 2026-12-25 | (local) | [261225-0xj-composable-widgets-and-agent-memory](./quick/261225-0xj-composable-widgets-and-agent-memory/) |
 | 261225-pam | Agents save memory without being asked, by the ocw-memory system skill (ADR-0126) | 2026-12-25 | (local) | [261225-pam-proactive-agent-memory](./quick/261225-pam-proactive-agent-memory/) |
+| 261225-wzp | Work Zone lists and the open session stay on screen while a device or the connection drops | 2026-12-25 | (PR) | [261225-wzp-keep-work-zone-lists-on-screen](./quick/261225-wzp-keep-work-zone-lists-on-screen/) |
 
 ### Roadmap Evolution
 

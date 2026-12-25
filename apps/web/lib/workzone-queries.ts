@@ -62,6 +62,7 @@ import type { TranscriptRead } from "./live-answers";
 import { queryKeys, signedInMe, useMe } from "./queries";
 import { useRealtimeStatus, useTopic } from "./realtime";
 import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
+import { clearHeldPrompts, undelivered } from "./work-outbox";
 import { needsWorkNotice, WORK_DENIED } from "./work-session-rights";
 
 export const wzKeys = {
@@ -100,6 +101,31 @@ function sameDeviceViewer(qc: QueryClient, key: ReturnType<typeof deviceKey>) {
   return !!key && !!live && key.every((part, i) => part === live[i]);
 }
 
+const refusedRead = (error: unknown) => [401, 403, 404].some((status) => isApiError(error, status));
+
+// An access change may have shortened these lists. Their rows stay on screen, without actions, only until the
+// replacement read: a device going offline must never look like a page reload, and a lost grant must never linger.
+const unconfirmed = new WeakSet<Query>();
+
+/** Reads a list whose rows may be on screen. A refusal clears them, and so does any failure after an access change. */
+async function readList<T>(
+  qc: QueryClient,
+  queryKey: readonly unknown[],
+  signal: AbortSignal,
+  read: () => Promise<T>,
+): Promise<T> {
+  const query = qc.getQueryCache().find({ queryKey, exact: true });
+  try {
+    const list = await read();
+    if (query && !signal.aborted) unconfirmed.delete(query);
+    return list;
+  } catch (error) {
+    if (query && !signal.aborted && (refusedRead(error) || unconfirmed.has(query)))
+      query.setState({ data: undefined, dataUpdatedAt: 0, status: "pending" });
+    throw error;
+  }
+}
+
 export function useViewerDevices(qc: QueryClient) {
   const me = signedInMe(
     useQuery(
@@ -112,15 +138,17 @@ export function useViewerDevices(qc: QueryClient) {
     ),
   );
   const key = deviceKey(me);
+  const queryKey = key ?? [...wzKeys.devices, "unavailable"];
   return useQuery(
     {
-      queryKey: key ?? [...wzKeys.devices, "unavailable"],
+      queryKey,
       enabled: key !== null,
-      queryFn: async ({ signal }) => {
-        const list = await api.get("/api/v1/devices", { schema: DeviceList, signal });
-        if (signal.aborted || !sameDeviceViewer(qc, key)) throw new Error("Device list unavailable");
-        return list;
-      },
+      queryFn: ({ signal }) =>
+        readList(qc, queryKey, signal, async () => {
+          const list = await api.get("/api/v1/devices", { schema: DeviceList, signal });
+          if (signal.aborted || !sameDeviceViewer(qc, key)) throw new Error("Device list unavailable");
+          return list;
+        }),
       select: (d) => (key ? d.devices : undefined),
       gcTime: 0,
       staleTime: 0,
@@ -174,6 +202,30 @@ export function resetDeviceViews(qc: QueryClient, scope: "all" | "sessions" = "a
     // A replacement sign-in or a new observer must never run the previous read.
     refreshAfterReplay(qc, { queryKey: key, exact: true });
   }
+}
+
+/**
+ * Reads the session and device lists again with the current rows on screen. `confirm`: access may have changed, so the
+ * rows lose their actions now and leave if the read fails.
+ */
+function refreshWorkLists(qc: QueryClient, confirm = false) {
+  const viewer = currentCheckoutViewer(qc);
+  if (confirm) {
+    withdrawRowActions(qc);
+    for (const queryKey of [wzKeys.sessions, wzKeys.devices]) {
+      for (const query of qc.getQueryCache().findAll({ queryKey })) {
+        if (query.isActive()) unconfirmed.add(query);
+        else query.reset();
+      }
+    }
+    resetDeviceViews(qc, "sessions");
+  } else refreshAfterReplay(qc, { queryKey: wzKeys.devices });
+  // A `user:` frame patches this list in the same burst and clears its invalidation. It never replaces the read.
+  refreshAfterReplay(
+    qc,
+    { queryKey: wzKeys.sessions, exact: true },
+    () => viewer === currentCheckoutViewer(qc),
+  );
 }
 
 /** Detail otherwise has infinite freshness. Enter through the regular audited GET once. */
@@ -411,10 +463,19 @@ export function useRevokeDevice() {
 
 // ---- sessions ----
 
+export function workSessionsOptions(qc: QueryClient) {
+  return {
+    queryKey: wzKeys.sessions,
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      readList(qc, wzKeys.sessions, signal, () =>
+        api.get("/api/v1/work-sessions", { schema: WorkSessionList, signal }),
+      ),
+  };
+}
+
 export function useWorkSessions() {
   return useQuery({
-    queryKey: wzKeys.sessions,
-    queryFn: ({ signal }) => api.get("/api/v1/work-sessions", { schema: WorkSessionList, signal }),
+    ...workSessionsOptions(useQueryClient()),
     select: (d) => d.sessions.map(withoutCheckout),
   });
 }
@@ -430,6 +491,20 @@ export function withoutSessionRights(session: WorkSession): WorkSession {
   return { ...safe, viewerCan: [], canRename: false, canArchive: false, pendingApprovals: 0 };
 }
 
+/** The row stays where it is, with nothing to act on. */
+function withoutRowActions(session: WorkSession): WorkSession {
+  return { ...withoutCheckout(session), viewerCan: [], canRename: false, canArchive: false };
+}
+
+function withdrawRowActions(qc: QueryClient) {
+  const queryKey = wzKeys.sessions;
+  void qc.cancelQueries({ queryKey, exact: true });
+  qc.setQueryData<WorkSessionList>(
+    queryKey,
+    (old) => old && { ...old, sessions: old.sessions.map(withoutRowActions) },
+  );
+}
+
 function clearSessionListRow(qc: QueryClient, id: string, mode: "refresh" | "removed" | "diff" | "offline") {
   const key = wzKeys.sessions;
   const query = qc.getQueryCache().find({ queryKey: key, exact: true });
@@ -443,6 +518,7 @@ function clearSessionListRow(qc: QueryClient, id: string, mode: "refresh" | "rem
         sessions: old.sessions.flatMap((item) => {
           if (item.id !== id) return [item];
           if (mode === "removed") return [];
+          if (mode === "offline") return [withoutRowActions(item)];
           if (mode !== "diff") return [withoutSessionRights(item)];
           return [
             {
@@ -466,6 +542,8 @@ type SessionRead = TranscriptRead & {
   checkoutReader?: { viewer: string; owner: string };
   /** UI intent only. The matching detail must grant access before displaying any changes. */
   checkingChanges?: true;
+  /** Only the connection failed: nothing says that this viewer lost any right. */
+  interrupted?: true;
 };
 
 export function checkoutViewer(me: MeResponse | null) {
@@ -555,6 +633,7 @@ function sessionAccess(qc: QueryClient) {
     pendingNotices.delete(qc);
     deciding.delete(qc);
     useFirstPromptDraft.setState({ drafts: {} });
+    if (viewer) clearHeldPrompts();
     clearSessionMutations(qc);
     for (const query of cache.getAll()) {
       const [area, kind] = query.queryKey;
@@ -715,7 +794,8 @@ function useHistoryResult<T>(id?: string) {
     viewer,
     pending: result.isFetching,
     error: result.isError,
-    data: result.isError ? undefined : result.data,
+    // A page that never arrived does not take away the ones on screen. A refusal does.
+    data: result.isError && !undelivered(result.error) ? undefined : result.data,
   };
 }
 
@@ -1068,7 +1148,7 @@ export function activeTurn(prompts: readonly WorkPrompt[]): ActiveTurn | undefin
     : undefined;
 }
 
-type PromptIntent = CreatePromptRequest & { operationId: string };
+export type PromptIntent = CreatePromptRequest & { operationId: string };
 /** An uncertain response may be retried, but never against a successor turn or a newer revision. */
 export function preparePrompt(
   input: Omit<CreatePromptRequest, "operationId">,
@@ -1709,16 +1789,23 @@ export function resetSessionRights(
   qc: QueryClient,
   id: string,
   mode: "refresh" | "removed",
-  read: "normal" | "offline" | "refused" | "failed" = "normal",
+  read: "normal" | "reconnected" | "offline" | "refused" | "failed" = "normal",
 ) {
+  const rereads = read === "normal" || read === "reconnected";
+  // The connection says nothing about this viewer's access: its row keeps its place in the sidebar, and an open
+  // transcript stays. A refused read of the session clears both.
+  const connection = read === "offline" || read === "reconnected" || read === "failed";
   retireScope(sessionAccess(qc), id, read === "refused" ? "viewer" : mode);
-  clearHistory(qc, id);
+  if (!connection) clearHistory(qc, id);
   clearSessionMutations(qc, id);
-  if (mode === "removed") takeFirstPromptDraft(id);
+  if (mode === "removed") {
+    takeFirstPromptDraft(id);
+    clearHeldPrompts(id);
+  }
   const notices = pendingNotices.get(qc);
   if (notices) for (const item of notices) if (item.id === id) notices.delete(item);
   resetDiffViews(qc, id, mode === "removed" ? "removed" : "clear");
-  clearSessionListRow(qc, id, read === "offline" || read === "failed" ? "offline" : mode);
+  clearSessionListRow(qc, id, connection ? "offline" : mode);
   for (const queryKey of [wzKeys.session(id), ...sessionDependents(id)]) {
     for (const query of qc.getQueryCache().findAll({ queryKey })) {
       pendingViewerReads.get(qc)?.delete(query);
@@ -1749,7 +1836,9 @@ export function resetSessionRights(
           const pending: SessionRead = {
             ...rest,
             rightsPending: true,
-            checkingChanges: read === "normal" ? true : undefined,
+            // An access change that is still unconfirmed outlives the connection.
+            interrupted: connection && (!cached.rightsPending || cached.interrupted) ? true : undefined,
+            checkingChanges: rereads ? true : undefined,
             earlierPrefixes: undefined,
             assistantPrefixes: undefined,
             events: cached.events?.filter(({ event }) => event.type !== "assistant.checkpoint") ?? [],
@@ -1767,13 +1856,13 @@ export function resetSessionRights(
           // Preserve the failure and its retry action until a new read succeeds.
           if (read === "failed") query.setState({ data: pending });
           else qc.setQueryData<SessionRead>(key, pending);
-          if (read === "normal") scheduleViewerRead(qc, query);
+          if (rereads) scheduleViewerRead(qc, query);
           continue;
         }
       }
       query.reset();
       if (!query.getObserversCount()) qc.removeQueries({ queryKey: query.queryKey, exact: true });
-      else if (mode === "refresh" && read === "normal") scheduleViewerRead(qc, query);
+      else if (mode === "refresh" && rereads) scheduleViewerRead(qc, query);
       else if (mode === "removed" && isDetail) {
         // The user topic can report removal while the first detail is still on the wire.
         // There is no session subscription yet to provide a revocation or a safe title.
@@ -1799,7 +1888,7 @@ export async function onWorkRightsFrame(
   if (frame.type === EventTypes.workSessionUpdated) {
     const session = WorkSession.safeParse(frame.data);
     if (session.success) {
-      clearHistory(qc, session.data.id);
+      // The API sends a session only to the people who may read it, so an open transcript stays.
       discardClosedViews(qc, session.data.id);
       resetCheckoutViews(qc, session.data.id, "refresh", session.data);
     }
@@ -1836,14 +1925,27 @@ export async function onWorkRightsFrame(
   if (pending.delete(item) && show && scope.current()) announce(WORK_DENIED);
 }
 
-function resetOpenSessions(qc: QueryClient, read: "normal" | "offline") {
-  clearHistory(qc);
+function resetOpenSessions(qc: QueryClient, read: "normal" | "reconnected" | "offline") {
+  if (read === "normal") clearHistory(qc);
   discardClosedViews(qc);
   resetDiffViews(qc);
   for (const query of qc.getQueryCache().findAll({ queryKey: ["wz", "session"] })) {
     const id = query.queryKey[2];
     if (typeof id === "string" && query.queryKey.length === 3) resetSessionRights(qc, id, "refresh", read);
   }
+}
+
+/** Reads the open sessions again in place. `resetCheckoutViews` owns the ones still starting. */
+function refreshOpenSessions(qc: QueryClient) {
+  refreshAfterReplay(qc, {
+    queryKey: ["wz", "session"],
+    predicate: ({ queryKey, state }) => {
+      const session = (state.data as SessionRead | undefined)?.session;
+      return (
+        queryKey.length === 3 && !!session && session.status !== "provisioning" && !session.checkoutConflict
+      );
+    },
+  });
 }
 
 const firstWorkOrgDelivery = oncePerClient();
@@ -1862,15 +1964,18 @@ export function onWorkZoneOrgFrame(qc: QueryClient, userId: string | null, frame
     refreshAfterReplay(qc, { queryKey: ["wz", "device-runtime-updates"] });
   }
   if (changed) {
-    clearHistory(qc);
     discardClosedViews(qc);
     resetCheckoutViews(qc, undefined, "refresh");
-    clearGitDecisions(qc, "refresh");
-    resetDeviceViews(qc);
-    // An audience change can remove sessions. Drop the old list before waiting
-    // for a replacement and ignore patches until the authoritative read returns.
-    qc.getQueryCache().find({ queryKey: wzKeys.sessions, exact: true })?.reset();
-    refreshAfterReplay(qc, { queryKey: wzKeys.sessions, exact: true });
+    if (frame.type === EventTypes.deviceUpdated) {
+      // Mostly a device going online or offline. A grant change also reaches the affected viewers on their own topic
+      // (`work_session.access_changed` or `removed`), which withdraws their rights.
+      refreshOpenSessions(qc);
+      refreshWorkLists(qc);
+    } else {
+      clearHistory(qc);
+      clearGitDecisions(qc, "refresh");
+      refreshWorkLists(qc, true);
+    }
   } else if (frame.type === EventTypes.projectUpdated) {
     refreshAfterReplay(qc, { queryKey: wzKeys.devices });
   }
@@ -1880,17 +1985,16 @@ export function workSessionConnectionLost(status: ConnectionStatus) {
   return status === "reconnecting" || status === "closed";
 }
 
+/** An interruption takes the actions away, never the content: the lists stay as they were until the next read. */
 export function syncWorkSessionConnection(qc: QueryClient, status: ConnectionStatus, wasDown: boolean) {
   if (workSessionConnectionLost(status)) {
     resetOpenSessions(qc, "offline");
-    qc.getQueryCache().find({ queryKey: wzKeys.sessions, exact: true })?.reset();
-    resetDeviceViews(qc);
+    withdrawRowActions(qc);
     return true;
   }
   if (status === "open" && wasDown) {
-    resetOpenSessions(qc, "normal");
-    resetDeviceViews(qc);
-    void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    resetOpenSessions(qc, "reconnected");
+    refreshWorkLists(qc);
     return false;
   }
   return wasDown;
@@ -1910,21 +2014,26 @@ export function useWorkZoneOrgSync() {
   }, [qc]);
   const orgId = me?.organization?.id ?? null;
   const userId = me?.user?.id ?? null;
-  const refresh = () => {
+  const refresh = (revoked: boolean) => {
     if (!viewer || viewer !== currentCheckoutViewer(qc)) return;
-    resetOpenSessions(qc, "normal");
-    resetDeviceViews(qc);
-    void qc.invalidateQueries({ queryKey: wzKeys.sessions });
+    resetOpenSessions(qc, revoked ? "normal" : "reconnected");
+    if (!revoked) {
+      clearHistory(qc, "search");
+      withdrawRowActions(qc);
+    }
+    refreshWorkLists(qc, revoked);
     void qc.invalidateQueries({ queryKey: wzKeys.projects });
   };
+  const resync = () => refresh(false);
+  const onRevoked = () => refresh(true);
   useTopic(
     orgId ? topic("org", orgId) : null,
     (frame) => {
       if (viewer && viewer === currentCheckoutViewer(qc)) onWorkZoneOrgFrame(qc, userId, frame);
     },
     undefined,
-    refresh,
-    { onRevoked: refresh },
+    resync,
+    { onRevoked },
   );
   useTopic(
     userId ? topic("user", userId) : null,
@@ -1937,8 +2046,8 @@ export function useWorkZoneOrgSync() {
       qc.setQueryData<WorkSessionList>(wzKeys.sessions, (old) => applySessionFrame(old, frame));
     },
     undefined,
-    refresh,
-    { onRevoked: refresh },
+    resync,
+    { onRevoked },
   );
   const status = useRealtimeStatus();
   const wasDown = useRef(false);

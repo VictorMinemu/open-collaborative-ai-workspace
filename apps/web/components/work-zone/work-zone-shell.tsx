@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode, useMemo, useState } from "react";
+import { useWorkOutboxDelivery } from "@/lib/use-work-outbox";
 import { useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { NewSessionDialog } from "./new-session-dialog";
 import { NewProjectDialog } from "./projects/new-project-dialog";
@@ -17,6 +18,7 @@ export function WorkZoneShell({ children }: { children: ReactNode }) {
   const [projectOpen, setProjectOpen] = useState(false);
   const [defaultParentId, setDefaultParentId] = useState<string | undefined>();
   useWorkZoneOrgSync();
+  useWorkOutboxDelivery();
   const ctx = useMemo(
     () => ({
       openNewSession(next?: NewSessionPreselect) {

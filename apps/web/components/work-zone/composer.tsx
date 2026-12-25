@@ -6,6 +6,7 @@ import {
   type WorkPrompt,
   type WorkSession,
 } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, CornerDownRight, FileText, ListPlus, Paperclip, X } from "lucide-react";
 import {
   type ClipboardEvent,
@@ -30,7 +31,7 @@ import { useFolderStatus } from "@/components/local-folders/folder-status-provid
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
-import { ApiRequestError, errorMessage } from "@/lib/api";
+import { ApiRequestError, errorMessage, isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { handOverFirstPrompt, restoreDraft, takeFirstPromptDraft } from "@/lib/first-prompt-draft";
 import { workChoices } from "@/lib/growth-input";
@@ -40,6 +41,7 @@ import { useDictation } from "@/lib/use-dictation";
 import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn } from "@/lib/utils";
 import { draftScopeKey, useSessionDraft } from "@/lib/work-composer-drafts";
+import { holdPrompt } from "@/lib/work-outbox";
 import { canSubmitSessionText } from "@/lib/work-session-rights";
 import {
   type ActiveTurn,
@@ -47,10 +49,12 @@ import {
   useQueuePrompt,
   useSessionCommand,
   useSessionControls,
+  wzKeys,
 } from "@/lib/workzone-queries";
 import { useSheetSurface } from "./control-surface";
 import { composerActions, suggestionKey, useFileMentions } from "./file-mentions";
 import { WorkGrowthFeedback } from "./growth-feedback";
+import { HeldPrompts } from "./held-prompts";
 import { attachmentGate, SLASH_REASON, TOO_MANY_REASON } from "./image-gate";
 import { RUNTIMES } from "./meta";
 import { currentModelControl, ModelPicker } from "./model-picker";
@@ -124,6 +128,7 @@ export function Composer({
   queued,
   queuePosition,
   checkingRights = false,
+  interrupted = false,
   canConfigure = false,
   canPrompt = false,
   canSteer = false,
@@ -143,6 +148,8 @@ export function Composer({
   queued: number;
   queuePosition?: number;
   checkingRights?: boolean;
+  /** Only the connection failed. The rights are the last confirmed ones and a sent message waits in the outbox. */
+  interrupted?: boolean;
   /** The viewer may change the session's settings (`work_session.configure`). */
   canConfigure?: boolean;
   /** The viewer may prompt the session (`work_session.prompt`): attaching files needs it too. */
@@ -161,6 +168,7 @@ export function Composer({
   onSteerFirst?: () => void;
   onTyping?: (typing: boolean) => void;
 }) {
+  const qc = useQueryClient();
   const queue = useQueuePrompt(session.id);
   const command = useSessionCommand(session.id);
   const pending = useRef<ReturnType<typeof preparePrompt> | undefined>(undefined);
@@ -171,7 +179,8 @@ export function Composer({
   const ref = useRef<HTMLTextAreaElement>(null);
   // The unsent text of this session, kept per person, organization and session in this browser only, so switching
   // sessions (the view remounts per session) and reloading give it back. A send clears it with the box.
-  const [text, updateText] = useSessionDraft(draftScopeKey(me), session.id, ref);
+  const draftScope = draftScopeKey(me);
+  const [text, updateText] = useSessionDraft(draftScope, session.id, ref);
   // A restored draft, dictation or a file mention can produce the very same text as the prior edit.
   const draftRevision = useRef(0);
   function setText(value: string) {
@@ -200,7 +209,14 @@ export function Composer({
   const snapshot = useFolderStatus().bySession.get(session.id) ?? session.folderStatus;
   const folder = session.id === session.projectId || !!snapshot;
   const filesConfig = useAttachmentsConfig();
-  const mentions = useFileMentions(session, canPrompt && !archived && !folder, ref, setText, exclude);
+  const mentions = useFileMentions(
+    session,
+    canPrompt && !interrupted && !archived && !folder,
+    ref,
+    setText,
+    exclude,
+  );
+  const inputCurrent = () => interrupted || mentions.current();
   const actions = composerActions({
     session,
     text,
@@ -209,7 +225,7 @@ export function Composer({
     canQueue,
     canSteer,
     canReplace,
-    current: mentions.current(),
+    current: inputCurrent(),
     leftProject: mentions.leftProject,
     waiting: willQueue,
     canUpload: filesConfig.data?.enabled === true,
@@ -235,7 +251,7 @@ export function Composer({
     textareaRef: ref,
     value: text,
     onValueChange: (next) => {
-      if (!actions.dictate || !mentions.current()) return;
+      if (!actions.dictate || !inputCurrent()) return;
       mentions.dismiss();
       exclude();
       setText(next);
@@ -245,7 +261,9 @@ export function Composer({
   const sending = checking || queue.isPending || command.isPending;
   // Phase 4 rule: storage not configured (or `attachment.upload` refused) hides the paperclip; the API decides again.
   const attachable = actions.attach;
-  const canAttach = attachable && !sending;
+  const canAttach = attachable && !sending && !interrupted;
+  // The interruption also hides whether the device is there, so files already in the tray stay in it.
+  const keepsFiles = attachable || interrupted;
   const maxBytes = filesConfig.data?.maxBytes;
   const limits = useMemo(
     () => (canAttach && maxBytes ? { maxBytes, maxPerMessage: TRAY_MAX } : null),
@@ -273,9 +291,9 @@ export function Composer({
   const resetTray = tray.reset;
   const stopDictation = dictation.cancel;
   useLayoutEffect(() => {
-    if (!attachable) resetTray();
+    if (!keepsFiles) resetTray();
     if (!actions.dictate) stopDictation();
-  }, [attachable, actions.dictate, resetTray, stopDictation]);
+  }, [keepsFiles, actions.dictate, resetTray, stopDictation]);
   // Re-run on every render: a file is marked refused when the model or the device changes, and an image past the
   // inline cap is decided as a file. The first `WORK_PROMPT_MAX_IMAGES` images the model reads go inline.
   const refusals = new Map<string, string | null>();
@@ -298,30 +316,37 @@ export function Composer({
   const uploading = tray.busy || tray.blocked || refused;
   // D-13 / P-06: a `/command` goes to the session controls and never carries files.
   const slashWithFiles = text.trimStart().startsWith("/") && (tray.items.length > 0 || hasReferences);
+  const heldCommand = interrupted && text.trimStart().startsWith("/");
   const canSubmit =
     canSubmitSessionText(canPrompt, text) &&
+    !heldCommand &&
     !archived &&
     !sending &&
     !uploading &&
     !slashWithFiles &&
     !mentions.checking &&
     dictation.phase === "idle" &&
-    (!tray.items.length || attachable);
+    (!tray.items.length || keepsFiles);
   const canEnqueue = actions.send;
   // The tray's chips clamp their reason; the hint under the card says it in full (390 included).
+  const connectionFailed = (err: unknown) =>
+    isApiError(err, 0) ||
+    qc.getQueryData<{ interrupted?: true }>(wzKeys.session(session.id))?.interrupted === true;
   const firstRefusal = tray.items
     .map((i) => ({ name: i.name, reason: i.status === "error" ? i.error : refusalOf(i) }))
     .find((r) => r.reason);
   const trayProblem = firstRefusal ? `${firstRefusal.name}: ${firstRefusal.reason}` : null;
   const sendBlockedReason = slashWithFiles
     ? SLASH_REASON
-    : tray.busy
-      ? "Waiting for the files to upload"
-      : tray.blocked || refused
-        ? "Remove the files that can't be sent"
-        : !canPrompt && !text.trimStart().startsWith("/")
-          ? "You can’t send a prompt in this session."
-          : undefined;
+    : heldCommand
+      ? "Commands need the connection"
+      : tray.busy
+        ? "Waiting for the files to upload"
+        : tray.blocked || refused
+          ? "Remove the files that can't be sent"
+          : !canPrompt && !text.trimStart().startsWith("/")
+            ? "You can’t send a prompt in this session."
+            : undefined;
   // A `/command` never joins the queue (D-13): the button says Queue only for a prompt that will wait.
   const queueLabel = willQueue && !text.trimStart().startsWith("/");
   // 07.13.1.1.4 (D-08): while a turn runs on a device that steers, Steer sits beside Queue (Queue stays Enter's action).
@@ -381,13 +406,7 @@ export function Composer({
   async function submit(e?: FormEvent, control?: "steer" | "interrupt") {
     e?.preventDefault();
     const body = text.trim();
-    if (
-      !canSubmit ||
-      (!control && !canEnqueue) ||
-      submitting.current ||
-      !mentions.current() ||
-      composing.current
-    )
+    if (!canSubmit || (!control && !canEnqueue) || submitting.current || !inputCurrent() || composing.current)
       return;
     if (
       control &&
@@ -402,6 +421,14 @@ export function Composer({
       mentions.dismiss();
       growth.reset();
       setText("");
+    }
+    function hold(intent: ReturnType<typeof preparePrompt>) {
+      if (!draftScope) return false;
+      holdPrompt(draftScope, session.id, intent);
+      pending.current = undefined;
+      clearSubmittedDraft();
+      for (const item of tray.items) tray.remove(item.localId);
+      return true;
     }
     onTyping?.(false);
     submitting.current = true;
@@ -442,6 +469,7 @@ export function Composer({
         pending.current,
       );
       pending.current = intent;
+      if (interrupted && hold(intent)) return;
       await queue.mutateAsync(intent);
       pending.current = undefined;
       clearSubmittedDraft();
@@ -449,6 +477,10 @@ export function Composer({
       for (const item of tray.items) tray.remove(item.localId);
       setServerRefusals({});
     } catch (err) {
+      const intent = pending.current;
+      // The connection failed under the send. A message can wait; a steer or a replacement belongs to its turn, and a
+      // file reference to its checkout.
+      if (intent && !control && !intent.hostFileRefs && connectionFailed(err) && hold(intent)) return;
       // A received refusal ends this intent. A lost response keeps the original key and target.
       if (err instanceof ApiRequestError && err.status >= 400 && err.status < 500)
         pending.current = undefined;
@@ -496,7 +528,7 @@ export function Composer({
       composing.current ||
       dictation.phase !== "idle" ||
       !actions.editable ||
-      !mentions.current()
+      !inputCurrent()
     )
       return;
     const action = suggestionKey(e.nativeEvent, mentions.options.length, mentions.active);
@@ -544,11 +576,15 @@ export function Composer({
   const problem = slashWithFiles ? SLASH_REASON : trayProblem;
   const hint = problem
     ? problem
-    : session.status === "host_offline"
-      ? `${session.deviceName} is offline — prompts wait in the queue`
-      : willQueue
-        ? composerQueueHint(steerMode === "ready", queuePosition)
-        : null;
+    : interrupted
+      ? heldCommand
+        ? "Commands need the connection."
+        : "Connection lost. What you send goes out when it is back."
+      : session.status === "host_offline"
+        ? `${session.deviceName} is offline — prompts wait in the queue`
+        : willQueue
+          ? composerQueueHint(steerMode === "ready", queuePosition)
+          : null;
   const showPending = session.settings.pending && phone;
 
   // D-14: a change accepted while a turn runs waits for the next one; every controller sees it until the device reports.
@@ -569,6 +605,15 @@ export function Composer({
       className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4"
     >
       {above}
+      <HeldPrompts
+        scope={draftScope}
+        sessionId={session.id}
+        onEdit={(body) => {
+          exclude();
+          setText(text ? `${text}\n${body}` : body);
+          ref.current?.focus();
+        }}
+      />
       <div className="relative rounded-[22px] border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_24px_-12px_rgb(0_0_0/0.12)] motion-safe:transition-[border-color,box-shadow] focus-within:border-ring dark:shadow-none">
         <WorkGrowthFeedback
           canPrompt={
@@ -581,7 +626,7 @@ export function Composer({
           {...growth.selector}
         />
         <DictationBar dictation={dictation} />
-        {canAttach && tray.items.length > 0 ? (
+        {(canAttach || interrupted) && tray.items.length > 0 ? (
           <div className="px-3 pt-3">
             <AttachmentTray queue={tray} refusalOf={refusalOf} />
           </div>
