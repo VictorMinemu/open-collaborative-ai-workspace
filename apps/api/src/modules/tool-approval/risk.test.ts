@@ -76,6 +76,9 @@ describe("actions a person accepts on their own connector", () => {
     expect(dangerousAction("m1234abcd__DELETE_LIST", false, true)).toBe(true);
     expect(dangerousAction("m1234abcd__FETCH_AND_SEND", false, true)).toBe(true);
   });
+  it("ignores a read-only mark that the same provider contradicts", () => {
+    expect(dangerousAction("m1234abcd__LIST_DELETE_ITEM", true, true)).toBe(true);
+  });
   it.each(["TRELLO_ADD_CARD_TO_LIST", "CREATE_LIST"])("keeps the everyday edit %s direct", (name) =>
     expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
   );

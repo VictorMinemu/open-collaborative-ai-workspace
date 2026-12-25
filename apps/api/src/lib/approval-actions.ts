@@ -96,7 +96,8 @@ export function dangerousAction(tool: string, destructive = false, readOnly = fa
   const risky = RISKY_VERB.test(before);
   const edit = EDIT_VERB.exec(before);
   const chained = /_(?:and|then|or)_/.test(words);
-  if (verb && !risky && !edit && !chained && (readOnly || !RISKY_VERB.test(words))) return false;
+  if (verb && !risky && !edit && !chained && ((readOnly && !destructive) || !RISKY_VERB.test(words)))
+    return false;
   const action = actionTypeFor(words);
   if (action !== "read" && action !== "write" && action !== "other") return true;
   const always = ALWAYS_VERB.exec(words);
