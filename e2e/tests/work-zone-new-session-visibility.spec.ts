@@ -326,10 +326,10 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
     await closeDraft(page, mobile);
     await expect(lineLabel(page)).toHaveText("Only you");
 
-    // Another folder resets the line to its default: a personal one is everyone who can use its device.
+    // Another folder resets the line to its default: a personal one is everyone who can use it.
     await pickFolder(page, `ns-scratch-${tag}`);
     await expect(line(page)).toHaveAttribute("data-kind", "project");
-    await expect(lineLabel(page)).toHaveText(`Everyone who can use E2E NS Solo ${run}`);
+    await expect(lineLabel(page)).toHaveText(`Everyone who can use ns-scratch-${tag}`);
     await pickFolder(page, `ns-web-${tag}`);
     await expect(lineLabel(page)).toHaveText(`Everyone in ${portalName}`);
 

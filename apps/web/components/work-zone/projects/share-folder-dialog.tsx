@@ -67,7 +67,7 @@ export function ShareFolderDialog({ projectId, onClose }: { projectId: string | 
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="outline" onClick={onClose}>
+              <Button variant="outline" className="max-lg:h-11" onClick={onClose}>
                 Close
               </Button>
             </DialogFooter>
@@ -137,7 +137,9 @@ function ShareFolder({ repo, device, onClose }: { repo: PersonalRepo; device: De
       </DialogBody>
       {grants.length > 0 ? <StartWithoutAsking projectId={repo.projectId} device={device} /> : null}
       <DialogFooter>
-        <Button onClick={onClose}>Done</Button>
+        <Button className="max-lg:h-11" onClick={onClose}>
+          Done
+        </Button>
       </DialogFooter>
       <RemoveGrantDialog
         grant={removing}

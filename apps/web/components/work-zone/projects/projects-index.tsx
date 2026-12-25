@@ -249,7 +249,7 @@ export function PersonalRepoRow({
         <span className="truncate font-semibold text-sm" title={repo.name}>
           {repo.name}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs max-sm:flex-wrap">
           <span className="truncate" title={repo.deviceName}>
             {repo.deviceName}
           </span>
@@ -258,7 +258,7 @@ export function PersonalRepoRow({
           </span>
           <span className="shrink-0">{repo.deviceOnline ? "Online" : "Offline"}</span>
           {people ? (
-            <span className="flex min-w-0 items-center gap-1" data-testid="folder-sharing">
+            <span className="flex min-w-0 items-center gap-1 max-sm:basis-full" data-testid="folder-sharing">
               <Users aria-hidden className="size-3 shrink-0" />
               <span className="truncate" title={people}>
                 {people}

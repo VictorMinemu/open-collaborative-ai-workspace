@@ -528,7 +528,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await closePanel(page);
     await f.post(`/api/v1/units/${project.unitId}/members`, { userId: leoId, role: "member" });
 
-    // ---- a personal project: Teams disabled, the device's words
+    // ---- a personal project: Teams disabled, the folder's words
     await page.goto(`${BASE_URL}/work-zone/${personalId}`);
     await expect(page.getByTestId("session-title")).toHaveText(T.personal);
     await expect(page.getByTestId("session-project-link")).toHaveCount(0);
@@ -537,7 +537,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await expect(teamsRow.locator("input")).toBeDisabled();
     await expect(teamsRow).toContainText("Personal projects have no teams");
     await expect(page.getByTestId("visibility-option-project")).toContainText(
-      `Everyone who can use E2E Scratch ${run}`,
+      `Everyone who can use scratch-${tag}`,
     );
     if (!mobile) {
       await axeBothThemes(page, '[data-testid="visibility-panel"]');
