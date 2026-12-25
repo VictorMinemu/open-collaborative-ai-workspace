@@ -56,10 +56,16 @@ export function retryHeldPrompt(operationId: string) {
   patch(operationId, "waiting");
 }
 
-/** Without a session, everything: another person or organization signed in. */
+/** Without a session, everything: the person signed out, or another person or organization signed in. */
 export function clearHeldPrompts(sessionId?: string) {
   if (useWorkOutbox.getState().held.length)
     update((held) => (sessionId ? held.filter((item) => item.sessionId !== sessionId) : []));
+}
+
+/** What another account left in this tab goes as soon as this one is known. */
+export function keepHeldPromptsOf(scope: string) {
+  if (useWorkOutbox.getState().held.some((item) => item.scope !== scope))
+    update((held) => held.filter((item) => item.scope === scope));
 }
 
 /** The request may never have reached the API, or the API could not answer it. The same operation can be sent again. */
@@ -70,10 +76,12 @@ export function undelivered(err: unknown) {
 let delivering = false;
 
 /** Sends the waiting messages in order. False: something still waits, because the connection failed again or an
- * earlier delivery has not finished. */
+ * earlier delivery has not finished. `signedIn` asks the API whose session this is now: another tab can have changed
+ * the account during the interruption, and nobody sends under someone else's name. */
 export async function deliverHeldPrompts(
   scope: string,
   current: () => boolean,
+  signedIn: () => Promise<string | null>,
   send: (item: HeldPrompt) => Promise<unknown>,
 ): Promise<boolean> {
   if (delivering) return false;
@@ -85,6 +93,10 @@ export async function deliverHeldPrompts(
       const { operationId } = item.intent;
       patch(operationId, "sending");
       try {
+        if ((await signedIn()) !== scope) {
+          clearHeldPrompts();
+          return true;
+        }
         await send(item);
         dropHeldPrompt(operationId);
       } catch (err) {

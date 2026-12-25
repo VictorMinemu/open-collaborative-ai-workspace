@@ -5,6 +5,7 @@ import {
   deliverHeldPrompts,
   dropHeldPrompt,
   holdPrompt,
+  keepHeldPromptsOf,
   readHeldPrompts,
   retryHeldPrompt,
   saveHeldPrompts,
@@ -21,6 +22,7 @@ const intent = (operationId: string, body = operationId) => ({
 const held = () =>
   useWorkOutbox.getState().held.map((i) => [i.intent.operationId, i.state, ...(i.reason ? [i.reason] : [])]);
 const always = () => true;
+const asMe = async () => "me";
 
 describe("messages held during an interruption", () => {
   beforeEach(() => clearHeldPrompts());
@@ -35,13 +37,29 @@ describe("messages held during an interruption", () => {
       if (send.mock.calls.length === 1) holdPrompt("me", A, intent("4"));
     });
     const [done, busy] = await Promise.all([
-      deliverHeldPrompts("me", always, send),
-      deliverHeldPrompts("me", always, send),
+      deliverHeldPrompts("me", always, asMe, send),
+      deliverHeldPrompts("me", always, asMe, send),
     ]);
     expect([done, busy]).toEqual([true, false]);
     expect(
       send.mock.calls.map(([item]) => (item as { intent: { operationId: string } }).intent.operationId),
     ).toEqual(["1", "3", "4"]);
+    expect(held()).toEqual([["2", "waiting"]]);
+  });
+
+  it("are dropped, never sent, when another account signed in during the interruption", async () => {
+    holdPrompt("me", A, intent("1"));
+    holdPrompt("me", B, intent("2"));
+    const send = vi.fn();
+    expect(await deliverHeldPrompts("me", always, async () => "someone else", send)).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(held()).toEqual([]);
+  });
+
+  it("of another account leave the tab once the signed-in one is known", () => {
+    holdPrompt("other", A, intent("1"));
+    holdPrompt("me", A, intent("2"));
+    keepHeldPromptsOf("me");
     expect(held()).toEqual([["2", "waiting"]]);
   });
 
@@ -51,13 +69,13 @@ describe("messages held during an interruption", () => {
       holdPrompt("me", A, intent("1"));
       holdPrompt("me", A, intent("2"));
       const send = vi.fn().mockRejectedValueOnce(new ApiRequestError(status, "failed", "Failed"));
-      expect(await deliverHeldPrompts("me", always, send)).toBe(false);
+      expect(await deliverHeldPrompts("me", always, asMe, send)).toBe(false);
       expect(send).toHaveBeenCalledOnce();
       expect(held()).toEqual([
         ["1", "waiting"],
         ["2", "waiting"],
       ]);
-      expect(await deliverHeldPrompts("me", always, send)).toBe(true);
+      expect(await deliverHeldPrompts("me", always, asMe, send)).toBe(true);
       expect(send.mock.calls[1]![0].intent).toEqual(send.mock.calls[0]![0].intent);
       expect(held()).toEqual([]);
     },
@@ -67,9 +85,9 @@ describe("messages held during an interruption", () => {
     holdPrompt("me", A, intent("1"));
     holdPrompt("me", A, intent("2"));
     const send = vi.fn().mockRejectedValueOnce(new ApiRequestError(403, "forbidden", "No access"));
-    expect(await deliverHeldPrompts("me", always, send)).toBe(true);
+    expect(await deliverHeldPrompts("me", always, asMe, send)).toBe(true);
     expect(held()).toEqual([["1", "failed", "No access"]]);
-    await deliverHeldPrompts("me", always, send);
+    await deliverHeldPrompts("me", always, asMe, send);
     expect(send).toHaveBeenCalledTimes(2);
     retryHeldPrompt("1");
     expect(held()).toEqual([["1", "waiting"]]);
@@ -80,7 +98,7 @@ describe("messages held during an interruption", () => {
   it("stop when the person leaves", async () => {
     holdPrompt("me", A, intent("1"));
     const send = vi.fn();
-    await deliverHeldPrompts("me", () => false, send);
+    await deliverHeldPrompts("me", () => false, asMe, send);
     expect(send).not.toHaveBeenCalled();
     expect(held()).toEqual([["1", "waiting"]]);
   });
