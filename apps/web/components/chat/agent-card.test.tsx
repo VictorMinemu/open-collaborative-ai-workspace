@@ -561,6 +561,19 @@ it("names a connector account only for its requester in an exact card, never in 
 });
 
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
+  it("identifies MCP only from the platform's action fields", () => {
+    const logo = 'aria-label="MCP"';
+    expect(renderTool(toolCard())).toContain(logo);
+    expect(renderTool(toolCard({ platformOwned: false }))).not.toContain(logo);
+    expect(renderTool(summaryCard())).not.toContain(logo);
+    const fields = [
+      { label: "Tool", value: "write_note" },
+      { label: "Source", value: "Notes · plugin" },
+      { label: "Source", value: "Outlook · MCP server" },
+    ];
+    expect(renderTool(toolCard({ fields }))).not.toContain(logo);
+  });
+
   it("shows ACTION and WHAT LEDGER WILL SEND, the timer, Review, Approve and Deny for the requester who decides", () => {
     const html = renderTool(toolCard());
     expect(html).toContain('data-testid="agent-card-workspace"');
@@ -2198,6 +2211,9 @@ describe("private mail approval", () => {
   });
   it("keeps every field, provenance, review, and explicit approval alongside the editor", () => {
     const out = render(toolCard({ fields }), "Review mail", viewer);
+    expect(out).toMatch(
+      /<svg [^>]*aria-label="MCP".*?agent-card-action-field-source.*?Outlook · your account/s,
+    );
     expect(out).toContain('data-testid="mail-preview"');
     expect(out).toContain('data-testid="edit-mail"');
     for (const { value } of fields) expect(out).toContain(value);

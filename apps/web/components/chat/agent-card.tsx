@@ -139,6 +139,7 @@ import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
+import { McpLogo, mcpSource } from "./mcp-logo";
 import { MiniAppCard } from "./mini-app-card";
 import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
@@ -2419,6 +2420,7 @@ function OrdinaryAgentCard({
   const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const mail = privateMail(card, viewerId, privateConversationId);
+  const mcp = mail ?? mcpSource(card);
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
   const profileOpen =
@@ -2517,16 +2519,14 @@ function OrdinaryAgentCard({
             className={cn(
               "flex min-w-0 items-center gap-1.5 font-medium text-xs text-muted-foreground",
               // A linked card's badge wraps under the kind on narrow cards instead of hiding it.
-              badge && "flex-wrap gap-y-1",
+              badge && !mail && "flex-wrap gap-y-1",
+              mail && "items-start gap-2",
             )}
           >
+            {mcp ? <McpLogo /> : null}
             {mail ? (
-              <MailSource
-                provider={mail.provider}
-                source={fieldOf(card, "Source") ?? mail.provider}
-                tool={fieldOf(card, "Tool") ?? ""}
-              />
-            ) : genericConnection ? null : connect ? (
+              <MailSource provider={mail.provider} source={mail.source} tool={mail.tool} />
+            ) : genericConnection || mcp ? null : connect ? (
               <PlugZap className="size-3.5 shrink-0" aria-hidden />
             ) : (
               <KindIcon className="size-3.5 shrink-0" aria-hidden />

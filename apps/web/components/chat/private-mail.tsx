@@ -13,27 +13,18 @@ import { approvalDetailOptions } from "@/lib/approval-queries";
 import { decideCard, refreshCard } from "@/lib/card-queries";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { cn } from "@/lib/utils";
+import { mcpSource } from "./mcp-logo";
 
 const recipient = /^(to|recipient email|recipients)$/i;
 
 export function privateMail(card: AgentCard, viewer: string | null, conversationId?: string) {
   const link = card.approval;
-  const [tool, source] = card.fields;
-  if (
-    !conversationId ||
-    !viewer ||
-    !card.platformOwned ||
-    link?.kind !== "tool.call" ||
-    link.display !== "exact" ||
-    link.browser ||
-    link.requestedForUserId !== viewer ||
-    tool?.label !== "Tool" ||
-    source?.label !== "Source"
-  )
+  if (!conversationId || !viewer || link?.display !== "exact" || link.requestedForUserId !== viewer)
     return null;
-  const action = emailAction(tool.value);
-  const provider = source.value.replace(/ · (MCP server|your account|this bot's fixed account)$/, "");
-  if (!action || provider === source.value) return null;
+  const source = mcpSource(card);
+  if (!source) return null;
+  const action = emailAction(source.tool);
+  if (!action) return null;
   const fields = card.fields.slice(link.actionFields ?? 2);
   // A custom tool can use similar labels for unrelated arguments. Keep the fully labelled
   // view when there is no unambiguous subject, message and destination.
@@ -49,7 +40,7 @@ export function privateMail(card: AgentCard, viewer: string | null, conversation
     !link.privateReview &&
     card.viewerCan?.includes("decide") &&
     link.warnings.length === 0;
-  return { action, provider, conversationId, viewer, editable };
+  return { action, ...source, conversationId, viewer, editable };
 }
 export type MailPreview = NonNullable<ReturnType<typeof privateMail>>;
 
@@ -103,10 +94,13 @@ export function MailFields({ fields, editing }: { fields: AgentCard["fields"]; e
 
 export function MailSource({ provider, source, tool }: { provider: string; source: string; tool: string }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-      <EmailProviderIcon name={provider} />
-      <span className="min-w-0 wrap-anywhere" data-testid="agent-card-action-field-source">
-        <UntrustedText text={source} />
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      <span
+        className="flex min-w-0 items-center gap-1.5 wrap-anywhere"
+        data-testid="agent-card-action-field-source"
+      >
+        <EmailProviderIcon name={provider} />
+        <UntrustedText className="min-w-0" text={source} />
       </span>
       <span
         className="min-w-0 font-mono text-[11px] wrap-anywhere"
@@ -114,7 +108,7 @@ export function MailSource({ provider, source, tool }: { provider: string; sourc
       >
         <UntrustedText text={tool} />
       </span>
-    </div>
+    </span>
   );
 }
 
