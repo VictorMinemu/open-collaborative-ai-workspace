@@ -205,6 +205,8 @@ const COORDINATION_CASES = "20261230090000_coordination_cases";
 const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 /** ADR-0106: personal projects (a nullable creation parent, `projects.personal`). */
 const PERSONAL_PROJECTS = "20261231090000_personal_projects";
+/** Phase 07.45 (D-05, D-06, D-08, D-36): built-in skill packs (catalog rows, catalog versions, dismissals). */
+const SKILL_PACKS = "20261231100000_skill_packs";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -335,6 +337,7 @@ const HEAD_ONLY = [
   COORDINATION_PREPARATION,
   COMPANY_OPERATIONS,
   PERSONAL_PROJECTS,
+  SKILL_PACKS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2576,6 +2579,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COORDINATION_PREPARATION,
         COMPANY_OPERATIONS,
         PERSONAL_PROJECTS,
+        SKILL_PACKS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

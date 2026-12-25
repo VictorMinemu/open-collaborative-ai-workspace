@@ -282,8 +282,11 @@ export const BuiltinSkillView = z.strictObject({
 });
 export type BuiltinSkillView = z.infer<typeof BuiltinSkillView>;
 
-/** How a version was made (`skill_versions.origin`). */
-export const SKILL_VERSION_ORIGINS = ["editor", "agent", "import"] as const;
+/**
+ * How a version was made (`skill_versions.origin`). Phase 07.45 (D-06): `catalog` is a built-in OCW skill's version,
+ * written only by the catalog sync and authored by nobody.
+ */
+export const SKILL_VERSION_ORIGINS = ["editor", "agent", "import", "catalog"] as const;
 export const SkillVersionOrigin = z.enum(SKILL_VERSION_ORIGINS);
 export type SkillVersionOrigin = z.infer<typeof SkillVersionOrigin>;
 

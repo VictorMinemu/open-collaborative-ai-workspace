@@ -2805,6 +2805,7 @@ CREATE POLICY skill_import_files_owner_restrict ON app.skill_import_files AS RES
   USING (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 
+
 -- The one resolver behind `app.effective_skills` and `app.agent_effective_skills` (D-07, D-08, D-20, D-22), for a person
 -- (`p_user`, an active member) or a live team bot (`p_agent`). Candidates: the organization's rules; the rules of every
 -- unit on the path of the person's non-project memberships (ADR-0047 D-14) or of the bot's unit; the rule of
@@ -12615,3 +12616,43 @@ BEGIN
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
 END
 $personal$;
+
+-- 07.45 Built-in skill packs (D-08, D-10, D-26, D-37; T-07.45-01-03, -05). Last, and guarded: some upgrade tests install
+-- this file on an earlier schema that has no dismissals table.
+DO $skill_packs$
+BEGIN
+  IF to_regclass('app.skill_suggestion_dismissals') IS NULL THEN RETURN; END IF;
+
+  -- A person's skill suggestion dismissals are theirs alone, by the 07.26 owner pair on `user_id`. The tenant loop at
+  -- the top gives the table FORCE RLS and `tenant_isolation`; a user-less session (the catalog sync) reads and writes
+  -- none. TRUNCATE ignores RLS: the app role never truncates it.
+  REVOKE TRUNCATE ON app.skill_suggestion_dismissals FROM ocw_app;
+  DROP POLICY IF EXISTS skill_suggestion_dismissals_owner_only ON app.skill_suggestion_dismissals;
+  CREATE POLICY skill_suggestion_dismissals_owner_only ON app.skill_suggestion_dismissals AS PERMISSIVE FOR ALL
+    USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+           AND user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS skill_suggestion_dismissals_owner_restrict ON app.skill_suggestion_dismissals;
+  CREATE POLICY skill_suggestion_dismissals_owner_restrict ON app.skill_suggestion_dismissals AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+  -- The catalog sync enqueues one `skills.catalog_sync` job per organization at API start, so the tenant-less caller
+  -- needs the organizations' ids (modelled on `app.sandbox_organizations`). Ids only, keyset-paged by id, at most 500 a
+  -- page, and only outside any tenant or person context; the sync itself writes inside each organization's own
+  -- withTenant().
+  CREATE OR REPLACE FUNCTION app.skill_catalog_orgs(p_after uuid, p_limit integer)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT o.id FROM auth.organization o
+     WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+       AND nullif(current_setting('app.user_id', true), '') IS NULL
+       AND (p_after IS NULL OR o.id > p_after)
+     ORDER BY o.id
+     LIMIT least(greatest(p_limit, 1), 500)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.skill_catalog_orgs(uuid, integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.skill_catalog_orgs(uuid, integer) TO ocw_app;
+END
+$skill_packs$;
