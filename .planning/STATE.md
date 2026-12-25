@@ -3,8 +3,8 @@ gsd_state_version: 1.0
 milestone: v1.0
 status: executing
 stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-last_updated: "2026-12-24T19:12:14+00:00"
-state_head: 34a8fa2bf75b3194ba9869cf528da7e70bdf43a3
+last_updated: "2026-12-25T22:17:34.985Z"
+state_head: edf9ea306d1388b72aa589c802f887a536b30dfb
 progress:
   total_phases: 89
   completed_phases: 21
@@ -186,6 +186,7 @@ Recent decisions affecting current work:
 - Phase 07.24 inserted after Phase 07.23: Approvals, notices and questions (A4, E3, B4, E1, E2): 46 plans in 10 waves, checker passed; stops for the owner's review after plan 45 (URGENT)
 - Phase 07.25 inserted after Phase 07.24: Files (C1–C7, C11, C12): 41 plans in 6 waves, checker passed; stops for the owner's review after plan 41 (URGENT)
 - Phase 07.40 inserted after Phase 07.39: Conversational connectors 07.40–07.44 (accounts with audiences, connect by talking, Work Zone bridge, advanced connections via the company's Composio, connections from an API); ADR-0115
+- Phase 07.45 inserted after Phase 07: Built-in skill packs (role-based catalog, Install pack, ocw_skill_find suggestions); design docs/superpowers/specs/2026-12-25-skill-packs-design.md
 
 ## Deferred Items
 
