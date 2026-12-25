@@ -72,21 +72,27 @@ export function actionTypeFor(tool: string): ApprovalActionType {
 }
 
 const READ_VERB = /(?:^|_)(?:get|list|search|find|fetch|read|lookup|query|count)(?:_|$)/;
-const ACTION_VERB =
-  /(?:^|_)(?:send|reply|forward|share|post|publish|delete|remove|trash|purge|clear|pay|charge|refund|transfer|grant|revoke|invite|add|create|update|edit|set)(?:_|$)/;
+const EDIT_VERB = /(?:^|_)(?:add|append|create|draft|edit|save|set|tag|update|write)(?:_|$)/;
+const RISKY =
+  "archive|broadcast|buy|cancel|charge|clear|close|deliver|delete|destroy|disable|drop|empty|erase|forward|grant|invite|kill|merge|move|pay|post|publish|purchase|purge|refund|remove|reply|reset|revoke|send|share|stop|transfer|trash|truncate|wipe|withdraw";
+const RISKY_VERB = new RegExp(`(?:^|_)(?:${RISKY})(?:_|$)`);
+const ENDS_RISKY = new RegExp(`_(?:${RISKY})$`);
 
 /**
  * Whether an owner's action on their own connector is announced on a card and waits for their acceptance (ADR-0125):
  * sending, sharing, publishing, deleting, paying, and changes to access or credentials. Reads and everyday edits run
  * directly. A name led by a read verb is a read whatever it lists (LIST_SENT_MESSAGES, GET_POSTS), unless an action
- * comes before or is chained (FETCH_AND_SEND). `destructive` is also the catalog's value for a missing hint, so it
- * decides only when the name says nothing.
+ * comes before it, ends the name or is chained (CLEAR_LIST, LIST_DELETE, FETCH_AND_SEND). `destructive` is also the
+ * catalog's value for a missing hint, so it decides only when the name leaves a doubt.
  */
 export function dangerousAction(tool: string, destructive = false): boolean {
-  const action = actionTypeFor(tool);
-  if (action === "read" || action === "write") return false;
   const words = approvalWords(tool);
   const verb = READ_VERB.exec(words);
-  if (verb && !ACTION_VERB.test(words.slice(0, verb.index)) && !/_(?:and|then|or)_/.test(words)) return false;
-  return action !== "other" || destructive;
+  const before = verb ? words.slice(0, verb.index) : words;
+  const risky = RISKY_VERB.test(before);
+  const edit = EDIT_VERB.test(before);
+  if (verb && !risky && !edit && !ENDS_RISKY.test(words) && !/_(?:and|then|or)_/.test(words)) return false;
+  const action = actionTypeFor(tool);
+  if (action !== "read" && action !== "write" && action !== "other") return true;
+  return destructive && (risky || !edit);
 }

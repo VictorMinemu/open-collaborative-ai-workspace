@@ -41,6 +41,16 @@ describe("actions a person accepts on their own connector", () => {
     expect(dangerousAction(`m1234abcd__${name}`)).toBe(false);
     expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false);
   });
+  it.each([
+    "LIST_DELETE",
+    "DROP_SEARCH_INDEX",
+    "DESTROY_LIST",
+    "CLEAR_LIST",
+    "MAILCHIMP_ARCHIVE_LIST_MEMBER",
+  ])("never takes %s for a read", (name) => expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(true));
+  it.each(["TRELLO_ADD_CARD_TO_LIST", "CREATE_LIST"])("keeps the everyday edit %s direct", (name) =>
+    expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
+  );
   it("trusts the catalog's destructive mark only when the name says nothing", () => {
     expect(dangerousAction("m1234abcd__whoami")).toBe(false);
     expect(dangerousAction("m1234abcd__archive_everything", true)).toBe(true);
