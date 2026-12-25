@@ -3,16 +3,16 @@ gsd_state_version: 1.0
 milestone: v1.0
 status: executing
 stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-last_updated: "2026-12-25T22:17:34.985Z"
-state_head: edf9ea306d1388b72aa589c802f887a536b30dfb
+last_updated: "2026-12-25T23:34:07.720Z"
+state_head: 41b61b3a034838fbd1cc90b77bd77894aa9ab946
 progress:
   total_phases: 89
   completed_phases: 21
-  total_plans: 1647
+  total_plans: 1666
   completed_plans: 1629
 last_activity: 2026-12-24
+current_phase_name: Built-in skill packs
 current_phase: 29
-current_phase_name: pilot-acceptance
 last_activity_desc: Local company pilot verified. Aggregate counts follow the disk-based GSD roadmap analysis, which requires a passing verification record.
 ---
 

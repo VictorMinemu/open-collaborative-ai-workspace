@@ -421,13 +421,20 @@ skills are trusted and never override the company's or the person's own skills.
 **Plans:** 19 plans
 
 Plans:
+**Wave 1**
 
 - [ ] 07.45-01-PLAN.md — Tracer: migration, catalog loader, Everyday work pack, per-organization sync, installed and listed on a personal agent turn
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
 - [ ] 07.45-02-PLAN.md — Catalog lint (scanner clean incl. warnings, sections, sizes, paths, tools, names)
 - [ ] 07.45-03-PLAN.md — Sync completeness (new version, revert, archive, collision, audit), enqueue at boot and setup, e2e test route
 - [ ] 07.45-04-PLAN.md — NULL-safe owner and author, OCW publisher in contracts, API views and the web skill page
 - [ ] 07.45-05-PLAN.md — Read-only guard on every content write path (409 skill_catalog_read_only)
 - [ ] 07.45-06-PLAN.md — ocw_skill_find contracts, reserve 65 / catalog 63 with pins, plugin tool and listing hint
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
 - [ ] 07.45-07-PLAN.md — Catalog trust, pin and rollback; catalog-last order; catalog loses conflicts; Work Zone and AI chat delivery
 - [ ] 07.45-08-PLAN.md — Packs API: list, read, install, uninstall with exact Undo, Require for a pack
 - [ ] 07.45-09-PLAN.md — Content: Leadership & strategy, Finance & accounting, Projects & PMO (17 skills)
@@ -436,11 +443,26 @@ Plans:
 - [ ] 07.45-12-PLAN.md — Content: Sales, Customer success & support, Executive assistant & office (16 skills)
 - [ ] 07.45-13-PLAN.md — Content: Product, Engineering & IT, Data & analytics (18 skills)
 - [ ] 07.45-14-PLAN.md — Content: People & HR, Legal & compliance, Operations & procurement (18 skills)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+
 - [ ] 07.45-15-PLAN.md — Web: Explore Packs, pack page, Require for…, Part of; Playwright at 390 and 1440
 - [ ] 07.45-16-PLAN.md — skill_suggestion platform card: registries, post, asker-only decide, dismissals, web body
 - [ ] 07.45-17-PLAN.md — Integration: full packs.json, coverage and professional-section lint, onboarding offer, about-ocw, skills link segment
+
+**Wave 5** *(blocked on Wave 4 completion)*
+
 - [ ] 07.45-18-PLAN.md — ocw_skill_find API: candidates and lexical ranking, route with limits and one card, turn gate and pins
+
+**Wave 6** *(blocked on Wave 5 completion)*
+
 - [ ] 07.45-19-PLAN.md — Records (ADR-0128, AGENTS, PRD §60, STATUS, CODEOWNERS, requirements) and cached pnpm verify plus e2e
+
+**Cross-cutting constraints:**
+
+- The 17 skills of this plan exist as catalog folders whose SKILL.md follows the D-03 template, in English, original, and pass the catalog lint with zero findings.
+- The 16 skills of this plan exist as catalog folders whose SKILL.md follows the D-03 template, in English, original, and pass the catalog lint with zero findings.
+- The 18 skills of this plan exist as catalog folders whose SKILL.md follows the D-03 template, in English, original, and pass the catalog lint with zero findings.
 
 ### Phase 07.18: Subscription account pool: Work Zone (local Claude Code and Codex) and bots draw from an organization pool of Claude and ChatGPT accounts, with configurable distribution (failover on limit, round-robin, weighted, fill-first) (INSERTED)
 
