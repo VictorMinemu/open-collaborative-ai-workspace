@@ -16,6 +16,7 @@ import {
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiRequestError, api, isApiError, setUnauthorizedHandler } from "./api";
 import { admissionScope, clearAdmissions } from "./work-admission";
+import { clearHeldPrompts } from "./work-outbox";
 
 export const queryKeys = {
   me: ["me"] as const,
@@ -126,6 +127,7 @@ export function useSignOut() {
     mutationFn: () => api.post("/api/auth/sign-out", { body: {} }),
     onSettled: () => {
       clearAdmissions();
+      clearHeldPrompts();
       qc.clear();
     },
   });
