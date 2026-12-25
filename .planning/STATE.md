@@ -2,17 +2,17 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-last_updated: "2026-12-25T23:34:07.720Z"
-state_head: 41b61b3a034838fbd1cc90b77bd77894aa9ab946
+stopped_at: Completed 07.45-01-PLAN.md
+last_updated: "2026-12-25T23:55:03.878Z"
+state_head: 3e2150fb9ac2096afb4b28197b22dc506facb7bf
 progress:
   total_phases: 89
   completed_phases: 21
   total_plans: 1666
-  completed_plans: 1629
+  completed_plans: 1630
 last_activity: 2026-12-24
-current_phase_name: Built-in skill packs
 current_phase: 29
+current_phase_name: Built-in skill packs
 last_activity_desc: Local company pilot verified. Aggregate counts follow the disk-based GSD roadmap analysis, which requires a passing verification record.
 ---
 
@@ -23,7 +23,7 @@ last_activity_desc: Local company pilot verified. Aggregate counts follow the di
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Company operations, phases 24–29, passed [local acceptance](research/COMPANY-OPERATIONS-ACCEPTANCE.md). Earlier summaries lacking verification records remain unchanged.
+**Current focus:** Phase 07.45 — Built-in skill packs
 
 **Previous focus:** Reviewed agent operations, phases 19–23. See [local verification and release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
 
@@ -90,6 +90,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | Phase 07.18.1 P14 | 6min | 3 tasks | 15 files |
 | Phase 07.18.1 P16 | 30min | 3 tasks | 16 files |
 | Phase 07.18.1 P17 | 92 min | 3 tasks | 11 files |
+| Phase 07.45 P01 | 17min | 3 tasks | 26 files |
 
 ## Accumulated Context
 
@@ -136,6 +137,9 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-16: the model proxy owns limits for proxied sessions: pre-first-byte failover (<=3 switches) via ModelProxySessionPort.limited; device session.account_limited frames are ignored for proxied sessions
 - [Phase 07.18.1]: Caddy excludes /api/v1/model-proxy/* from encode; the release gate proves it from the running container's caddy adapt (small refusals are under Caddy's 512-byte encode minimum)
 - [Phase 07.18.1]: account-pool never reads a model-gateway value at load time (model-gateway -> agent -> account-pool import cycle); load-order.test.ts pins it
+- [Phase 07.45]: 07.45-01: skills.catalog_sync is appended last in the queue lists (jobs.test.ts pins later queues by index)
+- [Phase 07.45]: 07.45-01: post-migrate additions for new tables go in a guarded DO block at the end (upgrade tests replay prefixes on older schemas)
+- [Phase 07.45]: 07.45-01: message_cards DB check admits skill_suggestion; the Drizzle TS kind joins with contracts AgentCardKind in the card plan
 
 ### Pending Todos
 
@@ -198,6 +202,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T19:12:14+00:00
-Stopped at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-Resume file: .planning/research/COMPANY-OPERATIONS-ACCEPTANCE.md
+Last session: 2026-12-25T23:55:02.118Z
+Stopped at: Completed 07.45-01-PLAN.md
+Resume file: None
