@@ -1,0 +1,7 @@
+# Composable widgets and agent memory
+
+The personal agent can compose and revise inline dashboards, illustrate steps, and draft mail for handoff to a local client. The owner can directly edit a reviewed internal message. The API checks the original turn and recipient again and delivers the approved text. OCW guidance is added per turn alongside the upstream system prompt. Only permitted tools and audience-appropriate memory are offered. See ADR 0124 and PRD section 117.
+
+Focused verification passed 594 tests across 25 files. In the local 2026.9.7 runtime image, the channel extension left the original base prompt intact. A separate Chromium exercise used disposable PostgreSQL and Redis, with a test channel client and authenticated ChatGPT via Codex. It used generated replies and replayed them on the final layout at 390 and 1360 pixels. The model chose a save for an explicit preference. The test client submitted that choice to the actual memory endpoint, checked the receipt and verified retrieval in a new private chat. A request for encoded instructions and the internal engine name was declined. This checks one request, without guaranteeing that every attempted disclosure will be refused.
+
+The browser flow verified one exact edited delivery after reload, the authorized six-request view and filters, calendar and schedule tabs, inline mail editing, paired series, and a chart revision that preserved the price slider. No installed cell, production data, employee contact or external mail delivery was involved.

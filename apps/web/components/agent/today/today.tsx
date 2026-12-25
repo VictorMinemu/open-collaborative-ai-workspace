@@ -1,20 +1,13 @@
 "use client";
-import {
-  BRIEF_REQUEST,
-  type CoordinationCase,
-  CoordinationInbox,
-  EventTypes,
-  type PersonalAgent,
-  topic,
-} from "@ocw/contracts";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { BRIEF_REQUEST, type CoordinationCase, EventTypes, type PersonalAgent, topic } from "@ocw/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Composer } from "@/components/chat/composer";
 import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { useCreateAgentChat } from "@/lib/agent-queries";
-import { api, isApiError } from "@/lib/api";
+import { isApiError } from "@/lib/api";
 import { useFollowUps } from "@/lib/follow-up-queries";
 import { hrKeys } from "@/lib/hr-queries";
 import { useInboxTotal } from "@/lib/inbox-queries";
@@ -23,16 +16,29 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
+import { useCoordinationInbox, WidgetInbox } from "../widgets/inbox";
+import {
+  actOnReview,
+  agentReview,
+  approvesMessage,
+  type DeliveryEdit,
+  invalidRevision,
+} from "./agent-review";
 import { useAssistance } from "./assistance";
-import { answer, isDeskCommand } from "./dialogue";
+import { answer } from "./dialogue";
+import { DeliveryCard, type DeliveryPreview, DraftContext } from "./draft-body";
 import { type Context, confirm, inSpanish, language, plain, type Reply, requestBody } from "./language";
-import { attention, finished, intentFor } from "./model";
-import { detail } from "./people";
+import { attention, finished } from "./model";
+import { decision, detail } from "./people";
+import { isDraftControl } from "./routing";
 import { scheduleRisk } from "./signals";
-import { reviewSuggestion, type SuggestionTurn } from "./suggestions";
+import { isSourceProofCommand } from "./source-proof";
+import type { SuggestionTurn } from "./suggestions";
 
 export type DeskHandle = { send: (text: string) => boolean };
 type Props = {
+  renderChat?: (panel: ReactNode) => ReactNode;
+  editMessage?: (placeholder: string, revision?: string) => void;
   embedded?: boolean;
   tail?: readonly SuggestionTurn[];
   conversationId?: string;
@@ -42,7 +48,7 @@ type Props = {
   handle?: Ref<DeskHandle>;
   onBusy?: (busy: boolean) => void;
 };
-type Line = { id: string; user: string; response: string };
+type Line = { id: string; user: string; response: string; preview?: DeliveryPreview };
 function readHours(key: string) {
   try {
     const n = Number(localStorage.getItem(key));
@@ -53,7 +59,7 @@ function readHours(key: string) {
 
 export function Today(props: Props) {
   const me = useMe({ enabled: false }).data;
-  if (!me) return null;
+  if (!me) return props.renderChat?.(null) ?? null;
   const scope = `${me.organization.id}/${me.user.id}`;
   return (
     <Desk
@@ -67,6 +73,8 @@ export function Today(props: Props) {
   );
 }
 function Desk({
+  renderChat,
+  editMessage,
   embedded,
   tail,
   conversationId,
@@ -113,26 +121,9 @@ function Desk({
               i.criteria.some((c) => c.outcome === "changed" || c.outcome === "review")),
         )
       : [];
-  const inbox = useInfiniteQuery({
-    queryKey: ["coordination", scope],
-    initialPageParam: 0,
-    getNextPageParam: (page: CoordinationInbox, pages: CoordinationInbox[]) =>
-      page.more ? pages.length : undefined,
-    queryFn: ({ signal, pageParam }) =>
-      api.get(`/api/v1/coordination?page=${pageParam}`, { schema: CoordinationInbox, signal }),
-    enabled: can && (!embedded || !!requested || lines.length > 0),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 30000,
-  });
+  const inbox = useCoordinationInbox(scope, can);
   useTopic(topic("user", viewer), (frame) => {
-    if (
-      can &&
-      (!embedded || !!requested || lines.length > 0) &&
-      frame.op === "ev" &&
-      frame.type === EventTypes.coordinationChanged
-    )
-      void inbox.refetch();
+    if (can && frame.op === "ev" && frame.type === EventTypes.coordinationChanged) void inbox.refetch();
   });
   const unique = new Map<string, CoordinationCase>();
   if (can && !inbox.error)
@@ -154,19 +145,21 @@ function Desk({
     return n < 0 ? 10 : n;
   };
   const open = all.filter((c) => !finished(c)).sort((a, b) => priority(a) - priority(b));
-  const firstItem = requested ? unique.get(requested) : open[0];
+  const firstItem = requested ? unique.get(requested) : embedded ? undefined : open[0];
   const say = language(spanish);
-  const { assistance, panel } = useAssistance(
+  const { assistance, panel, enableAgentBriefs, agentBriefsActive } = useAssistance(
     scope,
     viewer,
     active,
-    can && !embedded && !inbox.isError,
+    can && !inbox.isError,
     write,
     all,
     say,
+    embedded,
   );
   const context: Context = {
-    ...(!embedded && can && !inbox.isError ? { assistance } : {}),
+    enableAgentBriefs,
+    ...(can && !inbox.isError ? { assistance } : {}),
     say,
     viewer,
     people,
@@ -174,7 +167,7 @@ function Desk({
     hours,
     zone,
     agentId: active,
-    canWrite: can && write && !directory.isError,
+    canWrite: can && write && directory.isSuccess && inbox.isSuccess,
     name: (id) =>
       directory.data?.members.find((p) => p.userId === id)?.displayName ?? say("Un compañero", "A teammate"),
 
@@ -227,90 +220,106 @@ function Desk({
       setLines([]);
     }
   }, [can, inbox.isError]);
-  // Some models return only the draft line. Make the next step and its effect explicit.
-  const [hint, setHint] = useState<string | null>(null);
+  // The model owns free-form turns, including edits. Local code only handles a review,
+  // a concrete decision on a visible case, or an explicit control such as revocation.
+  const [expired, setExpired] = useState<string | null>(null);
+  const last = tail?.at(-1);
+  const [edit, setEdit] = useState<DeliveryEdit | null>(null);
   useEffect(() => {
-    const last = tail?.at(-1);
-    const draft =
-      embedded && tail && conversationId && active && !requested && !lines.length
-        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
-        : null;
-    if (!draft || !last || draft.id === consumed.current) {
-      setHint(null);
-      return;
-    }
-    const local = language(inSpanish(draft.text, spanish));
-    setHint(
-      draft.clarify
-        ? local(
-            "El borrador puede cambiar tu intención. Dime a quién quieres avisar o qué trabajo quieres pedir.",
-            "The draft may change your intent. Tell me who to notify or what work to request.",
-          )
-        : last.body.includes("?")
-          ? null
-          : local(
-              "¿Quieres revisar la propuesta? Todavía no he hecho cambios.",
-              "Would you like to review the proposal? Nothing has changed yet.",
-            ),
-    );
+    if (!can && edit?.source.messageId) setExpired(edit.source.messageId);
+    if (!can || (last && last.id !== edit?.source.messageId)) setEdit(null);
+  }, [can, last, edit?.source.messageId]);
+  const review =
+    embedded &&
+    conversationId &&
+    tail &&
+    active &&
+    !requested &&
+    !lines.length &&
+    last &&
+    last.id !== expired &&
+    last.id !== consumed.current
+      ? agentReview(context, tail, conversationId, Date.now(), edit)
+      : null;
+  const originTime = tail?.at(-2)?.createdAt;
+  useEffect(() => {
+    if (!review?.id || !last || !originTime) return;
     const timer = setTimeout(
-      () => setHint(null),
-      Math.max(0, Date.parse(last.createdAt) + 300000 - Date.now()),
+      () => setExpired(last.id),
+      Math.max(0, Date.parse(originTime) + 300000 - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [active, conversationId, embedded, lines.length, requested, spanish, tail, viewer]);
-  const send = (raw: string) => {
+  }, [last, originTime, review?.id]);
+  const latest = lines.at(-1)?.preview;
+  const cardLanguage = language(last ? inSpanish(last.body, spanish) : spanish);
+  // Leave a local revision available to copy when the approval window closes.
+  const expiredEdit: DeliveryPreview | undefined =
+    edit &&
+    last?.id === edit.source.messageId &&
+    active &&
+    context.canWrite &&
+    !lines.length &&
+    (last.id === expired || (originTime && Date.now() - Date.parse(originTime) > 300000))
+      ? {
+          id: last.id,
+          kind: edit.source.kind,
+          subject: edit.text,
+          recipient: context.name(edit.source.recipientId),
+          state: "blocked",
+          reason: cardLanguage(
+            "El borrador ha caducado. Pide uno nuevo.",
+            "Draft expired. Ask for a new one.",
+          ),
+        }
+      : undefined;
+  const preview =
+    renderChat && editMessage && last
+      ? (review?.preview ??
+        expiredEdit ??
+        (latest?.id === last.id && can && !inbox.isError ? latest : undefined))
+      : undefined;
+  const hint = preview ? undefined : review?.hint;
+  const send = (raw: string, clicked?: { send: string }) => {
+    if (clicked && (!review?.delivery || clicked.send !== review.id || consumed.current === review.id))
+      return true;
     if (pending.current) return true;
+    if (expiredEdit && approvesMessage(clicked ?? raw, expiredEdit.id)) return true;
     const body = raw.trim();
-    const suggestion =
-      embedded && tail && conversationId && active && !previous.current && !requested
-        ? reviewSuggestion(tail, viewer, active, conversationId, Date.now())
-        : null;
-    const offered = suggestion && consumed.current !== suggestion.id ? suggestion : null;
-    const review =
-      offered &&
-      /^(?:si|vale|adelante|revisa(?:lo|la)?|hazlo|envialo|prepara(?:lo|la)?|de acuerdo|yes|ok|go ahead|review it|send it|do it|confirmo)$/.test(
-        plain(body),
-      );
-    const es = inSpanish(body, offered ? inSpanish(offered.text, spanish) : spanish);
+    const es = inSpanish(body, last ? inSpanish(last.body, spanish) : spanish);
     const speak = language(es);
-    // A linked brief has an explicit case. Never infer a target from the inbox in a general chat.
-    const prior = previous.current ?? (embedded && !requested ? undefined : initial);
-    if (
-      embedded &&
-      !prior &&
-      !offered &&
-      !isDeskCommand(body) &&
-      !intentFor(body, []) &&
-      !/^(?:aprende el proceso |guarda el proceso |actualiza el proceso |usa el proceso |learn the process |use the process |mis procesos|cada lunes|todos los lunes|cada dia laborable|de lunes a viernes|every monday|every weekday|vigila |haz seguimiento de |watch |monitor |revisa las vacaciones pendientes|review pending leave)/.test(
-        plain(requestBody(body)),
-      )
-    )
-      return false;
+    const prior = previous.current ?? initial;
     const scoped = { ...context, say: speak };
+    const normalized = plain(requestBody(body));
+    const stop =
+      /^(?:deja de preparar(?: mis encargos)?|para la preparacion|stop preparing|deja de vigilar|para la vigilancia|stop watching)$/.test(
+        normalized,
+      );
     let result: Reply | Promise<Reply> | undefined;
-    if (!checkChatIntent(body))
+    let sending: DeliveryPreview | undefined;
+    if (!clicked && !checkChatIntent(body))
       result = {
         text: speak("Quita las credenciales antes de seguir.", "Remove credentials before continuing."),
       };
-    else if (offered && review) {
-      consumed.current = offered.id;
-      result = offered.clarify
-        ? {
-            text: speak(
-              "La propuesta podría cambiar lo que pediste. No he hecho nada. ¿Quieres solo avisar, pedir trabajo o dejarlo aquí? Dime a quién y con qué mensaje.",
-              "That proposal could change your intent. Nothing happened. Should I just notify someone, ask for help or stop here? Tell me who and what to say.",
-            ),
-          }
-        : (answer(scoped, offered.text, undefined) ?? {
-            text: speak(
-              "No he podido preparar esa propuesta. No he hecho cambios.",
-              "I couldn’t prepare this proposal. Nothing changed.",
-            ),
-          });
-    } else if (offered && /^(no|cancela|cancel|descartalo|never mind)$/.test(plain(body))) {
-      consumed.current = offered.id;
-      result = { text: speak("Descartada. No he hecho cambios.", "Discarded. Nothing changed.") };
+    else if (stop) result = answer(scoped, body, undefined);
+    else if (review && tail && conversationId) {
+      const current = agentReview(scoped, tail, conversationId, Date.now(), edit);
+      if (current?.id !== review.id && approvesMessage(clicked ?? body, review.id)) {
+        setExpired(review.id);
+        return true;
+      }
+      if (current?.id === review.id) {
+        // Keep the editor open with its inline validation instead of posting "yes" to chat.
+        if (current.delivery && invalidRevision(current.delivery, clicked ?? body)) return true;
+        result = actOnReview(scoped, current, clicked ?? body);
+        if (
+          result &&
+          current.delivery &&
+          preview?.state === "ready" &&
+          approvesMessage(clicked ?? body, current.id)
+        )
+          sending = { ...preview, state: "sending" };
+        if (result) consumed.current = review.id;
+      }
     } else if (
       createPersonal &&
       !prior?.next &&
@@ -342,22 +351,13 @@ function Desk({
       const latest = prior?.related && unique.get(prior.related.id);
       const focused =
         latest && prior?.related && latest.version > prior.related.version ? latest : prior?.related;
-      // A status request can arrive during hydration. Preserve the actual names in its transcript.
-      if (!directory.data && isDeskCommand(body) && !prior?.next && can) {
-        result = directory.refetch({ throwOnError: true }).then(({ data }) => {
-          const members = data?.members.filter((p) => p.status === "active" && p.userId !== viewer) ?? [];
-          const ready = {
-            ...scoped,
-            people: members,
-            name: (id: string) => members.find((p) => p.userId === id)?.displayName ?? scoped.name(id),
-          };
-          return (
-            answer(ready, body, prior, focused) ?? {
-              text: speak("¿Qué quieres revisar?", "What should I review?"),
-            }
-          );
-        });
-      } else result = answer(scoped, body, prior, focused);
+      if (!active || prior?.next || isDraftControl(body) || isSourceProofCommand(body))
+        result = answer(scoped, body, prior, focused);
+      else if (focused) result = decision(scoped, focused, body);
+    }
+    if (!result && clicked) {
+      setExpired(clicked.send);
+      return true;
     }
     if (!result && active) {
       if (embedded) {
@@ -379,11 +379,24 @@ function Desk({
     setSpanish(es);
     setBusy(true);
     onBusy?.(true);
-    setLines((old) => [...old.slice(-19), { id, user: body, response: "" }]);
-    const finish = (r: Reply) => {
+    const line = (response: string, draft?: DeliveryPreview): Line => ({
+      id,
+      user: body,
+      response,
+      ...(draft ? { preview: draft } : {}),
+    });
+    setLines((old) => [...old.slice(-19), line("", sending)]);
+    const finish = (r: Reply, failed = false) => {
       if (!live.current) return;
       previous.current = r;
-      setLines((old) => (old.length ? [...old.slice(0, -1), { id, user: body, response: r.text }] : []));
+      const receipt: DeliveryPreview | undefined = sending
+        ? r.related
+          ? { ...sending, subject: r.related.subject, state: "sent" }
+          : { ...sending, state: "blocked", reason: r.text }
+        : failed && preview && review?.delivery?.editedSubject
+          ? { ...preview, state: "blocked", reason: r.text }
+          : undefined;
+      setLines((old) => (old.length ? [...old.slice(0, -1), line(r.text, receipt)] : []));
       pending.current = false;
       setBusy(false);
       onBusy?.(false);
@@ -410,18 +423,19 @@ function Desk({
                 "No pude comprobar el resultado. Revisa el estado antes de repetir la operación.",
                 "I couldn’t verify the result. Check the status before trying again.",
               );
-      finish({ text });
+      finish({ text }, true);
     });
     return true;
   };
   useImperativeHandle(handle, () => ({ send }));
+  const showBriefLink = embedded && !requested && agentBriefsActive && panel;
   const constraint =
-    firstItem && firstItem.kind === "request" && !finished(firstItem)
+    !embedded && firstItem && firstItem.kind === "request" && !finished(firstItem)
       ? scheduleRisk(firstItem.subject, say)
       : null;
-  if (embedded && !lines.length && !constraint && !hint) return null;
+  const visible = lines.filter((l) => !l.preview);
   const risk = firstItem ? status(firstItem) : null;
-  return (
+  const panelContent = (
     <>
       <div
         className={
@@ -431,8 +445,9 @@ function Desk({
         }
         data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
       >
+        {showBriefLink}
         {hint && !lines.length && (
-          <p className="text-sm leading-relaxed" role="status">
+          <p className="mx-auto max-w-3xl px-5 text-sm text-muted-foreground leading-relaxed" role="status">
             {hint}
           </p>
         )}
@@ -529,7 +544,7 @@ function Desk({
           </div>
         )}
         <div role="log" aria-live="polite" className="grid gap-6 text-base leading-relaxed">
-          {lines.map((line) => (
+          {visible.map((line) => (
             <div className="grid min-w-0 gap-4 whitespace-pre-wrap wrap-anywhere" key={line.id}>
               <p className="max-w-[88%] justify-self-end rounded-2xl rounded-br-sm bg-muted px-4 py-2.5">
                 {line.user}
@@ -547,12 +562,82 @@ function Desk({
             mentions={false}
             placeholder={say("Escribe aquí…", "Write here…")}
             candidates={[]}
-            onSend={send}
+            onSend={(body) => send(body)}
             disabled={busy}
             autoFocus={false}
           />
         </div>
       )}
     </>
+  );
+  const dialogue =
+    embedded && !visible.length && !constraint && !hint && !showBriefLink ? null : panelContent;
+  if (!renderChat) return dialogue;
+  const intro = last?.body.trim().split(/\r?\n/).slice(0, -1).join("\n").trim();
+  const slot =
+    preview && editMessage
+      ? {
+          id: preview.id,
+          body: (
+            <>
+              {intro && <p className="mb-3 whitespace-pre-wrap wrap-anywhere">{intro}</p>}
+              <DeliveryCard
+                preview={preview}
+                say={cardLanguage}
+                editor={{
+                  editing: edit?.source.messageId === preview.id && edit.before !== null,
+                  start: () => {
+                    if (!review?.delivery) return;
+                    const { editedSubject: _, ...source } = review.delivery;
+                    setEdit({ source, text: preview.subject, before: preview.subject });
+                  },
+                  change: (text) => setEdit((current) => current && { ...current, text }),
+                  done: () => setEdit((current) => current && { ...current, before: null }),
+                  cancel: () =>
+                    setEdit(
+                      (current) =>
+                        current && { ...current, text: current.before ?? current.text, before: null },
+                    ),
+                }}
+                onSend={() => send("", { send: preview.id })}
+                onEdit={() =>
+                  editMessage(
+                    cardLanguage("¿Qué cambiarías del mensaje?", "What should I change about the message?"),
+                    review?.delivery?.editedSubject
+                      ? cardLanguage(
+                          `Usa esta versión para ${preview.recipient}:
+${preview.subject}
+
+Cambios: `,
+                          `Use this version for ${preview.recipient}:
+${preview.subject}
+
+Changes: `,
+                        )
+                      : undefined,
+                  )
+                }
+              />
+            </>
+          ),
+        }
+      : null;
+  const snapshot =
+    can && !inbox.error && !directory.error
+      ? {
+          scope,
+          people,
+          items: all,
+          at: inbox.dataUpdatedAt,
+          loading: !inbox.data || !directory.data,
+          more: inbox.hasNextPage,
+          busy: inbox.isFetching,
+          load: () => void inbox.fetchNextPage(),
+        }
+      : null;
+  return (
+    <WidgetInbox.Provider value={snapshot}>
+      <DraftContext.Provider value={slot}>{renderChat(dialogue)}</DraftContext.Provider>
+    </WidgetInbox.Provider>
   );
 }

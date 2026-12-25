@@ -35,6 +35,7 @@ export type Reply = {
   related?: CoordinationCase;
 };
 export type Context = {
+  enableAgentBriefs?: () => Promise<boolean>;
   assistance?: import("./signals").Assistance;
   say: Say;
   viewer: string;

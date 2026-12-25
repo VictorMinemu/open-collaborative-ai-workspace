@@ -12,7 +12,13 @@ export function view(row: Row) {
     updatedAt: new Date(row.updatedAt).toISOString(),
   });
 }
-export async function notifyCoordination(core: BackgroundDeps["core"], tx: Tx, row: Row, action: string) {
+export async function notifyCoordination(
+  core: BackgroundDeps["core"],
+  tx: Tx,
+  row: Row,
+  action: string,
+  agentId?: string,
+) {
   if (row.kind === "request" && row.state === "requested" && row.version === 1) {
     await core.jobs.sendInTx(tx, "background.source", {
       kind: "coordination",
@@ -23,6 +29,7 @@ export async function notifyCoordination(core: BackgroundDeps["core"], tx: Tx, r
   }
   await core.audit.record(tx, {
     action: `coordination.${action}`,
+    ...(agentId ? { agentId } : {}),
     resourceId: row.id,
     resourceType: "coordination_case",
     metadata: { version: row.version, state: row.state },

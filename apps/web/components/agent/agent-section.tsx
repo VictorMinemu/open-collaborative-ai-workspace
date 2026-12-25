@@ -349,10 +349,12 @@ function AgentChatColumn({
       key={chatId}
       conversationId={chatId}
       workDialogue={{
-        content: (tail) => (
+        content: (tail, renderChat, editMessage) => (
           <Today
             embedded
             tail={tail}
+            renderChat={renderChat}
+            editMessage={editMessage}
             conversationId={chatId}
             agent={agent}
             handle={desk}

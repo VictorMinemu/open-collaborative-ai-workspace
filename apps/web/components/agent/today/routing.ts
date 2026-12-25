@@ -28,6 +28,10 @@ function roleRequest(body: string) {
   return { kind: /^(?:p|ask)/iu.test(match[1]) ? ("request" as const) : ("notice" as const), rest: match[2] };
 }
 
+export function isDraftControl(text: string) {
+  const input = plain(requestBody(text));
+  return resume.test(input) || discardWords.test(input);
+}
 export function isRoutingCommand(text: string) {
   const body = requestBody(text);
   return resume.test(plain(body)) || discardWords.test(plain(body)) || !!roleRequest(body);

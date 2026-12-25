@@ -1,12 +1,15 @@
 "use client";
 
 import type { Attachment, LearningInput, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
-import { removeChatSecrets } from "@ocw/contracts";
+import { BRIEF_REQUEST, removeChatSecrets } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Bookmark, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
+import { DraftBody } from "@/components/agent/today/draft-body";
+import { WidgetAnswer } from "@/components/agent/widgets/answer";
+import { WidgetChoices } from "@/components/agent/widgets/controls";
 import {
   BotActivity,
   BotActivityLive,
@@ -355,6 +358,7 @@ interface RowProps {
   taskHref?: string | null | undefined;
   queueStrip?: ReactNode;
   privateAgent: boolean;
+  widget?: { question: Message | undefined; history: readonly Message[] } | undefined;
   quick: boolean;
   steered?: ReactNode;
 }
@@ -395,6 +399,7 @@ const MessageRow = memo(function MessageRow({
   queueStrip,
   quick,
   privateAgent,
+  widget,
   steered,
 }: RowProps) {
   const author = message.author ?? {
@@ -807,6 +812,12 @@ const MessageRow = memo(function MessageRow({
             <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
             <EditedMarker editedAt={message.editedAt} />
           </div>
+        ) : widget && reply ? (
+          <WidgetAnswer question={widget.question} history={widget.history} answer={message} viewer={meId} />
+        ) : reply && message.body ? (
+          <DraftBody messageId={message.id}>
+            <Markdown body={message.body} className={!quick ? agentProse : undefined} />
+          </DraftBody>
         ) : message.body ? (
           <Markdown body={message.body} className={privateAgent && !quick ? agentProse : undefined} />
         ) : null}
@@ -1126,9 +1137,13 @@ export function MessageList({
   onResend,
   quick = false,
   privateAgent = quick,
+  privateBrief = false,
+  widgetAgentId,
 }: {
   /** A one-to-one agent conversation, including the first send before it has an id. */
   privateAgent?: boolean;
+  privateBrief?: boolean;
+  widgetAgentId?: string | null | undefined;
   queue?: BotQueueController;
   quick?: boolean;
   onResend?: (body: string) => void;
@@ -1223,6 +1238,7 @@ export function MessageList({
     () => (usesQueue ? resolveQueueItems(messages, items ?? []) : messages),
     [messages, items, usesQueue],
   );
+  const [choices] = useState(() => new Map<string, string | number | boolean>());
   const steeredByTurn = new Map<string, ReactNode[]>();
   if (items?.some((item) => item.state === "steered")) {
     const byId = new Map(messages.map((m) => [m.id, m]));
@@ -1240,7 +1256,7 @@ export function MessageList({
   let neighbour: string | null = null;
   let wantNext = false;
   let dividerShown = false;
-  for (const m of ordered) {
+  for (const [index, m] of ordered.entries()) {
     const waiting = !!queue && liveQueueState(m.botQueue?.state);
     if (waiting && !allQueued && (m.botQueue?.position ?? 0) > QUEUED_SHOWN && anchorId !== m.id) continue;
     const group = waiting ? waitingRows : rows;
@@ -1268,6 +1284,35 @@ export function MessageList({
       dividerShown = true;
       group.push(<NewMessagesDivider key={`new-${m.id}`} />);
     }
+    // Retain the original instruction for inspection without attributing generated copy to the viewer.
+    if (
+      privateBrief &&
+      privateAgent &&
+      m === ordered[0] &&
+      m.authorKind === "user" &&
+      m.authorId === me.id &&
+      !m.editedAt &&
+      !m.deletedAt &&
+      m.body === BRIEF_REQUEST
+    ) {
+      group.push(
+        <details
+          key={m.id}
+          data-message-id={m.id}
+          data-private-brief
+          className="mx-auto my-2 max-w-prose px-4 text-center text-xs text-muted-foreground"
+        >
+          <summary className="cursor-pointer">
+            {typeof navigator !== "undefined" && navigator.language.startsWith("es")
+              ? "Instrucción de preparación privada"
+              : "Private briefing instruction"}
+          </summary>
+          <p className="mt-2">{m.body}</p>
+        </details>,
+      );
+      prev = { key: `system:${m.id}`, at, day };
+      continue;
+    }
     // 07.27 (D-32, § 11.4): where the context was compacted, a divider every reader sees instead of a bubble.
     if (m.systemEvent === "context_compacted" && !m.deletedAt) {
       group.push(<CompactedDivider key={m.id} at={m.createdAt} />);
@@ -1288,6 +1333,16 @@ export function MessageList({
         key={m.id}
         quick={quick}
         message={m}
+        widget={
+          widgetAgentId &&
+          privateAgent &&
+          !privateBrief &&
+          m.authorKind === "agent" &&
+          m.authorId === widgetAgentId &&
+          m.body.trimStart().startsWith("\x60\x60\x60ocw-widget")
+            ? { question: ordered[index - 1], history: ordered.slice(Math.max(0, index - 17), index) }
+            : undefined
+        }
         privateAgent={privateAgent}
         continuation={continuation}
         typers={typers}
@@ -1397,7 +1452,7 @@ export function MessageList({
       data-testid="message-list"
     >
       {intro}
-      {rows}
+      <WidgetChoices.Provider value={choices}>{rows}</WidgetChoices.Provider>
     </div>
   );
 }
