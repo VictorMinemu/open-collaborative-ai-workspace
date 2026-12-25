@@ -1,4 +1,9 @@
-import { type ChatWidget, type CoordinationCase, resolveDraftRecipient } from "@ocw/contracts";
+import {
+  agreedDeadline,
+  type ChatWidget,
+  type CoordinationCase,
+  resolveDraftRecipient,
+} from "@ocw/contracts";
 import { language, plain } from "../today/language";
 import { finished } from "../today/model";
 
@@ -10,7 +15,15 @@ const words = (s: string) =>
     .filter(Boolean)
     .join(" ");
 
-export function requestData(
+export function requestData(...args: Parameters<typeof projectRequests>) {
+  const result = projectRequests(...args);
+  if (!result) return null;
+  const { title, days, count, summary, status, trend } = result;
+  return { title, days, count, summary, status, trend };
+}
+export type RequestFilter = "all" | "open" | "verified" | "at_risk";
+export type WorkData = NonNullable<ReturnType<typeof projectRequests>>;
+export function projectRequests(
   widget: RequestWidget,
   prompt: string,
   viewer: string,
@@ -18,6 +31,7 @@ export function requestData(
   items: readonly CoordinationCase[],
   now: number,
   spanish: boolean,
+  filter: RequestFilter = "all",
 ) {
   const say = language(spanish);
   const person = widget.person && resolveDraftRecipient(widget.person, people);
@@ -41,8 +55,10 @@ export function requestData(
     if (!Number.isFinite(t) || t <= since || t > now) continue;
     if ((unique.get(c.id)?.version ?? 0) < c.version) unique.set(c.id, c);
   }
-  const cases = [...unique.values()];
-  const labels = {
+  const cases = [...unique.values()].filter(
+    (c) => filter === "all" || (filter === "open" ? !finished(c) : c.state === filter),
+  );
+  const labels: Record<string, string> = {
     requested: say("Sin aceptar", "Awaiting acceptance"),
     accepted: say("Aceptados", "Accepted"),
     submitted: say("En revisión", "In review"),
@@ -75,8 +91,35 @@ export function requestData(
           };
         })
       : [];
+  const byId = new Map(people.map((p) => [p.userId, p.displayName]));
+  const counts = new Map<string, number>();
+  const singular: Record<string, string> = {
+    accepted: say("Aceptado", "Accepted"),
+    verified: say("Verificado", "Verified"),
+    withdrawn: say("Retirado", "Withdrawn"),
+    declined: say("Rechazado", "Declined"),
+  };
+  const schedule = cases.map((c) => {
+    const id = c.senderId === viewer ? c.recipientId : c.senderId;
+    const name = byId.get(id) ?? say("Sin identificar", "Unknown");
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+    const due = agreedDeadline(c.events, c.dueAt);
+    return {
+      id: c.id,
+      label: c.subject,
+      person: name,
+      state: singular[c.state] ?? labels[c.state] ?? c.state,
+      start: Date.parse(c.createdAt),
+      due: due ? Date.parse(due) : null,
+    };
+  });
+  const partners = [...counts]
+    .map(([id, value]) => ({ label: byId.get(id) ?? say("Sin identificar", "Unknown"), value }))
+    .sort((a, b) => a.label.localeCompare(b.label));
   const name = people.find((p) => p.userId === person)?.displayName;
   return {
+    schedule,
+    people: partners,
     title: name
       ? say(`Tus encargos a ${name}`, `Your requests to ${name}`)
       : say("Tus encargos enviados y recibidos", "Your sent and received requests"),

@@ -17,7 +17,13 @@ import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath, followUpsPath } from "../model";
 import { useCoordinationInbox, WidgetInbox } from "../widgets/inbox";
-import { actOnReview, agentReview, approvesMessage } from "./agent-review";
+import {
+  actOnReview,
+  agentReview,
+  approvesMessage,
+  type DeliveryEdit,
+  invalidRevision,
+} from "./agent-review";
 import { useAssistance } from "./assistance";
 import { answer } from "./dialogue";
 import { DeliveryCard, type DeliveryPreview, DraftContext } from "./draft-body";
@@ -32,7 +38,7 @@ import type { SuggestionTurn } from "./suggestions";
 export type DeskHandle = { send: (text: string) => boolean };
 type Props = {
   renderChat?: (panel: ReactNode) => ReactNode;
-  editMessage?: (placeholder: string) => void;
+  editMessage?: (placeholder: string, revision?: string) => void;
   embedded?: boolean;
   tail?: readonly SuggestionTurn[];
   conversationId?: string;
@@ -218,6 +224,11 @@ function Desk({
   // a concrete decision on a visible case, or an explicit control such as revocation.
   const [expired, setExpired] = useState<string | null>(null);
   const last = tail?.at(-1);
+  const [edit, setEdit] = useState<DeliveryEdit | null>(null);
+  useEffect(() => {
+    if (!can && edit?.source.messageId) setExpired(edit.source.messageId);
+    if (!can || (last && last.id !== edit?.source.messageId)) setEdit(null);
+  }, [can, last, edit?.source.messageId]);
   const review =
     embedded &&
     conversationId &&
@@ -228,7 +239,7 @@ function Desk({
     last &&
     last.id !== expired &&
     last.id !== consumed.current
-      ? agentReview(context, tail, conversationId, Date.now())
+      ? agentReview(context, tail, conversationId, Date.now(), edit)
       : null;
   const originTime = tail?.at(-2)?.createdAt;
   useEffect(() => {
@@ -240,15 +251,39 @@ function Desk({
     return () => clearTimeout(timer);
   }, [last, originTime, review?.id]);
   const latest = lines.at(-1)?.preview;
+  const cardLanguage = language(last ? inSpanish(last.body, spanish) : spanish);
+  // Leave a local revision available to copy when the approval window closes.
+  const expiredEdit: DeliveryPreview | undefined =
+    edit &&
+    last?.id === edit.source.messageId &&
+    active &&
+    context.canWrite &&
+    !lines.length &&
+    (last.id === expired || (originTime && Date.now() - Date.parse(originTime) > 300000))
+      ? {
+          id: last.id,
+          kind: edit.source.kind,
+          subject: edit.text,
+          recipient: context.name(edit.source.recipientId),
+          state: "blocked",
+          reason: cardLanguage(
+            "El borrador ha caducado. Pide uno nuevo.",
+            "Draft expired. Ask for a new one.",
+          ),
+        }
+      : undefined;
   const preview =
     renderChat && editMessage && last
-      ? (review?.preview ?? (latest?.id === last.id && can && !inbox.isError ? latest : undefined))
+      ? (review?.preview ??
+        expiredEdit ??
+        (latest?.id === last.id && can && !inbox.isError ? latest : undefined))
       : undefined;
   const hint = preview ? undefined : review?.hint;
   const send = (raw: string, clicked?: { send: string }) => {
     if (clicked && (!review?.delivery || clicked.send !== review.id || consumed.current === review.id))
       return true;
     if (pending.current) return true;
+    if (expiredEdit && approvesMessage(clicked ?? raw, expiredEdit.id)) return true;
     const body = raw.trim();
     const es = inSpanish(body, last ? inSpanish(last.body, spanish) : spanish);
     const speak = language(es);
@@ -267,8 +302,14 @@ function Desk({
       };
     else if (stop) result = answer(scoped, body, undefined);
     else if (review && tail && conversationId) {
-      const current = agentReview(scoped, tail, conversationId, Date.now());
+      const current = agentReview(scoped, tail, conversationId, Date.now(), edit);
+      if (current?.id !== review.id && approvesMessage(clicked ?? body, review.id)) {
+        setExpired(review.id);
+        return true;
+      }
       if (current?.id === review.id) {
+        // Keep the editor open with its inline validation instead of posting "yes" to chat.
+        if (current.delivery && invalidRevision(current.delivery, clicked ?? body)) return true;
         result = actOnReview(scoped, current, clicked ?? body);
         if (
           result &&
@@ -345,14 +386,16 @@ function Desk({
       ...(draft ? { preview: draft } : {}),
     });
     setLines((old) => [...old.slice(-19), line("", sending)]);
-    const finish = (r: Reply) => {
+    const finish = (r: Reply, failed = false) => {
       if (!live.current) return;
       previous.current = r;
       const receipt: DeliveryPreview | undefined = sending
         ? r.related
-          ? { ...sending, state: "sent" }
+          ? { ...sending, subject: r.related.subject, state: "sent" }
           : { ...sending, state: "blocked", reason: r.text }
-        : undefined;
+        : failed && preview && review?.delivery?.editedSubject
+          ? { ...preview, state: "blocked", reason: r.text }
+          : undefined;
       setLines((old) => (old.length ? [...old.slice(0, -1), line(r.text, receipt)] : []));
       pending.current = false;
       setBusy(false);
@@ -380,7 +423,7 @@ function Desk({
                 "No pude comprobar el resultado. Revisa el estado antes de repetir la operación.",
                 "I couldn’t verify the result. Check the status before trying again.",
               );
-      finish({ text });
+      finish({ text }, true);
     });
     return true;
   };
@@ -530,7 +573,6 @@ function Desk({
   const dialogue =
     embedded && !visible.length && !constraint && !hint && !showBriefLink ? null : panelContent;
   if (!renderChat) return dialogue;
-  const cardLanguage = language(last ? inSpanish(last.body, spanish) : spanish);
   const intro = last?.body.trim().split(/\r?\n/).slice(0, -1).join("\n").trim();
   const slot =
     preview && editMessage
@@ -542,10 +584,37 @@ function Desk({
               <DeliveryCard
                 preview={preview}
                 say={cardLanguage}
+                editor={{
+                  editing: edit?.source.messageId === preview.id && edit.before !== null,
+                  start: () => {
+                    if (!review?.delivery) return;
+                    const { editedSubject: _, ...source } = review.delivery;
+                    setEdit({ source, text: preview.subject, before: preview.subject });
+                  },
+                  change: (text) => setEdit((current) => current && { ...current, text }),
+                  done: () => setEdit((current) => current && { ...current, before: null }),
+                  cancel: () =>
+                    setEdit(
+                      (current) =>
+                        current && { ...current, text: current.before ?? current.text, before: null },
+                    ),
+                }}
                 onSend={() => send("", { send: preview.id })}
                 onEdit={() =>
                   editMessage(
                     cardLanguage("¿Qué cambiarías del mensaje?", "What should I change about the message?"),
+                    review?.delivery?.editedSubject
+                      ? cardLanguage(
+                          `Usa esta versión para ${preview.recipient}:
+${preview.subject}
+
+Cambios: `,
+                          `Use this version for ${preview.recipient}:
+${preview.subject}
+
+Changes: `,
+                        )
+                      : undefined,
                   )
                 }
               />

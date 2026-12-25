@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { type AgentDraftTurn, resolveDraftRecipient, reviewAgentDraft } from "./agent-delivery";
+import {
+  AgentDelivery,
+  type AgentDraftTurn,
+  resolveDraftRecipient,
+  reviewAgentDraft,
+} from "./agent-delivery";
 
 const now = Date.now();
 const human: AgentDraftTurn = {
@@ -79,5 +84,31 @@ it("does not guess a recipient from a partial or ambiguous name", () => {
 it("never derives a delivery from a widget or fenced example with a trailing action", () => {
   for (const block of ["\x60\x60\x60ocw-widget\n{}\n\x60\x60\x60", "~~~code\nexample\n~~~"]) {
     expect(review({ body: `${block}\nAviso para Nacho: Hola` })).toBeNull();
+  }
+});
+
+it("validates literal human edits separately from the immutable agent source", () => {
+  const draft = {
+    agentId: crypto.randomUUID(),
+    conversationId: crypto.randomUUID(),
+    recipientId: crypto.randomUUID(),
+    messageId: crypto.randomUUID(),
+    kind: "request",
+    subject: "Could you check it?",
+  };
+  const editedSubject = "Hi! 👋\nCould you review it tomorrow?";
+  expect(AgentDelivery.parse({ ...draft, editedSubject })).toEqual({ ...draft, editedSubject });
+  for (const attempt of [
+    "",
+    "  \n  ",
+    "a".repeat(801),
+    "x\u202eabc",
+    "a\0b",
+    `sk-${"a".repeat(36)}`,
+    "\ud800",
+    "\u200b",
+    "a\rb",
+  ]) {
+    expect(AgentDelivery.safeParse({ ...draft, editedSubject: attempt }).success).toBe(false);
   }
 });

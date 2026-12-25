@@ -131,3 +131,76 @@ it("renders an ambiguous recipient as a read-only draft", () => {
   expect(review?.delivery).toBeUndefined();
   expect(review?.preview).toMatchObject({ state: "blocked", reason: review?.hint });
 });
+
+it("sends or saves exactly the same edited text shown for this turn", async () => {
+  const source = current()!.delivery!;
+  const text = "Nacho,\n¡llegamos el martes! 👋";
+  const edit = { source, text, before: source.subject };
+  const reviewed = agentReview(ctx, [user, draft], chat, Date.now(), edit);
+  expect(reviewed?.preview).toMatchObject({ state: "ready", subject: text });
+  const post = vi.spyOn(api, "post").mockResolvedValue({});
+  await actOnReview(ctx, reviewed, "Hazlo más corto");
+  expect(post).not.toHaveBeenCalled();
+  for (const confirmation of ["Sí, envíalo", { send: draft.id }]) {
+    await actOnReview(ctx, reviewed, confirmation);
+    expect(post).toHaveBeenLastCalledWith(
+      "/api/v1/coordination/from-agent",
+      expect.objectContaining({ body: { ...source, editedSubject: text } }),
+    );
+  }
+  await actOnReview({ ...ctx, draftVersion: 1 }, reviewed, "Guárdalo");
+  expect(post).toHaveBeenLastCalledWith(
+    "/api/v1/coordination/draft",
+    expect.objectContaining({
+      body: { version: 1, payload: { recipientId: p.userId, kind: "notice", subject: text, dueAt: null } },
+    }),
+  );
+});
+
+it("never falls back to the original when an edit is invalid or the directory changes", async () => {
+  const source = current()!.delivery!;
+  const post = vi.spyOn(api, "post");
+  const edit = { source, text: "Hola", before: null };
+  const changed = agentReview(
+    { ...ctx, people: [{ ...p, userId: crypto.randomUUID() }] },
+    [user, draft],
+    chat,
+    Date.now(),
+    edit,
+  );
+  expect(changed?.preview?.state).toBe("blocked");
+  for (const item of [
+    changed,
+    ...[" ", `sk-${"v".repeat(30)}`].map((text) =>
+      agentReview(ctx, [user, draft], chat, Date.now(), { ...edit, text }),
+    ),
+  ]) {
+    for (const body of ["Sí", "Guárdalo", { send: draft.id }])
+      await actOnReview({ ...ctx, draftVersion: 1 }, item, body);
+  }
+  expect(post).not.toHaveBeenCalled();
+  const latest = agentReview(ctx, [user, { ...draft, id: crypto.randomUUID() }], chat, Date.now(), edit);
+  expect(latest?.delivery?.editedSubject).toBeUndefined();
+  expect(latest?.preview?.subject).toEqual(source.subject);
+  const existing = {
+    senderId: ctx.viewer,
+    recipientId: p.userId,
+    senderRequestId: draft.id,
+    kind: "notice",
+    subject: "Already sent",
+  } as Context["items"][number];
+  expect(
+    agentReview({ ...ctx, items: [existing] }, [user, draft], chat, Date.now(), edit)?.preview,
+  ).toMatchObject({ state: "sent", subject: existing.subject });
+});
+
+it("keeps an in-progress revision read-only when the contact becomes ambiguous", async () => {
+  const source = current()!.delivery!;
+  const edit = { source, text: "Revised privately", before: source.subject };
+  const view = agentReview({ ...ctx, people: [p, p] }, [user, draft], chat, Date.now(), edit);
+  expect(view?.preview).toMatchObject({ subject: edit.text, state: "blocked" });
+  expect(view?.delivery).toBeUndefined();
+  const post = vi.spyOn(api, "post");
+  await actOnReview(ctx, view, "Sí, envíalo");
+  expect(post).not.toHaveBeenCalled();
+});

@@ -72,8 +72,8 @@ export async function authorizeAgentDelivery(
   if (!permission.allowed) throw notFound();
 }
 
-/** The browser echoes only the facts the person approved. Derive the actual message from
- * the authenticated reply to their latest original turn, never from arbitrary chat text. */
+/** Verify the immutable proposal against the latest authenticated reply before applying
+ * a human revision. A revision can change the text only, never the target, kind or retry key. */
 export async function confirmedDraft(tx: Tx, input: AgentDelivery) {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
@@ -147,5 +147,11 @@ export async function confirmedDraft(tx: Tx, input: AgentDelivery) {
     .where(and(isNull(orgMembers.deactivatedAt), ne(orgMembers.userId, userId)));
   const recipientId = resolveDraftRecipient(draft.recipient, people);
   if (!recipientId || recipientId !== input.recipientId) throw changed();
-  return { recipientId, kind: draft.kind, subject: draft.subject, requestId: draft.id, dueAt: null };
+  return {
+    recipientId,
+    kind: draft.kind,
+    subject: input.editedSubject ?? draft.subject,
+    requestId: draft.id,
+    dueAt: null,
+  };
 }

@@ -166,3 +166,52 @@ it("blocks revoked agent authority and an attachment on the source message", asy
   expect((await send()).status).toBe(409);
   expect(await count()).toBe(0);
 });
+
+it("sends exactly the owner's inline edit and preserves the private original, authorship and retry key", async () => {
+  const { s, input, send, count } = await propose("request", true);
+  const editedSubject = "¡Hola!\n¿Puedes revisar el informe del jueves?";
+  for (const actor of [s.eve, s.alex])
+    expect((await actor.request("POST", route, { ...input, editedSubject })).status).toBe(404);
+  for (const patch of [
+    { subject: "changed" },
+    { kind: "notice" },
+    { recipientId: s.victorId },
+    { messageId: randomUUID() },
+  ])
+    expect((await send({ ...patch, editedSubject })).status).toBe(409);
+  for (const invalid of ["  ", "\u202eabc", "x".repeat(801), `sk-${"a".repeat(36)}`])
+    expect((await send({ editedSubject: invalid })).status).toBe(400);
+  expect(await count()).toBe(0);
+  const receipt = await ok(send({ editedSubject }), 201);
+  expect(receipt).toMatchObject({
+    senderId: s.samId,
+    recipientId: s.alexId,
+    subject: editedSubject,
+    state: "requested",
+    kind: "request",
+  });
+  expect(await ok(send({ editedSubject }), 201)).toEqual(receipt);
+  expect((await send()).status).toBe(409);
+  expect((await send({ editedSubject: "Different" })).status).toBe(409);
+  expect(await count()).toBe(1);
+  const inbox = CoordinationInbox.parse((await s.alex.request("GET", "/api/v1/coordination")).body);
+  expect(inbox.cases.find((c) => c.id === receipt.id)).toEqual(receipt);
+  expect(JSON.stringify(receipt)).not.toContain(input.subject);
+  expect(JSON.stringify(receipt)).not.toContain(input.messageId);
+  const audit = await s.su.query(
+    "select user_id,agent_id,metadata from app.audit_events where resource_id=$1 and action='coordination.request'",
+    [receipt.id],
+  );
+  expect(audit.rows).toHaveLength(1);
+  expect(audit.rows[0]).toMatchObject({ user_id: s.samId, agent_id: input.agentId });
+  expect(JSON.stringify(audit.rows)).not.toContain("jueves");
+  const original = await s.su.query("select body from app.messages where id=$1", [input.messageId]);
+  expect(original.rows[0].body).toContain(input.subject);
+});
+
+it("inline edits cannot replace a superseded proposal", async () => {
+  const first = await propose();
+  await propose();
+  expect((await first.send({ editedSubject: "Updated" })).status).toBe(409);
+  expect(await first.count()).toBe(0);
+});

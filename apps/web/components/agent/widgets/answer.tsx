@@ -1,41 +1,18 @@
 "use client";
 
-import { type ChatWidget, type Message, messageRows, readWidget } from "@ocw/contracts";
-import { type ReactNode, useContext, useState } from "react";
+import { type ChatWidget, type Message, messageRows } from "@ocw/contracts";
+import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { inSpanish, language } from "../today/language";
 import { WidgetChart } from "./chart";
+import { PanelKey, PlotChoice } from "./controls";
 import { type RequestWidget, requestData } from "./data";
-import { WidgetInbox } from "./inbox";
 
-function Frame({
-  title,
-  source,
-  children,
-  action,
-}: {
-  title: string;
-  source: string;
-  children: ReactNode;
-  action?: ReactNode;
-}) {
-  return (
-    <section
-      data-testid="chat-widget"
-      aria-label={title}
-      className="my-1 w-full min-w-0 max-w-xl rounded-2xl border bg-card p-4 text-card-foreground shadow-xs sm:p-5"
-    >
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 basis-40 wrap-anywhere">
-          <h3 className="text-base leading-snug font-semibold tracking-tight">{title}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{source}</p>
-        </div>
-        {action}
-      </div>
-      <div className="space-y-4">{children}</div>
-    </section>
-  );
-}
+import { Frame } from "./frame";
+import { resolveAnswer } from "./history";
+import { WidgetInbox } from "./inbox";
+import { MailDrafts } from "./mail";
+import { Panel } from "./panel";
 
 function Figures({
   widget,
@@ -62,19 +39,7 @@ function Figures({
     <Frame
       title={widget.title}
       source={say("Datos de tu mensaje", "From your message")}
-      action={
-        <select
-          aria-label={say("Visualización", "Chart type")}
-          className="min-h-9 rounded-lg border bg-background px-2 text-sm"
-          value={kind}
-          onChange={(e) => setKind(e.target.value as typeof kind)}
-        >
-          <option value="bars">{say("Barras", "Bars")}</option>
-          <option value="line">{say("Línea", "Line")}</option>
-          <option value="metrics">{say("Cifras", "Figures")}</option>
-          <option value="table">{say("Tabla", "Table")}</option>
-        </select>
-      }
+      action={<PlotChoice kind={kind} change={setKind} spanish={spanish} />}
     >
       <WidgetChart kind={kind} {...data} spanish={spanish} />
     </Frame>
@@ -172,45 +137,51 @@ function Requests({
 // A widget is eligible only as the entire answer to its owner's adjacent, original prompt.
 export function WidgetAnswer({
   question,
+  history,
   answer,
   viewer,
 }: {
   question: Message | undefined;
+  history?: readonly Message[];
   answer: Message;
   viewer: string;
 }) {
-  const prompt = question?.body ?? "";
+  const resolved = resolveAnswer(history ?? (question ? [question] : []), answer, viewer);
+  const prompt = resolved?.prompt ?? question?.body ?? "";
   const spanish = inSpanish(prompt, /[¿¡áéíóúñ]|\b(?:hazme|grafico|estadisticas)\b/i.test(prompt));
   if (answer.status === "streaming")
-    return <p role="status">{spanish ? "Preparando gráfico…" : "Preparing chart…"}</p>;
-  const widget = readWidget(answer.body);
-  if (
-    !question ||
-    !widget ||
-    question.authorKind !== "user" ||
-    question.authorId !== viewer ||
-    question.conversationId !== answer.conversationId ||
-    question.organizationId !== answer.organizationId ||
-    question.seq >= answer.seq ||
-    (answer.origin && answer.origin.kind !== "mention") ||
-    [question, answer].some(
-      (m) =>
-        m.deletedAt ||
-        m.editedAt ||
-        m.threadId ||
-        m.hasQuote ||
-        m.quote ||
-        m.attachments?.length ||
-        m.card ||
-        !["sent", "completed"].includes(m.status),
-    )
-  )
+    return <p role="status">{spanish ? "Preparando respuesta…" : "Preparing reply…"}</p>;
+  if (!resolved)
     return (
       <p>
         {spanish
-          ? "No pude validar el gráfico. Pídeme que lo genere de nuevo."
-          : "I couldn't verify the chart. Ask me to regenerate it."}
+          ? "No pude validar esta respuesta. Pídeme que la genere de nuevo."
+          : "I couldn't verify this reply. Ask me to regenerate it."}
       </p>
+    );
+  const { widget } = resolved;
+  if (widget.source === "panel")
+    return (
+      <PanelKey.Provider
+        value={[answer.organizationId, answer.conversationId, viewer, resolved.key].join("/")}
+      >
+        <Panel
+          widget={widget}
+          prompt={prompt}
+          spanish={spanish}
+          org={answer.organizationId}
+          viewer={viewer}
+        />
+      </PanelKey.Provider>
+    );
+  if (widget.source === "mail")
+    return (
+      <Frame
+        title={spanish ? "Borrador de correo" : "Email draft"}
+        source={spanish ? "Edita aquí y envía desde tu correo" : "Edit here and send from your mail client"}
+      >
+        <MailDrafts widget={widget} prompt={prompt} spanish={spanish} />
+      </Frame>
     );
   return widget.source === "message" ? (
     <Figures widget={widget} prompt={prompt} spanish={spanish} />

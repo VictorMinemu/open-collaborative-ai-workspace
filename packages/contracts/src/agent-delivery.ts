@@ -4,7 +4,19 @@ import { hasChatSecret } from "./chat-secret";
 import { Id } from "./common";
 import { CoordinationKind } from "./coordination";
 
-/** A review echoes the displayed facts. Only the server's original agent turn may supply the message. */
+/** Keep the user's exact line breaks and spacing. Reject invisible controls and broken UTF-16. */
+export const AgentDeliveryText = z
+  .string()
+  .min(1)
+  .max(800)
+  .refine(
+    (text) =>
+      text.trim().length > 0 &&
+      !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replaceAll("\n", "")) &&
+      !hasChatSecret(text),
+  );
+
+/** Always echo the original turn for verification. Only the owner may supply an inline revision. */
 export const AgentDelivery = z.strictObject({
   agentId: Id,
   conversationId: Id,
@@ -12,6 +24,7 @@ export const AgentDelivery = z.strictObject({
   recipientId: Id,
   kind: CoordinationKind,
   subject: z.string().min(1).max(800),
+  editedSubject: AgentDeliveryText.optional(),
 });
 export type AgentDelivery = z.infer<typeof AgentDelivery>;
 export type AgentDraftTurn = Pick<

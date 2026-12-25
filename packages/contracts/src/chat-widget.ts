@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { hasChatSecret } from "./chat-secret";
+import { WidgetMail, WidgetPanel, WidgetPlot, WidgetUpdate } from "./widget-panel";
 
 const label = z
   .string()
@@ -8,6 +9,9 @@ const label = z
   .max(80)
   .refine((s) => !/[<>\p{Cc}\p{Cf}]/u.test(s) && !hasChatSecret(s));
 export const ChatWidget = z.discriminatedUnion("source", [
+  WidgetMail,
+  WidgetPanel,
+  WidgetUpdate,
   z.strictObject({
     source: z.literal("requests"),
     person: label.optional(),
@@ -21,14 +25,14 @@ export const ChatWidget = z.discriminatedUnion("source", [
   z.strictObject({
     source: z.literal("message"),
     title: label,
-    view: z.enum(["bars", "line", "metrics", "table"]),
-    points: z.array(label).min(1).max(12),
+    view: WidgetPlot,
+    points: z.array(label).min(1).max(48),
   }),
 ]);
 export type ChatWidget = z.infer<typeof ChatWidget>;
 
 export function readWidget(body: string): ChatWidget | null {
-  if (body.length > 4096) return null;
+  if (body.length > 16384) return null;
   const match = /^\x60{3}ocw-widget[ \t]*\r?\n([\s\S]+)\r?\n\x60{3}$/u.exec(body.trim());
   if (!match) return null;
   try {
@@ -42,6 +46,7 @@ export function readWidget(body: string): ChatWidget | null {
 export function messageRows(prompt: string, points: readonly string[]) {
   const rows: { label: string; value: number }[] = [];
   let unit: string | undefined;
+  let cursor = 0;
   for (const point of points) {
     const parts =
       /^([\p{L}\p{N}][\p{L}\p{M}\p{N} ._/-]{0,47}?)(?:\s*[:=]\s*|\s+)(-?\d{1,12}(?:[.,]\d{1,2})?)\s*([%€$£])?$/u.exec(
@@ -54,7 +59,7 @@ export function messageRows(prompt: string, points: readonly string[]) {
     unit = suffix;
     const index = prompt.indexOf(point);
     if (
-      index < 0 ||
+      index < cursor ||
       /[\p{L}\p{N}._-]/u.test(prompt[index - 1] ?? "") ||
       /^(?:[\p{L}\p{N}_]|[.,]\d|\s*[%€$£]|\s+\d)/u.test(prompt.slice(index + point.length)) ||
       !/[\p{L}]/u.test(key) ||
@@ -67,7 +72,23 @@ export function messageRows(prompt: string, points: readonly string[]) {
       new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:\\s*[:=]\\s*|\\s+)-?\\d`, "giu"),
     );
     if (matches?.length !== 1) return null;
+    cursor = index + point.length;
     rows.push({ label: key, value: Number(parts[2]!.replace(",", ".")) });
   }
   return rows.length ? { rows, unit: unit ?? "" } : null;
+}
+
+// Resolve a series independently of its display name. Repeated month names must have unique source headings.
+export function panelRows(prompt: string, series: WidgetPanel["series"]) {
+  const data = new Map<string, NonNullable<ReturnType<typeof messageRows>> & { name: string }>();
+  const spans = (series ?? []).map((s) => ({ s, index: s.after ? prompt.indexOf(s.after) : -1 }));
+  for (const { s, index } of spans) {
+    if (s.after && (index < 0 || prompt.lastIndexOf(s.after) !== index)) return null;
+    const end = Math.min(prompt.length, ...spans.filter((t) => t.index > index).map((t) => t.index));
+    const source = s.after ? prompt.slice(index + s.after.length, end) : prompt;
+    const selected = messageRows(source, s.points);
+    if (!selected) return null;
+    data.set(s.id, { ...selected, name: s.label ?? s.after ?? s.id });
+  }
+  return data;
 }

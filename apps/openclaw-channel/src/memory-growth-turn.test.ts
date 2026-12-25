@@ -11,6 +11,7 @@ it("keeps authorized continuation metadata in the private data block and explain
     description: "Writer",
     instructions: "Keep it short",
     status: "ready",
+    capabilities: { tools: ["ocw_memory_read"] },
     modelRef: "mock/mock-1",
     model: { provider: "mock", providerId: "mock", id: "mock-1" },
   };
@@ -30,7 +31,7 @@ it("keeps authorized continuation metadata in the private data block and explain
       roster: [{ ...author, role: "member" }],
       threadHistory: [],
       turn: {
-        tools: [],
+        tools: ["ocw_memory_read"],
         toolFlags: {},
         memory: [],
         maxToolCalls: 8,

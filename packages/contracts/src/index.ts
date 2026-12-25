@@ -140,6 +140,7 @@ export * from "./tool-approvals";
 export * from "./transfers";
 export * from "./watched-records";
 export * from "./web-research";
+export * from "./widget-panel";
 export * from "./work-browser";
 export * from "./work-connectors";
 export * from "./work-projects";

@@ -277,3 +277,160 @@ it("requires this viewer's complete authorized inbox and suppresses cross-org an
     expect(show(value)).not.toContain('data-testid="chat-widget"');
   }
 });
+
+const recipe = (obj: unknown) => `\x60\x60\x60ocw-widget\n${JSON.stringify(obj)}\n\x60\x60\x60`;
+const showPrivate = (...ms: Message[]) => render(ms, true, [], [], false, "agent");
+it("keeps literal data tied to its original owner across adjacent panel revisions", () => {
+  const q = { ...prompt, body: "Compara Jan 14, Feb 22" };
+  const a = {
+    ...answer,
+    body: recipe({
+      source: "panel",
+      title: "Results",
+      series: [{ id: "x", points: ["Jan 14", "Feb 22"] }],
+      blocks: [{ type: "stats", id: "s", series: "x", metrics: ["sum"] }],
+    }),
+  };
+  const edit = message(me.id, me.name, "user", "Add a simulation", 3);
+  const reply = message(
+    "agent",
+    "Nova",
+    "agent",
+    recipe({
+      source: "update",
+      title: "Projection",
+      replace: [{ type: "scenario", id: "sim", series: "x" }],
+    }),
+    4,
+  );
+  const html = showPrivate(q, a, edit, reply);
+  expect(html).toContain("Projection");
+  expect(html).toContain('type="range"');
+  expect(html).toContain(">36<");
+  for (const bad of [
+    { ...a, editedAt: createdAt },
+    { ...a, authorId: "other" },
+    { ...a, conversationId: "other" },
+    { ...a, organizationId: "other" },
+    { ...a, body: "OK" },
+  ])
+    expect(showPrivate(q, bad, edit, reply)).not.toContain('type="range"');
+  expect(showPrivate({ ...q, body: "wrong" }, a, edit, reply)).not.toContain('type="range"');
+});
+it("shows editable mail with no automatic delivery or unrequested address", () => {
+  const a = {
+    ...answer,
+    body: recipe({
+      source: "mail",
+      drafts: [{ to: "a@example.org", subject: "Catch up", body: "Hello & goodbye" }],
+    }),
+  };
+  const html = showPrivate({ ...prompt, body: "Draft mail to a@example.org." }, a);
+  expect(html).toContain('type="email"');
+  expect(html).toContain("Hello &amp; goodbye");
+  expect(html).toContain('value="a@example.org"');
+  expect(html).not.toContain(">Send<");
+  expect(showPrivate({ ...prompt, body: "for aa@example.org" }, a)).not.toContain('value="a@example.org"');
+});
+
+it("reuses figures in a follow-up to a simple chart and drops the binding across unrelated turns", () => {
+  const q = { ...prompt, body: "Sales Mar 60, Apr 90" };
+  const a = {
+    ...answer,
+    body: recipe({ source: "message", title: "Sales", view: "bars", points: ["Mar 60", "Apr 90"] }),
+  };
+  const edit = message(me.id, me.name, "user", "Include a summary", 3);
+  const reply = message(
+    "agent",
+    "Nova",
+    "agent",
+    recipe({ source: "update", replace: [{ type: "stats", id: "total", series: "data", metrics: ["sum"] }] }),
+    4,
+  );
+  expect(showPrivate(q, a, edit, reply)).toContain(">150<");
+  expect(showPrivate(q, a, { ...edit, authorId: "other" }, reply)).not.toContain(">150<");
+  expect(showPrivate(q, a, { ...edit, threadId: "thread" }, reply)).not.toContain(">150<");
+});
+it("displays an inline plan as a local proposal, without creating assignments", () => {
+  const a = {
+    ...answer,
+    body: recipe({
+      source: "panel",
+      title: "Launch",
+      blocks: [
+        {
+          id: "plan",
+          type: "steps",
+          style: "checklist",
+          items: [{ label: "Verify schedule", detail: "Ask the team" }],
+        },
+      ],
+    }),
+  };
+  const out = showPrivate(prompt, a);
+  expect(out).toContain("Verify schedule");
+  expect(out).toContain("Local checklist");
+  expect(out).toContain('type="checkbox"');
+  expect(out).not.toContain("agent-delivery");
+});
+
+it("binds a grouped request view to the same complete, scoped inbox and omits duplicate tab headings", () => {
+  const q = { ...prompt, body: "Mis encargos a Alex" };
+  const a = {
+    ...answer,
+    body: recipe({
+      source: "panel",
+      title: "Alex · 30 días",
+      person: "Alex",
+      days: 30,
+      blocks: [
+        {
+          id: "tabs",
+          type: "tabs",
+          items: [
+            { type: "work", id: "schedule", title: "Plazos", view: "gantt" },
+            { type: "work", id: "status", view: "status" },
+          ],
+        },
+      ],
+    }),
+  };
+  const renderWork = (scope: string, more = false) =>
+    renderToStaticMarkup(
+      <WidgetInbox.Provider
+        value={{
+          scope,
+          people: [{ userId: "p", displayName: "Alex Kim" }],
+          at: Date.parse(createdAt),
+          loading: false,
+          more,
+          busy: false,
+          load: () => {},
+          items: [
+            {
+              id: "r",
+              senderId: "owner",
+              recipientId: "p",
+              subject: "Review plan",
+              kind: "request",
+              state: "accepted",
+              version: 1,
+              events: [],
+              createdAt,
+              updatedAt: createdAt,
+              dueAt: null,
+            },
+          ],
+        }}
+      >
+        <WidgetAnswer question={q} answer={a} viewer="owner" />
+      </WidgetInbox.Provider>,
+    );
+  const html = renderWork("org/owner");
+  expect(html).toContain("Review plan");
+  expect(html.match(/>Plazos</g)).toHaveLength(1);
+  expect(html).toContain("Sin plazo");
+  expect(html).not.toContain("Alex · 30 días");
+  for (const out of [renderWork("wrong/owner"), renderWork("org/owner", true), renderWork("org/stranger")])
+    expect(out).not.toContain("Review plan");
+});

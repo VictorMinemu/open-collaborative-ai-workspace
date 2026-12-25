@@ -1,6 +1,6 @@
 import type { CoordinationCase } from "@ocw/contracts";
 import { expect, it } from "vitest";
-import { requestData } from "./data";
+import { projectRequests, requestData } from "./data";
 
 const now = Date.parse("2026-10-14T12:00:00Z");
 const people = [{ userId: "p", displayName: "Alex Rivera" }];
@@ -58,4 +58,50 @@ it("handles empty data, newer revisions and all-time totals separately from tren
   );
   expect(result?.count).toBe(2);
   expect(result?.summary.map((r) => r.value)).toEqual([2, 1, 0]);
+});
+it("schedules only visible requests using the last approved date, never pending proposals", () => {
+  const items = [
+    {
+      ...item,
+      state: "accepted" as const,
+      events: [
+        {
+          action: "approve" as const,
+          at: item.updatedAt,
+          actorId: "me",
+          note: "",
+          agreedDueAt: "2026-10-22T12:00:00Z",
+        },
+        {
+          action: "reschedule" as const,
+          at: item.updatedAt,
+          actorId: "p",
+          note: "",
+          proposedDueAt: "2026-10-29T12:00:00Z",
+        },
+      ],
+    },
+    { ...item, id: "other", recipientId: "x" },
+  ];
+  const project = projectRequests(
+    { ...work, views: [...work.views] },
+    "Alex",
+    "me",
+    people,
+    items,
+    now,
+    true,
+    "open",
+  );
+  expect(project?.schedule).toEqual([
+    {
+      id: "a",
+      label: "private",
+      person: "Alex Rivera",
+      state: "Aceptado",
+      start: now,
+      due: Date.parse("2026-10-22T12:00:00Z"),
+    },
+  ]);
+  expect(project?.people).toEqual([{ label: "Alex Rivera", value: 1 }]);
 });

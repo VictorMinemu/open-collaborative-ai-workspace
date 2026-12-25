@@ -167,7 +167,7 @@ interface WorkDialogue {
   content: (
     tail: readonly Message[],
     renderChat: (panel: ReactNode) => ReactNode,
-    editMessage: (placeholder: string) => void,
+    editMessage: (placeholder: string, revision?: string) => void,
   ) => ReactNode;
   busy: boolean;
   send: (text: string) => boolean;
@@ -936,9 +936,11 @@ export function DirectChatBody({
     !queue.view?.runningEventId
       ? (messages.data?.messages ?? [])
       : [];
-  return workDialogue.content(tail, renderChat, (placeholder) => {
+  return workDialogue.content(tail, renderChat, (placeholder, revision) => {
     if (!ctx.latestMessageId) return;
     setEditingDraft({ id: ctx.latestMessageId, placeholder });
+    // Append the visible revision to any existing instructions. Only the user submits them.
+    if (revision) composerApi.current?.restoreDraft?.(revision);
     composerApi.current?.focus();
   });
 }

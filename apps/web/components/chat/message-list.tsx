@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
 import { DraftBody } from "@/components/agent/today/draft-body";
 import { WidgetAnswer } from "@/components/agent/widgets/answer";
+import { WidgetChoices } from "@/components/agent/widgets/controls";
 import {
   BotActivity,
   BotActivityLive,
@@ -357,7 +358,7 @@ interface RowProps {
   taskHref?: string | null | undefined;
   queueStrip?: ReactNode;
   privateAgent: boolean;
-  widget?: { question: Message | undefined } | undefined;
+  widget?: { question: Message | undefined; history: readonly Message[] } | undefined;
   quick: boolean;
   steered?: ReactNode;
 }
@@ -812,7 +813,7 @@ const MessageRow = memo(function MessageRow({
             <EditedMarker editedAt={message.editedAt} />
           </div>
         ) : widget && reply ? (
-          <WidgetAnswer question={widget.question} answer={message} viewer={meId} />
+          <WidgetAnswer question={widget.question} history={widget.history} answer={message} viewer={meId} />
         ) : reply && message.body ? (
           <DraftBody messageId={message.id}>
             <Markdown body={message.body} className={!quick ? agentProse : undefined} />
@@ -1237,6 +1238,7 @@ export function MessageList({
     () => (usesQueue ? resolveQueueItems(messages, items ?? []) : messages),
     [messages, items, usesQueue],
   );
+  const [choices] = useState(() => new Map<string, string | number | boolean>());
   const steeredByTurn = new Map<string, ReactNode[]>();
   if (items?.some((item) => item.state === "steered")) {
     const byId = new Map(messages.map((m) => [m.id, m]));
@@ -1338,7 +1340,7 @@ export function MessageList({
           m.authorKind === "agent" &&
           m.authorId === widgetAgentId &&
           m.body.trimStart().startsWith("\x60\x60\x60ocw-widget")
-            ? { question: ordered[index - 1] }
+            ? { question: ordered[index - 1], history: ordered.slice(Math.max(0, index - 17), index) }
             : undefined
         }
         privateAgent={privateAgent}
@@ -1450,7 +1452,7 @@ export function MessageList({
       data-testid="message-list"
     >
       {intro}
-      {rows}
+      <WidgetChoices.Provider value={choices}>{rows}</WidgetChoices.Provider>
     </div>
   );
 }
