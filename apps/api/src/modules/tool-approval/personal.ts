@@ -47,6 +47,7 @@ export async function personalRulesFor(
   const catalog = await tx
     .select({
       tool: mcpServerTools.openclawName,
+      name: mcpServerTools.name,
       destructive: mcpServerTools.destructive,
       authMode: mcpServers.authMode,
       transport: mcpServers.transport,
@@ -76,7 +77,7 @@ export async function personalRulesFor(
       // The owner's own reviewed connector asks only for what is dangerous (ADR-0125).
       asksByDefault:
         owner && row && personalMcpActions(row)
-          ? dangerousAction(tool, destructive)
+          ? dangerousAction(row.name, destructive)
           : destructive || asksByDefault(tool) || tool === "ocw_http_request",
       preference: owner ? (row?.preference ?? "default") : "default",
       version: owner ? (row?.version ?? 0) : 0,

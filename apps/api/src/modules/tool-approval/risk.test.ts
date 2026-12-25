@@ -48,6 +48,22 @@ describe("actions a person accepts on their own connector", () => {
     "CLEAR_LIST",
     "MAILCHIMP_ARCHIVE_LIST_MEMBER",
   ])("never takes %s for a read", (name) => expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(true));
+  it.each([
+    "LIST_DELETE_ITEM",
+    "list_delete-2",
+    "LIST_SEND_CAMPAIGN",
+    "CLEAR_LIST",
+    "CANCEL_SUBSCRIPTION",
+    "DISABLE_USER",
+    "RESET_WORKSPACE",
+    "CLEAR_AND_UPDATE_SHEET",
+  ])("announces %s even when the provider calls it harmless", (name) => {
+    expect(dangerousAction(`m1234abcd__${name}`, false)).toBe(true);
+    expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(true);
+  });
+  it.each(["GMAIL_LIST_SEND_AS", "GET_SHARE_LINK", "LIST_POST_COMMENTS"])("still reads %s directly", (name) =>
+    expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
+  );
   it.each(["TRELLO_ADD_CARD_TO_LIST", "CREATE_LIST"])("keeps the everyday edit %s direct", (name) =>
     expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false),
   );
