@@ -85,9 +85,7 @@ export function registerMemoryTool(
         if (!t.turn.tools.includes(MEMORY_TOOL_NAME))
           return result("Not saved: memory is not available here.");
         if (t.tainted) {
-          return result(
-            "Not saved: this turn read web or tool content, so it can no longer save notes. Save it on the person's next message.",
-          );
+          return result("Not saved: this turn read web or tool content, so it can no longer save notes.");
         }
         const client = deps.client();
         if (!client) return result(refusalText(null));

@@ -628,6 +628,8 @@ describe("memory files in the turn (07.2-07, D-02): personal only in a DM, never
       expect(personaPrompt).toContain("Do not wait to be asked");
       expect(personaPrompt).not.toMatch(/only when the person explicitly asks|Ask before saving/u);
       expect(personaPrompt).toContain("Save before you open");
+      expect(personaPrompt).toContain("never carry it to a later turn");
+      expect(personaPrompt).toContain("only what the person states in the message you are answering");
       expect(personaPrompt).toContain("sensitive");
       expect(personaPrompt).toContain("expectedVersion");
       expect(personaPrompt).toContain("scope personal");

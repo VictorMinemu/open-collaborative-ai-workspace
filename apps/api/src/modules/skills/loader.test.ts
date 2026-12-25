@@ -463,7 +463,9 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     for (const tool of ["ocw_memory_save", "ocw_memory_write", "ocw_memory_propose", "ocw_memory_search"])
       expect(memory, tool).toContain(tool);
     expect(section(memory, "Save without being asked")).toContain("same turn");
-    expect(section(memory, "Save before you read outside content")).toContain("next message");
+    const outside = section(memory, "Save before you read outside content");
+    expect(outside).toContain("Do not carry it to a later turn");
+    expect(outside).toContain("only what the person states in the message you are answering");
     expect(section(memory, "Never save")).toMatch(/passwords/i);
     expect(memory).toContain("expectedVersion");
     expect(memory).toContain("PROFILE.md");
