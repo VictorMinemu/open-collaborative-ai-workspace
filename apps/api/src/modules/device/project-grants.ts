@@ -104,9 +104,10 @@ export async function endFolderSharing(
 }
 
 /**
- * When the last person is removed and nobody else can use the folder, "start without asking me" ends too: whoever is
- * let in later was not meant by it. On a device others still use, the owner's permission stays theirs to revoke. Runs
- * as the owner, who alone sees these rows (RLS).
+ * While nobody else can use the folder, "start without asking me" does not outlive them: whoever is let in later was
+ * not meant by it. Runs after a person is removed and before one is added (the device may have stopped being shared in
+ * between). On a device others still use, the owner's permission stays theirs to revoke. Runs as the owner, who alone
+ * sees these rows (RLS).
  */
 async function endUnusedConsent(tx: Tx, core: Pick<Core, "audit">, { p, d }: FolderRow): Promise<void> {
   const live = (await loadFolderGrants(tx, [p.id])).get(p.id) ?? [];
@@ -255,6 +256,8 @@ export function registerProjectGrantRoutes(
           );
         const changed = current?.maxMode !== maxMode;
         if (changed) {
+          // Before the first person is let in: a yes left from when others could use the folder does not cover them.
+          await endUnusedConsent(tx, core, row);
           await tx
             .insert(projectGrants)
             .values({

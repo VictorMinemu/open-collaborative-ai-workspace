@@ -259,6 +259,14 @@ describe("ADR-0127 sharing one folder", () => {
     await allow(folder.other);
     expect(await remove(folder.other, "user", moId)).toBe(1);
     await ok(dee.request("PATCH", `/api/v1/devices/${deviceId}`, { shared: false }));
+    // Once the computer is theirs alone again, the next person let in starts without that old yes.
+    await ok(share(dee, folder.other, "user", moId));
+    expect(await consents(folder.other)).toBe(0);
+    await allow(folder.other);
+    await ok(share(dee, folder.other, "unit", deptId));
+    expect(await consents(folder.other)).toBe(1);
+    await ok(unshare(dee, folder.other, "user", moId));
+    await ok(unshare(dee, folder.other, "unit", deptId));
   });
 
   it("a private folder stays private on a computer shared with everyone", async () => {

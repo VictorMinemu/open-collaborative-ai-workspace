@@ -32,7 +32,8 @@ needs a team and the right to create one.
 5. **Starting still needs the owner's consent (ADR-0085).** A grant never gives it. The Share dialog offers "Let them
    start without asking you", off by default. It issues the existing standing permission for that folder, one per
    installed agent, up to Automatic, and never up to Full access. Turning it off revokes them. Removing the last person
-   who can use the folder revokes them too, so someone let in later is not covered by an old yes. A session admitted
+   who can use the folder revokes them too, and so does sharing a folder nobody else could use, so someone let in later
+   is not covered by an old yes. A session admitted
    by a permission that has ended takes no new turn.
 6. **Joining a team project ends the folder's own sharing.** Linking the folder removes its grants and its standing
    permissions, whoever links it, so what the owner allowed a few people never extends to a team
