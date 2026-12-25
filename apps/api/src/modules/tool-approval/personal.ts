@@ -8,7 +8,7 @@ import {
 import { agents, connectorApprovalPreferences, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { personalMcpActions } from "../../lib/approval-actions";
+import { dangerousAction, personalMcpActions } from "../../lib/approval-actions";
 import { conflict, forbidden, notFound } from "../../lib/errors";
 import type { AuditService } from "../audit";
 import { usableMcpServerSql } from "../mcp";
@@ -73,9 +73,11 @@ export async function personalRulesFor(
     out.set(tool, {
       owner,
       destructive,
+      // The owner's own reviewed connector asks only for what is dangerous (ADR-0125).
       asksByDefault:
-        !(owner && row && personalMcpActions(row)) &&
-        (destructive || asksByDefault(tool) || tool === "ocw_http_request"),
+        owner && row && personalMcpActions(row)
+          ? dangerousAction(tool, destructive)
+          : destructive || asksByDefault(tool) || tool === "ocw_http_request",
       preference: owner ? (row?.preference ?? "default") : "default",
       version: owner ? (row?.version ?? 0) : 0,
     });

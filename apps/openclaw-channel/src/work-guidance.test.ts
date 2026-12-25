@@ -16,3 +16,17 @@ it("gives agents executable, schema-valid examples in both languages", async () 
   }
   expect(briefGuidance("Review", "accepted")).not.toContain("ocw-widget");
 });
+
+it("sends through a connected service when asked and never sends the person to their mail client", () => {
+  for (const q of ["Email Sam that we moved the call", "Envía un correo a Nacho"]) {
+    const connected = workGuidance(q, true);
+    expect(connected).toContain("do it now with ocw_connector_call");
+    expect(connected).toContain("runs it after they accept");
+    expect(connected).toContain("Never say you cannot send");
+    expect(connected).not.toContain("Never send or claim delivery");
+    // Without a connector there is nothing to call: the editable draft stays the only path.
+    const alone = workGuidance(q);
+    expect(alone).not.toContain("ocw_connector_call");
+    expect(alone).toContain("Never send or claim delivery");
+  }
+});

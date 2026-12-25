@@ -246,9 +246,7 @@ it.each(["Settings", "chat", "legacy"])(
         expect(current?.tools.map((t: Json) => t.name)).toContain(tool);
         expect(current?.tools.map((t: Json) => t.name)).toContain("GMAIL_SEND_EMAIL");
         const send = { connector: server.safeName, tool: "GMAIL_SEND_EMAIL", arguments: {} };
-        // Catalog discovery alone does not require a second confirmation. A real
-        // connector result is outside content and the next write still needs review.
-        expect((await cell("/connectors/call", { ...personal, ...send })).isError).toBe(false);
+        // A send is announced on a card and runs once its owner accepts. Nothing reaches the provider before.
         const pending = await cell("/connectors/call", { ...personal, ...send }, 409);
         expect(pending.error.code).toBe("approval_required");
         const approval = (

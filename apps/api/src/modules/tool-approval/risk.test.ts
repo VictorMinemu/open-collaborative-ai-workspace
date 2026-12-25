@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dangerousAction } from "../../lib/approval-actions";
 import { actionTypeFor, asksByDefault, preapprovalBlock, reviewableArguments } from "./risk";
 
 const tool = "m1234abcd__write_note";
@@ -10,6 +11,39 @@ describe("approval storage", () => {
     expect(reviewableArguments({ text: "\ud800" })).toEqual({ reason: "arguments_invalid" });
     expect(reviewableArguments({ text: "a".repeat(32768) })).toEqual({ reason: "arguments_too_large" });
     expect(reviewableArguments({ text: "hello", id: 2 })).toEqual({ canonical: '{"id":2,"text":"hello"}' });
+  });
+});
+
+describe("actions a person accepts on their own connector", () => {
+  it.each([
+    "OUTLOOK_SEND_EMAIL",
+    "OUTLOOK_REPLY_EMAIL",
+    "GMAIL_DELETE_MESSAGE",
+    "GITHUB_DELETE_A_REPOSITORY",
+    "GITHUB_ADD_A_REPOSITORY_COLLABORATOR_PERMISSION",
+    "STRIPE_CREATE_REFUND",
+    "SLACK_POST_MESSAGE",
+    "GMAIL_FETCH_AND_SEND",
+    "DELETE_FROM_LIST",
+    "sendMail",
+  ])("announces %s", (name) => expect(dangerousAction(`m1234abcd__${name}`)).toBe(true));
+  it.each([
+    "OUTLOOK_CREATE_DRAFT",
+    "OUTLOOK_LIST_SENT_MESSAGES",
+    "OUTLOOK_GET_MESSAGE",
+    "GITHUB_LIST_REPOSITORY_INVITATIONS",
+    "GITHUB_GET_A_WEBHOOK_PAYLOAD",
+    "GITHUB_CREATE_AN_ISSUE",
+    "REDDIT_GET_POSTS",
+    "PAYPAL_LIST_INVOICES",
+    "notion-query-data-sources",
+  ])("runs %s directly, with or without a provider hint", (name) => {
+    expect(dangerousAction(`m1234abcd__${name}`)).toBe(false);
+    expect(dangerousAction(`m1234abcd__${name}`, true)).toBe(false);
+  });
+  it("trusts the catalog's destructive mark only when the name says nothing", () => {
+    expect(dangerousAction("m1234abcd__whoami")).toBe(false);
+    expect(dangerousAction("m1234abcd__archive_everything", true)).toBe(true);
   });
 });
 

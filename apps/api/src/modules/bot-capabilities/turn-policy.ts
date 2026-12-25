@@ -982,6 +982,9 @@ export async function computeTurn(
       (memberSource && (sideEffecting || (action !== "read" && action !== "other")))
     )
       connectorWriteRules.set(tool, direct ? "when_tainted" : "always");
+    // In the owner's chat a change after outside content asks them. It is never refused outright (ADR-0125).
+    else if (directOwner && (sideEffecting || action === "write") && !connectorWriteRules.has(tool))
+      connectorWriteRules.set(tool, "when_tainted");
     const rule = connectorWriteRules.get(tool);
     if (rule)
       assembled.toolFlags[tool] = {

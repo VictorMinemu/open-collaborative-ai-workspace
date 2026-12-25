@@ -3516,6 +3516,31 @@ describe("agent-written workplace drafts", () => {
     expect(allowedTools).toEqual([]);
   });
 
+  it("tells the agent to act through a connected service only on a turn that can call one", () => {
+    const tools = ["ocw_connector_list", "ocw_connector_call", "m1a2b3c4d__OUTLOOK_SEND_EMAIL"];
+    const flags = { untrustedOutput: true, sideEffecting: true };
+    const event = personal("Envía un correo a Nacho");
+    const withTools = (maxToolCalls: number) =>
+      mapMention(
+        mention({
+          ...event,
+          turn: {
+            ...event.turn!,
+            tools,
+            toolFlags: Object.fromEntries(tools.map((t) => [t, flags])),
+            maxToolCalls,
+          },
+        }),
+        { ...BOT, capabilities: { tools: ["ocw_agent_card"] } },
+      );
+    const mapped = withTools(8);
+    expect(mapped.connectorTools).toEqual(["m1a2b3c4d__OUTLOOK_SEND_EMAIL"]);
+    expect(mapped.personaPrompt).toContain("do it now with ocw_connector_call");
+    expect(mapped.personaPrompt).not.toContain("Never send or claim delivery");
+    for (const m of [withTools(0), mapMention(event, BOT)])
+      expect(m.personaPrompt).not.toContain("do it now with ocw_connector_call");
+  });
+
   it("keeps edits conversational and supports reviewed HR, planning and proactive preparation", () => {
     const prompt = (text: string) => mapMention(personal(text), BOT).personaPrompt;
     const english = prompt("Make it warmer");

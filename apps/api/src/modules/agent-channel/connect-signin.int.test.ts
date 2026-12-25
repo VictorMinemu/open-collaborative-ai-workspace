@@ -7,8 +7,10 @@ import {
   authorize,
   callback,
   connectOAuth,
+  connectOrgOAuth,
   type Json,
   ok,
+  registerOrgConnector,
 } from "../../testing-connectors";
 import { FlowRecord } from "../connectors/flow";
 
@@ -516,7 +518,7 @@ it("keeps discovery clean and honors explicit review even if a mail mutation cla
     }
     expect(turn.turn.toolFlags[`${server.safeName}__${tool}`]).toMatchObject({
       sideEffecting: true,
-      approval: "when_tainted",
+      approval: tool === "OUTLOOK_CREATE_DRAFT" ? "when_tainted" : "always",
     });
     await ok(
       f.ana.request("PUT", `/api/v1/agents/${f.novaId}/connectors/${server.id}/approval`, {
@@ -532,4 +534,92 @@ it("keeps discovery clean and honors explicit review even if a mail mutation cla
     });
     expect(result.body?.error?.code).toBe("approval_required");
   }
+});
+
+/** Earlier cases leave cards undecided. Close them so the pending cap never decides a later case. */
+const closePending = () =>
+  f.s.su.query("update app.approval_requests set status='expired', decided_at=now() where status='pending'");
+
+it("warns the owner before a dangerous action and runs everyday changes directly", async () => {
+  await closePending();
+  const server = await f.registerService("Risk Mail", { personalAllowed: true });
+  const { messageId } = await ask("Risk Mail");
+  expect((await f.finishSignIn(f.ana, await f.signInViaCard(f.ana, messageId))).status).toBe(302);
+  await f.s.su.query("delete from app.mcp_server_tools where server_id=$1", [server.id]);
+  const asks = {
+    OUTLOOK_CREATE_DRAFT: false,
+    OUTLOOK_LIST_SENT_MESSAGES: false,
+    OUTLOOK_DELETE_MESSAGE: true,
+    OUTLOOK_SEND_EMAIL: true,
+    OUTLOOK_ARCHIVE_EVERYTHING: true,
+  };
+  for (const name of Object.keys(asks))
+    await f.s.su.query(
+      `insert into app.mcp_server_tools (organization_id,server_id,name,openclaw_name,read_only,destructive)
+      values ($1,$2,$3,$4,false,$5)`,
+      [f.s.orgA, server.id, name, `${server.safeName}__${name}`, name === "OUTLOOK_ARCHIVE_EVERYTHING"],
+    );
+  for (const [tool, expected] of Object.entries(asks)) {
+    const turn = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: `Run ${tool}` });
+    const result = await f.cell("/connectors/call", {
+      agentId: f.novaId,
+      eventId: turn.eventId,
+      connector: server.safeName,
+      tool,
+      arguments: {},
+    });
+    expect(result.body?.error?.code === "approval_required", `${tool} ${JSON.stringify(result.body)}`).toBe(
+      expected,
+    );
+  }
+});
+
+it("asks the owner about a company connector's edit after outside content, and runs it once accepted", async () => {
+  await closePending();
+  const server = await registerOrgConnector(f.s, { name: "Company Drive", personalAllowed: true });
+  expect((await connectOrgOAuth(f.s, f.s.victor, server.id)).status).toBe(302);
+  await f.s.su.query("update app.mcp_server_tools set destructive=false where server_id=$1", [server.id]);
+  await ok(
+    f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, {
+      tools: ["whoami", "create_record"].map((tool) => ({
+        sourceKind: "mcp",
+        sourceId: server.id,
+        tool: `${server.safeName}__${tool}`,
+      })),
+    }),
+  );
+  const turn = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "File the report" });
+  const call = (eventId: string, tool: string, args: Json = {}) =>
+    f.cell("/connectors/call", {
+      agentId: f.novaId,
+      eventId,
+      connector: server.safeName,
+      tool,
+      arguments: args,
+    });
+  const edit = { title: "Report" };
+  expect((await call(turn.eventId, "whoami")).body).toMatchObject({ isError: false });
+  const asked = await call(turn.eventId, "create_record", edit);
+  expect(asked.body?.error?.code, JSON.stringify(asked.body)).toBe("approval_required");
+  const [request] = (
+    await f.s.su.query("select card_message_id,action_hash from app.approval_requests where id=$1", [
+      asked.body?.error?.details?.approval?.id,
+    ])
+  ).rows as Json[];
+  await ok(
+    f.ana.request("POST", `/api/v1/cards/${request?.card_message_id}/decision`, {
+      outcome: "approved",
+      actionHash: request?.action_hash,
+    }),
+  );
+  const [replay] = (
+    await f.s.su.query(
+      "select payload from app.stream_events where type='agent.card_action.v1' and payload->'cardAction'->>'messageId'=$1",
+      [request?.card_message_id],
+    )
+  ).rows as Json[];
+  expect((await call(replay?.payload.eventId, "create_record", edit)).body).toMatchObject({ isError: false });
+  // A clean turn keeps the direct path.
+  const clean = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "File another" });
+  expect((await call(clean.eventId, "create_record", edit)).body).toMatchObject({ isError: false });
 });
