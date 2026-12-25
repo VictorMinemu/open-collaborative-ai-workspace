@@ -275,6 +275,12 @@ describe("WorkProjectCreationRequest (D-07, R9)", () => {
     const extra = { ...base, source: { kind: "empty", path: "/tmp" } };
     expect(WorkProjectCreationRequest.safeParse(extra).success).toBe(false);
   });
+
+  it("ADR-0106: a null parent asks for a personal project; a missing one is still refused", () => {
+    expect(WorkProjectCreationRequest.parse({ ...base, parentId: null }).parentId).toBeNull();
+    const { parentId: _omit, ...missing } = base;
+    expect(WorkProjectCreationRequest.safeParse(missing).success).toBe(false);
+  });
 });
 
 describe("RelativeFolder (principle 7)", () => {
@@ -356,6 +362,13 @@ describe("WorkProjectCreation (R9, D-21)", () => {
     expect(WorkProjectCreation.safeParse({ ...pending, error: "expired" }).success).toBe(false);
   });
 
+  it("ADR-0106: a done personal project has a folder and no team project; a team one still needs it", () => {
+    const done = { ...pending, state: "done", phase: "done", folderId: uuid(12), folder: "personal/side" };
+    expect(WorkProjectCreation.safeParse({ ...done, parentId: null }).success).toBe(true);
+    expect(WorkProjectCreation.safeParse(done).success).toBe(false);
+    expect(WorkProjectCreation.safeParse({ ...done, parentId: null, folderId: null }).success).toBe(false);
+  });
+
   it("knows every request-time and asynchronous error code", () => {
     for (const code of [
       "not_allowed",
@@ -404,11 +417,31 @@ describe("WorkProjectCreationTargets and events", () => {
           online: true,
           mine: false,
           clone: true,
+          ready: true,
+          reason: null,
+        },
+        {
+          deviceId: uuid(3),
+          name: "Home laptop",
+          hostKind: "desktop",
+          online: false,
+          mine: true,
+          clone: false,
+          ready: false,
+          reason: "offline",
         },
       ],
       cloneHosts: ["github.com"],
     };
     expect(WorkProjectCreationTargets.parse(targets)).toEqual(targets);
+    const unknown = { ...targets, devices: [{ ...targets.devices[1], reason: "asleep" }] };
+    expect(WorkProjectCreationTargets.safeParse(unknown).success).toBe(false);
+    // A device stored in an agent card before ADR-0106 still parses (ready, no reason).
+    const { ready: _r, reason: _n, ...stored } = targets.devices[0]!;
+    expect(WorkProjectCreationTargets.parse({ ...targets, devices: [stored] }).devices[0]).toMatchObject({
+      ready: true,
+      reason: null,
+    });
     const bad = { ...targets, devices: [{ ...targets.devices[0], hostKind: "vm" }] };
     expect(WorkProjectCreationTargets.safeParse(bad).success).toBe(false);
   });

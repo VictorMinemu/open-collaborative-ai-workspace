@@ -3,6 +3,7 @@
 import { Check, Play } from "lucide-react";
 import type { ComponentProps, ElementType } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { CreatedView } from "./model";
 
 /** "{name} is ready": the success panel's heading and the dialog's title (UI-SPEC § 2.6). */
@@ -22,7 +23,8 @@ export function CreatedPanel({
   Description = "p",
 }: {
   created: CreatedView;
-  onOpenProject: () => void;
+  /** Absent for a personal project (ADR-0106): it has no project page. */
+  onOpenProject?: (() => void) | undefined;
   onStartSession: () => void;
   Title?: ElementType<ComponentProps<"h2">>;
   Description?: ElementType<ComponentProps<"p">>;
@@ -47,16 +49,23 @@ export function CreatedPanel({
           (The name was taken, so we used {created.folder}.)
         </p>
       ) : null}
-      <div className="mt-5 grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-center">
-        <Button
-          type="button"
-          variant="outline"
-          className="max-sm:h-11"
-          onClick={onOpenProject}
-          data-testid="new-project-open"
-        >
-          Open project
-        </Button>
+      <div
+        className={cn(
+          "mt-5 grid w-full gap-2 sm:flex sm:w-auto sm:justify-center",
+          onOpenProject ? "grid-cols-2" : "grid-cols-1",
+        )}
+      >
+        {onOpenProject ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="max-sm:h-11"
+            onClick={onOpenProject}
+            data-testid="new-project-open"
+          >
+            Open project
+          </Button>
+        ) : null}
         <Button
           type="button"
           className="max-sm:h-11"

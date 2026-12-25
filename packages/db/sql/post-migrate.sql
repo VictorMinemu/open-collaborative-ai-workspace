@@ -574,6 +574,13 @@ RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,p
 $fn$;
 REVOKE ALL ON FUNCTION app._work_launch_ceiling(uuid,uuid) FROM PUBLIC, ocw_app;
 
+-- ADR-0106: the same prefix pattern. The ADR-0106 section at the end replaces this empty restriction.
+CREATE OR REPLACE FUNCTION app._work_personal_hidden(p_session uuid,p_user uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT false
+$fn$;
+REVOKE ALL ON FUNCTION app._work_personal_hidden(uuid,uuid) FROM PUBLIC, ocw_app;
+
 -- The creator shortcut also applies to a new row, before work_session_access can see it.
 -- Restrict the same caller on a reserved id, even when no session is visible yet.
 CREATE OR REPLACE FUNCTION app.work_launch_creator_allowed(p_session uuid)
@@ -654,7 +661,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
       ) THEN 'project_lead' END
     ], NULL::text) || s.ceiling END
     FROM s CROSS JOIN me CROSS JOIN acc
-    WHERE s.kind <> 'scratch' OR s.created_by = p_user
+    WHERE (s.kind <> 'scratch' OR s.created_by = p_user)
+      -- ADR-0106: a personal project's sessions belong to its creator alone, even on a shared device.
+      AND NOT app._work_personal_hidden(p_session, p_user)
   ), '{}'::text[])
 $fn$;
 
@@ -12497,3 +12506,33 @@ BEGIN
     WITH CHECK (owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 END
 $api_drafts$;
+
+-- ADR-0106 personal projects. Last, and guarded: some upgrade tests install this file on an earlier schema that has no
+-- `projects.personal` (the empty `_work_personal_hidden` above then stays).
+DO $personal$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'app' AND table_name = 'projects' AND column_name = 'personal'
+  ) THEN RETURN; END IF;
+
+  -- A personal project is its creator's alone (lists, New session, starts), even on a shared device. User-less
+  -- transactions (the device's own sync and result) pass, as for temporary folders.
+  DROP POLICY IF EXISTS projects_personal_owner_only ON app.projects;
+  CREATE POLICY projects_personal_owner_only ON app.projects AS RESTRICTIVE FOR ALL
+   USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid)
+   WITH CHECK (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
+
+  -- A session in a personal folder is hidden from everyone but the folder's creator (`app.work_session_access`).
+  CREATE OR REPLACE FUNCTION app._work_personal_hidden(p_session uuid,p_user uuid)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT 1 FROM app.work_sessions ws
+      JOIN app.projects p ON p.organization_id = ws.organization_id AND p.id = ws.project_id
+      WHERE ws.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+        AND ws.id = p_session AND p.personal AND p.created_by IS DISTINCT FROM p_user
+    )
+  $fn$;
+  REVOKE ALL ON FUNCTION app._work_personal_hidden(uuid,uuid) FROM PUBLIC, ocw_app;
+END
+$personal$;

@@ -2,7 +2,7 @@
 
 import { WORK_PROJECT_LIMITS, type WorkProjectCreationTargets, type WorkProjectParent } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, UserRound } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -46,6 +46,7 @@ import {
   CREATION_FAILED,
   type CreatedView,
   type CreationErrorContext,
+  chosenTeam,
   cloneUnsupportedHint,
   cloneUrlFieldError,
   createdView,
@@ -58,7 +59,10 @@ import {
   NAME_NO_SLUG,
   nameAfterUrlBlur,
   nameFieldError,
+  ownDeviceReady,
   ownTeam,
+  PERSONAL_LABEL,
+  PERSONAL_PARENT,
   type ProgressPhase,
   readNewProjectPrefs,
   validCloneUrl,
@@ -71,6 +75,9 @@ import { trailText } from "./project-labels";
 export const NEW_PROJECT_COPY = {
   title: "New project",
   description: "A shared folder for your team. Everyone in the team can see and steer its sessions.",
+  /** ADR-0106. */
+  personalDescription: "A private folder on one of your computers. Only you can see its sessions.",
+  personalHint: "Only you",
   name: "Name",
   placeholder: "e.g. Spring campaign",
   team: "Team",
@@ -150,6 +157,7 @@ export function NewProjectForm({
   parents,
   parentsLoading,
   parent,
+  personal = false,
   targets,
   targetsLoading,
   targetsFailed = false,
@@ -167,8 +175,10 @@ export function NewProjectForm({
 }: {
   parents: readonly WorkProjectParent[];
   parentsLoading: boolean;
-  /** The resolved team (`chosenParent`). */
+  /** The resolved team (`chosenTeam`); null with `personal`. */
   parent: WorkProjectParent | null;
+  /** ADR-0106: a personal project (Team = Personal): only the viewer's own devices. */
+  personal?: boolean;
   targets: WorkProjectCreationTargets | undefined;
   targetsLoading: boolean;
   targetsFailed?: boolean;
@@ -186,28 +196,29 @@ export function NewProjectForm({
   onCreateWithoutFolder: () => void;
   creatingWithoutFolder: boolean;
 }) {
-  const rows = whereRows(targets?.devices ?? []);
-  const where = rows.find((r) => r.deviceId === deviceId) ?? null;
+  const rows = whereRows(targets?.devices ?? [], { personal });
+  const where = rows.find((r) => r.deviceId === deviceId && !r.disabled) ?? null;
   const busy = pending || creatingWithoutFolder;
+  const team = personal ? PERSONAL_LABEL : (parent?.name ?? null);
   const hosts = targets?.cloneHosts ?? [];
   // A computer whose Git can't copy (`projectCreate.clone` false) never gets the disclosure, nor a "Copies…" preview.
   const canClone = deviceCanClone(targets?.devices ?? [], deviceId);
   const gitOpen = draft.gitOpen && canClone;
   const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
   const preview =
-    parent && where ? (
+    team && where ? (
       <CreationPreview
-        team={parent.name}
+        team={team}
         name={draft.name.trim() || clone?.repoName || ""}
         where={where.deviceName}
-        mine={where.kind === "mine"}
+        mine={false}
         repo={clone?.ownerRepo}
       />
     ) : null;
   // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure. A chosen
   // computer that can't copy says why instead (its Git needs updating; never a path or a version).
   const git =
-    hosts.length === 0 || rows.length === 0 || !where ? null : !canClone ? (
+    hosts.length === 0 || !where ? null : !canClone ? (
       <p data-testid="new-project-git-unsupported" className="text-[12px] text-muted-foreground">
         {cloneUnsupportedHint(where.deviceName)}
       </p>
@@ -255,7 +266,8 @@ export function NewProjectForm({
           <ParentSelect
             id="project-parent"
             parents={parents}
-            value={parent?.id ?? null}
+            value={personal ? PERSONAL_PARENT : (parent?.id ?? null)}
+            personal
             loading={parentsLoading}
             disabled={busy}
             invalid={!!draft.teamError}
@@ -289,8 +301,9 @@ export function NewProjectForm({
             />
           ) : (
             <NoWhere
+              personal={personal}
               canManageWorkZone={canManageWorkZone}
-              canCreateWithoutFolder={parent?.viewerCanManage === true}
+              canCreateWithoutFolder={!personal && parent?.viewerCanManage === true}
               onCreateWithoutFolder={onCreateWithoutFolder}
               creating={creatingWithoutFolder}
               disabled={busy}
@@ -333,7 +346,7 @@ export function NewProjectForm({
         <Button
           type="submit"
           className="max-sm:h-11"
-          disabled={busy || !parent || !where}
+          disabled={busy || !team || !where}
           data-testid="new-project-submit"
         >
           {pending ? <Spinner /> : null}
@@ -361,8 +374,8 @@ export function NewProjectDialog({
   onOpenChange: (o: boolean) => void;
   /** The unit to preselect (the Work Zone sidebar's section "+", 07.10-05); ignored unless the viewer may create there. */
   defaultParentId?: string | undefined;
-  /** The project is ready: its unit, its first folder (`app.projects` id) and its name. */
-  onCreated?: ((created: { unitId: string; folderId: string; name: string }) => void) | undefined;
+  /** The project is ready: its unit (null for a personal project), its first folder (`app.projects` id) and its name. */
+  onCreated?: ((created: { unitId: string | null; folderId: string; name: string }) => void) | undefined;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -390,12 +403,21 @@ export function NewProjectDialog({
   openRef.current = open;
 
   const list = parents.data ?? [];
-  const parent = chosenParent(list, draft.parentId, defaultParentId);
+  // While the units load, nothing is chosen yet (the default may still be a team).
+  const choice =
+    parents.isLoading || targets.isLoading
+      ? null
+      : chosenTeam(list, draft.parentId, defaultParentId, {
+          ownReady: ownDeviceReady(targets.data?.devices ?? []),
+        });
+  const personal = choice === PERSONAL_PARENT;
+  const parent = choice === PERSONAL_PARENT ? null : choice;
+  const teamName = personal ? PERSONAL_LABEL : (parent?.name ?? "");
   const devices = targets.data?.devices ?? [];
-  const rows = whereRows(devices);
+  const rows = whereRows(devices, { personal });
   const deviceId = rows.some((r) => r.deviceId === draft.deviceId && !r.disabled)
     ? draft.deviceId
-    : defaultWhere(devices, stored);
+    : defaultWhere(devices, stored, { personal });
   const canClone = deviceCanClone(devices, deviceId);
   const pending = create.isPending || creationId !== null;
 
@@ -453,11 +475,15 @@ export function NewProjectDialog({
     if (view) {
       const { unitId, folderId, name } = view;
       refreshAfterCreation(qc);
-      const openProject = () => router.push(projectHref(unitId));
       if (onCreated || !openRef.current) {
-        toast.success(NEW_PROJECT_COPY.ready(name), {
-          action: { label: "Open project", onClick: openProject },
-        });
+        toast.success(
+          NEW_PROJECT_COPY.ready(name),
+          unitId
+            ? { action: { label: "Open project", onClick: () => router.push(projectHref(unitId)) } }
+            : inWorkZone
+              ? { action: { label: "Start a session", onClick: () => workZone.openNewSession(folderId) } }
+              : undefined,
+        );
         reset();
         if (onCreated) {
           onOpenChange(false);
@@ -473,12 +499,12 @@ export function NewProjectDialog({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (pending || !parent || !deviceId) return;
+    if (pending || (!parent && !personal) || !deviceId) return;
     const hosts = targets.data?.cloneHosts ?? [];
     const gitOpen = draft.gitOpen && canClone;
     const request = buildCreationRequest({
       name: draft.name,
-      parentId: parent.id,
+      parentId: parent?.id ?? null,
       deviceId,
       gitOpen,
       url: draft.url,
@@ -495,10 +521,11 @@ export function NewProjectDialog({
     const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
     const ctx = {
       device: where?.deviceName ?? "",
-      team: parent.name,
+      team: teamName,
       name: request.name,
       host: clone ? new URL(clone.url).hostname : null,
-      mine: where?.kind === "mine",
+      // ADR-0106: with several computers "your computer" is ambiguous: the device is always named.
+      mine: false,
       startedAt: Date.now(),
     };
     setSent(ctx);
@@ -569,26 +596,35 @@ export function NewProjectDialog({
             created={created}
             Title={DialogTitle}
             Description={DialogDescription}
-            onOpenProject={() => {
-              close();
-              router.push(projectHref(created.unitId));
-            }}
+            onOpenProject={
+              created.unitId
+                ? () => {
+                    close();
+                    router.push(projectHref(created.unitId!));
+                  }
+                : undefined
+            }
             onStartSession={() => {
               close();
-              if (inWorkZone) workZone.openNewSession(created.folderId);
-              else router.push(projectHref(created.unitId));
+              if (inWorkZone || !created.unitId) {
+                if (inWorkZone) workZone.openNewSession(created.folderId);
+                else router.push("/work-zone");
+              } else router.push(projectHref(created.unitId));
             }}
           />
         ) : (
           <>
             <DialogHeader>
               <DialogTitle>{NEW_PROJECT_COPY.title}</DialogTitle>
-              <DialogDescription>{NEW_PROJECT_COPY.description}</DialogDescription>
+              <DialogDescription>
+                {personal ? NEW_PROJECT_COPY.personalDescription : NEW_PROJECT_COPY.description}
+              </DialogDescription>
             </DialogHeader>
             <NewProjectForm
               parents={list}
               parentsLoading={parents.isLoading}
               parent={parent}
+              personal={personal}
               targets={targets.data}
               targetsLoading={targets.isLoading}
               targetsFailed={targets.isError}
@@ -617,6 +653,7 @@ export function ParentSelect({
   testId = "new-project-parent",
   parents,
   value,
+  personal = false,
   loading,
   disabled = false,
   invalid = false,
@@ -626,13 +663,18 @@ export function ParentSelect({
   testId?: string;
   parents: readonly WorkProjectParent[];
   value: string | null;
+  /** ADR-0106: offer "Personal" (`PERSONAL_PARENT`) first: a project only the viewer sees, on their own devices. */
+  personal?: boolean;
   loading: boolean;
   disabled?: boolean;
   /** A server error sits under the field (`project-parent-error`, FormField). */
   invalid?: boolean;
   onChange: (id: string) => void;
 }) {
-  const items = parents.map((p) => ({ value: p.id, label: parentLabel(p) }));
+  const items = [
+    ...(personal ? [{ value: PERSONAL_PARENT, label: PERSONAL_LABEL }] : []),
+    ...parents.map((p) => ({ value: p.id, label: parentLabel(p) })),
+  ];
   return (
     <Select items={items} value={value} onValueChange={(v) => (v ? onChange(String(v)) : undefined)}>
       <SelectTrigger
@@ -642,10 +684,32 @@ export function ParentSelect({
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy(id, invalid ? "error" : undefined)}
         placeholder={loading ? "Loading…" : "Choose a team or department"}
-        disabled={disabled || loading || parents.length === 0}
+        disabled={disabled || loading || items.length === 0}
         className="max-sm:h-11"
       />
       <SelectContent className="max-h-72 overflow-y-auto">
+        {personal ? (
+          <SelectItem
+            value={PERSONAL_PARENT}
+            data-testid="new-project-parent-personal"
+            className="max-md:min-h-11"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden
+                className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+              >
+                <UserRound className="size-3.5" />
+              </span>
+              <span className="grid min-w-0">
+                <span className="truncate">{PERSONAL_LABEL}</span>
+                <span className="truncate text-muted-foreground text-xs">
+                  {NEW_PROJECT_COPY.personalHint}
+                </span>
+              </span>
+            </span>
+          </SelectItem>
+        ) : null}
         {parents.map((p) => (
           <SelectItem
             key={p.id}

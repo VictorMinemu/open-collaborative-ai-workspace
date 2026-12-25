@@ -1111,6 +1111,8 @@ describe("GET /work-projects/creation-targets (UI-SPEC R1, U-9)", () => {
       online: true,
       mine: false,
       clone: false,
+      ready: true,
+      reason: null,
     });
     expect(targets.devices).toContainEqual({
       deviceId: deeDesktop.deviceId,
@@ -1119,6 +1121,8 @@ describe("GET /work-projects/creation-targets (UI-SPEC R1, U-9)", () => {
       online: true,
       mine: true,
       clone: false,
+      ready: true,
+      reason: null,
     });
     // Mo's desktop is shared with everyone, yet it is Mo's computer; the private box is not usable; the old box is offline.
     expect(ids).not.toContain(moDesktop);

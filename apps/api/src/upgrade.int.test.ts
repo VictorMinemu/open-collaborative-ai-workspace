@@ -203,6 +203,8 @@ const COORDINATION_PREPARATION = "20261230091000_coordination_preparation";
 const COMPANY_OPERATIONS = "20261230092000_company_operations";
 const COORDINATION_CASES = "20261230090000_coordination_cases";
 const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
+/** ADR-0106: personal projects (a nullable creation parent, `projects.personal`). */
+const PERSONAL_PROJECTS = "20261231090000_personal_projects";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -332,6 +334,7 @@ const HEAD_ONLY = [
   COORDINATION_CASES,
   COORDINATION_PREPARATION,
   COMPANY_OPERATIONS,
+  PERSONAL_PROJECTS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -648,7 +651,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
     local_folders: [],
     local_folder_leases: [],
     local_folder_projects: [],
-    projects: [],
+    // ADR-0106 adds `personal` (false on every upgraded row).
+    projects: ["personal"],
     streams: [],
     stream_events: [],
     audit_events: [],
@@ -2571,6 +2575,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COORDINATION_CASES,
         COORDINATION_PREPARATION,
         COMPANY_OPERATIONS,
+        PERSONAL_PROJECTS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

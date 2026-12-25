@@ -70,7 +70,8 @@ async function targets(tx: Tx, deps: Deps, userId: string, explain = false) {
   const unavailable = explain ? await creationGaps(tx, deps.perms, userId) : [];
   return {
     teams,
-    devices: (await creationTargets(tx, deps.perms, userId)).devices,
+    // Agents propose only where a project can be created now (ADR-0106 lists own devices that can't, for people).
+    devices: (await creationTargets(tx, deps.perms, userId)).devices.filter((d) => d.ready),
     // OCW-006: why a device the person may use is not a target (never a device they may not use).
     ...(unavailable.length ? { unavailable } : {}),
   };

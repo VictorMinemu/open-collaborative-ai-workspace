@@ -32,7 +32,7 @@ import {
   workProjectSettings,
   workProjectTeams,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -40,6 +40,7 @@ import { badRequest, conflict, notFound } from "../../lib/errors";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import {
   createUnit,
+  orgResource,
   orgTopic,
   type PermissionService,
   type ResourceFacts,
@@ -697,6 +698,24 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
         );
         // Phase 07.22 (D-01, D-16): "New project" wherever the caller may create one (was `work_project.manage`).
         const parents = await creatableParents(req, tx, perms, units);
+        // ADR-0106: or a personal project, on one of their own devices that creates projects.
+        const personalCreate =
+          parents.length === 0 &&
+          (
+            await tx
+              .select({ id: devices.id })
+              .from(devices)
+              .where(
+                and(
+                  eq(devices.ownerUserId, userId),
+                  isNull(devices.revokedAt),
+                  isNotNull(devices.projectCreateVersion),
+                  inArray(devices.hostKind, ["desktop", "service"]),
+                ),
+              )
+              .limit(1)
+          ).length > 0 &&
+          (await perms.decide(tx, { kind: "user", userId }, "work_session.create", orgResource())).allowed;
         return {
           teamProjects: open.map((r) => ({
             id: r.id,
@@ -713,7 +732,7 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
             deviceName: d.name,
             deviceOnline: d.status === "online",
           })),
-          viewerCan: { create: parents.length > 0 },
+          viewerCan: { create: parents.length > 0 || personalCreate },
         };
       }),
   );
@@ -1234,6 +1253,8 @@ async function linkProjectFolder(
     if (code === "23503") throw notFound("Repository not found", "project_not_found");
     throw err;
   }
+  // ADR-0106: a personal project its creator links to a team project becomes the team's: it is no longer private.
+  await tx.update(projects).set({ personal: false }).where(eq(projects.id, repo.p.id));
   await core.audit.record(tx, {
     action: "work_project.repo_linked",
     resourceType: "org_unit",

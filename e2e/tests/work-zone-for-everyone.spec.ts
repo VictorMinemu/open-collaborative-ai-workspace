@@ -310,7 +310,7 @@ test("a standard member creates a project for her team on the company server, wi
   await expect(rows.first()).toContainText(e.serverName);
   await expect(rows.first()).toContainText("Server · Online");
   await expect(rows.first()).toHaveAttribute("aria-checked", "true");
-  await expect(where.getByText("My computer")).toHaveCount(0);
+  await expect(where.getByText("Your computer")).toHaveCount(0);
 
   // ---- "Start from a Git URL" with an https address: the Name takes the repository's name, the preview says "Copies"
   await dialog.getByTestId("new-project-git-toggle").click();
@@ -809,15 +809,18 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
   }
   await page.goto(`${BASE_URL}/work-zone`);
 
-  // ---- the admin's Where: servers first, then "My computer" (D-05)
+  // ---- the admin's Where: the server and their own computer, each by name (D-05, ADR-0106)
   const a = await open(browser, ADMIN);
   dialog = await openNewProject(a.page);
   const labels = await dialog.getByTestId("where-row").allInnerTexts();
-  const serverAt = labels.findIndex((l) => l.includes(e.serverName));
-  const mineAt = labels.findIndex((l) => l.includes("My computer"));
-  expect(serverAt, "the server is listed").toBeGreaterThanOrEqual(0);
-  expect(mineAt, "My computer is listed for the admin").toBe(labels.length - 1);
-  expect(serverAt).toBeLessThan(mineAt);
+  expect(
+    labels.findIndex((l) => l.includes(e.serverName)),
+    "the server is listed",
+  ).toBeGreaterThanOrEqual(0);
+  expect(
+    labels.findIndex((l) => l.includes("Your computer")),
+    "the admin's own computer is listed by name",
+  ).toBeGreaterThanOrEqual(0);
   await a.page.keyboard.press("Escape");
 
   // ---- Settings › Devices: "Members can create projects here", set up and on for the server; a second computer whose
