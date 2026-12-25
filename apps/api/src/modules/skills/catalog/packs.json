@@ -1,0 +1,16 @@
+[
+  {
+    "id": "everyday-work",
+    "title": "Everyday work",
+    "description": "Notes, emails, summaries, slides and a weekly plan for anyone's working day.",
+    "roles": ["everyone", "employee", "team member", "manager", "coordinator", "assistant"],
+    "skills": [
+      "meeting-notes",
+      "email-writing",
+      "document-summary",
+      "presentation-outline",
+      "clear-writing",
+      "weekly-planning"
+    ]
+  }
+]

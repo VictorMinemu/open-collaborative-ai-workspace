@@ -4,6 +4,8 @@ import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import { sha256Hex } from "./lib/crypto";
+import { createPermissionService } from "./modules/organization";
+import { type Catalog, type CatalogSyncCounts, handleCatalogSync } from "./modules/skills";
 import {
   canUseFixtureTemplate,
   startTestStack,
@@ -511,4 +513,33 @@ export async function seedCanarySkills(
     install: { subject: "org", subjectId: null, mandatory: true },
   });
   return { personal, team, company };
+}
+
+/**
+ * Phase 07.45-01: runs the catalog sync for `organizationId`. Without `catalog` it goes the production way: the
+ * `skills.catalog_sync` job sent through `jobs.sendInTx` in a user-less tenant transaction, then the queue drained (the
+ * workers are off in tests). With `catalog` (a test simulating another build) it calls the handler directly with it and
+ * answers its counts.
+ */
+export async function syncCatalogFor(
+  s: SkillsStack,
+  organizationId: string,
+  catalog?: Catalog,
+): Promise<CatalogSyncCounts | null> {
+  const { built } = s.stack;
+  const { core } = built;
+  if (catalog) {
+    const ctx = {
+      core,
+      perms: createPermissionService(core),
+      approvals: built.approvals,
+      storage: built.storage,
+    };
+    return handleCatalogSync(ctx, { organizationId }, catalog);
+  }
+  await core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    core.jobs.sendInTx(tx, "skills.catalog_sync", { organizationId }),
+  );
+  expect(await core.jobs.drain("skills.catalog_sync")).toBeGreaterThanOrEqual(1);
+  return null;
 }

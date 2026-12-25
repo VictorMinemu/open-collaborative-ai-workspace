@@ -225,5 +225,7 @@ export function systemSkills(): Promise<SystemSkills> {
   return loading;
 }
 
+export { type Catalog, type CatalogPack, type CatalogSkill, catalogSkills } from "./catalog";
+export { type CatalogSyncCounts, handleCatalogSync } from "./catalog-sync";
 export { ownedSkillExport } from "./export-owned";
 export { skillCardFiles } from "./files-card";

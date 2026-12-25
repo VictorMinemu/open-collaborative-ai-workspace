@@ -150,7 +150,7 @@ import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
-import { createSkillsModule, systemSkills } from "./modules/skills";
+import { catalogSkills, createSkillsModule, systemSkills } from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
 import { createTransfersModule } from "./modules/transfers";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
@@ -292,6 +292,8 @@ export async function buildApp(
 
   // Phase 07.26 (D-21): the shipped system skills are validated once here; an invalid shipped skill fails boot.
   await systemSkills();
+  // Phase 07.45 (D-01): the built-in skill catalog likewise; a broken catalog (packs, folder, scan) fails boot.
+  await catalogSkills();
 
   // ---------------------------------------------------------------- infrastructure
   const onIdleError = (pool: string) => (err: Error) =>

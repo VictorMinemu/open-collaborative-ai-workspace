@@ -91,7 +91,7 @@ async function syncAudits(
 ): Promise<{ actor_kind: string; resource_id: string; metadata: Json }[]> {
   const res = await s.su.query(
     `select actor_kind, resource_type, resource_id, metadata from app.audit_events
-      where organization_id = $1 and action = 'skill.catalog_synced' order by created_at`,
+      where organization_id = $1 and action = 'skill.catalog_synced' order by occurred_at`,
     [org],
   );
   return res.rows as { actor_kind: string; resource_id: string; metadata: Json }[];
