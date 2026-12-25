@@ -243,6 +243,14 @@ export const ApprovalView = z.discriminatedUnion("type", [
     type: z.literal("fields"),
     title: z.string().trim().min(1).max(200),
     fields: z.array(ApprovalField).max(12),
+    /** Exact schedule text is shown only on the authenticated review, never truncated on the chat card. */
+    automationText: z
+      .strictObject({
+        action: z.enum(["update", "pause", "resume", "run"]),
+        current: z.string().max(4000),
+        proposed: z.string().max(4000).optional(),
+      })
+      .optional(),
     /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
     sent: ApprovalSent.optional(),
     /** Only for a viewer who reads the session, before and after the decision. */

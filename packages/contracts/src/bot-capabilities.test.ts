@@ -12,6 +12,7 @@ import {
   ASK_TOOL_DESCRIPTION,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  AUTOMATION_MANAGE_FLAGS,
   activityForTool,
   BACKGROUND_TOOLS,
   BOOTSTRAP_TOOL_NAMES,
@@ -47,6 +48,7 @@ import {
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
   openClawToolCount,
+  PERSONAL_WORK_TOOL_NAMES,
   PROFILE_PROPOSE_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
@@ -82,6 +84,7 @@ import {
   WORK_SESSION_FILE_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
   WORK_SESSION_TOOL_NAMES,
+  WORK_STATUS_FLAGS,
 } from "./index";
 import { MINI_APP_TOOL_NAMES } from "./mini-app-tools";
 
@@ -97,6 +100,7 @@ it("offers a guarded drafting tool with untrusted results and a visible card act
   expect(activityForTool("ocw_api_draft")).toEqual({ verb: "posted_card", target: "a connection draft" });
 });
 const expectedReserve = new Set([
+  ...PERSONAL_WORK_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
   ...BACKGROUND_TOOLS,
   BUILTIN_TOOLS.localFolder,
@@ -117,6 +121,17 @@ const expectedReserve = new Set([
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.delegateBot,
 ]).size;
+it("reserves private work tools without making changes eligible for reusable approvals", () => {
+  expect(PERSONAL_WORK_TOOL_NAMES).toEqual(["ocw_automation_manage", "ocw_work_status"]);
+  expect(AUTOMATION_MANAGE_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  expect(WORK_STATUS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
+  for (const name of PERSONAL_WORK_TOOL_NAMES) {
+    expect(isApprovableTool(name)).toBe(false);
+    expect(isDangerousToolName(name)).toBe(false);
+    expect(activityForTool(name).target).not.toBe("a tool");
+  }
+});
+
 it("reserves only a proposed change, outside reusable approvals", () => {
   expect(BUILTIN_TOOLS.delegateBot).toBe("ocw_delegate_bot");
   expect(isApprovableTool(BUILTIN_TOOLS.delegateBot)).toBe(false);
@@ -523,7 +538,8 @@ describe("agent channel additions are backward compatible", () => {
     // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46), plus 07.26's
     // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36), plus 07.27's ocw_skill_draft (D-11).
     expect(TURN_PLATFORM_RESERVE).toBe(
-      MINI_APP_TOOL_NAMES.length +
+      PERSONAL_WORK_TOOL_NAMES.length +
+        MINI_APP_TOOL_NAMES.length +
         SANDBOX_TOOL_NAMES.length +
         BROWSER_TOOL_NAMES.length +
         WORK_SESSION_TOOL_NAMES.length +
@@ -1235,7 +1251,7 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(64);
+    expect(TURN_PLATFORM_RESERVE).toBe(66);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1781,8 +1797,8 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     expect(BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
     expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(7);
     // 61 before 07.41, plus two for connect and one for API drafting.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 64);
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 66);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {

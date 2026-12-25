@@ -1,4 +1,4 @@
-import type { BotCapabilityView, CatalogTool } from "@ocw/contracts";
+import { type BotCapabilityView, type CatalogTool, TURN_CATALOG_TOOLS_MAX } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -122,12 +122,8 @@ describe("ToolsSection", () => {
     const html = render(view({ toolsOverLimit: 12 }));
     expect(html).toContain('data-testid="tools-over-limit"');
     expect(html).toContain("12 tools that are on do not fit in a bot turn");
-    // Organization tools have a share of the turn, so the platform's own tools always keep their slots (quick 261113-e6s).
-    // 07.24 (D-19, D-31): five more platform tools (question, notice, reminders) keep their own slots: 128 - 32.
-    // 07.26 (D-36): `ocw_profile_propose`, `ocw_skill_read` and `ocw_connector_find` take three more slots, so 92.
-    // 07.28 reserves three search and four research tools. Projects, reactions and context reserve five more.
-    // 07.41-07 reserves `ocw_connect` and `ocw_connections` (the bootstrap pair): two more slots, so 65.
-    expect(html).toContain("at most 64 tools from MCP servers and plugins");
+    // The contracts suite pins the budget. The UI must display the current catalog share.
+    expect(html).toContain(`at most ${TURN_CATALOG_TOOLS_MAX} tools from MCP servers and plugins`);
     expect(html).toContain("own tools always fit");
     // Connectors with a member's or the organization's account are proxied: their tools are never limited (261116-k3p).
     expect(html).toContain(

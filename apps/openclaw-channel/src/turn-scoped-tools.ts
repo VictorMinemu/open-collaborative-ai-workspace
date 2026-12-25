@@ -142,6 +142,10 @@ export const BOOTSTRAP_TOOL_NAMES = [
   CONNECTIONS_TOOL_NAME,
   API_DRAFT_TOOL_NAME,
 ] as const;
+/** The personal owner's scheduled work and coordination view. Offered per live turn only. */
+export const AUTOMATION_MANAGE_TOOL = "ocw_automation_manage";
+export const WORK_STATUS_TOOL = "ocw_work_status";
+export const PERSONAL_WORK_TOOL_NAMES = [AUTOMATION_MANAGE_TOOL, WORK_STATUS_TOOL] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
  * its owner; never in `GET /cell`. Same values as the mirror's `REMINDER_*_TOOL` (agent-channel-protocol.ts), declared
@@ -224,6 +228,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     DELEGATE_TOOL_NAME,
     ...MINI_APP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
+    ...PERSONAL_WORK_TOOL_NAMES,
     ...TASK_TOOL_NAMES,
     "ocw_local_folder",
     ...BACKGROUND_TOOLS,

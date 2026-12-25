@@ -54,6 +54,7 @@ import type {
   AutomationProposals,
   AutomationReminders,
   AutomationScheduled,
+  ManageAutomation,
 } from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
 import type { ConnectorProposals } from "../connectors";
@@ -311,6 +312,8 @@ export function createAgentChannelModule(
      * and Cancel; absent (or without `automations`) = the `/reminders*` routes are not served.
      */
     reminders?: {
+      manage: ManageAutomation;
+      readWorkStatus: typeof import("../background").readWorkStatus;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];
       cancel: AutomationScheduled["cancel"];
@@ -961,7 +964,11 @@ export function createAgentChannelModule(
           // on a turn run for that owner; a notice reminder is created, anything that runs later is an automation.create
           // proposal the owner approves; list and cancel only that owner's items with this bot; ids-only audit.
           if (opts.reminders && opts.automations) {
-            registerReminderRoutes(scope, core, { reminders: opts.reminders, proposals: opts.automations });
+            registerReminderRoutes(scope, core, {
+              perms,
+              reminders: opts.reminders,
+              proposals: opts.automations,
+            });
           }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
           // re-decided on the stored turn and the task row under its lock; outside the cap of 8 (D-13).

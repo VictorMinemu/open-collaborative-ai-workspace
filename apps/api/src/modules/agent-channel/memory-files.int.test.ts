@@ -245,6 +245,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_reminder_create",
   "ocw_reminder_list",
   "ocw_reminder_cancel",
+  "ocw_automation_manage",
+  "ocw_work_status",
   "ocw_search",
   "ocw_recall",
   "ocw_memory_search",

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rewriteDeliveredSkillMd, TURN_PLATFORM_RESERVE } from "@ocw/contracts";
+import { PERSONAL_WORK_TOOL_NAMES, rewriteDeliveredSkillMd, TURN_PLATFORM_RESERVE } from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns, type TestClient } from "../../testing";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -296,9 +296,10 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     expect(PLATFORM_RESERVE_TOOLS.size).toBe(TURN_PLATFORM_RESERVE);
     const plain = (await send(s.sam, chatId, `plain question ${randomUUID().slice(0, 6)}`)).ev!;
     expect(plain.turn.invokedSkill).toBeUndefined();
-    // A slash invocation cannot propose a mission, even if its skill leaves all ordinary tools available.
-    expect(plain.turn.tools).toContain("ocw_mission_propose");
-    const offered = (plain.turn.tools as string[]).filter((tool) => tool !== "ocw_mission_propose");
+    // A skill invocation never inherits interactive-only tools, even with an unrestricted manifest.
+    const interactive = new Set<string>(["ocw_mission_propose", ...PERSONAL_WORK_TOOL_NAMES]);
+    for (const tool of interactive) expect(plain.turn.tools).toContain(tool);
+    const offered = (plain.turn.tools as string[]).filter((tool) => !interactive.has(tool));
 
     // ocw_memory_read (only if offered) plus every reserved platform tool; every other tool is gone.
     const narrow = (await send(s.sam, chatId, "/narrow-memory summarise")).ev!;

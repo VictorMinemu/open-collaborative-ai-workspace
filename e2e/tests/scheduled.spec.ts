@@ -745,3 +745,71 @@ test.describe("screens", () => {
     }
   });
 });
+
+test("the agent edits the existing Bogotá review after the owner's approval", async ({ browser }, info) => {
+  test.setTimeout(180_000);
+  const agent = await freshNova();
+  const cell = await startCell();
+  const { context, page } = await zoneContext(browser, "America/Bogota", { project: info.project.name });
+  try {
+    const original = "Compare the decisions and the implementation.";
+    const instructions =
+      "Check access to both sources first. Report only pending decisions and discrepancies with evidence links. Code alone does not prove completion.";
+    const schedule = { cron: "0 18 * * *", timeZone: "America/Bogota" };
+    const created = await sam.post("/api/v1/automations", {
+      data: {
+        name: "Plaud and GitHub",
+        agentId: agent.id,
+        instructions: original,
+        trigger: { kind: "schedule", schedule },
+        target: { kind: "dm" },
+      },
+    });
+    expect(created.status()).toBe(201);
+    const { automation } = await created.json();
+    const call = async (args: Record<string, unknown>) => {
+      const start = cell.workspaceRequests.length;
+      await exchange(
+        sam,
+        agent.dmId,
+        `Update my existing review [[call ocw_automation_manage ${JSON.stringify(args)}]]`,
+      );
+      await expect.poll(() => cell.workspaceRequests.length).toBeGreaterThan(start);
+      const reply = cell.workspaceRequests[start];
+      expect(reply?.status).toBe(200);
+      expect(reply?.body?.ok).toBe(true);
+      return reply?.body;
+    };
+    const current = await call({ action: "get", automationId: automation.id });
+    expect(current?.item).toMatchObject({ version: automation.version, instructions: original });
+    const result = await call({
+      action: "update",
+      automationId: automation.id,
+      expectedVersion: automation.version,
+      instructions,
+    });
+    expect(result?.status).toBe("proposed");
+    const read = async () => (await sam.get(`/api/v1/automations/${automation.id}`)).json();
+    expect((await read()).instructions).toBe(original);
+    await page.goto(`${BASE_URL}/agent/approvals`);
+    const item = inboxItem(page, String(result?.approvalId));
+    await item.getByTestId("approval-item-open").click({ timeout: 20000 });
+    const review = page.getByTestId("schedule-review");
+    await expect(review).toContainText(instructions, { timeout: 15000 });
+    await expect(review).toContainText(original);
+    await expect(review).toContainText("America/Bogota");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await review.getByRole("button", { name: "Apply changes" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Apply changes" }).click();
+    await expect.poll(read).toMatchObject({
+      id: automation.id,
+      version: automation.version + 1,
+      instructions,
+      trigger: { schedule },
+    });
+    await expect(review).toContainText("Schedule updated");
+  } finally {
+    await context.close();
+    await cell.stop();
+  }
+});

@@ -7663,6 +7663,7 @@ export const automationConversations = appSchema.table(
 export const automationDrafts = appSchema.table(
   "automation_drafts",
   {
+    management: jsonb("management").$type<Record<string, unknown>>(),
     routineTemplate: text("routine_template", { enum: ["morning", "monday", "ideas"] }),
     id: id(),
     growthSuggestionId: uuid("growth_suggestion_id"),

@@ -1460,6 +1460,7 @@ export function mapMention(
           ? workGuidance(
               event.message.text,
               promptTools.includes("ocw_connector_call") && connectorTools.length > 0,
+              promptTools,
             )
           : null,
     ]

@@ -9,6 +9,7 @@ import {
 } from "./automations";
 import { hasForbiddenTaskChar } from "./bot-tasks";
 import { Id, IsoDateTime } from "./common";
+import { CoordinationKind, CoordinationState } from "./coordination";
 import { redactSecrets } from "./sensitive-data";
 import { SourceId } from "./web-research";
 
@@ -335,3 +336,51 @@ export const FollowUpList = z.strictObject({
   nextCursor: Id.nullable(),
 });
 export type FollowUpList = z.infer<typeof FollowUpList>;
+
+/** Only platform metadata crosses into a tool-enabled turn. Human-authored
+ * subjects, notes, receipts and process steps stay in their original surfaces. */
+export const AgentChannelWorkStatus = z.strictObject({ eventId: Id, agentId: Id });
+export type AgentChannelWorkStatus = z.infer<typeof AgentChannelWorkStatus>;
+export const PendingCoordinationState = CoordinationState.extract([
+  "delivered",
+  "requested",
+  "accepted",
+  "submitted",
+  "alternative",
+  "at_risk",
+]);
+export const WORK_STATUS_LIMITS = { cases: 20, processes: 10 } as const;
+const pendingCase = z.strictObject({
+  id: Id,
+  version: BackgroundVersion,
+  kind: CoordinationKind,
+  direction: z.enum(["incoming", "outgoing"]),
+  counterpartId: Id,
+  state: PendingCoordinationState,
+  nextActorId: Id,
+  dueAt: IsoDateTime.nullable(),
+});
+const pendingProcess = z.strictObject({
+  id: Id,
+  definitionId: Id,
+  version: BackgroundVersion,
+  status: z.enum(["active", "blocked", "recovery"]),
+  nextActorIds: z.array(Id).max(12),
+  caseIds: z.array(Id).max(12),
+});
+export const AgentChannelWorkStatusResponse = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    cases: z.array(pendingCase).max(WORK_STATUS_LIMITS.cases),
+    moreCases: z.boolean(),
+    /** Null means the process desk is unavailable, never that it is empty. */
+    processes: z.array(pendingProcess).max(WORK_STATUS_LIMITS.processes).nullable(),
+    moreProcesses: z.boolean(),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.string().min(1).max(100),
+    sentence: z.string().min(1).max(300),
+  }),
+]);
+export type AgentChannelWorkStatusResponse = z.infer<typeof AgentChannelWorkStatusResponse>;

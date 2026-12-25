@@ -505,6 +505,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     }),
     expected: UNKNOWN,
   },
+  "POST /automations/manage": {
+    body: (t) => ({ ...turn(t), action: "pause", automationId: anyId(), expectedVersion: 1 }),
+    expected: UNKNOWN,
+  },
+  "POST /work/status": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
   "POST /reminders/list": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
   "POST /reminders/cancel": { body: (t) => ({ ...turn(t), automationId: anyId() }), expected: UNKNOWN },
 

@@ -2697,6 +2697,43 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
     });
   });
 
+  it("posts one reviewed edit and a read of pending work to their own routes", async () => {
+    const manage = "/agent-channel/v1/automations/manage";
+    const work = "/agent-channel/v1/work/status";
+    const route: Route = (method, url) => {
+      if (method !== "POST") return undefined;
+      if (url === manage)
+        return [200, { ok: true, action: "update", status: "proposed", approvalId: APPROVAL_ID }];
+      if (url === work)
+        return [200, { ok: true, cases: [], processes: null, moreCases: false, moreProcesses: false }];
+      return undefined;
+    };
+    await withRoutes([route], async () => {
+      const m = turn({ turn: { tools: ["ocw_automation_manage", "ocw_work_status"] } });
+      const args = {
+        action: "update",
+        automationId: AUTOMATION_ID,
+        expectedVersion: 2,
+        instructions: "Check access first.",
+      };
+      const from = seen.length;
+      expect(
+        await plugin.simulateToolCalls(m, [
+          { tool: "ocw_automation_manage", args },
+          { tool: "ocw_work_status", args: {} },
+        ]),
+      ).toEqual([
+        `Tool ocw_automation_manage: proposed ${APPROVAL_ID}`,
+        "Tool ocw_work_status: 0 cases, processes unavailable",
+      ]);
+      const ids = { eventId: m.eventId, agentId: NOVA.id };
+      expect(seen.slice(from)).toEqual([
+        { path: manage, body: { ...args, ...ids } },
+        { path: work, body: ids },
+      ]);
+    });
+  });
+
   it("ocw_reminder_list posts only the turn to /reminders/list (`<n> reminders`); ocw_reminder_cancel posts the automationId to /reminders/cancel (`Cancelled.`)", async () => {
     let cancel: readonly [number, unknown] = [200, { ok: true }];
     const list: Route = (method, url) =>

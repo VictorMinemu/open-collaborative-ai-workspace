@@ -1,10 +1,15 @@
 import {
+  AgentChannelAutomationManage,
+  AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
   AgentChannelReminderCancelResponse,
   AgentChannelReminderCreate,
   AgentChannelReminderCreateResponse,
   AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  AgentChannelWorkStatus,
+  AgentChannelWorkStatusResponse,
+  AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
@@ -14,6 +19,7 @@ import {
   type ReminderListItem,
   type ReminderRefusal,
   type TurnToolFlags,
+  WORK_STATUS_FLAGS,
 } from "@ocw/contracts";
 import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
@@ -25,11 +31,14 @@ import type {
   AutomationProposeInput,
   AutomationReminders,
   AutomationScheduled,
+  ManageAutomation,
   ProposalRefusal,
 } from "../automation";
+import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { proposeInTurn } from "./automation-proposals";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+import { isOneHumanDm } from "./memory-files";
 
 /**
  * Phase 07.24 (D-16, D-18, D-19, D-23, D-31, D-34; AGS2-05): `POST /agent-channel/v1/reminders`, `/reminders/list` and
@@ -85,7 +94,10 @@ const refusal = (code: ReminderRefusal): Refused => ({
 
 /** What the routes use of the automation module (wired in app.ts). */
 export interface ReminderDeps {
+  perms: PermissionService;
   reminders: {
+    manage: ManageAutomation;
+    readWorkStatus: typeof import("../background").readWorkStatus;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
     cancel: AutomationScheduled["cancel"];
@@ -260,6 +272,74 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
     if (out === UNKNOWN) throw notFound(UNKNOWN_TURN, "unknown_turn");
     return out;
   }
+
+  async function claimPrivate(t: OwnerTurn) {
+    const { turn, tx } = t;
+    if (
+      turn.privateKind ||
+      turn.taskId ||
+      turn.chainId ||
+      (turn.originKind === "question_answer"
+        ? !turn.originRef
+        : !!turn.originRef || (turn.originKind !== "mention" && turn.originKind !== "reply_mode")) ||
+      !(await isOneHumanDm(tx, turn.conversationId, turn.userId))
+    )
+      return (await t.claim({ reason: "not_in_turn" })) ?? refusal("not_in_turn");
+    return t.claim();
+  }
+
+  scope.post(
+    "/automations/manage",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelAutomationManage,
+        response: { 200: AgentChannelAutomationManageResponse },
+      },
+    },
+    async (req): Promise<AgentChannelAutomationManageResponse> => {
+      const body = req.body;
+      return inOwnerTurn<AgentChannelAutomationManageResponse>(
+        cellOf(req),
+        body,
+        BUILTIN_TOOLS.automationManage,
+        AUTOMATION_MANAGE_FLAGS,
+        async (t) => {
+          const claimed = await claimPrivate(t);
+          if (claimed) return claimed;
+          return deps.reminders.manage(t.tx, t.turn, body);
+        },
+      );
+    },
+  );
+  scope.post(
+    "/work/status",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelWorkStatus,
+        response: { 200: AgentChannelWorkStatusResponse },
+      },
+    },
+    async (req): Promise<AgentChannelWorkStatusResponse> => {
+      const body = req.body;
+      return inOwnerTurn<AgentChannelWorkStatusResponse>(
+        cellOf(req),
+        body,
+        BUILTIN_TOOLS.workStatus,
+        WORK_STATUS_FLAGS,
+        async (t) => {
+          const claimed = await claimPrivate(t);
+          if (claimed) return claimed;
+          return deps.reminders.readWorkStatus(t.tx, deps.perms, t.turn.agentId);
+        },
+      );
+    },
+  );
 
   scope.post(
     "/reminders",

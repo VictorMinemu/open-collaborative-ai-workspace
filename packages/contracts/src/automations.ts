@@ -1433,3 +1433,94 @@ export type AutomationUpdatedEvent = z.infer<typeof AutomationUpdatedEvent>;
 /** `automation_run.updated` on `user:<runAs>` for every run status change. */
 export const AutomationRunUpdatedEvent = z.strictObject({ automationId: Id, runId: Id });
 export type AutomationRunUpdatedEvent = z.infer<typeof AutomationRunUpdatedEvent>;
+
+// The cell may propose only these edits. Agent identity, target, model, credentials and
+// automatic tool grants are never supplied by the model. The server binds the owner.
+const origin = { eventId: Id, agentId: Id };
+const revision = { ...origin, automationId: Id, expectedVersion: z.int().positive() };
+export const AutomationManagementChange = z.discriminatedUnion("action", [
+  z
+    .strictObject({
+      ...revision,
+      action: z.literal("update"),
+      name: AutomationName.optional(),
+      instructions: AutomationInstructions.optional(),
+      reminderNote: ReminderNote.optional(),
+      when: AutomationSchedule.optional(),
+      maxRunsPerDay: MaxRunsPerDay.optional(),
+    })
+    .refine(
+      (v) => [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay].some((x) => x !== undefined),
+      "Include at least one change",
+    ),
+  z.strictObject({ ...revision, action: z.enum(["pause", "resume", "run"]) }),
+]);
+export type AutomationManagementChange = z.infer<typeof AutomationManagementChange>;
+export const AgentChannelAutomationManage = z.discriminatedUnion("action", [
+  z.strictObject({ ...origin, action: z.literal("list"), before: Id.optional() }),
+  z.strictObject({ ...origin, action: z.literal("get"), automationId: Id }),
+  z.strictObject({ ...origin, action: z.literal("runs"), automationId: Id, before: Id.optional() }),
+  z.strictObject({ ...origin, action: z.literal("preview"), when: CronSchedule }),
+  ...AutomationManagementChange.options,
+]);
+export type AgentChannelAutomationManage = z.infer<typeof AgentChannelAutomationManage>;
+
+const ManagedItem = z.strictObject({
+  automationId: Id,
+  name: AutomationName,
+  status: AutomationStatus,
+  version: z.int().positive(),
+  when: AutomationSchedule,
+  nextRunAt: IsoDateTime.nullable(),
+  endedAt: IsoDateTime.nullable(),
+  actionKind: z.enum(["agent_turn", "reminder"]),
+});
+export const AgentChannelAutomationManageResponse = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    action: z.literal("list"),
+    items: z.array(ManagedItem).max(30),
+    nextCursor: Id.nullable(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    action: z.literal("get"),
+    item: ManagedItem.extend({
+      instructions: z.string().max(AUTOMATION_LIMITS.instructionsMax),
+      reminderNote: ReminderNote.nullable(),
+      maxRunsPerDay: MaxRunsPerDay,
+      preapprovedToolCount: z.int().nonnegative(),
+    }),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    action: z.literal("runs"),
+    runs: z
+      .array(
+        AutomationRun.pick({
+          id: true,
+          trigger: true,
+          status: true,
+          reason: true,
+          createdAt: true,
+          scheduledFor: true,
+          answeredAt: true,
+        }),
+      )
+      .max(AUTOMATION_LIMITS.runsPage),
+    nextCursor: Id.nullable(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    action: z.literal("preview"),
+    next: z.array(IsoDateTime).min(1).max(3),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    action: z.enum(["update", "pause", "resume", "run"]),
+    status: z.literal("proposed"),
+    approvalId: Id,
+  }),
+  z.strictObject({ ok: z.literal(false), code: z.string(), sentence: z.string().max(500) }),
+]);
+export type AgentChannelAutomationManageResponse = z.infer<typeof AgentChannelAutomationManageResponse>;

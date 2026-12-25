@@ -74,7 +74,7 @@ import {
   createAutomationModule,
   createSignInMail,
 } from "./modules/automation";
-import { createBackgroundModule } from "./modules/background";
+import { createBackgroundModule, readWorkStatus } from "./modules/background";
 import {
   createBotCapabilitiesModule,
   currentTurn,
@@ -901,6 +901,8 @@ export async function buildApp(
       fanOut: automation.fanOut, // 07.17-16: a fan-out run opens one conversation per new item (AFO-02)
       // 07.24-31: the reminder tools (AGS2-05): reminders created for the owner, the owner's Scheduled list and Cancel
       reminders: {
+        manage: automation.manage,
+        readWorkStatus,
         create: automation.reminders.create,
         list: automation.scheduled.list,
         cancel: automation.scheduled.cancel,

@@ -30,3 +30,18 @@ it("sends through a connected service when asked and never sends the person to t
     expect(alone).toContain("Never send or claim delivery");
   }
 });
+
+it("only teaches available workspace tools, including an edit after an earlier refusal", () => {
+  const tools = ["ocw_automation_manage", "ocw_work_status"];
+  const text = workGuidance("ok hazlo", true, tools);
+  for (const tool of tools) {
+    expect(text).toContain(tool);
+    expect(workGuidance("ok hazlo")).not.toContain(tool);
+  }
+  expect(text).toContain("expectedVersion");
+  expect(text).toContain("duplicate");
+  expect(text).toContain("proposed");
+  expect(text).toContain("empty result");
+  expect(text).toContain("unavailable");
+  expect(text).not.toContain("ok hazlo");
+});

@@ -1,0 +1,1 @@
+ALTER TABLE "app"."automation_drafts" ADD COLUMN "management" jsonb;

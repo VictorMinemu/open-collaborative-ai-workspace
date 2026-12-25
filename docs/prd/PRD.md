@@ -2461,6 +2461,11 @@ approval card, and only the person who asked (who becomes the run-as person) can
 first ("Created with changes"). Nothing runs until that person confirms; a bot cannot propose from a turn that read
 outside content.
 
+In a private owner conversation, a personal agent can inspect its existing scheduled tasks and reminders, preview a
+recurring schedule and check run history. It proposes an edit, pause, resume or one manual run against the existing
+identifier and version. Only the owner can apply it in the platform review. An edit preserves omitted schedule fields
+and clears previous automatic tool grants. A queued run is not proof of completion. See ADR-0128.
+
 ---
 
 ### 75. Delivery Targets
@@ -3995,6 +4000,10 @@ An authorized manager may teach and revise a workspace procedure in conversation
 See [ADR 0120](../adr/0120-reviewed-agent-proposals.md).
 
 ### 118. Company processes in the personal agent
+
+The owner can ask their agent which open requests and owned processes need attention. The private status tool
+reports the current state, next actor and agreed deadline when available. It exposes no other participant's
+private drafts or evidence and distinguishes missing access from an empty result (ADR-0128).
 
 An employee can address a colleague by name or ask for a unit lead. Resolve ambiguous people and units before review, distinguish a substitute from the lead, and verify active membership and the selected role again at send time. Support an explicit, private, resumable draft per employee and organization. The draft expires after 24 hours. A stale device cannot send an older revision. No text from another person, a source or an agent is a confirmation.
 

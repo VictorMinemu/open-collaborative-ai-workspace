@@ -27,6 +27,8 @@ import {
   ChatOpenRefusal,
 } from "../../packages/contracts/src/agent-chats";
 import {
+  AgentChannelAutomationManage,
+  AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
   AgentChannelReminderCancelResponse,
   AgentChannelReminderCreate,
@@ -35,6 +37,10 @@ import {
   AgentChannelReminderListResponse,
   REMINDER_TOOL_SENTENCES,
 } from "../../packages/contracts/src/automations";
+import {
+  AgentChannelWorkStatus,
+  AgentChannelWorkStatusResponse,
+} from "../../packages/contracts/src/background";
 import { BACKGROUND_TOOLS } from "../../packages/contracts/src/background-tasks";
 import {
   BROWSER_TOOL_NAMES,
@@ -876,6 +882,7 @@ interface TurnTool {
     | "askRequests"
     | "noticeRequests"
     | "reminderRequests"
+    | "workspaceRequests"
     | "fileSendRequests"
     | "profileRequests"
     | "skillRequests"
@@ -946,6 +953,37 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     // 07.24-14 (D-07): nothing written (muted kind, duplicate, no longer a member) reads apart, as in the plugin.
     done: (a) => (a.delivered === false ? "Not delivered." : "Noticed."),
     sentences: NOTICE_SENTENCES,
+  },
+  [BUILTIN_TOOLS.automationManage]: {
+    path: "/automations/manage",
+    keys: new Set([
+      "action",
+      "automationId",
+      "expectedVersion",
+      "name",
+      "instructions",
+      "reminderNote",
+      "when",
+      "maxRunsPerDay",
+      "before",
+    ]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelAutomationManage,
+    answer: AgentChannelAutomationManageResponse,
+    log: "workspaceRequests",
+    done: (a) => (a.status === "proposed" ? `proposed ${a.approvalId}` : `checked ${a.action}`),
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.workStatus]: {
+    path: "/work/status",
+    keys: new Set(),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelWorkStatus,
+    answer: AgentChannelWorkStatusResponse,
+    log: "workspaceRequests",
+    done: (a) =>
+      `${a.cases.length} cases, ${a.processes === null ? "processes unavailable" : `${a.processes.length} processes`}`,
+    sentences: "api",
   },
   [BUILTIN_TOOLS.reminderCreate]: {
     path: "/reminders",
@@ -3211,6 +3249,7 @@ export class FakeCellPlugin {
   readonly noticeRequests: TurnToolRequest[] = [];
   /** Every `POST /reminders`, `/reminders/list` and `/reminders/cancel` this cell made (07.24-12). */
   readonly reminderRequests: TurnToolRequest[] = [];
+  readonly workspaceRequests: TurnToolRequest[] = [];
   /** Every `POST /files/send` this cell made (07.25-19, `ocw_file_send`). */
   readonly fileSendRequests: TurnToolRequest[] = [];
   /** Every `POST /profile/propose` this cell made (07.26-17, `ocw_profile_propose`). */
@@ -3257,6 +3296,9 @@ export class FakeCellPlugin {
    * API's own text), else `refused (<code>)` (the in-band code, the error envelope's code, else the HTTP status).
    */
   private async turnToolCall(m: MentionPayload, tool: TurnTool, args: Record<string, unknown>) {
+    if (tool.log === "workspaceRequests" && Object.keys(args).some((key) => !tool.keys.has(key))) {
+      return "refused (bad_args)";
+    }
     const own = Object.fromEntries(Object.entries(args).filter(([key]) => tool.keys.has(key)));
     const turnIds = { eventId: m.eventId, agentId: m.agent.id };
     const ids = Object.fromEntries(tool.turnIds.map((key) => [key, turnIds[key]]));

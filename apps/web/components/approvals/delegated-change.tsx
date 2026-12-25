@@ -134,17 +134,33 @@ export function DelegatedChangeActions({
   refetch: () => unknown;
 }) {
   const lookup = detail.view.type === "adaptive";
-  const action = lookup ? "Approve this lookup" : "Approve this change";
+  const schedule =
+    detail.kind === "automation.change" && detail.view.type === "fields"
+      ? detail.view.automationText
+      : undefined;
+  const action = schedule
+    ? { run: "Approve one run", pause: "Pause schedule", resume: "Resume schedule", update: "Apply changes" }[
+        schedule.action
+      ]
+    : lookup
+      ? "Approve this lookup"
+      : "Approve this change";
   const outcome = (state: ApprovalRequestStatus, q?: QuorumProgress) =>
-    lookup
-      ? state === "applied"
-        ? "Lookup approved"
-        : state === "approved"
-          ? "Approved. Waiting for the lookup."
-          : state === "failed"
-            ? "Lookup unavailable"
-            : delegationOutcome(state)
-      : delegationOutcome(state, q);
+    schedule && state === "applied"
+      ? schedule.action === "run"
+        ? "Run requested. Check run history for the result."
+        : "Schedule updated"
+      : schedule && state === "failed" && detail.resultCode === "version_conflict"
+        ? "The schedule changed. Ask for a new review."
+        : lookup
+          ? state === "applied"
+            ? "Lookup approved"
+            : state === "approved"
+              ? "Approved. Waiting for the lookup."
+              : state === "failed"
+                ? "Lookup unavailable"
+                : delegationOutcome(state)
+          : delegationOutcome(state, q);
   const decide = useDecideApproval();
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
   const [stale, setStale] = useState(false);
@@ -181,7 +197,7 @@ export function DelegatedChangeActions({
     status === "pending" &&
     detail.viewerCan.includes("decide") &&
     quorum?.canDecide !== false &&
-    (lookup || detail.view.type === "delegation") &&
+    (!!schedule || lookup || detail.view.type === "delegation") &&
     Date.parse(expiresAt) > Date.now() &&
     !stale;
   async function submit() {
@@ -270,13 +286,17 @@ export function DelegatedChangeActions({
               {approving ? `${action}?` : lookup ? "Reject this lookup?" : "Reject this change?"}
             </DialogTitle>
             <DialogDescription>
-              {lookup
+              {schedule
                 ? approving
-                  ? "This permits one availability check for the displayed record only."
-                  : "This lookup will not run."
-                : approving
-                  ? "This approval is for the reviewed values only. The change can apply when everyone required has approved."
-                  : "The bot will not make this change."}
+                  ? "This applies only to the schedule and version you reviewed."
+                  : "The schedule will stay unchanged."
+                : lookup
+                  ? approving
+                    ? "This permits one availability check for the displayed record only."
+                    : "This lookup will not run."
+                  : approving
+                    ? "This approval is for the reviewed values only. The change can apply when everyone required has approved."
+                    : "The bot will not make this change."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -10,6 +10,10 @@ import { type AutomationProposals, registerAutomationApprovalKind } from "./appr
 import { recordBackgroundFailure } from "./automation-failure";
 import { type AutomationFanOut, createAutomationFanOut, registerFanOutWorker } from "./fan-out";
 import { registerInbound } from "./inbound";
+import { type ManageAutomation, registerManagement } from "./management";
+
+export type { ManageAutomation } from "./management";
+
 import { registerMailboxRoutes } from "./mailboxes";
 import { type AutomationReminders, createReminder, reminderAction } from "./reminder";
 import { registerAutomationRoutes } from "./routes";
@@ -101,6 +105,7 @@ export function createAutomationModule(
   module: ApiModule;
   service: AutomationService;
   proposals: AutomationProposals;
+  manage: ManageAutomation;
   /** 07.17 (PD-07): the open call of a fan-out run, served by the Agent Channel's `/conversations/open`. */
   fanOut: AutomationFanOut;
   /** 07.24 (D-19, D-20, D-26): one person's scheduled items on one agent, listed and cancelled. */
@@ -127,6 +132,7 @@ export function createAutomationModule(
   } satisfies AutomationReminders;
   return {
     service,
+    manage: registerManagement({ core, service, perms: deps.perms, approvals: deps.approvals }),
     proposals,
     fanOut,
     scheduled,

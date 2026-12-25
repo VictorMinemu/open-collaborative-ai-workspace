@@ -159,6 +159,8 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_reminder_create",
       "ocw_reminder_list",
       "ocw_reminder_cancel",
+      "ocw_automation_manage",
+      "ocw_work_status",
       "ocw_task_start",
       "ocw_task_continue",
       "ocw_task_finish",

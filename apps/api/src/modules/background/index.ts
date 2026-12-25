@@ -29,6 +29,7 @@ export type { BackgroundLifecycle } from "./reconcile";
 import { startBackground } from "./worker";
 
 export type { ReviewPort } from "./review-result";
+export { readWorkStatus } from "./work-status";
 
 import { registerSourceRoutes } from "./source-routes";
 import { registerBackgroundTestRoutes } from "./test-routes";

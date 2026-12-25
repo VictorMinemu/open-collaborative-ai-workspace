@@ -26,6 +26,28 @@ export function FieldsView({ view }: { view: Extract<ApprovalDetail["view"], { t
           ))}
         </dl>
       ) : null}
+      {view.automationText ? (
+        <section className="grid min-w-0 gap-3">
+          {(
+            [
+              ["Current text", view.automationText.current],
+              ["Proposed text", view.automationText.proposed],
+            ] as const
+          ).map(([label, text]) =>
+            text === undefined ? null : (
+              <div key={label} className="grid gap-1.5">
+                <h2 className={SECTION_TITLE}>{label}</h2>
+                <p
+                  dir="auto"
+                  className="whitespace-pre-wrap rounded-md border p-3 text-sm [overflow-wrap:anywhere]"
+                >
+                  {text ? untrustedNodes(text) : "Empty"}
+                </p>
+              </div>
+            ),
+          )}
+        </section>
+      ) : null}
       {sent && (args.length > 0 || sent.cut) ? (
         <section aria-labelledby={id} data-testid="approval-sent" className="grid min-w-0 gap-3">
           <h2 id={id} className={SECTION_TITLE}>

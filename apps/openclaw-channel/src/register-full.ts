@@ -38,6 +38,7 @@ import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.j
 import { registerWebTools } from "./web-tools.js";
 import { registerWorkSessionTools } from "./work-session-tools.js";
 import { registerWorkZoneTools } from "./work-zone-tools.js";
+import { registerWorkspaceTools } from "./workspace-tools.js";
 
 /**
  * The plugin's full-runtime registrations (`defineChannelPluginEntry({ registerFull })`, run in "full" and
@@ -109,6 +110,7 @@ export function registerFull(
   registerMiniAppTools(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.
   registerReminderTools(api, { guard, client });
+  registerWorkspaceTools(api, { guard, client });
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });

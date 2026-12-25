@@ -3554,6 +3554,20 @@ describe("agent-written workplace drafts", () => {
     expect(allowedTools).toEqual([]);
   });
 
+  it("gives an owner the schedule and pending-work tools only when offered on this chat turn", () => {
+    const event = personal("ok hazlo");
+    const tools = ["ocw_automation_manage", "ocw_work_status"];
+    const mapped = (maxToolCalls: number) =>
+      mapMention(mention({ ...event, turn: { ...event.turn!, tools, maxToolCalls } }), {
+        ...BOT,
+        capabilities: { tools: ["ocw_agent_card"] },
+      });
+    expect(mapped(8).allowedTools).toEqual(expect.arrayContaining(tools));
+    expect(mapped(8).personaPrompt).toContain("expectedVersion");
+    expect(mapped(8).personaPrompt).toContain("ocw_work_status");
+    expect(mapped(0).personaPrompt).not.toContain("expectedVersion");
+  });
+
   it("tells the agent to act through a connected service only on a turn that can call one", () => {
     const tools = ["ocw_connector_list", "ocw_connector_call", "m1a2b3c4d__OUTLOOK_SEND_EMAIL"];
     const flags = { untrustedOutput: true, sideEffecting: true };
