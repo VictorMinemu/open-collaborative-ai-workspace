@@ -17,10 +17,7 @@ import { sessionFactsForUsers } from "../work-session";
  *   for each active member. Frames go to their own `user:` topics only, never `ws:` or `org:`.
  */
 
-export type SessionRef = Pick<
-  typeof workSessions.$inferSelect,
-  "id" | "createdBy" | "deviceId" | "projectId"
->;
+export type SessionRef = Pick<typeof workSessions.$inferSelect, "id" | "createdBy" | "deviceId">;
 
 /** The team project the session's repository is linked to (07.9), or null when unmapped. */
 export async function unitForSession(
@@ -54,7 +51,7 @@ export async function canMapFor(
     tx,
     principal,
     "device.use",
-    deviceFacts(device, viewerId, (await loadDeviceAccess(tx, viewerId)).onProject(session.projectId)),
+    deviceFacts(device, viewerId, await loadDeviceAccess(tx, viewerId)),
   );
   if (!usable.allowed) return false;
   const projects = await tx

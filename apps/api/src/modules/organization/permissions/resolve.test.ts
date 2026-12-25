@@ -867,7 +867,13 @@ describe("relation grants", () => {
 
   it("a work session creator or device owner approves; others do not", () => {
     // The creator and device-owner relations come from the ids (the audience facts are covered in the 07.9 block).
-    const s = { createdBy: "u-1", deviceOwnerUserId: "u-9", deviceRevoked: false, access: [], unitPath: [] };
+    const s = {
+      createdBy: "u-1",
+      deviceOwnerUserId: "u-9",
+      deviceRevoked: false,
+      access: ["admin"],
+      unitPath: [],
+    };
     expect(allowed(user("developer"), workSessionResource(s, "u-1"), "work_session.approve")).toBe(true);
     expect(allowed(user("developer"), workSessionResource(s, "u-9"), "work_session.approve")).toBe(true);
     expect(allowed(user("developer"), workSessionResource(s, "u-5"), "work_session.approve")).toBe(false);
@@ -3581,8 +3587,11 @@ describe("session audience: who sees a Work Zone session (Phase 07.9, D-04, D-05
       "work_session.visibility",
     ] as const) {
       expect(allowed(user("admin"), session(["admin"]), perm), perm).toBe(true);
-      expect(allowed(user("admin"), session([]), perm), perm).toBe(true);
     }
+  });
+
+  it("a session the SQL rule hides (a private or temporary folder) is missing for everyone, admins included (ADR-0127)", () => {
+    for (const perm of SESSION_GRAINS) expect(allowed(user("admin"), session([]), perm), perm).toBe(false);
   });
 
   it("the creator and the device owner always see (D-11), whatever the audience", () => {
@@ -3688,15 +3697,17 @@ describe("session audience: who sees a Work Zone session (Phase 07.9, D-04, D-05
   it("a unit deny or the Work Zone off on the session's project path removes it from members and admins (Pitfall 5)", () => {
     const denyT = rule({ id: "deny-T", scopeUnitId: T, permission: "work_session.read", effect: "deny" });
     expect(allowed(developer, session(["viewer"]), "work_session.read", [denyT])).toBe(false);
-    expect(decide(user("admin"), session([]), [denyT], "work_session.read").denial).toMatchObject({
+    expect(decide(user("admin"), session(["admin"]), [denyT], "work_session.read").denial).toMatchObject({
       layer: "unit",
       ruleId: "deny-T",
     });
     const workZoneOff = rowsOfModule("work_zone", { scopeUnitId: D });
     expect(allowed(developer, session(["viewer"]), "work_session.read", workZoneOff)).toBe(false);
-    expect(allowed(user("admin"), session([]), "work_session.read", workZoneOff)).toBe(false);
+    expect(allowed(user("admin"), session(["admin"]), "work_session.read", workZoneOff)).toBe(false);
     // A personal session carries no unit: the same unit rule does not reach it.
-    expect(allowed(user("admin"), session([], { unitPath: [] }), "work_session.read", [denyT])).toBe(true);
+    expect(allowed(user("admin"), session(["admin"], { unitPath: [] }), "work_session.read", [denyT])).toBe(
+      true,
+    );
   });
 
   it("a lead on the project's path holds visibility only where they see the session", () => {
@@ -3733,7 +3744,7 @@ describe("session audience: who sees a Work Zone session (Phase 07.9, D-04, D-05
 
   it("agents are judged as themselves; the audience gate is for people", () => {
     const agent: PrincipalFacts = { ...user(null), kind: "agent", id: "agent-1" };
-    expect(precondition("work_session.read", agent, session([]))).toBeNull();
+    expect(precondition("work_session.read", agent, session(["project_lead"]))).toBeNull();
   });
 });
 

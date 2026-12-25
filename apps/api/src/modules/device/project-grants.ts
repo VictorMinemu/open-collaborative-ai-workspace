@@ -9,7 +9,16 @@ import {
   ProjectGrantParams,
   PutDeviceGrantRequest,
 } from "@ocw/contracts";
-import { devices, projectGrants, projects, type Tx, tenantOf, workProjectRepos } from "@ocw/db";
+import {
+  deviceGrants,
+  devices,
+  projectGrants,
+  projects,
+  type Tx,
+  tenantOf,
+  workHostGrants,
+  workProjectRepos,
+} from "@ocw/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -85,7 +94,57 @@ export async function endFolderSharing(
     deviceId,
     metadata: { reason, grants: ended.length },
   });
-  for (const { id } of rows)
+  await auditConsentEnd(
+    tx,
+    core,
+    folder,
+    rows.map((r) => r.id),
+  );
+  return true;
+}
+
+/**
+ * When the last person is removed and nobody else can use the folder, "start without asking me" ends too: whoever is
+ * let in later was not meant by it. On a device others still use, the owner's permission stays theirs to revoke. Runs
+ * as the owner, who alone sees these rows (RLS).
+ */
+async function endUnusedConsent(tx: Tx, core: Pick<Core, "audit">, { p, d }: FolderRow): Promise<void> {
+  const live = (await loadFolderGrants(tx, [p.id])).get(p.id) ?? [];
+  if (live.length > 0) return;
+  if (!p.personal) {
+    const others = await tx
+      .select({ id: deviceGrants.principalId })
+      .from(deviceGrants)
+      .where(and(eq(deviceGrants.deviceId, d.id), isNull(deviceGrants.revokedAt)))
+      .limit(1);
+    if (d.shared || others.length > 0) return;
+  }
+  const retired = await tx
+    .update(workHostGrants)
+    .set({ revokedAt: sql`clock_timestamp()`, revision: sql`${workHostGrants.revision} + 1` })
+    .where(
+      and(
+        eq(workHostGrants.projectId, p.id),
+        isNull(workHostGrants.teamUnitId),
+        isNull(workHostGrants.revokedAt),
+      ),
+    )
+    .returning({ id: workHostGrants.id });
+  await auditConsentEnd(
+    tx,
+    core,
+    { projectId: p.id, deviceId: d.id },
+    retired.map((r) => r.id),
+  );
+}
+
+async function auditConsentEnd(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  { projectId, deviceId }: { projectId: string; deviceId: string },
+  ids: readonly string[],
+): Promise<void> {
+  for (const id of ids)
     await core.audit.record(tx, {
       action: "work_host_grant.revoked",
       resourceType: "work_host_grant",
@@ -93,7 +152,6 @@ export async function endFolderSharing(
       deviceId,
       metadata: { projectId },
     });
-  return true;
 }
 
 export function registerProjectGrantRoutes(
@@ -278,6 +336,7 @@ export function registerProjectGrantRoutes(
           deviceId: folder.d.id,
           metadata: { principalKind: kind, principalId, maxMode: removed.maxMode },
         });
+        await endUnusedConsent(tx, core, folder);
         await announce(tx, folder);
         return folder;
       });

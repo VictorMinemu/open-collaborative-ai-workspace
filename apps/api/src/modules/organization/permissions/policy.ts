@@ -831,7 +831,12 @@ export function workSessionResource(
     ],
     [
       ...when(s.deviceRevoked, "device_revoked" as const),
-      ...when(s.sessionMissing === true || s.access.includes("launch_blocked"), "session_missing" as const),
+      // Nobody's session is nobody's to see, admins included: without a single fact the SQL rule hid it from this person
+      // (a temporary folder, or a private one that is not shared with them, ADR-0106).
+      ...when(
+        s.sessionMissing === true || s.access.includes("launch_blocked") || (me && s.access.length === 0),
+        "session_missing" as const,
+      ),
       ...when(me && s.access.includes("creator_left"), "creator_left" as const),
       ...when(s.access.includes("mcp_blocked"), "mcp_blocked" as const),
     ],

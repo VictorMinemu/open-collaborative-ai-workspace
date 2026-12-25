@@ -494,9 +494,43 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
     expect(v.viewerCan).toEqual({ change: true });
     expect((v.viewers.people as Json[]).map((p) => [p.name, p.reason, p.via])).toEqual([
       ["Ana Alvarez", "owner", null],
-      ["Gus Garcia", "device", { id: deviceId, name: "Ana's MacBook" }],
-      ["Kim Kowalski", "device", { id: deviceId, name: "Ana's MacBook" }],
+      ["Gus Garcia", "device", { id: repo.notes, name: "notes" }],
+      ["Kim Kowalski", "device", { id: repo.notes, name: "notes" }],
     ]);
+  });
+
+  it("an admin gets no live update of a session in a private or temporary folder (ADR-0106, ADR-0127)", async () => {
+    const adminSock = await openSocket(admin);
+    await adminSock.sub(`user:${adminId}`);
+    const anaSock = await openSocket(ana);
+    await anaSock.sub(`user:${anaId}`);
+    const titles = (sock: typeof anaSock) =>
+      sock.frames
+        .filter((f) => f.type === "work_session.updated")
+        .map((f) => (f.data as { title?: string }).title);
+    const rename = async (title: string) => {
+      await ok(ana.request("PATCH", `/api/v1/work-sessions/${notesSession}`, { title }));
+      await waitFor(() => titles(anaSock).includes(title));
+    };
+    const folder = (personal: boolean, scratch: boolean) =>
+      su.query(
+        `update app.projects set personal = $2, created_by = $3, git = $4, kind = $5,
+                expires_at = case when $4 then null else now() + interval '1 day' end where id = $1`,
+        [repo.notes, personal, anaId, !scratch, scratch ? "scratch" : "folder"],
+      );
+    try {
+      await folder(true, false);
+      await rename("Private title");
+      await folder(false, true);
+      await rename("Temporary title");
+    } finally {
+      await folder(false, false);
+    }
+    // An ordinary folder reaches the admin, so the silence above is the rule and not a missing frame.
+    await rename("Notes");
+    await waitFor(() => titles(adminSock).includes("Notes"));
+    expect(titles(adminSock)).not.toContain("Private title");
+    expect(titles(adminSock)).not.toContain("Temporary title");
   });
 
   it("the creator, a project lead who sees it and an admin change it; a member gets 403; an outsider 404", async () => {

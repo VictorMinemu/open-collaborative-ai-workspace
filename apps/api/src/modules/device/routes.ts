@@ -174,7 +174,13 @@ async function listDevices(
     const viewerCan = await perms.viewerCan(req, tx, deviceFacts(r, userId, access), DEVICE_VIEWER_CAN);
     // The list of grants is for the owner (device.update) and admins (device.revoke) only (T-03.2-05-05).
     if (viewerCan.includes("device.update") || viewerCan.includes("device.revoke")) managed.add(r.id);
-    const device = toDevice(r, dir.get(r.ownerUserId)?.displayName ?? null, byDevice.get(r.id) ?? 0);
+    // ADR-0127: how many folders the device holds is not for a person who was given only some of them.
+    const projectsOnly = access.grantedDevices.has(r.id) && !viewerCan.includes("device.use");
+    const device = toDevice(
+      r,
+      dir.get(r.ownerUserId)?.displayName ?? null,
+      projectsOnly ? 0 : (byDevice.get(r.id) ?? 0),
+    );
     // 07.11 (PD-05): install method, location, update command, state and levels only for the owner and admins.
     const stored = viewerCan.includes("device.maintain") ? storedMaintenance(r.runtimeMaintenance) : null;
     if (stored) {
@@ -189,7 +195,7 @@ async function listDevices(
       ...(temporary.has(r.id) ? { scratchCount: temporary.get(r.id) } : {}),
       viewerMaxMode: access.capOf(r),
       viewerCan,
-      ...(access.grantedDevices.has(r.id) && !viewerCan.includes("device.use") ? { projectsOnly: true } : {}),
+      ...(projectsOnly ? { projectsOnly: true } : {}),
       runtimeCompatibility: deviceRuntimeCompatibility(manifest, device.runtimes),
       ...(sources?.has(r.id) ? { accountSources: sources.get(r.id)! } : {}),
       ...(stored && orgLevel

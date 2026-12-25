@@ -76,7 +76,8 @@ export const NEW_PROJECT_COPY = {
   title: "New project",
   description: "A shared folder for your team. Everyone in the team can see and steer its sessions.",
   /** ADR-0106. */
-  personalDescription: "A private folder on one of your computers. Only you can see its sessions.",
+  personalDescription:
+    "A private folder on one of your computers. Only you can see its sessions until you share it.",
   personalHint: "Only you",
   name: "Name",
   placeholder: "e.g. Spring campaign",

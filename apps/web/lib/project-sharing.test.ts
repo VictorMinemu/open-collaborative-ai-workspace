@@ -1,6 +1,6 @@
 import { IssueWorkHostGrant, type WorkHostGrant, type WorkHostGrantList } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { folderStart, folderStartChanges } from "./project-sharing";
+import { folderStart, folderStartChanges, folderStartLine } from "./project-sharing";
 
 const id = (n: number) => `01a11635-d6e7-7c87-9f17-0000000000${n}`;
 const FOLDER = id(10);
@@ -18,15 +18,30 @@ const list = (...grants: WorkHostGrant[]): WorkHostGrantList => ({ keyGeneration
 const BOTH = ["claude-code", "codex"] as const;
 
 describe("starting in a shared folder without asking (ADR-0127)", () => {
-  it("is on only when every installed agent has this folder's permission", () => {
-    expect(folderStart(FOLDER, list(), BOTH)).toBe(false);
-    expect(folderStart(FOLDER, list(grant({})), BOTH)).toBe(false);
-    expect(folderStart(FOLDER, list(grant({})), ["codex"])).toBe(true);
-    expect(folderStart(FOLDER, list(grant({})), [])).toBe(false);
+  it("is on as soon as anything starts without asking, for this folder and everyone it is shared with", () => {
+    expect(folderStart(FOLDER, list())).toBe(false);
+    expect(folderStart(FOLDER, list(grant({})))).toBe(true);
     // Another folder's permission, or a team's, says nothing about this one.
-    expect(folderStart(id(11), list(grant({})), ["codex"])).toBe(false);
+    expect(folderStart(id(11), list(grant({})))).toBe(false);
     const team = grant({ scope: { kind: "team", projectId: FOLDER, teamId: id(40) } });
-    expect(folderStart(FOLDER, list(team), ["codex"])).toBe(false);
+    expect(folderStart(FOLDER, list(team))).toBe(false);
+  });
+
+  it("says what really happens, also with permissions given one by one in Settings", () => {
+    const labels = { "claude-code": "Claude Code", codex: "Codex" };
+    const line = (...g: WorkHostGrant[]) => folderStartLine(FOLDER, list(...g), labels);
+    const claude = { id: id(21), runtime: "claude-code" } as const;
+    expect(line()).toBe("You approve each new session in Settings, under Devices.");
+    expect(line(grant({}), grant(claude))).toBe(
+      "New sessions start right away, up to Automatic. Full access always asks you.",
+    );
+    expect(line(grant(claude))).toBe("New sessions start right away, up to Automatic. Codex still asks you.");
+    expect(line(grant({ maxMode: "fullAccess" }), grant({ ...claude, maxMode: "fullAccess" }))).toBe(
+      "New sessions start right away, Full access included.",
+    );
+    expect(line(grant({ maxMode: "plan" }), grant(claude))).toBe(
+      "New sessions start right away, up to the mode you set in Settings. Full access always asks you.",
+    );
   });
 
   it("turning on asks only for what is missing, for this folder, never Full access", () => {

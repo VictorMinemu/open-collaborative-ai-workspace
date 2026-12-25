@@ -89,7 +89,7 @@ test("A personal project shared from the browser: Robin works in it on Sam's com
 
     const share = page.getByTestId("share-folder-dialog");
     await expect(share).toContainText(`Share ${projectName}`, { timeout });
-    await expect(share).toContainText(`Sessions run on ${laptopName}`);
+    await expect(share).toContainText(`It runs on ${laptopName}`);
     await share.getByTestId("add-grant-search").fill("robin");
     await shot(page, `share-folder-search-${tag}`);
     await share.locator(`[data-testid="grant-option"][data-principal-id="${robinId}"]`).click();

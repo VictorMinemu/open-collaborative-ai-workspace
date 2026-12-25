@@ -89,7 +89,7 @@ test("Personal projects: create on my other computer from the web, start a sessi
     const dialog = page.getByTestId("new-project-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("new-project-parent")).toContainText("Personal", { timeout: 15_000 });
-    await expect(dialog).toContainText("Only you can see its sessions.");
+    await expect(dialog).toContainText("Only you can see its sessions until you share it.");
     const where = dialog.getByRole("radiogroup", { name: "Where" });
     const laptopRow = where.locator(`[data-testid="where-row"][data-device-id="${laptop.deviceId}"]`);
     const studioRow = where.locator(`[data-testid="where-row"][data-device-id="${studio.deviceId}"]`);

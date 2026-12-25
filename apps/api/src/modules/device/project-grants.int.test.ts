@@ -180,6 +180,7 @@ describe("ADR-0127 sharing one folder", () => {
       expect.objectContaining({ id: deviceId, projectsOnly: true, viewerCan: [], viewerMaxMode: null }),
     ]);
     expect(devices[0]).not.toHaveProperty("grants");
+    expect(devices[0].projectCount).toBe(0);
     expect((await start(mo, folder.other)).status).toBe(403);
     for (const other of [nil, ann, olga, tess]) expect(await has(other, folder.secret)).toBe(false);
   });
@@ -238,6 +239,26 @@ describe("ADR-0127 sharing one folder", () => {
     await ok(unshare(dee, folder.secret, "unit", deptId));
     expect([403, 404]).toContain(await read(tess));
     expect(await status(id)).toBe("idle");
+  });
+
+  it("the owner's yes ends with the last person, and stays while someone else can use the folder", async () => {
+    const remove = async (projectId: string, kind: "user" | "unit", id: string) => {
+      await ok(unshare(dee, projectId, kind, id));
+      return consents(projectId);
+    };
+    for (const id of [folder.secret, folder.other]) {
+      await ok(share(dee, id, "user", moId));
+      await ok(share(dee, id, "unit", deptId));
+      if ((await consents(id)) === 0) await allow(id);
+      expect(await remove(id, "user", moId)).toBe(1);
+      expect(await remove(id, "unit", deptId)).toBe(0);
+    }
+    // On a shared computer everyone still uses an ordinary folder, so that yes is the owner's to take back.
+    await ok(dee.request("PATCH", `/api/v1/devices/${deviceId}`, { shared: true }));
+    await ok(share(dee, folder.other, "user", moId));
+    await allow(folder.other);
+    expect(await remove(folder.other, "user", moId)).toBe(1);
+    await ok(dee.request("PATCH", `/api/v1/devices/${deviceId}`, { shared: false }));
   });
 
   it("a private folder stays private on a computer shared with everyone", async () => {

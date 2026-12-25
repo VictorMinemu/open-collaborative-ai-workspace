@@ -603,7 +603,8 @@ export async function visibilityView(
     if (r.reason === "team" && r.via && teamNames.has(r.via)) {
       via = { id: r.via, name: teamNames.get(r.via) as string };
     } else if (r.reason === "device") {
-      via = { id: target.device.id, name: target.device.name };
+      // The folder, not its device: they may have been given only this folder (ADR-0127).
+      via = { id: target.projectId, name: target.name };
     }
     return { ...personOf(dir, r.userId), reason: r.reason, via };
   });

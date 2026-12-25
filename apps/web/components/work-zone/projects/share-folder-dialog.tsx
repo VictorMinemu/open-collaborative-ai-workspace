@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  type Device,
-  type DeviceGrant,
-  PERMISSION_MODE_LABELS,
-  type PermissionMode,
-  type PersonalRepo,
-} from "@ocw/contracts";
+import type { Device, DeviceGrant, PermissionMode, PersonalRepo } from "@ocw/contracts";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
@@ -29,17 +23,16 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/api";
 import { useDeleteFolderGrant, useFolderGrants, usePutFolderGrant } from "@/lib/project-grant-queries";
-import { FOLDER_START_MODE, folderStart, folderStartChanges } from "@/lib/project-sharing";
+import { folderStart, folderStartChanges, folderStartLine } from "@/lib/project-sharing";
 import { useWorkHost } from "@/lib/work-host-queries";
 import { useWorkProjects } from "@/lib/work-project-queries";
 import { useDevices } from "@/lib/workzone-queries";
+import { RUNTIMES } from "../meta";
 
 export const SHARE_COPY = {
   description: (device: string) =>
-    `They can see this folder's files and work in it. Sessions run on ${device} with your subscriptions. This shares nothing else on it.`,
+    `They can work in this folder and see its files and sessions, earlier ones too. It runs on ${device} with your subscriptions. This shares nothing else on it.`,
   startTitle: "Let them start without asking you",
-  startOn: `New sessions start right away, up to ${PERMISSION_MODE_LABELS[FOLDER_START_MODE]}. ${PERMISSION_MODE_LABELS.fullAccess} always asks you.`,
-  startOff: "You approve each new session in Settings, under Devices.",
 } as const;
 
 /**
@@ -173,7 +166,8 @@ function StartWithoutAsking({ projectId, device }: { projectId: string; device: 
   if (!grants.data) return null;
   const installed = device.runtimes.filter((r) => r.installed).map((r) => r.id);
   if (installed.length === 0) return null;
-  const on = folderStart(projectId, grants.data, installed);
+  const on = folderStart(projectId, grants.data);
+  const labels = Object.fromEntries(installed.map((r) => [r, RUNTIMES[r].label]));
 
   async function set(next: boolean) {
     if (!grants.data) return;
@@ -193,7 +187,7 @@ function StartWithoutAsking({ projectId, device }: { projectId: string; device: 
       <span className="text-sm">
         <span className="font-medium">{SHARE_COPY.startTitle}</span>
         <span className="block text-muted-foreground text-xs">
-          {on ? SHARE_COPY.startOn : SHARE_COPY.startOff}
+          {folderStartLine(projectId, grants.data, labels)}
         </span>
       </span>
       <Switch
