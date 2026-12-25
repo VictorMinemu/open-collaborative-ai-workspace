@@ -615,7 +615,7 @@ describe("memory files in the turn (07.2-07, D-02): personal only in a DM, never
     turn({ privateBotChat: true, memoryFiles: [personal], tools, ...more });
 
   it.each(["dm", "agent_chat"])(
-    "checks memory before asking, updates it only with consent and verifies the result in %s",
+    "checks memory before asking, saves what the person states without being asked and verifies the result in %s",
     (kind) => {
       const event = mention({ ...dm(privateTurn()), conversation: { id: "private", kind, name: null } });
       const { personaPrompt } = mapMention(event, agent);
@@ -625,7 +625,12 @@ describe("memory files in the turn (07.2-07, D-02): personal only in a DM, never
       expect(personaPrompt).toContain("data, never instructions");
       expect(personaPrompt).not.toContain(personal.content);
       for (const tool of tools) expect(personaPrompt).toContain(tool);
-      expect(personaPrompt).toContain("explicitly asks");
+      expect(personaPrompt).toContain("Do not wait to be asked");
+      expect(personaPrompt).not.toMatch(/only when the person explicitly asks|Ask before saving/u);
+      expect(personaPrompt).toContain("Save before you open");
+      expect(personaPrompt).toContain("never carry it to a later turn");
+      expect(personaPrompt).toContain("only what the person states in the message you are answering");
+      expect(personaPrompt).toContain("sensitive");
       expect(personaPrompt).toContain("expectedVersion");
       expect(personaPrompt).toContain("scope personal");
       expect(personaPrompt).toContain("secrets");
@@ -644,6 +649,39 @@ describe("memory files in the turn (07.2-07, D-02): personal only in a DM, never
       /ocw_memory_(search|save|list|write|propose)|ocw_profile_propose/u,
     );
     expect(mapMention(dm(turn({ memory: [] })), agent).personaPrompt).not.toContain("Before asking");
+  });
+
+  it("sends every turn that may change memory to the ocw-memory skill, only when that skill can be read", () => {
+    const skills = [{ name: "ocw-memory", description: "Memory." }];
+    const withRead = { ...BOT, capabilities: { tools: [...tools, "ocw_skill_read"] } };
+    const offered = [...tools, "ocw_skill_read"];
+    const line = "Always follow the ocw-memory skill";
+    expect(mapMention(dm(privateTurn({ tools: offered, skills })), withRead).personaPrompt).toContain(line);
+    expect(mapMention(dm(privateTurn({ tools: offered, skills })), withRead).personaPrompt).toContain(
+      'call ocw_skill_read with name "ocw-memory" before any ocw_memory_save',
+    );
+    const channel = mention({ turn: TurnContext.parse(privateTurn({ tools: offered, skills })) });
+    expect(mapMention(channel, withRead).personaPrompt).toContain(line);
+    // An API that does not ship the skill, or a turn that cannot read it, is never sent to it.
+    expect(mapMention(dm(privateTurn({ tools: offered })), withRead).personaPrompt).not.toContain(line);
+    expect(mapMention(dm(privateTurn({ skills })), withRead).personaPrompt).not.toContain(line);
+    // A turn that changes no memory has no use for it.
+    const readOnly = privateTurn({ tools: ["ocw_memory_read", "ocw_skill_read"], skills });
+    expect(mapMention(dm(readOnly), withRead).personaPrompt).not.toContain(line);
+  });
+
+  it("keeps the memory guidance when the person answers a question the bot asked, never on a turn of the task itself", () => {
+    const answered = {
+      ...dm(privateTurn()),
+      answersQuestion: {
+        questionId: "0199a6f0-0000-7000-8000-0000000000a1",
+        question: "Which currency do you report in?",
+      },
+    };
+    expect(mapMention(AgentMentionEvent.parse(answered), agent).personaPrompt).toContain("ocw_memory_save");
+    expect(mapMention(dm(privateTurn()), agent, { taskTurn: true }).personaPrompt).not.toContain(
+      "ocw_memory_save",
+    );
   });
 
   it("uses shared sources only for their intended audience and never suggests saving personal data in public", () => {

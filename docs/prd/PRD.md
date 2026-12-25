@@ -1976,7 +1976,7 @@ mandatory installs that cover the person
 +
 the person's own installs
 +
-the system skill about-ocw
+the listed system skills (about-ocw, ocw-memory)
 ```
 
 Publishing a skill to a team, the company or a project makes it available to install there (Explore);
@@ -3984,7 +3984,7 @@ In the personal agent web chat, show the current reviewed message once with the 
 
 The agent can compose inline panels from charts, statistics, comparisons, simulations, calendars, schedules and proposed steps. Allow local exploration and conversational revisions. Identify the source and period. Use figures from the person's question or the viewer's complete authorized request inbox. A colleague view shows only requests the viewer sent to that person. Do not infer employee ratings from request counts. See [ADR 0123](../adr/0123-personal-chat-widgets.md) and [ADR 0124](../adr/0124-composable-personal-widgets.md).
 
-Keep the runtime's original system instructions. Add OCW identity, confidentiality and capability-specific instructions through the channel. Use authorized memory when relevant, respect corrections, ask before recording inferred preferences and confirm persistence only after a successful result. Keep private context out of shared replies and drafts.
+Keep the runtime's original system instructions. Add OCW identity, confidentiality and capability-specific instructions through the channel. Use authorized memory when relevant, and respect corrections. The agent saves what the person states (preferences, corrections, decisions, commitments, people and projects) in the same turn without waiting to be asked. It never records a guess as a fact, never stores secrets, and keeps sensitive personal data only on request. Shared memory still changes only through a proposal a person approves. Confirm persistence only after a successful result. See [ADR 0126](../adr/0126-proactive-agent-memory.md). Keep private context out of shared replies and drafts.
 
 A recipient may explicitly enable private preparation for up to three new requests in a single 30-minute window, including while their app is closed. State the scope and stop command. Skip notices. Unattended work is a deterministic deadline check. With separate informed consent, the open personal agent tab may use the selected model to prepare private, tool-free briefings for eligible requests in that window. The user may also request a single briefing. See [ADR 0122](../adr/0122-agent-written-work.md). Keep the recipient’s prior corrections and conflicting commitments in the recipient’s view. Neither preparation path changes the shared record.
 

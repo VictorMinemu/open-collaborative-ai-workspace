@@ -61,7 +61,7 @@ describe("loadSystemSkills: the shipped folder", () => {
   it("loads about-ocw as listed and onboarding as internal", async () => {
     const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
     const listed = skills.listed();
-    expect(listed.map((s) => s.name)).toEqual(["about-ocw"]);
+    expect(listed.map((s) => s.name)).toEqual(["about-ocw", "ocw-memory"]);
     expect(listed[0]?.description.length).toBeGreaterThan(0);
     expect(listed[0]?.version).toMatch(/^[0-9a-f]{64}$/);
 
@@ -334,7 +334,7 @@ describe("systemSkills()", () => {
     const second = systemSkills();
     expect(second).toBe(first);
     const skills = await first;
-    expect(skills.listed().map((s) => s.name)).toEqual(["about-ocw"]);
+    expect(skills.listed().map((s) => s.name)).toEqual(["about-ocw", "ocw-memory"]);
     expect(skills.internal("onboarding")).not.toBeNull();
   });
 });
@@ -401,22 +401,24 @@ function section(markdown: string, heading: string): string {
 }
 
 describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
-  it("every shipped file is within the cap and about-ocw's description is one sentence", async () => {
+  it("every shipped file is within the cap and every listed description is one sentence", async () => {
     const files = await shipped();
     expect([...files.keys()].sort()).toEqual([
       "about-ocw/SKILL.md",
       "about-ocw/where-to-find.md",
+      "ocw-memory/SKILL.md",
       "onboarding/SKILL.md",
     ]);
     for (const [key, value] of files) {
       expect(Buffer.byteLength(value), key).toBeLessThanOrEqual(DEFAULT_SKILL_FILE_BYTES);
     }
     const skills = await loadSystemSkills({ maxFileBytes: DEFAULT_SKILL_FILE_BYTES });
-    const description = skills.listed()[0]?.description ?? "";
-    expect(description.length).toBeGreaterThan(20);
-    expect(description.length).toBeLessThanOrEqual(300);
-    expect(description).toMatch(/^[A-Z][^\n]*\.$/);
-    expect(description.slice(0, -1)).not.toMatch(/[.!?](\s|$)/);
+    for (const { name, description } of skills.listed()) {
+      expect(description.length, name).toBeGreaterThan(20);
+      expect(description.length, name).toBeLessThanOrEqual(300);
+      expect(description, name).toMatch(/^[A-Z][^\n]*\.$/);
+      expect(description.slice(0, -1), name).not.toMatch(/[.!?](\s|$)/);
+    }
   });
 
   it("every root-relative path in about-ocw is in backticks or a Markdown link and starts with an app segment", async () => {
@@ -454,6 +456,19 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     const others = section(await text("about-ocw/SKILL.md"), "Other agents");
     expect(others).toContain("ocw_consult_agent");
     expect(others).toContain("only in a channel");
+  });
+
+  it("ocw-memory saves without being asked, before outside content, and keeps the limits", async () => {
+    const memory = await text("ocw-memory/SKILL.md");
+    for (const tool of ["ocw_memory_save", "ocw_memory_write", "ocw_memory_propose", "ocw_memory_search"])
+      expect(memory, tool).toContain(tool);
+    expect(section(memory, "Save without being asked")).toContain("same turn");
+    const outside = section(memory, "Save before you read outside content");
+    expect(outside).toContain("Do not carry it to a later turn");
+    expect(outside).toContain("only what the person states in the message you are answering");
+    expect(section(memory, "Never save")).toMatch(/passwords/i);
+    expect(memory).toContain("expectedVersion");
+    expect(memory).toContain("PROFILE.md");
   });
 
   it("about-ocw names the Import page and the connector pages", async () => {

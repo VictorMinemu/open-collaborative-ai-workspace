@@ -36,15 +36,18 @@ const ana = () => s.sam;
 const sam = () => s.victor;
 const q = async (text: string, values: unknown[] = []) => (await s.su.query(text, values)).rows as Json[];
 
-/** The shipped `about-ocw` SKILL.md's own description line (read from the file, not through the loader). */
-function shippedDescription(): string {
-  const text = readFileSync(new URL("../skills/system/about-ocw/SKILL.md", import.meta.url), "utf8");
+/** A shipped SKILL.md's own description line (read from the file, not through the loader). */
+function shippedDescription(name: string): string {
+  const text = readFileSync(new URL(`../skills/system/${name}/SKILL.md`, import.meta.url), "utf8");
   const line = /^description:\s*(.+)$/mu.exec(text)?.[1]?.trim();
-  if (!line) throw new Error("about-ocw has no description");
+  if (!line) throw new Error(`${name} has no description`);
   return line;
 }
 
-const listing = () => [{ name: "about-ocw", description: aboutDescription }];
+const listing = () => [
+  { name: "about-ocw", description: aboutDescription },
+  { name: "ocw-memory", description: shippedDescription("ocw-memory") },
+];
 
 /**
  * The tools `assemble` adds before the catalog on some turns only (an asker who may start Work Zone sessions or propose
@@ -106,7 +109,7 @@ const allTurnEvents = async () =>
 
 beforeAll(async () => {
   s = await startSandboxStack();
-  aboutDescription = shippedDescription();
+  aboutDescription = shippedDescription("about-ocw");
 
   const nova = await ok(ana().request("POST", "/api/v1/agents/personal", { name: "Nova" }) as Promise<Res>);
   novaId = nova.agent.id as string;

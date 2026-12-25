@@ -140,10 +140,15 @@ export const SkillChannel = z.enum(SKILL_CHANNELS);
 export type SkillChannel = z.infer<typeof SkillChannel>;
 
 /**
- * The system skills this phase ships. `about-ocw` is listed (offered to every bot); `onboarding` is internal: injected
+ * The system skills OCW ships. `about-ocw` and `ocw-memory` (how to use memory, ADR-0126: the channel's memory guidance
+ * sends every turn that may change memory to it) are listed (offered to every bot); `onboarding` is internal: injected
  * only in interview turns (D-03), never listed and never readable through `ocw_skill_read` (D-21).
  */
-export const SYSTEM_SKILLS = { aboutOcw: "about-ocw", onboarding: "onboarding" } as const;
+export const SYSTEM_SKILLS = {
+  aboutOcw: "about-ocw",
+  ocwMemory: "ocw-memory",
+  onboarding: "onboarding",
+} as const;
 
 /**
  * `POST /agent-channel/v1/skills/read` (`ocw_skill_read`): `file` defaults to `SKILL.md`. 07.27 (D-22, D-49): `file`

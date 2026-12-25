@@ -163,7 +163,7 @@ describe("GET /skills: the five tabs (D-15, D-17, D-62)", () => {
     expect(((yours?.rows ?? []) as Json[])[0]?.viewer.state).toBe("none");
 
     const inUse = group(mine, "in_use");
-    expect(rowIds(inUse)).toEqual([handbook.skillId, miaTips.skillId, null]);
+    expect(rowIds(inUse)).toEqual([handbook.skillId, miaTips.skillId, null, null]);
     const [required, installed, builtin] = (inUse?.rows ?? []) as Json[];
     expect(required?.viewer).toMatchObject({
       state: "required",
@@ -242,7 +242,7 @@ describe("GET /skills: the five tabs (D-15, D-17, D-62)", () => {
       miaDrafts.skillId,
     ]);
     for (const row of rowsOf(explore, "available")) expect(row.viewer.state).toBe("none");
-    expect(rowsOf(explore, "builtin").map((r) => r.name)).toEqual(["about-ocw"]);
+    expect(rowsOf(explore, "builtin").map((r) => r.name)).toEqual(["about-ocw", "ocw-memory"]);
 
     for (const body of [company, explore]) expect(bodyIds(body)).not.toContain(oldPolicy.skillId);
     expect(JSON.stringify(explore)).not.toContain("onboarding");

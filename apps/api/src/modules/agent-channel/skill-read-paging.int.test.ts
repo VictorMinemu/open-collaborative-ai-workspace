@@ -126,9 +126,9 @@ describe("listing order (D-31)", () => {
       expect.objectContaining({ name: "zz-company-rule", required: true }),
       expect.objectContaining({ name: "zz-sales-rule", required: true }),
     ]);
-    // 1 system + 2 required + 35 installed = 38: 30 listed, 8 counted.
+    // 2 system + 2 required + 35 installed = 39: 30 listed, 9 counted.
     expect(ev.turn.moreInstalled).toBe(expected.length - TURN_SKILLS_LISTED_MAX);
-    expect(ev.turn.moreInstalled).toBe(8);
+    expect(ev.turn.moreInstalled).toBe(9);
     // ord-34 did not fit, and is still readable by name.
     expect(namesOf(ev)).not.toContain("ord-34");
     expect((await read(ev, "ord-34")).body).toMatchObject({ ok: true, name: "ord-34" });

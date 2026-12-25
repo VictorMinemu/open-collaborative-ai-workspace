@@ -72,6 +72,9 @@ describe("ocw_memory_save (D-10)", () => {
     expect(t.parameters.properties.text.maxLength).toBe(500);
     expect(t.parameters.required).toEqual(["text"]);
     expect(t.description).toMatch(/remember/i);
+    // The description must not hold the model back: it saves what the person states, asked or not.
+    expect(t.description).toMatch(/without waiting to be asked/i);
+    expect(t.description).toMatch(/secrets/i);
   });
 
   it("with an active DM turn posts {eventId, agentId, text} and answers Saved.", async () => {

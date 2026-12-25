@@ -920,7 +920,8 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
     connector; Undo for 30 days keeps edited files.
   - **System skills** (module `skills`): `about-ocw` ("About OCW") is listed on every bot turn and read with
     `ocw_skill_read`; the internal `onboarding` skill rides only interview turns; a drift test keeps its pages and tools
-    true. Chat Markdown opens allow-listed relative links in the app.
+    true. Since ADR-0126 `ocw-memory` ("Memory") is listed too: the turn's instructions send the agent to it, and it saves
+    what the person states without being asked. Chat Markdown opens allow-listed relative links in the app.
   - **Connector find:** `ocw_connector_find` searches the catalog, the official MCP registry (`OCW_MCP_REGISTRY_URL`,
     through egress, cached, `off` for air-gapped installs), a 21-entry reviewed directory and the keychain; the model sees
     names, hosts and auth kinds only; the server posts Connect, a `connector_offer` card (Checked by OCW first,
@@ -950,7 +951,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - **Store** (module `skills`, migration `20261212185517_skills`): Agent Skills folders (`SKILL.md` plus files) kept as
     immutable, sha256-identified versions with a scope (personal, team, company, project), stable and candidate
     channels, pin and one-tap rollback with Undo. One readable set (`app.skill_access`); admins never read personal
-    skills. A person's effective set = Required skills covering them ∪ their own installs ∪ `about-ocw` (PRD §60).
+    skills. A person's effective set = Required skills covering them ∪ their own installs ∪ the listed system skills (PRD §60).
   - **A member** asks any agent "make a skill of this": `ocw_skill_draft` posts a `skill_draft` card (preview, files,
     diff for an update) and Save (`skill.save`, one-use, hash-bound) creates and installs the personal skill; or writes
     one in **Skills** (main nav after Agent: My skills, Shared with you, Team, Company, Explore; New skill, Import), edits

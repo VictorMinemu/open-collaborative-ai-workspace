@@ -50,7 +50,10 @@ const iso = (value: unknown): string => new Date(value as string).toISOString();
 const epochMs = (value: unknown): number => (value == null ? 0 : new Date(value as string).getTime());
 
 /** The built-in skills' display titles (D-62); any other listed system skill shows its name. */
-const BUILTIN_TITLES: Readonly<Record<string, string>> = { "about-ocw": "About OCW" };
+const BUILTIN_TITLES: Readonly<Record<string, string>> = {
+  "about-ocw": "About OCW",
+  "ocw-memory": "Memory",
+};
 export const builtinTitle = (name: string): string => BUILTIN_TITLES[name] ?? name;
 
 // ---------------------------------------------------------------- the viewer's facts
@@ -422,7 +425,7 @@ export async function rowViews(
   });
 }
 
-/** The listed built-in skills (`about-ocw`), never an internal one (D-62). */
+/** The listed built-in skills (`about-ocw`, `ocw-memory`), never an internal one (D-62). */
 export function builtinRows(system: SystemSkills, q?: string): SkillRowView[] {
   const term = q?.trim().slice(0, 100).toLowerCase() ?? "";
   return system
