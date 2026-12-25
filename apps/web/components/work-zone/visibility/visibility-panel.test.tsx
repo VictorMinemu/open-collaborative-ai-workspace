@@ -187,18 +187,18 @@ describe("the hidden form: a project the viewer can't open (07.10-07, HI-01)", (
 });
 
 describe("empty states", () => {
-  it("disables Teams on a personal project and names the device (U-9)", () => {
+  it("disables Teams on a personal project and names the folder (U-9)", () => {
     const v = view({
       projectDefault: null,
-      project: { kind: "personal", deviceName: "Ana's MacBook" },
+      project: { kind: "personal", deviceName: "Ana's MacBook", name: "scratch" },
       teams: [],
       viewers: { count: 3, people: [], more: 0 },
     });
     const html = render(modelFromView(v, ANA, null));
     expect(html).toMatch(/<input type="radio" disabled=""[^>]*value="teams"/);
     expect(html).toContain("Personal projects have no teams");
-    expect(html).toContain("Everyone who can use Ana&#x27;s MacBook · 3 people");
-    expect(html).toContain("Choose people who can use Ana&#x27;s MacBook");
+    expect(html).toContain("Everyone who can use scratch · 3 people");
+    expect(html).toContain("Choose people who can use scratch");
     expect(html).toMatch(/data-testid="visibility-option-project"[\s\S]*?>Default</);
   });
 

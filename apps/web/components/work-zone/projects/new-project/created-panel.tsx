@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Play } from "lucide-react";
+import { Check, Play, UserPlus } from "lucide-react";
 import type { ComponentProps, ElementType } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,7 @@ export const createdTitle = (name: string) => `${name} is ready`;
 export function CreatedPanel({
   created,
   onOpenProject,
+  onShare,
   onStartSession,
   Title = "h2",
   Description = "p",
@@ -25,6 +26,8 @@ export function CreatedPanel({
   created: CreatedView;
   /** Absent for a personal project (ADR-0106): it has no project page. */
   onOpenProject?: (() => void) | undefined;
+  /** A personal project only (ADR-0127): choose who else may work in its folder. */
+  onShare?: (() => void) | undefined;
   onStartSession: () => void;
   Title?: ElementType<ComponentProps<"h2">>;
   Description?: ElementType<ComponentProps<"p">>;
@@ -52,7 +55,7 @@ export function CreatedPanel({
       <div
         className={cn(
           "mt-5 grid w-full gap-2 sm:flex sm:w-auto sm:justify-center",
-          onOpenProject ? "grid-cols-2" : "grid-cols-1",
+          onOpenProject || onShare ? "grid-cols-2" : "grid-cols-1",
         )}
       >
         {onOpenProject ? (
@@ -64,6 +67,17 @@ export function CreatedPanel({
             data-testid="new-project-open"
           >
             Open project
+          </Button>
+        ) : null}
+        {onShare ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="max-sm:h-11"
+            onClick={onShare}
+            data-testid="new-project-share"
+          >
+            <UserPlus /> Share
           </Button>
         ) : null}
         <Button

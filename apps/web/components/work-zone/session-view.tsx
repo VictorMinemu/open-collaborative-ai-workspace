@@ -455,7 +455,7 @@ function LoadedSession({
     : state.rightsPending
       ? { ...scoped, browser: undefined, steerable: false }
       : scoped;
-  const devices = useDevices();
+  const devices = useDevices({ folders: true });
   // ref-4: the stream owns the width; Queue / Changes open as a side panel on wide screens (remembered), as a
   // sheet below xl.
   const wide = useMediaQuery("(min-width: 1280px)");

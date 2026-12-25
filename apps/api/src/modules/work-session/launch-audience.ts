@@ -54,7 +54,7 @@ async function destination(
   if (!target || target.removed || target.scratch || target.device.id !== input.deviceId) throw notFound();
   const d = target.device;
   const principal = { kind: "user" as const, userId };
-  const access = await loadDeviceAccess(tx, userId);
+  const access = (await loadDeviceAccess(tx, userId)).onProject(input.projectId);
   if (!(await perms.decide(tx, principal, "device.use", deviceFacts(d, userId, access))).allowed)
     throw notFound();
   if (!(await perms.decide(tx, principal, "work_session.create", orgResource())).allowed) throw forbidden();
@@ -89,6 +89,7 @@ async function destination(
     userId,
     runtime: input.runtime,
     inSession: false,
+    projectId: input.projectId,
     access,
   });
   const ctx = loaded?.ctx;

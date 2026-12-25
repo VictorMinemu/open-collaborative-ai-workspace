@@ -524,7 +524,8 @@ GRANT EXECUTE ON FUNCTION app.sandbox_organizations(uuid, integer) TO ocw_app;
 -- - Personal projects (a repo no team project links): access is the use of the device, owner ∪ `shared` ∪ an active
 --   user grant ∪ an active unit grant on a membership path. This is the SQL twin of `deviceModeCap(...) !== null`
 --   (apps/api/src/modules/device/access.ts: revoked rows never match, `shared` applies to everyone); plan 05 proves
---   the parity on generated fixtures. Any change here changes there, in the same commit.
+--   the parity on generated fixtures. Any change here changes there, in the same commit. Or an active grant on this one
+--   folder (ADR-0127, `_work_project_granted`; its twin is `onProject`). A private folder (ADR-0106) takes only that one.
 -- - Session facts (D-04, D-11, D-12), `work_session_access(session, user)`: `viewer` when the person has project access
 --   (admins excluded) and the audience includes them: `project`; `teams` = an active unit grant whose team is still
 --   assigned and on one of their membership paths; `people` = an active user grant; `owner` adds nobody. Entries outside
@@ -581,6 +582,13 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,
 $fn$;
 REVOKE ALL ON FUNCTION app._work_personal_hidden(uuid,uuid) FROM PUBLIC, ocw_app;
 
+-- ADR-0127: a folder its device's owner shares with this person (or one of their units). Replaced in the same section.
+CREATE OR REPLACE FUNCTION app._work_project_granted(p_project uuid,p_user uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  SELECT false
+$fn$;
+REVOKE ALL ON FUNCTION app._work_project_granted(uuid,uuid) FROM PUBLIC, ocw_app;
+
 -- The creator shortcut also applies to a new row, before work_session_access can see it.
 -- Restrict the same caller on a reserved id, even when no session is visible yet.
 CREATE OR REPLACE FUNCTION app.work_launch_creator_allowed(p_session uuid)
@@ -596,7 +604,7 @@ RETURNS text[]
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
   WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
   s AS (
-    SELECT ws.id, ws.visibility, ws.created_by, ws.device_id, ws.mcp_bound, r.unit_id, d.owner_user_id, d.shared, p.kind,
+    SELECT ws.id, ws.visibility, ws.created_by, ws.device_id, ws.project_id, ws.mcp_bound, r.unit_id, d.owner_user_id, d.shared, p.kind,
       app._work_launch_ceiling(p_session,p_user) AS ceiling
     FROM org
     JOIN app.work_sessions ws ON ws.organization_id = org.id AND ws.id = p_session
@@ -624,6 +632,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
           AND ((g.principal_kind = 'user' AND g.principal_id = p_user)
                OR (g.principal_kind = 'unit' AND EXISTS (SELECT 1 FROM paths p WHERE g.principal_id = ANY (p.path))))
       ) THEN 'device'
+      -- Or this one folder, shared by the device's owner (ADR-0127).
+      WHEN app._work_project_granted(s.project_id, p_user) THEN 'project_grant'
     END AS level
     FROM s
   )
@@ -10105,6 +10115,7 @@ BEGIN
     WHEN 'work_session_grants','workspace_mcp_audience' THEN target:=OLD.work_session_id;
     WHEN 'devices' THEN host:=OLD.id;
     WHEN 'device_grants' THEN host:=OLD.device_id;
+    WHEN 'project_grants' THEN project:=OLD.project_id;
     WHEN 'work_project_repos' THEN project:=CASE WHEN TG_OP='INSERT' THEN NEW.project_id ELSE OLD.project_id END;
     WHEN 'work_project_teams' THEN team_project:=OLD.project_unit_id;
     WHEN 'org_units' THEN NULL;
@@ -12507,23 +12518,68 @@ BEGIN
 END
 $api_drafts$;
 
--- ADR-0106 personal projects. Last, and guarded: some upgrade tests install this file on an earlier schema that has no
--- `projects.personal` (the empty `_work_personal_hidden` above then stays).
+-- ADR-0106 personal projects and ADR-0127 shared folders. Last, and guarded: some upgrade tests install this file on an
+-- earlier schema that has neither (the empty `_work_personal_hidden` and `_work_project_granted` above then stay).
 DO $personal$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.columns
-    WHERE table_schema = 'app' AND table_name = 'projects' AND column_name = 'personal'
-  ) THEN RETURN; END IF;
+  IF to_regclass('app.project_grants') IS NULL THEN RETURN; END IF;
 
-  -- A personal project is its creator's alone (lists, New session, starts), even on a shared device. User-less
-  -- transactions (the device's own sync and result) pass, as for temporary folders.
+  -- The folder's device owner shares this one folder with a person or a unit's whole subtree (as `device_grants` does
+  -- for the device). A folder of a team project never matches: the team project decides there.
+  CREATE OR REPLACE FUNCTION app._work_project_granted(p_project uuid,p_user uuid)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT EXISTS (
+      SELECT 1 FROM app.project_grants g
+      JOIN app.org_members om ON om.organization_id = g.organization_id AND om.user_id = p_user
+        AND om.deactivated_at IS NULL
+      WHERE g.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+        AND g.project_id = p_project AND g.revoked_at IS NULL
+        AND ((g.principal_kind = 'user' AND g.principal_id = p_user)
+          OR (g.principal_kind = 'unit' AND EXISTS (
+            SELECT 1 FROM app.unit_memberships um
+            JOIN app.org_units ou ON ou.organization_id = um.organization_id AND ou.id = um.unit_id
+            WHERE um.organization_id = g.organization_id AND um.user_id = p_user AND g.principal_id = ANY (ou.path)
+          )))
+        AND NOT EXISTS (SELECT 1 FROM app.work_project_repos r
+          WHERE r.organization_id = g.organization_id AND r.project_id = g.project_id)
+    )
+  $fn$;
+  REVOKE ALL ON FUNCTION app._work_project_granted(uuid,uuid) FROM PUBLIC, ocw_app;
+
+  -- What the policies below may ask: the caller's own grant only.
+  CREATE OR REPLACE FUNCTION app.project_granted_to_me(p_project uuid)
+  RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    SELECT app._work_project_granted(p_project, nullif(current_setting('app.user_id', true), '')::uuid)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.project_granted_to_me(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.project_granted_to_me(uuid) TO ocw_app;
+
+  -- A personal project is its creator's (lists, New session, starts), even on a shared device, and of the people its
+  -- creator shares it with. Those read it and lock it to start a session (FOR SHARE needs the UPDATE policy); only the
+  -- creator writes it. User-less transactions (the device's own sync and result) pass, as for temporary folders.
   DROP POLICY IF EXISTS projects_personal_owner_only ON app.projects;
-  CREATE POLICY projects_personal_owner_only ON app.projects AS RESTRICTIVE FOR ALL
-   USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid)
-   WITH CHECK (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
+  DROP POLICY IF EXISTS projects_personal_read ON app.projects;
+  DROP POLICY IF EXISTS projects_personal_insert ON app.projects;
+  DROP POLICY IF EXISTS projects_personal_update ON app.projects;
+  DROP POLICY IF EXISTS projects_personal_delete ON app.projects;
+  CREATE POLICY projects_personal_read ON app.projects AS RESTRICTIVE FOR SELECT
+   USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL
+     OR created_by = nullif(current_setting('app.user_id', true), '')::uuid OR app.project_granted_to_me(id));
+  CREATE POLICY projects_personal_insert ON app.projects AS RESTRICTIVE FOR INSERT
+   WITH CHECK (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL
+     OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
+  CREATE POLICY projects_personal_update ON app.projects AS RESTRICTIVE FOR UPDATE
+   USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL
+     OR created_by = nullif(current_setting('app.user_id', true), '')::uuid OR app.project_granted_to_me(id))
+   WITH CHECK (nullif(current_setting('app.user_id', true), '') IS NULL
+     OR created_by = nullif(current_setting('app.user_id', true), '')::uuid
+     OR NOT (personal OR app.project_granted_to_me(id)));
+  CREATE POLICY projects_personal_delete ON app.projects AS RESTRICTIVE FOR DELETE
+   USING (NOT personal OR nullif(current_setting('app.user_id', true), '') IS NULL
+     OR created_by = nullif(current_setting('app.user_id', true), '')::uuid);
 
-  -- A session in a personal folder is hidden from everyone but the folder's creator (`app.work_session_access`).
+  -- A session in a personal folder is hidden from everyone but the folder's creator and the people it is shared with
+  -- (`app.work_session_access`), whoever started it.
   CREATE OR REPLACE FUNCTION app._work_personal_hidden(p_session uuid,p_user uuid)
   RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
     SELECT EXISTS (
@@ -12531,8 +12587,14 @@ BEGIN
       JOIN app.projects p ON p.organization_id = ws.organization_id AND p.id = ws.project_id
       WHERE ws.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
         AND ws.id = p_session AND p.personal AND p.created_by IS DISTINCT FROM p_user
+        AND NOT app._work_project_granted(p.id, p_user)
     )
   $fn$;
   REVOKE ALL ON FUNCTION app._work_personal_hidden(uuid,uuid) FROM PUBLIC, ocw_app;
+
+  REVOKE TRUNCATE ON app.project_grants FROM ocw_app;
+  DROP TRIGGER IF EXISTS retire_work_follows ON app.project_grants;
+  CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE OF revoked_at ON app.project_grants
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.retire_work_follows();
 END
 $personal$;

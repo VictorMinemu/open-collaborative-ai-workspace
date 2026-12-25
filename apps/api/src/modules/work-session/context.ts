@@ -68,6 +68,8 @@ export interface LoadControlsOptions {
   /** Preloaded inputs (loops over many sessions). */
   policy?: WorkZonePolicy;
   access?: DeviceAccess;
+  /** The folder the work happens in: a grant on it counts too (ADR-0127). Absent = the device as a whole. */
+  projectId?: string;
   /** 07.16 PD-07: the bot's caps when a bot starts or prompts in its sponsor's name; absent on every human path. */
   agent?: AgentControlsLayer;
 }
@@ -93,7 +95,8 @@ export async function loadControlsContext(
     .where(eq(devices.id, o.deviceId));
   if (!d) return null;
   const policy = o.policy ?? (await loadWorkZonePolicy(tx));
-  const access = o.access ?? (await loadDeviceAccess(tx, o.userId));
+  const onDevice = o.access ?? (await loadDeviceAccess(tx, o.userId));
+  const access = o.projectId ? onDevice.onProject(o.projectId) : onDevice;
   const cap = access.capOf(d);
   const revoked = access.revokedOn(d);
   const facts = access.facts(d);

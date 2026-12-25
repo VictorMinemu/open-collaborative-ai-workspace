@@ -369,6 +369,11 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.device_grants (organization_id, device_id, principal_kind, principal_id, max_mode, created_by) values ($1, $2, 'user', $3, 'acceptEdits', $3)",
     [org, device, user],
   );
+  // ADR-0127: one folder of the device shared with a person.
+  await q(
+    "insert into app.project_grants (organization_id, project_id, device_id, principal_kind, principal_id, max_mode, created_by) select $1, id, device_id, 'user', $2, 'acceptEdits', $2 from app.projects where organization_id = $1 and device_id = $3 limit 1",
+    [org, user, device],
+  );
   await q("insert into app.work_zone_policies (organization_id) values ($1)", [org]);
 
   // Phase 4 (chat workspace): one row per new table, on the seeded channel message.

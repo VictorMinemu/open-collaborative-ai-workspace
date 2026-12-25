@@ -93,6 +93,7 @@ const repoRow = (over: Partial<RepoRowModel> = {}): RepoRowModel => ({
   projectId: REPO,
   name: "scratch",
   hiddenProject: false,
+  sharing: null,
   live: 0,
   sessions: [],
   more: 0,
@@ -227,6 +228,13 @@ describe("RepoRow", () => {
     expect(out).toContain("lucide-folder-git-2");
     expect(out).toContain('data-testid="repo-live-count"');
     expect(out).not.toContain(HIDDEN_PROJECT_HINT);
+  });
+
+  it("says who a folder is shared by, to everyone (ADR-0127)", () => {
+    const out = html(<RepoRow repo={repoRow({ sharing: "Shared by Ana Ruiz" })} />);
+    expect(out).toContain('title="Shared by Ana Ruiz"');
+    expect(out).toContain('<span class="sr-only">, Shared by Ana Ruiz</span>');
+    expect(html(<RepoRow repo={repoRow()} />)).not.toContain("repo-shared");
   });
 
   it("carries the fixed hint, and nothing else, when its project is hidden from the viewer", () => {

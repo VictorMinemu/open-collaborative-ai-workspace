@@ -488,7 +488,7 @@ describe("the panel, who may change it, search and drafts (D-04, D-11, D-12, D-1
   it("a personal session: no project default, the device as the project, no teams, the device's users", async () => {
     const v = await view(ana, notesSession);
     expect(v.projectDefault).toBeNull();
-    expect(v.project).toEqual({ kind: "personal", deviceName: "Ana's MacBook" });
+    expect(v.project).toEqual({ kind: "personal", deviceName: "Ana's MacBook", name: "notes" });
     expect(v.teams).toEqual([]);
     expect(v.alwaysVisible.deviceOwner).toBeNull();
     expect(v.viewerCan).toEqual({ change: true });

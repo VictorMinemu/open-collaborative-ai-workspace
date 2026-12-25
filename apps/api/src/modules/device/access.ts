@@ -1,5 +1,5 @@
 import { minMode, PERMISSION_MODE_RANK, type PermissionMode } from "@ocw/contracts";
-import { deviceGrants, devices, projects, type Tx, workSessions } from "@ocw/db";
+import { deviceGrants, devices, projectGrants, projects, type Tx, workSessions } from "@ocw/db";
 import { and, count, eq, isNull, ne } from "drizzle-orm";
 import {
   deviceResource,
@@ -19,6 +19,13 @@ export interface GrantRow {
   principalId: string;
   maxMode: PermissionMode;
   revokedAt: string | null;
+}
+
+/** A grant on one folder of a device (ADR-0127). */
+export interface ProjectGrantRow extends GrantRow {
+  projectId: string;
+  /** The folder is private to its creator and the people it is shared with (ADR-0106): the device's own grants say nothing. */
+  personal: boolean;
 }
 
 export interface CapPrincipal {
@@ -42,7 +49,7 @@ const higher = (a: PermissionMode | null, b: PermissionMode): PermissionMode =>
   a === null || PERMISSION_MODE_RANK[b] > PERMISSION_MODE_RANK[a] ? b : a;
 
 /** The row names this member: their user grant, or a unit grant on one of their unit paths. */
-function matches(g: GrantRow, p: CapPrincipal): boolean {
+function matches(g: Pick<GrantRow, "principalKind" | "principalId">, p: CapPrincipal): boolean {
   if (g.principalKind === "user") return g.principalId === p.userId;
   return p.memberUnitPaths.some((path) => path.includes(g.principalId));
 }
@@ -83,6 +90,24 @@ export function isRevokedPrincipal(grants: readonly GrantRow[], principal: CapPr
   return grants.some((g) => g.revokedAt !== null && matches(g, principal));
 }
 
+/**
+ * PURE (ADR-0127). The cap on one folder of the device: the member's own cap on the device or a higher grant on the
+ * folder. On a private folder only the folder's grants count. `grants` are the folder's rows, revoked ones included.
+ */
+export function projectModeCap(
+  device: CapDevice,
+  deviceCap: PermissionMode | null,
+  grants: readonly ProjectGrantRow[],
+  principal: CapPrincipal,
+): PermissionMode | null {
+  if (device.ownerUserId === principal.userId) return deviceCap;
+  let cap = grants.some((g) => g.personal) ? null : deviceCap;
+  for (const g of grants) {
+    if (g.revokedAt === null && matches(g, principal)) cap = higher(cap, g.maxMode);
+  }
+  return cap;
+}
+
 /** The device's current (non-revoked) rows. */
 function current(device: { id?: string }, grants: readonly GrantRow[]): GrantRow[] {
   return grants.filter((g) => g.revokedAt === null && (device.id === undefined || g.deviceId === device.id));
@@ -104,6 +129,13 @@ export interface DeviceAccess {
   revokedOn(row: DeviceRow): boolean;
   /** Resolver facts with the member's cap (owner / grantee / full_access_grantee, revoked state). */
   facts(row: DeviceRow): ResourceFacts;
+  /**
+   * The same access for work in one folder of the device, where a grant on that folder counts too (ADR-0127). Without it
+   * a decision is about the whole device, which a folder's grant never opens.
+   */
+  onProject(projectId: string): DeviceAccess;
+  /** The devices on which the member is granted at least one folder. */
+  readonly grantedDevices: ReadonlySet<string>;
 }
 
 const grantColumns = {
@@ -114,12 +146,38 @@ const grantColumns = {
   revokedAt: deviceGrants.revokedAt,
 };
 
+const projectGrantColumns = {
+  projectId: projectGrants.projectId,
+  deviceId: projectGrants.deviceId,
+  principalKind: projectGrants.principalKind,
+  principalId: projectGrants.principalId,
+  maxMode: projectGrants.maxMode,
+  revokedAt: projectGrants.revokedAt,
+};
+
+/** Folder rows by folder. A transaction that cannot read a folder it holds a row of treats it as private (fail closed). */
+async function loadProjectGrants(tx: Tx, deviceId?: string): Promise<Map<string, ProjectGrantRow[]>> {
+  const rows = await tx
+    .select({ ...projectGrantColumns, personal: projects.personal })
+    .from(projectGrants)
+    .leftJoin(projects, eq(projects.id, projectGrants.projectId))
+    .where(deviceId === undefined ? undefined : eq(projectGrants.deviceId, deviceId));
+  return Map.groupBy(
+    rows.map((r) => ({ ...r, personal: r.personal ?? true })),
+    (r) => r.projectId,
+  );
+}
+
 /**
  * A policy sweep can decide all losses on one device with the same cap rule. Never grant from this
  * projection. Every remaining session, including a missing principal, still takes the full re-check.
  */
-export async function lostDeviceAccess(tx: Tx, deviceId: string, userIds: readonly string[]) {
-  if (!userIds.length) return null;
+export async function lostDeviceAccess(
+  tx: Tx,
+  deviceId: string,
+  sessions: readonly { id: string; createdBy: string; projectId: string }[],
+) {
+  if (!sessions.length) return null;
   const [device] = await tx
     .select({
       id: devices.id,
@@ -131,49 +189,70 @@ export async function lostDeviceAccess(tx: Tx, deviceId: string, userIds: readon
     .from(devices)
     .where(eq(devices.id, deviceId));
   if (!device) return null;
-  const byUser = new Map<string, boolean>();
-  if (device.shared) return { name: device.name, byUser };
+  /** By session: whether a revoked grant (of the device or of the folder) names its creator. */
+  const bySession = new Map<string, boolean>();
+  const byProject = await loadProjectGrants(tx, deviceId);
+  if (device.shared && !byProject.size) return { name: device.name, bySession };
   const grants = await tx.select(grantColumns).from(deviceGrants).where(eq(deviceGrants.deviceId, deviceId));
-  const facts = await loadPrincipalFactsMany(tx, userIds);
-  for (const [userId, { memberUnitPaths }] of facts) {
-    const principal = { userId, memberUnitPaths };
-    if (deviceModeCap(device, grants, principal) === null) {
-      byUser.set(userId, isRevokedPrincipal(grants, principal));
-    }
+  const facts = await loadPrincipalFactsMany(tx, [...new Set(sessions.map((s) => s.createdBy))]);
+  for (const s of sessions) {
+    const fact = facts.get(s.createdBy);
+    if (!fact) continue;
+    const principal = { userId: s.createdBy, memberUnitPaths: fact.memberUnitPaths };
+    const folder = byProject.get(s.projectId) ?? [];
+    if (projectModeCap(device, deviceModeCap(device, grants, principal), folder, principal) === null)
+      bySession.set(s.id, isRevokedPrincipal([...grants, ...folder], principal));
   }
-  return { name: device.name, byUser };
+  return { name: device.name, bySession };
 }
 
 export async function loadDeviceAccess(tx: Tx, userId: string): Promise<DeviceAccess> {
   // Sequential: one transaction = one connection.
   const rows = await tx.select(grantColumns).from(deviceGrants);
+  const byProject = await loadProjectGrants(tx);
   const facts = await loadPrincipalFacts(tx, { kind: "user", userId });
   const principal: CapPrincipal = { userId, memberUnitPaths: facts.memberUnitPaths };
-  const byDevice = new Map<string, GrantRow[]>();
-  for (const r of rows) {
-    const g: GrantRow = { ...r, revokedAt: r.revokedAt ? new Date(r.revokedAt).toISOString() : null };
-    const list = byDevice.get(g.deviceId);
-    if (list) list.push(g);
-    else byDevice.set(g.deviceId, [g]);
-  }
-  const of = (row: DeviceRow) => byDevice.get(row.id) ?? [];
-  const capOf = (row: DeviceRow) => deviceModeCap(row, of(row), principal);
-  return {
-    principal,
-    capOf,
-    floorOf: (row) => deviceControllerFloor(row, of(row)),
-    revokedOn: (row) => isRevokedPrincipal(of(row), principal),
-    facts: (row) =>
-      deviceResource(
-        {
-          ownerUserId: row.ownerUserId,
-          shared: row.shared,
-          revoked: row.revokedAt !== null,
-          cap: capOf(row),
-        },
-        userId,
-      ),
+  const byDevice = Map.groupBy(rows, (g) => g.deviceId);
+  const grantedDevices = new Set(
+    [...byProject.values()]
+      .flat()
+      .filter((g) => g.revokedAt === null && matches(g, principal))
+      .map((g) => g.deviceId),
+  );
+  const build = (folder: readonly ProjectGrantRow[]): DeviceAccess => {
+    const of = (row: DeviceRow): GrantRow[] => [
+      ...(byDevice.get(row.id) ?? []),
+      ...folder.filter((g) => g.deviceId === row.id),
+    ];
+    const capOf = (row: DeviceRow) =>
+      projectModeCap(
+        row,
+        deviceModeCap(row, byDevice.get(row.id) ?? [], principal),
+        folder.filter((g) => g.deviceId === row.id),
+        principal,
+      );
+    return {
+      principal,
+      grantedDevices,
+      capOf,
+      floorOf: (row) => deviceControllerFloor(row, of(row)),
+      // A private folder has no controllers beyond the people it is shared with: never the floor for unlisted ones.
+      revokedOn: (row) =>
+        isRevokedPrincipal(of(row), principal) || (folder.some((g) => g.personal) && capOf(row) === null),
+      facts: (row) =>
+        deviceResource(
+          {
+            ownerUserId: row.ownerUserId,
+            shared: row.shared,
+            revoked: row.revokedAt !== null,
+            cap: capOf(row),
+          },
+          userId,
+        ),
+      onProject: (projectId) => build(byProject.get(projectId) ?? []),
+    };
   };
+  return build([]);
 }
 
 /** Archived sessions release a personal slot. The physical folder still counts against the server until expiry. */

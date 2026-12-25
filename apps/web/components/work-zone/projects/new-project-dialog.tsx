@@ -604,6 +604,14 @@ export function NewProjectDialog({
                   }
                 : undefined
             }
+            onShare={
+              !created.unitId && inWorkZone
+                ? () => {
+                    close();
+                    workZone.openShareFolder(created.folderId);
+                  }
+                : undefined
+            }
             onStartSession={() => {
               close();
               if (inWorkZone || !created.unitId) {

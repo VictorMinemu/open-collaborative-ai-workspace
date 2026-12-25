@@ -363,6 +363,7 @@ export async function checkoutOffer(
     userId: actor.userId,
     deviceId: s.deviceId,
     runtime: s.runtime,
+    projectId: s.projectId,
     inSession: false,
   });
   if (
@@ -621,7 +622,7 @@ export async function createWorkSession(
     };
   }
   // Device layer: own, shared or granted (device_not_shared), never revoked (device_revoked).
-  const access = await loadDeviceAccess(tx, actor.userId);
+  const access = (await loadDeviceAccess(tx, actor.userId)).onProject(p.id);
   const use = await perms.decide(tx, principal, "device.use", deviceFacts(d, actor.userId, access));
   if (!use.allowed) {
     const denial = use.denial ?? {
@@ -676,6 +677,7 @@ export async function createWorkSession(
     runtime: runtimeId,
     userId: actor.userId,
     inSession: false,
+    projectId: p.id,
     access,
     ...(opts.agent ? { agent: opts.agent.layer } : {}),
   });

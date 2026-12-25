@@ -221,6 +221,7 @@ export async function resolveMcpPrincipal(
       deviceId: s.deviceId,
       userId: id,
       runtime: s.runtime,
+      projectId: s.projectId,
       inSession: true,
       ...(sponsored ? { agent: { ...sponsored.layer, tainted } } : {}),
     });

@@ -467,7 +467,7 @@ export function NewSessionDialog({
   const router = useRouter();
   const qc = useQueryClient();
   const projects = useProjects();
-  const devices = useDevices();
+  const devices = useDevices({ folders: true });
   const create = useCreateWorkSession();
   const workProjects = useWorkProjects();
   // Pairing (and so the way to a computer) leaves with the Work Zone module's `device.pair` (07.3, D-01).
@@ -616,8 +616,10 @@ export function NewSessionDialog({
 
   const device = deviceList.find((d) => d.id === project?.deviceId) ?? null;
   const updater = device ? whoUpdates(device, meId) : "";
+  // ADR-0127: in someone else's folder, its own sharing may allow more than their device does.
+  const sharedFolderId = project?.sharedBy ? project.id : undefined;
   // 07.18 (D-11, PD-17): what a new session on this device would run on; while it loads, or on an error, nothing.
-  const preview = useAccountPoolPreview(open ? (device?.id ?? null) : null);
+  const preview = useAccountPoolPreview(open ? (device?.id ?? null) : null, sharedFolderId);
   // 07.18.1 (D-12): until the preview answers, the device list's own answer (same server rule), so a pool-served
   // runtime is not passed over while it loads.
   const pool = device ? (preview.data ?? device.accountSources) : undefined;
@@ -636,8 +638,8 @@ export function NewSessionDialog({
   }, [device, updater, pool]);
 
   // R6: both agents' catalogs while the dialog is open (both cached), so the Model surface lists them side by side.
-  const claudeControls = useRuntimeControls(open ? device?.id : null, "claude-code");
-  const codexControls = useRuntimeControls(open ? device?.id : null, "codex");
+  const claudeControls = useRuntimeControls(open ? device?.id : null, "claude-code", sharedFolderId);
+  const codexControls = useRuntimeControls(open ? device?.id : null, "codex", sharedFolderId);
   const controls = runtime === "claude-code" ? claudeControls : codexControls;
   const rc = controls.data && controls.data.runtime === runtime ? controls.data : undefined;
   const where = project ? deviceLabel(project, deviceList, meId) : "";

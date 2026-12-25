@@ -158,8 +158,11 @@ export async function mayUse(
   perms: PermissionService,
   userId: string,
   d: DeviceRow,
+  /** The folder it is for: a grant on it counts too (ADR-0127). Absent = the device as a whole. */
+  projectId?: string,
 ): Promise<boolean> {
-  const access = await loadDeviceAccess(tx, userId);
+  const onDevice = await loadDeviceAccess(tx, userId);
+  const access = projectId ? onDevice.onProject(projectId) : onDevice;
   return (await perms.decide(tx, { kind: "user", userId }, "device.use", deviceFacts(d, userId, access)))
     .allowed;
 }
@@ -232,7 +235,7 @@ async function liveState(tx: Tx, perms: PermissionService, p: ProposalRow): Prom
     .limit(1);
   const [dev] = await tx.select().from(devices).where(eq(devices.id, p.deviceId)).limit(1);
   const allowed = await mayCreate(tx, perms, p.requestedForUserId);
-  const usable = dev ? await mayUse(tx, perms, p.requestedForUserId, dev) : false;
+  const usable = dev ? await mayUse(tx, perms, p.requestedForUserId, dev, p.projectId) : false;
   const available = dev ? (await availableRuntimes(tx, dev)).get(p.runtime) === true : false;
   const removed = !proj || proj.removedAt !== null || proj.deviceId !== p.deviceId;
   const online = dev?.status === "online";
@@ -489,7 +492,7 @@ export async function proposeWorkZone(
     return refuse("project_not_found");
   }
   const d = found.d;
-  if (!(await mayUse(tx, perms, human, d))) return refuse("device_not_shared");
+  if (!(await mayUse(tx, perms, human, d, found.p.id))) return refuse("device_not_shared");
   // D-13 (P-12): a repository of a team project the human is not in reads as missing.
   if (!(await mayOpenRepoProject(tx, perms, human, found.p.id))) return refuse("project_not_found");
   if (d.status !== "online") return refuse("device_offline");
@@ -642,17 +645,19 @@ export async function listProposableProjects(
   const out: AgentChannelWorkZoneProjectsResponse["projects"] = [];
   for (const { p: project, d, unitId, unitPath } of rows) {
     if (out.length >= MAX_PROJECTS) break;
-    let may = usable.get(d.id);
+    // ADR-0127: a folder shared on its own is usable without its device.
+    const scope = access.grantedDevices.has(d.id) ? project.id : d.id;
+    let may = usable.get(scope);
     if (may === undefined) {
       may = (
         await deps.perms.decide(
           tx,
           { kind: "user", userId: human },
           "device.use",
-          deviceFacts(d, human, access),
+          deviceFacts(d, human, access.onProject(project.id)),
         )
       ).allowed;
-      usable.set(d.id, may);
+      usable.set(scope, may);
     }
     if (!may) continue;
     // D-13 (P-12): a team project's repository only for a human with project access (the resolver decides).

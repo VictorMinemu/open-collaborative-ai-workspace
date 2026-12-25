@@ -86,6 +86,7 @@ async function principalOf(
       deviceId: s.deviceId,
       userId,
       runtime: s.runtime,
+      projectId: s.projectId,
       inSession: true,
       ...(sponsored ? { agent: { ...sponsored.layer, tainted } } : {}),
     });

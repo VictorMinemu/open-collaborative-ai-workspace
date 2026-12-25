@@ -78,7 +78,7 @@ async function refuseApiKey(req: FastifyRequest): Promise<void> {
 }
 
 const ProviderParams = z.object({ provider: PoolProvider });
-const PreviewQuery = z.object({ deviceId: Id });
+const PreviewQuery = z.object({ deviceId: Id, projectId: Id.optional() });
 const DeviceQuery = z.object({ deviceId: Id });
 
 /**
@@ -179,7 +179,8 @@ export function registerAccountPoolRoutes(app: App, core: Core, deps: AccountPoo
       const answer = await core.db.withTenant(tenant(req), async (tx) => {
         const [d] = await tx.select().from(devices).where(eq(devices.id, req.query.deviceId));
         if (!d) return null;
-        const access = await loadDeviceAccess(tx, userId);
+        const onDevice = await loadDeviceAccess(tx, userId);
+        const access = req.query.projectId ? onDevice.onProject(req.query.projectId) : onDevice;
         const use = await perms.decide(
           tx,
           { kind: "user", userId },

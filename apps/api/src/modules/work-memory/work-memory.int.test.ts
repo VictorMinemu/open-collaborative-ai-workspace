@@ -604,6 +604,7 @@ describe("consent, cost, repetition and audience", () => {
         id: randomUUID(),
         createdBy: anaId,
         deviceId: laptopId,
+        projectId: randomUUID(),
       }),
     );
     expect(onLaptop).toBe(false);

@@ -2195,6 +2195,38 @@ export const projects = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0127: people and org units a device's owner shares one folder with, each capped at a permission mode. The twin of
+ * `device_grants` for a single folder: it never opens the rest of the device. Only a folder outside team projects has
+ * rows (linking deletes them, the team project then decides). Removal is soft, so a removed person's turns stay refused.
+ */
+export const projectGrants = appSchema.table(
+  "project_grants",
+  {
+    organizationId: orgId(),
+    projectId: uuid("project_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    principalKind: text("principal_kind", { enum: ["user", "unit"] }).notNull(),
+    principalId: uuid("principal_id").notNull(),
+    maxMode: text("max_mode", { enum: PERMISSION_MODES }).notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: createdAt(),
+    revokedAt: ts("revoked_at"),
+    revokedBy: uuid("revoked_by"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.principalKind, t.principalId] }),
+    foreignKey({
+      name: "project_grants_project_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }).onDelete("cascade"),
+    index("project_grants_principal_idx").on(t.organizationId, t.principalKind, t.principalId),
+    check("project_grants_principal_kind_ck", sql`${t.principalKind} in ('user','unit')`),
+    modeCheck("project_grants_max_mode_ck", t.maxMode),
+  ],
+);
+
 // ---------------------------------------------------------------- subscription account pool (Phase 07.18)
 //
 // ADR-0044 (D-01, D-03, D-04, D-06, D-13): the organization's pool of subscription accounts, per provider, used by the

@@ -186,7 +186,12 @@ const SessionParams = z.object({ id: z.uuid() });
 const PromptParams = z.object({ id: z.uuid(), pid: z.uuid() });
 const ApprovalParams = z.object({ id: z.uuid(), aid: z.uuid() });
 const ListQuery = z.object({ archived: z.enum(["0", "1"]).optional() });
-const WorkZoneControlsQuery = z.object({ deviceId: z.uuid(), runtime: RuntimeId });
+/** ADR-0127: with `projectId`, what the caller may use in that folder (a grant on it counts), else on the device. */
+const WorkZoneControlsQuery = z.object({
+  deviceId: z.uuid(),
+  runtime: RuntimeId,
+  projectId: z.uuid().optional(),
+});
 
 /** A session the caller may not know about reads exactly like a missing one (same status, code and message). */
 const SESSION_NOT_FOUND = "Work session not found";
@@ -464,6 +469,7 @@ export function registerWorkSessionRoutes(
     runtime: RuntimeId,
     inSession: boolean,
     access?: DeviceAccess,
+    projectId?: string,
   ) {
     const loaded = await loadControlsContext(tx, perms, {
       deviceId,
@@ -471,6 +477,7 @@ export function registerWorkSessionRoutes(
       userId: auth.userId,
       inSession,
       ...(access ? { access } : {}),
+      ...(projectId ? { projectId } : {}),
     });
     if (!loaded) throw notFound("Device not found");
     return loaded.ctx;
@@ -868,7 +875,7 @@ export function registerWorkSessionRoutes(
     )
       throw folderClosed();
     const current = requestedSettings(s);
-    const ctx = await controlsFor(tx, auth, s.deviceId, s.runtime, true);
+    const ctx = await controlsFor(tx, auth, s.deviceId, s.runtime, true, undefined, s.projectId);
     const decision = decideSettings(current, patch, s.runtime, ctx);
     if (!decision.ok) throw settingsDenied(decision.field, decision.reason);
     const keys = [...decision.changed, ...decision.adjusted];
@@ -1816,7 +1823,7 @@ export function registerWorkSessionRoutes(
         await assertReadable(req, tx, await sessionFacts(tx, auth, session));
         const controls = buildSessionControls(
           session,
-          await controlsFor(tx, auth, session.deviceId, session.runtime, true),
+          await controlsFor(tx, auth, session.deviceId, session.runtime, true, undefined, session.projectId),
         );
         // ADR-0045: whether the device takes prompt files, and the per-file limit the composer checks first.
         const [d] = await tx
@@ -1861,7 +1868,8 @@ export function registerWorkSessionRoutes(
         const auth = authOf(req);
         const [d] = await tx.select().from(devices).where(eq(devices.id, req.query.deviceId));
         if (!d) throw notFound("Device not found");
-        const access = await loadDeviceAccess(tx, auth.userId);
+        const onDevice = await loadDeviceAccess(tx, auth.userId);
+        const access = req.query.projectId ? onDevice.onProject(req.query.projectId) : onDevice;
         await assertDeviceUsable(req, tx, d, access);
         return buildRuntimeControls(
           req.query.runtime,

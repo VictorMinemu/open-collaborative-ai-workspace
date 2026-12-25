@@ -24,6 +24,7 @@ import {
 import {
   devices,
   orgUnits,
+  projectGrants,
   projects,
   type Tx,
   tenantOf,
@@ -32,12 +33,12 @@ import {
   workProjectSettings,
   workProjectTeams,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
-import { deviceFacts, loadDeviceAccess } from "../device";
+import { deviceFacts, folderSharing, loadDeviceAccess } from "../device";
 import {
   createUnit,
   orgResource,
@@ -50,7 +51,9 @@ import {
   uuidArray,
   workProjectResource,
 } from "../organization";
+import { retireFolderHostGrants } from "./admission";
 import { storedRule } from "./policy";
+import type { WorkSessionService } from "./service";
 
 /**
  * Team projects (Phase 07.9, D-01, D-02, D-03, D-10, D-13; ADR-0024): an org unit of kind `project` with direct
@@ -595,7 +598,12 @@ async function projectDetail(
 
 // ---------------------------------------------------------------- routes
 
-export function registerProjectRoutes(app: App, core: Core, perms: PermissionService): void {
+export function registerProjectRoutes(
+  app: App,
+  core: Core,
+  perms: PermissionService,
+  service: Pick<WorkSessionService, "onAccessChanged">,
+): void {
   const tags = ["work-session"];
   const requireUser = core.identity.requireUser;
   const user = { config: { authz: "user" as const }, preHandler: requireUser };
@@ -693,9 +701,10 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           )
           .orderBy(asc(sql`lower(${projects.name})`), asc(projects.id));
         const access = await loadDeviceAccess(tx, userId);
-        const personal = await perms.filter(req, tx, unlinked, "device.use", ({ d }) =>
-          deviceFacts(d, userId, access),
+        const personal = await perms.filter(req, tx, unlinked, "device.use", ({ p, d }) =>
+          deviceFacts(d, userId, access.onProject(p.id)),
         );
+        const sharing = await folderSharing(tx, userId, personal);
         // Phase 07.22 (D-01, D-16): "New project" wherever the caller may create one (was `work_project.manage`).
         const parents = await creatableParents(req, tx, perms, units);
         // ADR-0106: or a personal project, on one of their own devices that creates projects.
@@ -726,6 +735,7 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
             ...placed(r),
           })),
           personalRepos: personal.map(({ p, d }) => ({
+            ...sharing.get(p.id),
             projectId: p.id,
             name: p.name,
             deviceId: d.id,
@@ -1072,6 +1082,8 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
               eq(projects.kind, "folder"),
               isNull(projects.folderPreparationId),
               isNull(projects.removedAt),
+              // ADR-0106: only its creator brings a private folder to a team, never someone it is shared with.
+              or(eq(projects.personal, false), eq(projects.createdBy, userId)),
             ),
           )
           .orderBy(
@@ -1131,8 +1143,8 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
         response: { 200: WorkProjectDetail },
       },
     },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req) => {
+      const result = await core.db.withTenant(tenant(req), async (tx) => {
         const { userId } = authOf(req);
         const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
         // Phase 07.22 (D-17): an archived project takes no new folder until it is restored.
@@ -1151,7 +1163,7 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
             ),
           )
           .limit(1);
-        if (!repo || repo.p.kind === "scratch" || repo.p.removedAt)
+        if (!repo || repo.p.kind === "scratch" || repo.p.removedAt || privateOf(repo.p, userId))
           throw notFound("Repository not found", "project_not_found");
         // D-10, T-07.9-04-02: linking someone's repository opens its sessions to the project; it needs using the device.
         await perms.assertCan(
@@ -1160,9 +1172,16 @@ export function registerProjectRoutes(app: App, core: Core, perms: PermissionSer
           "device.use",
           deviceFacts(repo.d, userId, await loadDeviceAccess(tx, userId)),
         );
-        await linkProjectFolder(tx, core, userId, project, repo);
-        return projectDetail(req, tx, perms, project);
-      }),
+        const unshared = await linkProjectFolder(tx, core, userId, project, repo);
+        return {
+          detail: await projectDetail(req, tx, perms, project),
+          device: unshared ? { deviceId: repo.d.id, organizationId: repo.d.organizationId } : null,
+        };
+      });
+      // ADR-0127: the people it was shared with keep only what the team project gives them, from now on.
+      if (result.device) await service.onAccessChanged(result.device, "access_changed");
+      return result.detail;
+    },
   );
 
   app.get(
@@ -1230,13 +1249,17 @@ async function assignProjectTeam(
   await projectChanged(core, tx, project.unit.id);
 }
 
+/** ADR-0106: a private folder of someone else, which only its creator may bring to a team (never a person it is shared with). */
+const privateOf = (p: Pick<typeof projects.$inferSelect, "personal" | "createdBy">, userId: string) =>
+  p.personal && p.createdBy !== userId;
+
 async function linkProjectFolder(
   tx: Tx,
   core: Core,
   userId: string,
   project: LoadedProject,
-  repo: { p: { id: string }; d: { id: string } },
-) {
+  repo: { p: { id: string; personal: boolean }; d: { id: string } },
+): Promise<boolean> {
   try {
     await tx.insert(workProjectRepos).values({
       organizationId: tenantOf(tx).organizationId,
@@ -1254,7 +1277,15 @@ async function linkProjectFolder(
     throw err;
   }
   // ADR-0106: a personal project its creator links to a team project becomes the team's: it is no longer private.
-  await tx.update(projects).set({ personal: false }).where(eq(projects.id, repo.p.id));
+  if (repo.p.personal) await tx.update(projects).set({ personal: false }).where(eq(projects.id, repo.p.id));
+  // ADR-0127: from here on the team project alone decides who works there. The audit trail keeps who had it.
+  const unshared = await tx
+    .delete(projectGrants)
+    .where(eq(projectGrants.projectId, repo.p.id))
+    .returning({ principalId: projectGrants.principalId });
+  // "Start without asking me" was said to those people, not to the team: the owner decides that again (ADR-0085). Only
+  // the owner's own rows are visible here (RLS).
+  if (unshared.length > 0) await retireFolderHostGrants(tx, core, repo.p.id);
   await core.audit.record(tx, {
     action: "work_project.repo_linked",
     resourceType: "org_unit",
@@ -1263,6 +1294,7 @@ async function linkProjectFolder(
     metadata: { projectId: repo.p.id, deviceId: repo.d.id },
   });
   await projectChanged(core, tx, project.unit.id);
+  return unshared.length > 0;
 }
 
 /** The same membership, device and unit facts as the two interactive routes. Approval apply checks
@@ -1295,6 +1327,7 @@ export async function projectUpdateTarget(
       !repo ||
       repo.p.kind === "scratch" ||
       repo.p.removedAt ||
+      privateOf(repo.p, userId) ||
       !(
         await perms.decide(
           tx,

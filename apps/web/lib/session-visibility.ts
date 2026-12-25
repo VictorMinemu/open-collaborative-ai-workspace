@@ -43,7 +43,8 @@ export type PlaceContext = {
   /** The team project's name (or the repository's name for a personal project); empty when `hidden`. */
   projectName: string;
   deviceName: string;
-  /** A personal repository (no team project): "Project" means everyone who can use the device. */
+  /** A personal repository (no team project): "Project" means everyone who can use the folder: its device, or
+   *  the folder alone (ADR-0127). */
   personal: boolean;
   /**
    * A team project the viewer can't open (Phase 07.10-07, HI-01, ME-01: the API sends no name). Never "personal": the
@@ -57,10 +58,10 @@ export const HIDDEN_PROJECT_PLACE = "a project you can't open";
 /** The read-only panel's note for such a session (§1.4). */
 export const HIDDEN_PROJECT_NOTE = "Linked to a project you can't open.";
 
-/** "Everyone in {project}" · "Everyone in a project you can't open" · "Everyone who can use {device}". */
+/** "Everyone in {project}" · "Everyone in a project you can't open" · "Everyone who can use {folder}". */
 function everyoneIn(p: PlaceContext): string {
   if (p.hidden) return `Everyone in ${HIDDEN_PROJECT_PLACE}`;
-  return p.personal ? `Everyone who can use ${p.deviceName}` : `Everyone in ${p.projectName}`;
+  return p.personal ? `Everyone who can use ${p.projectName}` : `Everyone in ${p.projectName}`;
 }
 
 export type ShortLabelInput = OwnerContext & {
@@ -202,8 +203,14 @@ export function footerCount(n: number, ctx: OwnerContext & { ownerOnly: boolean 
 /** Footer line 2: admins always, and the device owner when the session runs on someone else's device (D-11). */
 export function footerAlwaysLine(ctx: {
   deviceOwner: { firstName: string; deviceName: string; isViewer: boolean } | null;
+  /** ADR-0106: a private folder, which admins do not see either. */
+  private?: boolean | undefined;
 }): string {
   const d = ctx.deviceOwner;
+  if (ctx.private) {
+    if (!d) return "Private project: admins can't see it.";
+    return `${d.isViewer ? "You" : d.firstName} can always see it: it runs on ${d.deviceName}. Admins can't.`;
+  }
   if (!d) return "Admins can always see it.";
   return `Admins and ${d.isViewer ? "you" : d.firstName} can always see it: it runs on ${d.deviceName}.`;
 }
@@ -294,7 +301,7 @@ export function choiceLines(
       line: ctx.hidden
         ? `People in ${HIDDEN_PROJECT_PLACE}`
         : ctx.personal
-          ? `Choose people who can use ${ctx.deviceName}`
+          ? `Choose people who can use ${ctx.projectName}`
           : `Choose people in ${ctx.projectName}`,
     },
   };
@@ -314,12 +321,14 @@ export const PICK_PERSON_HINT = "Pick at least one person.";
 
 /** The people search field: "Add people in {project}" · "Add people who can use {device}". */
 export function addPeopleLabel(place: PlaceContext): string {
-  return place.personal ? `Add people who can use ${place.deviceName}` : `Add people in ${place.projectName}`;
+  return place.personal
+    ? `Add people who can use ${place.projectName}`
+    : `Add people in ${place.projectName}`;
 }
 
 /** No search result: "No one in {project} matches “{q}”." */
 export function noMatchLine(place: PlaceContext, q: string): string {
-  const where = place.personal ? `who can use ${place.deviceName}` : `in ${place.projectName}`;
+  const where = place.personal ? `who can use ${place.projectName}` : `in ${place.projectName}`;
   return `No one ${where} matches “${q.trim()}”.`;
 }
 
@@ -399,7 +408,11 @@ export function viewPlace(v: WorkSessionVisibilityView): PlaceContext {
     case "hidden":
       return { projectName: "", deviceName, personal: false, hidden: true };
     case "personal":
-      return { projectName: v.project.deviceName, deviceName: v.project.deviceName, personal: true };
+      return {
+        projectName: v.project.name ?? v.project.deviceName,
+        deviceName: v.project.deviceName,
+        personal: true,
+      };
   }
 }
 

@@ -60,7 +60,7 @@ describe("NewSessionVisibilityLine", () => {
 
   it("words each audience as the long label: Only you, the device, teams, people", () => {
     expect(text(render(teamRepo("owner"), { kind: "owner" }))).toContain("Only you");
-    expect(text(render(repo(), { kind: "project" }))).toContain("Everyone who can use Ana's MacBook");
+    expect(text(render(repo(), { kind: "project" }))).toContain("Everyone who can use web-app");
     expect(
       text(
         render(teamRepo(), {
@@ -85,7 +85,7 @@ describe("NewSessionVisibilityLine", () => {
     expect(render(repo({ teamProjectHidden: true }), { kind: "project" })).toBe("");
   });
 
-  it("describes where the draft runs: the team project, or the device of a personal repository", () => {
+  it("describes where the draft runs: the team project, or the personal folder", () => {
     expect(lineModel(teamRepo("owner"), { kind: "owner" })?.place).toEqual({
       kind: "team",
       unitId: UNIT,
@@ -94,6 +94,7 @@ describe("NewSessionVisibilityLine", () => {
     });
     expect(lineModel(repo(), { kind: "project" })?.place).toEqual({
       kind: "personal",
+      name: "web-app",
       deviceName: "Ana's MacBook",
     });
   });

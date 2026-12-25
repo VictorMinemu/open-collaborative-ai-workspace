@@ -161,6 +161,10 @@ export const PersonalRepo = z.object({
   deviceId: Id,
   deviceName: DeviceName,
   deviceOnline: z.boolean(),
+  /** ADR-0106, ADR-0127: as on `Project`. Optional so older payloads parse. */
+  personal: z.boolean().optional(),
+  sharedBy: z.object({ userId: Id, name: z.string().nullable() }).optional(),
+  sharedWith: z.number().int().nonnegative().optional(),
 });
 export type PersonalRepo = z.infer<typeof PersonalRepo>;
 

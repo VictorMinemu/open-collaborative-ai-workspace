@@ -1,0 +1,241 @@
+import {
+  type DeviceGrant,
+  EventTypes,
+  Ok,
+  PERMISSION_MODE_RANK,
+  ProjectGrant,
+  ProjectGrantList,
+  ProjectGrantListParams,
+  ProjectGrantParams,
+  PutDeviceGrantRequest,
+} from "@ocw/contracts";
+import { devices, projectGrants, projects, type Tx, tenantOf, workProjectRepos } from "@ocw/db";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
+import { type App, authOf, type Core, tenant } from "../../core";
+import { conflict, notFound } from "../../lib/errors";
+import type { PermissionService } from "../organization";
+import { loadDeviceAccess } from "./access";
+import { assertPrincipal, FULL_ACCESS_OPT_IN_MESSAGE, namedGrants } from "./grants";
+import type { DeviceHub } from "./hub";
+import { deviceFacts } from "./routes";
+
+/**
+ * Sharing one folder (ADR-0127): the device's owner lets chosen members or org units work in this folder, each capped at
+ * a permission mode, without opening the rest of the device. The same rules as the device's own grants (`grants.ts`):
+ * soft revocation, audited, and the device's live sessions re-checked after every change. A folder of a team project is
+ * never shared this way: the team project decides there. A start on someone else's device still needs its owner's consent
+ * (ADR-0085); a grant here never gives it.
+ */
+
+type FolderRow = { p: typeof projects.$inferSelect; d: typeof devices.$inferSelect };
+
+/** Current grants of the given folders, by folder. */
+export async function loadFolderGrants(
+  tx: Tx,
+  projectIds: readonly string[],
+): Promise<Map<string, DeviceGrant[]>> {
+  if (projectIds.length === 0) return new Map();
+  const rows = await tx
+    .select()
+    .from(projectGrants)
+    .where(and(inArray(projectGrants.projectId, [...projectIds]), isNull(projectGrants.revokedAt)))
+    .orderBy(asc(projectGrants.createdAt), asc(projectGrants.principalId));
+  const named = await namedGrants(tx, rows);
+  const out = new Map<string, DeviceGrant[]>();
+  rows.forEach((r, i) => {
+    out.set(r.projectId, [...(out.get(r.projectId) ?? []), named[i]!]);
+  });
+  return out;
+}
+
+export function registerProjectGrantRoutes(
+  app: App,
+  core: Core,
+  hub: DeviceHub,
+  perms: PermissionService,
+): void {
+  const user = { config: { authz: "user" as const }, preHandler: core.identity.requireUser };
+  const tags = ["device"];
+
+  /** A shareable folder of the caller's own device; anything else answers the same 404. */
+  async function ownFolder(req: FastifyRequest, tx: Tx, id: string, lock: boolean): Promise<FolderRow> {
+    const { userId } = authOf(req);
+    const q = tx
+      .select({ p: projects, d: devices })
+      .from(projects)
+      .innerJoin(devices, eq(devices.id, projects.deviceId))
+      .where(
+        and(
+          eq(projects.id, id),
+          eq(projects.kind, "folder"),
+          isNull(projects.folderPreparationId),
+          isNull(projects.removedAt),
+          isNull(devices.revokedAt),
+        ),
+      );
+    const [row] = lock ? await q.for("update", { of: projects }) : await q;
+    if (!row) throw notFound("Project not found", "project_not_found");
+    await perms.assertCan(
+      req,
+      tx,
+      "device.update",
+      deviceFacts(row.d, userId, await loadDeviceAccess(tx, userId)),
+      { hideAs404: true },
+    );
+    const [linked] = await tx
+      .select({ unitId: workProjectRepos.unitId })
+      .from(workProjectRepos)
+      .where(eq(workProjectRepos.projectId, row.p.id));
+    if (linked)
+      throw conflict("This folder belongs to a team project. Share it from the project.", "project_linked");
+    return row;
+  }
+
+  // As a device grant does: it opens or closes sessions, so every list that may change reads again.
+  const announce = (tx: Tx, row: FolderRow) =>
+    core.realtime.appendEvent(tx, `org:${tenantOf(tx).organizationId}`, EventTypes.deviceUpdated, {
+      deviceId: row.d.id,
+      status: row.d.status,
+      changed: true,
+    });
+
+  const accessChanged = (row: FolderRow) =>
+    hub.sessionHandler?.onAccessChanged(
+      { deviceId: row.d.id, organizationId: row.d.organizationId },
+      "access_changed",
+    );
+
+  app.get(
+    "/projects/:projectId/grants",
+    { ...user, schema: { tags, params: ProjectGrantListParams, response: { 200: ProjectGrantList } } },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        const { p } = await ownFolder(req, tx, req.params.projectId, false);
+        return { grants: (await loadFolderGrants(tx, [p.id])).get(p.id) ?? [] };
+      }),
+  );
+
+  app.put(
+    "/projects/:projectId/grants/:kind/:principalId",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: ProjectGrantParams,
+        body: PutDeviceGrantRequest,
+        response: { 200: ProjectGrant },
+      },
+    },
+    async (req) => {
+      const { projectId, kind, principalId } = req.params;
+      const { maxMode } = req.body;
+      const result = await core.db.withTenant(tenant(req), async (tx) => {
+        const auth = authOf(req);
+        const row = await ownFolder(req, tx, projectId, true);
+        await assertPrincipal(tx, kind, principalId, row.d.ownerUserId);
+        // As on the device (D-05): a Full access cap only while the device reports its owner's local opt-in.
+        if (maxMode === "fullAccess" && !row.d.fullAccessOptIn)
+          throw conflict(FULL_ACCESS_OPT_IN_MESSAGE, "device_opt_in");
+        const [current] = await tx
+          .select({ maxMode: projectGrants.maxMode })
+          .from(projectGrants)
+          .where(
+            and(
+              eq(projectGrants.projectId, projectId),
+              eq(projectGrants.principalKind, kind),
+              eq(projectGrants.principalId, principalId),
+              isNull(projectGrants.revokedAt),
+            ),
+          );
+        const changed = current?.maxMode !== maxMode;
+        if (changed) {
+          await tx
+            .insert(projectGrants)
+            .values({
+              organizationId: auth.organizationId,
+              projectId,
+              deviceId: row.d.id,
+              principalKind: kind,
+              principalId,
+              maxMode,
+              createdBy: auth.userId,
+            })
+            .onConflictDoUpdate({
+              target: [projectGrants.projectId, projectGrants.principalKind, projectGrants.principalId],
+              set: current
+                ? { maxMode }
+                : {
+                    maxMode,
+                    createdBy: auth.userId,
+                    createdAt: sql`now()`,
+                    revokedAt: null,
+                    revokedBy: null,
+                  },
+            });
+          await core.audit.record(tx, {
+            action: current ? "project.grant_updated" : "project.grant_added",
+            resourceType: "project",
+            resourceId: projectId,
+            deviceId: row.d.id,
+            metadata: {
+              principalKind: kind,
+              principalId,
+              maxMode,
+              ...(current
+                ? {
+                    previousMaxMode: current.maxMode,
+                    lowered: PERMISSION_MODE_RANK[maxMode] < PERMISSION_MODE_RANK[current.maxMode],
+                  }
+                : {}),
+            },
+          });
+          await announce(tx, row);
+        }
+        const grant = (await loadFolderGrants(tx, [projectId]))
+          .get(projectId)
+          ?.find((g) => g.principalKind === kind && g.principalId === principalId);
+        return { row, grant: grant!, changed };
+      });
+      if (result.changed) await accessChanged(result.row);
+      return result.grant;
+    },
+  );
+
+  app.delete(
+    "/projects/:projectId/grants/:kind/:principalId",
+    { ...user, schema: { tags, params: ProjectGrantParams, response: { 200: Ok } } },
+    async (req) => {
+      const { projectId, kind, principalId } = req.params;
+      const row = await core.db.withTenant(tenant(req), async (tx) => {
+        const auth = authOf(req);
+        const folder = await ownFolder(req, tx, projectId, true);
+        // Soft revocation, as on the device: the row stays so the removed person's turns are refused, never floored.
+        const [removed] = await tx
+          .update(projectGrants)
+          .set({ revokedAt: sql`now()`, revokedBy: auth.userId })
+          .where(
+            and(
+              eq(projectGrants.projectId, projectId),
+              eq(projectGrants.principalKind, kind),
+              eq(projectGrants.principalId, principalId),
+              isNull(projectGrants.revokedAt),
+            ),
+          )
+          .returning({ maxMode: projectGrants.maxMode });
+        if (!removed) throw notFound("Grant not found");
+        await core.audit.record(tx, {
+          action: "project.grant_removed",
+          resourceType: "project",
+          resourceId: projectId,
+          deviceId: folder.d.id,
+          metadata: { principalKind: kind, principalId, maxMode: removed.maxMode },
+        });
+        await announce(tx, folder);
+        return folder;
+      });
+      await accessChanged(row);
+      return { ok: true as const };
+    },
+  );
+}

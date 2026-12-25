@@ -38,7 +38,22 @@ export async function loadGrants(tx: Tx, deviceIds: readonly string[]): Promise<
     .from(deviceGrants)
     .where(and(inArray(deviceGrants.deviceId, [...deviceIds]), isNull(deviceGrants.revokedAt)))
     .orderBy(asc(deviceGrants.createdAt), asc(deviceGrants.principalId));
-  if (rows.length === 0) return out;
+  const named = await namedGrants(tx, rows);
+  rows.forEach((r, i) => {
+    out.set(r.deviceId, [...(out.get(r.deviceId) ?? []), named[i]!]);
+  });
+  return out;
+}
+
+/** The rows with their display names, in the same order (shared with the folder grants, ADR-0127). */
+export async function namedGrants(
+  tx: Tx,
+  rows: readonly Pick<
+    typeof deviceGrants.$inferSelect,
+    "principalKind" | "principalId" | "maxMode" | "createdAt"
+  >[],
+): Promise<DeviceGrant[]> {
+  if (rows.length === 0) return [];
   const dir = await memberDirectory(tx);
   const unitIds = rows.filter((r) => r.principalKind === "unit").map((r) => r.principalId);
   const units =
@@ -52,22 +67,16 @@ export async function loadGrants(tx: Tx, deviceIds: readonly string[]): Promise<
               .where(inArray(orgUnits.id, unitIds))
           ).map((u) => [u.id, u.name]),
         );
-  for (const r of rows) {
-    const g: DeviceGrant = {
-      principalKind: r.principalKind,
-      principalId: r.principalId,
-      principalName:
-        r.principalKind === "user"
-          ? (dir.get(r.principalId)?.displayName ?? null)
-          : (units.get(r.principalId) ?? null),
-      maxMode: r.maxMode,
-      createdAt: new Date(r.createdAt).toISOString(),
-    };
-    const list = out.get(r.deviceId);
-    if (list) list.push(g);
-    else out.set(r.deviceId, [g]);
-  }
-  return out;
+  return rows.map((r) => ({
+    principalKind: r.principalKind,
+    principalId: r.principalId,
+    principalName:
+      r.principalKind === "user"
+        ? (dir.get(r.principalId)?.displayName ?? null)
+        : (units.get(r.principalId) ?? null),
+    maxMode: r.maxMode,
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
 }
 
 /** The device's current grants (revoked rows excluded). */
@@ -79,7 +88,12 @@ const lower = (to: PermissionMode, from: PermissionMode) =>
   PERMISSION_MODE_RANK[to] < PERMISSION_MODE_RANK[from];
 
 /** The principal exists in this organization (RLS scopes both reads): an active member or a unit. */
-async function assertPrincipal(tx: Tx, kind: "user" | "unit", principalId: string, ownerUserId: string) {
+export async function assertPrincipal(
+  tx: Tx,
+  kind: "user" | "unit",
+  principalId: string,
+  ownerUserId: string,
+) {
   if (kind === "user") {
     if (principalId === ownerUserId) {
       throw badRequest("The owner already has full use of the device", "owner_principal");

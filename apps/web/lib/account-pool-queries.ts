@@ -57,15 +57,18 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
 }
 
 /** `GET /account-pool/preview?deviceId=` for the chosen device; disabled without one. */
-export function useAccountPoolPreview(deviceId: string | null) {
+export function useAccountPoolPreview(deviceId: string | null, sharedFolderId?: string) {
   return useQuery({
     enabled: !!deviceId,
-    queryKey: poolKeys.preview(deviceId ?? ""),
+    queryKey: [...poolKeys.preview(deviceId ?? ""), ...(sharedFolderId ? [sharedFolderId] : [])],
     queryFn: ({ signal }) =>
-      api.get(`/api/v1/account-pool/preview?deviceId=${encodeURIComponent(deviceId ?? "")}`, {
-        schema: AccountPoolPreview,
-        signal,
-      }),
+      api.get(
+        `/api/v1/account-pool/preview?deviceId=${encodeURIComponent(deviceId ?? "")}${sharedFolderId ? `&projectId=${encodeURIComponent(sharedFolderId)}` : ""}`,
+        {
+          schema: AccountPoolPreview,
+          signal,
+        },
+      ),
     staleTime: 15_000,
     // A 404 (a device the caller may no longer use) or an older API without the route: no line, the start decides.
     retry: false,

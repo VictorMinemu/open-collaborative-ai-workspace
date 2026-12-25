@@ -208,10 +208,35 @@ describe("ProjectsIndexBody", () => {
     expect(text(out)).toContain("Online");
     expect(out).toContain('aria-label="New session in scratch"');
     expect(text(out)).toContain("Personal folders");
-    expect(text(out)).toContain("Folders on a computer, not part of a team project.");
+    expect(text(out)).toContain("Folders on your computers, outside any team project.");
     expect(text(out)).not.toMatch(/repositor/i);
     // No default-visibility badge on any row (N2).
     expect(text(out)).not.toMatch(/Default|Visible to/);
+  });
+
+  it("shares only the viewer's own folders, and lists the ones shared with them apart (ADR-0127)", () => {
+    const base = index().personalRepos[0]!;
+    const out = html(
+      <ProjectsIndexBody
+        data={index({
+          personalRepos: [
+            { ...base, sharedWith: 2 },
+            { ...base, projectId: REPO2, name: "notes", sharedBy: { userId: ANA, name: "Ana Ruiz" } },
+          ],
+        })}
+        onNewSession={noop}
+        onShare={noop}
+      />,
+    );
+    expect(out).toContain('aria-label="Share scratch"');
+    expect(text(out)).toContain("Shared with 2");
+    expect(out).not.toContain('aria-label="Share notes"');
+    expect(out.indexOf('data-testid="shared-folders"')).toBeLessThan(out.indexOf(`personal-row-${REPO2}`));
+    expect(text(out)).toContain("Shared by Ana Ruiz");
+    // Nobody yet: no count, and the section of shared folders is not there at all.
+    const alone = html(<ProjectsIndexBody data={index()} onNewSession={noop} onShare={noop} />);
+    expect(alone).not.toContain("folder-sharing");
+    expect(alone).not.toContain("shared-folders");
   });
 
   it("shows the team empty state with its body, and the personal dashed box", () => {

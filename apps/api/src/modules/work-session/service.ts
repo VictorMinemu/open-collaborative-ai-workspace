@@ -2627,6 +2627,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const live = await loadControlsContext(tx, this.deps.perms, {
       deviceId: s.deviceId,
       runtime: s.runtime,
+      projectId: s.projectId,
       userId,
       inSession: true,
     });
@@ -2787,6 +2788,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       runtime: s.runtime,
       userId: p.authorUserId,
+      projectId: s.projectId,
       inSession: true,
       policy: loaded,
       ...(agent ? { agent } : {}),
@@ -3388,6 +3390,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       deviceId: s.deviceId,
       runtime: s.runtime,
       userId: s.createdBy,
+      projectId: s.projectId,
       inSession: false,
       ...(policy ? { policy } : {}),
       ...(layer ? { agent: layer } : {}),
@@ -3622,11 +3625,11 @@ export class WorkSessionService implements DeviceSessionHandler {
       const losses = await lostDeviceAccess(
         tx,
         deviceId,
-        group.filter((s) => !s.startedByAgentId).map((s) => s.createdBy),
+        group.filter((s) => !s.startedByAgentId),
       );
       const denied: { session: SessionRow; revoked: boolean }[] = [];
       for (const session of group) {
-        const revoked = session.startedByAgentId ? undefined : losses?.byUser.get(session.createdBy);
+        const revoked = session.startedByAgentId ? undefined : losses?.bySession.get(session.id);
         if (revoked === undefined)
           await this.reauthorize(tx, session, scope.reason, policy, scope.actorUserId);
         else denied.push({ session, revoked });
@@ -4973,6 +4976,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           deviceId: s.deviceId,
           runtime: s.runtime,
           userId: authorId,
+          projectId: s.projectId,
           inSession: !!settings,
           ...(agent ? { agent } : {}),
         });

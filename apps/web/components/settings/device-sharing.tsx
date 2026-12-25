@@ -85,6 +85,118 @@ export function ModeSelect({
   );
 }
 
+/** The people and teams something of a device is shared with, each with its maximum mode and Remove. */
+export function GrantRows({
+  grants,
+  label,
+  fullAccessAllowed,
+  onMode,
+  onRemove,
+}: {
+  grants: readonly DeviceGrant[];
+  label: string;
+  fullAccessAllowed: boolean;
+  onMode: (grant: DeviceGrant, maxMode: PermissionMode) => void;
+  onRemove: (grant: DeviceGrant) => void;
+}) {
+  const members = useMembers();
+  const units = useUnits();
+  const memberOf = (id: string) => members.data?.members.find((m) => m.userId === id);
+  const unitOf = (id: string) => units.data?.units.find((u) => u.id === id);
+  return (
+    <ul className="grid gap-1" aria-label={label}>
+      {grants.map((g) => {
+        const unit = g.principalKind === "unit" ? unitOf(g.principalId) : undefined;
+        const member = g.principalKind === "user" ? memberOf(g.principalId) : undefined;
+        const name = g.principalName ?? (g.principalKind === "user" ? "Former member" : "Deleted unit");
+        return (
+          <li
+            key={`${g.principalKind}:${g.principalId}`}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg py-1.5"
+            data-testid="grant-row"
+            data-principal-id={g.principalId}
+          >
+            <span className="flex min-w-0 flex-1 basis-40 items-center gap-2.5">
+              {g.principalKind === "user" ? (
+                <UserAvatar name={name} src={member?.avatarUrl} seed={g.principalId} className="size-8" />
+              ) : (
+                <KindIcon kind={unit?.kind ?? "team"} size="md" />
+              )}
+              <span className="min-w-0">
+                <span className="block truncate font-medium text-sm">{name}</span>
+                <span className="block truncate text-muted-foreground text-xs">
+                  {g.principalKind === "user" ? "Person" : KIND_META[unit?.kind ?? "team"].label}
+                </span>
+              </span>
+            </span>
+            <span className="flex flex-1 items-center gap-1.5 sm:flex-none">
+              <ModeSelect
+                value={g.maxMode}
+                fullAccessAllowed={fullAccessAllowed}
+                label={`Most ${name} can use`}
+                testId="grant-mode"
+                onChange={(maxMode) => onMode(g, maxMode)}
+              />
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Remove ${name}`}
+                className="shrink-0 text-muted-foreground hover:text-destructive max-md:size-11"
+                onClick={() => onRemove(g)}
+                data-testid="grant-remove"
+              >
+                <Trash2 />
+              </Button>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Confirms taking someone's access away: what they run there stops. */
+export function RemoveGrantDialog({
+  grant,
+  place,
+  pending,
+  onCancel,
+  onConfirm,
+}: {
+  grant: DeviceGrant | null;
+  /** The device or the folder. */
+  place: string;
+  pending: boolean;
+  onCancel: () => void;
+  onConfirm: (grant: DeviceGrant) => void;
+}) {
+  return (
+    <Dialog open={grant !== null} onOpenChange={(o) => !o && onCancel()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove {grant?.principalName ?? "access"}?</DialogTitle>
+          <DialogDescription>
+            Their running sessions on {place} stop now, and they can no longer prompt sessions on it.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={pending}
+            data-testid="confirm-remove-grant"
+            onClick={() => grant && onConfirm(grant)}
+          >
+            {pending ? <Spinner /> : <Trash2 />} Remove
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /**
  * Sharing section of a device card (owner only): everyone in the organization (the original switch) with its
  * maximum mode, and specific people and teams each with their own maximum mode (D-05, ADR-0012 §2).
@@ -93,16 +205,11 @@ export function DeviceSharing({ device }: { device: Device }) {
   const update = useUpdateDevice();
   const put = usePutDeviceGrant(device.id);
   const del = useDeleteDeviceGrant(device.id);
-  const members = useMembers();
-  const units = useUnits();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<DeviceGrant | null>(null);
   const grants = device.grants ?? [];
   const fullAccessAllowed = device.fullAccessOptIn;
   const onError = (err: unknown) => toast.error(errorMessage(err));
-
-  const memberOf = (id: string) => members.data?.members.find((m) => m.userId === id);
-  const unitOf = (id: string) => units.data?.units.find((u) => u.id === id);
 
   return (
     <div className="border-t" data-testid="device-sharing">
@@ -156,64 +263,15 @@ export function DeviceSharing({ device }: { device: Device }) {
             or a project permission.
           </p>
         ) : (
-          <ul className="grid gap-1" aria-label="People and teams this device is shared with">
-            {grants.map((g) => {
-              const unit = g.principalKind === "unit" ? unitOf(g.principalId) : undefined;
-              const member = g.principalKind === "user" ? memberOf(g.principalId) : undefined;
-              const name = g.principalName ?? (g.principalKind === "user" ? "Former member" : "Deleted unit");
-              return (
-                <li
-                  key={`${g.principalKind}:${g.principalId}`}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg py-1.5"
-                  data-testid="grant-row"
-                  data-principal-id={g.principalId}
-                >
-                  <span className="flex min-w-0 flex-1 basis-40 items-center gap-2.5">
-                    {g.principalKind === "user" ? (
-                      <UserAvatar
-                        name={name}
-                        src={member?.avatarUrl}
-                        seed={g.principalId}
-                        className="size-8"
-                      />
-                    ) : (
-                      <KindIcon kind={unit?.kind ?? "team"} size="md" />
-                    )}
-                    <span className="min-w-0">
-                      <span className="block truncate font-medium text-sm">{name}</span>
-                      <span className="block truncate text-muted-foreground text-xs">
-                        {g.principalKind === "user" ? "Person" : KIND_META[unit?.kind ?? "team"].label}
-                      </span>
-                    </span>
-                  </span>
-                  <span className="flex flex-1 items-center gap-1.5 sm:flex-none">
-                    <ModeSelect
-                      value={g.maxMode}
-                      fullAccessAllowed={fullAccessAllowed}
-                      label={`Most ${name} can use`}
-                      testId="grant-mode"
-                      onChange={(maxMode) =>
-                        put.mutate(
-                          { kind: g.principalKind, principalId: g.principalId, maxMode },
-                          { onError },
-                        )
-                      }
-                    />
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={`Remove ${name}`}
-                      className="shrink-0 text-muted-foreground hover:text-destructive max-md:size-11"
-                      onClick={() => setRemoving(g)}
-                      data-testid="grant-remove"
-                    >
-                      <Trash2 />
-                    </Button>
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
+          <GrantRows
+            grants={grants}
+            label="People and teams this device is shared with"
+            fullAccessAllowed={fullAccessAllowed}
+            onMode={(g, maxMode) =>
+              put.mutate({ kind: g.principalKind, principalId: g.principalId, maxMode }, { onError })
+            }
+            onRemove={setRemoving}
+          />
         )}
         <p className="text-muted-foreground text-xs" data-testid="share-subscription-note">
           People you share with use this subscription.
@@ -239,42 +297,132 @@ export function DeviceSharing({ device }: { device: Device }) {
         pending={put.isPending}
       />
 
-      <Dialog open={removing !== null} onOpenChange={(o) => !o && setRemoving(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Remove {removing?.principalName ?? "access"}?</DialogTitle>
-            <DialogDescription>
-              Their running sessions on {device.name} stop now, and they can no longer prompt sessions on it.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRemoving(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={del.isPending}
-              data-testid="confirm-remove-grant"
-              onClick={() =>
-                removing &&
-                del.mutate(
-                  { kind: removing.principalKind, principalId: removing.principalId },
-                  {
-                    onSuccess: () => {
-                      toast.success(`${removing.principalName ?? "Access"} removed from ${device.name}`);
-                      setRemoving(null);
-                    },
-                    onError,
-                  },
-                )
-              }
-            >
-              {del.isPending ? <Spinner /> : <Trash2 />} Remove
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <RemoveGrantDialog
+        grant={removing}
+        place={device.name}
+        pending={del.isPending}
+        onCancel={() => setRemoving(null)}
+        onConfirm={(g) =>
+          del.mutate(
+            { kind: g.principalKind, principalId: g.principalId },
+            {
+              onSuccess: () => {
+                toast.success(`${g.principalName ?? "Access"} removed from ${device.name}`);
+                setRemoving(null);
+              },
+              onError,
+            },
+          )
+        }
+      />
     </div>
+  );
+}
+
+/** The search field over people and teams, shared by the device's and the folder's Share dialogs. */
+export function GrantSearch({ value, onChange }: { value: string; onChange: (query: string) => void }) {
+  return (
+    <div className="relative">
+      <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        type="search"
+        placeholder="Search people, teams and departments"
+        aria-label="Search people, teams and departments"
+        data-testid="add-grant-search"
+        className="h-10 pl-9"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
+/** Members and units not yet listed (the owner excluded) that match the search; one click adds. */
+export function GrantCandidates({
+  ownerUserId,
+  grants,
+  query,
+  onAdd,
+  pending,
+}: {
+  ownerUserId: string;
+  grants: readonly DeviceGrant[];
+  query: string;
+  onAdd: (kind: "user" | "unit", principalId: string, name: string) => void;
+  pending: boolean;
+}) {
+  const members = useMembers();
+  const units = useUnits();
+  const listed = new Set(grants.map((g) => `${g.principalKind}:${g.principalId}`));
+  const q = query.trim().toLowerCase();
+  const people = (members.data?.members ?? [])
+    .filter((m) => m.status === "active" && m.userId !== ownerUserId && !listed.has(`user:${m.userId}`))
+    .filter((m) => !q || m.displayName.toLowerCase().includes(q) || (m.email ?? "").toLowerCase().includes(q))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  const teams = (units.data?.units ?? [])
+    .filter((u) => !listed.has(`unit:${u.id}`))
+    .filter((u) => !q || u.name.toLowerCase().includes(q))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const option =
+    "flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 disabled:cursor-wait";
+
+  return (
+    <>
+      {people.length === 0 && teams.length === 0 ? (
+        <p className="px-2 py-10 text-center text-muted-foreground text-sm">
+          {q ? `No one matches “${query.trim()}”` : "Everyone is already listed"}
+        </p>
+      ) : null}
+      {people.length > 0 ? (
+        <section className="grid gap-0.5" aria-label="People">
+          <p className="px-2 font-medium text-muted-foreground text-xs">People</p>
+          {people.map((m) => (
+            <button
+              key={m.userId}
+              type="button"
+              disabled={pending}
+              className={option}
+              data-testid="grant-option"
+              data-principal-id={m.userId}
+              onClick={() => onAdd("user", m.userId, m.displayName)}
+            >
+              <UserAvatar name={m.displayName} src={m.avatarUrl} seed={m.userId} className="size-9" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-sm">{m.displayName}</span>
+                {m.email ? (
+                  <span className="block truncate text-muted-foreground text-xs">{m.email}</span>
+                ) : null}
+              </span>
+            </button>
+          ))}
+        </section>
+      ) : null}
+      {teams.length > 0 ? (
+        <section className="grid gap-0.5" aria-label="Teams and departments">
+          <p className="px-2 font-medium text-muted-foreground text-xs">Teams and departments</p>
+          {teams.map((u) => (
+            <button
+              key={u.id}
+              type="button"
+              disabled={pending}
+              className={option}
+              data-testid="grant-option"
+              data-principal-id={u.id}
+              onClick={() => onAdd("unit", u.id, u.name)}
+            >
+              <KindIcon kind={u.kind} size="lg" className="size-9" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-sm">{u.name}</span>
+                <span className="block truncate text-muted-foreground text-xs">
+                  {KIND_META[u.kind].label} · {u.memberCount} member{u.memberCount === 1 ? "" : "s"}
+                </span>
+              </span>
+            </button>
+          ))}
+        </section>
+      ) : null}
+    </>
   );
 }
 
@@ -292,29 +440,11 @@ function AddGrantDialog({
   onAdd: (kind: "user" | "unit", principalId: string, name: string) => void;
   pending: boolean;
 }) {
-  const members = useMembers();
-  const units = useUnits();
   const [query, setQuery] = useState("");
 
   useEffect(() => {
     if (open) setQuery("");
   }, [open]);
-
-  const listed = new Set((device.grants ?? []).map((g) => `${g.principalKind}:${g.principalId}`));
-  const q = query.trim().toLowerCase();
-  const people = (members.data?.members ?? [])
-    .filter(
-      (m) => m.status === "active" && m.userId !== device.ownerUserId && !listed.has(`user:${m.userId}`),
-    )
-    .filter((m) => !q || m.displayName.toLowerCase().includes(q) || (m.email ?? "").toLowerCase().includes(q))
-    .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  const teams = (units.data?.units ?? [])
-    .filter((u) => !listed.has(`unit:${u.id}`))
-    .filter((u) => !q || u.name.toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  const option =
-    "flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 disabled:cursor-wait";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -323,72 +453,15 @@ function AddGrantDialog({
           <DialogTitle className="break-words">Share {device.name}</DialogTitle>
           <DialogDescription>{SHARE_DIALOG_DESCRIPTION}</DialogDescription>
         </DialogHeader>
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            placeholder="Search people, teams and departments"
-            aria-label="Search people, teams and departments"
-            data-testid="add-grant-search"
-            className="h-10 pl-9"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
+        <GrantSearch value={query} onChange={setQuery} />
         <DialogBody className="-mt-1 grid min-h-40 content-start gap-3">
-          {people.length === 0 && teams.length === 0 ? (
-            <p className="px-2 py-10 text-center text-muted-foreground text-sm">
-              {q ? `No one matches “${query.trim()}”` : "Everyone is already listed"}
-            </p>
-          ) : null}
-          {people.length > 0 ? (
-            <section className="grid gap-0.5" aria-label="People">
-              <p className="px-2 font-medium text-muted-foreground text-xs">People</p>
-              {people.map((m) => (
-                <button
-                  key={m.userId}
-                  type="button"
-                  disabled={pending}
-                  className={option}
-                  data-testid="grant-option"
-                  data-principal-id={m.userId}
-                  onClick={() => onAdd("user", m.userId, m.displayName)}
-                >
-                  <UserAvatar name={m.displayName} src={m.avatarUrl} seed={m.userId} className="size-9" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium text-sm">{m.displayName}</span>
-                    {m.email ? (
-                      <span className="block truncate text-muted-foreground text-xs">{m.email}</span>
-                    ) : null}
-                  </span>
-                </button>
-              ))}
-            </section>
-          ) : null}
-          {teams.length > 0 ? (
-            <section className="grid gap-0.5" aria-label="Teams and departments">
-              <p className="px-2 font-medium text-muted-foreground text-xs">Teams and departments</p>
-              {teams.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  disabled={pending}
-                  className={option}
-                  data-testid="grant-option"
-                  data-principal-id={u.id}
-                  onClick={() => onAdd("unit", u.id, u.name)}
-                >
-                  <KindIcon kind={u.kind} size="lg" className="size-9" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium text-sm">{u.name}</span>
-                    <span className="block truncate text-muted-foreground text-xs">
-                      {KIND_META[u.kind].label} · {u.memberCount} member{u.memberCount === 1 ? "" : "s"}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </section>
-          ) : null}
+          <GrantCandidates
+            ownerUserId={device.ownerUserId}
+            grants={device.grants ?? []}
+            query={query}
+            onAdd={onAdd}
+            pending={pending}
+          />
         </DialogBody>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

@@ -1,7 +1,7 @@
 "use client";
 
 import type { PersonalRepo, WorkProjectIndex, WorkProjectSummary } from "@ocw/contracts";
-import { ChevronRight, FolderGit2, FolderKanban, Plus } from "lucide-react";
+import { ChevronRight, FolderGit2, FolderKanban, Plus, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
@@ -15,14 +15,16 @@ import { projectHref } from "@/lib/work-zone-routes";
 import { OnlineDot } from "../meta";
 import { useWorkZone } from "../work-zone-context";
 import { NewProjectDialog } from "./new-project-dialog";
-import { teamCaption, teamCounts, trailText } from "./project-labels";
+import { sharedByText, sharedWithText, teamCaption, teamCounts, trailText } from "./project-labels";
 
 export const INDEX_COPY = {
   title: "Projects",
-  description: "Team projects you're in and your personal folders",
+  description: "Team projects you're in, your personal folders and the ones shared with you",
   team: "Team projects",
   personal: "Personal folders",
-  personalHint: "Folders on a computer, not part of a team project.",
+  personalHint: "Folders on your computers, outside any team project.",
+  shared: "Shared with you",
+  sharedHint: "Folders on other people's computers. Your sessions run there.",
   emptyTitle: "No team projects yet",
   emptyBody: "Create one for your team: a shared folder where everyone can see and steer sessions.",
   /** Without the right to create (UI-SPEC Copywriting, "No right to create"). */
@@ -34,7 +36,7 @@ export const INDEX_COPY = {
 export function ProjectsIndex() {
   const index = useWorkProjects();
   useWorkProjectsLive();
-  const { openNewSession } = useWorkZone();
+  const { openNewSession, openShareFolder } = useWorkZone();
   const [creating, setCreating] = useState(false);
   const canCreate = index.data?.viewerCan.create === true;
 
@@ -58,6 +60,7 @@ export function ProjectsIndex() {
             data={index.data}
             onNewProject={canCreate ? () => setCreating(true) : undefined}
             onNewSession={openNewSession}
+            onShare={openShareFolder}
           />
         )}
       </div>
@@ -88,11 +91,15 @@ export function ProjectsIndexBody({
   data,
   onNewProject,
   onNewSession,
+  onShare,
 }: {
   data: WorkProjectIndex | undefined;
   onNewProject?: (() => void) | undefined;
   onNewSession: (projectId: string) => void;
+  onShare?: ((projectId: string) => void) | undefined;
 }) {
+  const mine = data?.personalRepos.filter((r) => !r.sharedBy) ?? [];
+  const shared = data?.personalRepos.filter((r) => r.sharedBy) ?? [];
   return (
     <div data-testid="projects-index-body" className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-6 sm:px-6">
       <section className="grid gap-2" aria-labelledby="team-projects-heading">
@@ -134,20 +141,42 @@ export function ProjectsIndexBody({
         </div>
         {!data ? (
           <RowSkeletons height="h-14" />
-        ) : data.personalRepos.length === 0 ? (
+        ) : mine.length === 0 ? (
           <p className="rounded-xl border border-dashed px-4 py-6 text-center text-muted-foreground text-sm">
             {INDEX_COPY.personalEmpty}
           </p>
         ) : (
           <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
-            {data.personalRepos.map((r) => (
+            {mine.map((r) => (
               <li key={r.projectId}>
-                <PersonalRepoRow repo={r} onNewSession={() => onNewSession(r.projectId)} />
+                <PersonalRepoRow
+                  repo={r}
+                  onNewSession={() => onNewSession(r.projectId)}
+                  onShare={onShare && r.sharedWith !== undefined ? () => onShare(r.projectId) : undefined}
+                />
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      {shared.length > 0 ? (
+        <section className="grid gap-2" aria-labelledby="shared-folders-heading" data-testid="shared-folders">
+          <div>
+            <h2 id="shared-folders-heading" className="font-semibold text-sm">
+              {INDEX_COPY.shared}
+            </h2>
+            <p className="text-muted-foreground text-xs">{INDEX_COPY.sharedHint}</p>
+          </div>
+          <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
+            {shared.map((r) => (
+              <li key={r.projectId}>
+                <PersonalRepoRow repo={r} onNewSession={() => onNewSession(r.projectId)} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }
@@ -194,7 +223,17 @@ export function TeamProjectRow({ project }: { project: WorkProjectSummary }) {
 }
 
 /** A personal folder with `New session` on it (the shared new-session dialog, that folder preselected). */
-export function PersonalRepoRow({ repo, onNewSession }: { repo: PersonalRepo; onNewSession: () => void }) {
+export function PersonalRepoRow({
+  repo,
+  onNewSession,
+  onShare,
+}: {
+  repo: PersonalRepo;
+  onNewSession: () => void;
+  /** Only on a folder of the viewer's own device (ADR-0127). */
+  onShare?: (() => void) | undefined;
+}) {
+  const people = repo.sharedBy ? sharedByText(repo.sharedBy) : sharedWithText(repo.sharedWith);
   return (
     <div
       data-testid={`personal-row-${repo.projectId}`}
@@ -218,16 +257,36 @@ export function PersonalRepoRow({ repo, onNewSession }: { repo: PersonalRepo; on
             <OnlineDot online={repo.deviceOnline} className="size-1.5" />
           </span>
           <span className="shrink-0">{repo.deviceOnline ? "Online" : "Offline"}</span>
+          {people ? (
+            <span className="flex min-w-0 items-center gap-1" data-testid="folder-sharing">
+              <Users aria-hidden className="size-3 shrink-0" />
+              <span className="truncate" title={people}>
+                {people}
+              </span>
+            </span>
+          ) : null}
         </span>
       </span>
+      {onShare ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="shrink-0 max-md:size-11 max-md:px-0"
+          aria-label={`Share ${repo.name}`}
+          data-testid="share-folder"
+          onClick={onShare}
+        >
+          <UserPlus /> <span className="max-md:sr-only">Share</span>
+        </Button>
+      ) : null}
       <Button
         variant="ghost"
         size="sm"
-        className="shrink-0 max-md:h-11"
+        className="shrink-0 max-md:size-11 max-md:px-0"
         aria-label={`New session in ${repo.name}`}
         onClick={onNewSession}
       >
-        <Plus /> New session
+        <Plus /> <span className="max-md:sr-only">New session</span>
       </Button>
     </div>
   );

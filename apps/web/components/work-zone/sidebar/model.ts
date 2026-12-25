@@ -1,9 +1,11 @@
 import {
+  type PersonalRepo,
   WORK_SESSION_TURN_WINDOW_MS,
   type WorkProjectIndex,
   type WorkProjectMembership,
   type WorkSession,
 } from "@ocw/contracts";
+import { sharedByText, sharedWithText } from "../projects/project-labels";
 
 /**
  * The Work Zone sidebar model (Phase 07.10, UI-SPEC § 4-§ 7, PD-07): a pure function from what `GET /work-sessions` and
@@ -246,6 +248,8 @@ export interface RepoRowModel {
   name: string;
   /** Linked to a team project the viewer may not see named: the row carries only the fixed hint. */
   hiddenProject: boolean;
+  /** ADR-0127: "Shared by Ana Ruiz" or "Shared with 2"; null when only the viewer uses it. */
+  sharing: string | null;
   live: number;
   sessions: WorkSession[];
   more: number;
@@ -305,6 +309,9 @@ export interface SidebarModel {
   /** Session ids placed in the tree (PD-07 (a) ∪ (b)): Needs you and Settled draw only from these (07.10-04). */
   scope: ReadonlySet<string>;
 }
+
+const folderSharing = (r: PersonalRepo) =>
+  r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
 
 /** The sub-rows of one project or repository: the active sessions capped, plus the open one. */
 function subRows(
@@ -464,14 +471,16 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   sections.sort((a, b) => Number(b.viewerIsMember) - Number(a.viewerIsMember) || byName(a.title, b.title));
 
   // ---- Personal: the index's personal repositories plus the repositories of the sessions placed by (b)
-  const repoNames = new Map<string, { name: string; hiddenProject: boolean }>();
-  for (const r of personalRepos) repoNames.set(r.projectId, { name: r.name, hiddenProject: false });
+  const repoNames = new Map<string, { name: string; hiddenProject: boolean; sharing: string | null }>();
+  for (const r of personalRepos)
+    repoNames.set(r.projectId, { name: r.name, hiddenProject: false, sharing: folderSharing(r) });
   for (const [projectId, sessions] of byRepo) {
     if (repoNames.has(projectId)) continue;
     const first = sessions[0] as WorkSession;
     repoNames.set(projectId, {
       name: first.projectName,
       hiddenProject: sessions.some((s) => s.teamProjectHidden === true),
+      sharing: null,
     });
   }
   const latestActive = (sessions: readonly WorkSession[]) =>
@@ -486,6 +495,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
         projectId,
         name: meta.name,
         hiddenProject: meta.hiddenProject,
+        sharing: meta.sharing,
         live: liveCount(all),
         sessions: rows.sessions,
         more: rows.more,
@@ -625,12 +635,12 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
       (a, b) => prefixFirst(a, b, (s) => fields(s).some(starts)) || time(b.updatedAt) - time(a.updatedAt),
     );
 
-  const repoMeta = new Map<string, { name: string; hiddenProject: boolean }>();
+  const repoMeta = new Map<string, { name: string; hiddenProject: boolean; sharing: string | null }>();
   for (const r of input.index?.personalRepos ?? [])
-    repoMeta.set(r.projectId, { name: r.name, hiddenProject: false });
+    repoMeta.set(r.projectId, { name: r.name, hiddenProject: false, sharing: folderSharing(r) });
   for (const s of input.sessions) {
     if (s.teamProjectHidden === true && !repoMeta.has(s.projectId))
-      repoMeta.set(s.projectId, { name: s.projectName, hiddenProject: true });
+      repoMeta.set(s.projectId, { name: s.projectName, hiddenProject: true, sharing: null });
   }
   const repos = [...repoMeta.entries()]
     .filter(([, meta]) => has(meta.name))
@@ -640,6 +650,7 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
         projectId,
         name: meta.name,
         hiddenProject: meta.hiddenProject,
+        sharing: meta.sharing,
         live: live((s) => s.projectId === projectId),
         sessions: [],
         more: 0,

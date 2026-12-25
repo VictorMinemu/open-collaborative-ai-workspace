@@ -23,6 +23,7 @@ import { OnlineDot } from "../meta";
 import { HIDDEN_PROJECT } from "../new-session-sections";
 import { folderCallback } from "../projects/new-project/model";
 import { NewProjectDialog } from "../projects/new-project-dialog";
+import { sharedByText } from "../projects/project-labels";
 import {
   type DeviceRef,
   deviceLabel,
@@ -172,6 +173,7 @@ export function FolderSurfaceBody({
               <OnlineDot online={p.deviceOnline} className="size-1.5" />
               <span className="min-w-0 truncate">
                 {label(p)} · {p.deviceOnline ? "Online" : "Offline"}
+                {p.sharedBy ? ` · ${sharedByText(p.sharedBy)}` : null}
               </span>
             </span>
           }
