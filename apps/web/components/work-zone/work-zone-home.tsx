@@ -118,7 +118,7 @@ export function WorkZoneHomeEmpty({
 }
 
 export function WorkZoneHome() {
-  const devices = useDevices();
+  const devices = useDevices({ folders: true });
   const projects = useProjects();
   const sessions = useWorkSessions();
   const index = useWorkProjects();

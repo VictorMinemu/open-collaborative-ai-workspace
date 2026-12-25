@@ -181,7 +181,7 @@ export function modelFromView(
       loading: false,
       countText: footerCount(v.viewers.count, { ...ownerCtx, ownerOnly }),
       stack: viewers,
-      alwaysLine: footerAlwaysLine({ deviceOwner: v.alwaysVisible.deviceOwner }),
+      alwaysLine: footerAlwaysLine(v.alwaysVisible),
       viewers,
       more: v.viewers.more,
     },
@@ -191,7 +191,7 @@ export function modelFromView(
 /** Where a session that is not started yet would run (the new-session dialog knows the repository). */
 export type DraftPlace =
   | { kind: "team"; unitId: string; name: string; defaultVisibility: "project" | "owner" }
-  | { kind: "personal"; deviceName: string };
+  | { kind: "personal"; name: string; deviceName: string };
 
 /** The model of the draft panel: the dialog's local choice, the project's teams and the API's preview. */
 export function modelFromDraft(d: {
@@ -205,7 +205,7 @@ export function modelFromDraft(d: {
   const place: PlaceContext =
     d.place.kind === "team"
       ? { projectName: d.place.name, deviceName: "", personal: false }
-      : { projectName: d.place.deviceName, deviceName: d.place.deviceName, personal: true };
+      : { projectName: d.place.name, deviceName: d.place.deviceName, personal: true };
   const picked = new Set(d.value.kind === "teams" ? d.value.teams.map((t) => t.id) : []);
   const teams = [
     ...d.teams.map((t) => ({ ...t, selected: picked.has(t.id), active: true })),
@@ -254,7 +254,7 @@ export function modelFromDraft(d: {
       loading: !d.preview && !d.previewFailed,
       countText: count === null ? "" : footerCount(count, { ...ownerCtx, ownerOnly }),
       stack: d.preview?.people ?? [],
-      alwaysLine: d.preview ? footerAlwaysLine({ deviceOwner: d.preview.alwaysVisible.deviceOwner }) : null,
+      alwaysLine: d.preview ? footerAlwaysLine(d.preview.alwaysVisible) : null,
       viewers: null,
       more: 0,
     },

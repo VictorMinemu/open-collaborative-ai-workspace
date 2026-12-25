@@ -58,6 +58,8 @@ const target = (over: Partial<WorkProjectCreationTarget>): WorkProjectCreationTa
   online: true,
   mine: false,
   clone: true,
+  ready: true,
+  reason: null,
   ...over,
 });
 const company = target({});

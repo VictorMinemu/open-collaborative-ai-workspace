@@ -104,6 +104,9 @@ export interface AudienceTarget {
   scratch?: boolean;
   projectId: string;
   device: typeof devices.$inferSelect;
+  /** The folder's own name, and whether it is private to its creator and the people it is shared with (ADR-0106). */
+  name: string;
+  personal: boolean;
   /** The team project (an org unit of kind `project`); null = a personal repository. */
   unit: { id: string; name: string; path: string[] } | null;
   removed: boolean;
@@ -139,6 +142,8 @@ export async function audienceTarget(
   if (!row) return null;
   return {
     projectId: row.p.id,
+    name: row.p.name,
+    personal: row.p.personal,
     scratch: row.p.kind === "scratch",
     device: row.d,
     unit:
@@ -476,6 +481,7 @@ function alwaysVisibleOf(
   const owner = target.device.ownerUserId;
   return {
     admins: true,
+    ...(target.personal ? { private: true as const } : {}),
     deviceOwner:
       owner && owner !== creatorId
         ? {
@@ -597,7 +603,8 @@ export async function visibilityView(
     if (r.reason === "team" && r.via && teamNames.has(r.via)) {
       via = { id: r.via, name: teamNames.get(r.via) as string };
     } else if (r.reason === "device") {
-      via = { id: target.device.id, name: target.device.name };
+      // The folder, not its device: they may have been given only this folder (ADR-0127).
+      via = { id: target.projectId, name: target.name };
     }
     return { ...personOf(dir, r.userId), reason: r.reason, via };
   });
@@ -606,7 +613,7 @@ export async function visibilityView(
     kind: s.visibility,
     projectDefault: target.unit && named ? await defaultVisibilityOf(tx, target.unit.id) : null,
     project: !target.unit
-      ? { kind: "personal", deviceName: target.device.name }
+      ? { kind: "personal", deviceName: target.device.name, name: target.name }
       : named
         ? { kind: "team", id: target.unit.id, name: target.unit.name }
         : { kind: "hidden" },
@@ -727,7 +734,7 @@ export function registerVisibilityRoutes(
     const target = await audienceTarget(tx, projectId);
     if (!target || target.scratch || target.removed || target.device.revokedAt !== null)
       throw notFound(PROJECT_NOT_FOUND);
-    const access = await loadDeviceAccess(tx, userId);
+    const access = (await loadDeviceAccess(tx, userId)).onProject(projectId);
     await assertHidden(req, tx, "device.use", deviceFacts(target.device, userId, access), PROJECT_NOT_FOUND);
     if (target.unit) {
       await assertHidden(

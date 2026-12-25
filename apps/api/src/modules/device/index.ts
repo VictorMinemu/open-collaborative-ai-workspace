@@ -18,6 +18,8 @@ export {
   liveScratchSessions,
   loadDeviceAccess,
   lostDeviceAccess,
+  type ProjectGrantRow,
+  projectModeCap,
 } from "./access";
 // 07.17.1.1 PD-05: the Device Link and the file transfer route authenticate a device JWT with the same check.
 export {
@@ -54,9 +56,10 @@ export {
   type SendResult,
 } from "./hub";
 export { looksAbsolute, sanitizeAnnouncements } from "./link";
+export { endFolderSharing } from "./project-grants";
 export { bindPromptOrigin, consumePromptOrigin } from "./prompt-origin";
 export { currentDeviceRelay, DeviceRelay, deviceRelay } from "./relay";
-export { deviceFacts, normalizePairingCode, toDevice } from "./routes";
+export { deviceFacts, folderSharing, normalizePairingCode, toDevice } from "./routes";
 export { consumeSessionEditorIntent, issueSessionEditorIntent } from "./session-files";
 export { bearerValue, looksLikeJwt } from "./token";
 

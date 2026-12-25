@@ -53,7 +53,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { hostAvailable } from "@/components/work-zone/meta";
 import { ApiRequestError, api, isApiError } from "./api";
@@ -73,8 +73,8 @@ export const wzKeys = {
   session: (id: string) => ["wz", "session", id] as const,
   diff: (id: string) => ["wz", "diff", id] as const,
   controls: (id: string) => ["wz", "controls", id] as const,
-  runtimeControls: (deviceId: string, runtime: RuntimeId) =>
-    ["wz", "controls", "runtime", deviceId, runtime] as const,
+  runtimeControls: (deviceId: string, runtime: RuntimeId, folderId?: string) =>
+    ["wz", "controls", "runtime", deviceId, runtime, ...(folderId ? [folderId] : [])] as const,
   /** The member's own start preference (07.13.1.1.3, ADR-0050). */
   preferences: ["wz", "preferences"] as const,
 };
@@ -158,8 +158,18 @@ export function useViewerDevices(qc: QueryClient) {
   );
 }
 
-export function useDevices() {
-  return useViewerDevices(useQueryClient());
+/**
+ * The devices the viewer may use. `folders` adds the ones where only some folders are shared with them (ADR-0127), for
+ * the screens that start or show work in those folders; anything about a whole device never offers them.
+ */
+export function useDevices(opts: { folders?: boolean } = {}) {
+  const list = useViewerDevices(useQueryClient());
+  const { data } = list;
+  const shown = useMemo(
+    () => (opts.folders || !data ? data : data.filter((d) => !d.projectsOnly)),
+    [data, opts.folders],
+  );
+  return { ...list, data: shown };
 }
 
 // A permission event can arrive during the first GET, with no previous data to invalidate.
@@ -1348,13 +1358,18 @@ export function useSessionControls(sessionId: string) {
  * What the caller may pick for a NEW session on `deviceId` with `runtime` (catalog ∩ policy ∩ device ∩ grain),
  * decided by the API (D-08, WZC-03). Disabled until both are known.
  */
-export function useRuntimeControls(deviceId: string | null | undefined, runtime: RuntimeId) {
+export function useRuntimeControls(
+  deviceId: string | null | undefined,
+  runtime: RuntimeId,
+  /** Someone else's folder: what the viewer may use there, which its own sharing may allow (ADR-0127). */
+  sharedFolderId?: string,
+) {
   return useQuery({
     enabled: !!deviceId,
-    queryKey: wzKeys.runtimeControls(deviceId ?? "", runtime),
+    queryKey: wzKeys.runtimeControls(deviceId ?? "", runtime, sharedFolderId),
     queryFn: ({ signal }) =>
       api.get(
-        `/api/v1/work-zone/controls?deviceId=${encodeURIComponent(deviceId ?? "")}&runtime=${encodeURIComponent(runtime)}`,
+        `/api/v1/work-zone/controls?deviceId=${encodeURIComponent(deviceId ?? "")}&runtime=${encodeURIComponent(runtime)}${sharedFolderId ? `&projectId=${encodeURIComponent(sharedFolderId)}` : ""}`,
         { schema: RuntimeControls, signal },
       ),
     staleTime: 30_000,

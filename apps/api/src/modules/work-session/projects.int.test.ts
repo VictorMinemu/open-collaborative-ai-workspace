@@ -816,6 +816,8 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
           deviceId: lenaMac.deviceId,
           deviceName: "Lena's Mac",
           deviceOnline: true,
+          personal: false,
+          sharedWith: 0,
         },
       ],
       viewerCan: { create: true },

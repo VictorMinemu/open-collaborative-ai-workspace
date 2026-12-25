@@ -39,3 +39,9 @@ export function accessTitle(n: number): string {
 export function teamRowCaption(team: { kind: "team" | "department"; memberCount: number }): string {
   return `${team.kind === "team" ? "Team" : "Department"} · ${peopleCount(team.memberCount)}`;
 }
+
+/** ADR-0127: "Shared by Ana Ruiz", on a folder of someone else's device. */
+export const sharedByText = (by: { name: string | null }) => `Shared by ${by.name ?? "a former member"}`;
+
+/** ADR-0127: "Shared with 2", the people and teams on a folder of the viewer's own device; null when nobody. */
+export const sharedWithText = (n: number | undefined) => (n ? `Shared with ${n}` : null);

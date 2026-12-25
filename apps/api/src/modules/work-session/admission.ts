@@ -532,7 +532,7 @@ export async function sessionAdmission(
   if (launch) {
     const resolver = await perms.usersDecider(tx, [actor]);
     const facts = await sessionFacts(tx, actor, s);
-    const access = await loadDeviceAccess(tx, actor);
+    const access = (await loadDeviceAccess(tx, actor)).onProject(s.projectId);
     if (
       !resolver.allowed([actor], "work_session.read", () => facts).length ||
       !resolver.allowed([actor], "work_session.create", () => orgResource()).length ||
@@ -642,6 +642,7 @@ export async function commandAdmissionCurrent(
   if (!modeWithin(mode ?? s.permissionMode, current.max_mode ?? current.permission_mode)) return false;
   // Lock the device-specific grants and current unit memberships before resolving the cap.
   await tx.execute(sql`select 1 from app.device_grants where device_id=${deviceId} for share`);
+  await tx.execute(sql`select 1 from app.project_grants where project_id=${s.projectId} for share`);
   await tx.execute(sql`select 1 from app.unit_memberships where user_id=${userId} for share`);
   const target = await audienceTarget(tx, s.projectId);
   if (
@@ -667,7 +668,7 @@ export async function commandAdmissionCurrent(
   // the existing controller floor. They do not request a new launch as the sponsor.
   if (cmd.kind === "prompt" && !initialPrompt) return true;
   const facts = await sessionFacts(tx, userId, s);
-  const access = await loadDeviceAccess(tx, userId);
+  const access = (await loadDeviceAccess(tx, userId)).onProject(s.projectId);
   const resolver = await perms.usersDecider(tx, [userId]);
   const allowed = (
     grain: "work_session.create" | "work_session.read" | "work_session.prompt" | "device.use",

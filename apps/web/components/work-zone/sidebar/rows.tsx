@@ -1,7 +1,7 @@
 "use client";
 
 import type { WorkSession } from "@ocw/contracts";
-import { CloudOff, FolderGit2, FolderKanban, Hand, Plus } from "lucide-react";
+import { CloudOff, FolderGit2, FolderKanban, Hand, Plus, Users } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
@@ -318,8 +318,14 @@ export function RepoRow({
         {repo.name}
         {/* 07.10-07 (LO-04): the hint reaches screen readers and touch, not only a pointer's tooltip. */}
         {repo.hiddenProject ? <span className="sr-only">, {HIDDEN_PROJECT_HINT}</span> : null}
+        {repo.sharing ? <span className="sr-only">, {repo.sharing}</span> : null}
         {repo.live > 0 ? <span className="sr-only">, {repo.live} running</span> : null}
       </span>
+      {repo.sharing ? (
+        <span title={repo.sharing} aria-hidden data-testid="repo-shared" className="inline-flex shrink-0">
+          <Users className="size-3.5 text-muted-foreground" />
+        </span>
+      ) : null}
       <LiveCount n={repo.live} testId="repo-live-count" />
       {plus ? (
         <Tooltip content={label}>

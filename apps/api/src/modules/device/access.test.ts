@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { authorModeCap } from "../work-session/controls";
-import { deviceControllerFloor, deviceModeCap, type GrantRow, isRevokedPrincipal } from "./access";
+import {
+  deviceControllerFloor,
+  deviceModeCap,
+  type GrantRow,
+  isRevokedPrincipal,
+  type ProjectGrantRow,
+  projectModeCap,
+} from "./access";
 
 /** Device caps (PURE, Phase 03.2, P-06, P-07). */
 
@@ -140,5 +147,44 @@ describe("authorModeCap (P-07)", () => {
 
   it("outside a session a null cap stays null", () => {
     expect(authorModeCap({ cap: null, revoked: false, floor: "acceptEdits" }, false)).toBeNull();
+  });
+});
+
+describe("projectModeCap (ADR-0127)", () => {
+  const folder = (extra: Partial<ProjectGrantRow> = {}): ProjectGrantRow => ({
+    ...grant({}),
+    projectId: "folder-1",
+    personal: false,
+    ...extra,
+  });
+
+  it("the device's owner keeps their own cap, whatever the folder says", () => {
+    expect(projectModeCap(device(), "fullAccess", [folder({ personal: true })], member(OWNER))).toBe(
+      "fullAccess",
+    );
+  });
+
+  it("a folder's grant opens that folder to someone with no access to the device", () => {
+    expect(projectModeCap(device(), null, [folder({ maxMode: "plan" })], sam)).toBe("plan");
+    expect(projectModeCap(device(), null, [folder({ principalId: "someone-else" })], sam)).toBeNull();
+    expect(projectModeCap(device(), null, [folder({ principalKind: "unit", principalId: DEPT })], sam)).toBe(
+      "acceptEdits",
+    );
+    expect(
+      projectModeCap(device(), null, [folder({ principalKind: "unit", principalId: SIBLING })], sam),
+    ).toBeNull();
+  });
+
+  it("it never lowers what the device already gives, and a revoked row gives nothing", () => {
+    expect(projectModeCap(device(), "auto", [folder({ maxMode: "default" })], sam)).toBe("auto");
+    expect(projectModeCap(device(), null, [folder({ revokedAt: "2026-12-01T00:00:00Z" })], sam)).toBeNull();
+  });
+
+  it("on a private folder only the folder's own grants count, never the device's sharing", () => {
+    const revoked = folder({ personal: true, revokedAt: "2026-12-01T00:00:00Z" });
+    expect(projectModeCap(device({ shared: true }), "auto", [revoked], sam)).toBeNull();
+    expect(projectModeCap(device(), "auto", [folder({ personal: true, maxMode: "default" })], sam)).toBe(
+      "default",
+    );
   });
 });

@@ -95,12 +95,12 @@ describe("longLabel (new-session line, tooltips, accessible names)", () => {
     expect(longLabel({ kind: "owner", activeCount: 0, ...anas, ...team })).toBe("Only Ana Ruiz");
   });
 
-  it("names the project, or the device for a personal project", () => {
+  it("names the project, or the folder for a personal project", () => {
     expect(longLabel({ kind: "project", activeCount: 0, ...mine, ...team })).toBe(
       "Everyone in Customer portal",
     );
     expect(longLabel({ kind: "project", activeCount: 0, ...mine, ...personal })).toBe(
-      "Everyone who can use Ana's MacBook",
+      "Everyone who can use scratch",
     );
   });
 
@@ -205,7 +205,7 @@ describe("sessionLabels (a list row's context)", () => {
       teamProject: null,
       visibility: summary({ kind: "project", differsFromDefault: true }),
     });
-    expect(sessionLabels(unlinked, "u-ana").tooltip).toBe("Visible to everyone who can use Ana's MacBook");
+    expect(sessionLabels(unlinked, "u-ana").tooltip).toBe("Visible to everyone who can use web-app");
   });
 
   it("never reads a project the viewer can't open as a personal repository (07.10-07, ME-01)", () => {
@@ -257,6 +257,19 @@ describe("footer (who can see it)", () => {
     expect(
       footerAlwaysLine({ deviceOwner: { firstName: "Ana", deviceName: "Ana's MacBook", isViewer: true } }),
     ).toBe("Admins and you can always see it: it runs on Ana's MacBook.");
+  });
+
+  it("says admins can't see a private folder (ADR-0106)", () => {
+    const deviceOwner = { firstName: "Ana", deviceName: "Ana's MacBook", isViewer: false };
+    expect(footerAlwaysLine({ private: true, deviceOwner })).toBe(
+      "Ana can always see it: it runs on Ana's MacBook. Admins can't.",
+    );
+    expect(footerAlwaysLine({ private: true, deviceOwner: { ...deviceOwner, isViewer: true } })).toBe(
+      "You can always see it: it runs on Ana's MacBook. Admins can't.",
+    );
+    expect(footerAlwaysLine({ private: true, deviceOwner: null })).toBe(
+      "Private project: admins can't see it.",
+    );
   });
 });
 
@@ -318,9 +331,9 @@ describe("choiceLines (the four choices)", () => {
     });
     const p = choiceLines({ ...personal, ...anas, projectCount: 1, hasTeams: false });
     expect(p.owner).toEqual({ label: "Only Ana Ruiz", line: "Just Ana Ruiz." });
-    expect(p.project.line).toBe("Everyone who can use Ana's MacBook · 1 person");
+    expect(p.project.line).toBe("Everyone who can use scratch · 1 person");
     expect(p.teams).toEqual({ label: "Teams", line: "Personal projects have no teams", disabled: true });
-    expect(p.people.line).toBe("Choose people who can use Ana's MacBook");
+    expect(p.people.line).toBe("Choose people who can use scratch");
   });
 });
 
@@ -392,7 +405,7 @@ const view = (over: Partial<WorkSessionVisibilityView> = {}): WorkSessionVisibil
 describe("panel words (07.9-10)", () => {
   it("words the people search for a team or a personal project", () => {
     expect(addPeopleLabel(team)).toBe("Add people in Customer portal");
-    expect(addPeopleLabel(personal)).toBe("Add people who can use Ana's MacBook");
+    expect(addPeopleLabel(personal)).toBe("Add people who can use scratch");
     expect(noMatchLine(team, " zed ")).toBe("No one in Customer portal matches “zed”.");
     expect(memberCount(1)).toBe("1 person");
     expect(memberCount(8)).toBe("8 people");
@@ -421,7 +434,7 @@ describe("panel words (07.9-10)", () => {
       ),
     ).toBe("Web and Ops");
     expect(draftLongLabel({ kind: "owner" }, team)).toBe("Only you");
-    expect(draftLongLabel({ kind: "project" }, personal)).toBe("Everyone who can use Ana's MacBook");
+    expect(draftLongLabel({ kind: "project" }, personal)).toBe("Everyone who can use scratch");
   });
 
   it("restores a view's active entries only (Undo), and words it", () => {

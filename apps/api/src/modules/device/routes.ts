@@ -57,6 +57,7 @@ import {
   toDeviceRuntimeMaintenance,
 } from "./maintenance";
 import { registerDevicePairingRoutes } from "./pairing";
+import { loadFolderGrants, registerProjectGrantRoutes } from "./project-grants";
 import { type OfflineCheck, reconcileAfterCommit } from "./session-reconciliation";
 
 export const ENROLLMENT_TTL_MS = 10 * 60_000;
@@ -134,7 +135,13 @@ async function listDevices(
     .from(devices)
     .where(isNull(devices.revokedAt))
     .orderBy(asc(devices.createdAt));
-  const rows = await perms.filter(req, tx, candidates, "device.read", (r) => deviceFacts(r, userId, access));
+  const readable = new Set(
+    (await perms.filter(req, tx, candidates, "device.read", (r) => deviceFacts(r, userId, access))).map(
+      (r) => r.id,
+    ),
+  );
+  // ADR-0127: and the devices with a folder shared with the caller, marked: only those folders are theirs to use.
+  const rows = candidates.filter((r) => readable.has(r.id) || access.grantedDevices.has(r.id));
   const ids = rows.map((r) => r.id);
   const sessions = await activeSessionsByDevice(tx, userId, ids, (items, permission, resource) =>
     perms.filter(req, tx, items, permission, resource),
@@ -167,7 +174,13 @@ async function listDevices(
     const viewerCan = await perms.viewerCan(req, tx, deviceFacts(r, userId, access), DEVICE_VIEWER_CAN);
     // The list of grants is for the owner (device.update) and admins (device.revoke) only (T-03.2-05-05).
     if (viewerCan.includes("device.update") || viewerCan.includes("device.revoke")) managed.add(r.id);
-    const device = toDevice(r, dir.get(r.ownerUserId)?.displayName ?? null, byDevice.get(r.id) ?? 0);
+    // ADR-0127: how many folders the device holds is not for a person who was given only some of them.
+    const projectsOnly = access.grantedDevices.has(r.id) && !viewerCan.includes("device.use");
+    const device = toDevice(
+      r,
+      dir.get(r.ownerUserId)?.displayName ?? null,
+      projectsOnly ? 0 : (byDevice.get(r.id) ?? 0),
+    );
     // 07.11 (PD-05): install method, location, update command, state and levels only for the owner and admins.
     const stored = viewerCan.includes("device.maintain") ? storedMaintenance(r.runtimeMaintenance) : null;
     if (stored) {
@@ -182,6 +195,7 @@ async function listDevices(
       ...(temporary.has(r.id) ? { scratchCount: temporary.get(r.id) } : {}),
       viewerMaxMode: access.capOf(r),
       viewerCan,
+      ...(projectsOnly ? { projectsOnly: true } : {}),
       runtimeCompatibility: deviceRuntimeCompatibility(manifest, device.runtimes),
       ...(sources?.has(r.id) ? { accountSources: sources.get(r.id)! } : {}),
       ...(stored && orgLevel
@@ -233,9 +247,36 @@ export function toDevice(r: DeviceRow, ownerName: string | null, projectCount: n
   };
 }
 
+/**
+ * ADR-0106, ADR-0127: how each unlinked folder is shared. `sharedBy` names the owner of someone else's device; how many
+ * people and teams a folder is shared with is for its device's owner alone.
+ */
+export async function folderSharing(
+  tx: Tx,
+  userId: string,
+  rows: readonly { p: typeof projects.$inferSelect; d: DeviceRow }[],
+): Promise<Map<string, Pick<Project, "personal" | "sharedBy" | "sharedWith">>> {
+  if (rows.length === 0) return new Map();
+  const mine = rows.filter((r) => r.d.ownerUserId === userId).map((r) => r.p.id);
+  const grants = await loadFolderGrants(tx, mine);
+  const dir = mine.length < rows.length ? await memberDirectory(tx) : null;
+  return new Map(
+    rows.map(({ p, d }) => [
+      p.id,
+      {
+        personal: p.personal,
+        ...(d.ownerUserId === userId
+          ? { sharedWith: grants.get(p.id)?.length ?? 0 }
+          : { sharedBy: { userId: d.ownerUserId, name: dir?.get(d.ownerUserId)?.displayName ?? null } }),
+      },
+    ]),
+  );
+}
+
 function toProject(
   { p, d }: { p: typeof projects.$inferSelect; d: DeviceRow },
   teamProject: RepoTeamProject | null = null,
+  sharing: Pick<Project, "personal" | "sharedBy" | "sharedWith"> = {},
 ): Project {
   return {
     id: p.id,
@@ -251,6 +292,7 @@ function toProject(
     createdAt: new Date(p.createdAt).toISOString(),
     teamProject,
     ...(p.git !== null ? { git: p.git } : {}),
+    ...sharing,
   };
 }
 
@@ -267,6 +309,7 @@ export function registerDeviceRoutes(
   const user = { config: { authz: "user" as const }, preHandler: requireUser };
 
   registerDeviceGrantRoutes(app, core, hub, perms);
+  registerProjectGrantRoutes(app, core, hub, perms);
   registerDeviceMaintenanceRoutes(app, core, hub, perms);
   registerDevicePairingRoutes(app, core, perms, checkOffline);
 
@@ -544,8 +587,14 @@ export function registerDeviceRoutes(
           .orderBy(asc(projects.name));
         // Projects on devices the caller may use: their own, shared with everyone, or granted (device.use).
         const access = await loadDeviceAccess(tx, userId);
-        const usable = await perms.filter(req, tx, rows, "device.use", ({ d }) =>
-          deviceFacts(d, userId, access),
+        // ADR-0127: or this one folder, shared with the caller.
+        const usable = await perms.filter(req, tx, rows, "device.use", ({ p, d }) =>
+          deviceFacts(d, userId, access.onProject(p.id)),
+        );
+        const sharing = await folderSharing(
+          tx,
+          userId,
+          usable.filter((r) => r.unitId === null),
         );
         // D-13: a repository in a team project also needs project access (the resolver's `work_project` rule).
         const linked = usable.filter((r) => r.unitId !== null && r.unitPath !== null);
@@ -569,6 +618,7 @@ export function registerDeviceRoutes(
               r.unitId !== null && r.unitName !== null
                 ? { id: r.unitId, name: r.unitName, defaultVisibility: r.defaultVisibility ?? "project" }
                 : null,
+              sharing.get(r.p.id),
             );
           });
         const servers = await tx

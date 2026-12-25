@@ -13,11 +13,14 @@ export interface WorkZoneContextValue {
   openNewSession(target?: NewSessionPreselect): void;
   /** Open "New project", optionally preselecting the unit it sits under (07.10-05, R6; ignored when not allowed). */
   openNewProject(defaultParentId?: string): void;
+  /** Open "Share {folder}" for an unlinked folder of the viewer's own device (ADR-0127). */
+  openShareFolder(projectId: string): void;
 }
 
 export const WorkZoneContext = createContext<WorkZoneContextValue>({
   openNewSession: () => {},
   openNewProject: () => {},
+  openShareFolder: () => {},
 });
 
 export function useWorkZone(): WorkZoneContextValue {

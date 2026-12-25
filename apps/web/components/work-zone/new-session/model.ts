@@ -88,14 +88,18 @@ export function folderChipLabel(folder: Project, folders: readonly Project[]): s
   return siblingsOf(folder, folders).length > 1 ? `${tp.name} / ${folder.name}` : tp.name;
 }
 
-/** "My computer" for the viewer's own desktop device, else the device's name. */
+/**
+ * "My computer" for the viewer's own desktop device when it is their only one, else the device's name (ADR-0106: with
+ * several computers each is named, so a session started on another one says where it runs).
+ */
 export function deviceLabel(
   folder: FolderDevice,
   devices: readonly DeviceRef[],
   meId: string | undefined,
 ): string {
   const d = devices.find((x) => x.id === folder.deviceId);
-  return d && meId && d.ownerUserId === meId && d.hostKind === "desktop" ? "My computer" : folder.deviceName;
+  const mine = (x: DeviceRef) => !!meId && x.ownerUserId === meId && x.hostKind === "desktop";
+  return d && mine(d) && devices.filter(mine).length === 1 ? "My computer" : folder.deviceName;
 }
 
 /** The Model chip's label: "{model} · {effort}"; the agent's name for the default model; no suffix for the default effort. */

@@ -1167,6 +1167,8 @@ export type WorkSessionViewer = z.infer<typeof WorkSessionViewer>;
 /** Who always sees a session whatever its audience: admins (a role) and the device's owner (D-11). */
 export const AlwaysVisible = z.object({
   admins: z.literal(true),
+  /** ADR-0106: a private folder, which admins do not see either (`admins` stays for older clients). */
+  private: z.literal(true).optional(),
   /** Null when the device owner is the session's owner (the footer then names admins only). */
   deviceOwner: z
     .object({
@@ -1198,7 +1200,12 @@ export const WorkSessionVisibilityView = z.object({
    */
   project: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("team"), id: Id, name: TeamProjectRef.shape.name }),
-    z.object({ kind: z.literal("personal"), deviceName: z.string().max(200) }),
+    /** `name` (ADR-0127): the folder, whose own sharing may differ from its device's. Absent from an older API. */
+    z.object({
+      kind: z.literal("personal"),
+      deviceName: z.string().max(200),
+      name: z.string().max(200).optional(),
+    }),
     z.object({ kind: z.literal("hidden") }),
   ]),
   owner: z.object({ userId: Id, name: z.string().max(200) }),

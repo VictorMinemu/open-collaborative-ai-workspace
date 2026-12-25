@@ -119,6 +119,7 @@ async function signinAllowedFor(
   s: {
     startedByAgentId: string | null;
     deviceId: string;
+    projectId: string;
     deviceOwner: string;
     deviceShared: boolean;
     deviceShareMaxMode: typeof devices.$inferSelect.shareMaxMode;
@@ -126,7 +127,7 @@ async function signinAllowedFor(
   },
 ): Promise<boolean> {
   if (a.askerIsBot || s.startedByAgentId !== null) return false;
-  const access = await loadDeviceAccess(tx, a.askerId);
+  const access = (await loadDeviceAccess(tx, a.askerId)).onProject(s.projectId);
   const cap = access.capOf({
     id: s.deviceId,
     ownerUserId: s.deviceOwner,
@@ -158,6 +159,7 @@ export async function browserGrantFor(
       folder: workSessions.folderPreparationId,
       createdBy: workSessions.createdBy,
       deviceId: workSessions.deviceId,
+      projectId: workSessions.projectId,
       startedByAgentId: workSessions.startedByAgentId,
       deviceOwner: devices.ownerUserId,
       deviceShared: devices.shared,

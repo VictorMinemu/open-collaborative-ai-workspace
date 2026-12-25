@@ -103,6 +103,7 @@ const repo = (over: Partial<RepoRowModel> = {}): RepoRowModel => ({
   projectId: "01a11635-d6e7-7c87-9f17-0000000000b2",
   name: "scratch",
   hiddenProject: false,
+  sharing: null,
   live: 0,
   sessions: [],
   more: 0,

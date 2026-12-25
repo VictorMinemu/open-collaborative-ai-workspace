@@ -5,6 +5,7 @@ import { useWorkOutboxDelivery } from "@/lib/use-work-outbox";
 import { useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { NewSessionDialog } from "./new-session-dialog";
 import { NewProjectDialog } from "./projects/new-project-dialog";
+import { ShareFolderDialog } from "./projects/share-folder-dialog";
 import { SessionSidebar } from "./session-sidebar";
 import { type NewSessionPreselect, WorkZoneContext } from "./work-zone-context";
 
@@ -17,6 +18,7 @@ export function WorkZoneShell({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<NewSessionPreselect | undefined>();
   const [projectOpen, setProjectOpen] = useState(false);
   const [defaultParentId, setDefaultParentId] = useState<string | undefined>();
+  const [sharing, setSharing] = useState<string | null>(null);
   useWorkZoneOrgSync();
   useWorkOutboxDelivery();
   const ctx = useMemo(
@@ -29,6 +31,7 @@ export function WorkZoneShell({ children }: { children: ReactNode }) {
         setDefaultParentId(parentId);
         setProjectOpen(true);
       },
+      openShareFolder: setSharing,
     }),
     [],
   );
@@ -38,6 +41,7 @@ export function WorkZoneShell({ children }: { children: ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">{children}</div>
       <NewSessionDialog open={open} onOpenChange={setOpen} initialTarget={target} />
       <NewProjectDialog open={projectOpen} onOpenChange={setProjectOpen} defaultParentId={defaultParentId} />
+      <ShareFolderDialog projectId={sharing} onClose={() => setSharing(null)} />
     </WorkZoneContext.Provider>
   );
 }

@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { deviceGrants, devices, type Tx } from "@ocw/db";
-import { sql } from "drizzle-orm";
+import { deviceGrants, devices, projectGrants, type Tx } from "@ocw/db";
+import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestStack } from "../../testing";
-import { deviceModeCap, type GrantRow, loadDeviceAccess, lostDeviceAccess } from "../device";
+import {
+  deviceModeCap,
+  type GrantRow,
+  isRevokedPrincipal,
+  loadDeviceAccess,
+  lostDeviceAccess,
+  projectModeCap,
+} from "../device";
 import { createPermissionService } from "../organization";
 import { sessionFacts, sessionFactsForUsers } from "./facts";
 
@@ -62,7 +69,11 @@ interface Fixture extends Combo {
   device: string;
   project: string;
   session: string;
+  /** ADR-0127: a grant on this one folder, and ADR-0106: whether the folder is private. Spread over the combinations. */
+  folderGrant: (typeof FOLDER_GRANTS)[number];
+  personal: boolean;
 }
+const FOLDER_GRANTS = ["none", "user", "none", "unit", "revoked"] as const;
 let fixtures: Fixture[] = [];
 /** Team-project sessions (audiences project, owner, teams, people; a creator who left). */
 const teamSessions: string[] = [];
@@ -136,8 +147,10 @@ beforeAll(async () => {
     );
   };
 
-  fixtures = COMBOS.map((c) => ({
+  fixtures = COMBOS.map((c, i) => ({
     ...c,
+    folderGrant: FOLDER_GRANTS[i % FOLDER_GRANTS.length]!,
+    personal: i % 3 === 0,
     user: randomUUID(),
     device: randomUUID(),
     project: randomUUID(),
@@ -160,9 +173,22 @@ beforeAll(async () => {
       );
     }
     await q(
-      "insert into app.projects (id, organization_id, device_id, local_id, name) values ($1, $2, $3, $4, 'repo')",
-      [f.project, ORG, f.device, `l-${f.project}`],
+      "insert into app.projects (id, organization_id, device_id, local_id, name, personal, created_by) values ($1, $2, $3, $4, 'repo', $5, $6)",
+      [f.project, ORG, f.device, `l-${f.project}`, f.personal, OWNER],
     );
+    if (f.folderGrant !== "none") {
+      await q(
+        "insert into app.project_grants (organization_id, project_id, device_id, principal_kind, principal_id, max_mode, revoked_at) values ($1, $2, $3, $4, $5, 'default', $6)",
+        [
+          ORG,
+          f.project,
+          f.device,
+          f.folderGrant === "unit" ? "unit" : "user",
+          f.folderGrant === "unit" ? UNIT.dept : f.user,
+          f.folderGrant === "revoked" ? new Date().toISOString() : null,
+        ],
+      );
+    }
     await session(f.session, f.project, f.device, OWNER, "project");
   }
 
@@ -249,17 +275,26 @@ describe("personal projects: the SQL audience is deviceModeCap(...) !== null (P-
       const access = new Map<string, Awaited<ReturnType<typeof loadDeviceAccess>>>();
       for (const id of users) access.set(id, await loadDeviceAccess(tx, id));
       for (const row of await tx.select().from(devices)) {
-        const losses = await lostDeviceAccess(tx, row.id, [...users, ADMIN, OUTSIDER_ORG_USER]);
+        const projectId = fixtures.find((f) => f.device === row.id)!.project;
+        const sessions = [...users, OUTSIDER_ORG_USER].map((id) => ({ id, createdBy: id, projectId }));
+        const losses = await lostDeviceAccess(tx, row.id, sessions);
         expect(losses?.name).toBe(row.name);
+        const named = [
+          ...(await tx.select().from(deviceGrants).where(eq(deviceGrants.deviceId, row.id))),
+          ...(await tx.select().from(projectGrants).where(eq(projectGrants.projectId, projectId))),
+        ];
         const expected = new Map<string, boolean>();
-        for (const [userId, grant] of access) {
-          if (grant.capOf(row) === null) expected.set(userId, grant.revokedOn(row));
+        for (const [userId, all] of access) {
+          const folder = all.onProject(projectId);
+          if (folder.capOf(row) === null) expected.set(userId, isRevokedPrincipal(named, all.principal));
         }
-        expect(losses?.byUser).toEqual(expected);
+        expect(losses?.bySession).toEqual(expected);
       }
     });
     await stack.built.core.db.withTenant({ organizationId: OTHER_ORG, userId: null }, async (tx) => {
-      expect(await lostDeviceAccess(tx, fixtures[0]!.device, users)).toBeNull();
+      const f = fixtures[0]!;
+      const sessions = users.map((id) => ({ id, createdBy: id, projectId: f.project }));
+      expect(await lostDeviceAccess(tx, f.device, sessions)).toBeNull();
     });
   });
 
@@ -288,13 +323,25 @@ describe("personal projects: the SQL audience is deviceModeCap(...) !== null (P-
         maxMode: g.maxMode,
         revokedAt: g.revokedAt,
       }));
+      const personal = new Map(fixtures.map((f) => [f.project, f.personal]));
+      const folderGrants = (await tx.select().from(projectGrants)).map((g) => ({
+        ...g,
+        personal: personal.get(g.projectId)!,
+      }));
       for (const userId of users) {
         const access = await loadDeviceAccess(tx, userId);
         for (const f of fixtures) {
           const device = byId.get(f.device)!;
-          const cap = deviceModeCap(device, grants, access.principal);
-          // The API's own loader agrees with the pure function.
-          expect(access.capOf(device)).toBe(cap);
+          const own = deviceModeCap(device, grants, access.principal);
+          // The API's own loader agrees with the pure function: a folder's grant never opens the device.
+          expect(access.capOf(device)).toBe(own);
+          const rows = folderGrants.filter((g) => g.projectId === f.project);
+          // A private folder nobody was ever granted: the loader has no row of it and RLS hides the folder itself.
+          const cap =
+            f.personal && rows.length === 0 && userId !== OWNER
+              ? null
+              : projectModeCap(device, own, rows, access.principal);
+          if (rows.length > 0) expect(access.onProject(f.project).capOf(device)).toBe(cap);
           const viewer = (matrix.get(`${f.session}:${userId}`) ?? []).includes("viewer");
           if (viewer !== (cap !== null)) {
             mismatches.push(
@@ -314,7 +361,12 @@ describe("personal projects: the SQL audience is deviceModeCap(...) !== null (P-
 
   it("a revoked user grant on a device shared with everyone does not hide its sessions (D-14)", async () => {
     const f = fixtures.find(
-      (x) => x.shared && x.userGrant === "revoked" && x.unitGrant === "none" && x.membership === "none",
+      (x) =>
+        x.shared &&
+        !x.personal &&
+        x.userGrant === "revoked" &&
+        x.unitGrant === "none" &&
+        x.membership === "none",
     )!;
     const access = await inTenant(async (tx) =>
       (await accessMatrix(tx, [f.session], [f.user])).get(`${f.session}:${f.user}`),
@@ -335,6 +387,7 @@ describe("work_session_viewers lists exactly the people the access facts let see
       ).map((r) => r.u);
       const sessions = [...fixtures.map((f) => f.session), ...teamSessions];
       const matrix = await accessMatrix(tx, sessions, members);
+      const hidden = new Set(fixtures.filter((f) => f.personal).map((f) => f.session));
       let adminOnly = 0;
       for (const s of sessions) {
         const listed = (
@@ -352,13 +405,15 @@ describe("work_session_viewers lists exactly the people the access facts let see
         // Admins are never listed for being admins: where the admin's only fact is `admin` (no device use, no project
         // access), they are not a viewer; on a device shared with everyone they are, like any member.
         const adminFacts = matrix.get(`${s}:${ADMIN}`) ?? [];
-        expect(adminFacts).toContain("admin");
+        // ADR-0106: a private folder's sessions are not an admin's either.
+        if (hidden.has(s)) expect(adminFacts).toEqual([]);
+        else expect(adminFacts).toContain("admin");
         if (adminFacts.length === 1) {
           expect(listed).not.toContain(ADMIN);
           adminOnly++;
         }
       }
-      expect(adminOnly).toBeGreaterThan(40);
+      expect(adminOnly).toBeGreaterThan(25);
     });
   });
 
@@ -444,7 +499,12 @@ describe("current tenant and creator on session resources", () => {
     const grantee = fixtures[1]!.user;
     const team = ref(3, fixtures[2]!.user);
     const personal = fixtures.find(
-      (f) => !f.shared && f.userGrant === "active" && f.unitGrant === "none" && f.membership === "none",
+      (f) =>
+        !f.shared &&
+        !f.personal &&
+        f.folderGrant === "none" &&
+        f.userGrant === "active" &&
+        f.unitGrant === "none",
     )!;
     const personalRef = { id: personal.session, deviceId: personal.device, createdBy: OWNER };
     await inTenant(async (tx) => {

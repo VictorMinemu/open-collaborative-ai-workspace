@@ -144,6 +144,8 @@ const deviceFields = z.object({
   createdAt: IsoDateTime,
   /** Permissions the caller holds on this resource, decided by the API resolver (UI gating only). */
   viewerCan: z.array(Permission).optional(),
+  /** ADR-0127: only some folders of this device are shared with the caller, never the device itself. */
+  projectsOnly: z.literal(true).optional(),
   /**
    * Phase 07.11: runtime versions, install method, update state; the device owner and admins only (`device.maintain`,
    * D-06, D-11); filled by the API from the device's own reports. Absent for everyone else and for older payloads.
@@ -203,6 +205,20 @@ export type DeviceGrantParams = z.infer<typeof DeviceGrantParams>;
 export const DeviceGrantList = z.object({ grants: z.array(DeviceGrant) });
 export type DeviceGrantList = z.infer<typeof DeviceGrantList>;
 
+/**
+ * ADR-0127: `GET /api/v1/projects/:projectId/grants` and `PUT` / `DELETE …/:kind/:principalId`. One folder of the
+ * caller's own device shared with a person or a unit, capped at a mode; the rest of the device stays closed.
+ */
+export const ProjectGrantListParams = z.object({ projectId: Id });
+export const ProjectGrantParams = ProjectGrantListParams.extend({
+  kind: DeviceGrantPrincipalKind,
+  principalId: Id,
+});
+export type ProjectGrantParams = z.infer<typeof ProjectGrantParams>;
+export const ProjectGrant = DeviceGrant;
+export const ProjectGrantList = z.object({ grants: z.array(ProjectGrant) });
+export type ProjectGrantList = z.infer<typeof ProjectGrantList>;
+
 export const CreateEnrollmentResponse = z.object({
   /** Short human-typeable pairing code (`XXXX-XXXX`), valid 10 minutes, single use. */
   code: z.string(),
@@ -252,6 +268,12 @@ export const Project = z.object({
    * say (older daemons). False: an isolated worktree cannot be used there.
    */
   git: z.boolean().optional(),
+  /** ADR-0106: a personal project, private to its creator and the people it is shared with. */
+  personal: z.boolean().optional(),
+  /** ADR-0127: the owner of the device, on an unlinked folder of someone else's device. Absent on the caller's own. */
+  sharedBy: z.object({ userId: Id, name: z.string().nullable() }).optional(),
+  /** ADR-0127: how many people and teams the caller shares this folder of their own device with. */
+  sharedWith: z.number().int().nonnegative().optional(),
 });
 export type Project = z.infer<typeof Project>;
 

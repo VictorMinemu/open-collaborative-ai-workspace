@@ -19,10 +19,10 @@ export function lineModel(
   const tp = project.teamProject;
   const place: DraftPlace = tp
     ? { kind: "team", unitId: tp.id, name: tp.name, defaultVisibility: tp.defaultVisibility }
-    : { kind: "personal", deviceName: project.deviceName };
+    : { kind: "personal", name: project.name, deviceName: project.deviceName };
   const context: PlaceContext = tp
     ? { projectName: tp.name, deviceName: project.deviceName, personal: false }
-    : { projectName: project.deviceName, deviceName: project.deviceName, personal: true };
+    : { projectName: project.name, deviceName: project.deviceName, personal: true };
   return { kind: value.kind, label: draftLongLabel(value, context), place, context };
 }
 

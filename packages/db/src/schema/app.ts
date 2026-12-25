@@ -2166,6 +2166,11 @@ export const projects = appSchema.table(
      */
     git: boolean("git"),
     createdBy: uuid("created_by"),
+    /**
+     * ADR-0106: a personal project created by its device's owner. Private to `created_by` (RESTRICTIVE
+     * `projects_personal_owner_only`, `app.work_session_access`), even on a shared device.
+     */
+    personal: boolean("personal").notNull().default(false),
     createdAt: createdAt(),
     /** Set when the device stops announcing the project; sessions keep their history. */
     removedAt: ts("removed_at"),
@@ -2176,6 +2181,10 @@ export const projects = appSchema.table(
       sql`(${t.kind} = 'scratch' and ${t.expiresAt} is not null and ${t.git} is false and ${t.createdBy} is not null) or (${t.kind}='folder' and ${t.expiresAt} is null)`,
     ),
     index("projects_scratch_expiry_idx").on(t.expiresAt).where(sql`kind='scratch'`),
+    check(
+      "projects_personal_check",
+      sql`not ${t.personal} or (${t.kind} = 'folder' and ${t.createdBy} is not null)`,
+    ),
     unique("project_folder_uq").on(t.organizationId, t.id, t.deviceId, t.folderPreparationId),
     uniqueIndex("project_folder_reserved_uq")
       .on(t.folderPreparationId)
@@ -2183,6 +2192,38 @@ export const projects = appSchema.table(
     uniqueIndex("projects_device_local_uq").on(t.deviceId, t.localId),
     /** Phase 07.5: target of composite foreign keys that carry the organization and the project's device. */
     unique("projects_org_id_device_uq").on(t.organizationId, t.id, t.deviceId),
+  ],
+);
+
+/**
+ * ADR-0127: people and org units a device's owner shares one folder with, each capped at a permission mode. The twin of
+ * `device_grants` for a single folder: it never opens the rest of the device. Only a folder outside team projects has
+ * rows (linking deletes them, the team project then decides). Removal is soft, so a removed person's turns stay refused.
+ */
+export const projectGrants = appSchema.table(
+  "project_grants",
+  {
+    organizationId: orgId(),
+    projectId: uuid("project_id").notNull(),
+    deviceId: uuid("device_id").notNull(),
+    principalKind: text("principal_kind", { enum: ["user", "unit"] }).notNull(),
+    principalId: uuid("principal_id").notNull(),
+    maxMode: text("max_mode", { enum: PERMISSION_MODES }).notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: createdAt(),
+    revokedAt: ts("revoked_at"),
+    revokedBy: uuid("revoked_by"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.principalKind, t.principalId] }),
+    foreignKey({
+      name: "project_grants_project_fk",
+      columns: [t.organizationId, t.projectId, t.deviceId],
+      foreignColumns: [projects.organizationId, projects.id, projects.deviceId],
+    }).onDelete("cascade"),
+    index("project_grants_principal_idx").on(t.organizationId, t.principalKind, t.principalId),
+    check("project_grants_principal_kind_ck", sql`${t.principalKind} in ('user','unit')`),
+    modeCheck("project_grants_max_mode_ck", t.maxMode),
   ],
 );
 
@@ -2865,8 +2906,8 @@ export const workProjectCreations = appSchema.table(
     firstSessionId: uuid("first_session_id"),
     scratchSessionId: uuid("scratch_session_id"),
     requestedBy: uuid("requested_by").notNull(),
-    /** The team or department the project is created in. */
-    parentUnitId: uuid("parent_unit_id").notNull(),
+    /** The team or department the project is created in; null = a personal project (ADR-0106). */
+    parentUnitId: uuid("parent_unit_id"),
     deviceId: uuid("device_id").notNull(),
     name: text("name").notNull(),
     /** The project folder's slug (`folderSlug` grammar); the device may suffix it on collision (`suffixed`). */
@@ -2930,7 +2971,7 @@ export const workProjectCreations = appSchema.table(
     check("work_project_creations_error_code_ck", sql`char_length(${t.errorCode}) <= 40`),
     check(
       "work_project_creations_done_ck",
-      sql`${t.state} <> 'done' or (${t.unitId} is not null and ${t.projectId} is not null)`,
+      sql`${t.state} <> 'done' or ((${t.unitId} is not null or ${t.parentUnitId} is null) and ${t.projectId} is not null)`,
     ),
     check("work_project_creations_failed_ck", sql`${t.state} <> 'failed' or ${t.errorCode} is not null`),
     check(

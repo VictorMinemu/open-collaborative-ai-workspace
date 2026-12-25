@@ -40,7 +40,14 @@ type DeviceRow = typeof devices.$inferSelect;
 /** What the decision reads of the session (the row, or the detail's DTO with the bot that started it). */
 export type AssignSession = Pick<
   SessionRow,
-  "id" | "createdBy" | "deviceId" | "status" | "startedByAgentId" | "folderPreparationId" | "checkoutConflict"
+  | "id"
+  | "createdBy"
+  | "deviceId"
+  | "projectId"
+  | "status"
+  | "startedByAgentId"
+  | "folderPreparationId"
+  | "checkoutConflict"
 >;
 
 interface AssignCheck {
@@ -81,7 +88,7 @@ async function checkAssign(
   if (!d || d.revokedAt !== null) return refuse("device_revoked", d ?? null);
   // Pitfall 4: an older daemon reports nothing (null); only a device that said it runs as a service is a server.
   if (d.hostKind !== "service") return refuse("not_on_server", d);
-  const access = await loadDeviceAccess(tx, userId);
+  const access = (await loadDeviceAccess(tx, userId)).onProject(s.projectId);
   if (!(await perms.can(req, tx, "device.use", deviceFacts(d, userId, access)))) {
     return { reason: "device_not_shared", device: d, access };
   }

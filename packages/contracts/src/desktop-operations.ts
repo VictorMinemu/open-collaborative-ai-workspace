@@ -92,7 +92,7 @@ import {
   MemberAccountShareList,
   MemberConnectorList,
 } from "./connectors";
-import { DeviceGrantList, DeviceList, ProjectList } from "./device";
+import { DeviceGrantList, DeviceList, ProjectGrantList, ProjectList } from "./device";
 import { DICTATION_AUDIO_TYPES, DICTATION_MAX_BYTES, DictationSettings, MyDictation } from "./dictation";
 import {
   FileLocator,
@@ -533,7 +533,10 @@ const operations = new Map<string, Operation>([
   ["POST password-reset", { scope: "public", reply: Ok, body: ResetPasswordRequest.strict() }],
   ["GET account-pool", member(AccountPoolView)],
   ["GET account-pool/alerts", member(PoolAlertList)],
-  ["GET account-pool/preview", primary(AccountPoolPreview, undefined, z.strictObject({ deviceId: Id }))],
+  [
+    "GET account-pool/preview",
+    primary(AccountPoolPreview, undefined, z.strictObject({ deviceId: Id, projectId: Id.optional() })),
+  ],
   ["GET agent-cell", member(AgentCellStatus)],
   ["GET agent-messaging", member(AgentMessagingSettings)],
   ["GET agent-templates", member(AgentTemplateList)],
@@ -811,6 +814,7 @@ const operations = new Map<string, Operation>([
   ["POST local-folders/sessions/:id/close", member(Ok, FolderCloseRequest)],
   ["POST local-folders/results/:id/discard", member(Ok, FolderResultDiscard)],
   ["GET projects", member(ProjectList)],
+  ["GET projects/:id/grants", member(ProjectGrantList)],
   ["GET attachments/config", member(AttachmentsConfig)],
   ["GET me/work-zone-preferences", member(WorkZoneUserPreferences)],
   ["GET work-projects", member(WorkProjectIndex)],
@@ -908,7 +912,11 @@ const operations = new Map<string, Operation>([
   ["GET work-sessions/:id/diff", member(WorkSessionDiff)],
   [
     "GET work-zone/controls",
-    member(RuntimeControls, undefined, z.strictObject({ deviceId: Id, runtime: RuntimeId })),
+    member(
+      RuntimeControls,
+      undefined,
+      z.strictObject({ deviceId: Id, runtime: RuntimeId, projectId: Id.optional() }),
+    ),
   ],
   ["PATCH work-sessions/:id/settings", member(WorkSession, UpdateWorkSessionSettingsRequest.strict())],
   [
