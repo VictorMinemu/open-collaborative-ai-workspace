@@ -1430,7 +1430,10 @@ export function mapMention(
       agentChat && event.caseBrief
         ? briefGuidance(event.caseBrief.subject, event.caseBrief.state)
         : privateChat && ordinaryTurn
-          ? workGuidance(event.message.text)
+          ? workGuidance(
+              event.message.text,
+              promptTools.includes("ocw_connector_call") && connectorTools.length > 0,
+            )
           : null,
     ]
       .filter(Boolean)

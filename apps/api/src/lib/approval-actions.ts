@@ -70,3 +70,37 @@ export function actionTypeFor(tool: string): ApprovalActionType {
   if (/(^|_)(add|create|update|write|edit|save|set|append|tag|draft)(_|$)/.test(s)) return "write";
   return "other";
 }
+
+const READ_VERB = /(?:^|_)(?:get|list|search|find|fetch|read|lookup|query|count)(?:_|$)/;
+const EDIT_VERB = /(?:^|_)(?:add|append|create|draft|edit|save|set|tag|update|write)(?:_|$)/;
+/** Reversible housekeeping: a provider's explicit "not destructive" keeps these direct. */
+const TIDY = "archive|close|merge|move|stop";
+const ALWAYS =
+  "broadcast|buy|cancel|charge|clear|deliver|delete|destroy|disable|drop|empty|erase|forward|grant|invite|kill|pay|post|publish|purchase|purge|refund|remove|reply|reset|revoke|send|share|transfer|trash|truncate|wipe|withdraw";
+const ALWAYS_VERB = new RegExp(`(?:^|_)(?:${ALWAYS})(?:_|$)`);
+const RISKY_VERB = new RegExp(`(?:^|_)(?:${ALWAYS}|${TIDY})(?:_|$)`);
+
+/**
+ * Whether an owner's action on their own connector is announced on a card and waits for their acceptance (ADR-0125):
+ * sending, sharing, publishing, deleting, paying, and changes to access or credentials. Reads and everyday edits run
+ * directly. Pass the provider's own tool name, never the shortened one. A name led by a read verb is a read
+ * (LIST_SENT_MESSAGES), but one that also holds a dangerous verb (LIST_DELETE_ITEM, GET_SHARE_LINK) is a read only
+ * when the catalog marks it read-only. No mark lifts the card from a dangerous verb that leads or is chained
+ * (CLEAR_LIST, FETCH_AND_SEND). `destructive` is also the catalog's value for a missing hint, so it counts only when
+ * the name leaves a doubt.
+ */
+export function dangerousAction(tool: string, destructive = false, readOnly = false): boolean {
+  const words = approvalWords(tool).replace(/_\d+$/, "");
+  const verb = READ_VERB.exec(words);
+  const before = verb ? words.slice(0, verb.index) : words;
+  const risky = RISKY_VERB.test(before);
+  const edit = EDIT_VERB.exec(before);
+  const chained = /_(?:and|then|or)_/.test(words);
+  if (verb && !risky && !edit && !chained && ((readOnly && !destructive) || !RISKY_VERB.test(words)))
+    return false;
+  const action = actionTypeFor(words);
+  if (action !== "read" && action !== "write" && action !== "other") return true;
+  const always = ALWAYS_VERB.exec(words);
+  if (always && (!edit || chained || always.index < edit.index)) return true;
+  return destructive && (risky || !edit);
+}

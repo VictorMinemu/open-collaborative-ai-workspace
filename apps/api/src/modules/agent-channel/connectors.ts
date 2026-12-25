@@ -30,6 +30,7 @@ import {
 } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
+import { personalMcpActions } from "../../lib/approval-actions";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
@@ -1071,14 +1072,15 @@ export async function callConnector(
       ) {
         return refuse("cap_reached", flags);
       }
-      // The turn is locked and the live account has been selected. Only a clean,
-      // human-directed call on the owner's account can omit the additional floor.
+      // The turn is locked and the live account has been selected. Only a clean, human-directed call on the owner's
+      // account can omit the additional floor. A company or unreviewed server carries `when_tainted` only for everyday
+      // edits (turn policy), so its clean calls keep their own rules.
       // Explicit policies and reviewer obligations are decided independently below.
       const rule = now.connectorWriteRules.get(logical);
       const direct =
         asks &&
         turn.originKind !== "task" &&
-        chosen.audienceKind === "owner" &&
+        (chosen.audienceKind === "owner" || !personalMcpActions(server)) &&
         !turn.tainted &&
         !turn.sessionOutputRead;
       const requireOwner = api?.floor || rule === "always" || (rule === "when_tainted" && !direct);

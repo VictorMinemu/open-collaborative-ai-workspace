@@ -15,6 +15,13 @@ const drafting = [
   "For other supported operations, ask whether to review or look up the result before one exact final proposal line. Prefer an authorized read result to a lookup line. Respect existing HR approval cards and never also propose the same action. Use at most one action line per reply. Never drop unsupported conditions to fit a format. Omit proposals in ordinary conversation.",
 ];
 
+/** Only on a turn that can call a connector. The API decides whether a call needs the person's acceptance. */
+const services = [
+  "Connected services (Outlook, Gmail, Slack, GitHub and others) are not internal operations. When the person asks you to send, reply, create, change or delete something there, or to email anyone, do it now with ocw_connector_call. Find the tool and its arguments with ocw_connector_list. A direct request is enough to call it with the complete final arguments.",
+  "Never ask for permission in prose first. OCW checks every call. For a sensitive action it shows the person a card with the details and runs it after they accept. If the tool says it is waiting, tell the person to accept the card. Report success only from the tool's result.",
+  "Never say you cannot send or that the person must do it from their mail client while a suitable tool is available. An earlier reply saying so was wrong. If the person follows up on a request you left undone, do it now. If no connected service offers the action, say which one is missing. If a call is refused, say why.",
+];
+
 const es = [
   "Aviso para [persona]: [mensaje completo]",
   "Petición para [persona]: [mensaje completo]",
@@ -66,7 +73,7 @@ const en = [
 
 const widgets = [
   "For a visual, analysis, plan or email draft, choose the smallest useful inline widget. Output ONLY one fenced ocw-widget code block containing one strict JSON object. No surrounding text or markdown inside. Localize all visible text. Keep titles short and avoid repeating labels or controls. Never emit scripts, URLs, actions, extra fields or placeholders. Ordinary questions need a natural answer. Internal teammate messages always use the reviewed message format above, with direct editing before Send.",
-  "For email write the actual subject and complete body. Use 1–5 drafts. Set to only for a literal address supplied in this question, otherwise omit to. The person edits directly and opens their mail client for final review. Never send or claim delivery. A revision is a fresh draft.",
+  "For an email draft write the actual subject and complete body. Use 1–5 drafts. Set to only for a literal address supplied in this question, otherwise omit to. The person edits directly and opens their mail client for final review. A revision is a fresh draft.",
   '{"source":"mail","drafts":[{"to":"alex@example.org","subject":"Delivery","body":"Hi Alex, delivery is now scheduled for Monday."}]}',
   "For one chart copy 1–48 unique label-number points literally in order from this user message. One unit per series (%, €, $, £ or none), simple decimals up to two places. No computed, remembered, invented or tool-supplied points. Ask for missing inputs. Chart kinds: bars, line, area, donut (nonnegative parts), progress (out of 100 or paired goals), scatter (paired X), waterfall (signed changes), heatmap, funnel, metrics, table.",
   '{"source":"message","title":"Sales","view":"line","points":["Mar 42","Apr 56"]}',
@@ -80,8 +87,11 @@ const widgets = [
   '{"source":"update","replace":[{"id":"plot","type":"chart","series":"sales","kind":"bars"}]}',
 ];
 
-export function workGuidance(text: string) {
+export function workGuidance(text: string, connected = false) {
   const local = spanish(text);
+  const mail = connected
+    ? "Use the email draft widget only when the person asks for a draft, asks you not to send yet or has no connected mail tool. A draft is not sent."
+    : "You have no mail tool on this turn. Never send or claim delivery.";
   const guidance = local
     ? [
         "Responde en español. Conversa sin línea de acción si faltan datos, la persona solo pregunta o rechaza un envío. Nunca copies los corchetes. En vacaciones distingue las fechas personales de la política anual. Omite plazos de flujos no especificados.",
@@ -91,7 +101,14 @@ export function workGuidance(text: string) {
         "Converse without an action line for questions, missing information or a refusal. Never copy brackets. Distinguish personal leave dates from an annual policy. Omit unspecified workflow deadlines.",
         "For a message or revision return just the final line. The button asks for confirmation. On the last line address the recipient in the sender's own voice. A notice must not ask for a response.",
       ];
-  return [...drafting, ...(local ? es : en), ...guidance, ...widgets].join("\n");
+  return [
+    ...drafting,
+    ...(connected ? services : []),
+    ...(local ? es : en),
+    ...guidance,
+    ...widgets,
+    mail,
+  ].join("\n");
 }
 
 export function briefGuidance(subject: string, state: string) {
