@@ -24,6 +24,7 @@ import type { RuntimeConfig } from "@/lib/config";
 import { useMe } from "@/lib/queries";
 import { useRealtimeStatus } from "@/lib/realtime";
 import { clearAdmissions } from "@/lib/work-admission";
+import { clearHeldPrompts } from "@/lib/work-outbox";
 import { DesktopNavigation, type LoginRouter, useRouter } from "./navigation";
 import { type LocalRoute, localRoute, rememberRoute, useInstalledRouter } from "./router";
 import { InstalledRoutes } from "./routes";
@@ -270,6 +271,8 @@ function InstalledScope({ config, workspace, viewer, change, detached }: Scope) 
           (result.status === 401 && viewer && (who || workspaceOperation(input.method, input.path)?.primary))
         ) {
           clearAdmissions();
+          // An expired session keeps them: the same person signs in again. Another person never sees them.
+          if (signOut) clearHeldPrompts();
           live.current = false;
           window.history.replaceState(rememberRoute(localRoute("/login")!, ""), "");
           change(undefined);
@@ -277,7 +280,10 @@ function InstalledScope({ config, workspace, viewer, change, detached }: Scope) 
           const me = MeResponse.parse(result.data);
           const next = { sessionId: me.sessionId, userId: me.user.id, organizationId: me.organization.id };
           if (workspaceViewerKey(next) !== owner) {
-            if (viewer) clearAdmissions();
+            if (viewer) {
+              clearAdmissions();
+              clearHeldPrompts();
+            }
             live.current = false;
             change(next);
           }
