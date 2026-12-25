@@ -24,7 +24,6 @@ import {
 import {
   devices,
   orgUnits,
-  projectGrants,
   projects,
   type Tx,
   tenantOf,
@@ -38,7 +37,7 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
-import { deviceFacts, folderSharing, loadDeviceAccess } from "../device";
+import { deviceFacts, endFolderSharing, folderSharing, loadDeviceAccess } from "../device";
 import {
   createUnit,
   orgResource,
@@ -51,7 +50,6 @@ import {
   uuidArray,
   workProjectResource,
 } from "../organization";
-import { retireFolderHostGrants } from "./admission";
 import { storedRule } from "./policy";
 import type { WorkSessionService } from "./service";
 
@@ -602,7 +600,7 @@ export function registerProjectRoutes(
   app: App,
   core: Core,
   perms: PermissionService,
-  service: Pick<WorkSessionService, "onAccessChanged">,
+  service: AccessChecks,
 ): void {
   const tags = ["work-session"];
   const requireUser = core.identity.requireUser;
@@ -1143,8 +1141,8 @@ export function registerProjectRoutes(
         response: { 200: WorkProjectDetail },
       },
     },
-    async (req) => {
-      const result = await core.db.withTenant(tenant(req), async (tx) => {
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
         const { userId } = authOf(req);
         const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
         // Phase 07.22 (D-17): an archived project takes no new folder until it is restored.
@@ -1172,16 +1170,9 @@ export function registerProjectRoutes(
           "device.use",
           deviceFacts(repo.d, userId, await loadDeviceAccess(tx, userId)),
         );
-        const unshared = await linkProjectFolder(tx, core, userId, project, repo);
-        return {
-          detail: await projectDetail(req, tx, perms, project),
-          device: unshared ? { deviceId: repo.d.id, organizationId: repo.d.organizationId } : null,
-        };
-      });
-      // ADR-0127: the people it was shared with keep only what the team project gives them, from now on.
-      if (result.device) await service.onAccessChanged(result.device, "access_changed");
-      return result.detail;
-    },
+        await linkProjectFolder(tx, core, service, userId, project, repo);
+        return projectDetail(req, tx, perms, project);
+      }),
   );
 
   app.get(
@@ -1253,13 +1244,17 @@ async function assignProjectTeam(
 const privateOf = (p: Pick<typeof projects.$inferSelect, "personal" | "createdBy">, userId: string) =>
   p.personal && p.createdBy !== userId;
 
+/** What a changed audience needs: the device's live sessions checked again. */
+type AccessChecks = Pick<WorkSessionService, "onAccessChanged">;
+
 async function linkProjectFolder(
   tx: Tx,
   core: Core,
+  service: AccessChecks,
   userId: string,
   project: LoadedProject,
   repo: { p: { id: string; personal: boolean }; d: { id: string } },
-): Promise<boolean> {
+): Promise<void> {
   try {
     await tx.insert(workProjectRepos).values({
       organizationId: tenantOf(tx).organizationId,
@@ -1279,13 +1274,10 @@ async function linkProjectFolder(
   // ADR-0106: a personal project its creator links to a team project becomes the team's: it is no longer private.
   if (repo.p.personal) await tx.update(projects).set({ personal: false }).where(eq(projects.id, repo.p.id));
   // ADR-0127: from here on the team project alone decides who works there. The audit trail keeps who had it.
-  const unshared = await tx
-    .delete(projectGrants)
-    .where(eq(projectGrants.projectId, repo.p.id))
-    .returning({ principalId: projectGrants.principalId });
-  // "Start without asking me" was said to those people, not to the team: the owner decides that again (ADR-0085). Only
-  // the owner's own rows are visible here (RLS).
-  if (unshared.length > 0) await retireFolderHostGrants(tx, core, repo.p.id);
+  if (await endFolderSharing(tx, core, { projectId: repo.p.id, deviceId: repo.d.id }, "linked")) {
+    const { organizationId, afterCommit } = tenantOf(tx);
+    afterCommit(() => service.onAccessChanged({ deviceId: repo.d.id, organizationId }, "access_changed"));
+  }
   await core.audit.record(tx, {
     action: "work_project.repo_linked",
     resourceType: "org_unit",
@@ -1294,7 +1286,6 @@ async function linkProjectFolder(
     metadata: { projectId: repo.p.id, deviceId: repo.d.id },
   });
   await projectChanged(core, tx, project.unit.id);
-  return unshared.length > 0;
 }
 
 /** The same membership, device and unit facts as the two interactive routes. Approval apply checks
@@ -1302,6 +1293,7 @@ async function linkProjectFolder(
 export async function projectUpdateTarget(
   tx: Tx,
   core: Core,
+  service: AccessChecks,
   perms: PermissionService,
   userId: string,
   input: { projectUnitId: string } & (
@@ -1344,7 +1336,7 @@ export async function projectUpdateTarget(
       .where(eq(workProjectRepos.projectId, repo.p.id));
     if (linked) return null;
     if (write && (write.kind !== "update" || write.targetName !== repo.p.name)) return null;
-    if (write) await linkProjectFolder(tx, core, userId, project, repo);
+    if (write) await linkProjectFolder(tx, core, service, userId, project, repo);
     return { project: projectName, target: { id: repo.p.id, name: repo.p.name } };
   }
   const [team] = await tx.select().from(orgUnits).where(eq(orgUnits.id, input.teamUnitId)).for("share");

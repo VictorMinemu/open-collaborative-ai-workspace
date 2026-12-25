@@ -374,7 +374,7 @@ export async function hostGrants(tx: Tx, perms: PermissionService, deviceId: str
 
 async function grantAudit(
   tx: Tx,
-  deps: { core: Pick<WorkSessionStartDeps["core"], "audit"> },
+  deps: WorkSessionStartDeps,
   row: HostGrantRow,
   event: "created" | "revoked",
 ) {
@@ -420,26 +420,6 @@ async function retireGrant(
       await deps.svc.withdrawHostGrant(tx, session, grant.ownerUserId);
   }
   await grantAudit(tx, deps, grant, "revoked");
-}
-
-/** ADR-0127: a shared folder joins a team project, so the owner's standing consent for "everyone with access" ends. */
-export async function retireFolderHostGrants(
-  tx: Tx,
-  core: Pick<WorkSessionStartDeps["core"], "audit">,
-  projectId: string,
-) {
-  const retired = await tx
-    .update(workHostGrants)
-    .set({ revokedAt: sql`clock_timestamp()`, revision: sql`${workHostGrants.revision} + 1` })
-    .where(
-      and(
-        eq(workHostGrants.projectId, projectId),
-        isNull(workHostGrants.teamUnitId),
-        isNull(workHostGrants.revokedAt),
-      ),
-    )
-    .returning();
-  for (const row of retired) await grantAudit(tx, { core }, row, "revoked");
 }
 
 export async function revokeHostGrant(

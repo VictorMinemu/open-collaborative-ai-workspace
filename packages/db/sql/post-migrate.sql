@@ -12592,6 +12592,23 @@ BEGIN
   $fn$;
   REVOKE ALL ON FUNCTION app._work_personal_hidden(uuid,uuid) FROM PUBLIC, ocw_app;
 
+  -- The end of a folder's own sharing also ends its owner's standing consent for "everyone with access" (ADR-0085),
+  -- whoever caused it: a lead who links the folder does not see the owner's rows. It only ever narrows, and only for a
+  -- folder that is now a team project's or no longer on the device.
+  CREATE OR REPLACE FUNCTION app.retire_folder_host_grants(p_project uuid)
+  RETURNS TABLE(id uuid) LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    UPDATE app.work_host_grants g SET revoked_at = clock_timestamp(), revision = g.revision + 1
+     WHERE g.organization_id = nullif(current_setting('app.organization_id', true), '')::uuid
+       AND g.project_id = p_project AND g.team_unit_id IS NULL AND g.revoked_at IS NULL
+       AND (EXISTS (SELECT 1 FROM app.work_project_repos r
+              WHERE r.organization_id = g.organization_id AND r.project_id = g.project_id)
+         OR EXISTS (SELECT 1 FROM app.projects p
+              WHERE p.organization_id = g.organization_id AND p.id = g.project_id AND p.removed_at IS NOT NULL))
+    RETURNING g.id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.retire_folder_host_grants(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.retire_folder_host_grants(uuid) TO ocw_app;
+
   REVOKE TRUNCATE ON app.project_grants FROM ocw_app;
   DROP TRIGGER IF EXISTS retire_work_follows ON app.project_grants;
   CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE OF revoked_at ON app.project_grants

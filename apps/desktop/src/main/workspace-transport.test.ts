@@ -2732,7 +2732,16 @@ describe("primary Work Zone requests and private host consent", () => {
       folder: "notes",
     };
     const status = get(`${creations}/${pending.id}`);
-    const target = { deviceId, name: "Host", hostKind: "desktop", mine: true, online: true, clone: false };
+    const target = {
+      deviceId,
+      name: "Host",
+      hostKind: "desktop",
+      mine: true,
+      online: true,
+      ready: true,
+      reason: null,
+      clone: false,
+    };
     const targets = { devices: [target], cloneHosts: [] };
     const { request, send } = fixture();
     send.mockResolvedValueOnce(Response.json(profile));

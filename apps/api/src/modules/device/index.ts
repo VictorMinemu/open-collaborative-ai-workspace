@@ -56,6 +56,7 @@ export {
   type SendResult,
 } from "./hub";
 export { looksAbsolute, sanitizeAnnouncements } from "./link";
+export { endFolderSharing } from "./project-grants";
 export { bindPromptOrigin, consumePromptOrigin } from "./prompt-origin";
 export { currentDeviceRelay, DeviceRelay, deviceRelay } from "./relay";
 export { deviceFacts, folderSharing, normalizePairingCode, toDevice } from "./routes";

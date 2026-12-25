@@ -359,7 +359,7 @@ export function createWorkSessionModule(
     hub,
     svc: service,
     afterCreation: (tx, creation, unitId, folderId) =>
-      finishProjectProposal(tx, { core, perms }, start, creation, unitId, folderId),
+      finishProjectProposal(tx, { core, perms, service }, start, creation, unitId, folderId),
   });
   hub.setProjectHandler(projectHandler);
   // 07.11 (D-02, PD-03): the org's runtime updates level reaches the device module only through this source.
@@ -631,6 +631,7 @@ export function createWorkSessionModule(
           core,
           perms,
           hub,
+          service,
           approvals: deps.approvals,
           ...(deps.cloneLookup ? { cloneLookup: deps.cloneLookup } : {}),
         })

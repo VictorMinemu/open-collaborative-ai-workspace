@@ -10,7 +10,7 @@ import {
   SocketChallengeFrame,
   SocketProofFrame,
 } from "@ocw/contracts";
-import { projects } from "@ocw/db";
+import { projects, tenantOf } from "@ocw/db";
 import {
   DEVICE_LINK_PROTOCOL_VERSION,
   DEVICE_RESUME_TIMEOUT_MS,
@@ -36,6 +36,7 @@ import { secure } from "./device-grant";
 import { verifySocketProof } from "./device-proof";
 import type { DeviceHub } from "./hub";
 import { startLimitKey } from "./pairing";
+import { endFolderSharing } from "./project-grants";
 import { confirmPromptOrigin } from "./prompt-origin";
 import { bearerValue, looksLikeJwt } from "./token";
 
@@ -442,7 +443,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               if (row) out.push({ localId: p.localId, projectId: row.id });
             }
             const keep = list.map((p) => p.localId);
-            await tx
+            const removed = await tx
               .update(projects)
               .set({ removedAt: sql`now()` })
               .where(
@@ -453,7 +454,15 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
                   isNull(projects.folderPreparationId),
                   ...(keep.length > 0 ? [notInArray(projects.localId, keep)] : []),
                 ),
-              );
+              )
+              .returning({ projectId: projects.id });
+            // ADR-0127: a folder its owner took off this computer is no longer shared, also if it comes back.
+            let unshared = false;
+            for (const { projectId } of removed)
+              if (await endFolderSharing(tx, core, { projectId, deviceId: device.deviceId }, "removed"))
+                unshared = true;
+            if (unshared)
+              tenantOf(tx).afterCommit(() => hub.sessionHandler?.onAccessChanged(device, "access_changed"));
             await core.realtime.appendEvent(tx, `org:${device.organizationId}`, EventTypes.projectUpdated, {
               deviceId: device.deviceId,
               count: out.length,

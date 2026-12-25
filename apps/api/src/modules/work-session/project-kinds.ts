@@ -40,11 +40,16 @@ import {
   type WorkProjectCreationDeps,
 } from "./projects-create";
 import type { WorkSessionStartFn } from "./proposals";
+import type { WorkSessionService } from "./service";
 import { isSessionCommand } from "./start";
 
 type Turn = typeof agentTurns.$inferSelect;
 type Input = AgentChannelWorkProjectCreate | AgentChannelWorkProjectUpdate;
-type Deps = WorkProjectCreationDeps & { core: Core; approvals: ApprovalService };
+type Deps = WorkProjectCreationDeps & {
+  core: Core;
+  approvals: ApprovalService;
+  service: Pick<WorkSessionService, "onAccessChanged">;
+};
 export interface ProjectToolService {
   targets(tx: Tx, userId: string): Promise<AgentChannelWorkProjectTargetsResponse>;
   propose(tx: Tx, turn: Turn, input: Input): Promise<AgentChannelWorkProjectResponse>;
@@ -83,7 +88,7 @@ async function prepare(
   input: Input,
 ): Promise<ProjectAction | Extract<AgentChannelWorkProjectResponse, { refused: string }>> {
   if ("action" in input) {
-    const details = await projectUpdateTarget(tx, deps.core, deps.perms, userId, input);
+    const details = await projectUpdateTarget(tx, deps.core, deps.service, deps.perms, userId, input);
     return details
       ? { kind: "work_project_update", action: input.action, ...details }
       : { refused: "not_allowed" };
@@ -266,7 +271,7 @@ function projectKind(deps: Deps, kind: "work_project.create" | "work_project.upd
             ? { action: action.action, folderProjectId: action.target.id }
             : { action: action.action, teamUnitId: action.target.id }),
         };
-        const applied = await projectUpdateTarget(tx, deps.core, deps.perms, userId, input, {
+        const applied = await projectUpdateTarget(tx, deps.core, deps.service, deps.perms, userId, input, {
           kind: "update",
           projectName: action.project.name,
           targetName: action.target.name,
@@ -344,7 +349,7 @@ export function registerWorkProjectKinds(deps: Deps): ProjectToolService {
  * newly-revoked right or an unavailable runtime leaves the project and the other granted teams intact. */
 export async function finishProjectProposal(
   tx: Tx,
-  deps: Pick<Deps, "core" | "perms">,
+  deps: Pick<Deps, "core" | "perms" | "service">,
   start: WorkSessionStartFn,
   creation: typeof workProjectCreations.$inferSelect,
   unitId: string,
@@ -368,6 +373,7 @@ export async function finishProjectProposal(
         projectUpdateTarget(
           sp,
           deps.core,
+          deps.service,
           deps.perms,
           creation.requestedBy,
           { action: "assign_team", projectUnitId: unitId, teamUnitId },

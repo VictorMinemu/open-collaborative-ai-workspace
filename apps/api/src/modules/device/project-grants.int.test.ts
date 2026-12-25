@@ -36,7 +36,7 @@ let deviceId = "";
 let device: FakeDevice;
 let deptId = "";
 let orgId = "";
-const folder = { secret: "", notes: "", other: "" };
+const folder = { secret: "", notes: "", other: "", kit: "", trip: "" };
 
 type Res = { status: number; body: Record<string, unknown> | null };
 async function ok(res: Promise<Res>, status = 200) {
@@ -71,6 +71,23 @@ const start = (as: TestClient, projectId: string, permissionMode = "default") =>
   });
 const status = async (id: string) =>
   (await su.query("select status from app.work_sessions where id = $1", [id])).rows[0]?.status as string;
+
+/** What Dee's computer says it holds: a folder missing from the list was taken off it. */
+const announce = async (names: string[]) => {
+  device.send({
+    type: "projects.sync",
+    projects: names.map((name) => ({ localId: name, name, gitRemote: null, defaultBranch: "main" })),
+  });
+  await device.next((f) => f.type === "projects.ack");
+};
+const consents = async (projectId: string) =>
+  (
+    await su.query("select 1 from app.work_host_grants where project_id = $1 and revoked_at is null", [
+      projectId,
+    ])
+  ).rowCount;
+const allow = (projectId: string) =>
+  grantWorkHost(stack, dee, { deviceId, projectId, runtime: "claude-code", maxMode: "default" });
 
 beforeAll(async () => {
   stack = await startTestStack();
@@ -109,16 +126,7 @@ beforeAll(async () => {
   const paired = await pairDevice(stack, dee, "Dee laptop");
   deviceId = paired.deviceId;
   device = await FakeDevice.connect(stack.baseUrl, paired.token, undefined, { host: "desktop" });
-  device.send({
-    type: "projects.sync",
-    projects: Object.keys(folder).map((name) => ({
-      localId: name,
-      name,
-      gitRemote: null,
-      defaultBranch: "main",
-    })),
-  });
-  await device.next((f) => f.type === "projects.ack");
+  await announce(Object.keys(folder));
   for (const row of (await su.query("select id, local_id from app.projects where device_id = $1", [deviceId]))
     .rows)
     folder[row.local_id as keyof typeof folder] = row.id;
@@ -276,12 +284,7 @@ describe("ADR-0127 sharing one folder", () => {
 
   it("joining a team project ends the folder's sharing and its standing consent", async () => {
     await ok(share(dee, folder.notes, "user", moId));
-    await grantWorkHost(stack, dee, {
-      deviceId,
-      projectId: folder.notes,
-      runtime: "claude-code",
-      maxMode: "default",
-    });
+    await allow(folder.notes);
     const { unitId } = await createTeamProject(stack, ann, {
       name: "Campaign",
       members: [{ userId: deeId, role: "lead" }],
@@ -292,14 +295,38 @@ describe("ADR-0127 sharing one folder", () => {
     expect(
       (await su.query("select 1 from app.project_grants where project_id = $1", [folder.notes])).rowCount,
     ).toBe(0);
-    expect(
-      (
-        await su.query("select 1 from app.work_host_grants where project_id = $1 and revoked_at is null", [
-          folder.notes,
-        ])
-      ).rowCount,
-    ).toBe(0);
+    expect(await consents(folder.notes)).toBe(0);
     expect(errorCode(await share(dee, folder.notes, "user", moId))).toBe("project_linked");
+  });
+
+  it("ends the owner's consent also when someone else links the folder, and stops who lost it", async () => {
+    await ok(share(dee, folder.kit, "user", moId));
+    await allow(folder.kit);
+    const id = await startSession(mo, device, folder.kit, { runtime: "claude-code" });
+    // Ann may use the computer, so she may bring a folder of it to a project she manages.
+    await ok(dee.request("PUT", `/api/v1/devices/${deviceId}/grants/user/${annId}`, { maxMode: "default" }));
+    const { unitId } = await createTeamProject(stack, ann, { name: "Launch", members: [], parentId: deptId });
+    await ok(ann.request("POST", `/api/v1/work-projects/${unitId}/repos`, { projectId: folder.kit }));
+    expect(await consents(folder.kit)).toBe(0);
+    expect(await has(mo, folder.kit)).toBe(false);
+    await settled(stack, orgId);
+    await eventually(async () => !["idle", "running", "provisioning"].includes(await status(id)));
+    await ok(dee.request("DELETE", `/api/v1/devices/${deviceId}/grants/user/${annId}`));
+  });
+
+  it("a folder taken off the computer is no longer shared, also when it comes back", async () => {
+    await ok(share(dee, folder.trip, "user", moId));
+    await allow(folder.trip);
+    const id = await startSession(mo, device, folder.trip, { runtime: "claude-code" });
+    await announce(Object.keys(folder).filter((name) => name !== "trip"));
+    expect(await has(mo, folder.trip)).toBe(false);
+    expect(await consents(folder.trip)).toBe(0);
+    await settled(stack, orgId);
+    await eventually(async () => !["idle", "running", "provisioning"].includes(await status(id)));
+    await announce(Object.keys(folder));
+    expect(await has(dee, folder.trip)).toBe(true);
+    expect(await has(mo, folder.trip)).toBe(false);
+    expect((await ok(dee.request("GET", grants(folder.trip)))).grants).toEqual([]);
   });
 
   it("every change is audited with ids only", async () => {

@@ -49,6 +49,53 @@ export async function loadFolderGrants(
   return out;
 }
 
+/**
+ * Ends the sharing of folders whose grants no longer decide: one that joined a team project (`linked`), or that its
+ * owner took off the device (`removed`; it comes back unshared). The owner said "start without asking me" to the people
+ * of the folder, so that consent ends with it. Returns whether anybody lost a grant; the caller then has the device's
+ * live sessions checked again, after its transaction commits.
+ */
+export async function endFolderSharing(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  folder: { projectId: string; deviceId: string },
+  reason: "linked" | "removed",
+): Promise<boolean> {
+  const { projectId, deviceId } = folder;
+  // Linked: the team project may well include them, so no revoked row may stay to refuse them there.
+  const ended =
+    reason === "linked"
+      ? await tx
+          .delete(projectGrants)
+          .where(eq(projectGrants.projectId, projectId))
+          .returning({ revokedAt: projectGrants.revokedAt })
+      : await tx
+          .update(projectGrants)
+          .set({ revokedAt: sql`now()` })
+          .where(and(eq(projectGrants.projectId, projectId), isNull(projectGrants.revokedAt)))
+          .returning({ revokedAt: projectGrants.revokedAt });
+  if (ended.length === 0) return false;
+  const { rows } = await tx.execute<{ id: string }>(
+    sql`select id from app.retire_folder_host_grants(${projectId}::uuid)`,
+  );
+  await core.audit.record(tx, {
+    action: "project.sharing_ended",
+    resourceType: "project",
+    resourceId: projectId,
+    deviceId,
+    metadata: { reason, grants: ended.length },
+  });
+  for (const { id } of rows)
+    await core.audit.record(tx, {
+      action: "work_host_grant.revoked",
+      resourceType: "work_host_grant",
+      resourceId: id,
+      deviceId,
+      metadata: { projectId },
+    });
+  return true;
+}
+
 export function registerProjectGrantRoutes(
   app: App,
   core: Core,
