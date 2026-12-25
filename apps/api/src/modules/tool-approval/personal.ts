@@ -6,7 +6,7 @@ import {
   type SetConnectorApproval,
 } from "@ocw/contracts";
 import { agents, connectorApprovalPreferences, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { personalMcpActions } from "../../lib/approval-actions";
 import { conflict, forbidden, notFound } from "../../lib/errors";
@@ -65,7 +65,7 @@ export async function personalRulesFor(
         eq(connectorApprovalPreferences.tool, mcpServerTools.openclawName),
       ),
     )
-    .where(inArray(mcpServerTools.openclawName, [...tools]));
+    .where(sql`${mcpServerTools.openclawName} = any(${sql.param([...tools])}::text[])`);
   const byName = new Map(catalog.map((r) => [r.tool, r]));
   for (const tool of tools) {
     const row = byName.get(tool);

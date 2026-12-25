@@ -346,28 +346,24 @@ export const BotCapabilityView = z.object({
 });
 export type BotCapabilityView = z.infer<typeof BotCapabilityView>;
 
-/**
- * Quick 261116-k3p: the most logical connector tools (`<connector>__<tool>`: per-member connectors and
- * organization-account servers, proxied by the API) one turn carries. They are reached through the one
- * `ocw_connector_call` and are never OpenClaw function tools, so they have their own bound, not the provider's 128
- * (`TURN_TOOLS_MAX`, which the API enforces on every other name of the turn).
- */
-export const TURN_CONNECTOR_TOOLS_MAX = 1000;
-
-/**
- * `PATCH /api/v1/agents/:id/capabilities`. `tools`, when present, REPLACES the bot's grant set. The 07.8 switches are
- * plain optionals here: a patch that does not name them never resets them to their default.
- */
-export const UpdateBotCapabilitiesRequest = BotCapabilities.partial().extend({
-  sandbox: z.boolean().optional(),
-  browser: z.boolean().optional(),
-  longTasks: z.boolean().optional(),
-  /**
-   * Quick 261116-k3p part 2: up to `TURN_CONNECTOR_TOOLS_MAX` grants (was 200), so every tool of a big connector can be
-   * on. In-cell tools stay limited per turn (`TURN_CATALOG_TOOLS_MAX`, the sheet warns); proxied tools are not.
-   */
-  tools: z.array(ToolGrant).max(TURN_CONNECTOR_TOOLS_MAX).optional(),
-});
+/** An edit to one source replaces only its own selection. The full-set form is
+ * retained for existing clients. Request bytes are bounded by the HTTP server. */
+export const UpdateBotCapabilitiesRequest = BotCapabilities.partial()
+  .extend({
+    sandbox: z.boolean().optional(),
+    browser: z.boolean().optional(),
+    longTasks: z.boolean().optional(),
+    tools: z.array(ToolGrant).optional(),
+    toolSelection: ToolGrant.pick({ sourceId: true, sourceKind: true })
+      .extend({
+        names: z.array(ToolGrant.shape.tool),
+      })
+      .optional(),
+  })
+  .refine((v) => v.tools === undefined || v.toolSelection === undefined, {
+    message: "Choose either a single source or the full grant set",
+    path: ["toolSelection"],
+  });
 export type UpdateBotCapabilitiesRequest = z.infer<typeof UpdateBotCapabilitiesRequest>;
 
 // ---------------------------------------------------------------- personal-bot governance (admins)
@@ -719,7 +715,11 @@ export const TurnContext = z.object({
   delegationVersion: z.number().int().positive().optional(),
   privateBotChat: z.boolean().optional(),
   connectorNotes: z.array(TurnConnectorNote).max(8).optional(),
-  tools: z.array(z.string()).max(TURN_TOOLS_MAX + TURN_CONNECTOR_TOOLS_MAX),
+  // Logical MCP names travel only as authorization metadata. The API counts
+  // native tools against the actual source set before constructing this turn.
+  tools: z
+    .array(z.string())
+    .refine((names) => names.filter((n) => !isConnectorLogicalTool(n)).length <= TURN_TOOLS_MAX),
   toolFlags: z.record(z.string(), TurnToolFlags),
   memory: z.array(MemoryItem).max(50),
   now: TurnNow.nullable(),

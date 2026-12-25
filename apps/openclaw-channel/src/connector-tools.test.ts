@@ -370,6 +370,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     await list.execute("tc-1", {
       connector: "m1a2b3c4d",
       query: "  expedientes ",
+      offset: 320,
       tool: "listar_expedientes",
     });
     expect(lists).toEqual([
@@ -378,17 +379,20 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
         agentId: BOT,
         connector: "m1a2b3c4d",
         query: "expedientes",
+        offset: 320,
         tool: "listar_expedientes",
       },
     ]);
     expect(text(await list.execute("tc-2", { tool: "listar_expedientes" }))).toMatch(/connector/i);
     expect(text(await list.execute("tc-3", { connector: "Acme" }))).toMatch(/connector/i);
     expect(text(await list.execute("tc-4", { query: "x".repeat(101) }))).toMatch(/query/i);
+    expect(text(await list.execute("tc-5", { offset: -1 }))).toMatch(/offset/i);
     expect(lists).toHaveLength(1);
   });
 
   it("a big connector's listing names its count, says it was cut, and how to get a tool's arguments", async () => {
     const big: AgentChannelConnectorListResponse = {
+      nextOffset: 32,
       connectors: [
         {
           connector: "m1a2b3c4d",
@@ -407,6 +411,7 @@ describe("ocw_connector_list and ocw_http_request (07.4 D-07, CONN-05)", () => {
     begin();
     const r = text(await tool("ocw_connector_list").execute("tc-1", {}));
     expect(r).toContain("ERP [m1a2b3c4d] — connected — 300 tools, 1 listed");
+    expect(r).toContain("offset 32");
     expect(r).toMatch(/query/);
     expect(r).toContain("  - listar_expedientes: Lista expedientes");
     expect(r).toContain("OUTLOOK_SEND_EMAIL, OUTLOOK_SEND_DRAFT");

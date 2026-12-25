@@ -8,7 +8,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { personalMcpActions } from "../../lib/approval-actions";
 import type { CatalogSource } from "./capabilities";
 
@@ -22,9 +22,23 @@ import type { CatalogSource } from "./capabilities";
  * are always side-effecting (its own read-only annotation is not believed, whatever a stored row says), and its own
  * titles and descriptions are not carried: the tool name only.
  */
-export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
+export async function loadCatalog(tx: Tx, { descriptions = true } = {}): Promise<CatalogSource[]> {
   const servers = await tx.select().from(mcpServers).orderBy(asc(mcpServers.name));
-  const serverTools = await tx.select().from(mcpServerTools).orderBy(asc(mcpServerTools.openclawName));
+  // Turn checks need only names and policy flags. Leave descriptions to the editor and schemas to tool lookup.
+  const serverTools = Map.groupBy(
+    await tx
+      .select({
+        serverId: mcpServerTools.serverId,
+        openclawName: mcpServerTools.openclawName,
+        title: descriptions ? mcpServerTools.title : sql<null>`null`,
+        description: descriptions ? mcpServerTools.description : sql<null>`null`,
+        readOnly: mcpServerTools.readOnly,
+        destructive: mcpServerTools.destructive,
+      })
+      .from(mcpServerTools)
+      .orderBy(asc(mcpServerTools.openclawName)),
+    (t) => t.serverId,
+  );
   const plugins = await tx
     .select()
     .from(cellPlugins)
@@ -46,15 +60,13 @@ export async function loadCatalog(tx: Tx): Promise<CatalogSource[]> {
       authMode: s.authMode,
       personalMcpActions: personalMcpActions(s),
       ...(isApiConnector(s.transport) ? { alwaysAskWrites: true } : {}),
-      tools: serverTools
-        .filter((t) => t.serverId === s.id)
-        .map((t) => ({
-          name: t.openclawName,
-          title: unreviewed ? null : t.title,
-          description: unreviewed ? null : t.description,
-          // MCP annotations: only a read-only, non-destructive tool of a reviewed server is free of side effects.
-          sideEffecting: unreviewed || !t.readOnly || t.destructive,
-        })),
+      tools: (serverTools.get(s.id) ?? []).map((t) => ({
+        name: t.openclawName,
+        title: unreviewed ? null : t.title,
+        description: unreviewed ? null : t.description,
+        // MCP annotations: only a read-only, non-destructive tool of a reviewed server is free of side effects.
+        sideEffecting: unreviewed || !t.readOnly || t.destructive,
+      })),
     });
   }
   for (const p of plugins) {
@@ -108,13 +120,18 @@ export async function replaceGrants(
   agentId: string,
   grants: readonly ToolGrant[],
   actorUserId: string | null,
+  source?: Pick<ToolGrant, "sourceKind" | "sourceId">,
 ): Promise<{ granted: string[]; revoked: string[] }> {
-  const current = await loadGrants(tx, agentId);
+  const current = (await loadGrants(tx, agentId)).filter(
+    (g) => !source || (g.sourceKind === source.sourceKind && g.sourceId === source.sourceId),
+  );
   const wanted = new Map(grants.map((g) => [key(g), g]));
   const have = new Map(current.map((g) => [key(g), g]));
   const added = [...wanted.values()].filter((g) => !have.has(key(g)));
   const removed = [...have.values()].filter((g) => !wanted.has(key(g)));
-  for (const g of removed) {
+  for (const group of Map.groupBy(removed, (g) => `${g.sourceKind}:${g.sourceId}`).values()) {
+    const g = group[0];
+    if (!g) continue;
     await tx
       .delete(botToolGrants)
       .where(
@@ -122,14 +139,15 @@ export async function replaceGrants(
           eq(botToolGrants.agentId, agentId),
           eq(botToolGrants.sourceKind, g.sourceKind),
           eq(botToolGrants.sourceId, g.sourceId),
-          eq(botToolGrants.toolName, g.tool),
+          sql`${botToolGrants.toolName} = any(${sql.param(group.map((t) => t.tool))}::text[])`,
         ),
       );
   }
-  if (added.length > 0) {
+  // Stay below the PostgreSQL bind parameter limit, in the same transaction.
+  for (let start = 0; start < added.length; start += 1000) {
     const { organizationId } = tenantOf(tx);
     await tx.insert(botToolGrants).values(
-      added.map((g) => ({
+      added.slice(start, start + 1000).map((g) => ({
         organizationId,
         agentId,
         sourceKind: g.sourceKind,

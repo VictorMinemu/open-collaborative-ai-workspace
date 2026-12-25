@@ -888,13 +888,14 @@ export async function replaceServerTools(
   // or a page.
   const unreviewed = row.registryName !== null;
   await tx.delete(mcpServerTools).where(eq(mcpServerTools.serverId, row.id));
-  if (tools.length > 0) {
+  // Keep one atomic replacement while bounding SQL parameters per insert.
+  for (let start = 0; start < tools.length; start += 1000) {
     await tx.insert(mcpServerTools).values(
-      tools.map((t, i) => ({
+      tools.slice(start, start + 1000).map((t, i) => ({
         organizationId,
         serverId: row.id,
         name: t.name,
-        openclawName: names[i] as string,
+        openclawName: names[start + i] as string,
         title: unreviewed ? null : (t.title ?? null),
         description: unreviewed ? null : (t.description ?? null),
         readOnly: unreviewed ? false : t.readOnly,
@@ -914,7 +915,7 @@ export async function replaceServerTools(
         and(
           eq(botToolGrants.sourceKind, "mcp"),
           eq(botToolGrants.sourceId, row.id),
-          inArray(botToolGrants.toolName, removedTools),
+          sql`${botToolGrants.toolName} = any(${sql.param(removedTools)}::text[])`,
         ),
       );
   }

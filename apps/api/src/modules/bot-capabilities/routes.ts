@@ -15,6 +15,7 @@ import {
   MemoryList,
   Ok,
   type Permission,
+  type ToolGrant,
   UpdateBotCapabilitiesRequest,
   UpdateBotPolicyRequest,
 } from "@ocw/contracts";
@@ -341,9 +342,19 @@ export function registerBotCapabilityRoutes(
         const row = await configurableBot(perms, req, tx, req.params.id, true);
         const policy = await loadPolicy(tx);
 
+        const selection = body.toolSelection;
+        const matches = (g: ToolGrant) =>
+          !selection || (g.sourceId === selection.sourceId && g.sourceKind === selection.sourceKind);
+        const tools = selection
+          ? [...new Set(selection.names)].map((tool) => ({
+              sourceKind: selection.sourceKind,
+              sourceId: selection.sourceId,
+              tool,
+            }))
+          : body.tools;
         // 07.19 code review WR-10: the organization's HR agent never gets an outside channel (hr-lock.ts).
         if (
-          (HR_LOCKED_SWITCHES.some((key) => body[key] === true) || (body.tools?.length ?? 0) > 0) &&
+          (HR_LOCKED_SWITCHES.some((key) => body[key] === true) || (tools?.length ?? 0) > 0) &&
           (await isOrganizationHrAgent(tx, row.id))
         ) {
           throw badRequest(
@@ -365,20 +376,28 @@ export function registerBotCapabilityRoutes(
           );
         }
         let edit: ReturnType<typeof editConnectedTools> | undefined;
-        if (body.tools) {
+        if (tools) {
           const catalog = await loadCatalog(tx);
           if (row.scope === "personal") {
             const explicit = await loadGrants(tx, row.id);
             const defaults = await connectedTools(tx, row, auth.userId, catalog, explicit);
-            edit = editConnectedTools(row, explicit, defaults.enabled, body.tools, defaults.available);
-          }
-          for (const g of body.tools) {
-            const known = catalog.find(
-              (s) =>
-                s.sourceKind === g.sourceKind &&
-                s.sourceId === g.sourceId &&
-                s.tools.some((t) => t.name === g.tool),
+            edit = editConnectedTools(
+              row,
+              explicit.filter(matches),
+              defaults.enabled.filter(matches),
+              tools,
+              defaults.available.filter(matches),
             );
+          }
+          const indexed = new Map(
+            catalog.map((source) => [
+              `${source.sourceKind}:${source.sourceId}`,
+              { source, names: new Set(source.tools.map((t) => t.name)) },
+            ]),
+          );
+          for (const g of tools) {
+            const entry = indexed.get(`${g.sourceKind}:${g.sourceId}`);
+            const known = entry?.names.has(g.tool) && entry.source;
             if (!known) throw badRequest(`Unknown tool ${g.tool}`, "unknown_tool");
             if (!allowedCatalogToolName(known, g.tool)) {
               throw badRequest(`The tool ${g.tool} can never be enabled on a bot`, "dangerous_tool");
@@ -407,8 +426,8 @@ export function registerBotCapabilityRoutes(
           if (updated) current = updated;
         }
         let toolChange: { granted: string[]; revoked: string[] } | null = null;
-        if (body.tools) {
-          toolChange = await replaceGrants(tx, row.id, edit?.grants ?? body.tools, auth.userId);
+        if (tools) {
+          toolChange = await replaceGrants(tx, row.id, edit?.grants ?? tools, auth.userId, selection);
           if (edit) {
             toolChange.revoked.push(...edit.removed);
             toolChange.granted.push(...edit.added);
