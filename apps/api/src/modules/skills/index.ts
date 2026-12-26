@@ -249,6 +249,17 @@ export function systemSkills(): Promise<SystemSkills> {
 
 export { type Catalog, type CatalogPack, type CatalogSkill, catalogSkills } from "./catalog";
 export {
+  type CatalogCandidate,
+  type CatalogCandidates,
+  findCatalogCandidates,
+  type RankableSkill,
+  type RankedPack,
+  type RankedSkill,
+  rankSkillCandidates,
+  type SkillRanking,
+  searchTokens,
+} from "./catalog-candidates";
+export {
   CATALOG_SYNC_SINGLETON_SECONDS,
   type CatalogSyncCounts,
   enqueueCatalogSync,
