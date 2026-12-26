@@ -796,19 +796,19 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 ### Built-in Skill Packs (SKP) — added 2026-12-25 by the owner
 
-- [ ] **SKP-01**: OCW ships a catalog in the build (`catalog/packs.json` and `catalog/skills/<name>/`), loaded by `catalogSkills()` on the system skills parser and validated at boot: 19 role packs, 108 original skills, and a lint (packs and skills cover each other, zero scanner findings including warnings, known `ocw_*` names only, real in-app paths, unique names that are not system names).
+- [x] **SKP-01**: OCW ships a catalog in the build (`catalog/packs.json` and `catalog/skills/<name>/`), loaded by `catalogSkills()` on the system skills parser and validated at boot: 19 role packs, 108 original skills, and a lint (packs and skills cover each other, zero scanner findings including warnings, known `ocw_*` names only, real in-app paths, unique names that are not system names).
 - [x] **SKP-02**: One migration: `skills.catalog_key` and `catalog_sha256`, owner NULL only for catalog rows, a per-organization unique catalog key, the scoped-name index limited to non-catalog rows, `skill_versions.origin` gains `catalog` with author NULL only there, owner-only `skill_suggestion_dismissals`, `message_cards_kind_check` gains `skill_suggestion`, the catalog-loses ranking and a cross-organization lister; the upgrade chain passes.
 - [x] **SKP-03**: The `skills.catalog_sync { organizationId }` job runs at API start and after setup: it creates rows, adds a version or returns to an earlier one when the build changes, archives removed skills, never unarchives an admin's archive, keeps the organization's own same-name skill, and writes one `skill.catalog_synced` audit only when something changed.
 - [x] **SKP-04**: Owner and author are NULL-safe everywhere; views show OCW as the publisher; the contracts are nullable.
 - [x] **SKP-05**: Every content write to a catalog skill answers 409 `skill_catalog_read_only`; install, uninstall, pin, channel, Required, archive and restore keep working.
-- [ ] **SKP-06**: Catalog versions are trusted (no taint), listable, pinnable by any reader and valid rollback targets; reads still count and are recorded.
-- [ ] **SKP-07**: Catalog skills come after the person's and the company's own skills in each listing tier and lose to any non-catalog skill of the same name, Required included ("Hidden by", "Replaced by your company's skill").
-- [ ] **SKP-08**: Packs API: list and read packs (with search), install and uninstall a pack in one transaction within the 50-install cap with an exact Undo, and require a pack for the company or a unit within the 15-Required cap; `skill.pack_installed` / `skill.pack_uninstalled` audits.
-- [ ] **SKP-09**: Web: Explore starts with a Packs group, a pack page at `/skills/packs/[packId]`, catalog skill pages with the OCW chip, no write actions and "Part of", verified on mobile (one column, sticky Install).
-- [ ] **SKP-10**: `ocw_skill_find` is offered only on a personal agent's turns for its owner who holds `skill.use`; the reserve grows 64 → 65 (catalog tools 63); the plugin mirrors it with parity tests; lexical search returns at most 5; 3 calls a turn, 1 card a turn, 10 cards a day.
-- [ ] **SKP-11**: The `skill_suggestion` platform card offers at most 3 items with Install, Install pack or Not now; only the asker decides; stale decisions answer 409; each reader sees a per-viewer view; Not now is remembered; posts, installs and dismissals are audited.
-- [ ] **SKP-12**: After the profile is saved, onboarding offers the matching pack(s) and Everyday work through one suggestion; `about-ocw` explains skills and packs; the turn listing carries the catalog hint line.
-- [ ] **SKP-13**: Records and proof: ADR-0128, the AGENTS.md row (at most 200 lines), PRD §60, STATUS, and the D-30 tests including the Playwright journey with mobile and desktop screenshots.
+- [x] **SKP-06**: Catalog versions are trusted (no taint), listable, pinnable by any reader and valid rollback targets; reads still count and are recorded.
+- [x] **SKP-07**: Catalog skills come after the person's and the company's own skills in each listing tier and lose to any non-catalog skill of the same name, Required included ("Hidden by", "Replaced by your company's skill").
+- [x] **SKP-08**: Packs API: list and read packs (with search), install and uninstall a pack in one transaction within the 50-install cap with an exact Undo, and require a pack for the company or a unit within the 15-Required cap; `skill.pack_installed` / `skill.pack_uninstalled` audits.
+- [x] **SKP-09**: Web: Explore starts with a Packs group, a pack page at `/skills/packs/[packId]`, catalog skill pages with the OCW chip, no write actions and "Part of", verified on mobile (one column, sticky Install).
+- [x] **SKP-10**: `ocw_skill_find` is offered only on a personal agent's turns for its owner who holds `skill.use`; the reserve grows 64 → 65 (catalog tools 63); the plugin mirrors it with parity tests; lexical search returns at most 5; 3 calls a turn, 1 card a turn, 10 cards a day.
+- [x] **SKP-11**: The `skill_suggestion` platform card offers at most 3 items with Install, Install pack or Not now; only the asker decides; stale decisions answer 409; each reader sees a per-viewer view; Not now is remembered; posts, installs and dismissals are audited.
+- [x] **SKP-12**: After the profile is saved, onboarding offers the matching pack(s) and Everyday work through one suggestion; `about-ocw` explains skills and packs; the turn listing carries the catalog hint line.
+- [x] **SKP-13**: Records and proof: ADR-0131 (planned as ADR-0128; 0128 was taken on `staging`), the AGENTS.md row (at most 200 lines), PRD §60, STATUS, and the D-30 tests including the Playwright journey with mobile and desktop screenshots.
 
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
@@ -1379,19 +1379,19 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CC-41 | Phase 07.44 | Complete | ADR-0115 |
 | CC-42 | Phase 07.44 | Complete | ADR-0115 |
 | CC-43 | Phase 07.44 | Complete | ADR-0115 |
-| SKP-01 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-02 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-03 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-04 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-05 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-06 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-07 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-08 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-09 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-10 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-11 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-12 | Phase 07.45 | Pending | ADR-0128 |
-| SKP-13 | Phase 07.45 | Pending | ADR-0128 |
+| SKP-01 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-02 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-03 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-04 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-05 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-06 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-07 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-08 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-09 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-10 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-11 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-12 | Phase 07.45 | Complete | ADR-0131 |
+| SKP-13 | Phase 07.45 | Complete | ADR-0131 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
