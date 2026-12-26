@@ -42,6 +42,8 @@ export interface EffectiveSkill {
   requiredUnitId: string | null;
   /** The skill that wins a same-name conflict over this one (D-20, "Hidden by"), else null. */
   hiddenBy: string | null;
+  /** A built-in catalog skill (07.45 D-05, `catalog_key` set): it lists after own skills and loses to them (D-16, D-17). */
+  catalog: boolean;
 }
 
 /** The target of a mandatory rule whose impact is counted (`app.skill_rule_impact`). */
@@ -72,6 +74,7 @@ type EffectiveRow = {
   name: string;
   title: string;
   description: string;
+  catalog: boolean;
 };
 
 /**
@@ -84,7 +87,8 @@ async function effective(tx: Tx, source: SQL): Promise<EffectiveSkill[]> {
     select e.skill_id, e.version_id, e.reason, e.mandatory, e.required_unit_id, e.hidden_by,
            coalesce(v.frontmatter->>'name', s.name) as name,
            s.title,
-           coalesce(v.frontmatter->>'description', s.description, '') as description
+           coalesce(v.frontmatter->>'description', s.description, '') as description,
+           s.catalog_key is not null as catalog
       from ${source} e
       join app.skills s on s.id = e.skill_id
       join app.skill_versions v on v.id = e.version_id and v.skill_id = e.skill_id
@@ -101,6 +105,7 @@ async function effective(tx: Tx, source: SQL): Promise<EffectiveSkill[]> {
       mandatory: r.mandatory,
       requiredUnitId: r.required_unit_id,
       hiddenBy: r.hidden_by,
+      catalog: r.catalog === true,
     }));
 }
 

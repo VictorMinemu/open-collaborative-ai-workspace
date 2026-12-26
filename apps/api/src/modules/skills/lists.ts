@@ -315,7 +315,9 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
   }
   const winner = eff?.hiddenBy ? f.effective.get(eff.hiddenBy) : undefined;
   if (winner) {
-    const reason = HIDDEN_REASON[winner.reason];
+    // 07.45 (D-17): a catalog row hidden by a non-catalog winner is "replaced by your (company's) own skill".
+    const reason: SkillHiddenReason =
+      b.catalogKey !== null && !winner.catalog ? "replaced_by_own" : HIDDEN_REASON[winner.reason];
     // "required by Sales" (UI-SPEC § 1.4): the unit whose rule requires the winner, when the viewer's facts name it.
     const unitName =
       reason === "required_unit" && winner.requiredUnitId
@@ -634,7 +636,13 @@ async function planGroups(
   }
 
   if (tab === "company") {
-    const rows = await readableSkills(tx, viewer, sql`s.state = 'active' and s.scope = 'org'`, q);
+    // 07.45 (D-18): catalog rows are listed through Packs and pack pages, never here.
+    const rows = await readableSkills(
+      tx,
+      viewer,
+      sql`s.state = 'active' and s.scope = 'org' and s.catalog_key is null`,
+      q,
+    );
     return [
       {
         key: "company",
@@ -644,12 +652,14 @@ async function planGroups(
     ];
   }
 
-  // Explore: readable, active, not effective for her and not installed by her, not her own personal skills.
+  // Explore: readable, active, not effective for her and not installed by her, not her own personal skills. 07.45
+  // (D-18): catalog rows are listed through the Packs group and pack pages, never in these groups.
   const taken = new Set([...f.effective.keys(), ...f.installs.keys()]);
   const rows = await readableSkills(
     tx,
     viewer,
-    sql`s.state = 'active' and not (s.scope = 'personal' and a.access in ('owner', 'editor'))
+    sql`s.state = 'active' and s.catalog_key is null
+        and not (s.scope = 'personal' and a.access in ('owner', 'editor'))
         and not (s.id = any(${uuidArray(taken)}))`,
     q,
   );

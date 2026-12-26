@@ -2814,7 +2814,8 @@ CREATE POLICY skill_import_files_owner_restrict ON app.skill_import_files AS RES
 -- version is the install's pin, else its channel's pointer (candidate falls back to stable); no version, no row. One row
 -- per skill (its strongest install), at most 15 mandatory skills (the oldest rules first, D-08), then per name: mandatory
 -- beats installed, a deeper unit beats a shallower one and the company, then the newer install; the losers are answered
--- with `hidden_by` = the winner. Not granted to the app role: only the two wrappers call it.
+-- with `hidden_by` = the winner. Not granted to the app role: only the two wrappers call it. Phase 07.45 replaces it in
+-- the guarded "07.45 Built-in skill packs" block at the end of this file (catalog-loses first, D-34).
 CREATE OR REPLACE FUNCTION app.skill_effective_rows(p_user uuid, p_agent uuid, p_project_unit uuid)
 RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12654,5 +12655,134 @@ BEGIN
   $fn$;
   REVOKE ALL ON FUNCTION app.skill_catalog_orgs(uuid, integer) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.skill_catalog_orgs(uuid, integer) TO ocw_app;
+
+  -- 07.45-07 (D-17, D-34; T-07.45-07-02, -03): the 07.27 resolver above, with one more rule. A catalog row
+  -- (`catalog_key` set) loses to any non-catalog skill of the same name, Required or not: `is_catalog` is the first
+  -- ranking key, before `mandatory`. A Required catalog row outranked that way takes none of the 15 Required places; it
+  -- is still answered (with `hidden_by`) while its winner is, so the person sees what replaced it, and dropped with its
+  -- winner when the cap drops that one (it never takes the place its winner lost). Everything else is unchanged: the same
+  -- candidates, versions, one row per skill, the oldest rules first, then mandatory, depth, the newer install. Same
+  -- signature, so the wrappers and grants stand.
+  CREATE OR REPLACE FUNCTION app.skill_effective_rows(p_user uuid, p_agent uuid, p_project_unit uuid)
+  RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    WITH org AS (SELECT nullif(current_setting('app.organization_id', true), '')::uuid AS id),
+    subj AS (
+      SELECT org.id AS org FROM org
+       WHERE (p_agent IS NULL
+              AND EXISTS (SELECT 1 FROM app.org_members om
+                           WHERE om.organization_id = org.id AND om.user_id = p_user AND om.deactivated_at IS NULL))
+          OR (p_agent IS NOT NULL
+              AND EXISTS (SELECT 1 FROM app.agents a
+                           WHERE a.organization_id = org.id AND a.id = p_agent AND a.scope = 'team'
+                             AND a.deleted_at IS NULL))
+    ),
+    covered AS (
+      SELECT x.unit_id FROM subj
+      JOIN app.unit_memberships um ON p_agent IS NULL AND um.organization_id = subj.org AND um.user_id = p_user
+      JOIN app.org_units ou ON ou.organization_id = um.organization_id AND ou.id = um.unit_id AND ou.kind <> 'project'
+      CROSS JOIN LATERAL unnest(ou.path) AS x(unit_id)
+      UNION
+      SELECT x.unit_id FROM subj
+      JOIN app.agents a ON p_agent IS NOT NULL AND a.organization_id = subj.org AND a.id = p_agent
+      JOIN app.org_units ou ON ou.organization_id = a.organization_id AND ou.id = a.unit_id
+      CROSS JOIN LATERAL unnest(ou.path) AS x(unit_id)
+    ),
+    cand AS (
+      SELECT i.id AS install_id, i.skill_id, i.subject, i.subject_id, i.channel, i.pinned_version_id, i.mandatory,
+             i.created_at
+      FROM subj JOIN app.skill_installs i ON i.organization_id = subj.org
+      WHERE i.subject = 'org'
+         OR (i.subject = 'unit' AND i.subject_id IN (SELECT c.unit_id FROM covered c))
+         OR (i.subject = 'project' AND p_agent IS NULL AND i.subject_id = p_project_unit)
+         OR (i.subject = 'user' AND p_agent IS NULL AND i.subject_id = p_user)
+         OR (i.subject = 'agent' AND i.subject_id = p_agent)
+    ),
+    resolved AS (
+      SELECT c.install_id, c.skill_id, c.mandatory, c.created_at, s.name, v.id AS vid,
+             s.catalog_key IS NOT NULL AS is_catalog,
+             CASE c.subject WHEN 'org' THEN 'mandatory_org' WHEN 'unit' THEN 'mandatory_unit'
+                            WHEN 'project' THEN 'mandatory_project' ELSE 'installed' END AS why,
+             CASE WHEN c.subject IN ('unit', 'project') THEN c.subject_id END AS unit_id,
+             coalesce((SELECT cardinality(ou.path) FROM app.org_units ou
+                        WHERE c.subject IN ('unit', 'project')
+                          AND ou.organization_id = s.organization_id AND ou.id = c.subject_id
+                          AND (c.subject = 'unit') = (ou.kind <> 'project')), 0) AS depth
+      FROM cand c
+      JOIN app.skills s ON s.organization_id = (SELECT subj.org FROM subj) AND s.id = c.skill_id AND s.state = 'active'
+      JOIN app.skill_versions v ON v.organization_id = s.organization_id AND v.skill_id = s.id
+       AND v.id = CASE WHEN c.pinned_version_id IS NOT NULL THEN c.pinned_version_id
+                       WHEN c.channel = 'candidate' THEN coalesce(s.candidate_version_id, s.stable_version_id)
+                       ELSE s.stable_version_id END
+      WHERE CASE WHEN c.subject = 'user' THEN app.skill_access(s.id, p_user) IS NOT NULL
+                 ELSE s.scope <> 'personal' END
+    ),
+    per_skill AS (
+      SELECT DISTINCT ON (r.skill_id) r.* FROM resolved r
+      ORDER BY r.skill_id, r.mandatory DESC, r.depth DESC, r.created_at DESC, r.install_id DESC
+    ),
+    -- Catalog rows a same-name non-catalog row outranks whatever the cap does to them.
+    outranked AS (
+      SELECT p.install_id FROM per_skill p
+       WHERE p.is_catalog
+         AND EXISTS (SELECT 1 FROM per_skill o WHERE o.name = p.name AND NOT o.is_catalog)
+    ),
+    counted AS (
+      SELECT p.* FROM per_skill p
+      WHERE p.install_id NOT IN (SELECT x.install_id FROM outranked x)
+        AND (NOT p.mandatory
+             OR p.install_id IN (SELECT m.install_id FROM per_skill m
+                                  WHERE m.mandatory AND m.install_id NOT IN (SELECT x.install_id FROM outranked x)
+                                  ORDER BY m.created_at, m.install_id LIMIT 15))
+    ),
+    capped AS (
+      SELECT k.* FROM counted k
+      UNION ALL
+      SELECT p.* FROM per_skill p
+       WHERE p.is_catalog
+         AND p.install_id IN (SELECT x.install_id FROM outranked x)
+         AND EXISTS (SELECT 1 FROM counted k WHERE k.name = p.name AND NOT k.is_catalog)
+    ),
+    ranked AS (
+      SELECT c.*, first_value(c.skill_id) OVER w AS winner, row_number() OVER w AS rk
+      FROM capped c
+      WINDOW w AS (PARTITION BY c.name
+                   ORDER BY c.is_catalog ASC, c.mandatory DESC, c.depth DESC, c.created_at DESC, c.skill_id DESC)
+    )
+    SELECT r.skill_id, r.vid, r.why, r.mandatory, r.unit_id, CASE WHEN r.rk > 1 THEN r.winner END
+    FROM ranked r
+  $fn$;
+  REVOKE ALL ON FUNCTION app.skill_effective_rows(uuid, uuid, uuid) FROM PUBLIC;
+
+  -- 07.45-07 (defence in depth, the 07.45-05 security follow-up; T-07.45-07-01): a version's origin and its skill's
+  -- catalog row agree. A skill with `catalog_key` set takes only `catalog` versions (the catalog sync's
+  -- `insertCatalogVersion`), and a `catalog` version goes only on such a skill, whoever writes and whatever the API
+  -- checked first. SECURITY DEFINER so the check reads the parent row under any caller's RLS. An AFTER trigger, so the
+  -- table's own checks (`skill_versions_catalog_author_check`) answer first for a row they already refuse.
+  CREATE OR REPLACE FUNCTION app.skill_versions_catalog_origin()
+  RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_catalog boolean;
+  BEGIN
+    SELECT s.catalog_key IS NOT NULL INTO v_catalog
+      FROM app.skills s
+     WHERE s.organization_id = NEW.organization_id AND s.id = NEW.skill_id;
+    -- No parent row: the foreign key answers.
+    IF v_catalog IS NULL THEN RETURN NULL; END IF;
+    IF v_catalog AND NEW.origin IS DISTINCT FROM 'catalog' THEN
+      RAISE EXCEPTION 'skill_versions_catalog_origin: a catalog skill takes only catalog versions'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT v_catalog AND NEW.origin = 'catalog' THEN
+      RAISE EXCEPTION 'skill_versions_catalog_origin: a catalog version needs a catalog skill'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.skill_versions_catalog_origin() FROM PUBLIC;
+  DROP TRIGGER IF EXISTS skill_versions_catalog_origin ON app.skill_versions;
+  CREATE TRIGGER skill_versions_catalog_origin AFTER INSERT OR UPDATE OF origin, skill_id ON app.skill_versions
+    FOR EACH ROW EXECUTE FUNCTION app.skill_versions_catalog_origin();
 END
 $skill_packs$;

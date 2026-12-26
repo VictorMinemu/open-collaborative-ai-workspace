@@ -4378,13 +4378,15 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           ).rows[0];
         expect(await rls()).toEqual(expected);
         expect(await extras()).toEqual({
-          triggers: ["skill_files_immutable", "skill_versions_immutable"],
+          // 07.45-07: the catalog origin trigger (defence in depth) comes with HEAD's post-migrate.
+          triggers: ["skill_files_immutable", "skill_versions_catalog_origin", "skill_versions_immutable"],
           functions: 10,
         });
         await c.query(readFileSync(POST_MIGRATE, "utf8"));
         expect(await rls()).toEqual(expected);
         expect(await extras()).toEqual({
-          triggers: ["skill_files_immutable", "skill_versions_immutable"],
+          // 07.45-07: the catalog origin trigger (defence in depth) comes with HEAD's post-migrate.
+          triggers: ["skill_files_immutable", "skill_versions_catalog_origin", "skill_versions_immutable"],
           functions: 10,
         });
         expect(await state()).toEqual(now);
