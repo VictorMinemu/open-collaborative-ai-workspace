@@ -2176,6 +2176,8 @@ export const projects = appSchema.table(
     createdAt: createdAt(),
     /** Set when the device stops announcing the project; sessions keep their history. */
     removedAt: ts("removed_at"),
+    /** ADR-0132: its owner removed it from OCW. Never cleared: a device that still announces it is told to forget it. */
+    forgottenAt: ts("forgotten_at"),
   },
   (t) => [
     check(

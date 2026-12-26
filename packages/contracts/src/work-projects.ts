@@ -175,6 +175,10 @@ export type PersonalRepo = z.infer<typeof PersonalRepo>;
  */
 export const WorkProjectIndex = z.object({
   teamProjects: z.array(WorkProjectSummary),
+  /** ADR-0132: archived projects the caller may restore or delete (`work_project.manage`). Absent = an older API. */
+  archivedProjects: z
+    .array(z.object({ id: Id, name: UnitName, trail: Trail, archivedAt: z.iso.datetime() }))
+    .optional(),
   personalRepos: z.array(PersonalRepo),
   viewerCan: z.object({ create: z.boolean() }),
 });
@@ -242,6 +246,8 @@ export const WorkProjectDetail = z.object({
     open: z.boolean().optional(),
     /** 07.22 (D-17): may archive or restore the project (`work_project.manage` on it). Absent = an older API. */
     archive: z.boolean().optional(),
+    /** ADR-0132: may delete the project (`work_project.manage` on it). Absent = an older API. */
+    delete: z.boolean().optional(),
   }),
   /**
    * 07.13.1.1 (D-08, PD-16): the project's session naming rule, added after the organization's. Shown to everyone who

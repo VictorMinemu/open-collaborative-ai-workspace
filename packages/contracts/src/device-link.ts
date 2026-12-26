@@ -1572,6 +1572,11 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("projects.ack"),
     projects: z.array(z.object({ localId: z.string(), projectId: z.uuid() })),
+    /**
+     * ADR-0132: folders their owner removed from OCW. The daemon drops them from its list and touches none of their
+     * files. Repeated after every sync that still names one; an older daemon ignores it.
+     */
+    forget: z.array(z.string()).optional(),
   }),
   z.object({ type: z.literal("error"), code: z.string(), message: z.string() }),
   RuntimeConfigFrame,
