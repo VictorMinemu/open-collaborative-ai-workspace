@@ -74,7 +74,12 @@ describe("a catalog skill is published by OCW (07.45-04)", () => {
     const d = await detail(s.ana, meetingId);
     expect(d.owner).toBeNull();
     expect(d.scope).toEqual({ kind: "ocw" });
-    expect(d.catalog).toEqual({ packs: [{ id: "everyday-work", title: "Everyday work" }] });
+    expect(d.catalog).toEqual({
+      packs: [
+        { id: "everyday-work", title: "Everyday work" },
+        { id: "executive-assistant-office", title: "Executive assistant & office" },
+      ],
+    });
     expect(d.acts).toMatchObject({
       share: false,
       publish: false,
