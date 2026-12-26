@@ -189,6 +189,7 @@ Recent decisions affecting current work:
 | 261225-cef | New project can use a folder I already have, from the desktop picker or by browsing my computer from the web (ADR-0128) | 2026-12-25 | #181 | [261225-cef-choose-existing-folder](./quick/261225-cef-choose-existing-folder/) |
 | 261225-nfi | Compact short fields in mail previews and tool cards and show the MCP logo | 2026-12-25 | f6be8477b | [261225-nfi-compact-short-fields-in-chat-widgets](./quick/261225-nfi-compact-short-fields-in-chat-widgets/) |
 | 261226-prd | New project starts as Personal, and a project or personal folder can be deleted and added again (ADR-0132) | 2026-12-26 | #186 | [261226-prd-personal-default-delete-project](./quick/261226-prd-personal-default-delete-project/) |
+| 261226-cgc | Claude Code and Codex start in Git folders on a Mac: the checkout guard accepts root children and children that end at once (ADR-0133) | 2026-12-26 | PRNUM | [261226-cgc-checkout-guard-child-processes](./quick/261226-cgc-checkout-guard-child-processes/) |
 
 ### Roadmap Evolution
 

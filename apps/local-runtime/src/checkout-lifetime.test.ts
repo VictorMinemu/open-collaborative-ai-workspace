@@ -286,6 +286,75 @@ it("requires the live checkout, instance and current path before adapter exec", 
   }
 });
 
+/** Runs `script` as the adapter of an armed checkout and resolves once its launcher is gone. */
+async function runAdapter(script: string) {
+  const lease = await reserveCheckout(project);
+  const lost = vi.fn();
+  await lease.arm(lost, { sessionId: "writer", instance: Symbol(), current: () => true });
+  const child = lease.spawn({
+    command: "/bin/sh",
+    args: ["-c", script],
+    cwd: project,
+    env: { HOME: project, PATH: "/usr/bin:/bin" },
+  });
+  child.stdin.end();
+  child.stdout.resume();
+  child.stderr.resume();
+  const exit = once(child, "exit");
+  return { lease, lost, exit };
+}
+
+// Claude Code and Codex both do this in every session. On macOS `ps` and `top` are setuid root, and Node starts them as such at once. `top` stays alive long enough to be watched.
+const readsProcesses = `
+const {spawnSync}=require("node:child_process");
+for(let i=0;i<40;i++) if(spawnSync("/bin/ps",["-ax"]).status!==0)process.exit(9);
+if(process.platform==="darwin" && spawnSync("/usr/bin/top",["-l","2","-s","1","-n","1"]).status!==0)process.exit(9);
+`;
+it.each([
+  ["children that belong to root", `'${process.execPath}' -e '${readsProcesses}' || exit 9`],
+  [
+    "children that end at once",
+    "i=0; while [ $i -lt 60 ]; do /bin/echo & /bin/echo & (/bin/echo &) ; i=$((i+1)); done; wait",
+  ],
+])(
+  "keeps the adapter running with %s",
+  async (_name, script) => {
+    const { lease, lost, exit } = await runAdapter(`${script}; echo done > finished; exit 7`);
+    try {
+      expect(await exit).toEqual([7, null]);
+      expect(existsSync(join(project, "finished"))).toBe(true);
+      expect(lost).not.toHaveBeenCalled();
+    } finally {
+      await lease.release();
+    }
+    await takeOver();
+  },
+  20000,
+);
+
+it("still waits for a writer left behind by a child that ended at once", async () => {
+  // Each launcher forks the writer and ends in the same breath, so the writer has no parent to be found by.
+  const writer = "while [ ! -f allow-exit ]; do /bin/sleep 0.05; done; echo last-write >> history";
+  const { lease, exit } = await runAdapter(
+    `set -m; i=0; while [ $i -lt 20 ]; do (/bin/sh -c '${writer}' >/dev/null 2>&1 </dev/null &); i=$((i+1)); done; echo launched > history; exit 0`,
+  );
+  try {
+    await historyIncludes("launched");
+    await new Promise((r) => setTimeout(r, 500));
+    await lease.release();
+    await expect(reserveCheckout(project)).rejects.toThrow("checkout_busy");
+    writeFileSync(join(project, "allow-exit"), "");
+    expect(await exit).toEqual([0, null]);
+    await takeOver();
+    const lines = readFileSync(join(project, "history"), "utf8").trim().split("\n");
+    expect(lines.filter((l) => l === "last-write")).toHaveLength(20);
+    expect(lines.at(-1)).toBe("successor");
+  } finally {
+    writeFileSync(join(project, "allow-exit"), "");
+    await lease.release();
+  }
+}, 20000);
+
 // Use known, freshly generated record names only. The cleanup below never
 // scans the user's checkout namespace or deletes another lease.
 async function rawOwner() {
@@ -334,7 +403,7 @@ async function rawOwner() {
 // registration has no marker. Its watched process handle must still block
 // release, and an unaccounted fork must never count as proof of exit.
 if (process.platform === "darwin") {
-  it("refuses an occupied marker, a missing inheritance and an unobserved fork", () => {
+  it("refuses an occupied marker and a missing inheritance, and never takes an unseen fork for an exit", () => {
     const fixture = join(project, "monitor");
     const source = `
 #define OCW_CHECKOUT_BUILD "synthetic-monitor-test"
@@ -368,7 +437,8 @@ int main(void) {
   if (!prepare_monitor()) return 7;
   if (begin_monitor(child) || marker_held() != 0) return 8;
   if (watch_process(child, getpid()) != 1 || active_count != 1) return 9;
-  if (quiescent(child) || follow_fork(&watches[0])) return 10;
+  // A fork whose child is already gone is normal. It never makes the live writer look finished.
+  if (quiescent(child) || !follow_fork(child) || active_count != 1 || quiescent(child)) return 10;
   // A matching pid with another start time is never the same process.
   watches[0].sec++;
   if (watch_process(child, getpid()) || active_count != 1) return 13;
