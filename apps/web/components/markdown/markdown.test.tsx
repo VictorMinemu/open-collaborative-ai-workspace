@@ -458,6 +458,7 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
       "teams",
       "bots",
       "search",
+      "skills",
     ]);
   });
 
@@ -471,6 +472,8 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     ["teams", "/teams"],
     ["bots", "/bots/automations?edit=x"],
     ["search", "/search?q=x"],
+    ["skills", "/skills"],
+    ["skills", "/skills/packs/everyday-work"],
   ];
   for (const [segment, href] of CASES) {
     it(`a root-relative link whose first segment is ${segment} renders as a same-tab in-app link without target=_blank`, () => {
@@ -500,6 +503,12 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     expect(html).not.toMatch(/<a[^>]*data-in-app[^>]*>evil</);
   });
 
+  it("//skills and /\\skills never render as in-app links", () => {
+    const html = render("[a](//skills) [b](/\\skills) [c](/skillsx)");
+    expectSafe(html);
+    expect(html).not.toContain("data-in-app");
+  });
+
   it("/agentx/y and /Agent/y are not in-app", () => {
     const html = render("[a](/agentx/y) [b](/Agent/y)");
     for (const label of ["a", "b"]) {
@@ -524,6 +533,10 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     expect(inAppHref("/agentx")).toBeNull();
     expect(inAppHref("/Agent")).toBeNull();
     expect(inAppHref("https://ocw.example/agent")).toBeNull();
+    expect(inAppHref("/skills/packs/everyday-work")).toBe("/skills/packs/everyday-work");
+    expect(inAppHref("//skills")).toBeNull();
+    expect(inAppHref("/\\skills")).toBeNull();
+    expect(inAppHref("/skillsx")).toBeNull();
   });
 });
 
@@ -569,5 +582,49 @@ describe("Markdown: document heading level (07.2 WINDOWS 154)", () => {
 
   it("the chat variant ignores headingLevel", () => {
     expect(render(DOC, { variant: "chat", headingLevel: 2 })).toEqual(render(DOC, { variant: "chat" }));
+  });
+});
+
+describe("task lists (axe `label`)", () => {
+  const LIST = "- [ ] Agree the **owner**\n- [x] Send [notes](https://example.com/n)\n  - [ ] Nested step\n";
+
+  /** Every `<input>` tag in the markup. */
+  function inputs(html: string): string[] {
+    return [...html.matchAll(/<input\b[^>]*>/g)].map((m) => m[0]);
+  }
+
+  for (const variant of ["chat", "document"] as const) {
+    it(`${variant}: each checkbox is named by its item's own text, disabled, with its checked state`, () => {
+      const found = inputs(render(LIST, { variant }));
+      expect(found).toHaveLength(3);
+      const [open, done, nested] = found as [string, string, string];
+      expect(open).toContain('aria-label="Agree the owner"');
+      expect(done).toContain('aria-label="Send notes"');
+      expect(nested).toContain('aria-label="Nested step"');
+      for (const input of found) {
+        expect(input).toContain('type="checkbox"');
+        expect(input).toMatch(/\sdisabled=""/);
+      }
+      expect(open).not.toMatch(/\schecked=""/);
+      expect(done).toMatch(/\schecked=""/);
+      expect(nested).not.toMatch(/\schecked=""/);
+    });
+  }
+
+  it("with a relative-link resolver (skill Overview) the checkboxes are named too", () => {
+    const found = inputs(
+      render("- [ ] See [ref](references/a.md)\n", { variant: "document", resolveRelative: () => null }),
+    );
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain('aria-label="See ref"');
+  });
+
+  it("a loose list (items as paragraphs) is named too, and a plain list keeps no input", () => {
+    const found = inputs(render("- [ ] a\n\n- [x] b\n", { variant: "document" }));
+    expect(found).toHaveLength(2);
+    expect(found[0]).toContain('aria-label="a"');
+    expect(found[1]).toContain('aria-label="b"');
+    expect(found[1]).toMatch(/\schecked=""/);
+    expect(inputs(render("- one\n- two\n"))).toHaveLength(0);
   });
 });

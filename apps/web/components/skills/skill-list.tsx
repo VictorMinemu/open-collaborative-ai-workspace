@@ -61,6 +61,7 @@ export function SkillList({
   empty,
   viewerId,
   rowActions,
+  lead,
 }: {
   groups: readonly SkillListGroupProps[];
   query: string;
@@ -74,6 +75,11 @@ export function SkillList({
   empty: ReactNode;
   viewerId: string;
   rowActions: SkillRowActions;
+  /**
+   * 07.45 D-18: what the tab shows before its groups, under the search (Explore's Packs group), with how many packs
+   * and skills it lists so the count says them too. It shows once the list is ready.
+   */
+  lead?: { node: ReactNode; skills: number; packs: number };
 }) {
   const q = query.trim();
   const filtered = groups.map((g) => {
@@ -81,6 +87,14 @@ export function SkillList({
     return { ...g, rows: g.id === "in_use" ? orderInUse(rows) : rows };
   });
   const shown = filtered.reduce((n, g) => n + g.rows.length, 0);
+  const counted = shown + (lead?.skills ?? 0);
+  const packs = lead?.packs ?? 0;
+  const countWords =
+    counted === 0 && packs === 0
+      ? SKILLS_COPY.noMatch(q)
+      : [counted > 0 ? SKILLS_COPY.count(counted) : null, packs > 0 ? packsWords(packs) : null]
+          .filter(Boolean)
+          .join(" · ");
 
   if (state === "error") {
     return <ServerUnreachable title={SKILLS_COPY.loadError} onRetry={onRetry} retrying={retrying} />;
@@ -132,13 +146,16 @@ export function SkillList({
           <MoreMenu onExport={onExport} />
         </div>
         <p role="status" className="mt-1.5 text-muted-foreground text-xs empty:mt-0">
-          {q && state === "ready" ? (shown === 0 ? SKILLS_COPY.noMatch(q) : SKILLS_COPY.count(shown)) : null}
+          {q && state === "ready" ? countWords : null}
         </p>
       </div>
+      {state === "ready" ? lead?.node : null}
       {body}
     </>
   );
 }
+
+const packsWords = (n: number) => (n === 1 ? "1 pack" : `${n.toLocaleString("en-US")} packs`);
 
 /** ⋯ with one item, Export skills… (a dropdown; a bottom sheet below 640). */
 function MoreMenu({ onExport }: { onExport: () => void }) {

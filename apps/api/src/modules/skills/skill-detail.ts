@@ -3,6 +3,7 @@ import {
   isSkillPath,
   parseSkillFrontmatter,
   prepareSkillVersion,
+  SKILL_PACKS_PER_SKILL_MAX,
   SKILL_VERSION_LABELS,
   type SkillAccessView,
   type SkillDetailView,
@@ -34,6 +35,7 @@ import {
   unitResource,
   workProjectResource,
 } from "../organization";
+import { catalogSkills } from "./catalog";
 import { KNOWN_OCW_TOOLS } from "./drafts";
 import { loadSkillVersionFiles, textPage } from "./files";
 import {
@@ -94,7 +96,7 @@ type VersionDb = {
   semver: string;
   changelog: string | null;
   origin: string;
-  author_user_id: string;
+  author_user_id: string | null;
   author_name: string | null;
   author_agent_id: string | null;
   agent_name: string | null;
@@ -391,6 +393,9 @@ export async function skillDetail(
 
   const personal = base.scope === "personal";
   const owner = base.access === "owner";
+  // A catalog skill (07.45 D-20) is read-only content published by OCW: no Share, Publish or Delete; Required and
+  // Archive stay with its maintainers under today's rules.
+  const catalog = base.catalogKey !== null;
   let othersInstall = false;
   if (personal && owner) {
     // What `DELETE /skills/:id` refuses with `skill_shared_with_others` (lifecycle.ts `skillHeldByOthers`): a share,
@@ -404,11 +409,11 @@ export async function skillDetail(
     othersInstall = others.rows.length > 0;
   }
   const acts: SkillDetailView["acts"] = {
-    share: personal && maintainer,
-    publish: personal && maintainer,
+    share: !catalog && personal && maintainer,
+    publish: !catalog && personal && maintainer,
     enforce: !personal && maintainer,
     archive: maintainer,
-    delete: personal && owner && !othersInstall,
+    delete: !catalog && personal && owner && !othersInstall,
   };
   if (maintainer && !acts.delete) acts.deleteReason = personal && owner ? "installed_by_others" : "scoped";
 
@@ -421,7 +426,7 @@ export async function skillDetail(
       STORE_SKILL_LIMITS.descriptionMax,
     ),
     scope: scopeOf(base),
-    owner: { id: base.ownerUserId, name: personName(extra.owner_name) },
+    owner: base.ownerUserId ? { id: base.ownerUserId, name: personName(extra.owner_name) } : null,
     viewer,
     stable: stable ? refOf(stable) : null,
     candidate: candidate ? refOf(candidate) : null,
@@ -435,6 +440,16 @@ export async function skillDetail(
     tabs,
     acts,
   };
+
+  if (base.catalogKey !== null) {
+    const loaded = await catalogSkills();
+    view.catalog = {
+      packs: loaded
+        .packsOf(base.catalogKey)
+        .slice(0, SKILL_PACKS_PER_SKILL_MAX)
+        .map((pack) => ({ id: pack.id, title: pack.title })),
+    };
+  }
 
   const offer = facts.offers.get(base.id);
   if (offer) view.offer = offer;
@@ -468,6 +483,11 @@ export async function skillDetail(
   return view;
 }
 
+/** A stored `skill_versions.origin` as views name it (an unknown value reads as `editor`). */
+function versionOrigin(origin: string): SkillVersionView["origin"] {
+  return origin === "agent" || origin === "import" || origin === "catalog" ? origin : "editor";
+}
+
 /** `GET /skills/:id/versions` (§ 2.6): newest first; finding counts only for the people who maintain the skill. */
 export async function skillVersions(
   tx: Tx,
@@ -496,9 +516,13 @@ export async function skillVersions(
       seq: v.seq,
       version: v.semver,
       changelog: db.changelog === null ? null : clip(db.changelog, STORE_SKILL_LIMITS.changelogMax),
-      origin: db.origin === "agent" || db.origin === "import" ? db.origin : "editor",
+      origin: versionOrigin(db.origin),
       author: {
-        user: { id: db.author_user_id, name: personName(db.author_name) },
+        // A catalog version is authored by nobody (07.45 D-06/D-07): its publisher is OCW.
+        user:
+          db.origin === "catalog" || db.author_user_id === null
+            ? null
+            : { id: db.author_user_id, name: personName(db.author_name) },
         agent: db.author_agent_id
           ? { id: db.author_agent_id, name: clip(db.agent_name?.trim() || "Agent", 200) }
           : null,

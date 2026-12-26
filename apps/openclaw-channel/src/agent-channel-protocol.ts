@@ -1837,6 +1837,11 @@ export const TurnContext = z.object({
   /** 07.27 (D-22): installed skills the turn does not list. An invalid count reads as absent (the turn is kept). */
   moreInstalled: z.number().int().nonnegative().optional().catch(undefined),
   /**
+   * Contracts `TurnContext.skillCatalogHint` (07.45 D-35): set by the API only when `ocw_skill_find` is offered on the
+   * turn; the skills listing then ends with `SKILL_CATALOG_HINT_SENTENCE`. Anything but `true` reads as absent.
+   */
+  skillCatalogHint: z.literal(true).optional().catch(undefined),
+  /**
    * 07.27 (D-25, D-31): the one skill a person invoked with `/name`. An invalid or oversized block reads as absent
    * (the turn is kept, without the skill's text).
    */
@@ -2745,7 +2750,7 @@ export const AgentChannelSkillRead = z.strictObject({
 });
 export type AgentChannelSkillRead = z.infer<typeof AgentChannelSkillRead>;
 
-/** The contracts' refusal codes, in their order (07.27: nine, mirrored verbatim from skills.ts). */
+/** The contracts' refusal codes, in their order (07.27; 07.45 appended `skill_catalog_read_only`), mirrored verbatim. */
 export const SKILL_REFUSAL_CODES = [
   "skill_not_found",
   "skill_turn_limit",
@@ -2757,6 +2762,7 @@ export const SKILL_REFUSAL_CODES = [
   "skill_draft_daily_limit",
   "sandbox_unavailable",
   "skill_draft_unavailable",
+  "skill_catalog_read_only",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -2777,6 +2783,8 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
     "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
   skill_draft_unavailable:
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
+  skill_catalog_read_only:
+    "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
 };
 
 /**
@@ -2988,6 +2996,119 @@ export const SKILL_READ_TOOL_DESCRIPTION =
 /** Plugin-local: what the model is told about `ocw_connector_find`. */
 export const CONNECTOR_FIND_TOOL_DESCRIPTION =
   "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, OCW's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
+
+// ---------------------------------------------------------------- catalog skill find (Phase 07.45)
+
+/**
+ * Phase 07.45 (D-23, D-24, D-27, D-32, D-35), plan 06: mirror of what `ocw_skill_find` exchanges with
+ * `POST /skills/find`. From the contracts' `skills.ts`: `SKILL_FIND_LIMITS`, `AgentChannelSkillFind`, `SkillFindResult`,
+ * `SKILL_FIND_CARD_OUTCOMES`, `SkillFindCardOutcome`, `SKILL_FIND_SENTENCES`, `SKILL_FIND_REFUSALS`, `SkillFindRefusal`,
+ * `SKILL_FIND_REFUSAL_SENTENCES`, `AgentChannelSkillFindResponse`, `SKILL_CATALOG_HINT_SENTENCE`; from
+ * `bot-capabilities.ts`: `SKILL_FIND_FLAGS`. Parity: plugin-contract.test.ts. The plugin never decides which skills
+ * match: the route searches as the turn's human and may post one suggestion card.
+ *
+ * The bootstrap mirror's two intended differences apply: a refusal code from a newer API stays a string, and the
+ * answers' objects drop keys they do not know. The answer's sentence is read but never rendered: the tool prints the
+ * outcome's own fixed sentence from `SKILL_FIND_SENTENCES`.
+ */
+
+/** Contracts `SKILL_FIND_LIMITS` (skills.ts, D-24, D-25, D-32). */
+export const SKILL_FIND_LIMITS = {
+  /** At most 3 finds in one turn (the route counts them). */
+  perTurn: 3,
+  /** At most 1 suggestion card in one turn. */
+  cardsPerTurn: 1,
+  /** At most 10 suggestion cards a day per person. */
+  cardsPerDay: 10,
+  /** At most 5 results in one answer. */
+  results: 5,
+  /** At most 3 items on one card. */
+  cardItems: 3,
+  /** The query is 1–200 characters after trimming. */
+  queryChars: 200,
+  /** What the person does, at most 200 characters. */
+  roleHintChars: 200,
+  /** The agent's one line the person sees on the card, at most 160 characters. */
+  reasonChars: 160,
+} as const;
+
+/** `POST /skills/find`: strict, the turn's event and bot and the model's three fields; decided as the turn's human. */
+export const AgentChannelSkillFind = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  query: z.string().trim().min(1).max(SKILL_FIND_LIMITS.queryChars),
+  roleHint: z.string().trim().max(SKILL_FIND_LIMITS.roleHintChars).optional(),
+  reason: z.string().trim().max(SKILL_FIND_LIMITS.reasonChars).optional(),
+});
+export type AgentChannelSkillFind = z.infer<typeof AgentChannelSkillFind>;
+
+/** Contracts `SkillFindResult`: one catalog skill as the model reads it (unknown keys are dropped here). */
+export const SkillFindResult = z.object({
+  name: SkillName,
+  title: z.string().min(1).max(STORE_SKILL_LIMITS.titleMax),
+  description: z.string().min(1).max(STORE_SKILL_LIMITS.descriptionMax),
+  pack: z
+    .object({
+      id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+      title: z.string().min(1).max(STORE_SKILL_LIMITS.titleMax),
+    })
+    .nullable(),
+});
+export type SkillFindResult = z.infer<typeof SkillFindResult>;
+
+/** Contracts `SKILL_FIND_CARD_OUTCOMES`: the suggestion card was posted, held back by a limit, or there was nothing. */
+export const SKILL_FIND_CARD_OUTCOMES = ["posted", "limit", "none"] as const;
+export const SkillFindCardOutcome = z.enum(SKILL_FIND_CARD_OUTCOMES);
+export type SkillFindCardOutcome = z.infer<typeof SkillFindCardOutcome>;
+
+/** The contracts' one fixed sentence per card outcome. */
+export const SKILL_FIND_SENTENCES: Readonly<Record<SkillFindCardOutcome, string>> = {
+  posted:
+    "A suggestion card is now in this conversation. The person installs or declines it there; do not suggest the same skills again.",
+  limit:
+    "No suggestion card was posted because the card limit was reached. Mention a fitting skill in words if it helps.",
+  none: "No new suggestion card was posted: nothing fits, the catalog is not ready yet, or the fitting skills are already on a card in this conversation. Carry on; do not suggest them again.",
+};
+
+/** The contracts' refusal codes, in their order. */
+export const SKILL_FIND_REFUSALS = [
+  "not_in_turn",
+  "not_offered",
+  "find_turn_limit",
+  "service_unavailable",
+] as const;
+export const SkillFindRefusal = z.enum(SKILL_FIND_REFUSALS);
+export type SkillFindRefusal = z.infer<typeof SkillFindRefusal>;
+
+/** The contracts' one fixed sentence per refusal. */
+export const SKILL_FIND_REFUSAL_SENTENCES: Readonly<Record<SkillFindRefusal, string>> = {
+  not_in_turn: "Searching the skill catalog is not available on this turn.",
+  not_offered: "Searching the skill catalog is not available to you here.",
+  find_turn_limit: "You already searched the skill catalog 3 times in this turn. Use what you found.",
+  service_unavailable: "The skill catalog search is not available right now. Try again later.",
+};
+
+export const AgentChannelSkillFindResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    results: z.array(SkillFindResult).max(SKILL_FIND_LIMITS.results),
+    card: SkillFindCardOutcome,
+    sentence: z.string().max(300),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelSkillFindResponse = z.infer<typeof AgentChannelSkillFindResponse>;
+
+/** Contracts `SKILL_FIND_FLAGS`: a find may post a suggestion card; the answer is the platform's own catalog. */
+export const SKILL_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+
+/** Contracts `SKILL_CATALOG_HINT_SENTENCE` (D-27): the line after the skills listing on a turn with the hint (D-35). */
+export const SKILL_CATALOG_HINT_SENTENCE =
+  "More skills exist in the OCW catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";
+
+/** Plugin-local (D-27, D-28, D-32): what the model is told about `ocw_skill_find`. */
+export const SKILL_FIND_TOOL_DESCRIPTION =
+  "Find skills in the OCW catalog (built-in skills and skill packs) that the person has not installed and has not declined. Call it when a request clearly fits a role task none of the listed skills covers: once per need, and never twice for the same need in a conversation. In the interview, call it once after the profile is saved, with what the person does as roleHint. It never installs anything: the platform posts one suggestion card the person answers. reason is the one line the person sees on the card, so write it for them.";
 
 // ---------------------------------------------------------------- connect by talking (Phase 07.41)
 
@@ -4504,6 +4625,8 @@ export const AGENT_CARD_KINDS = [
   "mini_app",
   // 07.41 (D-03): the connect card (`ocw_connect` / `ocw_connections`), platform-owned.
   "connect",
+  // 07.45 (D-25): the skill suggestion card (`ocw_skill_find`), platform-owned.
+  "skill_suggestion",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",

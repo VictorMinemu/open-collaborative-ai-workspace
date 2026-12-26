@@ -5361,6 +5361,9 @@ export const messageCards = appSchema.table(
         // Phase 07.41 (D-03): the platform-owned connect card (`ocw_connect` / `ocw_connections`), one kind for its
         // five widgets; its state lives in `connect_requests`.
         "connect",
+        // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card (`ocw_skill_find`); the DB check below
+        // admits it since the 07.45 migration.
+        "skill_suggestion",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5408,7 +5411,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion')`,
     ),
     check(
       "message_cards_status_check",
@@ -10372,8 +10375,11 @@ export const skills = appSchema.table(
   {
     id: id(),
     organizationId: orgId(),
-    /** The creator and owner (D-05); never moves. A plain id: a published skill outlives its publisher. */
-    ownerUserId: uuid("owner_user_id").notNull(),
+    /**
+     * The creator and owner (D-05); never moves. A plain id: a published skill outlives its publisher. Phase 07.45
+     * (D-05): null exactly for a built-in OCW catalog skill (`catalog_key` set), owned by nobody.
+     */
+    ownerUserId: uuid("owner_user_id"),
     scope: text("scope", { enum: ["personal", "unit", "org", "project"] }).notNull(),
     /** The unit (scope `unit`) or project unit (scope `project`); null for `personal` and `org`. */
     scopeUnitId: uuid("scope_unit_id"),
@@ -10389,6 +10395,13 @@ export const skills = appSchema.table(
     outsideContent: boolean("outside_content").notNull().default(false),
     archivedAt: ts("archived_at"),
     archivedBy: uuid("archived_by"),
+    /**
+     * Phase 07.45 (D-05): the catalog skill's name in the build (`apps/api/src/modules/skills/catalog/`), set only on
+     * the read-only company rows the catalog sync materializes; one per organization and key.
+     */
+    catalogKey: text("catalog_key"),
+    /** Phase 07.45 (D-31): the build manifest hash the catalog sync last applied to this row (set with `catalog_key`). */
+    catalogSha256: text("catalog_sha256"),
     createdAt: createdAt(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
@@ -10404,10 +10417,17 @@ export const skills = appSchema.table(
     uniqueIndex("skills_personal_name_uq")
       .on(t.organizationId, t.ownerUserId, t.name)
       .where(sql`scope = 'personal'`),
-    /** Team, company and project names: one per scope and unit. */
+    /**
+     * Team, company and project names: one per scope and unit. Phase 07.45 (D-05, D-13): catalog rows stand apart, so a
+     * company's own skill and the built-in one of the same name coexist (the own skill wins, D-17).
+     */
     uniqueIndex("skills_scoped_name_uq")
       .on(t.organizationId, t.scope, sql`coalesce(${t.scopeUnitId}, ${NIL_UUID})`, t.name)
-      .where(sql`scope <> 'personal'`),
+      .where(sql`scope <> 'personal' and catalog_key is null`),
+    /** Phase 07.45 (D-05): one catalog row per organization and catalog key. */
+    uniqueIndex("skills_catalog_key_uq")
+      .on(t.organizationId, t.catalogKey)
+      .where(sql`catalog_key is not null`),
     index("skills_scope_idx").on(t.organizationId, t.scope, t.scopeUnitId),
     index("skills_owner_idx").on(t.organizationId, t.ownerUserId),
     check("skills_scope_check", sql`${t.scope} in ('personal','unit','org','project')`),
@@ -10428,6 +10448,17 @@ export const skills = appSchema.table(
         or coalesce(jsonb_typeof(${t.source}) = 'object' and ${t.source} ->> 'kind' in ('zip','git'), false)`,
     ),
     check("skills_archived_check", sql`(${t.state} = 'archived') = (${t.archivedAt} is not null)`),
+    // Phase 07.45 (D-05): a row is owner-less exactly when it is a catalog row, which is a company row without a unit.
+    check("skills_catalog_owner_check", sql`(${t.ownerUserId} is null) = (${t.catalogKey} is not null)`),
+    check(
+      "skills_catalog_scope_check",
+      sql`${t.catalogKey} is null or (${t.scope} = 'org' and ${t.scopeUnitId} is null)`,
+    ),
+    check(
+      "skills_catalog_sha_check",
+      sql`(${t.catalogKey} is null) = (${t.catalogSha256} is null)
+        and (${t.catalogSha256} is null or ${t.catalogSha256} ~ '^[0-9a-f]{64}$')`,
+    ),
   ],
 );
 
@@ -10450,9 +10481,10 @@ export const skillVersions = appSchema.table(
     changelog: text("changelog"),
     manifestSha256: text("manifest_sha256").notNull(),
     frontmatter: jsonb("frontmatter").$type<Record<string, unknown>>().notNull().default({}),
-    authorUserId: uuid("author_user_id").notNull(),
+    /** Phase 07.45 (D-06): null exactly for a `catalog` version (a built-in OCW skill's, authored by nobody). */
+    authorUserId: uuid("author_user_id"),
     authorAgentId: uuid("author_agent_id"),
-    origin: text("origin", { enum: ["editor", "agent", "import"] }).notNull(),
+    origin: text("origin", { enum: ["editor", "agent", "import", "catalog"] }).notNull(),
     outsideContent: boolean("outside_content").notNull().default(false),
     reviewedAt: ts("reviewed_at"),
     reviewedBy: uuid("reviewed_by"),
@@ -10478,7 +10510,11 @@ export const skillVersions = appSchema.table(
       sql`(${t.changelog} is null and ${t.seq} = 1)
         or (${t.changelog} is not null and char_length(${t.changelog}) between 3 and 200)`,
     ),
-    check("skill_versions_origin_check", sql`${t.origin} in ('editor','agent','import')`),
+    check("skill_versions_origin_check", sql`${t.origin} in ('editor','agent','import','catalog')`),
+    check(
+      "skill_versions_catalog_author_check",
+      sql`(${t.authorUserId} is null) = (${t.origin} = 'catalog')`,
+    ),
     check("skill_versions_sha_check", SHA256_CHECK(t.manifestSha256)),
     check("skill_versions_semver_len_check", sql`char_length(${t.semver}) between 1 and 64`),
     check("skill_versions_reviewed_check", sql`(${t.reviewedAt} is null) = (${t.reviewedBy} is null)`),
@@ -10796,6 +10832,42 @@ export const skillUses = appSchema.table(
     }).onDelete("cascade"),
     index("skill_uses_skill_at_idx").on(t.organizationId, t.skillId, t.at),
     check("skill_uses_surface_check", sql`${t.surface} in ('bot','work_zone','ai_chat')`),
+  ],
+);
+
+/**
+ * Phase 07.45 (D-08, D-26): one person's "Not now" on a skill suggestion: a catalog skill (`skill_id`) or a whole pack
+ * (`pack_key`, the pack id of the build's `packs.json`; packs are not stored, D-09), exactly one of the two. A
+ * dismissed skill or pack is never suggested to that person again (Explore still installs it). Private to its person:
+ * the owner-only PERMISSIVE + RESTRICTIVE pair in post-migrate (a user-less session reads none). Goes with its skill.
+ */
+export const skillSuggestionDismissals = appSchema.table(
+  "skill_suggestion_dismissals",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    skillId: uuid("skill_id"),
+    packKey: text("pack_key"),
+    dismissedAt: ts("dismissed_at").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "skill_suggestion_dismissals_skill_fk",
+      columns: [t.organizationId, t.skillId],
+      foreignColumns: [skills.organizationId, skills.id],
+    }).onDelete("cascade"),
+    check("skill_suggestion_dismissals_one_check", sql`(${t.skillId} is null) <> (${t.packKey} is null)`),
+    check(
+      "skill_suggestion_dismissals_pack_check",
+      sql`${t.packKey} is null or ${t.packKey} ~ '^[a-z0-9][a-z0-9-]{0,63}$'`,
+    ),
+    uniqueIndex("skill_suggestion_dismissals_skill_uq")
+      .on(t.organizationId, t.userId, t.skillId)
+      .where(sql`skill_id is not null`),
+    uniqueIndex("skill_suggestion_dismissals_pack_uq")
+      .on(t.organizationId, t.userId, t.packKey)
+      .where(sql`pack_key is not null`),
   ],
 );
 

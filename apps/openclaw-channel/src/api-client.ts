@@ -104,6 +104,8 @@ import {
   AgentChannelSentenceAnswer,
   type AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
+  type AgentChannelSkillFind,
+  AgentChannelSkillFindResponse,
   type AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
   type AgentChannelStatusReport,
@@ -422,6 +424,12 @@ export const API_DRAFT_REQUEST_TIMEOUT_MS = 50_000;
  * (5 s, cached) and may post one card: four times the registry's budget, still under OpenClaw's per-tool budget.
  */
 export const CONNECTOR_FIND_REQUEST_TIMEOUT_MS = 20_000;
+
+/**
+ * 07.45 (D-24): one `/skills/find` call ranks the organization's catalog skills in memory (no model call) and may post
+ * one suggestion card in its own transaction: the skill draft budget.
+ */
+export const SKILL_FIND_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * 07.41 (D-01): one `/connect` call runs the fixed pipeline (the catalog, the way-in preview through egress, the request
@@ -1475,6 +1483,19 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelSkillDraftResponse> {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
       return AgentChannelSkillDraftResponse.parse(raw);
+    },
+    /**
+     * `ocw_skill_find` (07.45 D-23, D-24, D-32): the turn's ids and the model's query, role hint and reason; the API
+     * searches the catalog as the turn's human (3 a turn), may post one suggestion card (1 a turn, 10 a day) and answers
+     * at most five results (the mirror drops any other key). One attempt (a retry could post a second card). Refusals are
+     * a 200 `{ok: false, code, sentence}`; an ended turn throws (404 `unknown_turn`). Never logs the query or a result.
+     */
+    async skillFind(
+      body: AgentChannelSkillFind,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelSkillFindResponse> {
+      const raw = await request("POST", "/skills/find", body, signal, 1, SKILL_FIND_REQUEST_TIMEOUT_MS);
+      return AgentChannelSkillFindResponse.parse(raw);
     },
     /** 07.44 D-02. A draft can post a card, so never retry it automatically. */
     async apiDraft(body: AgentChannelApiDraft, signal?: AbortSignal): Promise<AgentChannelApiDraftResponse> {

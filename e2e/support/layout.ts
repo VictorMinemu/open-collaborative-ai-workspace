@@ -56,6 +56,8 @@ export async function expectNoSidewaysScroll(page: Page, label = "page"): Promis
  * checkbox counts by its `<label>` (the hit area a finger uses); visually hidden (sr-only) elements are skipped. An
  * absolutely positioned `::after` with negative insets widens the hit area (a small control over a thumbnail) and counts,
  * as does the `::after` of a stretched link (an unpositioned control whose `::after` fills its positioned row, 07.24-42).
+ * A disabled checkbox or radio with no `<label>` is a read-only mark (a Markdown task list's `- [ ]`), not a target, and is
+ * skipped; a labelled disabled one still counts by its label (07.45-19).
  */
 export async function expectTouchTargets(page: Page, root: string | Locator): Promise<void> {
   const width = page.viewportSize()?.width ?? 1440;
@@ -71,6 +73,7 @@ export async function expectTouchTargets(page: Page, root: string | Locator): Pr
       if (c.closest('[aria-hidden="true"], [inert]')) continue;
       const s = getComputedStyle(c);
       if (s.display === "none" || s.visibility === "hidden") continue;
+      if (c instanceof HTMLInputElement && c.disabled && !c.closest("label") && !c.labels?.length) continue;
       const target = c instanceof HTMLInputElement ? (c.closest("label") ?? c) : c;
       const r = target.getBoundingClientRect();
       if (r.width <= 1 || r.height <= 1) continue; // sr-only

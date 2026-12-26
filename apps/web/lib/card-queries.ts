@@ -20,6 +20,8 @@ import {
   type SavedList,
   type SessionArtifactItem,
   SessionArtifactList,
+  type SkillSuggestionActionRequest,
+  SkillSuggestionActionResponse,
   type ThreadList,
   ThreadResponse,
   WorkCardInvalidation,
@@ -100,7 +102,8 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
  * 07.26 (D-34, UI-SPEC § 2.2 "Live", § 9): the card kinds whose body is a per-viewer view composed by the API (plan 07's
  * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them. 07.27 (D-11, R11):
  * the `skill_draft` card's view (its asker's alone) joins them. 07.41 (D-03, T-07.41-08-01): the `connect` card's view
- * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it.
+ * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it. 07.45 (D-25): the
+ * `skill_suggestion` card's view (each item's live state for its reader) joins them.
  */
 export const PER_VIEWER_CARD_KINDS = [
   "profile",
@@ -110,6 +113,7 @@ export const PER_VIEWER_CARD_KINDS = [
   "mini_app",
   "mini_app_draft",
   "connect",
+  "skill_suggestion",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -122,6 +126,7 @@ const VIEW_FIELD = {
   mini_app: "miniApp",
   mini_app_draft: "miniAppDraft",
   connect: "connect",
+  skill_suggestion: "skillSuggestion",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
@@ -276,6 +281,26 @@ export function refreshCard(qc: QueryClient, messageId: string): Promise<void> {
     })
     .then((fresh) => patchCachedCard(qc, messageId, (c) => mergeCard(c, fresh)))
     .catch(() => {});
+}
+
+/**
+ * Phase 07.45 (D-25, D-26): the asker's Install / Install pack / Not now on one `skill_suggestion` item. Not optimistic:
+ * the card's per-viewer view is read again after every act, refused or not, and the skills lists (`["skills"]`) are
+ * read again after an install.
+ */
+export function useSkillSuggestionAction(messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SkillSuggestionActionRequest) =>
+      api.post(`/api/v1/cards/${messageId}/skill-suggestion`, {
+        body,
+        schema: SkillSuggestionActionResponse,
+      }),
+    onSuccess: (res) => {
+      if (res.installedSkillIds.length > 0) void qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+    onSettled: () => refreshCard(qc, messageId),
+  });
 }
 
 /**

@@ -1,9 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { skillManifestSha256 } from "@ocw/contracts";
+import { prepareSkillVersion, skillManifestSha256 } from "@ocw/contracts";
 import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import { sha256Hex } from "./lib/crypto";
+import { createPermissionService } from "./modules/organization";
+import {
+  type Catalog,
+  type CatalogSkill,
+  type CatalogSyncCounts,
+  handleCatalogSync,
+  KNOWN_OCW_TOOLS,
+} from "./modules/skills";
 import {
   canUseFixtureTemplate,
   startTestStack,
@@ -511,4 +519,91 @@ export async function seedCanarySkills(
     install: { subject: "org", subjectId: null, mandatory: true },
   });
   return { personal, team, company };
+}
+
+/**
+ * Phase 07.45-01: runs the catalog sync for `organizationId`. Without `catalog` it goes the production way: the
+ * `skills.catalog_sync` job sent through `jobs.sendInTx` in a user-less tenant transaction, then the queue drained (the
+ * workers are off in tests). With `catalog` (a test simulating another build) it calls the handler directly with it and
+ * answers its counts.
+ */
+export async function syncCatalogFor(
+  s: SkillsStack,
+  organizationId: string,
+  catalog?: Catalog,
+): Promise<CatalogSyncCounts | null> {
+  const { built } = s.stack;
+  const { core } = built;
+  if (catalog) {
+    const ctx = {
+      core,
+      perms: createPermissionService(core),
+      approvals: built.approvals,
+      storage: built.storage,
+    };
+    return handleCatalogSync(ctx, { organizationId }, catalog);
+  }
+  await core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    core.jobs.sendInTx(tx, "skills.catalog_sync", { organizationId }),
+  );
+  expect(await core.jobs.drain("skills.catalog_sync")).toBeGreaterThanOrEqual(1);
+  return null;
+}
+
+/**
+ * Phase 07.45-03: another build's catalog, derived from `base` (the real one): `change` gives a skill's new `SKILL.md`
+ * text (its other files stay), re-prepared through the store's own `prepareSkillVersion` with the store's known tools
+ * (as `catalog.ts` does, so the manifest hash is the one the store computes); `drop` leaves skills out (and out of the
+ * packs). The build hash is recomputed over the result, so a test passes it to `syncCatalogFor` as a different build.
+ */
+export async function catalogVariant(
+  base: Catalog,
+  p: { change?: Record<string, string>; drop?: readonly string[] },
+): Promise<Catalog> {
+  const drop = new Set(p.drop ?? []);
+  const skills = new Map<string, CatalogSkill>();
+  for (const [name, skill] of base.skills) {
+    if (drop.has(name)) continue;
+    const text = p.change?.[name];
+    if (text === undefined) {
+      skills.set(name, skill);
+      continue;
+    }
+    const files = skill.files.map((f) =>
+      f.path === "SKILL.md"
+        ? { path: f.path, kind: "text" as const, text }
+        : f.kind === "text"
+          ? { path: f.path, kind: "text" as const, text: f.text ?? "" }
+          : { path: f.path, kind: "binary" as const, bytes: f.bytes },
+    );
+    const prepared = await prepareSkillVersion(files, { knownOcwTools: KNOWN_OCW_TOOLS });
+    if (!prepared.ok || prepared.blocked) throw new Error(`catalogVariant: ${name} does not prepare`);
+    const title = /^# (.+)$/mu.exec(prepared.body)?.[1]?.trim() ?? skill.title;
+    // The folder loader's frontmatter carries `version` (catalog.ts reads it there); read it the same way here.
+    const version = /^---\n[\s\S]*?^version: *(\S+) *$/mu.exec(text)?.[1];
+    skills.set(name, {
+      name,
+      title,
+      description: prepared.frontmatter.description,
+      semver: version ?? skill.semver,
+      manifestSha256: prepared.manifestSha256,
+      frontmatter: prepared.frontmatter,
+      files: prepared.files,
+      findings: prepared.findings,
+    });
+  }
+  const packs = base.packs
+    .map((pack) => ({ ...pack, skills: pack.skills.filter((n) => !drop.has(n)) }))
+    .filter((pack) => pack.skills.length > 0);
+  const hash = createHash("sha256");
+  for (const name of [...skills.keys()].sort()) hash.update(`${name}:${skills.get(name)?.manifestSha256}\n`);
+  hash.update(JSON.stringify(packs));
+  const byId = new Map(packs.map((pk) => [pk.id, pk]));
+  return {
+    buildHash: hash.digest("hex"),
+    skills,
+    packs,
+    pack: (id) => byId.get(id),
+    packsOf: (name) => packs.filter((pk) => pk.skills.includes(name)),
+  };
 }

@@ -215,9 +215,14 @@ describe("tracer: Ana creates Nova and Nova's first interview turn reaches the c
         BUILTIN_TOOLS.profilePropose,
         BUILTIN_TOOLS.skillRead,
         BUILTIN_TOOLS.connectorFind,
+        // 07.45-18 (D-23, D-28): the interview offers the catalog find (onboarding calls it once after the profile).
+        BUILTIN_TOOLS.skillFind,
       ]),
     );
     expect((turn.tools as string[]).filter((t) => t.startsWith("ocw_browser_"))).toEqual([]);
+    // D-35: the turn carries the listing hint because the tool is offered.
+    expect(ev.turn.skillCatalogHint).toBe(true);
+    expect(ev.turn.tools).toContain(BUILTIN_TOOLS.skillFind);
 
     const row = (await rowOf(novaId))!;
     expect(row.turns).toBe(1);

@@ -11,7 +11,14 @@
 // ---------------------------------------------------------------- scopes (S1)
 
 /** The scope keys the words are written for (the `/` menu's and conversation lists' `SkillOption.scope`). */
-export const SKILL_OPTION_SCOPES_LOCAL = ["personal", "team", "company", "project", "builtin"] as const;
+export const SKILL_OPTION_SCOPES_LOCAL = [
+  "personal",
+  "team",
+  "company",
+  "project",
+  "builtin",
+  "ocw",
+] as const;
 export type SkillScopeKey = (typeof SKILL_OPTION_SCOPES_LOCAL)[number];
 
 /** The store's scopes (`SKILL_SCOPES`: `unit` and `org`) and the word key each one reads as. */
@@ -39,7 +46,12 @@ const SCOPE_SHORT: Readonly<Record<SkillScopeKey, string>> = {
   company: "Company",
   project: "Project",
   builtin: "Built in",
+  // 07.45 (D-20): a catalog skill, published by OCW.
+  ocw: "OCW",
 };
+
+/** The publisher a catalog skill names instead of a person (07.45 D-07). */
+export const OCW_PUBLISHER = "OCW";
 
 /**
  * The scope's words: `chip` for the scope chip ("Team · Sales", "Project · Atlas"), `short` for tight places (the `/`
@@ -117,11 +129,12 @@ export function bumpVersion(version: string, kind: VersionBump): string {
 
 // ---------------------------------------------------------------- Hidden by (D-20, § 1.4, § 5.4)
 
-export type HiddenReason = "required_unit" | "required_company" | "more_recent";
+export type HiddenReason = "required_unit" | "required_company" | "more_recent" | "replaced_by_own";
 
 /**
  * Why another skill wins the name: the row form ("required by Sales") or the skill page strip's ("it's required by
- * Sales").
+ * Sales"). `replaced_by_own` (07.45 D-17, a catalog skill losing to the person's or the company's own skill) has no row
+ * words: the row reads "Hidden by «title»" alone.
  */
 export function hiddenReasonWords(
   reason: HiddenReason,
@@ -136,6 +149,8 @@ export function hiddenReasonWords(
       return form === "row" ? "required by the company" : "it's required by the company";
     case "more_recent":
       return form === "row" ? "installed more recently" : "you installed it more recently";
+    case "replaced_by_own":
+      return form === "row" ? "" : "it's your own or your company's skill";
   }
 }
 
@@ -413,6 +428,8 @@ export const SKILL_STORE_REFUSAL_CODES_LOCAL = [
   "sandbox_unavailable",
   "compact_busy",
   "compact_not_allowed",
+  "skill_catalog_read_only",
+  "skill_pack_not_found",
 ] as const;
 export type SkillStoreRefusalCode = (typeof SKILL_STORE_REFUSAL_CODES_LOCAL)[number];
 
@@ -454,6 +471,9 @@ export const STORE_REFUSAL_SENTENCES: Readonly<Record<SkillStoreRefusalCode, str
   sandbox_unavailable: "The agent's workspace isn't available right now. Try again.",
   compact_busy: "Wait for the current answer to finish.",
   compact_not_allowed: "Only people who can message {agent} here can do this.",
+  skill_catalog_read_only:
+    "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+  skill_pack_not_found: "This pack is not available.",
 };
 
 /** The sentences when a value is not known (no placeholder is ever shown). */

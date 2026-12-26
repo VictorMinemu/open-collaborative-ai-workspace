@@ -210,6 +210,8 @@ const CHOSEN_PROJECT_FOLDERS = "20270101090000_chosen_project_folders";
 const AUTOMATION_MANAGEMENT = "20270101091000_automation_management";
 /** ADR-0129: a proposed change to an existing session. */
 const WORK_ZONE_CHANGES = "20270101092000_work_zone_changes";
+/** Phase 07.45 (D-05, D-06, D-08, D-36): built-in skill packs (catalog rows, catalog versions, dismissals). */
+const SKILL_PACKS = "20270101093000_skill_packs";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -343,6 +345,7 @@ const HEAD_ONLY = [
   CHOSEN_PROJECT_FOLDERS,
   AUTOMATION_MANAGEMENT,
   WORK_ZONE_CHANGES,
+  SKILL_PACKS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2587,6 +2590,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CHOSEN_PROJECT_FOLDERS,
         AUTOMATION_MANAGEMENT,
         WORK_ZONE_CHANGES,
+        SKILL_PACKS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
@@ -4385,13 +4389,15 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
           ).rows[0];
         expect(await rls()).toEqual(expected);
         expect(await extras()).toEqual({
-          triggers: ["skill_files_immutable", "skill_versions_immutable"],
+          // 07.45-07: the catalog origin trigger (defence in depth) comes with HEAD's post-migrate.
+          triggers: ["skill_files_immutable", "skill_versions_catalog_origin", "skill_versions_immutable"],
           functions: 10,
         });
         await c.query(readFileSync(POST_MIGRATE, "utf8"));
         expect(await rls()).toEqual(expected);
         expect(await extras()).toEqual({
-          triggers: ["skill_files_immutable", "skill_versions_immutable"],
+          // 07.45-07: the catalog origin trigger (defence in depth) comes with HEAD's post-migrate.
+          triggers: ["skill_files_immutable", "skill_versions_catalog_origin", "skill_versions_immutable"],
           functions: 10,
         });
         expect(await state()).toEqual(now);

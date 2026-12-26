@@ -32,6 +32,7 @@ import { registerResearchTools } from "./research-tools.js";
 import { registerSandboxTools } from "./sandbox-tools.js";
 import { registerSearchTools } from "./search-tools.js";
 import { registerSkillDraftTool } from "./skill-draft-tool.js";
+import { registerSkillFindTool } from "./skill-find-tool.js";
 import { registerSkillTool } from "./skill-tool.js";
 import { registerTaskTools } from "./task-tools.js";
 import { sharedToolGuardClient, type ToolGuard, toolGuard } from "./tool-guard.js";
@@ -55,6 +56,7 @@ import { registerWorkspaceTools } from "./workspace-tools.js";
  * `ocw_reminder_create|list|cancel` (reminder-tools.ts), the 07.25 file tool `ocw_file_send` (file-send-tool.ts),
  * the 07.26 bootstrap tools `ocw_profile_propose` (profile-tool.ts), `ocw_skill_read` (skill-tool.ts) and
  * `ocw_connector_find` (connector-find-tool.ts), the 07.27 skill draft tool `ocw_skill_draft` (skill-draft-tool.ts),
+ * the 07.45 catalog skill find `ocw_skill_find` (skill-find-tool.ts),
  * the 07.17.1.1.2 long-task tools `ocw_task_start|continue|finish` (task-tools.ts), the HR agent's fourteen
  * `ocw_hr_*` tools (07.19-07.21, `HR_TOOL_NAMES`, hr-tools.ts), and the restart-loop breaker guard on
  * `gateway_start` (autostart-guard.ts; fired from the boot registry, which is "full"). OpenClaw resolves plugin tools
@@ -106,6 +108,9 @@ export function registerFull(
   // a card the person taps. Thin callers: the API runs the fixed pipeline and decides each call.
   registerConnectTools(api, { guard, client });
   registerApiDraftTool(api, { guard, client });
+  // 07.45 (D-23): a personal agent finds OCW catalog skills for its owner and the API may post one suggestion card.
+  // Thin caller: offered only on turns whose tool list carries it; the API decides each call.
+  registerSkillFindTool(api, { guard, client });
   registerDelegationTool(api, { guard, client });
   registerMiniAppTools(api, { guard, client });
   // 07.24 (D-19): personal bots set, list and cancel their owner's reminders and scheduled tasks. The API decides.

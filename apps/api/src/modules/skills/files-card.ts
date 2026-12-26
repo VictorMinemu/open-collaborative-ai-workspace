@@ -59,7 +59,8 @@ async function cardOf(reader: CardReader, id: string): Promise<CardFile | null> 
     id,
     title: cardTitle(item.title),
     scope: cardTitle(detail.scope.unitName ?? detail.scope.projectName ?? detail.scope.kind),
-    owner: cardTitle(detail.owner.name),
+    // A catalog skill has no owner: its publisher is OCW (07.45 D-07).
+    owner: cardTitle(detail.owner?.name ?? "OCW"),
     version: item.version,
     versionId: item.versionId,
     seq: item.seq,

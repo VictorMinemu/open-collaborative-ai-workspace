@@ -80,9 +80,12 @@ export interface LoadSystemSkillsOptions {
 
 const NOT_FOUND: SkillRead = Object.freeze({ ok: false, code: "skill_not_found" });
 
+/** Which shipped set a folder belongs to; only the error wording differs. */
+export type SkillFolderKind = "system" | "catalog";
+
 class SkillLoadError extends Error {
-  constructor(folder: string, reason: string) {
-    super(`system skill ${folder}: ${reason}`);
+  constructor(folder: string, reason: string, kind: SkillFolderKind = "system") {
+    super(`${kind} skill ${folder}: ${reason}`);
     this.name = "SkillLoadError";
   }
 }
@@ -99,9 +102,14 @@ function isInternal(name: string): boolean {
  * the store's optional keys (`license`, `compatibility`, `metadata`, `allowed-tools`) and every other key are refused.
  * An error names the reason or the keys, never the text.
  */
-function systemFrontmatter(folder: string, text: string): z.infer<typeof Frontmatter> {
+function systemFrontmatter(
+  folder: string,
+  text: string,
+  kind: SkillFolderKind = "system",
+): z.infer<typeof Frontmatter> {
   const parsed = parseSkillFrontmatter(text);
-  if (!parsed.ok) throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${parsed.reason})`);
+  if (!parsed.ok)
+    throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${parsed.reason})`, kind);
   const { name, description, license, compatibility, metadata, allowedTools, otherKeys } = parsed.frontmatter;
   const extra = [
     ...(license !== undefined ? ["license"] : []),
@@ -116,7 +124,7 @@ function systemFrontmatter(folder: string, text: string): z.infer<typeof Frontma
     const keys = checked.success
       ? extra
       : [...new Set([...extra, ...checked.error.issues.map((i) => String(i.path[0] ?? i.code))])];
-    throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${keys.join(", ")})`);
+    throw new SkillLoadError(folder, `SKILL.md frontmatter is invalid (${keys.join(", ")})`, kind);
   }
   return checked.data;
 }
@@ -132,70 +140,105 @@ function versionOf(files: readonly { name: string; bytes: Uint8Array }[]): strin
   return hash.digest("hex");
 }
 
-async function loadSkill(root: string, folder: string, maxFileBytes: number): Promise<SystemSkill> {
-  if (!SkillName.safeParse(folder).success)
-    throw new SkillLoadError(folder, "the folder name is not a valid skill name");
+/** One shipped skill folder as validated by `loadSkillFolders`: its strict frontmatter and every file, in name order. */
+export interface LoadedSkillFolder {
+  name: string;
+  frontmatter: z.infer<typeof Frontmatter>;
+  /** Sorted by name; `SKILL.md` is one of them. */
+  files: readonly { name: string; bytes: Uint8Array; text: string }[];
+}
+
+export interface LoadSkillFoldersOptions {
+  /** The folder holding one sub-folder per skill. */
+  dir: URL | string;
+  maxFileBytes: number;
+  /** The error wording (`system skill …` by default). */
+  kind?: SkillFolderKind;
+}
+
+async function loadFolder(
+  root: string,
+  folder: string,
+  maxFileBytes: number,
+  kind: SkillFolderKind,
+): Promise<LoadedSkillFolder> {
+  const fail = (reason: string) => new SkillLoadError(folder, reason, kind);
+  if (!SkillName.safeParse(folder).success) throw fail("the folder name is not a valid skill name");
   const entries = await readdir(path.join(root, folder), { withFileTypes: true });
-  if (entries.length > MAX_FILES) throw new SkillLoadError(folder, `more than ${MAX_FILES} files`);
+  if (entries.length > MAX_FILES) throw fail(`more than ${MAX_FILES} files`);
   const names: string[] = [];
   for (const entry of entries) {
     // A symbolic link is neither a plain file nor a folder here, so it is refused like any other stray entry.
-    if (!entry.isFile()) throw new SkillLoadError(folder, `${entry.name} is not a plain file`);
+    if (!entry.isFile()) throw fail(`${entry.name} is not a plain file`);
     if (!SkillFileName.safeParse(entry.name).success)
-      throw new SkillLoadError(folder, `${entry.name} is not an allowed .md file name`);
+      throw fail(`${entry.name} is not an allowed .md file name`);
     names.push(entry.name);
   }
   names.sort(byName);
-  if (!names.includes(SKILL_ENTRY)) throw new SkillLoadError(folder, `${SKILL_ENTRY} is missing`);
+  if (!names.includes(SKILL_ENTRY)) throw fail(`${SKILL_ENTRY} is missing`);
 
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const loaded: { name: string; bytes: Uint8Array; text: string }[] = [];
   for (const name of names) {
     const bytes = await readFile(path.join(root, folder, name));
-    if (bytes.byteLength > maxFileBytes)
-      throw new SkillLoadError(folder, `${name} is over ${maxFileBytes} bytes`);
+    if (bytes.byteLength > maxFileBytes) throw fail(`${name} is over ${maxFileBytes} bytes`);
     let text: string;
     try {
       text = decoder.decode(bytes);
     } catch {
-      throw new SkillLoadError(folder, `${name} is not valid UTF-8`);
+      throw fail(`${name} is not valid UTF-8`);
     }
     loaded.push({ name, bytes, text });
   }
 
   const main = loaded.find((f) => f.name === SKILL_ENTRY) as { text: string };
-  const frontmatter = systemFrontmatter(folder, main.text);
-  if (frontmatter.name !== folder)
-    throw new SkillLoadError(folder, "the frontmatter name differs from the folder");
-
-  return Object.freeze({
-    name: folder,
-    description: frontmatter.description,
-    version: versionOf(loaded),
-    internal: isInternal(folder),
-    files: Object.freeze(loaded.map((f) => Object.freeze({ name: f.name, text: f.text }))),
-  });
+  const frontmatter = systemFrontmatter(folder, main.text, kind);
+  if (frontmatter.name !== folder) throw fail("the frontmatter name differs from the folder");
+  return Object.freeze({ name: folder, frontmatter, files: Object.freeze(loaded) });
 }
 
-/** Loads and validates every system skill; any broken skill rejects the whole load. */
-export async function loadSystemSkills(options: LoadSystemSkillsOptions): Promise<SystemSkills> {
-  const { dir = new URL("./system/", import.meta.url), maxFileBytes } = options;
+/**
+ * Phase 07.45 (D-01): the bounded folder validation shared by the system skills and the built-in catalog: every
+ * sub-folder of `dir` is a skill (a `SkillName` folder of at most 20 plain flat `.md` files, `SKILL.md` among them,
+ * each at most `maxFileBytes` of UTF-8, a strict frontmatter whose `name` is the folder). Any broken folder rejects the
+ * whole load with an error naming the folder and at most a file name, never a file's text. Sorted by name.
+ */
+export async function loadSkillFolders(options: LoadSkillFoldersOptions): Promise<LoadedSkillFolder[]> {
+  const { dir, maxFileBytes, kind = "system" } = options;
   const root = typeof dir === "string" ? dir : fileURLToPath(dir);
   let entries: Dirent[];
   try {
     entries = await readdir(root, { withFileTypes: true });
   } catch (cause) {
-    throw new Error("system skills: the skills folder cannot be read", { cause });
+    throw new Error(`${kind} skills: the skills folder cannot be read`, { cause });
   }
   const folders: string[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) throw new SkillLoadError(entry.name, "not a folder");
+    if (!entry.isDirectory()) throw new SkillLoadError(entry.name, "not a folder", kind);
     folders.push(entry.name);
   }
   folders.sort(byName);
+  const out: LoadedSkillFolder[] = [];
+  for (const folder of folders) out.push(await loadFolder(root, folder, maxFileBytes, kind));
+  return out;
+}
 
+/** Loads and validates every system skill; any broken skill rejects the whole load. */
+export async function loadSystemSkills(options: LoadSystemSkillsOptions): Promise<SystemSkills> {
+  const { dir = new URL("./system/", import.meta.url), maxFileBytes } = options;
   const skills = new Map<string, SystemSkill>();
-  for (const folder of folders) skills.set(folder, await loadSkill(root, folder, maxFileBytes));
+  for (const folder of await loadSkillFolders({ dir, maxFileBytes })) {
+    skills.set(
+      folder.name,
+      Object.freeze({
+        name: folder.name,
+        description: folder.frontmatter.description,
+        version: versionOf(folder.files),
+        internal: isInternal(folder.name),
+        files: Object.freeze(folder.files.map((f) => Object.freeze({ name: f.name, text: f.text }))),
+      }),
+    );
+  }
 
   const listed = [...skills.values()].filter((s) => !s.internal);
 

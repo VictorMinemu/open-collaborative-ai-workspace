@@ -435,6 +435,8 @@ export const CARD_VIEW_FIELDS = {
   automation: "automationReview",
   // Phase 07.41 (D-03): the connect card, its widget viewed in full only by the person who asked.
   connect: "connect",
+  // Phase 07.45 (D-25): the skill suggestion card, each item's live state composed for its reader.
+  skill_suggestion: "skillSuggestion",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

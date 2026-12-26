@@ -2,17 +2,17 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-last_updated: "2026-12-24T19:12:14+00:00"
-state_head: 34a8fa2bf75b3194ba9869cf528da7e70bdf43a3
+stopped_at: Completed 07.45-19-PLAN.md
+last_updated: "2026-12-26T05:09:21.615Z"
+state_head: e02d1340a8f952036a1bc743d5afba9d9eb751e2
 progress:
   total_phases: 89
   completed_phases: 21
-  total_plans: 1647
-  completed_plans: 1629
+  total_plans: 1666
+  completed_plans: 1648
 last_activity: 2026-12-24
 current_phase: 29
-current_phase_name: pilot-acceptance
+current_phase_name: Built-in skill packs
 last_activity_desc: Local company pilot verified. Aggregate counts follow the disk-based GSD roadmap analysis, which requires a passing verification record.
 ---
 
@@ -23,7 +23,7 @@ last_activity_desc: Local company pilot verified. Aggregate counts follow the di
 See: .planning/PROJECT.md (updated 2026-10-02)
 
 **Core value:** AI sessions are multiplayer — a private AI chat or coding session can be shared live with colleagues, the model knows who each participant is, and everything stays attributed and auditable.
-**Current focus:** Company operations, phases 24–29, passed [local acceptance](research/COMPANY-OPERATIONS-ACCEPTANCE.md). Earlier summaries lacking verification records remain unchanged.
+**Current focus:** Phase 07.45 — Built-in skill packs
 
 **Previous focus:** Reviewed agent operations, phases 19–23. See [local verification and release checks](research/ASSISTED-OPERATIONS-VERIFICATION.md).
 
@@ -90,6 +90,12 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | Phase 07.18.1 P14 | 6min | 3 tasks | 15 files |
 | Phase 07.18.1 P16 | 30min | 3 tasks | 16 files |
 | Phase 07.18.1 P17 | 92 min | 3 tasks | 11 files |
+| Phase 07.45 P01 | 17min | 3 tasks | 26 files |
+| Phase 07.45 P02 | 5 min | 2 tasks | 3 files |
+| Phase 07.45 P03 | 8min | 2 tasks | 9 files |
+| Phase 07.45 P04 | 13min | 2 tasks | 24 files |
+| Phase 07.45 P05 | 25min | 2 tasks | 18 files |
+| Phase 07.45 P06 | 17min | 3 tasks | 24 files |
 
 ## Accumulated Context
 
@@ -136,6 +142,15 @@ Recent decisions affecting current work:
 - [Phase 07.18.1]: 07.18.1-16: the model proxy owns limits for proxied sessions: pre-first-byte failover (<=3 switches) via ModelProxySessionPort.limited; device session.account_limited frames are ignored for proxied sessions
 - [Phase 07.18.1]: Caddy excludes /api/v1/model-proxy/* from encode; the release gate proves it from the running container's caddy adapt (small refusals are under Caddy's 512-byte encode minimum)
 - [Phase 07.18.1]: account-pool never reads a model-gateway value at load time (model-gateway -> agent -> account-pool import cycle); load-order.test.ts pins it
+- [Phase 07.45]: 07.45-01: skills.catalog_sync is appended last in the queue lists (jobs.test.ts pins later queues by index)
+- [Phase 07.45]: 07.45-01: post-migrate additions for new tables go in a guarded DO block at the end (upgrade tests replay prefixes on older schemas)
+- [Phase 07.45]: 07.45-01: message_cards DB check admits skill_suggestion; the Drizzle TS kind joins with contracts AgentCardKind in the card plan
+- [Phase 07.45]: 07.45-02: catalog lint section rule is exact (five D-03 headings in order, optional professional/reference sections after); ocw_ tokens must be known tools (plan rule, not CATALOG.md's stricter none)
+- [Phase 29]: 07.45-03: catalog sync compares the build hash with catalog_sha256 (never stable); sync restores only rows it archived; admin-archived rows are skipped
+- [Phase 29]: 07.45-03: sync takes version locks of changing rows (id order) before the row locks, so it never deadlocks with a rollback
+- [Phase 07.45]: 07.45-04: catalog skills answer owner/author null and scope ocw; acts share/publish/delete false; web shows OCW and hides every write entry point
+- [Phase 29]: 07.45-05: catalog skills refuse every content write with 409 skill_catalog_read_only (after the readable check, before the maintainer check); createSkillVersion is the central backstop; bot code appended to SKILL_REFUSAL_CODES
+- [Phase 29]: 07.45-06: ocw_skill_find is the 8th bootstrap tool (reserve 65, catalog 63); refusals not_in_turn/not_offered/find_turn_limit/service_unavailable, card outcomes posted/limit/none with fixed sentences; plugin renders only an allowlist and its own sentence
 
 ### Pending Todos
 
@@ -190,6 +205,7 @@ Recent decisions affecting current work:
 - Phase 07.24 inserted after Phase 07.23: Approvals, notices and questions (A4, E3, B4, E1, E2): 46 plans in 10 waves, checker passed; stops for the owner's review after plan 45 (URGENT)
 - Phase 07.25 inserted after Phase 07.24: Files (C1–C7, C11, C12): 41 plans in 6 waves, checker passed; stops for the owner's review after plan 41 (URGENT)
 - Phase 07.40 inserted after Phase 07.39: Conversational connectors 07.40–07.44 (accounts with audiences, connect by talking, Work Zone bridge, advanced connections via the company's Composio, connections from an API); ADR-0115
+- Phase 07.45 inserted after Phase 07: Built-in skill packs (role-based catalog, Install pack, ocw_skill_find suggestions); design docs/superpowers/specs/2026-12-25-skill-packs-design.md
 
 ## Deferred Items
 
@@ -201,6 +217,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T19:12:14+00:00
-Stopped at: Company operations 24–29 passed local acceptance. Phase 23 still awaits staging authorization and device acceptance.
-Resume file: .planning/research/COMPANY-OPERATIONS-ACCEPTANCE.md
+Last session: 2026-12-26T05:09:19.696Z
+Stopped at: Completed 07.45-19-PLAN.md
+Resume file: None

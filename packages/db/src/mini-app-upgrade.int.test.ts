@@ -102,7 +102,12 @@ it("upgrades the immediate predecessor without altering existing Files, question
     for (const records of before) expect(records).toHaveLength(1);
     // Existing files predate chat exports. The new nullable coordinates must stay empty.
     const expected = before.map((records, i) =>
-      i === 0 ? records.map((row) => ({ ...row, export_key: null, export_identity: null })) : records,
+      i === 0
+        ? records.map((row) => ({ ...row, export_key: null, export_identity: null }))
+        : i === 1
+          ? // 07.45: catalog skills add two nullable columns; an existing skill keeps them empty.
+            records.map((row) => ({ ...row, catalog_key: null, catalog_sha256: null }))
+          : records,
     );
     for (let pass = 0; pass < 2; pass++) {
       await runMigrations({ migratorUrl, log: () => {} });

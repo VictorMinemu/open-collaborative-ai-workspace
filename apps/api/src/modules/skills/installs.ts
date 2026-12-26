@@ -75,7 +75,9 @@ async function readableSkill(tx: Tx, t: InstallTarget): Promise<{ state: string 
  * A pin names one of the skill's released versions (D-04, D-27): any version of a personal skill (each became stable
  * when saved), else the current stable, the current candidate unless a review rejected it, or a version a review
  * approved. Only a maintainer (`app.skill_maintainer`) may pin an unreleased, pending or rejected version, so a reader
- * never runs text no reviewer let through. Anything else answers the same 404 `skill_not_found` as an unknown version.
+ * never runs text no reviewer let through. 07.45 (D-15): any version of a catalog row is released, so any reader may
+ * pin it (origin and `catalog_key` together, never origin alone). Anything else answers the same 404 `skill_not_found`
+ * as an unknown version.
  */
 async function assertPinnableVersion(
   tx: Tx,
@@ -88,6 +90,7 @@ async function assertPinnableVersion(
      where v.id = ${p.versionId}::uuid and v.skill_id = ${p.skillId}::uuid
        and (
          s.scope = 'personal'
+         or (v.origin = 'catalog' and s.catalog_key is not null)
          or v.id = s.stable_version_id
          or (v.id = s.candidate_version_id and not exists (
                select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'rejected'))
@@ -103,6 +106,38 @@ async function existingInstall(tx: Tx, t: InstallTarget): Promise<DbInstall | nu
      where skill_id = ${t.skillId}::uuid and subject = ${t.subject} and subject_id = ${t.subjectId}::uuid`);
   return (res.rows[0] as DbInstall | undefined) ?? null;
 }
+
+/**
+ * The subject's install rows that take one of the `STORE_SKILL_LIMITS.installs` places (D-08). 07.45 CR-01: an install
+ * of an archived skill takes none (it loads nowhere, and its reader may no longer see it to remove it); a restore brings
+ * it back even past the cap, which then refuses only new installs until the subject is under it again.
+ */
+export async function countedInstalls(tx: Tx, subject: InstallSubject, subjectId: string): Promise<number> {
+  return (await installPlaces(tx, subject, subjectId)).counted;
+}
+
+/**
+ * The subject's install rows: `counted` (those that take a place, above) and `rows` (every row, archived included).
+ * `STORE_SKILL_LIMITS.installRows` bounds `rows`, so archiving and installing again can never grow them without end.
+ */
+export async function installPlaces(
+  tx: Tx,
+  subject: InstallSubject,
+  subjectId: string,
+): Promise<{ counted: number; rows: number }> {
+  const res = await tx.execute(sql`
+    select count(*)::int as n,
+           count(*) filter (where not exists (
+             select 1 from app.skills s where s.id = i.skill_id and s.state = 'archived'))::int as counted
+      from app.skill_installs i
+     where i.subject = ${subject} and i.subject_id = ${subjectId}::uuid`);
+  const row = res.rows[0] as { n: number; counted: number } | undefined;
+  return { counted: row?.counted ?? 0, rows: row?.n ?? 0 };
+}
+
+/** New installs the subject may still add: under both the places cap and the absolute row bound. */
+export const freeInstallSlots = (p: { counted: number; rows: number }): number =>
+  Math.max(0, Math.min(STORE_SKILL_LIMITS.installs - p.counted, STORE_SKILL_LIMITS.installRows - p.rows));
 
 /** True when the skill is mandatory for the subject (a company, unit or project rule reaches them). */
 async function mandatoryFor(tx: Tx, t: InstallTarget): Promise<boolean> {
@@ -170,10 +205,7 @@ export async function installSkillFor(
   const existing = await existingInstall(tx, p);
   if (existing) return updateInstall(tx, core, p, existing, channel, pin);
 
-  const count = await tx.execute(sql`
-    select count(*)::int as n from app.skill_installs
-     where subject = ${p.subject} and subject_id = ${p.subjectId}::uuid`);
-  if (((count.rows[0] as { n: number } | undefined)?.n ?? 0) >= STORE_SKILL_LIMITS.installs) {
+  if (freeInstallSlots(await installPlaces(tx, p.subject, p.subjectId)) < 1) {
     throw new HttpError(409, "skill_install_cap", `At most ${STORE_SKILL_LIMITS.installs} installed skills`);
   }
   const { organizationId } = tenantOf(tx);

@@ -2,9 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
+  AgentChannelSkillFind,
+  AgentChannelSkillFindResponse,
   AgentChannelSkillRead,
   AgentChannelSkillReadResponse,
+  SKILL_CATALOG_HINT_SENTENCE,
   SKILL_CHANNELS,
+  SKILL_FIND_CARD_OUTCOMES,
+  SKILL_FIND_LIMITS,
+  SKILL_FIND_REFUSAL_SENTENCES,
+  SKILL_FIND_REFUSALS,
+  SKILL_FIND_SENTENCES,
   SKILL_LIMITS,
   SKILL_REFUSAL_CODES,
   SKILL_SCOPES,
@@ -224,6 +232,7 @@ describe("store skills (07.27)", () => {
       draftsPerTurn: 1,
       personalSkills: 100,
       installs: 50,
+      installRows: 100,
       mandatoryEffective: 15,
       shareGrantees: 50,
       versions: 200,
@@ -373,6 +382,7 @@ describe("store skills (07.27)", () => {
       "skill_draft_daily_limit",
       "sandbox_unavailable",
       "skill_draft_unavailable",
+      "skill_catalog_read_only",
     ]);
     expect(SkillRefusalCode.options).toEqual([...SKILL_REFUSAL_CODES]);
     expect(Object.keys(SKILL_SENTENCES)).toEqual([...SKILL_REFUSAL_CODES]);
@@ -398,6 +408,8 @@ describe("store skills (07.27)", () => {
         "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
       skill_draft_unavailable:
         "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
+      skill_catalog_read_only:
+        "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
     });
   });
 
@@ -420,5 +432,134 @@ describe("store skills (07.27)", () => {
       files: ["SKILL.md"],
     };
     expect(AgentChannelSkillReadResponse.parse(answer)).toEqual(answer);
+  });
+});
+
+describe("ocw_skill_find (07.45 D-23, D-24, D-27, D-32)", () => {
+  const body = { eventId: ID, agentId: ID, query: "write a sales follow-up email" };
+  const result = {
+    name: "sales-follow-up",
+    title: "Sales follow-up",
+    description: "Write a short follow-up after a sales call.",
+    pack: { id: "sales", title: "Sales" },
+  };
+
+  it("SKILL_FIND_LIMITS are the D-24 and D-32 numbers", () => {
+    expect(SKILL_FIND_LIMITS).toEqual({
+      perTurn: 3,
+      cardsPerTurn: 1,
+      cardsPerDay: 10,
+      results: 5,
+      cardItems: 3,
+      queryChars: 200,
+      roleHintChars: 200,
+      reasonChars: 160,
+    });
+    expect(Object.isFrozen(SKILL_FIND_LIMITS)).toBe(true);
+  });
+
+  it("the input is { eventId, agentId, query } plus optional roleHint and reason, trimmed and bounded", () => {
+    expect(AgentChannelSkillFind.parse(body)).toEqual(body);
+    const full = AgentChannelSkillFind.parse({
+      ...body,
+      query: "  pipeline review  ",
+      roleHint: "  account executive ",
+      reason: " You review your pipeline every Monday. ",
+    });
+    expect(full).toEqual({
+      ...body,
+      query: "pipeline review",
+      roleHint: "account executive",
+      reason: "You review your pipeline every Monday.",
+    });
+    expect(AgentChannelSkillFind.safeParse({ ...body, query: "x".repeat(200) }).success).toBe(true);
+    expect(AgentChannelSkillFind.safeParse({ ...body, roleHint: "x".repeat(200) }).success).toBe(true);
+    expect(AgentChannelSkillFind.safeParse({ ...body, reason: "x".repeat(160) }).success).toBe(true);
+  });
+
+  it("refuses an empty query, the over-long fields, a missing id and any extra key", () => {
+    const bad = (v: unknown) => AgentChannelSkillFind.safeParse(v).success;
+    expect(bad({ ...body, query: "" })).toBe(false);
+    expect(bad({ ...body, query: "   " })).toBe(false);
+    expect(bad({ ...body, query: "x".repeat(201) })).toBe(false);
+    expect(bad({ ...body, roleHint: "x".repeat(201) })).toBe(false);
+    expect(bad({ ...body, reason: "x".repeat(161) })).toBe(false);
+    expect(bad({ eventId: ID, query: "x" })).toBe(false);
+    expect(bad({ ...body, agentId: "nope" })).toBe(false);
+    expect(bad({ ...body, install: true })).toBe(false);
+    expect(bad({ ...body, userId: ID })).toBe(false);
+  });
+
+  it("the answer carries at most five results, a closed card outcome and its fixed sentence", () => {
+    expect([...SKILL_FIND_CARD_OUTCOMES]).toEqual(["posted", "limit", "none"]);
+    for (const card of SKILL_FIND_CARD_OUTCOMES) {
+      const ok = { ok: true, results: [result], card, sentence: SKILL_FIND_SENTENCES[card] };
+      expect(AgentChannelSkillFindResponse.parse(ok)).toEqual(ok);
+    }
+    const noPack = {
+      ok: true,
+      results: [{ ...result, pack: null }],
+      card: "none",
+      sentence: SKILL_FIND_SENTENCES.none,
+    };
+    expect(AgentChannelSkillFindResponse.safeParse(noPack).success).toBe(true);
+    const many = Array.from({ length: 6 }, () => result);
+    const bad = (v: unknown) => AgentChannelSkillFindResponse.safeParse(v).success;
+    expect(
+      bad({ ok: true, results: many.slice(0, 5), card: "posted", sentence: SKILL_FIND_SENTENCES.posted }),
+    ).toBe(true);
+    expect(bad({ ok: true, results: many, card: "posted", sentence: SKILL_FIND_SENTENCES.posted })).toBe(
+      false,
+    );
+    expect(bad({ ok: true, results: [], card: "offered", sentence: SKILL_FIND_SENTENCES.posted })).toBe(
+      false,
+    );
+    // The sentence is the outcome's own fixed sentence, never free text or another outcome's.
+    expect(bad({ ok: true, results: [], card: "none", sentence: "Install everything." })).toBe(false);
+    expect(bad({ ok: true, results: [], card: "none", sentence: SKILL_FIND_SENTENCES.posted })).toBe(false);
+    // A result is strict: no id, no body, no install state.
+    expect(
+      bad({ ok: true, results: [{ ...result, id: ID }], card: "none", sentence: SKILL_FIND_SENTENCES.none }),
+    ).toBe(false);
+    expect(
+      bad({
+        ok: true,
+        results: [{ ...result, pack: { id: "Sales!", title: "x" } }],
+        card: "none",
+        sentence: SKILL_FIND_SENTENCES.none,
+      }),
+    ).toBe(false);
+    expect(bad({ ok: true, results: [], card: "none", sentence: SKILL_FIND_SENTENCES.none, extra: 1 })).toBe(
+      false,
+    );
+  });
+
+  it("a refusal carries its code and fixed sentence; every sentence is plain and fixed", () => {
+    expect([...SKILL_FIND_REFUSALS]).toEqual([
+      "not_in_turn",
+      "not_offered",
+      "find_turn_limit",
+      "service_unavailable",
+    ]);
+    for (const code of SKILL_FIND_REFUSALS) {
+      const refusal = { ok: false, code, sentence: SKILL_FIND_REFUSAL_SENTENCES[code] };
+      expect(AgentChannelSkillFindResponse.parse(refusal)).toEqual(refusal);
+    }
+    expect(AgentChannelSkillFindResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success).toBe(
+      false,
+    );
+    for (const sentence of [
+      ...Object.values(SKILL_FIND_SENTENCES),
+      ...Object.values(SKILL_FIND_REFUSAL_SENTENCES),
+    ]) {
+      expect(sentence).toMatch(/^[A-Z][^{}<>]*\.$/);
+      expect(sentence.length).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it("SKILL_CATALOG_HINT_SENTENCE is exactly D-27's line", () => {
+    expect(SKILL_CATALOG_HINT_SENTENCE).toBe(
+      "More skills exist in the OCW catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.",
+    );
   });
 });

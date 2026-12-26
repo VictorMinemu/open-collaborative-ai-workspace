@@ -36,6 +36,11 @@ export interface IdentityRouteDeps {
   allowedOrigins: ReadonlySet<string>;
   /** Sign-in attempts per IP per minute (env OCW_SIGNIN_RATE_LIMIT_PER_MINUTE, default 30). */
   signInRatePerMinute?: number;
+  /**
+   * Phase 07.45 (D-10): called once the setup created and committed the organization (the skills module queues its
+   * built-in catalog sync; app.ts wires it). Its failure is logged by code and never fails the setup.
+   */
+  onOrganizationCreated?: (organizationId: string) => Promise<void>;
 }
 
 /**
@@ -187,6 +192,20 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
     },
     async (req, reply) => {
       const { me, cookies } = await identity.setup(req.body, {}, headersForAuth(req));
+      if (deps.onOrganizationCreated) {
+        try {
+          await deps.onOrganizationCreated(me.organization.id);
+        } catch (err) {
+          const code = (err as { code?: unknown } | null)?.code;
+          req.log.warn(
+            {
+              organizationId: me.organization.id,
+              code: typeof code === "string" ? code : err instanceof Error ? err.name : "Error",
+            },
+            "organization created hook failed",
+          );
+        }
+      }
       setCookies(reply, cookies);
       return me;
     },

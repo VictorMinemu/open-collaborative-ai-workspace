@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 179
+open_count: 180
 waived_count: 7
 fixed_count: 150
-total_count: 336
-last_updated: 2026-12-15T19:22:57.275Z
+total_count: 337
+last_updated: 2026-12-25T23:55:18.078Z
 ---
 
 # Broken Windows Ledger
@@ -351,6 +351,7 @@ last_updated: 2026-12-15T19:22:57.275Z
 | 334 | 07.7 | deviation | e2e/tests/bot-activity.spec.ts |  | 07.7-11: bot-activity's sandbox case is fake-broker-only (the real broker answers 'timeout: failed to run command python' where the fake says 'sh: python: not found'); it cannot pass under e2e-isolated.sh --sandbox, like sandbox-tab and browser-tab; run it without --sandbox | open |  | 2026-11-03T20:18:26.346Z |  |
 | 335 | 07.18.1 | stub | apps/api/src/modules/model-proxy/auth.ts |  | openCredential returns null for provider openai until plan 12 adds the server_chatgpt access token (no OpenAI route exists yet) | fixed |  | 2026-12-08T17:40:11.906Z | 2026-12-08T18:21:07.307Z |
 | 336 | 08 | unrun-verify | e2e/proof/headless-server.proof.ts | 82 | 08-25 Linux service setup returned 78 before pairing. Repeat protected enrollment, restart, child separation, sharing, browser, archive and revocation with a qualified provider. | open |  | 2026-12-15T19:22:57.275Z |  |
+| 337 | 07.45 | stub | apps/api/src/modules/skills/catalog-sync.ts |  | pendingCatalogChange: update/revert/archive branch is a no-op until 07.45-03 | open |  | 2026-12-25T23:55:18.078Z |  |
 
 ````json
 [
@@ -4384,6 +4385,18 @@ last_updated: 2026-12-15T19:22:57.275Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-15T19:22:57.275Z",
+    "resolved_at": null
+  },
+  {
+    "id": 337,
+    "kind": "stub",
+    "phase": "07.45",
+    "file": "apps/api/src/modules/skills/catalog-sync.ts",
+    "line": null,
+    "description": "pendingCatalogChange: update/revert/archive branch is a no-op until 07.45-03",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-25T23:55:18.078Z",
     "resolved_at": null
   }
 ]

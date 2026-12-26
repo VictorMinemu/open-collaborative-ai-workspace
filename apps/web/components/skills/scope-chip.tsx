@@ -17,6 +17,8 @@ const SCOPE_ICON: Readonly<Record<SkillScopeKey, LucideIcon>> = {
   company: Building2,
   project: FolderKanban,
   builtin: Package,
+  // 07.45 (D-20): a catalog skill reads as made by the platform, like the built-in ones.
+  ocw: Package,
 };
 
 export function ScopeChip({

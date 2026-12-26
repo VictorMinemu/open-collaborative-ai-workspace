@@ -18,6 +18,7 @@ import { z } from "zod";
 import { badRequest } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { type EffectiveSkill, effectiveSkillsForUser, isSkillMaintainer } from "./access";
+import { freeInstallSlots, installPlaces } from "./installs";
 import type { SystemSkills } from "./loader";
 
 /**
@@ -78,8 +79,10 @@ export interface ViewerFacts {
   viewerId: string;
   effective: Map<string, EffectiveSkill>;
   installs: Map<string, OwnInstall>;
-  /** Her own install rows (the cap counts them, D-08). */
+  /** Her own install rows the cap counts (D-08): an archived skill's take no place (07.45 CR-01). */
   installCount: number;
+  /** Every own install row, archived included (`STORE_SKILL_LIMITS.installRows` bounds them). */
+  installRowCount: number;
   offers: Map<string, ViewerOffer>;
   /** Her latest use of each skill (ms), for In use's order. */
   lastUse: Map<string, number>;
@@ -94,6 +97,7 @@ type InstallDb = {
   pin_seq: number | null;
   pin_semver: string | null;
   created_at: unknown;
+  archived: boolean;
 };
 type OfferDb = {
   skill_id: string;
@@ -110,10 +114,14 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
   );
   const installRows = (
     await tx.execute(sql`
-      select i.skill_id, i.channel, i.pinned_version_id, v.seq as pin_seq, v.semver as pin_semver, i.created_at
+      select i.skill_id, i.channel, i.pinned_version_id, v.seq as pin_seq, v.semver as pin_semver, i.created_at,
+             coalesce(k.state = 'archived', false) as archived
         from app.skill_installs i
         left join app.skill_versions v on v.id = i.pinned_version_id and v.skill_id = i.skill_id
-       where i.subject = 'user' and i.subject_id = ${viewerId}::uuid`)
+        left join app.skills k on k.id = i.skill_id
+       where i.subject = 'user' and i.subject_id = ${viewerId}::uuid
+       order by coalesce(k.state = 'archived', false), i.created_at desc, i.id
+       limit ${STORE_SKILL_LIMITS.installRows}`)
   ).rows as InstallDb[];
   const installs = new Map<string, OwnInstall>();
   for (const r of installRows) {
@@ -154,7 +162,19 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
     ).rows as { id: string; name: string }[];
     for (const u of units) unitNames.set(u.id, u.name);
   }
-  return { viewerId, effective, installs, installCount: installRows.length, offers, lastUse, unitNames };
+  // 07.45 CR-01: an install of an archived skill takes no place (`installs.ts` `countedInstalls`); every row counts
+  // against `installRows`. The read is bounded by it (live rows first), so the counts come from the database.
+  const places = await installPlaces(tx, "user", viewerId);
+  return {
+    viewerId,
+    effective,
+    installs,
+    installCount: places.counted,
+    installRowCount: places.rows,
+    offers,
+    lastUse,
+    unitNames,
+  };
 }
 
 /** A member's display name as views show it (a person who left keeps a neutral label). */
@@ -175,7 +195,10 @@ export interface SkillBase {
   unitKind: "department" | "team" | "project" | null;
   unitDepth: number;
   state: "active" | "archived";
-  ownerUserId: string;
+  /** Null only for a catalog skill (07.45 D-05), published by OCW. */
+  ownerUserId: string | null;
+  /** The built-in catalog name of a catalog skill (07.45 D-05), else null. */
+  catalogKey: string | null;
   updatedAt: number;
   stableVersionId: string | null;
   candidateVersionId: string | null;
@@ -190,7 +213,8 @@ type BaseDb = {
   scope: string;
   scope_unit_id: string | null;
   state: string;
-  owner_user_id: string;
+  owner_user_id: string | null;
+  catalog_key: string | null;
   updated_at: unknown;
   stable_version_id: string | null;
   candidate_version_id: string | null;
@@ -215,6 +239,7 @@ const baseOf = (r: BaseDb): SkillBase => ({
   unitDepth: Number(r.unit_depth ?? 0),
   state: r.state === "archived" ? "archived" : "active",
   ownerUserId: r.owner_user_id,
+  catalogKey: r.catalog_key ?? null,
   updatedAt: epochMs(r.updated_at),
   stableVersionId: r.stable_version_id,
   candidateVersionId: r.candidate_version_id,
@@ -233,8 +258,8 @@ export async function readableSkills(tx: Tx, viewerId: string, where: SQL, q?: s
               or s.description ilike ${pattern} escape '\\')`
     : sql``;
   const res = await tx.execute(sql`
-    select s.id, s.name, s.title, s.description, s.scope, s.scope_unit_id, s.state, s.owner_user_id, s.updated_at,
-           s.stable_version_id, s.candidate_version_id, a.access,
+    select s.id, s.name, s.title, s.description, s.scope, s.scope_unit_id, s.state, s.owner_user_id, s.catalog_key,
+           s.updated_at, s.stable_version_id, s.candidate_version_id, a.access,
            u.name as unit_name, u.kind as unit_kind, coalesce(cardinality(u.path), 0) as unit_depth
       from app.skills s
      cross join lateral (select app.skill_access(s.id, ${viewerId}::uuid) as access) a
@@ -243,8 +268,9 @@ export async function readableSkills(tx: Tx, viewerId: string, where: SQL, q?: s
   return (res.rows as BaseDb[]).map(baseOf);
 }
 
-/** The scope chip of a row (UI-SPEC § 1.4): no unit for personal and company skills. */
+/** The scope chip of a row (UI-SPEC § 1.4): no unit for personal and company skills; `ocw` for a catalog skill. */
 export function scopeOf(b: SkillBase): SkillRowScope {
+  if (b.catalogKey !== null) return { kind: "ocw" };
   const name = b.unitName ? clip(b.unitName, 200) : undefined;
   switch (b.scope) {
     case "unit":
@@ -288,7 +314,7 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
   else if (eff?.mandatory) state = "required";
   else if (own || eff) state = "installed";
 
-  const atCap = !own && f.installCount >= STORE_SKILL_LIMITS.installs;
+  const atCap = !own && freeInstallSlots({ counted: f.installCount, rows: f.installRowCount }) < 1;
   const viewer: SkillRowViewer = {
     state,
     channel: own?.channel ?? "stable",
@@ -309,7 +335,9 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
   }
   const winner = eff?.hiddenBy ? f.effective.get(eff.hiddenBy) : undefined;
   if (winner) {
-    const reason = HIDDEN_REASON[winner.reason];
+    // 07.45 (D-17): a catalog row hidden by a non-catalog winner is "replaced by your (company's) own skill".
+    const reason: SkillHiddenReason =
+      b.catalogKey !== null && !winner.catalog ? "replaced_by_own" : HIDDEN_REASON[winner.reason];
     // "required by Sales" (UI-SPEC § 1.4): the unit whose rule requires the winner, when the viewer's facts name it.
     const unitName =
       reason === "required_unit" && winner.requiredUnitId
@@ -380,8 +408,10 @@ export async function rowViews(
     for (const v of res.rows as VersionDb[]) versions.set(v.id, v);
   }
   const owners = new Map<string, string>();
+  // A catalog skill has no owner (07.45 D-07): it is left out of the name lookup and shows the publisher OCW.
+  const ownerIds = [...new Set(bases.flatMap((b) => (b.ownerUserId ? [b.ownerUserId] : [])))];
   const ownerRes = await tx.execute(sql`
-    select user_id, display_name from app.org_members where user_id = any(${uuidArray(bases.map((b) => b.ownerUserId))})`);
+    select user_id, display_name from app.org_members where user_id = any(${uuidArray(ownerIds)})`);
   for (const o of ownerRes.rows as { user_id: string; display_name: string }[])
     owners.set(o.user_id, o.display_name);
 
@@ -407,7 +437,7 @@ export async function rowViews(
       title: b.title,
       description: clip(b.description, STORE_SKILL_LIMITS.listingDescription),
       scope: scopeOf(b),
-      owner: { id: b.ownerUserId, name: personName(owners.get(b.ownerUserId)) },
+      owner: b.ownerUserId ? { id: b.ownerUserId, name: personName(owners.get(b.ownerUserId)) } : null,
       viewer: viewerStateOf(b, f, isMaintainer),
       stable: v
         ? {
@@ -626,7 +656,13 @@ async function planGroups(
   }
 
   if (tab === "company") {
-    const rows = await readableSkills(tx, viewer, sql`s.state = 'active' and s.scope = 'org'`, q);
+    // 07.45 (D-18): catalog rows are listed through Packs and pack pages, never here.
+    const rows = await readableSkills(
+      tx,
+      viewer,
+      sql`s.state = 'active' and s.scope = 'org' and s.catalog_key is null`,
+      q,
+    );
     return [
       {
         key: "company",
@@ -636,12 +672,14 @@ async function planGroups(
     ];
   }
 
-  // Explore: readable, active, not effective for her and not installed by her, not her own personal skills.
+  // Explore: readable, active, not effective for her and not installed by her, not her own personal skills. 07.45
+  // (D-18): catalog rows are listed through the Packs group and pack pages, never in these groups.
   const taken = new Set([...f.effective.keys(), ...f.installs.keys()]);
   const rows = await readableSkills(
     tx,
     viewer,
-    sql`s.state = 'active' and not (s.scope = 'personal' and a.access in ('owner', 'editor'))
+    sql`s.state = 'active' and s.catalog_key is null
+        and not (s.scope = 'personal' and a.access in ('owner', 'editor'))
         and not (s.id = any(${uuidArray(taken)}))`,
     q,
   );

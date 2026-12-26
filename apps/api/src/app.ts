@@ -150,7 +150,13 @@ import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
-import { createSkillsModule, systemSkills } from "./modules/skills";
+import {
+  catalogSkills,
+  createSkillsModule,
+  enqueueCatalogSync,
+  enqueueCatalogSyncForAll,
+  systemSkills,
+} from "./modules/skills";
 import { createToolApprovalModule, type ToolApprovalService } from "./modules/tool-approval";
 import { createTransfersModule } from "./modules/transfers";
 import { createRecordWrites, createWatchedModule } from "./modules/watched";
@@ -292,6 +298,8 @@ export async function buildApp(
 
   // Phase 07.26 (D-21): the shipped system skills are validated once here; an invalid shipped skill fails boot.
   await systemSkills();
+  // Phase 07.45 (D-01): the built-in skill catalog likewise; a broken catalog (packs, folder, scan) fails boot.
+  await catalogSkills();
 
   // ---------------------------------------------------------------- infrastructure
   const onIdleError = (pool: string) => (err: Error) =>
@@ -833,6 +841,8 @@ export async function buildApp(
       apiUrl: env.OCW_PUBLIC_API_URL,
       allowedOrigins,
       signInRatePerMinute: env.OCW_SIGNIN_RATE_LIMIT_PER_MINUTE,
+      // Phase 07.45 (D-10): a new organization gets its built-in catalog right after setup commits.
+      onOrganizationCreated: (organizationId) => enqueueCatalogSync(core, organizationId),
     }),
     createOrganizationModule(core, { approvals: approvals.service, confirmPrivateAction }), // 07.2: a unit deletion closes its gone approvals
     createRealtimeModule({ realtime, identity, allowedOrigins: clientOrigins, bus, online }),
@@ -971,6 +981,16 @@ export async function buildApp(
   app.addHook("onReady", async () => {
     await workspaceMcp.start();
     await jobs.start();
+    // Phase 07.45 (D-10): every organization's built-in catalog sync for this build, with the worker on only; never
+    // awaited, so readiness never waits on it (the job is singleton per organization and build).
+    if (env.OCW_JOBS_WORKER === "on") {
+      void enqueueCatalogSyncForAll(core).catch((err: unknown) =>
+        core.log.warn(
+          { code: err instanceof Error ? err.name : "Error" },
+          "catalog sync enqueue at start failed",
+        ),
+      );
+    }
   });
 
   return {

@@ -301,6 +301,9 @@ export const JOB_QUEUES = {
   "advanced_connection.notify_admins": z.strictObject({ organizationId: Id, requestId: Id }),
   "advanced_connection.wake": z.strictObject({ organizationId: Id, waiterId: Id, userId: Id }),
   "advanced_connection.expire": Empty,
+  // Phase 07.45 (D-10, D-37): materialize the build's skill catalog into one organization (`skills/catalog-sync.ts`),
+  // enqueued for every organization at API start and after setup. The payload key follows the repo's `organizationId`.
+  "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;

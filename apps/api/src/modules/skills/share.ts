@@ -15,6 +15,7 @@ import { createNoticeWriter } from "../../lib/notices";
 import type { PermissionService } from "../organization";
 import { isSkillMaintainer, type SkillAccess, skillAccess } from "./access";
 import { installSkillFor, uninstallSkillFor } from "./installs";
+import { assertNotCatalog } from "./read-only";
 
 /**
  * Phase 07.27-12 (D-08, D-18, D-29, D-35, D-36, D-37, D-46; UI-SPEC § 4): sharing a personal skill with people and
@@ -58,6 +59,8 @@ const clip = (s: string, max: number) => [...s].slice(0, max).join("");
 export interface ShareableSkill {
   id: string;
   ownerUserId: string;
+  /** 07.45: set for a built-in catalog skill, which is never shared or unshared (D-14). */
+  catalogKey: string | null;
   scope: string;
   state: string;
   title: string;
@@ -68,7 +71,7 @@ export interface ShareableSkill {
 
 async function loadSkill(tx: Tx, skillId: string): Promise<ShareableSkill | null> {
   const res = await tx.execute(sql`
-    select s.id, s.owner_user_id, s.scope, s.state, s.title, s.description,
+    select s.id, s.owner_user_id, s.catalog_key, s.scope, s.state, s.title, s.description,
            coalesce(v.outside_content and v.reviewed_at is null, false) as flagged
       from app.skills s
       left join app.skill_versions v on v.id = s.stable_version_id and v.skill_id = s.id
@@ -77,6 +80,7 @@ async function loadSkill(tx: Tx, skillId: string): Promise<ShareableSkill | null
     | {
         id: string;
         owner_user_id: string;
+        catalog_key: string | null;
         scope: string;
         state: string;
         title: string;
@@ -88,6 +92,7 @@ async function loadSkill(tx: Tx, skillId: string): Promise<ShareableSkill | null
   return {
     id: r.id,
     ownerUserId: r.owner_user_id,
+    catalogKey: r.catalog_key,
     scope: r.scope,
     state: r.state,
     title: r.title,
@@ -110,9 +115,13 @@ async function readable(
   return { skill, access };
 }
 
-/** A personal skill the actor maintains (its owner or an `edit` grantee), else the refusal. */
-async function maintained(deps: ShareDeps, tx: Tx, skillId: string, actorUserId: string) {
+/**
+ * A personal skill the actor maintains (its owner or an `edit` grantee), else the refusal. `write`: a change of its
+ * grants, refused first for a built-in catalog skill (07.45, D-14: 409 `skill_catalog_read_only`).
+ */
+async function maintained(deps: ShareDeps, tx: Tx, skillId: string, actorUserId: string, write: boolean) {
   const found = await readable(tx, skillId, actorUserId);
+  if (write) assertNotCatalog(found.skill);
   if (!(await isSkillMaintainer(tx, deps.perms, { skillId, userId: actorUserId }))) throw notMaintainer();
   return found;
 }
@@ -355,7 +364,7 @@ export async function listSkillGrants(
   tx: Tx,
   p: { skillId: string; actorUserId: string },
 ): Promise<SkillGrantView[]> {
-  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId);
+  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId, false);
   if (skill.scope !== "personal") return [];
   return grantViews(tx, p.skillId);
 }
@@ -374,7 +383,7 @@ export async function shareSkill(
   p: { skillId: string; actorUserId: string; grants: ShareSkillRequest["grants"] },
 ): Promise<SkillGrantView[]> {
   const { core } = deps;
-  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId);
+  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId, true);
   if (skill.scope !== "personal") throw invalid("Only a personal skill is shared with people and teams");
   if (skill.state !== "active") throw new HttpError(409, "skill_archived", "This skill is archived");
   if (skill.flagged) {
@@ -472,7 +481,8 @@ export async function updateSkillGrant(
   p: { skillId: string; grantId: string; actorUserId: string; level: SkillGrantLevel },
 ): Promise<SkillGrantView> {
   const { core } = deps;
-  const { access } = await readable(tx, p.skillId, p.actorUserId);
+  const { skill, access } = await readable(tx, p.skillId, p.actorUserId);
+  assertNotCatalog(skill);
   if (access !== "owner") throw notMaintainer();
   await lockShares(tx, p.skillId);
   const res = await tx.execute(sql`
@@ -520,7 +530,7 @@ export async function unshareSkill(
   p: { skillId: string; grantId: string; actorUserId: string },
 ): Promise<void> {
   const { core } = deps;
-  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId);
+  const { skill } = await maintained(deps, tx, p.skillId, p.actorUserId, true);
   await lockShares(tx, p.skillId);
   const holders = await tx.execute(sql`
     select user_id from app.skill_share_offers where skill_id = ${p.skillId}::uuid

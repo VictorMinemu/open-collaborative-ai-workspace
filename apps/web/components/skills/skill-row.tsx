@@ -3,9 +3,10 @@
 import type { SkillRowView } from "@ocw/contracts";
 import { Archive, FlaskConical, Package, Pin, Plus, Puzzle, ShieldAlert, TriangleAlert } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { scopeKey } from "@/lib/skills-model";
+import { OCW_PUBLISHER, scopeKey } from "@/lib/skills-model";
 import { cn, relativeTime } from "@/lib/utils";
 import { HiddenByLine } from "./hidden-by-line";
 import { ScopeChip } from "./scope-chip";
@@ -49,12 +50,14 @@ function scopeSpoken(row: SkillRowView): string {
   if (key === "team") return row.scope.unitName ? `team ${row.scope.unitName}` : "team";
   if (key === "project") return row.scope.projectName ? `project ${row.scope.projectName}` : "project";
   if (key === "builtin") return "built in";
+  if (key === "ocw") return OCW_PUBLISHER;
   return key;
 }
 
 /** Whose skill the row says it is (S1): "by you", "by {name}", or "Shared by {name}" for someone's personal skill. */
 export function ownerLine(row: SkillRowView, viewerId: string): string | null {
-  if (!row.owner) return null;
+  // A catalog skill has no owner: it names its publisher, OCW (07.45 D-07). Built-in rows name nobody.
+  if (!row.owner) return row.scope.kind === "ocw" ? SKILLS_COPY.by(OCW_PUBLISHER) : null;
   if (row.owner.id === viewerId) {
     const shared =
       row.scope.kind === "personal" && row.viewer.maintainer && (row.sharedCount ?? 0) > 0
@@ -79,6 +82,7 @@ function requiredByOf(row: SkillRowView): SkillRequiredBy | null {
  */
 export function skillRowLabel(row: SkillRowView, viewerId: string): string {
   const parts = [row.title, scopeSpoken(row)];
+  if (!row.owner && row.scope.kind === "ocw") parts.push(SKILLS_COPY.by(OCW_PUBLISHER));
   if (row.owner) {
     parts.push(
       row.owner.id === viewerId
@@ -179,10 +183,13 @@ export function SkillRow({
   row,
   viewerId,
   actions,
+  hiddenLine,
 }: {
   row: SkillRowView;
   viewerId: string;
   actions: SkillRowActions;
+  /** 07.45 D-19: the line in place of "Hidden by «…»" (the pack page's "Replaced by your company's skill «…»"). */
+  hiddenLine?: ReactNode;
 }) {
   const v = row.viewer;
   const builtin = row.scope.kind === "builtin";
@@ -244,7 +251,9 @@ export function SkillRow({
             {row.description}
           </p>
         ) : null}
-        {v.hiddenBy ? (
+        {hiddenLine && v.hiddenBy ? (
+          hiddenLine
+        ) : v.hiddenBy ? (
           <HiddenByLine
             winner={{ id: v.hiddenBy.skillId, title: v.hiddenBy.title }}
             reason={v.hiddenBy.reason}

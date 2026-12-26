@@ -8,6 +8,7 @@ import {
   AgentTaskEvent,
   AgentWorkSessionEvent,
   type CellAgent,
+  SKILL_CATALOG_HINT_SENTENCE,
   TURN_ATTACHMENT_NOTES,
   TurnContext,
 } from "./agent-channel-protocol.js";
@@ -3345,6 +3346,45 @@ describe("bootstrap blocks (07.26 D-03, D-04, D-18, D-22, D-53): the interview, 
       ]);
       expect(ofType(mapMention(inKind(kind, turn({ skills: [] })), BOT), "available_skills")).toEqual([]);
       expect(ofType(mapMention(inKind(kind, turn()), BOT), "available_skills")).toEqual([]);
+    }
+  });
+
+  it("07.45 (D-27, D-35): with skillCatalogHint the listing ends with the catalog sentence once; without it, unchanged", () => {
+    for (const kind of ["dm", "agent_chat", "channel", "ai_chat"] as const) {
+      const hinted = ofType(
+        mapMention(inKind(kind, turn({ skills, skillCatalogHint: true })), BOT),
+        "available_skills",
+      );
+      expect(hinted, kind).toEqual([
+        {
+          label: "OCW skills you can read",
+          source: "ocw",
+          type: "available_skills",
+          payload: { text: "Read one with ocw_skill_read.", skills, catalog: SKILL_CATALOG_HINT_SENTENCE },
+        },
+      ]);
+      expect(JSON.stringify(hinted).split("ocw_skill_find")).toHaveLength(2);
+      // After the "more installed" line when present.
+      const more = ofType(
+        mapMention(inKind(kind, turn({ skills, moreInstalled: 4, skillCatalogHint: true })), BOT),
+        "available_skills",
+      )[0]?.payload as Record<string, unknown>;
+      expect(Object.keys(more)).toEqual(["text", "skills", "more", "catalog"]);
+      expect(more.catalog).toBe(SKILL_CATALOG_HINT_SENTENCE);
+      // Without the flag the listing is exactly what it was.
+      const plain = mapMention(inKind(kind, turn({ skills, moreInstalled: 4 })), BOT);
+      expect(ofType(plain, "available_skills")[0]?.payload).toEqual({
+        text: "Read one with ocw_skill_read.",
+        skills,
+        more: "4 more installed: type / to see them",
+      });
+      expect(JSON.stringify(plain.contextBlocks)).not.toContain("ocw_skill_find");
+      // A hint without listed skills still ends the (empty) listing with the sentence, once.
+      const alone = ofType(
+        mapMention(inKind(kind, turn({ skillCatalogHint: true })), BOT),
+        "available_skills",
+      );
+      expect(alone.map((b) => b.payload)).toEqual([{ catalog: SKILL_CATALOG_HINT_SENTENCE }]);
     }
   });
 

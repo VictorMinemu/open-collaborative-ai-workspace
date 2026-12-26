@@ -2443,6 +2443,8 @@ const PLUGIN_TOOLS = [
   "ocw_connect",
   "ocw_connections",
   "ocw_api_draft",
+  // 07.45 (D-23): a personal agent finds OCW catalog skills for its owner, turn-scoped.
+  "ocw_skill_find",
   "ocw_delegate_bot",
   "ocw_app_draft",
   "ocw_app_query",
@@ -2609,6 +2611,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_connect",
         "ocw_connections",
         "ocw_api_draft",
+        "ocw_skill_find",
         "ocw_delegate_bot",
         "ocw_app_draft",
         "ocw_app_query",
@@ -5067,9 +5070,10 @@ describe("07.17.1.1.2 tasks", () => {
     // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
-    // 07.41 (D-03): the connect card is platform-owned and last.
-    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("connect");
+    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it, last.
+    expect(m.AGENT_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7137,8 +7141,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // Reserve two more slots for personal schedules and open work.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(60);
+    // Reserve two more slots for personal schedules and open work. 59 since 07.45 (D-36): ocw_skill_find takes one.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(59);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7348,6 +7352,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "skill_draft_daily_limit",
       "sandbox_unavailable",
       "skill_draft_unavailable",
+      "skill_catalog_read_only",
     ]);
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);
@@ -7374,14 +7379,15 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail.
-    expect(m.AGENT_CARD_KINDS.slice(-6)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it.
+    expect(m.AGENT_CARD_KINDS.slice(-7)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
       "mini_app_draft",
       "mini_app",
       "connect",
+      "skill_suggestion",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
@@ -7938,12 +7944,17 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
       }),
     ).toBe(false);
   });
-  it("the connection tools take the last three bootstrap slots in contracts order", async () => {
+  it("the connection tools and API drafting precede 07.45's skill find in the bootstrap slots, in contracts order", async () => {
     const { caps, m, t } = await load();
     expect(t.CONNECT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connect);
     expect(t.CONNECTIONS_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.connections);
     expect([...t.BOOTSTRAP_TOOL_NAMES]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
-    expect(t.BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
+    expect(t.BOOTSTRAP_TOOL_NAMES.slice(-4)).toEqual([
+      "ocw_connect",
+      "ocw_connections",
+      "ocw_api_draft",
+      "ocw_skill_find",
+    ]);
     expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(
       expect.arrayContaining(["ocw_connect", "ocw_connections"]),
     );
@@ -8125,5 +8136,154 @@ describe("07.41 connect mirror (07.41-07 ↔ connect.ts, connect-copy.ts, bot-ca
     expect(read.success).toBe(true);
     expect(JSON.stringify(read.data)).not.toContain("sk-live-abc");
     expect(JSON.stringify(read.data)).not.toContain(U(4));
+  });
+});
+
+describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; D-23, D-24, D-27, D-32, D-35, D-36)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const load = async () => ({
+    skills: (await import(contracts("skills.ts"))) as {
+      SKILL_FIND_LIMITS: Record<string, number>;
+      AgentChannelSkillFind: Schema;
+      SkillFindResult: Schema;
+      SKILL_FIND_CARD_OUTCOMES: readonly string[];
+      SKILL_FIND_SENTENCES: Record<string, string>;
+      SKILL_FIND_REFUSALS: readonly string[];
+      SKILL_FIND_REFUSAL_SENTENCES: Record<string, string>;
+      AgentChannelSkillFindResponse: Schema;
+      SKILL_CATALOG_HINT_SENTENCE: string;
+    },
+    caps: (await import(contracts("bot-capabilities.ts"))) as {
+      BUILTIN_TOOLS: Record<string, string>;
+      BOOTSTRAP_TOOL_NAMES: readonly string[];
+      SKILL_FIND_FLAGS: unknown;
+      TURN_CATALOG_TOOLS_MAX: number;
+      TURN_PLATFORM_RESERVE: number;
+      TURN_TOOLS_MAX: number;
+      TurnContext: Schema;
+    },
+    m: await import("./agent-channel-protocol.js"),
+    t: await import("./turn-scoped-tools.js"),
+  });
+  /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
+  const same = (mine: Schema, theirs: Schema, v: unknown) => {
+    const a = mine.safeParse(v);
+    const b = theirs.safeParse(v);
+    const label = JSON.stringify(v)?.slice(0, 160);
+    expect(a.success, label).toBe(b.success);
+    if (a.success && b.success) expect(a.data, label).toEqual(b.data);
+    return a.success;
+  };
+  const result = {
+    name: "sales-follow-up",
+    title: "Sales follow-up",
+    description: "Write a short follow-up after a sales call.",
+    pack: { id: "sales", title: "Sales" },
+  };
+
+  it("the tool name, its bootstrap slot, flags, limits, outcomes, refusals and sentences are the contracts'", async () => {
+    const { skills, caps, m, t } = await load();
+    expect(t.SKILL_FIND_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillFind);
+    expect(t.SKILL_FIND_TOOL_NAME).toBe("ocw_skill_find");
+    expect([...t.BOOTSTRAP_TOOL_NAMES]).toEqual([...caps.BOOTSTRAP_TOOL_NAMES]);
+    expect(t.BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
+    expect(withTurnScopedTools(["ocw_agent_card"])).toContain("ocw_skill_find");
+    expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
+    // D-36: the reserve is 69 (with the four personal work tools) and the catalog maximum 59 of the provider's 128.
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(69);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(59);
+    expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
+    expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
+    expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });
+    expect([...m.SKILL_FIND_CARD_OUTCOMES]).toEqual([...skills.SKILL_FIND_CARD_OUTCOMES]);
+    expect({ ...m.SKILL_FIND_SENTENCES }).toEqual({ ...skills.SKILL_FIND_SENTENCES });
+    expect([...m.SKILL_FIND_REFUSALS]).toEqual([...skills.SKILL_FIND_REFUSALS]);
+    expect({ ...m.SKILL_FIND_REFUSAL_SENTENCES }).toEqual({ ...skills.SKILL_FIND_REFUSAL_SENTENCES });
+    expect(m.SKILL_CATALOG_HINT_SENTENCE).toBe(skills.SKILL_CATALOG_HINT_SENTENCE);
+    // The plugin-local description names the tool's rules (D-27, D-28, D-32); it never says it installs anything.
+    expect(m.SKILL_FIND_TOOL_DESCRIPTION).toContain("never installs anything");
+    expect(m.SKILL_FIND_TOOL_DESCRIPTION).toContain("roleHint");
+  });
+
+  it("the request accepts and refuses the same samples in both copies", async () => {
+    const { skills, m } = await load();
+    const body = { eventId: U(1), agentId: U(2), query: "weekly pipeline review" };
+    for (const v of [
+      body,
+      { ...body, query: "  trimmed  " },
+      { ...body, roleHint: " account executive ", reason: " You review it every Monday. " },
+      { ...body, query: "q".repeat(200), roleHint: "r".repeat(200), reason: "r".repeat(160) },
+      { ...body, query: "" },
+      { ...body, query: "   " },
+      { ...body, query: "q".repeat(201) },
+      { ...body, roleHint: "r".repeat(201) },
+      { ...body, reason: "r".repeat(161) },
+      { ...body, install: true },
+      { ...body, userId: U(3) },
+      { eventId: U(1), query: "x" },
+      { ...body, query: 42 },
+    ]) {
+      same(m.AgentChannelSkillFind, skills.AgentChannelSkillFind, v);
+    }
+  });
+
+  it("the answer: the same valid samples and refusals; the mirror's documented differences only widen reading", async () => {
+    const { skills, m } = await load();
+    const ok = (card: string, results: unknown[] = [result]) => ({
+      ok: true,
+      results,
+      card,
+      sentence: skills.SKILL_FIND_SENTENCES[card] ?? "x",
+    });
+    for (const v of [
+      ok("posted"),
+      ok("limit"),
+      ok("none", []),
+      ok("none", [{ ...result, pack: null }]),
+      ok(
+        "posted",
+        Array.from({ length: 5 }, () => result),
+      ),
+      ok(
+        "posted",
+        Array.from({ length: 6 }, () => result),
+      ),
+      ok("offered"),
+      ok("none", [{ ...result, name: "Bad Name" }]),
+      ok("none", [{ ...result, pack: { id: "Sales!", title: "Sales" } }]),
+      ok("none", [{ ...result, description: "" }]),
+      ...skills.SKILL_FIND_REFUSALS.map((code) => ({
+        ok: false,
+        code,
+        sentence: skills.SKILL_FIND_REFUSAL_SENTENCES[code],
+      })),
+    ]) {
+      same(m.AgentChannelSkillFindResponse, skills.AgentChannelSkillFindResponse, v);
+    }
+    // Intended differences: a newer refusal code stays readable; unknown keys are dropped, never read.
+    const newer = { ok: false, code: "brand_new", sentence: "Not now." };
+    expect(m.AgentChannelSkillFindResponse.safeParse(newer).success).toBe(true);
+    expect(skills.AgentChannelSkillFindResponse.safeParse(newer).success).toBe(false);
+    const extra = m.AgentChannelSkillFindResponse.safeParse(
+      ok("posted", [{ ...result, body: "secret body" }]),
+    );
+    expect(extra.success).toBe(true);
+    expect(JSON.stringify(extra.data)).not.toContain("secret body");
+    // The result item carries exactly the contracts' fields.
+    expect(Object.keys(m.SkillFindResult.shape).sort()).toEqual(["description", "name", "pack", "title"]);
+  });
+
+  it("TurnContext.skillCatalogHint: true and absent read alike; anything else reads as absent in the mirror", async () => {
+    const { caps, m } = await load();
+    const turn = { tools: [], toolFlags: {}, memory: [], now: null, maxToolCalls: 8, maxWebCalls: 5 };
+    same(m.TurnContext, caps.TurnContext, turn);
+    same(m.TurnContext, caps.TurnContext, { ...turn, skillCatalogHint: true });
+    expect(caps.TurnContext.safeParse({ ...turn, skillCatalogHint: false }).success).toBe(false);
+    const lenient = m.TurnContext.safeParse({ ...turn, skillCatalogHint: false });
+    expect(lenient.success).toBe(true);
+    expect((lenient.data as { skillCatalogHint?: true }).skillCatalogHint).toBeUndefined();
   });
 });

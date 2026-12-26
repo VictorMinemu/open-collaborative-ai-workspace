@@ -1597,6 +1597,11 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.skill_import_files (organization_id, item_id, owner_user_id, path, kind, text, bytes, sha256) values ($1, $2, $3, 'SKILL.md', 'text', '# Invoice\n', 10, $4)",
     [org, importItem, user, hex("2")],
   );
+  // Phase 07.45 (D-08): the member's dismissal of a skill suggestion (owner-only + restrictive, strict like drafts).
+  await q(
+    "insert into app.skill_suggestion_dismissals (organization_id, user_id, skill_id) values ($1, $2, $3)",
+    [org, user, skill],
+  );
   await q(
     "insert into app.conversation_compactions (organization_id, conversation_id, agent_id, requested_by, status, decided_at) values ($1, $2, $3, $4, 'done', now())",
     [org, dm, personal, user],
@@ -1926,7 +1931,7 @@ const BOOTSTRAP_TABLES = [
 ] as const;
 
 /**
- * Phase 07.27: the sixteen skill tables (plan 07.27-04). The seeded skill is its member's personal one, so the skill and
+ * Phase 07.27: the sixteen skill tables (plan 07.27-04), and Phase 07.45's skill suggestion dismissals (an owner pair). The seeded skill is its member's personal one, so the skill and
  * every row hanging from it (versions, files, shares, installs, reviews, uses: tenant + one RESTRICTIVE policy) and its
  * offer (tenant + the RESTRICTIVE recipient policy) are strict like the six owner tables (drafts, working copies and
  * their files, imports with their items and files: tenant + the permissive and RESTRICTIVE owner pair): not even a
@@ -1949,6 +1954,7 @@ const SKILL_TABLES = [
   "app.skill_import_items",
   "app.skill_import_files",
   "app.conversation_compactions",
+  "app.skill_suggestion_dismissals",
 ] as const;
 const SKILL_TENANT_TABLES: readonly string[] = ["app.skill_bundles", "app.conversation_compactions"];
 /** The seeded skill tables no user-less session reads. */
@@ -2896,6 +2902,8 @@ describe("tenant isolation (RLS)", () => {
         );
       });
     expect((await cardWith("report", "succeeded", "approved")).rowCount).toBe(1);
+    // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card.
+    expect((await cardWith("skill_suggestion", "info", null)).rowCount).toBe(1);
     await expect(cardWith("poll", "pending", null)).rejects.toThrow(/message_cards_kind_check/);
     await expect(cardWith("report", "done", null)).rejects.toThrow(/message_cards_status_check/);
     await expect(cardWith("report", "pending", "maybe")).rejects.toThrow(/message_cards_decision_check/);
@@ -5954,6 +5962,7 @@ describe("tenant isolation (RLS)", () => {
       "app.skill_imports",
       "app.skill_import_items",
       "app.skill_import_files",
+      "app.skill_suggestion_dismissals",
     ];
     const SKILL_PRIVATE = [
       "app.skill_versions",
@@ -5976,7 +5985,7 @@ describe("tenant isolation (RLS)", () => {
             .n as number,
         as,
       );
-    expect(SKILL_TABLES).toHaveLength(16);
+    expect(SKILL_TABLES).toHaveLength(17);
     for (const tbl of [...SKILL_TABLES, "app.api_connector_drafts"]) {
       const name = tbl.slice("app.".length);
       const expected = OWNER_PAIR.includes(tbl)
@@ -6060,6 +6069,153 @@ describe("tenant isolation (RLS)", () => {
         randomUUID(),
       ),
     ).rejects.toThrow(/row-level security/);
+  });
+
+  it("Phase 07.45: catalog skills are owner-less company rows bound by checks; dismissals are their person's alone; the catalog lister answers ids only", async () => {
+    const member = (
+      await migrator.query("select owner_user_id from app.skills where organization_id = $1", [A])
+    ).rows[0].owner_user_id as string;
+    const unit = (
+      await migrator.query("select id from app.org_units where organization_id = $1 limit 1", [A])
+    ).rows[0].id as string;
+    const sha = "c".repeat(64);
+    /** Runs `fn` on the migrator in a transaction that is always rolled back (the seeded counts stay as they are). */
+    const rolledBack = async <T>(fn: () => Promise<T>): Promise<T> => {
+      await migrator.query("begin");
+      try {
+        return await fn();
+      } finally {
+        await migrator.query("rollback");
+      }
+    };
+    const skillRow = (p: {
+      owner: string | null;
+      key: string | null;
+      keySha?: string | null;
+      scope?: string;
+      unitId?: string | null;
+      name?: string;
+    }) =>
+      migrator.query(
+        "insert into app.skills (organization_id, owner_user_id, scope, scope_unit_id, name, title, catalog_key, catalog_sha256) values ($1, $2, $3, $4, $5, 'Meeting notes', $6, $7) returning id",
+        [
+          A,
+          p.owner,
+          p.scope ?? "org",
+          p.unitId ?? null,
+          p.name ?? "meeting-notes",
+          p.key,
+          p.keySha === undefined ? (p.key === null ? null : sha) : p.keySha,
+        ],
+      );
+    const refused = (fn: () => Promise<unknown>, pattern: RegExp) =>
+      expect(rolledBack(fn)).rejects.toThrow(pattern);
+
+    // Owner null exactly when the row is a catalog row; a catalog row is a company row without a unit, with its hash.
+    await refused(() => skillRow({ owner: null, key: null }), /skills_catalog_owner_check/);
+    await refused(() => skillRow({ owner: member, key: "meeting-notes" }), /skills_catalog_owner_check/);
+    await refused(
+      () => skillRow({ owner: null, key: "meeting-notes", scope: "personal" }),
+      /skills_catalog_scope_check/,
+    );
+    await refused(
+      () => skillRow({ owner: null, key: "meeting-notes", scope: "unit", unitId: unit }),
+      /skills_catalog_scope_check/,
+    );
+    await refused(
+      () => skillRow({ owner: null, key: "meeting-notes", keySha: null }),
+      /skills_catalog_sha_check/,
+    );
+    await refused(() => skillRow({ owner: member, key: null, keySha: sha }), /skills_catalog_sha_check/);
+    await refused(
+      () => skillRow({ owner: null, key: "meeting-notes", keySha: "XYZ" }),
+      /skills_catalog_sha_check/,
+    );
+
+    // An own company skill and the catalog row of the same name coexist; one catalog row per key and organization.
+    await rolledBack(async () => {
+      await skillRow({ owner: member, key: null });
+      const catalog = (await skillRow({ owner: null, key: "meeting-notes" })).rows[0].id as string;
+      // Only catalog versions are author-less, and a catalog version has no author.
+      const version = (author: string | null, origin: string, seq: number) =>
+        migrator.query(
+          "insert into app.skill_versions (organization_id, skill_id, seq, semver, manifest_sha256, author_user_id, origin) values ($1, $2, $3, '1.0.0', $4, $5, $6)",
+          [A, catalog, seq, String(seq).repeat(64).slice(0, 64), author, origin],
+        );
+      await migrator.query("savepoint v");
+      await expect(version(null, "editor", 1)).rejects.toThrow(/skill_versions_catalog_author_check/);
+      await migrator.query("rollback to savepoint v");
+      await expect(version(member, "catalog", 1)).rejects.toThrow(/skill_versions_catalog_author_check/);
+      await migrator.query("rollback to savepoint v");
+      expect((await version(null, "catalog", 1)).rowCount).toBe(1);
+      await expect(skillRow({ owner: null, key: "meeting-notes", name: "meeting-notes-2" })).rejects.toThrow(
+        /skills_catalog_key_uq/,
+      );
+    });
+
+    // Dismissals: exactly one of a skill or a pack, once per person each.
+    const skill = (await migrator.query("select id from app.skills where organization_id = $1", [A])).rows[0]
+      .id as string;
+    const dismiss = (user: string, skillId: string | null, packKey: string | null) =>
+      migrator.query(
+        "insert into app.skill_suggestion_dismissals (organization_id, user_id, skill_id, pack_key) values ($1, $2, $3, $4)",
+        [A, user, skillId, packKey],
+      );
+    await refused(() => dismiss(member, skill, "everyday-work"), /skill_suggestion_dismissals_one_check/);
+    await refused(() => dismiss(member, null, null), /skill_suggestion_dismissals_one_check/);
+    await refused(() => dismiss(member, null, "Not A Pack"), /skill_suggestion_dismissals_pack_check/);
+    await refused(() => dismiss(member, skill, null), /skill_suggestion_dismissals_skill_uq/);
+    await refused(async () => {
+      await dismiss(member, null, "everyday-work");
+      await dismiss(member, null, "everyday-work");
+    }, /skill_suggestion_dismissals_pack_uq/);
+
+    // Ana (the seeded member) never reads nor writes Mia's dismissals; neither does a user-less session or B.
+    const mia = randomUUID();
+    await dismiss(mia, null, "everyday-work");
+    try {
+      const count = (org: string, as: string | null) =>
+        inTenant(
+          org,
+          async () =>
+            (
+              await app.query(
+                "select count(*)::int as n from app.skill_suggestion_dismissals where organization_id = $1 and user_id = $2",
+                [A, mia],
+              )
+            ).rows[0].n as number,
+          as,
+        );
+      expect(await count(A, mia)).toBe(1);
+      expect(await count(A, member)).toBe(0);
+      expect(await count(A, null)).toBe(0);
+      expect(await count(B, mia)).toBe(0);
+      await expect(
+        inTenant(
+          A,
+          () =>
+            app.query(
+              "insert into app.skill_suggestion_dismissals (organization_id, user_id, pack_key) values ($1, $2, 'sales')",
+              [A, mia],
+            ),
+          member,
+        ),
+      ).rejects.toThrow(/row-level security/);
+    } finally {
+      await migrator.query("delete from app.skill_suggestion_dismissals where user_id = $1", [mia]);
+    }
+
+    // The catalog lister: organization ids only, keyset pages, callable by the app role outside any tenant.
+    const page = await app.query("select * from app.skill_catalog_orgs(null, 500)");
+    expect(page.fields.map((f) => f.name)).toEqual(["organization_id"]);
+    const ids = page.rows.map((r) => r.organization_id as string);
+    expect(ids).toEqual(expect.arrayContaining([A, B]));
+    expect([...ids].sort()).toEqual(ids);
+    const first = (await app.query("select organization_id from app.skill_catalog_orgs(null, 1)")).rows;
+    expect(first).toEqual([{ organization_id: ids[0] }]);
+    const rest = (await app.query("select organization_id from app.skill_catalog_orgs($1, 500)", [ids[0]]))
+      .rows;
+    expect(rest.map((r) => r.organization_id)).toEqual(ids.slice(1));
   });
 
   it("Phase 07.18: the account pool tables are org-scoped, forced, seeded, invisible across tenants and never truncated by the app role (D-03, D-13)", async () => {

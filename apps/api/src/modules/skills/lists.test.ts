@@ -26,6 +26,7 @@ const base: SkillBase = {
   unitDepth: 0,
   state: "active",
   ownerUserId: ANA,
+  catalogKey: null,
   updatedAt: 0,
   stableVersionId: "4fad8e5c-5a6b-4c8d-8e3f-4a5b6c7d8e9f",
   candidateVersionId: null,
@@ -41,6 +42,7 @@ const effective = (over: Partial<EffectiveSkill> & Pick<EffectiveSkill, "skillId
   mandatory: false,
   requiredUnitId: null,
   hiddenBy: null,
+  catalog: false,
   ...over,
 });
 
@@ -53,6 +55,7 @@ function facts(winner: Partial<EffectiveSkill>, unitNames: [string, string][] = 
     ]),
     installs: new Map(),
     installCount: 0,
+    installRowCount: 0,
     offers: new Map(),
     lastUse: new Map(),
     unitNames: new Map(unitNames),
@@ -90,5 +93,14 @@ describe("viewerStateOf: the hidden row names its winner (D-20)", () => {
       true,
     );
     expect(viewer.hiddenBy).toEqual({ skillId: WINNER, title: "Report writer", reason: "required_unit" });
+  });
+
+  it("07.45 (D-17): a catalog row hidden by a non-catalog winner says replaced_by_own, whatever the winner's reason", () => {
+    const catalogRow: SkillBase = { ...base, scope: "org", ownerUserId: null, catalogKey: "report-writer" };
+    for (const reason of ["installed", "mandatory_org"] as const) {
+      const viewer = viewerStateOf(catalogRow, facts({ reason, mandatory: reason !== "installed" }), true);
+      expect(viewer.hiddenBy).toEqual({ skillId: WINNER, title: "Report writer", reason: "replaced_by_own" });
+      expect(SkillRowViewer.safeParse(viewer).success).toBe(true);
+    }
   });
 });

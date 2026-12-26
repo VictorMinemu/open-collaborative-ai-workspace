@@ -19,7 +19,7 @@ import { AiChatMenu, AiChatMenuItem } from "@/components/ai-chat/ai-chat-header"
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { findingSentence } from "@/lib/skills-model";
+import { findingSentence, OCW_PUBLISHER } from "@/lib/skills-model";
 import { skillAge } from "./skill-header";
 
 /**
@@ -39,7 +39,7 @@ export const VERSION_ROW_COPY = {
     in_review: "In review",
     not_approved: "Not approved",
   },
-  origin: { editor: "the editor", agent: "an agent chat", import: "an import" },
+  origin: { editor: "the editor", agent: "an agent chat", import: "an import", catalog: "the OCW catalog" },
   firstVersion: "First version",
   outside: "Outside content",
   warnings: (n: number) => (n === 1 ? "1 warning" : `${n} warnings`),
@@ -156,7 +156,7 @@ export function VersionRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const stable = v.labels.includes("stable");
   const dataLabel = stable ? "stable" : v.labels.includes("candidate") ? "candidate" : "none";
-  const own = viewerId !== null && v.author.user.id === viewerId;
+  const own = viewerId !== null && v.author.user?.id === viewerId;
   const warnings = v.findings.warn;
   const flagged = v.outsideContent && !v.reviewed;
   const listId = `skill-findings-${v.seq}`;
@@ -301,7 +301,8 @@ export function VersionRow({
       </div>
       {changelog}
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground text-xs">
-        <span>{`${v.author.user.name} · ${age} · from ${VERSION_ROW_COPY.origin[v.origin]}`}</span>
+        {/* A catalog version is authored by nobody: its publisher is OCW (07.45 D-07). */}
+        <span>{`${v.author.user?.name ?? OCW_PUBLISHER} · ${age} · from ${VERSION_ROW_COPY.origin[v.origin]}`}</span>
         {flagged ? (
           <Badge variant="warning">
             <TriangleAlert aria-hidden className="size-3" />

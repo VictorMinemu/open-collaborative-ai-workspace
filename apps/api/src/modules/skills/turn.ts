@@ -71,10 +71,17 @@ async function storeSkillsForTurn(
 /** Byte order of two store names (`[a-z0-9-]`), the order SQL's `collate "C"` gives. */
 const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
+/** 07.45 (D-16): a tier with its non-catalog skills first and its catalog skills after, each part in its own order. */
+const ownFirst = (tier: readonly EffectiveSkill[]): EffectiveSkill[] => [
+  ...tier.filter((e) => !e.catalog),
+  ...tier.filter((e) => e.catalog),
+];
+
 /**
  * D-31: the subject's store skills in listing order: required (mandatory) first by name, then the installs the subject
  * used, most recent first, then the rest by name. The subject's uses come from one query: a personal agent's owner's
- * (any surface), a team bot's own reads.
+ * (any surface), a team bot's own reads. 07.45 (D-16): inside each tier, catalog skills come after the person's and the
+ * company's own ones (`ownFirst`).
  */
 async function inListingOrder(
   tx: Tx,
@@ -91,7 +98,7 @@ async function inListingOrder(
     .filter((e) => lastUse.has(e.skillId))
     .sort((a, b) => (lastUse.get(b.skillId) ?? 0) - (lastUse.get(a.skillId) ?? 0) || byName(a, b));
   const rest = installed.filter((e) => !lastUse.has(e.skillId)).sort(byName);
-  return [...required, ...used, ...rest];
+  return [...ownFirst(required), ...ownFirst(used), ...ownFirst(rest)];
 }
 
 /**

@@ -5,8 +5,10 @@ import {
   BuiltinSkillView,
   type CreateSkillRequest,
   Id,
+  InstallSkillPackResponse,
   type PatchInstallRequest,
   type PublishSkillRequest,
+  RequireSkillPackResponse,
   type ReviewDecisionRequest,
   type SaveVersionRequest,
   type ShareSkillRequest,
@@ -24,6 +26,8 @@ import {
   type SkillListGroup,
   SkillListResponse,
   type SkillListTab,
+  SkillPackDetailResponse,
+  SkillPackListResponse,
   type SkillPublishTarget,
   SkillReviewStarted,
   SkillReviewView,
@@ -34,6 +38,7 @@ import {
   SkillUsageView,
   SkillVersionView,
   STORE_SKILL_LIMITS,
+  UninstallSkillPackResponse,
   viewerKindOf,
   WorkingCopyView,
 } from "@ocw/contracts";
@@ -92,6 +97,12 @@ export const skillQueryKeys = {
   import: (importId: string) => ["skills", "import", importId] as const,
   importsToday: ["skills", "imports-today"] as const,
   draft: (draftId: string) => ["skills", "draft", draftId] as const,
+  /**
+   * 07.45-15 (D-18, D-19): the packs live under `lists`, since their counts follow the viewer's installs: every
+   * `skill.updated` frame and every install act already refreshes `lists`, and with it the pack grid and pages.
+   */
+  packList: (q: string) => ["skills", "list", "packs", q] as const,
+  pack: (packId: string) => ["skills", "list", "pack", packId] as const,
 };
 
 const enc = encodeURIComponent;
@@ -872,6 +883,203 @@ export function rollbackMutationOptions(
       toast.error(skillErrorText(err, ROLLBACK_FAILED));
     },
     onSettled: (_r, _e, { skillId }) => invalidateSkill(qc, skillId),
+  };
+}
+
+// ---------------------------------------------------------------- built-in packs (07.45-15; D-18, D-19, D-21)
+
+const packBase = (packId: string) => `/api/v1/skills/packs/${enc(packId)}`;
+
+/** `GET /skills/packs?q=`: the packs and, with `q`, the matching catalog skills. */
+export function packListQueryOptions(q: string) {
+  const query = q.trim().slice(0, 100);
+  return {
+    queryKey: skillQueryKeys.packList(query),
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      api.get(query ? `/api/v1/skills/packs?${new URLSearchParams({ q: query })}` : "/api/v1/skills/packs", {
+        schema: SkillPackListResponse,
+        signal,
+      }),
+    retry: noRetryOn4xx,
+  };
+}
+
+/** Explore's Packs group: the search reaches the server with the same 200 ms debounce as the Explore list. */
+export function usePacks(q: string, enabled = true) {
+  const debounced = useDebounced(q.trim().slice(0, 100), SKILLS_SEARCH_DEBOUNCE_MS);
+  return useQuery({ ...packListQueryOptions(debounced), enabled });
+}
+
+/** `GET /skills/packs/:packId`: the pack, its skills as standard rows and where the viewer may require it. */
+export function packQueryOptions(packId: string) {
+  return {
+    queryKey: skillQueryKeys.pack(packId),
+    queryFn: ({ signal }: { signal?: AbortSignal }) =>
+      api.get(packBase(packId), { schema: SkillPackDetailResponse, signal }),
+    retry: noRetryOn4xx,
+  };
+}
+
+export function usePack(packId: string | null) {
+  return useQuery({ ...packQueryOptions(packId ?? ""), enabled: !!packId });
+}
+
+const PACK_INSTALL_FAILED = "Couldn't install the pack. Try again.";
+const PACK_UNINSTALL_FAILED = "Couldn't uninstall the pack. Try again.";
+
+/**
+ * A pack act's refusal: `skill_install_cap` with the server's `{ freeSlots, needed }` names both numbers (D-21);
+ * every other code reads as `skillErrorText` reads it.
+ */
+export function packErrorText(err: unknown, couldnt: string): string {
+  if (isApiError(err) && err.code === "skill_install_cap") {
+    const d = detailsOf(err);
+    const free = typeof d?.freeSlots === "number" ? d.freeSlots : null;
+    const needed = typeof d?.needed === "number" ? d.needed : null;
+    if (free !== null && needed !== null) {
+      return `You can install ${free} more ${free === 1 ? "skill" : "skills"}; this pack needs ${needed}.`;
+    }
+  }
+  return skillErrorText(err, couldnt);
+}
+
+/** Refreshes every list (the pack grid and pages with them) and each skill the act touched. */
+function invalidatePackSkills(qc: QueryClient, skillIds: readonly string[]): void {
+  void qc.invalidateQueries({ queryKey: skillQueryKeys.lists });
+  for (const id of skillIds) void qc.invalidateQueries({ queryKey: skillQueryKeys.skill(id) });
+}
+
+export interface PackInput {
+  packId: string;
+  title: string;
+  undo?: boolean;
+}
+
+export interface UninstallPackInput extends PackInput {
+  /** Undo: exactly the ids the install answered. Without them, every own install of the pack. */
+  skillIds?: readonly string[];
+  /** The pack's skill titles by id, to name the ones a rule keeps Required. */
+  titles?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Install pack (D-21): one tap. The toast's Undo sends the pack DELETE with exactly the `installedSkillIds` of this
+ * answer, so a skill the person had before stays. Options outside the hook, so the Undo runs after the card leaves.
+ */
+export function installPackMutationOptions(
+  qc: QueryClient,
+): MutationOptions<InstallSkillPackResponse, unknown, PackInput> {
+  return {
+    mutationFn: ({ packId }) =>
+      api.post(`${packBase(packId)}/install`, { body: {}, schema: InstallSkillPackResponse }),
+    onSuccess: (res, { packId, title, undo }) => {
+      if (undo) return;
+      const ids = res.installedSkillIds;
+      if (ids.length === 0) {
+        toast(`Everything in «${title}» is already installed.`);
+        return;
+      }
+      const n = ids.length === 1 ? "1 skill" : `${ids.length} skills`;
+      toast(`Installed «${title}»: ${n}. Your agents, Work Zone sessions and AI chats can use them.`, {
+        action: {
+          label: "Undo",
+          onClick: () => {
+            new MutationObserver(qc, uninstallPackMutationOptions(qc))
+              .mutate({ packId, title, skillIds: ids, undo: true })
+              .catch(() => undefined);
+          },
+        },
+      });
+    },
+    onError: (err) => {
+      toast.error(packErrorText(err, PACK_INSTALL_FAILED));
+    },
+    onSettled: (res) => invalidatePackSkills(qc, res?.installedSkillIds ?? []),
+  };
+}
+
+/** «A», «B» and «C». */
+function titleList(titles: readonly string[]): string {
+  const q = titles.map((t) => `«${t}»`);
+  return q.length <= 1 ? (q[0] ?? "") : `${q.slice(0, -1).join(", ")} and ${q.at(-1)}`;
+}
+
+/** " «A» stays: <why it>." / " 2 skills stay: <why them>." (titles when every id has one, else a count). */
+function keptTail(
+  ids: readonly string[],
+  titles: Readonly<Record<string, string>>,
+  it: string,
+  them: string,
+): string {
+  if (ids.length === 0) return "";
+  const named = ids.map((id) => titles[id]).filter((t): t is string => !!t);
+  if (named.length === ids.length) {
+    return ` ${titleList(named)} ${named.length === 1 ? `stays: ${it}` : `stay: ${them}`}.`;
+  }
+  return ` ${ids.length === 1 ? `1 skill stays: ${it}` : `${ids.length} skills stay: ${them}`}.`;
+}
+
+/**
+ * Uninstall pack (or the install's Undo): the toast says which pack skills a rule keeps Required for the viewer and
+ * (07.45 WR-02) which stay because another pack she has fully installed holds them.
+ */
+export function uninstallPackMutationOptions(
+  qc: QueryClient,
+): MutationOptions<UninstallSkillPackResponse, unknown, UninstallPackInput> {
+  return {
+    mutationFn: ({ packId, skillIds }) =>
+      api.del(`${packBase(packId)}/install`, {
+        ...(skillIds ? { body: { skillIds: [...skillIds] } } : {}),
+        schema: UninstallSkillPackResponse,
+      }),
+    onSuccess: (res, { title, titles = {}, undo }) => {
+      if (undo) return;
+      const required = keptTail(
+        res.keptRequiredSkillIds,
+        titles,
+        "it's required for you",
+        "they're required for you",
+      );
+      const shared = keptTail(
+        res.keptInOtherPackSkillIds,
+        titles,
+        "another pack you have uses it",
+        "another pack you have uses them",
+      );
+      toast(`Uninstalled «${title}».${required}${shared}`);
+    },
+    onError: (err) => {
+      toast.error(packErrorText(err, PACK_UNINSTALL_FAILED));
+    },
+    onSettled: (res) => invalidatePackSkills(qc, res?.uninstalledSkillIds ?? []),
+  };
+}
+
+export interface RequirePackInput extends PackInput {
+  target: SkillRuleTarget;
+  /** Who it is required for, in the toast ("the whole company", "Sales"). */
+  unit: string;
+}
+
+/** Require for… (D-19): one rule per pack skill on the target; the dialog shows the refusal (no error toast). */
+export function requirePackMutationOptions(
+  qc: QueryClient,
+): MutationOptions<RequireSkillPackResponse, unknown, RequirePackInput> {
+  return {
+    mutationFn: ({ packId, target }) =>
+      api.post(`${packBase(packId)}/require`, { body: { target }, schema: RequireSkillPackResponse }),
+    onSuccess: (_r, { title, unit }) => toast(`«${title}» is required for ${unit}.`),
+    onSettled: () => void qc.invalidateQueries({ queryKey: skillQueryKeys.lists }),
+  };
+}
+
+/** The pack acts, each one `useMutation` (the server decides every one again). */
+export function usePackMutations() {
+  const qc = useQueryClient();
+  return {
+    install: useMutation(installPackMutationOptions(qc)),
+    uninstall: useMutation(uninstallPackMutationOptions(qc)),
+    require: useMutation(requirePackMutationOptions(qc)),
   };
 }
 

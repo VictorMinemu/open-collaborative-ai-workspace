@@ -36,6 +36,7 @@ export const ACCESS_TAB_COPY = {
   maintainedCompany: (owner: string) => `Maintained by ${owner} and admins.`,
   maintainedProject: (owner: string) =>
     `Maintained by ${owner}, the project's creator and the people who manage it.`,
+  maintainedOcw: "Published by OCW. Admins can require it or archive it.",
   grantsCount: (n: number) => `${n} of ${STORE_SKILL_LIMITS.shareGrantees}`,
   share: "Share…",
   noGrants: "Not shared. Share it to offer it to people or teams.",
@@ -119,6 +120,8 @@ export function AccessTab({
 }: AccessTabProps) {
   const { scope } = access;
   const personal = scope.kind === "personal";
+  // A catalog skill (07.45 D-20) is never deleted: Archive and Required stay with its maintainers.
+  const catalog = scope.kind === "ocw";
   const chip = scopeWords(scope.kind, { unitName: scope.unitName, projectName: scope.projectName }).chip;
   const maintained =
     scope.kind === "team"
@@ -127,7 +130,9 @@ export function AccessTab({
         ? ACCESS_TAB_COPY.maintainedCompany(ownerName)
         : scope.kind === "project"
           ? ACCESS_TAB_COPY.maintainedProject(ownerName)
-          : null;
+          : catalog
+            ? ACCESS_TAB_COPY.maintainedOcw
+            : null;
   const reason = deleteReason ?? (personal ? "installed_by_others" : "scoped");
   const publishWhy = publishReason ?? ACCESS_TAB_COPY.publishReason;
   const ids = useId();
@@ -295,22 +300,24 @@ export function AccessTab({
               {ACCESS_TAB_COPY.restore}
             </Button>
           ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="skill-access-delete"
-            aria-disabled={!canDelete}
-            aria-describedby={canDelete ? undefined : deleteReasonId}
-            onClick={() => {
-              if (canDelete) onDelete();
-            }}
-            className={canDelete ? `${ACT} text-destructive` : `${ACT} text-muted-foreground`}
-          >
-            <Trash2 aria-hidden />
-            {ACCESS_TAB_COPY.delete}
-          </Button>
+          {catalog ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="skill-access-delete"
+              aria-disabled={!canDelete}
+              aria-describedby={canDelete ? undefined : deleteReasonId}
+              onClick={() => {
+                if (canDelete) onDelete();
+              }}
+              className={canDelete ? `${ACT} text-destructive` : `${ACT} text-muted-foreground`}
+            >
+              <Trash2 aria-hidden />
+              {ACCESS_TAB_COPY.delete}
+            </Button>
+          )}
         </div>
-        {canDelete ? null : (
+        {canDelete || catalog ? null : (
           <p id={deleteReasonId} className={REASON}>
             {DELETE_REASON_WORDS[reason]}
           </p>

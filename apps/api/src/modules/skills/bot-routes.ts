@@ -17,7 +17,13 @@ import { findBot, loadBotFacts } from "../bot-capabilities";
 import { agentResource, type PermissionService } from "../organization";
 import { type EffectiveSkill, effectiveSkillsForAgent, effectiveSkillsForUser } from "./access";
 import type { SkillsCtx } from "./index";
-import { installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
+import {
+  freeInstallSlots,
+  installPlaces,
+  installSkillFor,
+  patchSkillInstall,
+  uninstallSkillFor,
+} from "./installs";
 import { personName, readableSkills, type SkillBase, scopeOf, uuidArray } from "./lists";
 
 /**
@@ -162,8 +168,10 @@ async function botSkillsView(tx: Tx, viewerId: string, r: BotRights): Promise<Bo
       select i.skill_id, i.channel, v.seq as pin_seq, v.semver as pin_semver
         from app.skill_installs i
         left join app.skill_versions v on v.id = i.pinned_version_id and v.skill_id = i.skill_id
+        left join app.skills k on k.id = i.skill_id
        where i.subject = 'agent' and i.subject_id = ${r.bot.id}::uuid and not i.mandatory
-       order by i.created_at, i.id`)
+       order by coalesce(k.state = 'archived', false), i.created_at, i.id
+       limit ${STORE_SKILL_LIMITS.installRows}`)
   ).rows as InstallDb[];
   // Only what the viewer reads is shown (D-06): a skill she may not read is not named to her here either.
   const ids = [...new Set([...effective.map((e) => e.skillId), ...installRows.map((i) => i.skill_id)])];
@@ -216,6 +224,8 @@ async function botSkillsView(tx: Tx, viewerId: string, r: BotRights): Promise<Bo
   }
   const installed: BotSkillsView["installed"] = [];
   for (const i of installRows) {
+    // The view's bound (07.45): live installs first, archived ones after, never more than the places cap.
+    if (installed.length >= STORE_SKILL_LIMITS.installs) break;
     const b = readable.get(i.skill_id);
     if (!b) continue;
     installed.push({
@@ -247,11 +257,10 @@ async function botSkillCandidates(
   const effective: EffectiveSkill[] =
     r.bot.scope === "personal" ? [] : await effectiveSkillsForAgent(tx, r.bot.id);
   const present = new Set(effective.map((e) => e.skillId));
-  const countRes = await tx.execute(sql`
-    select count(*)::int as n from app.skill_installs where subject = 'agent' and subject_id = ${r.bot.id}::uuid`);
-  const atCap = ((countRes.rows[0] as { n: number } | undefined)?.n ?? 0) >= STORE_SKILL_LIMITS.installs;
+  const atCap = freeInstallSlots(await installPlaces(tx, "agent", r.bot.id)) < 1;
   const flagged = await flaggedSkills(tx, ids, "stable");
-  const ownerIds = [...new Set(bases.map((b) => b.ownerUserId))];
+  // A catalog skill has no owner (07.45 D-07): it is left out of the name lookup and offered with no owner.
+  const ownerIds = [...new Set(bases.flatMap((b) => (b.ownerUserId ? [b.ownerUserId] : [])))];
   const owners = new Map<string, string>();
   const res = await tx.execute(sql`
     select user_id, display_name from app.org_members where user_id = any(${uuidArray(ownerIds)})`);
@@ -276,7 +285,9 @@ async function botSkillCandidates(
       name: b.name,
       title: b.title,
       scope: scopeOf(b),
-      owner: { id: b.ownerUserId, name: owners.get(b.ownerUserId) ?? personName(null) },
+      owner: b.ownerUserId
+        ? { id: b.ownerUserId, name: owners.get(b.ownerUserId) ?? personName(null) }
+        : null,
       canInstall: reason === null && r.canConfigure,
       ...(reason ? { reason } : {}),
     };

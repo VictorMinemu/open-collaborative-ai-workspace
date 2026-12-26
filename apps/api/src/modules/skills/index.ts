@@ -11,10 +11,12 @@ import { registerSkillImportRoutes } from "./import/routes";
 import { registerSkillJobs } from "./jobs";
 import { registerSkillApprovalKinds } from "./kinds";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills, type SystemSkills } from "./loader";
+import { registerSkillPackRoutes } from "./pack-routes";
 import { registerSkillReviewLookupRoutes } from "./review-lookup-routes";
 import { registerSkillReviewRoutes } from "./review-routes";
 import { registerSkillStoreRoutes } from "./routes";
 import { registerSkillShareRoutes } from "./share-routes";
+import { registerSkillTestRoutes } from "./test-routes";
 import { registerSkillWorkingRoutes } from "./working-routes";
 
 export {
@@ -113,7 +115,16 @@ export {
   SkillStorageUnavailableError,
   skillObjectKey,
 } from "./objects";
+export { registerSkillPackRoutes } from "./pack-routes";
+export { getPack, installPackFor, listPacks, requirePack, uninstallPackFor } from "./packs";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
+export {
+  assertNotCatalog,
+  assertSkillNotCatalog,
+  catalogReadOnly,
+  isCatalogSkill,
+  SKILL_CATALOG_READ_ONLY,
+} from "./read-only";
 export { handleSkillReviewExpire } from "./review-jobs";
 export { registerSkillReviewLookupRoutes, reviewOfApproval } from "./review-lookup-routes";
 export { registerSkillReviewRoutes } from "./review-routes";
@@ -122,6 +133,14 @@ export { SKILL_SAVE_KIND, skillSaveKind } from "./save-kind";
 export { handleSkillOfferFanout, handleSkillRequiredFanout } from "./share-jobs";
 export { registerSkillShareRoutes } from "./share-routes";
 export { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "./store";
+export {
+  dismissedFor,
+  dismissSuggestion,
+  type SuggestionItemState,
+  type SuggestionRef,
+  type SuggestionStates,
+  suggestionStates,
+} from "./suggestions";
 export {
   resolveSkillForTurn,
   skillListingForTurn,
@@ -189,6 +208,8 @@ export function createSkillsModule(
     name: "skills",
     ctx,
     register(app: App) {
+      // 07.45-08: the static `/skills/packs` paths beside the store routes (find-my-way prefers them over `:id`).
+      registerSkillPackRoutes(app, ctx);
       registerSkillStoreRoutes(app, ctx);
       registerSkillWorkingRoutes(app, ctx);
       registerSkillShareRoutes(app, ctx);
@@ -199,6 +220,7 @@ export function createSkillsModule(
       registerSkillDraftUserRoutes(app, ctx);
       registerBotSkillRoutes(app, ctx);
       registerSkillImportRoutes(app, ctx);
+      registerSkillTestRoutes(app, ctx);
       registerSkillJobs(core.jobs, ctx);
     },
   };
@@ -225,5 +247,24 @@ export function systemSkills(): Promise<SystemSkills> {
   return loading;
 }
 
+export { type Catalog, type CatalogPack, type CatalogSkill, catalogSkills } from "./catalog";
+export {
+  type CatalogCandidate,
+  type CatalogCandidates,
+  findCatalogCandidates,
+  type RankableSkill,
+  type RankedPack,
+  type RankedSkill,
+  rankSkillCandidates,
+  type SkillRanking,
+  searchTokens,
+} from "./catalog-candidates";
+export {
+  CATALOG_SYNC_SINGLETON_SECONDS,
+  type CatalogSyncCounts,
+  enqueueCatalogSync,
+  enqueueCatalogSyncForAll,
+  handleCatalogSync,
+} from "./catalog-sync";
 export { ownedSkillExport } from "./export-owned";
 export { skillCardFiles } from "./files-card";

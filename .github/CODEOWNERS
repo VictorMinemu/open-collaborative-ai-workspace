@@ -304,6 +304,13 @@
 /apps/api/src/modules/agent-channel/skill-draft.ts          @VictorMinemu
 /apps/api/src/modules/agent-channel/compact.ts              @VictorMinemu
 
+# Phase 07.45 (ADR-0131): built-in skill packs: the phase migration, the catalog find route and suggestion card, and the
+# plugin's find tool (the skills module, its catalog and `skills.ts` are owned by the 07.26 block).
+/packages/db/drizzle/20270101093000_skill_packs/            @VictorMinemu
+/apps/api/src/modules/agent-channel/skill-find.ts           @VictorMinemu
+/apps/api/src/modules/agent-channel/skill-suggestion-card.ts @VictorMinemu
+/apps/openclaw-channel/src/skill-find-tool.ts               @VictorMinemu
+
 # Phase 07.30 (ADR-0066). The Files and Connectors directories already cover the table worker and account decisions.
 /apps/api/src/lib/bounded-child.ts                          @VictorMinemu
 /apps/api/src/lib/workbook-guard.mjs                        @VictorMinemu

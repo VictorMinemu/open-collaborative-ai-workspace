@@ -123,7 +123,8 @@ export function skillHistoryAdapter(
           version: String(v.seq),
           name: v.version,
           when: v.createdAt,
-          who: (v.author.agent ?? v.author.user).name,
+          // A catalog version is authored by nobody: its publisher is OCW (07.45 D-07).
+          who: (v.author.agent ?? v.author.user)?.name ?? "OCW",
           what: v.labels.includes("stable")
             ? "Stable"
             : v.labels.includes("candidate")

@@ -783,6 +783,11 @@ export const TurnContext = z.object({
   skills: z.array(TurnSkillSummary).max(TURN_SKILLS_LISTED_MAX).optional(),
   /** 07.27 (D-22): installed skills the turn does not list (the model reads "N more installed"); absent when none. */
   moreInstalled: z.number().int().nonnegative().optional(),
+  /**
+   * Phase 07.45 (D-35): set by the API only when `ocw_skill_find` is offered on the turn; the plugin then ends the skills
+   * listing with `SKILL_CATALOG_HINT_SENTENCE`. Absent otherwise (never `false`).
+   */
+  skillCatalogHint: z.literal(true).optional(),
   /** 07.27 (D-25, D-31): the one skill a person invoked with `/name` for this turn; absent otherwise. */
   invokedSkill: TurnInvokedSkill.optional(),
   /** 07.26 (D-18): present only on the import turn (origin `import`). */
@@ -971,6 +976,12 @@ export const BUILTIN_TOOLS = {
    * approvable.
    */
   connectorFind: "ocw_connector_find",
+  /**
+   * Phase 07.45 (D-23, D-24): finds OCW catalog skills and packs the asker has not installed and has not declined, and
+   * may post one platform `skill_suggestion` card the person answers. Never installs anything. The answer is the
+   * platform's own catalog (trusted). Turn-scoped, never approvable.
+   */
+  skillFind: "ocw_skill_find",
   /**
    * 07.41 D-01 (ADR-0115 §2): connects a service for the asker (or, with the rights, for a team or the company). The API
    * runs a fixed pipeline and posts one platform `connect` card; the model sends closed words and reads closed codes,
@@ -1227,7 +1238,8 @@ export type AskNoticeReminderToolName = (typeof ASK_NOTICE_REMINDER_TOOL_NAMES)[
 
 /**
  * 07.26 (D-36) + 07.27 (D-11) + 07.41 (D-01): the profile, skill read, connector-find, skill draft, connect and
- * connections tools, then API drafting (07.44 D-02). Each keeps its own turn slot (`TURN_PLATFORM_RESERVE`).
+ * connections tools, then API drafting (07.44 D-02), then the catalog skill find (07.45 D-23). Each keeps its own turn
+ * slot (`TURN_PLATFORM_RESERVE`).
  */
 export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.profilePropose,
@@ -1237,6 +1249,8 @@ export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.connect,
   BUILTIN_TOOLS.connections,
   BUILTIN_TOOLS.apiDraft,
+  // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 69, catalog maximum 59).
+  BUILTIN_TOOLS.skillFind,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];
 
@@ -1274,6 +1288,11 @@ export const MINI_APP_TOOL_FLAGS: Readonly<Record<MiniAppToolName, TurnToolFlags
  * pattern-checked fields, never a registry publisher's free text.
  */
 export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/**
+ * Phase 07.45 (D-23): a skill find may post a `skill_suggestion` card, so it is side-effecting; the answer is the
+ * platform's own catalog (names, titles, descriptions and pack titles OCW ships), never outside content.
+ */
+export const SKILL_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /**
  * 07.41 (D-01): connecting posts a platform `connect` card and may install a catalog entry, so it is side-effecting; the
  * answer is a closed code plus labels, never outside content.
@@ -1403,7 +1422,7 @@ export const TURN_PLATFORM_RESERVE =
   RESEARCH_TOOL_RESERVE +
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
-  BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting.
+  BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting and 07.45 D-23 ocw_skill_find.
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */
 export const TURN_CATALOG_TOOLS_MAX = TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE;

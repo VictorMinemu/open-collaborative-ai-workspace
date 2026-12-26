@@ -10,6 +10,7 @@ import { HttpError } from "../../lib/errors";
 import type { SkillsCtx } from "./index";
 import { installSkillFor } from "./installs";
 import { putSkillObject, SkillStorageUnavailableError, skillObjectKey } from "./objects";
+import { assertSkillNotCatalog } from "./read-only";
 
 /**
  * Phase 07.27 (D-02, D-04, D-08, D-33, D-35, D-51): writing the store. Every function runs in the caller's own tenant
@@ -61,17 +62,40 @@ function uniqueViolation(err: unknown, constraint: string): boolean {
   return (e?.code ?? e?.cause?.code) === "23505" && (e?.constraint ?? e?.cause?.constraint) === constraint;
 }
 
+/** A version's files: text into `skill_files`, binaries into object storage under their id-only key. */
+async function insertVersionFiles(
+  tx: Tx,
+  ctx: SkillsCtx,
+  p: { organizationId: string; skillId: string; versionId: string; files: readonly PreparedSkillFile[] },
+): Promise<void> {
+  for (const f of p.files) {
+    let objectKey: string | null = null;
+    if (f.kind === "binary") {
+      if (!ctx.storage) throw new SkillStorageUnavailableError();
+      objectKey = skillObjectKey(p.organizationId, p.skillId, f.sha256);
+      await putSkillObject(ctx.storage, objectKey, f.bytes);
+    }
+    await tx.execute(sql`
+      insert into app.skill_files (organization_id, version_id, path, kind, text, object_key, bytes, sha256)
+      values (${p.organizationId}::uuid, ${p.versionId}::uuid, ${f.path}, ${f.kind},
+              ${f.kind === "text" ? (f.text ?? "") : null}, ${objectKey}, ${f.bytes.byteLength}, ${f.sha256})`);
+  }
+}
+
 /**
  * Stores one immutable version of a skill the caller maintains (RLS: `skill_row_allowed` with write) and answers its
  * id: `seq` = the skill's last + 1 under the skill's lock (`skill_version_cap` past `STORE_SKILL_LIMITS.versions`),
  * text files into `skill_files`, binaries into object storage under their id-only key. Moves no pointer. Audited
- * `skill.version_created` with ids and counts.
+ * `skill.version_created` with ids and counts. Phase 07.45 (D-14): a built-in catalog skill is refused first (409
+ * `skill_catalog_read_only`), the backstop for every person- or agent-authored path; only the catalog sync writes its
+ * versions (`insertCatalogVersion`).
  */
 export async function createSkillVersion(
   tx: Tx,
   ctx: SkillsCtx,
   p: SkillVersionInput & { skillId: string },
 ): Promise<{ versionId: string; seq: number }> {
+  await assertSkillNotCatalog(tx, p.skillId);
   const { organizationId } = tenantOf(tx);
   await lock(tx, `skill_versions:${organizationId}:${p.skillId}`);
   const last = await tx.execute(sql`
@@ -91,19 +115,7 @@ export async function createSkillVersion(
     returning id`);
   const versionId = (inserted.rows[0] as { id: string } | undefined)?.id;
   if (!versionId) throw new Error("skill version insert returned no row");
-
-  for (const f of p.files) {
-    let objectKey: string | null = null;
-    if (f.kind === "binary") {
-      if (!ctx.storage) throw new SkillStorageUnavailableError();
-      objectKey = skillObjectKey(organizationId, p.skillId, f.sha256);
-      await putSkillObject(ctx.storage, objectKey, f.bytes);
-    }
-    await tx.execute(sql`
-      insert into app.skill_files (organization_id, version_id, path, kind, text, object_key, bytes, sha256)
-      values (${organizationId}::uuid, ${versionId}::uuid, ${f.path}, ${f.kind},
-              ${f.kind === "text" ? (f.text ?? "") : null}, ${objectKey}, ${f.bytes.byteLength}, ${f.sha256})`);
-  }
+  await insertVersionFiles(tx, ctx, { organizationId, skillId: p.skillId, versionId, files: p.files });
 
   await ctx.core.audit.record(tx, {
     action: "skill.version_created",
@@ -125,6 +137,47 @@ export async function createSkillVersion(
     },
   });
   return { versionId, seq };
+}
+
+/** One built-in catalog version to store (Phase 07.45): what `catalogSkills()` prepared for one skill. */
+export interface CatalogVersionInput {
+  skillId: string;
+  seq: number;
+  files: readonly PreparedSkillFile[];
+  frontmatter: SkillFrontmatter;
+  manifestSha256: string;
+  findings: readonly SkillFinding[];
+  semver: string;
+  /** Null only for seq 1 (the DB check); later versions carry the generated "Updated with OCW ‹release›" line. */
+  changelog: string | null;
+}
+
+/**
+ * Phase 07.45 (D-06, D-11, D-37): the only writer of `origin = 'catalog'` versions, called by the catalog sync alone
+ * (never through `createSkillVersion`, the person-authored path). One immutable version at the given `seq`, authored by
+ * nobody (`author_user_id` and `author_agent_id` null), never outside content, with the scan summary and its text
+ * files, under the same per-skill lock. Moves no pointer and audits nothing: the sync audits once per run.
+ */
+export async function insertCatalogVersion(
+  tx: Tx,
+  ctx: SkillsCtx,
+  p: CatalogVersionInput,
+): Promise<{ versionId: string }> {
+  const { organizationId } = tenantOf(tx);
+  await lock(tx, `skill_versions:${organizationId}:${p.skillId}`);
+  const bytes = p.files.reduce((n, f) => n + f.bytes.byteLength, 0);
+  const inserted = await tx.execute(sql`
+    insert into app.skill_versions
+      (organization_id, skill_id, seq, semver, changelog, manifest_sha256, frontmatter, author_user_id,
+       author_agent_id, origin, outside_content, scan, file_count, bytes)
+    values (${organizationId}::uuid, ${p.skillId}::uuid, ${p.seq}, ${p.semver}, ${p.changelog}, ${p.manifestSha256},
+            ${JSON.stringify(p.frontmatter)}::jsonb, null, null, 'catalog', false,
+            ${JSON.stringify(scanSummary(p.findings))}::jsonb, ${p.files.length}, ${bytes})
+    returning id`);
+  const versionId = (inserted.rows[0] as { id: string } | undefined)?.id;
+  if (!versionId) throw new Error("catalog version insert returned no row");
+  await insertVersionFiles(tx, ctx, { organizationId, skillId: p.skillId, versionId, files: p.files });
+  return { versionId };
 }
 
 /**

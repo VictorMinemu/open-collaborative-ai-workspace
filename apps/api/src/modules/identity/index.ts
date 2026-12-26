@@ -42,6 +42,8 @@ export function createIdentityModule(deps: {
   apiUrl: string;
   allowedOrigins: ReadonlySet<string>;
   signInRatePerMinute?: number;
+  /** Phase 07.45 (D-10): after `POST /api/v1/setup` created the organization (see `IdentityRouteDeps`). */
+  onOrganizationCreated?: (organizationId: string) => Promise<void>;
 }): ApiModule {
   return {
     name: "identity",

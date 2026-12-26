@@ -241,6 +241,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_connections",
   // 07.27-10 (D-11): every bot may draft a skill for its turn's human.
   "ocw_skill_draft",
+  // 07.45-18 (D-23): a personal agent's private turn for its owner may look up OCW catalog skills.
+  "ocw_skill_find",
   // 07.24-31 (D-18, D-19): a personal agent's turn for its owner, with the time, may set and manage their reminders.
   "ocw_reminder_create",
   "ocw_reminder_list",

@@ -67,8 +67,11 @@ export const SkillListQuery = z.strictObject({
 });
 export type SkillListQuery = z.infer<typeof SkillListQuery>;
 
-/** Where a row's skill lives, as the person reads it (`builtin` = shipped with OCW, D-17). */
-export const SKILL_OPTION_SCOPES = ["personal", "team", "company", "project", "builtin"] as const;
+/**
+ * Where a row's skill lives, as the person reads it (`builtin` = shipped with OCW, D-17). Phase 07.45 (D-20): `ocw` is a
+ * catalog skill, a company row published by OCW (it has an id, unlike `builtin`).
+ */
+export const SKILL_OPTION_SCOPES = ["personal", "team", "company", "project", "builtin", "ocw"] as const;
 export const SkillOptionScope = z.enum(SKILL_OPTION_SCOPES);
 export type SkillOptionScope = z.infer<typeof SkillOptionScope>;
 
@@ -77,10 +80,29 @@ export const SKILL_ROW_STATES = ["none", "installed", "required", "builtin", "hi
 export const SkillRowState = z.enum(SKILL_ROW_STATES);
 export type SkillRowState = z.infer<typeof SkillRowState>;
 
-/** D-20: why another skill with the same name wins for the viewer. */
-export const SKILL_HIDDEN_REASONS = ["required_unit", "required_company", "more_recent"] as const;
+/**
+ * D-20: why another skill with the same name wins for the viewer. Phase 07.45 (D-17): `replaced_by_own` is a catalog
+ * skill hidden by a same-name skill of the person or the company.
+ */
+export const SKILL_HIDDEN_REASONS = [
+  "required_unit",
+  "required_company",
+  "more_recent",
+  "replaced_by_own",
+] as const;
 export const SkillHiddenReason = z.enum(SKILL_HIDDEN_REASONS);
 export type SkillHiddenReason = z.infer<typeof SkillHiddenReason>;
+
+/** Phase 07.45 (D-09): a built-in pack's id (`packs.json`), stable across builds. */
+export const SkillPackId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+export type SkillPackId = z.infer<typeof SkillPackId>;
+
+/** A built-in pack as views name it: its id and title from the loaded catalog. */
+export const SkillPackRef = z.strictObject({ id: SkillPackId, title: z.string().min(1).max(120) });
+export type SkillPackRef = z.infer<typeof SkillPackRef>;
+
+/** At most this many packs list one catalog skill (D-20 "Part of"). */
+export const SKILL_PACKS_PER_SKILL_MAX = 19;
 
 /** Why the viewer cannot install a row's skill (a subset of `SKILL_HTTP_REFUSAL_CODES`). */
 export const SKILL_INSTALL_REASONS = ["skill_install_cap", "skill_archived"] as const;
@@ -244,7 +266,10 @@ export const SkillDetailView = z.strictObject({
   title: Title,
   description: Description,
   scope: SkillRowScope,
-  owner: SkillPersonRef,
+  /** The person who owns the skill; null for a catalog skill (scope `ocw`), whose publisher is OCW (07.45 D-07). */
+  owner: SkillPersonRef.nullable(),
+  /** Present exactly when the skill is a catalog skill: the built-in packs that list it (07.45 D-20). */
+  catalog: z.strictObject({ packs: z.array(SkillPackRef).max(SKILL_PACKS_PER_SKILL_MAX) }).optional(),
   viewer: SkillRowViewer,
   stable: SkillVersionRef.nullable(),
   candidate: SkillVersionRef.nullable(),
@@ -282,8 +307,11 @@ export const BuiltinSkillView = z.strictObject({
 });
 export type BuiltinSkillView = z.infer<typeof BuiltinSkillView>;
 
-/** How a version was made (`skill_versions.origin`). */
-export const SKILL_VERSION_ORIGINS = ["editor", "agent", "import"] as const;
+/**
+ * How a version was made (`skill_versions.origin`). Phase 07.45 (D-06): `catalog` is a built-in OCW skill's version,
+ * written only by the catalog sync and authored by nobody.
+ */
+export const SKILL_VERSION_ORIGINS = ["editor", "agent", "import", "catalog"] as const;
 export const SkillVersionOrigin = z.enum(SKILL_VERSION_ORIGINS);
 export type SkillVersionOrigin = z.infer<typeof SkillVersionOrigin>;
 
@@ -306,7 +334,8 @@ export const SkillVersionView = z.strictObject({
   version: SkillSemver,
   changelog: z.string().max(STORE_SKILL_LIMITS.changelogMax).nullable(),
   origin: SkillVersionOrigin,
-  author: z.strictObject({ user: SkillPersonRef, agent: SkillPersonRef.nullable() }),
+  /** `user` is null only for an `origin: "catalog"` version, published by OCW (07.45 D-07). */
+  author: z.strictObject({ user: SkillPersonRef.nullable(), agent: SkillPersonRef.nullable() }),
   createdAt: IsoDateTime,
   outsideContent: z.boolean(),
   reviewed: z.strictObject({ by: SkillPersonRef, at: IsoDateTime }).nullable(),
@@ -669,6 +698,80 @@ export const SkillAccessView = z.strictObject({
 });
 export type SkillAccessView = z.infer<typeof SkillAccessView>;
 
+// ---------------------------------------------------------------- built-in packs (07.45-08; D-18, D-19, D-21)
+
+/**
+ * A built-in pack as the viewer sees it: its catalog facts (`packs.json`) and, in her organization, how many of its
+ * skills are there (active catalog rows she reads) and how many of those are in use for her (installed or Required).
+ */
+export const SkillPackView = z.strictObject({
+  id: SkillPackId,
+  title: z.string().min(1).max(120),
+  description: z.string().min(1).max(300),
+  roles: z.array(z.string().min(1).max(60)).max(20),
+  skillCount: Count,
+  installedCount: Count,
+});
+export type SkillPackView = z.infer<typeof SkillPackView>;
+
+/** `GET /skills/packs?q=`: `q` (≤ 100 characters) also matches packs and catalog skills (D-18). */
+export const SkillPackListQuery = z.strictObject({ q: z.string().max(100).optional() });
+export type SkillPackListQuery = z.infer<typeof SkillPackListQuery>;
+
+/** `GET /skills/packs`: the packs (in catalog order) and, with `q`, the matching catalog skills as standard rows. */
+export const SkillPackListResponse = z.strictObject({
+  packs: z.array(SkillPackView).max(100),
+  skills: z.array(SkillRowView).max(50),
+});
+export type SkillPackListResponse = z.infer<typeof SkillPackListResponse>;
+
+/**
+ * `GET /skills/packs/:packId`: the pack, its skills in pack order as standard rows, and where the viewer may require it
+ * (the shape of `SkillAccessView.enforceTargets`: the company, and the units where she holds `skill.enforce`).
+ */
+export const SkillPackDetailResponse = z.strictObject({
+  pack: SkillPackView,
+  skills: z.array(SkillRowView).max(STORE_SKILL_LIMITS.installs),
+  requireTargets: SkillAccessView.shape.enforceTargets,
+});
+export type SkillPackDetailResponse = z.infer<typeof SkillPackDetailResponse>;
+
+/** `POST /skills/packs/:packId/install`: what this call installed (the Undo's ids) and what an own skill replaces. */
+export const InstallSkillPackResponse = z.strictObject({
+  packId: SkillPackId,
+  installedSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  replacedSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type InstallSkillPackResponse = z.infer<typeof InstallSkillPackResponse>;
+
+/** `DELETE /skills/packs/:packId/install`: with `skillIds`, exactly those (Undo); without, every own install of the pack. */
+export const UninstallSkillPackRequest = z.strictObject({
+  skillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs).optional(),
+});
+export type UninstallSkillPackRequest = z.infer<typeof UninstallSkillPackRequest>;
+
+/**
+ * What the uninstall removed, the pack skills a rule keeps Required for the viewer and (07.45 WR-02, Uninstall pack
+ * only) the pack skills it kept because another pack the viewer has fully installed also holds them.
+ */
+export const UninstallSkillPackResponse = z.strictObject({
+  uninstalledSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  keptRequiredSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  keptInOtherPackSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type UninstallSkillPackResponse = z.infer<typeof UninstallSkillPackResponse>;
+
+/** `POST /skills/packs/:packId/require` (D-19): one Required rule per pack skill on the company or a unit. */
+export const RequireSkillPackRequest = z.strictObject({ target: SkillRuleTarget });
+export type RequireSkillPackRequest = z.infer<typeof RequireSkillPackRequest>;
+
+/** The pack's rules on that target, in pack order (an existing rule is answered as it is). */
+export const RequireSkillPackResponse = z.strictObject({
+  packId: SkillPackId,
+  ruleIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type RequireSkillPackResponse = z.infer<typeof RequireSkillPackResponse>;
+
 // ---------------------------------------------------------------- publish and review (R10)
 
 /** Where a personal skill is published (D-26). */
@@ -828,6 +931,10 @@ export const SKILL_HTTP_REFUSAL_CODES = [
   "sandbox_unavailable",
   "compact_busy",
   "compact_not_allowed",
+  /** Phase 07.45 (D-14): a content write on a built-in OCW skill. */
+  "skill_catalog_read_only",
+  /** Phase 07.45-08 (D-18): an unknown pack id, or a pack with no skill in this organization. */
+  "skill_pack_not_found",
 ] as const;
 export const SkillHttpRefusalCode = z.enum(SKILL_HTTP_REFUSAL_CODES);
 export type SkillHttpRefusalCode = z.infer<typeof SkillHttpRefusalCode>;

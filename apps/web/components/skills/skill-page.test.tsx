@@ -18,6 +18,7 @@ import { AccessTab, type AccessTabProps } from "./access-tab";
 import { CompareBar, defaultComparePair } from "./compare-bar";
 import { FilesTab, type FilesTabProps } from "./files-tab";
 import { GrantRow } from "./grant-row";
+import { HiddenByLine } from "./hidden-by-line";
 import { OverviewTab, skillLinkResolver } from "./overview-tab";
 import { factsOf, SkillFacts } from "./skill-facts";
 import { SkillFileTree } from "./skill-file-tree";
@@ -1572,5 +1573,186 @@ describe("AccessTab and GrantRow (UI-SPEC § 2.10; D-05, D-18, D-19, D-26)", () 
   it("the page passes no skill-tab-access for a non-maintainer", () => {
     const html = page(teamForMia({ tabs: ["overview", "files", "versions", "usage", "access"] }), MIA.id);
     expect(tag(html, "skill-tab-access")).toBeNull();
+  });
+});
+
+describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () => {
+  const PACKS = { packs: [{ id: "everyday-work", title: "Everyday work" }] };
+  /** Mia's view of the catalog skill meeting-notes (a reader). */
+  const catalogForMia = (over: Partial<SkillDetailViewType> = {}) =>
+    personal({
+      name: "meeting-notes",
+      title: "Meeting notes",
+      scope: { kind: "ocw" },
+      owner: null,
+      catalog: PACKS,
+      viewer: { state: "none", channel: "stable", maintainer: false, canInstall: true },
+      stable: { seq: 1, version: "1.0.0" },
+      running: null,
+      shown: { seq: 1, version: "1.0.0" },
+      tabs: ["overview", "files", "versions", "usage"],
+      acts: { share: false, publish: false, enforce: false, archive: false, delete: false },
+      ...over,
+    });
+  /** An admin's view: maintainer, Required and Archive (never Share, Publish or Delete). */
+  const catalogForAdmin = () =>
+    catalogForMia({
+      viewer: { state: "none", channel: "stable", maintainer: true, canInstall: true },
+      tabs: ["overview", "files", "versions", "usage", "access"],
+      acts: {
+        share: false,
+        publish: false,
+        enforce: true,
+        archive: true,
+        delete: false,
+        deleteReason: "scoped",
+      },
+    });
+  const FULL_MENU: Partial<SkillHeaderMenu> = {
+    onUpdateFromSource: noop,
+    onMarkReviewed: noop,
+    onArchive: noop,
+    onRestore: noop,
+    onDelete: noop,
+  };
+
+  it("the header shows the OCW chip and publisher, Install, and no Share or Delete", () => {
+    const html = header(catalogForMia(), FULL_MENU, MIA.id);
+    expect(text(block(html, "skill-scope", "span"))).toBe("OCW");
+    expect(text(html)).toContain("by OCW");
+    expect(tag(html, "skill-install")).not.toBeNull();
+    expect(tag(html, "skill-share")).toBeNull();
+    expect(tag(html, "skill-more-delete")).toBeNull();
+    expect(tag(html, "skill-more-archive")).toBeNull();
+    expect(tag(html, "skill-more-export")).not.toBeNull();
+  });
+
+  it("an admin keeps Archive and gets no Share, Delete or Update from source", () => {
+    const html = header(catalogForAdmin(), FULL_MENU, ANA.id);
+    expect(text(block(html, "skill-scope", "span"))).toBe("OCW");
+    expect(text(html)).toContain("by OCW");
+    expect(tag(html, "skill-more-archive")).not.toBeNull();
+    expect(tag(html, "skill-share")).toBeNull();
+    expect(tag(html, "skill-more-delete")).toBeNull();
+    expect(tag(html, "skill-more-update-source")).toBeNull();
+    // An archived catalog skill offers Restore to its maintainers.
+    h.rows = [];
+    const archived = header({ ...catalogForAdmin(), archived: true }, FULL_MENU, ANA.id);
+    expect(tag(archived, "skill-more-restore")).not.toBeNull();
+  });
+
+  it("the Files tab of a catalog skill is a read-only viewer, whatever canEdit says", () => {
+    h.selects = [];
+    const html = render(
+      <FilesTab
+        title="Meeting notes"
+        tree={SkillFileTreeView.parse({ source: { kind: "working", baseSeq: 1 }, files: [file("SKILL.md")] })}
+        versions={[
+          version(1, "1.0.0", { labels: ["stable"], origin: "catalog", author: { user: null, agent: null } }),
+        ]}
+        selectedVersion="working"
+        workingCopy={{ changed: 2 }}
+        canEdit
+        readOnly
+        selectedPath="SKILL.md"
+        onVersion={noop}
+        onOpen={noop}
+        toolbarActions={
+          <button type="button" data-testid="skill-new-file">
+            New file
+          </button>
+        }
+        renderViewer={(path) => <section data-testid="viewer">{`viewing ${path}`}</section>}
+      />,
+    );
+    expect(tag(html, "skill-new-file")).toBeNull();
+    expect(text(html)).not.toContain("Editing from");
+    expect(labelsOf(h.selects.at(-1))).toEqual(["1.0.0 · Stable"]);
+    expect(text(html)).toContain("viewing SKILL.md");
+  });
+
+  it("a catalog version row reads OCW as its author", () => {
+    const v = version(1, "1.0.0", {
+      labels: ["stable"],
+      origin: "catalog",
+      author: { user: null, agent: null },
+      changelog: null,
+    });
+    const html = render(
+      <ul>
+        <VersionRow
+          v={v}
+          viewerId={ANA.id}
+          now={NOW}
+          isFirst
+          canPromote={false}
+          canRollback={false}
+          canReview={false}
+          canPin={false}
+          canMarkReviewed={false}
+          onPromote={noop}
+          onRollback={noop}
+          onReview={noop}
+          onPin={noop}
+          onMarkReviewed={noop}
+          onViewFiles={noop}
+          onDownload={noop}
+          findingsOpen={false}
+          onToggleFindings={noop}
+          onCompareWithStable={noop}
+        />
+      </ul>,
+    );
+    expect(text(html)).toContain("OCW · 1 h ago · from the OCW catalog");
+  });
+
+  it("a catalog skill hidden by the person's or the company's own skill reads Hidden by «title»", () => {
+    const html = render(
+      <HiddenByLine winner={{ id: SKILL, title: "Our meeting notes" }} reason="replaced_by_own" />,
+    );
+    expect(flat(html)).toBe("Hidden by «Our meeting notes»");
+    // The other reasons keep their words.
+    const other = render(<HiddenByLine winner={{ id: SKILL, title: "Notes" }} reason="more_recent" />);
+    expect(flat(other)).toBe("Hidden by «Notes» (installed more recently)");
+  });
+
+  it("the Access tab of a catalog skill names OCW and offers no Delete", () => {
+    const html = render(
+      <AccessTab
+        access={SkillAccessView.parse({
+          scope: { kind: "ocw" },
+          published: null,
+          grants: [],
+          rules: [],
+          publishTargets: { org: false, units: [] },
+          enforceTargets: { org: true, units: [] },
+          reviewers: 0,
+        })}
+        ownerName="OCW"
+        isOwner={false}
+        archived={false}
+        canShare={false}
+        canPublish={false}
+        canRequire
+        canArchive
+        canDelete={false}
+        deleteReason="scoped"
+        onShare={noop}
+        onPublish={noop}
+        onRequire={noop}
+        onEditRule={noop}
+        onStopRule={noop}
+        onArchive={noop}
+        onRestore={noop}
+        onDelete={noop}
+        onGrantLevel={noop}
+        onGrantRemove={noop}
+      />,
+    );
+    expect(text(html)).toContain("OCW.");
+    expect(text(html)).toContain("Published by OCW. Admins can require it or archive it.");
+    expect(tag(html, "skill-access-archive")).not.toBeNull();
+    expect(tag(html, "skill-access-delete")).toBeNull();
+    expect(tag(html, "skill-publish")).toBeNull();
   });
 });

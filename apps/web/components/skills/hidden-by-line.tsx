@@ -20,6 +20,8 @@ export function HiddenByLine({
   unitName?: string | null;
   className?: string;
 }) {
+  // `replaced_by_own` (07.45 D-17) has no reason words: "Hidden by «title»".
+  const words = hiddenReasonWords(reason, "row", unitName);
   return (
     <p data-testid="skill-hidden-by" className={cn("text-muted-foreground text-xs", className)}>
       {"Hidden by «"}
@@ -31,7 +33,7 @@ export function HiddenByLine({
       >
         {winner.title}
       </Link>
-      {`» (${hiddenReasonWords(reason, "row", unitName)})`}
+      {words ? `» (${words})` : "»"}
     </p>
   );
 }

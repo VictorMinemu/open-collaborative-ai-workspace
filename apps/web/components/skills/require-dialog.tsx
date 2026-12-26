@@ -59,6 +59,11 @@ export interface RequireDialogProps {
   pending?: boolean;
   /** The server's refusal: `skill_mandatory_cap` (with the unit), `skill_outside_content`, "not_allowed", "offline". */
   refusal?: { code: string; unitName?: string | null } | null;
+  /**
+   * 07.45 D-19: Require a whole built-in pack. Only the title, the impact sentence and the confirm words change; the
+   * targets and refusals are the same. No version: every rule follows stable.
+   */
+  pack?: { skillCount: number };
   onTarget: (target: SkillRuleTarget) => void;
   onConfirm: (rule: { target: SkillRuleTarget; version: "stable" | number }) => void;
   onOpenChange: (open: boolean) => void;
@@ -76,6 +81,12 @@ export function requireImpactSentence(impact: Extract<RequireImpact, { state: "r
   return impact.unitName
     ? `It's installed for ${people(impact.count)} in ${impact.unitName}. They can't remove it.`
     : `It's installed for everyone in the company (${people(impact.count)}). They can't remove it.`;
+}
+
+/** The pack mode's sentence: every skill of the pack, for everyone in the target. */
+export function packRequireSentence(skillCount: number, unitName: string | null): string {
+  const its = skillCount === 1 ? "Its 1 skill is" : `Its ${skillCount} skills are`;
+  return `${its} installed for everyone in ${unitName ?? "the company"}. They can't remove ${skillCount === 1 ? "it" : "them"}.`;
 }
 
 function refusalSentence(refusal: NonNullable<RequireDialogProps["refusal"]>): string {
@@ -155,6 +166,7 @@ export function RequireDialog({
   flagged,
   pending = false,
   refusal,
+  pack,
   onTarget,
   onConfirm,
   onOpenChange,
@@ -180,7 +192,7 @@ export function RequireDialog({
     setTarget(next);
     onTarget(next);
   };
-  const ready = impact.state === "ready";
+  const ready = !!pack || impact.state === "ready";
   const blocked = flagged || !target || !ready || pending;
   const reasonId = `skill-require-reason-${uid}`;
   const unitTarget = target?.kind === "unit" ? target.unitId : null;
@@ -198,7 +210,7 @@ export function RequireDialog({
       <DialogContent data-testid="skill-require-dialog" initialFocus={firstRadio} className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="break-words">
-            {edit ? "Change who it's required for" : `Require “${title}”`}
+            {edit ? "Change who it's required for" : pack ? `Require “${title}” for…` : `Require “${title}”`}
           </DialogTitle>
           <DialogDescription className="sr-only">
             Required skills are on for everyone in scope, and they can't remove them.
@@ -283,48 +295,57 @@ export function RequireDialog({
           )}
         </section>
 
-        <section className="grid gap-2" aria-labelledby={`${uid}-version`}>
-          <h3
-            id={`${uid}-version`}
-            className="font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wide"
-          >
-            Version
-          </h3>
-          <div
-            role="radiogroup"
-            aria-labelledby={`${uid}-version`}
-            className="flex flex-wrap gap-x-6 gap-y-2"
-          >
-            <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11">
-              <input
-                ref={edit ? firstRadio : undefined}
-                type="radio"
-                name={`${uid}-version`}
-                checked={version === "stable"}
-                disabled={pending}
-                onChange={() => setVersion("stable")}
-                className="size-4 shrink-0 accent-primary"
-              />
-              Follow stable
-            </label>
-            <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11">
-              <input
-                type="radio"
-                name={`${uid}-version`}
-                checked={version !== "stable"}
-                disabled={pending}
-                onChange={() => setVersion(kept.seq)}
-                className="size-4 shrink-0 accent-primary"
-              />
-              <span>
-                Keep <span className="font-mono">{kept.version}</span>
-              </span>
-            </label>
-          </div>
-        </section>
+        {pack ? null : (
+          <section className="grid gap-2" aria-labelledby={`${uid}-version`}>
+            <h3
+              id={`${uid}-version`}
+              className="font-semibold text-[11.5px] text-muted-foreground uppercase tracking-wide"
+            >
+              Version
+            </h3>
+            <div
+              role="radiogroup"
+              aria-labelledby={`${uid}-version`}
+              className="flex flex-wrap gap-x-6 gap-y-2"
+            >
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11">
+                <input
+                  ref={edit ? firstRadio : undefined}
+                  type="radio"
+                  name={`${uid}-version`}
+                  checked={version === "stable"}
+                  disabled={pending}
+                  onChange={() => setVersion("stable")}
+                  className="size-4 shrink-0 accent-primary"
+                />
+                Follow stable
+              </label>
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm max-lg:min-h-11">
+                <input
+                  type="radio"
+                  name={`${uid}-version`}
+                  checked={version !== "stable"}
+                  disabled={pending}
+                  onChange={() => setVersion(kept.seq)}
+                  className="size-4 shrink-0 accent-primary"
+                />
+                <span>
+                  Keep <span className="font-mono">{kept.version}</span>
+                </span>
+              </label>
+            </div>
+          </section>
+        )}
 
         <p role="status" aria-live="polite" className="min-h-5 font-medium text-[13px]">
-          {impact.state === "ready" ? (
+          {pack ? (
+            packRequireSentence(
+              pack.skillCount,
+              target?.kind === "unit"
+                ? (targets.units.find((u) => u.id === target.unitId)?.name ?? null)
+                : null,
+            )
+          ) : impact.state === "ready" ? (
             requireImpactSentence(impact)
           ) : (
             <span className="inline-flex items-center gap-2 font-normal text-muted-foreground">
@@ -368,11 +389,11 @@ export function RequireDialog({
             aria-describedby={flagged ? reasonId : undefined}
             onClick={() => {
               if (blocked || !target) return;
-              onConfirm({ target, version });
+              onConfirm({ target, version: pack ? "stable" : version });
             }}
           >
             {pending ? <Spinner /> : null}
-            Require it
+            {pack ? "Require pack" : "Require it"}
           </Button>
         </DialogFooter>
       </DialogContent>

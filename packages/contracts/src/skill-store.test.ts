@@ -11,11 +11,14 @@ import {
   CreateSkillRuleRequest,
   ExportSkillsRequest,
   InstallOnBotRequest,
+  InstallSkillPackResponse,
   InstallSkillRequest,
   LoadDraftRequest,
   PatchInstallRequest,
   PublishSkillRequest,
   RenameWorkingFileRequest,
+  RequireSkillPackRequest,
+  RequireSkillPackResponse,
   ReviewDecisionRequest,
   SaveVersionConflict,
   SaveVersionRequest,
@@ -39,11 +42,17 @@ import {
   SkillListQuery,
   SkillListResponse,
   SkillOption,
+  SkillPackDetailResponse,
+  SkillPackListQuery,
+  SkillPackListResponse,
+  SkillPackView,
   SkillReviewView,
   SkillRowView,
   SkillUsageView,
   SkillVersionView,
   StartWorkingUploadRequest,
+  UninstallSkillPackRequest,
+  UninstallSkillPackResponse,
   WorkingUploadView,
 } from "./skill-store";
 import { STORE_SKILL_LIMITS } from "./skills";
@@ -705,7 +714,7 @@ describe("bots, conversations, sessions and export (R14, R16, R18)", () => {
   });
 
   it("SkillOption is what the slash menu reads and the conversation answer is capped at 200", () => {
-    expect(SKILL_OPTION_SCOPES).toEqual(["personal", "team", "company", "project", "builtin"]);
+    expect(SKILL_OPTION_SCOPES).toEqual(["personal", "team", "company", "project", "builtin", "ocw"]);
     const option = {
       name: "brand-voice",
       title: "Brand voice",
@@ -803,6 +812,8 @@ describe("refusal codes (§ 3.4)", () => {
       "sandbox_unavailable",
       "compact_busy",
       "compact_not_allowed",
+      "skill_catalog_read_only",
+      "skill_pack_not_found",
     ]);
     expect(SKILL_IMPORT_REFUSAL_CODES).toEqual([
       "no_skills",
@@ -953,5 +964,105 @@ describe("authoring answers and the binary upload (R5, R7; 07.27-26)", () => {
     expect(LoadDraftRequest.safeParse({ draftId: ID2 }).success).toBe(true);
     expect(LoadDraftRequest.safeParse({ draftId: "x" }).success).toBe(false);
     expect(LoadDraftRequest.safeParse({ draftId: ID2, skillId: ID3 }).success).toBe(false);
+  });
+});
+
+describe("built-in packs (07.45-08; D-18, D-19, D-21)", () => {
+  const pack = {
+    id: "everyday-work",
+    title: "Everyday work",
+    description: "Notes, emails and a weekly plan.",
+    roles: ["everyone"],
+    skillCount: 6,
+    installedCount: 2,
+  };
+  const ocwRow = { ...teamRow, scope: { kind: "ocw" }, owner: null };
+  const ids = (n: number) =>
+    Array.from({ length: n }, (_, i) => `6f0c2a4e-3b9d-4c1a-9e7f-${i.toString(16).padStart(12, "0")}`);
+
+  it("SkillPackView is the pack's catalog facts and the viewer's counts, strict", () => {
+    expect(SkillPackView.safeParse(pack).success).toBe(true);
+    for (const bad of [
+      { ...pack, extra: true },
+      { ...pack, id: "Everyday Work" },
+      { ...pack, skillCount: -1 },
+      { ...pack, installedCount: 1.5 },
+      { ...pack, title: "" },
+    ]) {
+      expect(SkillPackView.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("the list answers packs and catalog rows; the detail adds the pack's rows and the Require targets", () => {
+    expect(SkillPackListResponse.safeParse({ packs: [pack], skills: [ocwRow] }).success).toBe(true);
+    expect(SkillPackListResponse.safeParse({ packs: [], skills: [] }).success).toBe(true);
+    expect(SkillPackListResponse.safeParse({ packs: [pack] }).success).toBe(false);
+    expect(SkillPackListResponse.safeParse({ packs: [], skills: [], groups: [] }).success).toBe(false);
+    expect(SkillPackListQuery.safeParse({ q: "meeting" }).success).toBe(true);
+    expect(SkillPackListQuery.safeParse({ q: "x".repeat(101) }).success).toBe(false);
+    expect(SkillPackListQuery.safeParse({ tab: "mine" }).success).toBe(false);
+
+    const requireTargets = { org: true, units: [{ id: ID2, name: "Sales", kind: "team", readable: true }] };
+    expect(SkillPackDetailResponse.safeParse({ pack, skills: [ocwRow], requireTargets }).success).toBe(true);
+    expect(
+      SkillPackDetailResponse.safeParse({ pack, skills: [], requireTargets: { org: false, units: [] } })
+        .success,
+    ).toBe(true);
+    expect(SkillPackDetailResponse.safeParse({ pack, skills: [ocwRow] }).success).toBe(false);
+    expect(SkillPackDetailResponse.safeParse({ pack, skills: [], requireTargets, extra: 1 }).success).toBe(
+      false,
+    );
+  });
+
+  it("install answers the installed and replaced ids; uninstall takes at most 50 exact ids", () => {
+    expect(
+      InstallSkillPackResponse.safeParse({
+        packId: "everyday-work",
+        installedSkillIds: [ID],
+        replacedSkillIds: [],
+      }).success,
+    ).toBe(true);
+    expect(
+      InstallSkillPackResponse.safeParse({
+        packId: "everyday-work",
+        installedSkillIds: ["x"],
+        replacedSkillIds: [],
+      }).success,
+    ).toBe(false);
+    expect(UninstallSkillPackRequest.safeParse({}).success).toBe(true);
+    expect(UninstallSkillPackRequest.safeParse({ skillIds: ids(STORE_SKILL_LIMITS.installs) }).success).toBe(
+      true,
+    );
+    expect(
+      UninstallSkillPackRequest.safeParse({ skillIds: ids(STORE_SKILL_LIMITS.installs + 1) }).success,
+    ).toBe(false);
+    expect(UninstallSkillPackRequest.safeParse({ skillIds: ["not-a-uuid"] }).success).toBe(false);
+    expect(UninstallSkillPackRequest.safeParse({ skillIds: [ID], all: true }).success).toBe(false);
+    expect(
+      UninstallSkillPackResponse.safeParse({
+        uninstalledSkillIds: [ID],
+        keptRequiredSkillIds: [ID2],
+        keptInOtherPackSkillIds: [ID3],
+      }).success,
+    ).toBe(true);
+    expect(UninstallSkillPackResponse.safeParse({ uninstalledSkillIds: [ID] }).success).toBe(false);
+    expect(
+      UninstallSkillPackResponse.safeParse({ uninstalledSkillIds: [ID], keptRequiredSkillIds: [] }).success,
+    ).toBe(false);
+  });
+
+  it("Require for… takes one rule target and answers the rule ids", () => {
+    expect(RequireSkillPackRequest.safeParse({ target: { kind: "org" } }).success).toBe(true);
+    expect(RequireSkillPackRequest.safeParse({ target: { kind: "unit", unitId: ID2 } }).success).toBe(true);
+    expect(RequireSkillPackRequest.safeParse({ target: { kind: "user", userId: ID2 } }).success).toBe(false);
+    expect(RequireSkillPackRequest.safeParse({ target: { kind: "org" }, version: "stable" }).success).toBe(
+      false,
+    );
+    expect(RequireSkillPackResponse.safeParse({ packId: "everyday-work", ruleIds: [ID, ID2] }).success).toBe(
+      true,
+    );
+    expect(
+      RequireSkillPackResponse.safeParse({ packId: "everyday-work", ruleIds: [ID], extra: 1 }).success,
+    ).toBe(false);
   });
 });

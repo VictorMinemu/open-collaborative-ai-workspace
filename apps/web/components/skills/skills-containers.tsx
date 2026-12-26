@@ -45,7 +45,7 @@ import type { FileSource } from "@/lib/file-source";
 import { useUnits } from "@/lib/org-queries";
 import { useMe, useMembers } from "@/lib/queries";
 import { firstPublishTarget, publishChecksOf, reviewFileTextsOf } from "@/lib/skill-publish-checks";
-import { scopeWords } from "@/lib/skills-model";
+import { OCW_PUBLISHER, scopeWords } from "@/lib/skills-model";
 import {
   baseMovedOf,
   downloadSkillsZip,
@@ -61,6 +61,8 @@ import {
   skillVersionsQueryOptions,
   useBuiltinSkill,
   useLoadDraft,
+  usePackMutations,
+  usePacks,
   useSkill,
   useSkillAccess,
   useSkillDiff,
@@ -103,6 +105,7 @@ import { type ShareCandidate, ShareDialog } from "./share-dialog";
 import { factsOf } from "./skill-facts";
 import { SkillHeader, stateControlOf } from "./skill-header";
 import { SkillList, type SkillListGroupProps } from "./skill-list";
+import { PackGrid } from "./skill-packs";
 import { pageTabs, SkillPage, type SkillPageState } from "./skill-page";
 import { type ReviewFileText, SkillReviewSheet } from "./skill-review-sheet";
 import type { SkillRowActions } from "./skill-row";
@@ -255,6 +258,10 @@ export function SkillsSectionContainer() {
     shared.groups.find((g) => g.key === "offers")?.rows.filter((r) => r.offer?.state === "offered").length ??
     0;
   const m = useSkillMutations(null);
+  // 07.45 D-18: Explore starts with the built-in packs; its search also reaches packs and catalog skills.
+  const explore = url.tab === "explore";
+  const packs = usePacks(validQuery(query), explore);
+  const packActs = usePackMutations();
 
   const go = (next: SkillsListState) => router.replace(skillsListHref(next), { scroll: false });
 
@@ -316,6 +323,26 @@ export function SkillsSectionContainer() {
     busy: busyFor([m.install, m.uninstall, m.setChannel, m.pin, m.unpin, m.offerInstall, m.offerReject]),
   };
 
+  const packRows = packs.data && validQuery(query).trim() ? packs.data.skills : [];
+  const lead =
+    explore && packs.data
+      ? {
+          node: (
+            <PackGrid
+              packs={packs.data.packs}
+              skills={packRows}
+              query={validQuery(query)}
+              viewerId={me.data?.user.id ?? ""}
+              rowActions={rowActions}
+              onInstall={(pack) => packActs.install.mutate({ packId: pack.id, title: pack.title })}
+              busy={(packId) => packActs.install.isPending && packActs.install.variables?.packId === packId}
+            />
+          ),
+          skills: packRows.length,
+          packs: packs.data.packs.length,
+        }
+      : undefined;
+
   const download = async (ids: string[]) => {
     setDownloading(true);
     try {
@@ -360,6 +387,7 @@ export function SkillsSectionContainer() {
         }
         viewerId={me.data?.user.id ?? ""}
         rowActions={rowActions}
+        lead={lead}
       />
       <ExportDialog
         open={exporting}
@@ -489,14 +517,17 @@ export function SkillPageContainer({
   const [dialog, setDialog] = useState<SkillPageDialog>(initialDialog);
 
   const maintainer = detail?.viewer.maintainer ?? false;
+  // A catalog skill (07.45 D-20) is published by OCW and read only: no working copy, edit, new version or growth.
+  const catalog = detail?.scope.kind === "ocw";
+  const editor = maintainer && !catalog;
   const hasTab = (t: SkillPageTab) => !!detail && pageTabs(detail).includes(t);
   const versions = useSkillVersions(id, !!detail);
-  const wc = useWorkingCopy(id, maintainer);
+  const wc = useWorkingCopy(id, editor);
   const access = useSkillAccess(id, hasTab("access"));
   const usage = useSkillUsage(id, url.tab === "usage" || dialog?.kind === "archive");
   const review = useSkillPageReview(url.review);
   // Once loaded, the draft leaves the URL: a reload must never load it again over what she changed since.
-  useLoadDraft(id, url.draft, maintainer, () =>
+  useLoadDraft(id, url.draft, editor, () =>
     wc.loadDraft.mutate({ draftId: url.draft ?? "" }, { onSuccess: () => go({ draft: null }) }),
   );
 
@@ -532,7 +563,7 @@ export function SkillPageContainer({
           url={url}
           go={go}
           wc={wc}
-          canEdit={maintainer && !detail.archived}
+          canEdit={editor && !detail.archived}
           dialog={dialog}
           setDialog={setDialog}
           queryClient={qc}
@@ -571,8 +602,8 @@ export function SkillPageContainer({
         <TabBody>
           <AccessTab
             access={access.data}
-            ownerName={detail.owner.name}
-            isOwner={detail.owner.id === viewerId}
+            ownerName={detail.owner?.name ?? OCW_PUBLISHER}
+            isOwner={!!detail.owner && detail.owner.id === viewerId}
             archived={detail.archived}
             canShare={detail.acts.share}
             canPublish={detail.acts.publish}
@@ -624,8 +655,8 @@ export function SkillPageContainer({
         growth={
           viewerId &&
           me.data &&
-          maintainer &&
-          (detail.scope.kind !== "personal" || detail.owner.id === viewerId) ? (
+          editor &&
+          (detail.scope.kind !== "personal" || detail.owner?.id === viewerId) ? (
             <>
               <GrowthReviews
                 key={`${me.data.organization.id}:${viewerId}:${id}:${params.get("improvement") ?? ""}`}
@@ -642,7 +673,7 @@ export function SkillPageContainer({
             </>
           ) : null
         }
-        unsavedLine={maintainer && (detail.workingCopy?.changedFiles ?? 0) > 0}
+        unsavedLine={editor && (detail.workingCopy?.changedFiles ?? 0) > 0}
         header={
           <SkillHeader
             detail={detail}
@@ -1024,6 +1055,7 @@ function SkillFilesPanel({
       selectedVersion={version}
       workingCopy={canEdit ? { changed: changes.length } : null}
       canEdit={canEdit}
+      readOnly={detail.scope.kind === "ocw"}
       selectedPath={url.path}
       onVersion={(next) => go({ v: next === "working" ? null : next, path: null })}
       onOpen={(path) => go({ path })}
@@ -1530,7 +1562,7 @@ function ShareSkillDialog({
         <GrantRow
           key={g.id}
           grant={g}
-          isOwner={detail.owner.id === viewerId}
+          isOwner={!!detail.owner && detail.owner.id === viewerId}
           onLevel={(level) => m.updateGrant.mutate({ grantId: g.id, level })}
           onRemove={() => m.unshare.mutate({ grantId: g.id, name: g.grantee.name })}
         />

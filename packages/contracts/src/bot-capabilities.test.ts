@@ -59,6 +59,7 @@ import {
   SANDBOX_TOOL_NAMES,
   SEARCH_TOOL_NAMES,
   SKILL_DRAFT_FLAGS,
+  SKILL_FIND_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
@@ -541,7 +542,8 @@ describe("agent channel additions are backward compatible", () => {
   it("a turn's catalog tools leave room for every turn-scoped platform tool (TURN_PLATFORM_RESERVE)", () => {
     // Sandbox, browser, Work Zone sessions and long tasks, plus the attachment read, the consult and the conversation
     // open, plus the 07.24 question, notice and reminder tools, plus 07.25's ocw_file_send (D-46), plus 07.26's
-    // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36), plus 07.27's ocw_skill_draft (D-11).
+    // ocw_profile_propose, ocw_skill_read and ocw_connector_find (D-36), plus 07.27's ocw_skill_draft (D-11), plus
+    // 07.45's ocw_skill_find (D-23, in BOOTSTRAP_TOOL_NAMES).
     expect(TURN_PLATFORM_RESERVE).toBe(
       PERSONAL_WORK_TOOL_NAMES.length +
         MINI_APP_TOOL_NAMES.length +
@@ -1253,10 +1255,12 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
   it("TURN_PLATFORM_RESERVE grows by 5 and the offered list never exceeds TURN_TOOLS_MAX", () => {
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
-    // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more.
+    // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more. The four personal work
+    // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more: 69, so the catalog maximum is 59.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(68);
+    expect(TURN_PLATFORM_RESERVE).toBe(69);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(59);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1688,7 +1692,7 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
 });
 
 describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
-  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then the three connection tools", () => {
+  it("BOOTSTRAP_TOOL_NAMES has exactly ocw_profile_propose, ocw_skill_read, ocw_connector_find and ocw_skill_draft, then the three connection tools, then ocw_skill_find", () => {
     expect(BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect([...BOOTSTRAP_TOOL_NAMES]).toEqual([
       "ocw_profile_propose",
@@ -1698,6 +1702,7 @@ describe("07.27 skill draft and turn skill blocks (D-11, D-22, D-25)", () => {
       "ocw_connect",
       "ocw_connections",
       "ocw_api_draft",
+      "ocw_skill_find",
     ]);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     expect(names.filter((n) => n === "ocw_skill_draft")).toHaveLength(1);
@@ -1796,14 +1801,20 @@ it("OCW-009 (ADR-0112): a turn's ordinary tool calls match the sandbox and brows
 });
 
 describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-01, T-07.41-07-04)", () => {
-  it("BOOTSTRAP_TOOL_NAMES ends with the connection tools and reserves one more for drafting", () => {
+  it("BOOTSTRAP_TOOL_NAMES carries the connection tools and drafting, then 07.45's skill find", () => {
     expect(BUILTIN_TOOLS.connect).toBe("ocw_connect");
     expect(BUILTIN_TOOLS.connections).toBe("ocw_connections");
-    expect(BOOTSTRAP_TOOL_NAMES.slice(-3)).toEqual(["ocw_connect", "ocw_connections", "ocw_api_draft"]);
-    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(7);
-    // 61 before 07.41, plus two for connect and one for API drafting.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 68);
+    expect(BOOTSTRAP_TOOL_NAMES.slice(-4)).toEqual([
+      "ocw_connect",
+      "ocw_connections",
+      "ocw_api_draft",
+      "ocw_skill_find",
+    ]);
+    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(8);
+    // 61 before 07.41, plus two for connect, one for API drafting, one for the 07.45 skill find (D-36) and the personal
+    // work tools.
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 69);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
@@ -1821,5 +1832,29 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
   it("both tools post platform cards and answer closed codes: side-effecting, trusted output", () => {
     expect(CONNECT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
     expect(CONNECTIONS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
+});
+
+describe("07.45 ocw_skill_find in the bootstrap reserve (D-23, D-35, D-36)", () => {
+  it("is the last bootstrap tool, a builtin never approvable, with the connector find flags", () => {
+    expect(BUILTIN_TOOLS.skillFind).toBe("ocw_skill_find");
+    expect(BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
+    expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(8);
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    expect(names.filter((n) => n === "ocw_skill_find")).toHaveLength(1);
+    expect(isDangerousToolName("ocw_skill_find")).toBe(false);
+    expect(isDangerousToolName("ocw_skill_find", "sandbox")).toBe(false);
+    expect(isApprovableTool("ocw_skill_find")).toBe(false);
+    expect(ToolPattern.safeParse("ocw_skill_find").success).toBe(false);
+    expect(SKILL_FIND_FLAGS).toEqual(CONNECTOR_FIND_FLAGS);
+    expect(SKILL_FIND_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
+
+  it("TurnContext.skillCatalogHint is true or absent", () => {
+    const base = TurnContext.parse(turn);
+    expect(base.skillCatalogHint).toBeUndefined();
+    expect(TurnContext.parse({ ...turn, skillCatalogHint: true }).skillCatalogHint).toBe(true);
+    expect(TurnContext.safeParse({ ...turn, skillCatalogHint: false }).success).toBe(false);
+    expect(TurnContext.safeParse({ ...turn, skillCatalogHint: "yes" }).success).toBe(false);
   });
 });

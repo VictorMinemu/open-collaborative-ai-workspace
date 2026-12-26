@@ -605,6 +605,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), query: "holded" }),
     expected: { status: 200, code: "not_in_turn" },
   },
+  // 07.45-18: a stopped turn finds no catalog skill (no candidates, no claim, no suggestion card).
+  "POST /skills/find": {
+    body: (t) => ({ ...turn(t), query: "press release" }),
+    expected: { status: 200, code: "not_in_turn" },
+  },
   // 07.41-02: a stopped turn connects nothing (no catalog read, no way-in preview, no request row, no card); its own
   // closed code says why.
   "POST /connect": {

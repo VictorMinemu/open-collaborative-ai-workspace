@@ -137,6 +137,9 @@ export const JOB_QUEUE_NAMES = [
   "advanced_connection.notify_admins",
   "advanced_connection.wake",
   "advanced_connection.expire",
+  // 07.45 (D-10, D-37): the per-organization built-in skill catalog sync (ids only). Appended last, not beside the
+  // 07.27 skill queues, so the pinned positions of the queues after them stay where the tests expect them.
+  "skills.catalog_sync",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

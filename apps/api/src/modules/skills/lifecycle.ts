@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { badRequest, conflict, forbidden } from "../../lib/errors";
 import type { SkillsCtx } from "./index";
 import { maintains, type SkillBase } from "./lists";
+import { assertNotCatalog } from "./read-only";
 import { notFound, readableSkill } from "./skill-detail";
 
 /**
@@ -29,14 +30,20 @@ const notMaintainer = () =>
   forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");
 const archived = () => conflict("This skill is archived", "skill_archived");
 
-/** The readable skill the actor maintains: 404 when she cannot read it, 403 when she reads it without maintaining it. */
+/**
+ * The readable skill the actor maintains: 404 when she cannot read it, 403 when she reads it without maintaining it.
+ * `content`: the act changes the skill's content or existence (mark reviewed, delete), refused first for a built-in
+ * catalog skill (07.45, D-14: 409 `skill_catalog_read_only`); rollback, archive and restore stay open to it.
+ */
 async function maintainedSkill(
   ctx: SkillsCtx,
   tx: Tx,
   actorUserId: string,
   skillId: string,
+  opts: { content?: boolean } = {},
 ): Promise<SkillBase> {
   const base = await readableSkill(tx, actorUserId, skillId);
+  if (opts.content) assertNotCatalog(base);
   if (!(await maintains(tx, ctx.perms, actorUserId, base))) throw notMaintainer();
   return base;
 }
@@ -137,8 +144,9 @@ async function versionBySeq(tx: Tx, skillId: string, seq: number): Promise<Versi
 /**
  * `POST /skills/:id/rollback { seq }` (D-04, U-11): makes version `seq` stable again, without a new version. Refusals:
  * 404, 403, 409 `skill_archived`, 400 `skill_invalid` (no such version, already stable, or, in a team, company or
- * project scope, a version no approved review made stable). Audited `skill.rolled_back { skillId, fromVersionId,
- * toVersionId }`.
+ * project scope, a version no approved review made stable). 07.45 (D-15): any version of a catalog row (origin
+ * `catalog` on a skill whose `catalog_key` is set) is a valid target. Audited `skill.rolled_back { skillId,
+ * fromVersionId, toVersionId }`.
  */
 export async function rollbackSkill(
   tx: Tx,
@@ -163,6 +171,10 @@ export async function rollbackSkill(
     const approved = await tx.execute(sql`
       select 1 from app.skill_reviews
        where skill_id = ${base.id}::uuid and version_id = ${version.id}::uuid and status = 'approved'
+      union all
+      select 1 from app.skill_versions v
+        join app.skills s on s.id = v.skill_id
+       where v.id = ${version.id}::uuid and v.origin = 'catalog' and s.catalog_key is not null
        limit 1`);
     if (approved.rows.length === 0) throw invalid("Only a version a review approved can be stable");
   }
@@ -235,11 +247,12 @@ export async function deleteSkill(
   ctx: SkillsCtx,
   p: { actorUserId: string; skillId: string },
 ): Promise<void> {
-  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId);
+  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId, { content: true });
   if (base.scope !== "personal") throw invalid("Team, company and project skills are archived, not deleted");
   if (base.access !== "owner") throw notMaintainer();
   await tx.execute(sql`select 1 from app.skills where id = ${base.id}::uuid for update`);
-  if (await skillHeldByOthers(tx, base.id, base.ownerUserId)) {
+  // A personal skill always has an owner, and only its owner gets here (`access === "owner"`).
+  if (await skillHeldByOthers(tx, base.id, base.ownerUserId ?? p.actorUserId)) {
     throw conflict("Someone else has this skill", "skill_shared_with_others");
   }
   const { organizationId } = tenantOf(tx);
@@ -261,7 +274,7 @@ export async function markVersionReviewed(
   ctx: SkillsCtx,
   p: { actorUserId: string; skillId: string; seq: number },
 ): Promise<void> {
-  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId);
+  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId, { content: true });
   const version = await versionBySeq(tx, base.id, p.seq);
   if (!version) throw notFound();
   if (!version.outside_content) throw invalid("This version is not marked as outside content");

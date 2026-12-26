@@ -1,20 +1,27 @@
 import { readFileSync } from "node:fs";
 import { EventTypes } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
-import { QueryClient } from "@tanstack/react-query";
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { api } from "./api";
+import { ApiRequestError, api } from "./api";
 import { onBootstrapFrame, onSkillsFrame, onSkillsResync, SKILL_KEYS } from "./realtime";
 import { textLineCounts } from "./skill-line-counts";
 import {
   applySkillImport,
+  installPackMutationOptions,
   onSkillImportApplied,
+  packErrorText,
+  packListQueryOptions,
+  packQueryOptions,
+  requirePackMutationOptions,
   skillImportQueryOptions,
   skillImportRefetchInterval,
   skillQueryKeys,
+  uninstallPackMutationOptions,
   WorkingUploadAnswer,
 } from "./skills-queries";
 
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() } };
@@ -251,5 +258,176 @@ describe("the working-copy upload answer", () => {
     });
     expect(() => WorkingUploadAnswer.parse({ uploadUrl: "not a url" })).toThrow();
     expect(() => WorkingUploadAnswer.parse({})).toThrow();
+  });
+});
+
+describe("07.45-15: the pack reads and acts (D-18, D-21)", () => {
+  const P1 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e1";
+  const P2 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e2";
+  const P3 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e3";
+
+  it("the pack keys live under the lists, so a skill frame or a resync refreshes the pack counts", () => {
+    expect(k.packList("").slice(0, 2)).toEqual(k.lists);
+    expect(k.pack("everyday-work").slice(0, 2)).toEqual(k.lists);
+    const { qc, stale } = seeded();
+    qc.setQueryData(k.packList("meeting"), { seeded: true });
+    qc.setQueryData(k.pack("everyday-work"), { seeded: true });
+    onSkillsFrame(qc, ev(EventTypes.skillUpdated, { skillId: A }));
+    expect(stale()).toContainEqual(k.packList("meeting"));
+    expect(stale()).toContainEqual(k.pack("everyday-work"));
+  });
+
+  it("reads GET /skills/packs?q= and /skills/packs/:id with the contract schemas", async () => {
+    const get = vi.mocked(api.get);
+    get.mockResolvedValue({ packs: [], skills: [] });
+    const list = packListQueryOptions("meeting notes");
+    expect(list.queryKey).toEqual(k.packList("meeting notes"));
+    await list.queryFn({ signal: undefined });
+    expect(get).toHaveBeenLastCalledWith(
+      "/api/v1/skills/packs?q=meeting+notes",
+      expect.objectContaining({ schema: expect.anything() }),
+    );
+    await packListQueryOptions("").queryFn({ signal: undefined });
+    expect(get).toHaveBeenLastCalledWith("/api/v1/skills/packs", expect.anything());
+    const one = packQueryOptions("everyday-work");
+    expect(one.queryKey).toEqual(k.pack("everyday-work"));
+    await one.queryFn({ signal: undefined });
+    expect(get).toHaveBeenLastCalledWith("/api/v1/skills/packs/everyday-work", expect.anything());
+  });
+
+  it("Install pack toasts with Undo, and Undo deletes exactly the ids this install answered", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    vi.mocked(api.post).mockResolvedValueOnce({
+      packId: "everyday-work",
+      installedSkillIds: [P1, P2],
+      replacedSkillIds: [],
+    });
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1, P2],
+      keptRequiredSkillIds: [],
+      keptInOtherPackSkillIds: [],
+    });
+    await new MutationObserver(qc, installPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+    });
+    expect(api.post).toHaveBeenCalledWith("/api/v1/skills/packs/everyday-work/install", expect.anything());
+    expect(toast).toHaveBeenCalledWith(
+      "Installed «Everyday work»: 2 skills. Your agents, Work Zone sessions and AI chats can use them.",
+      expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: k.lists });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: k.skill(P1) });
+    const call = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as { action: { onClick: () => void } };
+    const before = vi.mocked(toast).mock.calls.length;
+    call.action.onClick();
+    await vi.waitFor(() =>
+      expect(api.del).toHaveBeenCalledWith("/api/v1/skills/packs/everyday-work/install", {
+        body: { skillIds: [P1, P2] },
+        schema: expect.anything(),
+      }),
+    );
+    // The Undo shows no toast of its own.
+    expect(vi.mocked(toast).mock.calls.length).toBe(before);
+  });
+
+  it("a pack with nothing left to install says so, with no Undo", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    vi.mocked(api.post).mockResolvedValueOnce({
+      packId: "everyday-work",
+      installedSkillIds: [],
+      replacedSkillIds: [],
+    });
+    await new MutationObserver(qc, installPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
+      "Everything in «Everyday work» is already installed.",
+    ]);
+  });
+
+  it("409 skill_install_cap names the free slots and what the pack needs", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    vi.mocked(api.post).mockRejectedValueOnce(
+      new ApiRequestError(409, "skill_install_cap", "cap", { freeSlots: 2, needed: 6 }),
+    );
+    await new MutationObserver(qc, installPackMutationOptions(qc))
+      .mutate({ packId: "everyday-work", title: "Everyday work" })
+      .catch(() => undefined);
+    expect(toast.error).toHaveBeenCalledWith("You can install 2 more skills; this pack needs 6.");
+    expect(packErrorText(new ApiRequestError(404, "skill_pack_not_found", "x"), "Couldn't.")).toBe(
+      "This pack is not available.",
+    );
+  });
+
+  it("Uninstall pack names the skills a rule keeps Required", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1],
+      keptRequiredSkillIds: [P2],
+      keptInOtherPackSkillIds: [],
+    });
+    await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+      titles: { [P2]: "Meeting notes" },
+    });
+    expect(api.del).toHaveBeenLastCalledWith("/api/v1/skills/packs/everyday-work/install", {
+      schema: expect.anything(),
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Uninstalled «Everyday work». «Meeting notes» stays: it's required for you.",
+    );
+  });
+
+  it("Uninstall pack says which skills stay because another pack you have holds them (07.45 WR-02)", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1],
+      keptRequiredSkillIds: [],
+      keptInOtherPackSkillIds: [P2],
+    });
+    await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+      titles: { [P2]: "Meeting notes" },
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Uninstalled «Everyday work». «Meeting notes» stays: another pack you have uses it.",
+    );
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [],
+      keptRequiredSkillIds: [P1],
+      keptInOtherPackSkillIds: [P2, P3],
+    });
+    await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Uninstalled «Everyday work». 1 skill stays: it's required for you. 2 skills stay: another pack you have uses them.",
+    );
+  });
+
+  it("Require for… posts the target to the pack's require route", async () => {
+    const qc = new QueryClient();
+    vi.mocked(api.post).mockResolvedValueOnce({ packId: "everyday-work", ruleIds: [P1] });
+    await new MutationObserver(qc, requirePackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+      target: { kind: "org" },
+      unit: "the whole company",
+    });
+    expect(api.post).toHaveBeenLastCalledWith("/api/v1/skills/packs/everyday-work/require", {
+      body: { target: { kind: "org" } },
+      schema: expect.anything(),
+    });
   });
 });
