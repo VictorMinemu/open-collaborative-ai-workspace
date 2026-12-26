@@ -418,7 +418,7 @@ agent suggests the right skills or pack on a card they decide, including right a
 skills are trusted and never override the company's or the person's own skills.
 **Requirements**: SKP-01, SKP-02, SKP-03, SKP-04, SKP-05, SKP-06, SKP-07, SKP-08, SKP-09, SKP-10, SKP-11, SKP-12, SKP-13
 **Depends on:** Phase 07
-**Plans:** 15/19 plans executed
+**Plans:** 17/19 plans executed
 
 Plans:
 **Wave 1**
@@ -446,8 +446,8 @@ Plans:
 
 **Wave 4** *(blocked on Wave 3 completion)*
 
-- [ ] 07.45-15-PLAN.md — Web: Explore Packs, pack page, Require for…, Part of; Playwright at 390 and 1440
-- [ ] 07.45-16-PLAN.md — skill_suggestion platform card: registries, post, asker-only decide, dismissals, web body
+- [x] 07.45-15-PLAN.md — Web: Explore Packs, pack page, Require for…, Part of; Playwright at 390 and 1440
+- [x] 07.45-16-PLAN.md — skill_suggestion platform card: registries, post, asker-only decide, dismissals, web body
 - [x] 07.45-17-PLAN.md — Integration: full packs.json, coverage and professional-section lint, onboarding offer, about-ocw, skills link segment
 
 **Wave 5** *(blocked on Wave 4 completion)*
