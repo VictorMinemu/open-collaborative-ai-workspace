@@ -10791,6 +10791,23 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       const again = randomUUID();
       server.send({ ...command, id: again });
       expect(await ackOf(again)).toMatchObject({ ok: false, error: "folder_in_use" });
+
+      // ADR-0132: its owner removed it from OCW. The computer forgets it, the files stay and it can be chosen again.
+      const lists = server.allFrames.filter((f) => f.type === "projects.sync").length;
+      server.push({ type: "projects.ack", projects: [], forget: [announced.localId, "lp_unknown"] });
+      await server.waitFor(() => {
+        const sent = server.allFrames.filter((f) => f.type === "projects.sync");
+        return sent.length > lists && sent.at(-1)!.projects.length === 0 ? true : undefined;
+      });
+      expect(readdirSync(join(ownerHome, "dev", "garden"))).toEqual(["notes.txt"]);
+      const free = (await listed(dev.id)).find((f) => f.name === "garden")!;
+      expect(free.project).toBe(false);
+      const back = randomUUID();
+      server.send(
+        createCmd(back, { name: "Garden", slug: "garden", source: { kind: "folder", folder: free.id } }),
+      );
+      expect((await resultOf(back)).project.localId).not.toBe(announced.localId);
+      expect(await ackOf(back)).toMatchObject({ ok: true });
     });
 
     it("refuses a reference it never gave, and everything while creating projects is off here", async () => {

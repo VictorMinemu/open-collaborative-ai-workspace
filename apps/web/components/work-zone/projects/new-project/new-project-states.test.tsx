@@ -172,7 +172,7 @@ describe("creationErrorText (UI-SPEC § 2.5, T-07.22-32-01)", () => {
     folder_unavailable: "That folder isn't there anymore. Choose it again.",
     folder_refused: "That folder can't be a project. Choose another one.",
     folder_in_use:
-      "That folder is already a project on Company server. Open it from the Work Zone, or choose another one.",
+      "That folder is already a project on Company server. Open it or remove it in Projects, or choose another one.",
   };
 
   it("maps every WorkProjectCreationError value to its fixed sentence", () => {

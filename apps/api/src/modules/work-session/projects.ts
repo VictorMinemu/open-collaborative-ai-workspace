@@ -32,7 +32,7 @@ import {
   workProjectSettings,
   workProjectTeams,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
@@ -95,7 +95,7 @@ async function requireLink(tx: Tx, unitId: string, projectId: string) {
  * Non-archived sessions on a repository, whatever the caller can see (UI-SPEC U-7): a definer count, a number only
  * (P-10).
  */
-async function repoSessionCount(tx: Tx, projectId: string): Promise<number> {
+export async function repoSessionCount(tx: Tx, projectId: string): Promise<number> {
   const res = await tx.execute(sql`select app.work_project_repo_session_count(${projectId}::uuid) as n`);
   return Number((res.rows[0] as { n: number | string }).n);
 }
@@ -206,7 +206,7 @@ async function refuseOnProject(
  * The project for a write: 404 when it is not a team project of the tenant; a denied `permission` answers 404 too when
  * the caller cannot open the project (its existence never leaks), else 403 with the denial.
  */
-async function projectFor(
+export async function projectFor(
   req: FastifyRequest,
   tx: Tx,
   perms: PermissionService,
@@ -588,10 +588,42 @@ async function projectDetail(
     teams: await assignedTeams(tx, unit.id),
     repos: await linkedRepos(tx, unit.id),
     // D-17: archiving is `work_project.manage` on the project (its leads, leads above it, admins; not its creator).
-    viewerCan: { manage, assignTeams, members, open, archive: manage },
+    // ADR-0132: whoever may archive it may delete it.
+    viewerCan: { manage, assignTeams, members, open, archive: manage, delete: manage },
     leads: await projectLeads(tx, unit.id),
     archived: await projectArchiveOf(tx, unit.id),
   });
+}
+
+/** ADR-0132: the archived projects the caller may restore or delete, the latest archived first. */
+async function archivedProjects(
+  req: FastifyRequest,
+  tx: Tx,
+  perms: PermissionService,
+  userId: string,
+  trail: (path: readonly string[]) => string[],
+) {
+  const rows = await tx
+    .select({
+      id: orgUnits.id,
+      name: orgUnits.name,
+      path: orgUnits.path,
+      access: sql<string | null>`app.work_project_access(${orgUnits.id}, ${userId}::uuid)`,
+      archivedAt: workProjectSettings.archivedAt,
+    })
+    .from(orgUnits)
+    .innerJoin(workProjectSettings, eq(workProjectSettings.unitId, orgUnits.id))
+    .where(and(eq(orgUnits.kind, "project"), isNotNull(workProjectSettings.archivedAt)))
+    .orderBy(desc(workProjectSettings.archivedAt), asc(orgUnits.id));
+  const mine = await perms.filter(req, tx, rows, "work_project.manage", (r) =>
+    workProjectResource(r, userId),
+  );
+  return mine.map((r) => ({
+    id: r.id,
+    name: r.name,
+    trail: trail(r.path),
+    archivedAt: new Date(r.archivedAt!).toISOString(),
+  }));
 }
 
 // ---------------------------------------------------------------- routes
@@ -724,6 +756,7 @@ export function registerProjectRoutes(
           ).length > 0 &&
           (await perms.decide(tx, { kind: "user", userId }, "work_session.create", orgResource())).allowed;
         return {
+          archivedProjects: await archivedProjects(req, tx, perms, userId, trail),
           teamProjects: open.map((r) => ({
             id: r.id,
             name: r.name,
@@ -1195,19 +1228,29 @@ export function registerProjectRoutes(
         // sees the repository's sessions, and a repository on a device nobody may use any more must stay unlinkable.
         const project = await projectFor(req, tx, perms, req.params.unitId, "work_project.manage", "project");
         const link = await requireLink(tx, project.unit.id, req.params.projectId);
-        const sessions = await repoSessionCount(tx, link.projectId);
-        await tx.delete(workProjectRepos).where(eq(workProjectRepos.projectId, link.projectId));
-        await core.audit.record(tx, {
-          action: "work_project.repo_unlinked",
-          resourceType: "org_unit",
-          resourceId: project.unit.id,
-          deviceId: link.deviceId,
-          metadata: { projectId: link.projectId, deviceId: link.deviceId, sessions },
-        });
+        await unlinkRepo(tx, core, project.unit.id, link);
         await projectChanged(core, tx, project.unit.id);
         return projectDetail(req, tx, perms, project);
       }),
   );
+}
+
+/** Takes a folder out of its team project (audited); the caller announces the project's change. */
+export async function unlinkRepo(
+  tx: Tx,
+  core: Core,
+  unitId: string,
+  link: { projectId: string; deviceId: string },
+): Promise<void> {
+  const sessions = await repoSessionCount(tx, link.projectId);
+  await tx.delete(workProjectRepos).where(eq(workProjectRepos.projectId, link.projectId));
+  await core.audit.record(tx, {
+    action: "work_project.repo_unlinked",
+    resourceType: "org_unit",
+    resourceId: unitId,
+    deviceId: link.deviceId,
+    metadata: { projectId: link.projectId, deviceId: link.deviceId, sessions },
+  });
 }
 
 async function assignProjectTeam(

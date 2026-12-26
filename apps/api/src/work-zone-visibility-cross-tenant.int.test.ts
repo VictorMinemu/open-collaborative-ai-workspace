@@ -417,6 +417,8 @@ const CASES: Record<string, Case> = {
     await notFound("DELETE", () => `/api/v1/work-projects/${bProject}/repos/${a.repo}`)(key);
   },
   // ---- archive (07.22, D-17)
+  // ADR-0132
+  "DELETE /api/v1/work-projects/:unitId": notFound("DELETE", () => `/api/v1/work-projects/${a.project}`),
   "POST /api/v1/work-projects/:unitId/archive": notFound(
     "POST",
     () => `/api/v1/work-projects/${a.project}/archive`,

@@ -41,9 +41,9 @@ export const PERSONAL_PARENT = "personal";
 export const PERSONAL_LABEL = "Personal";
 
 /**
- * What the dialog creates in: the person's choice (a unit or Personal), else `defaultParentId` when listed, else their
- * own team. Someone in no team gets Personal (ADR-0106) when one of their own devices can create now or no unit is
- * listed at all; otherwise the first unit, as before.
+ * What the dialog creates in: the person's choice (a unit or Personal), else `defaultParentId` when listed (they opened
+ * it from that team). Otherwise Personal when one of their own devices can create now, so nothing is shared with a team
+ * by accident (ADR-0132); without one, their own team, else the first unit.
  */
 export function chosenTeam<
   P extends { id: string; viewerIsMember?: boolean | undefined; trail?: readonly string[] },
@@ -56,8 +56,9 @@ export function chosenTeam<
   if (parentId === PERSONAL_PARENT) return PERSONAL_PARENT;
   const explicit = parents.find((p) => p.id === parentId) ?? parents.find((p) => p.id === defaultParentId);
   if (explicit) return explicit;
+  if (opts.ownReady) return PERSONAL_PARENT;
   if (parents.some((p) => p.viewerIsMember === true)) return ownTeam(parents) ?? PERSONAL_PARENT;
-  return opts.ownReady || parents.length === 0 ? PERSONAL_PARENT : (parents[0] ?? PERSONAL_PARENT);
+  return parents[0] ?? PERSONAL_PARENT;
 }
 
 /** One of the viewer's own devices can create a project now. */
@@ -389,7 +390,7 @@ export function pickedFolderError(
 
 const FOLDER_REFUSED = "That folder can't be a project. Choose another one.";
 const folderInUse = (device: string) =>
-  `That folder is already a project on ${device}. Open it from the Work Zone, or choose another one.`;
+  `That folder is already a project on ${device}. Open it or remove it in Projects, or choose another one.`;
 
 /** The sentence of a folder list that didn't load (never the server's own words). */
 export function folderListError(err: unknown, device: string): string {

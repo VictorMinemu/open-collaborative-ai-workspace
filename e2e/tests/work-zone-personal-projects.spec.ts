@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { ensureUnit, ensureUnitRole } from "../support/approvals";
 import { test } from "../support/keys-test";
 import {
   openNewSession,
@@ -337,6 +338,152 @@ test("Personal projects: use a folder I already have, from the web and in the de
     rmSync(root, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
     await samApi.dispose();
+    await adminApi.dispose();
+  }
+});
+
+const VERA: Actor = { name: "Vera Lind", email: "vera@ocw.test", password: "vera-e2e-password-123" };
+
+/**
+ * ADR-0132: a folder put in a team by mistake is not stuck. Vera leads a team and still gets Personal
+ * by default. Vera puts a folder in the team, archives it, finds it again under Archived, deletes it, adds the same
+ * folder as a personal project and removes that one too. The files stay where they are the whole time.
+ */
+test("Personal projects: Personal is the default in a team too, and a project can be deleted and added again", async ({
+  browser,
+}, info) => {
+  test.setTimeout(240_000);
+  const mobile = info.project.name === "mobile";
+  const tag = mobile ? "390" : "1440";
+  const run = `${tag}-${Date.now().toString(36).slice(-5)}`;
+  const adminApi = await apiAs(ADMIN);
+  const veraId = await ensureMember(adminApi, VERA, "lead");
+  const veraApi = await apiAs(VERA);
+  const root = mkdtempSync(join(tmpdir(), "ocw-e2e-delete-root-"));
+  const home = mkdtempSync(join(tmpdir(), "ocw-e2e-delete-home-"));
+  const folder = `launch plan ${run}`;
+  mkdirSync(join(home, folder));
+  writeFileSync(join(home, folder, "plan.txt"), "ship it\n");
+  const teamName = `Marketing ${run}`;
+  const studioName = `Vera studio ${run}`;
+  let teamId: string | null = null;
+  let departmentId: string | null = null;
+  let studio: FakeDeviceHandle | null = null;
+  let vera: Awaited<ReturnType<typeof openAs>> | null = null;
+
+  try {
+    departmentId = await ensureUnit(adminApi, "department", `Growth ${run}`, null);
+    teamId = await ensureUnit(adminApi, "team", teamName, departmentId);
+    await ensureUnitRole(adminApi, teamId, veraId, "lead");
+    studio = await startFakeDevice(veraApi, {
+      name: studioName,
+      projectName: `vera-delete-${run}`,
+      host: "desktop",
+      projectsRoot: root,
+      env: { HOME: home },
+    });
+    await expect
+      .poll(
+        async () => {
+          const res = await veraApi.get("/api/v1/work-projects/creation-targets");
+          const body = (await res.json()) as {
+            devices: Array<{ deviceId: string; ready: boolean; folders: boolean }>;
+          };
+          return body.devices.some((d) => d.deviceId === studio!.deviceId && d.ready && d.folders);
+        },
+        { timeout: 30_000, message: "Vera's studio offers its folders" },
+      )
+      .toBe(true);
+
+    vera = await openAs(browser, VERA, info.project.name);
+    const page = vera.page;
+    /** New project with Vera's own folder chosen; the caller decides the team and creates it. */
+    const chooseFolder = async () => {
+      await page.goto(`${BASE_URL}/work-zone/projects`);
+      await page.getByTestId("new-project").filter({ visible: true }).first().click();
+      const dialog = page.getByTestId("new-project-dialog");
+      await expect(dialog.getByTestId("new-project-parent")).toContainText("Personal", { timeout: 15_000 });
+      await dialog.locator(`[data-testid="where-row"][data-device-id="${studio!.deviceId}"]`).click();
+      await dialog.getByTestId("new-project-folder-existing").click();
+      const row = dialog.getByTestId("folder-row").filter({ hasText: folder });
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await expect(row).not.toContainText("Already a project");
+      await row.click();
+      await dialog.getByTestId("folder-use").click();
+      await expect(dialog.getByTestId("new-project-folder-chosen")).toContainText(folder);
+      return dialog;
+    };
+
+    // ---- Personal although Vera is in a team; the team is a choice
+    const inTeam = await chooseFolder();
+    await inTeam.getByTestId("new-project-parent").click();
+    await page.getByTestId("new-project-parent-option").filter({ hasText: teamName }).click();
+    await expect(inTeam.getByTestId("new-project-parent")).toContainText(teamName);
+    await inTeam.getByTestId("new-project-submit").click();
+    await expect(inTeam.getByTestId("new-project-created")).toContainText(`${folder} is ready`, {
+      timeout: 30_000,
+    });
+    await page.keyboard.press("Escape");
+
+    // ---- archived: it leaves the list, and stays reachable under Archived
+    const index = (await (await veraApi.get("/api/v1/work-projects")).json()) as {
+      teamProjects: Array<{ id: string; name: string }>;
+    };
+    const project = index.teamProjects.find((p) => p.name === folder)!;
+    await page.goto(`${BASE_URL}/work-zone/projects/${project.id}?tab=settings`);
+    await expect(page.getByTestId("project-delete")).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId("project-delete").scrollIntoViewIfNeeded();
+    await dialogShot(page, `delete-project-settings-${tag}`);
+    await page.getByTestId("project-archive").click();
+    await expect(page.getByTestId("project-archived-banner")).toBeVisible({ timeout: 15_000 });
+    await page.goto(`${BASE_URL}/work-zone/projects`);
+    const archivedRow = page.getByTestId(`archived-row-${project.id}`);
+    await expect(archivedRow).toContainText(folder, { timeout: 15_000 });
+    await archivedRow.scrollIntoViewIfNeeded();
+    await dialogShot(page, `delete-project-archived-${tag}`);
+
+    // ---- deleted from there; Cancel changes nothing
+    await archivedRow.click();
+    await page.getByTestId("project-delete").click();
+    const confirm = page.getByTestId("confirm-delete-dialog");
+    await expect(confirm).toContainText(`Delete ${folder}?`);
+    await dialogShot(page, `delete-project-confirm-${tag}`);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toBeHidden();
+    await page.getByTestId("project-delete").click();
+    await confirm.getByTestId("confirm-delete").click();
+    await expect(page).toHaveURL(/\/work-zone\/projects$/, { timeout: 15_000 });
+    await expect(page.getByTestId("new-project").filter({ visible: true }).first()).toBeVisible();
+    await expect(archivedRow).toHaveCount(0);
+    expect(readdirSync(join(home, folder))).toEqual(["plan.txt"]);
+
+    // ---- the same folder again, now personal
+    const personal = await chooseFolder();
+    await personal.getByTestId("new-project-submit").click();
+    await expect(personal.getByTestId("new-project-created")).toContainText(`${folder} is ready`, {
+      timeout: 30_000,
+    });
+    await page.keyboard.press("Escape");
+
+    // ---- and a personal one can be removed as well
+    await page.goto(`${BASE_URL}/work-zone/projects`);
+    const remove = page.getByRole("button", { name: `Remove ${folder} from OCW` });
+    await remove.scrollIntoViewIfNeeded();
+    await dialogShot(page, `delete-personal-row-${tag}`);
+    await remove.click();
+    await expect(confirm).toContainText(`Remove ${folder} from OCW?`);
+    await dialogShot(page, `delete-personal-confirm-${tag}`);
+    await confirm.getByTestId("confirm-delete").click();
+    await expect(remove).toHaveCount(0, { timeout: 15_000 });
+    await chooseFolder();
+    expect(readdirSync(join(home, folder))).toEqual(["plan.txt"]);
+  } finally {
+    await vera?.context.close();
+    await studio?.stop();
+    for (const id of [teamId, departmentId]) if (id) await adminApi.delete(`/api/v1/units/${id}`);
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    await veraApi.dispose();
     await adminApi.dispose();
   }
 });

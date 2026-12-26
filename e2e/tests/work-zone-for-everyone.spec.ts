@@ -553,9 +553,9 @@ test("the first session starts by typing, with two files, through four plain chi
   await expect(banner.or(answer).first()).toBeVisible({ timeout: 60_000 });
   if (await banner.isVisible()) await banner.getByTestId("approve-once").click();
   await expect(answer.last()).toContainText("Images: 1 (image/png)", { timeout: 60_000 });
-  await expect(answer.last()).toContainText(`Files: .ocw/uploads/brief.pdf (${PDF.length} bytes)`);
+  await expect(answer.last()).toContainText(`Files: OCW-Uploads/brief.pdf (${PDF.length} bytes)`);
   expect(
-    existsSync(join(e.realRoot, teamFolder, `${SLUG}-2`, ".ocw", "uploads", "brief.pdf")),
+    existsSync(join(e.realRoot, teamFolder, `${SLUG}-2`, "OCW-Uploads", "brief.pdf")),
     "the PDF is in the new folder's working tree",
   ).toBe(true);
   await expectNoPaths(page, captured, roots(), "session page");
@@ -691,7 +691,7 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
   expect(prompts[0]?.body === body && prompts[0]?.authorUserId === E().sia.id).toBe(true);
 
   // ---- New project (the admin, who has a server and "My computer"): Name → Team → Where (one stop, arrows select) →
-  // Start from a Git URL → Cancel → Create project; Enter in Name submits
+  // which folder → Start from a Git URL → Cancel → Create project; Enter in Name submits
   const a = await open(browser, ADMIN);
   const np = await openNewProject(a.page);
   const name = np.getByLabel("Name");
@@ -712,6 +712,9 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
     "aria-checked",
     "true",
   );
+  // On an own computer: a new folder or one that exists (ADR-0128), one stop.
+  await a.page.keyboard.press("Tab");
+  expect(await focused(a.page)).toBe("new-project-folder-new");
   await a.page.keyboard.press("Tab");
   expect(await focused(a.page)).toBe("new-project-git-toggle");
   await a.page.keyboard.press("Tab");
@@ -849,7 +852,7 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
   await pageChecks(a.page, a.captured, '[data-testid="device-list"]', "settings devices");
   await captureReview(a.page, `0722-devices-${tag}`);
 
-  // ---- creation off on the server: the member's dialog says no computer can create; the admin's has the link (D-20)
+  // ---- creation off on the server: the member's dialog says no computer can create; the admin's says why (D-20)
   await serverFact.getByTestId("device-projects-switch").click();
   await expect(serverFact.getByTestId("device-projects-switch")).toHaveAttribute("aria-checked", "false");
   dialog = await openNewProject(page);
@@ -860,8 +863,12 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
   await setDeviceProjectCreate(admin, desktop?.deviceId ?? "", false);
   try {
     dialog = await openNewProject(a.page);
-    await expect(dialog.getByText("No computer can create projects right now.")).toBeVisible();
-    await expect(dialog.getByRole("link", { name: "Turn it on in Settings › Devices" })).toBeVisible();
+    // Their own computers stay listed, each with why it can't (ADR-0106); the server is theirs too.
+    const off = dialog.locator(`[data-testid="where-row"][data-device-id="${desktop?.deviceId}"]`);
+    await expect(off).toContainText("Creating projects is turned off on it");
+    await expect(off).toBeDisabled();
+    await expect(dialog.getByTestId("where-row").filter({ hasText: e.serverName })).toBeDisabled();
+    await expect(dialog.getByTestId("new-project-submit")).toBeDisabled();
     await pageChecks(a.page, a.captured, '[data-testid="new-project-dialog"]', "new project, none");
     await captureReview(a.page, `0722-new-project-none-${tag}`);
     await a.page.keyboard.press("Escape");

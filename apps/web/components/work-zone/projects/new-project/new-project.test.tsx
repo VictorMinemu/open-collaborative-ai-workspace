@@ -185,7 +185,13 @@ describe("model (D-05, R5, R7)", () => {
     expect(defaultWhere([company, box], null, { personal: true })).toBeNull();
   });
 
-  it("ADR-0106 chosenTeam: the choice, else the default, else the own team, else Personal", () => {
+  it("ADR-0132 chosenTeam: the choice, else the team it was opened from, else Personal on an own computer", () => {
+    const own = { ownReady: true };
+    // Belonging to a team never shares a new project with it by default.
+    expect(chosenTeam(parents, null, undefined, own)).toBe(PERSONAL_PARENT);
+    expect(chosenTeam(parents, GROWTH, undefined, own)).toBe(growth);
+    expect(chosenTeam(parents, null, DESIGN, own)).toBe(design);
+    // No own computer can create one now: the own team, on a server.
     expect(chosenTeam(parents, null)).toBe(marketing);
     expect(chosenTeam(parents, PERSONAL_PARENT, DESIGN)).toBe(PERSONAL_PARENT);
     expect(chosenTeam(parents, null, DESIGN)).toBe(design);

@@ -20,7 +20,7 @@ import {
   type ServerToDeviceFrame,
   SessionFilesResultFrame,
 } from "@ocw/protocol";
-import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { RawData, WebSocket } from "ws";
 import type { App, Core } from "../../core";
@@ -402,8 +402,29 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           { organizationId: device.organizationId, userId: device.ownerUserId },
           async (tx) => {
             const out: Array<{ localId: string; projectId: string }> = [];
-            if (!(await hub.lockCurrentSocket(tx, device, socket))) return out;
+            if (!(await hub.lockCurrentSocket(tx, device, socket))) return { projects: out, forget: [] };
+            // ADR-0132: a folder its owner removed from OCW never comes back by itself; the device is told to drop it.
+            const gone = new Set(
+              list.length === 0
+                ? []
+                : (
+                    await tx
+                      .select({ localId: projects.localId })
+                      .from(projects)
+                      .where(
+                        and(
+                          eq(projects.deviceId, device.deviceId),
+                          isNotNull(projects.forgottenAt),
+                          inArray(
+                            projects.localId,
+                            list.map((p) => p.localId),
+                          ),
+                        ),
+                      )
+                  ).map((r) => r.localId),
+            );
             for (const p of list) {
+              if (gone.has(p.localId)) continue;
               // A sync never creates or promotes temporary folders. A converted folder retains the same local id.
               if (p.localId.startsWith("scratch_")) {
                 const [converted] = await tx
@@ -441,7 +462,7 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
                 })
                 .onConflictDoUpdate({
                   target: [projects.deviceId, projects.localId],
-                  setWhere: isNull(projects.folderPreparationId),
+                  setWhere: and(isNull(projects.folderPreparationId), isNull(projects.forgottenAt)),
                   set: {
                     name: p.name,
                     gitRemote: p.gitRemote,
@@ -479,10 +500,16 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               count: out.length,
             });
             if (!hub.isCurrentSocket(device.deviceId, socket)) throw new Error("Device link replaced");
-            return out;
+            return { projects: out, forget: [...gone] };
           },
         );
-        await hub.withCurrentSocket(device, socket, () => send({ type: "projects.ack", projects: acked }));
+        await hub.withCurrentSocket(device, socket, () =>
+          send({
+            type: "projects.ack",
+            projects: acked.projects,
+            ...(acked.forget.length > 0 ? { forget: acked.forget } : {}),
+          }),
+        );
       };
 
       socket.on("message", (data, isBinary) => {

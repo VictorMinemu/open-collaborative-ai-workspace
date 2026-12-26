@@ -18,7 +18,13 @@ import {
 } from "./project-naming-rule";
 import { ProjectReposBody, REPOS_COPY, unlinkConsequence } from "./project-repos-section";
 import { ProjectSessionsBody, SESSIONS_COPY } from "./project-sessions";
-import { ProjectSettingsLayout, projectLeadName, readOnlySettings, SETTINGS_COPY } from "./project-settings";
+import {
+  ProjectDeleteSection,
+  ProjectSettingsLayout,
+  projectLeadName,
+  readOnlySettings,
+  SETTINGS_COPY,
+} from "./project-settings";
 import { ProjectTeamsBody, TEAMS_COPY } from "./project-teams-section";
 import { ListError } from "./settings-list";
 
@@ -28,6 +34,12 @@ vi.mock("next/link", () => ({
       {children as never}
     </a>
   ),
+}));
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: () => undefined }) }));
+vi.mock("@/lib/work-project-removal-queries", () => ({
+  useDeleteWorkProject: () => ({ mutate: () => undefined, isPending: false }),
+  useRemoveFolder: () => ({ mutate: () => undefined, isPending: false }),
 }));
 
 /**
@@ -104,6 +116,19 @@ function sections(p: WorkProjectDetail) {
 }
 
 describe("the Settings tab sections (UI-SPEC § 4.3)", () => {
+  it("Delete project shows for whoever the API lets delete it, also when archived (ADR-0132)", () => {
+    const archived = { at: "2026-12-26T10:00:00Z", byUserId: ANA, byName: "Ana Ruiz" };
+    const out = html(
+      <ProjectDeleteSection project={detail({ archived, viewerCan: { ...EDITOR, delete: true } })} />,
+    );
+    expect(out).toContain('data-testid="project-delete"');
+    expect(text(out)).toContain("The files stay on the computer.");
+    expect(html(<ProjectDeleteSection project={detail({ viewerCan: EDITOR })} />)).toBe("");
+    expect(html(<ProjectDeleteSection project={detail({ viewerCan: { ...READER, delete: false } })} />)).toBe(
+      "",
+    );
+  });
+
   it("an editor gets every action; a read-only viewer gets none of them and the one line saying who changes them", () => {
     const editor = sections(detail());
     for (const id of ACTIONS) expect(editor).toContain(`data-testid="${id}"`);

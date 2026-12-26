@@ -212,6 +212,8 @@ const AUTOMATION_MANAGEMENT = "20270101091000_automation_management";
 const WORK_ZONE_CHANGES = "20270101092000_work_zone_changes";
 /** Phase 07.45 (D-05, D-06, D-08, D-36): built-in skill packs (catalog rows, catalog versions, dismissals). */
 const SKILL_PACKS = "20270101093000_skill_packs";
+/** ADR-0132: `projects.forgotten_at`, a folder its owner took out of OCW. */
+const PROJECT_REMOVAL = "20270101094000_project_removal";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -346,6 +348,7 @@ const HEAD_ONLY = [
   AUTOMATION_MANAGEMENT,
   WORK_ZONE_CHANGES,
   SKILL_PACKS,
+  PROJECT_REMOVAL,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -662,8 +665,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
     local_folders: [],
     local_folder_leases: [],
     local_folder_projects: [],
-    // ADR-0106 adds `personal` (false on every upgraded row).
-    projects: ["personal"],
+    // ADR-0106 adds `personal` (false on every upgraded row), ADR-0132 `forgotten_at` (null on every one).
+    projects: ["personal", "forgotten_at"],
     streams: [],
     stream_events: [],
     audit_events: [],
@@ -2591,6 +2594,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         AUTOMATION_MANAGEMENT,
         WORK_ZONE_CHANGES,
         SKILL_PACKS,
+        PROJECT_REMOVAL,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

@@ -1911,6 +1911,10 @@ export class Daemon {
       void this.registry
         .confirm(known)
         .catch(() => this.log.warn("chosen folder not confirmed: the project list could not be saved"));
+      if (frame.forget?.length)
+        void this.forgetProjects(frame.forget).catch(() =>
+          this.log.warn("removed folder kept: the project list could not be saved"),
+        );
       return;
     }
     if (frame.type === "session.editor.receipt") {
@@ -2656,6 +2660,18 @@ export class Daemon {
     if (!this.isConnected) return;
     const frame = await this.accountsSyncFrame();
     if (this.isConnected) this.send(frame);
+  }
+
+  /**
+   * ADR-0132: folders their owner removed from OCW leave this computer's list, so they can be added again. Nothing in
+   * them is read, changed or deleted.
+   */
+  private async forgetProjects(localIds: readonly string[]): Promise<void> {
+    let removed = false;
+    for (const localId of localIds) removed = (await this.registry.remove(localId)) || removed;
+    if (!removed) return;
+    this.projectRevision++;
+    await this.syncProjects();
   }
 
   private async syncProjects(): Promise<void> {

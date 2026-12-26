@@ -671,6 +671,8 @@ describe("teams, repositories and the default (D-01, D-03, D-10, UI-SPEC U-7)", 
           ),
         ).toBe("project_not_found");
       },
+      // ADR-0132: deleting A's project (the snapshot below proves its unit and folders stayed).
+      "DELETE /api/v1/work-projects/:unitId": async () => notFound(eve.request("DELETE", P)),
       "GET /api/v1/work-projects/:unitId/repos/:projectId/impact": async () =>
         notFound(eve.request("GET", `${P}/repos/${repo}/impact`)),
       "DELETE /api/v1/work-projects/:unitId/repos/:projectId": async () =>
@@ -796,6 +798,7 @@ describe("the projects index, the creatable parents and Project.teamProject (D-0
   it("lists the projects the caller can open with counts, their usable unlinked repos and whether they may create", async () => {
     const mine = await ok(lena.request("GET", "/api/v1/work-projects"));
     expect(mine).toEqual({
+      archivedProjects: [],
       teamProjects: [
         {
           id: billing,
@@ -1357,6 +1360,7 @@ describe("Phase 07.22: the project's creator adds people and their own teams; th
       members: true,
       open: true,
       archive: false,
+      delete: false,
     });
     expect((await detail(mo)).viewerCan).toEqual({
       manage: false,
@@ -1364,6 +1368,7 @@ describe("Phase 07.22: the project's creator adds people and their own teams; th
       members: false,
       open: true,
       archive: false,
+      delete: false,
     });
     // Mo opens the project (403, not 404) but assigns nothing and lists nothing to assign.
     expect(
