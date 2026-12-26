@@ -14,7 +14,7 @@ import {
 import { agentToolCalls, agentTurns, type Tx } from "@ocw/db";
 import { and, count, eq, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
-import type { PermissionService } from "../organization";
+import { orgResource, type PermissionService } from "../organization";
 import {
   type CatalogCandidates,
   type CatalogPack,
@@ -166,7 +166,8 @@ async function cardCounts(tx: Tx, turn: AgentTurnRow): Promise<{ inTurn: number;
   return { inTurn: Number(row?.in_turn ?? 0), inDay: Number(row?.in_day ?? 0) };
 }
 
-export function registerSkillFindRoutes(scope: App, core: Core, _deps: { perms: PermissionService }): void {
+export function registerSkillFindRoutes(scope: App, core: Core, deps: { perms: PermissionService }): void {
+  const { perms } = deps;
   /** A refusal decided on a live turn, before the claim: recorded and audited, the turn not counted. */
   async function refuse(
     tx: Tx,
@@ -231,6 +232,11 @@ export function registerSkillFindRoutes(scope: App, core: Core, _deps: { perms: 
           if (!turn || turn.privateKind) return notInTurn(tx);
           const base = { cell, turn, metadata };
           if (!turn.tools.includes(TOOL)) return refuse(tx, { ...base, code: "not_offered" });
+          // IN-01: the human's `skill.use`, decided again now (the turn gate decided it once, at turn start).
+          const human = { kind: "user" as const, userId: turn.userId };
+          if (!(await perms.decide(tx, human, "skill.use", orgResource())).allowed) {
+            return refuse(tx, { ...base, code: "not_offered" });
+          }
 
           // T-07.45-18-02: one bot's finds serialise here, so the count below is read under it.
           await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:skill_find:${turn.agentId}`}))`);

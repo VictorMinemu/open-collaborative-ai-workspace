@@ -183,6 +183,33 @@ describe("refusals before any search (T-07.45-18-05)", () => {
     ]);
   });
 
+  it("a human who lost skill.use after the turn started gets not_offered, recorded as denied, and no card (IN-01)", async () => {
+    const ev = await novaTurn();
+    const setSkills = (enabled: boolean) =>
+      ok(
+        s.victor.request("PUT", "/api/v1/module-access", {
+          module: "skills",
+          scopeUnitId: null,
+          subject: { kind: "user", userId: anaId() },
+          enabled,
+        }) as Promise<Res>,
+      );
+    await setSkills(false);
+    try {
+      expect(await find(ev, { query: "press release" })).toEqual({
+        ok: false,
+        code: "not_offered",
+        sentence: SKILL_FIND_REFUSAL_SENTENCES.not_offered,
+      });
+      expect(await toolCalls(ev.eventId as string)).toEqual([
+        { decision: "denied", reason: "not_offered", status: null, target: null },
+      ]);
+      expect(await cardsOf(ev.eventId as string)).toEqual([]);
+    } finally {
+      await setSkills(true);
+    }
+  });
+
   it("organization B's turn is never reached from organization A's cell (not_in_turn)", async () => {
     // Leo's organization has its catalog synced; a made-up turn there is unknown here.
     expect(await idOf("press-release", s.orgB)).toBeTruthy();
