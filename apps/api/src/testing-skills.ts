@@ -1,11 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { skillManifestSha256 } from "@ocw/contracts";
+import { prepareSkillVersion, skillManifestSha256 } from "@ocw/contracts";
 import { startFixtureTemplateDatabase } from "@ocw/db/testing";
 import pg from "pg";
 import { expect } from "vitest";
 import { sha256Hex } from "./lib/crypto";
 import { createPermissionService } from "./modules/organization";
-import { type Catalog, type CatalogSyncCounts, handleCatalogSync } from "./modules/skills";
+import {
+  type Catalog,
+  type CatalogSkill,
+  type CatalogSyncCounts,
+  handleCatalogSync,
+  KNOWN_OCW_TOOLS,
+} from "./modules/skills";
 import {
   canUseFixtureTemplate,
   startTestStack,
@@ -542,4 +548,61 @@ export async function syncCatalogFor(
   );
   expect(await core.jobs.drain("skills.catalog_sync")).toBeGreaterThanOrEqual(1);
   return null;
+}
+
+/**
+ * Phase 07.45-03: another build's catalog, derived from `base` (the real one): `change` gives a skill's new `SKILL.md`
+ * text (its other files stay), re-prepared through the store's own `prepareSkillVersion` with the store's known tools
+ * (as `catalog.ts` does, so the manifest hash is the one the store computes); `drop` leaves skills out (and out of the
+ * packs). The build hash is recomputed over the result, so a test passes it to `syncCatalogFor` as a different build.
+ */
+export async function catalogVariant(
+  base: Catalog,
+  p: { change?: Record<string, string>; drop?: readonly string[] },
+): Promise<Catalog> {
+  const drop = new Set(p.drop ?? []);
+  const skills = new Map<string, CatalogSkill>();
+  for (const [name, skill] of base.skills) {
+    if (drop.has(name)) continue;
+    const text = p.change?.[name];
+    if (text === undefined) {
+      skills.set(name, skill);
+      continue;
+    }
+    const files = skill.files.map((f) =>
+      f.path === "SKILL.md"
+        ? { path: f.path, kind: "text" as const, text }
+        : f.kind === "text"
+          ? { path: f.path, kind: "text" as const, text: f.text ?? "" }
+          : { path: f.path, kind: "binary" as const, bytes: f.bytes },
+    );
+    const prepared = await prepareSkillVersion(files, { knownOcwTools: KNOWN_OCW_TOOLS });
+    if (!prepared.ok || prepared.blocked) throw new Error(`catalogVariant: ${name} does not prepare`);
+    const title = /^# (.+)$/mu.exec(prepared.body)?.[1]?.trim() ?? skill.title;
+    const version = (prepared.frontmatter as { version?: unknown }).version;
+    skills.set(name, {
+      name,
+      title,
+      description: prepared.frontmatter.description,
+      semver: typeof version === "string" ? version : skill.semver,
+      manifestSha256: prepared.manifestSha256,
+      frontmatter: prepared.frontmatter,
+      files: prepared.files,
+      findings: prepared.findings,
+    });
+  }
+  const packs = base.packs
+    .map((pack) => ({ ...pack, skills: pack.skills.filter((n) => !drop.has(n)) }))
+    .filter((pack) => pack.skills.length > 0);
+  const hash = createHash("sha256");
+  for (const name of [...skills.keys()].sort()) hash.update(`${name}:${skills.get(name)?.manifestSha256}\n`);
+  hash.update(JSON.stringify(packs));
+  const byId = new Map(packs.map((pk) => [pk.id, pk]));
+  return {
+    buildHash: hash.digest("hex"),
+    skills,
+    packs,
+    pack: (id) => byId.get(id),
+    packsOf: (name) => packs.filter((pk) => pk.skills.includes(name)),
+  };
 }
