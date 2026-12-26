@@ -1,5 +1,6 @@
 import type { Tx } from "@ocw/db";
 import { sql } from "drizzle-orm";
+import type { Core } from "../../core";
 import type { JobData } from "../../lib/jobs";
 import { type Catalog, type CatalogSkill, catalogSkills } from "./catalog";
 import type { SkillsCtx } from "./index";
@@ -201,4 +202,70 @@ export async function handleCatalogSync(
     }
     return counts;
   });
+}
+
+/** The window in which the same organization and build queue at most one job (D-37; RESEARCH Pitfall 1). */
+export const CATALOG_SYNC_SINGLETON_SECONDS = 3600;
+const ORGANIZATIONS_PAGE = 500;
+
+/** A failure's code or class name, never its message (which may carry SQL or values). */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string") return code;
+  return err instanceof Error ? err.name : "Error";
+}
+
+/**
+ * D-10, D-37: queues one `skills.catalog_sync` for `organizationId` in a user-less tenant transaction. The job is keyed
+ * by organization and build (`singletonKey`) and throttled for an hour (`singletonSeconds`: a `standard` queue does not
+ * dedupe on the key alone), so a rolling restart with the same build queues nothing more, while a new build queues at
+ * once. `catalog` defaults to the shipped one (a test passes another build).
+ */
+export async function enqueueCatalogSync(
+  core: Pick<Core, "db" | "jobs">,
+  organizationId: string,
+  catalog?: Catalog,
+): Promise<void> {
+  const built = catalog ?? (await catalogSkills());
+  await core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    core.jobs.sendInTx(
+      tx,
+      "skills.catalog_sync",
+      { organizationId },
+      {
+        singletonKey: `skills.catalog_sync:${organizationId}:${built.buildHash.slice(0, 12)}`,
+        singletonSeconds: CATALOG_SYNC_SINGLETON_SECONDS,
+      },
+    ),
+  );
+}
+
+/**
+ * D-10: at API start, one `skills.catalog_sync` per organization, paged through the ids-only lister
+ * `app.skill_catalog_orgs` (keyset on the last id). One organization's failure is logged (its id and the error code)
+ * and the rest still queue. Answers how many were queued (sent; a deduped send counts too).
+ */
+export async function enqueueCatalogSyncForAll(
+  core: Pick<Core, "db" | "jobs" | "log">,
+  catalog?: Catalog,
+): Promise<number> {
+  const built = catalog ?? (await catalogSkills());
+  let after: string | null = null;
+  let sent = 0;
+  for (;;) {
+    const page: { rows: Array<{ organization_id: string }> } = await core.db.pool.query<{
+      organization_id: string;
+    }>("select organization_id from app.skill_catalog_orgs($1, $2)", [after, ORGANIZATIONS_PAGE]);
+    for (const { organization_id: organizationId } of page.rows) {
+      try {
+        await enqueueCatalogSync(core, organizationId, built);
+        sent += 1;
+      } catch (err) {
+        core.log.warn({ organizationId, code: codeOf(err) }, "catalog sync enqueue failed");
+      }
+    }
+    const last: { organization_id: string } | undefined = page.rows.at(-1);
+    if (page.rows.length < ORGANIZATIONS_PAGE || !last) return sent;
+    after = last.organization_id;
+  }
 }

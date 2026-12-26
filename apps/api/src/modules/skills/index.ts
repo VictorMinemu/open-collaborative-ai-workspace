@@ -15,6 +15,7 @@ import { registerSkillReviewLookupRoutes } from "./review-lookup-routes";
 import { registerSkillReviewRoutes } from "./review-routes";
 import { registerSkillStoreRoutes } from "./routes";
 import { registerSkillShareRoutes } from "./share-routes";
+import { registerSkillTestRoutes } from "./test-routes";
 import { registerSkillWorkingRoutes } from "./working-routes";
 
 export {
@@ -199,6 +200,7 @@ export function createSkillsModule(
       registerSkillDraftUserRoutes(app, ctx);
       registerBotSkillRoutes(app, ctx);
       registerSkillImportRoutes(app, ctx);
+      registerSkillTestRoutes(app, ctx);
       registerSkillJobs(core.jobs, ctx);
     },
   };
@@ -226,6 +228,12 @@ export function systemSkills(): Promise<SystemSkills> {
 }
 
 export { type Catalog, type CatalogPack, type CatalogSkill, catalogSkills } from "./catalog";
-export { type CatalogSyncCounts, handleCatalogSync } from "./catalog-sync";
+export {
+  CATALOG_SYNC_SINGLETON_SECONDS,
+  type CatalogSyncCounts,
+  enqueueCatalogSync,
+  enqueueCatalogSyncForAll,
+  handleCatalogSync,
+} from "./catalog-sync";
 export { ownedSkillExport } from "./export-owned";
 export { skillCardFiles } from "./files-card";

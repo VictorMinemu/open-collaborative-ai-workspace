@@ -61,17 +61,17 @@ describe("catalog sync enqueue and the test route (skills stack)", () => {
   it("POST /test/skills/catalog-sync syncs the caller's own organization and answers whether anything changed", async () => {
     const catalog = await catalogSkills();
     expect(await catalogRowCount(s.su, s.orgB)).toBe(0);
-    expect(await ok(s.leo.request("POST", "/test/skills/catalog-sync", {}) as Promise<Res>)).toEqual({
+    expect(await ok(s.leo.request("POST", "/api/v1/test/skills/catalog-sync", {}) as Promise<Res>)).toEqual({
       changed: true,
     });
     expect(await catalogRowCount(s.su, s.orgB)).toBe(catalog.skills.size);
-    expect(await ok(s.leo.request("POST", "/test/skills/catalog-sync", {}) as Promise<Res>)).toEqual({
+    expect(await ok(s.leo.request("POST", "/api/v1/test/skills/catalog-sync", {}) as Promise<Res>)).toEqual({
       changed: false,
     });
     // Only the caller's organization: Leo's call never touched organization A.
     expect(await catalogRowCount(s.su, s.orgA)).toBe(0);
     await fails(
-      new TestClient(s.stack.baseUrl).request("POST", "/test/skills/catalog-sync", {}) as Promise<Res>,
+      new TestClient(s.stack.baseUrl).request("POST", "/api/v1/test/skills/catalog-sync", {}) as Promise<Res>,
       401,
     );
   });
@@ -172,7 +172,7 @@ describe("setup queues the new organization's catalog sync (fresh instance, test
         password: "correct-horse-battery",
       }) as Promise<Res>,
     );
-    const res = (await admin.request("POST", "/test/skills/catalog-sync", {})) as Res;
+    const res = (await admin.request("POST", "/api/v1/test/skills/catalog-sync", {})) as Res;
     expect(res.status).toBe(404);
   });
 });
