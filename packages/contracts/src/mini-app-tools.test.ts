@@ -46,8 +46,8 @@ it("reserves only the three mini app tools, preserving the actual integrated cat
     BUILTIN_TOOLS.appQuery,
     BUILTIN_TOOLS.appChange,
   ]);
-  // API drafting takes a platform slot alongside the two connection tools.
-  expect(TURN_PLATFORM_RESERVE).toBe(61 + MINI_APP_TOOL_NAMES.length);
+  // API drafting takes a platform slot alongside the two connection tools; 07.45 (D-36) ocw_skill_find takes one more.
+  expect(TURN_PLATFORM_RESERVE).toBe(61 + MINI_APP_TOOL_NAMES.length + 1);
   expect(TURN_CATALOG_TOOLS_MAX + TURN_PLATFORM_RESERVE).toBe(TURN_TOOLS_MAX);
   expect(TURN_TOOLS_MAX).toBe(128);
   for (const name of MINI_APP_TOOL_NAMES) expect(isApprovableTool(name)).toBe(name === "ocw_app_change");
