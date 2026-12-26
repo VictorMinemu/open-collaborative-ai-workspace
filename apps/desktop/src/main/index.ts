@@ -119,7 +119,7 @@ import {
   prepareChatgptLoopback,
 } from "./chatgpt-loopback";
 import { chooseProjectFolder } from "./choose-project-folder";
-import { ConfigStore } from "./config-store";
+import { ConfigStore, type TokenCipher } from "./config-store";
 import { cancelAllConnectorLoopbacks } from "./connector-loopback";
 import {
   authenticatedControlRequest,
@@ -193,6 +193,7 @@ import {
   type UpdateCheckResult,
 } from "./update-check";
 import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
+import { createWorkspaceSessionStore, type WorkspaceSessionPersistence } from "./workspace-session-store";
 import type { WorkspacePromptSource } from "./workspace-transport";
 
 // Only the private installed partitions handle this scheme.
@@ -215,6 +216,8 @@ const ocwHome = ocwHomeDir();
 const socketPath = controlSocketPath(ocwHome);
 
 let store: ConfigStore;
+/** ADR-0133: the main workspace window's sealed sign-in, beside (never inside) the device config. */
+let workspaceSessions: WorkspaceSessionPersistence | undefined;
 const control = () => store.currentControlAuthority();
 async function controlRequest(...args: Parameters<ReturnType<typeof authenticatedControlRequest>>) {
   const instanceId = supervisor.instanceId;
@@ -282,6 +285,7 @@ function webOrigin(): string | null {
 
 function retireChangedServer(webUrl: string, apiUrl: string): void {
   if (webUrl === webOrigin() && apiUrl === store?.config.apiUrl) return;
+  void workspaceSessions?.clear();
   quickChat.close();
   chatWindows.closeAll();
   fileWindows.closeAll();
@@ -1139,6 +1143,7 @@ function openMain(target?: string): void {
   const current = createInstalledWindow({
     role: "main",
     promptOrigin,
+    persist: workspaceSessions,
     server,
     api,
     options: {
@@ -1716,6 +1721,8 @@ async function unpair(): Promise<void> {
   });
   if (response !== 0 || resetting) return;
   resetting = true;
+  // ADR-0133: a confirmed unpair drops the stored sign-in even if the unpair itself fails. clear() never rejects.
+  await workspaceSessions?.clear();
   try {
     enrollment?.handle({ action: "cancel" });
     await enrollment?.settled();
@@ -2187,12 +2194,14 @@ async function main(): Promise<void> {
 
   await app.whenReady();
 
-  store = new ConfigStore(app.getPath("userData"), {
+  const cipher: TokenCipher = {
     isAvailable: () => safeStorage.isEncryptionAvailable(),
     ...(process.platform === "linux" ? { backend: () => safeStorage.getSelectedStorageBackend() } : {}),
     encrypt: (s) => safeStorage.encryptString(s),
     decrypt: (b) => safeStorage.decryptString(b),
-  });
+  };
+  store = new ConfigStore(app.getPath("userData"), cipher);
+  workspaceSessions = createWorkspaceSessionStore(app.getPath("userData"), cipher);
   await store.load();
   await store.migrate().catch(() => log("Protected storage needs attention"));
   await readLocalFullAccess();

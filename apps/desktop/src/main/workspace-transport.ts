@@ -102,6 +102,11 @@ import { WorkspaceEditorInput } from "../shared/ipc";
 import { deriveApiUrl, normalizeServerUrl } from "../shared/urls";
 import { requestDesktopEditor } from "./control-client";
 import { LocalRuntimeUnavailable, localRuntimeReply } from "./runtime-unavailable";
+import {
+  SESSION_COOKIE_VALUE,
+  type StoredWorkspaceSession,
+  type WorkspaceSessionPersistence,
+} from "./workspace-session-store";
 import { privateArtifactReply, workspaceTransfers } from "./workspace-transfer";
 
 // Main-process handles only. Detached windows borrow the current network
@@ -151,6 +156,8 @@ interface WorkspaceOptions {
   approvePreview?(grant: PreviewTokenResponse, valid: () => boolean): Promise<boolean>;
   chooseSave?(name: string): Promise<string | undefined>;
   connect?(url: string, options: Electron.WebSocketOptions): NativeSocket;
+  /** ADR-0133: the main window's sealed sign-in. Ignored whenever `attachment` is set. */
+  persist?: WorkspaceSessionPersistence;
 }
 
 const maxReply = 64 * 1024;
@@ -191,6 +198,8 @@ interface Lease {
   launches: Map<string, LaunchBinding>;
   cards: Map<string, CardBinding>;
   implicitOperations: Map<string, { id: string; pending: boolean }>;
+  /** ADR-0133: the stored sign-in restore for a fresh main jar, or null when this jar never tries it. */
+  restore: Promise<void> | null;
 }
 
 function protect(network: Session, pending: Set<Pending>) {
@@ -895,7 +904,7 @@ function expiresAt(token: string, viewer: WorkspaceViewer, api: string) {
 // The installed origin is cross-site. Chromium omits the SameSite cookie on
 // that upgrade. Read only the host's HttpOnly session cookie in the same lease.
 // The native socket has no ambient cookies and will not follow HTTP redirects.
-async function sessionCookie(session: Session, api: string, path = "/ws") {
+async function readSessionCookie(session: Session, api: string, path: string) {
   const endpoint = new URL(api);
   const secure = endpoint.protocol === "https:";
   const name = secure ? "__Secure-ocw.session_token" : "ocw.session_token";
@@ -912,10 +921,15 @@ async function sessionCookie(session: Session, api: string, path = "/ws") {
     cookie.secure !== secure ||
     cookie.sameSite !== "lax" ||
     (cookie.expirationDate !== undefined && !(cookie.expirationDate * 1000 > Date.now())) ||
-    !/^[A-Za-z0-9_.%+/=-]{1,4096}$/.test(cookie.value)
+    !SESSION_COOKIE_VALUE.test(cookie.value)
   )
     return null;
-  return `${name}=${cookie.value}`;
+  return cookie;
+}
+
+async function sessionCookie(session: Session, api: string, path = "/ws") {
+  const cookie = await readSessionCookie(session, api, path);
+  return cookie && `${cookie.name}=${cookie.value}`;
 }
 
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
@@ -1494,6 +1508,10 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
   let closed = false;
   let generation = 0;
   let current: Lease | undefined;
+  // ADR-0133: only the main window keeps its sign-in. `epoch` fences a late restore or save after any forget.
+  const persist = attachment ? undefined : options.persist;
+  let epoch = 0;
+  let savedDigest: string | null = null;
 
   function trusted(event: IpcMainInvokeEvent) {
     try {
@@ -1526,7 +1544,55 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     return session;
   }
 
-  function acquire() {
+  /** Sign-out-like events drop the stored sign-in; quit, navigation and window close never do. */
+  function forget() {
+    epoch++;
+    savedDigest = null;
+    if (persist) void persist.clear().catch(() => {});
+  }
+
+  async function restore(lease: Lease, store: WorkspaceSessionPersistence) {
+    const version = epoch;
+    const live = () => current === lease && !closed && epoch === version;
+    try {
+      const saved = await store.load(api);
+      if (!saved || !live()) return;
+      await lease.session.cookies.set({
+        url: api,
+        name: saved.name,
+        value: saved.value,
+        httpOnly: true,
+        secure: api.startsWith("https:"),
+        sameSite: "lax",
+        path: "/",
+        expirationDate: saved.expires / 1000,
+      });
+      if (!live()) await lease.session.cookies.remove(api, saved.name).catch(() => {});
+    } catch {
+      // An empty jar shows the sign-in page.
+    }
+  }
+
+  async function remember(lease: Lease) {
+    if (!persist) return;
+    const version = epoch;
+    const cookie = await readSessionCookie(lease.session, api, "/api/v1/me");
+    // A session-only cookie means the member did not ask to be remembered.
+    if (!cookie || cookie.expirationDate === undefined) return;
+    if (current !== lease || !lease.viewer || closed || epoch !== version) return;
+    const expires = Math.floor(cookie.expirationDate * 1000);
+    const key = digest(`${cookie.value}\n${expires}`);
+    if (key === savedDigest) return;
+    savedDigest = key;
+    await persist.save({
+      api,
+      name: cookie.name as StoredWorkspaceSession["name"],
+      value: cookie.value,
+      expires,
+    });
+  }
+
+  function acquire(restorable = false) {
     if (current) return current;
     const session = attachment?.session ?? networkSession();
     const next: Lease = {
@@ -1539,9 +1605,11 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       cards: new Map(),
       implicitOperations: new Map(),
       switching: false,
+      restore: null,
     };
     if (!attachment) protect(session, next.pending);
     current = next;
+    if (persist && restorable) next.restore = restore(next, persist);
     return next;
   }
 
@@ -1605,12 +1673,19 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       current?.viewer
     )
       return denied(403);
+    if (signingIn) forget();
     if (signingIn) retire();
+    // A sign-in, join, invitation or password-reset jar never receives the stored sign-in.
+    const restorable = !signingIn && op?.scope !== "public" && call.path !== "/api/v1/password-reset/request";
     let lease: Lease;
     try {
-      lease = acquire();
+      lease = acquire(restorable);
     } catch {
       return denied(403);
+    }
+    if (lease.restore) {
+      await lease.restore;
+      if (current !== lease || !trusted(event)) return denied(403);
     }
     if (lease.switching) return denied(409);
     const sameOwner = () =>
@@ -1649,6 +1724,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     const reading = op?.reply === WorkLaunchRefresh ? { messageId: call.path.split("/")[5]! } : null;
     if (reading) retain(lease.cards, reading.messageId, reading);
     if (signingOut) {
+      forget();
       channel.disconnect();
       invalidate();
       lease.transfers?.close();
@@ -1758,13 +1834,17 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     if (reading && res.status !== 200) lease.cards.delete(reading.messageId);
     if (action && [401, 403, 404].includes(res.status)) lease.cards.delete(action.messageId);
     if (op?.primary && res.status === 401) {
+      forget();
       retire();
       return res;
     }
     if ((call.path === "/api/v1/me" || op?.scope === "join") && (res.status === 200 || res.status === 401)) {
       const member = res.status === 200 ? MeResponse.parse(res.data) : null;
       channel.check(member);
+      // A stored cookie never reached a public or password-reset jar, so only a restorable jar's 401 disproves it.
+      if (call.path === "/api/v1/me" && res.status === 401 && lease.restore !== null) forget();
       if (lease.viewer && (!member || !sameViewer(lease.viewer, member))) {
+        forget();
         invalidate();
         lease.cancel.abort();
         lease.cancel = new AbortController();
@@ -1780,6 +1860,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         ? { sessionId: member.sessionId, userId: member.user.id, organizationId: member.organization.id }
         : undefined;
       if (becameActive) options.authenticated?.();
+      if (member && persist) void remember(lease).catch(() => {});
     }
     if (signingOut || (signingIn && res.status !== 200)) retire();
     if (call.path === "/api/v1/files/preview-token" && res.status === 200) {
@@ -1887,7 +1968,11 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       if (command.op !== "open") return channel.dispatch(command);
       const version = generation;
       try {
-        const lease = acquire();
+        const lease = acquire(true);
+        if (lease.restore) {
+          await lease.restore;
+          if (generation !== version || current !== lease || !trusted(event)) return false;
+        }
         return await channel.open(
           lease,
           command,
