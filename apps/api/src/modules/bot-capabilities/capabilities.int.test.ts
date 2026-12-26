@@ -10,7 +10,15 @@ import {
   type TestStack,
 } from "../../testing";
 import { createPermissionService } from "../organization";
-import { currentTurn, currentTurnTools, findBot, governanceList, loadPolicy, loadTaskPolicy } from "./index";
+import {
+  currentTurn,
+  currentTurnTools,
+  findBot,
+  governanceList,
+  loadPolicy,
+  loadTaskPolicy,
+  turnPolicy,
+} from "./index";
 
 /**
  * 03.1-03 (BOT-04, BOT-05, BOT-10, SC4): bot capabilities, the org policy and personal-bot governance through
@@ -563,6 +571,12 @@ describe("per-turn policy (D-07, SC4)", () => {
    * 07.24-31 (D-18, D-19): the three reminder tools, after the notice tool, on every turn a personal agent runs for its
    * owner while its `dateTime` capability is effective. Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
+  const PRIVATE_WORK = [
+    "ocw_automation_manage",
+    "ocw_work_status",
+    "ocw_work_zone_read",
+    "ocw_work_zone_control",
+  ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
    * 07.26-10 (D-22, D-25, D-36): after the file tool, every bot's turn offers the system-skill reader and the connector
@@ -595,6 +609,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     ...FILE_SEND,
     ...BOOTSTRAP_OWN,
     ...REMINDERS,
+    ...PRIVATE_WORK,
     ...INTERNAL,
     "ocw_research_start",
   ];
@@ -613,6 +628,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...PRIVATE_WORK,
         ...INTERNAL,
         "ocw_research_start",
       ],
@@ -632,6 +648,10 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_work_zone_projects: { untrustedOutput: false, sideEffecting: false },
         ocw_start_work_zone: { untrustedOutput: false, sideEffecting: true },
         ocw_automation_propose: { untrustedOutput: false, sideEffecting: true },
+        ocw_automation_manage: { untrustedOutput: false, sideEffecting: true },
+        ocw_work_status: { untrustedOutput: false, sideEffecting: false },
+        ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
+        ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
@@ -658,6 +678,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...PRIVATE_WORK,
         ...INTERNAL,
         "ocw_research_start",
       ],
@@ -709,6 +730,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...PRIVATE_WORK,
         ...INTERNAL,
       ]);
       // jsonb orders object keys by length: compare as a set.
@@ -725,6 +747,7 @@ describe("per-turn policy (D-07, SC4)", () => {
           ...FILE_SEND,
           ...BOOTSTRAP_OWN,
           ...REMINDERS,
+          ...PRIVATE_WORK,
           ...INTERNAL,
         ].sort(),
       );
@@ -737,11 +760,67 @@ describe("per-turn policy (D-07, SC4)", () => {
     }
   });
 
+  it("withholds private work on unattended, tainted and indirect turns in the same owner's DM", async () => {
+    const { core } = stack.built;
+    const messageId = await say(sam, samDmId, "Review my tasks");
+    const human = await lastMention(samBotId, messageId);
+    for (const name of PRIVATE_WORK) expect(human.turn.tools).toContain(name);
+    const cases = [
+      { taintedAtStart: true },
+      { unattended: true },
+      { origin: { kind: "automation", ref: randomUUID() } },
+      { origin: { kind: "task", ref: randomUUID() } },
+      { origin: { kind: "workspace_mcp", ref: null } },
+      { chain: { chainId: randomUUID(), depth: 1, answeringHopId: randomUUID(), returningHopId: null } },
+    ] as const;
+    await core.db.withTenant({ organizationId: orgId, userId: samId }, async (tx) => {
+      for (const turn of cases) {
+        const decision = await turnPolicy(tx, core, createPermissionService(core), {
+          agentId: samBotId,
+          humanUserId: samId,
+          conversationId: samDmId,
+          conversationKind: "dm",
+          messageId,
+          eventId: randomUUID(),
+          ...turn,
+        });
+        if (!decision.deliver) throw new Error(decision.reason);
+        for (const name of PRIVATE_WORK) {
+          expect(decision.turn.tools).not.toContain(name);
+          expect(decision.turn.toolFlags[name]).toBeUndefined();
+        }
+      }
+    });
+  });
+
+  it("applies user and agent tool denies independently to the private offer", async () => {
+    for (const [kind, id, denied, other] of [
+      ["user", samId, "ocw_work_status", "ocw_automation_manage"],
+      ["agent", samBotId, "ocw_automation_manage", "ocw_work_status"],
+      ["user", samId, "ocw_work_zone_control", "ocw_work_zone_read"],
+      ["agent", samBotId, "ocw_work_zone_read", "ocw_work_zone_control"],
+    ] as const) {
+      const drop = await rule("deny", kind, id, "bot.tool.use", denied);
+      try {
+        const messageId = await say(sam, samDmId, "Check my scheduled work");
+        const { turn } = await lastMention(samBotId, messageId);
+        expect(turn.tools).not.toContain(denied);
+        expect(turn.toolFlags[denied]).toBeUndefined();
+        expect(turn.tools).toContain(other);
+      } finally {
+        await drop();
+      }
+    }
+  });
+
   it("dateTime off → the turn carries no time", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { dateTime: false }));
     try {
       const messageId = await say(sam, samDmId, "What time is it?");
-      expect((await lastMention(samBotId, messageId)).turn.now).toBeNull();
+      const ev = await lastMention(samBotId, messageId);
+      expect(ev.turn.now).toBeNull();
+      expect(ev.turn.tools).not.toContain("ocw_automation_manage");
+      expect(ev.turn.tools).toContain("ocw_work_status");
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { dateTime: true }));
     }
@@ -846,6 +925,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ...FILE_SEND,
       ...BOOTSTRAP_OWN,
       ...REMINDERS,
+      ...PRIVATE_WORK,
       ...INTERNAL,
       "ocw_research_start",
     ]);
@@ -863,6 +943,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ...FILE_SEND,
         ...BOOTSTRAP_OWN,
         ...REMINDERS,
+        ...PRIVATE_WORK,
         ...INTERNAL,
         "ocw_research_start",
       ]);

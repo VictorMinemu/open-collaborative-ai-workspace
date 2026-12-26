@@ -2451,6 +2451,10 @@ const PLUGIN_TOOLS = [
   "ocw_reminder_create",
   "ocw_reminder_list",
   "ocw_reminder_cancel",
+  "ocw_automation_manage",
+  "ocw_work_status",
+  "ocw_work_zone_read",
+  "ocw_work_zone_control",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2612,6 +2616,10 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_reminder_create",
         "ocw_reminder_list",
         "ocw_reminder_cancel",
+        "ocw_automation_manage",
+        "ocw_work_status",
+        "ocw_work_zone_read",
+        "ocw_work_zone_control",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -7129,8 +7137,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // 64 since 07.44 (D-02). API drafts take one more reserved slot.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(64);
+    // Reserve two more slots for personal schedules and open work.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(60);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);

@@ -1,0 +1,1 @@
+ALTER TABLE "app"."work_zone_proposals" ADD COLUMN "change" jsonb;

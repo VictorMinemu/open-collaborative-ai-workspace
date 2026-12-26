@@ -47,7 +47,7 @@ const time = (s: string) => new Date(s).getTime();
 function actionOf(kind: string, tool: string | null): ApprovalActionType {
   if (tool) return actionTypeFor(tool);
   if (kind.startsWith("memory.")) return "memory";
-  if (kind === "work_zone.start" || kind === "work_connector.call") return "work_zone";
+  if (kind.startsWith("work_zone.") || kind === "work_connector.call") return "work_zone";
   if (kind === "connector.add" || kind === "skill.publish") return "permission";
   if (kind.startsWith("hr.")) return "payment";
   if (kind === "skill.save" || kind === "automation.create") return "write";

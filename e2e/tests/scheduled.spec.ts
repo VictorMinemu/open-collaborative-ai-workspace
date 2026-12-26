@@ -32,6 +32,7 @@ import {
   setTimeZone,
   zoneContext,
 } from "../support/scheduled";
+import { startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
 /**
@@ -744,4 +745,172 @@ test.describe("screens", () => {
       await context.close();
     }
   });
+});
+
+test("the agent edits the existing Bogotá review after the owner's approval", async ({ browser }, info) => {
+  test.setTimeout(180_000);
+  const agent = await freshNova();
+  const cell = await startCell();
+  const { context, page } = await zoneContext(browser, "America/Bogota", { project: info.project.name });
+  try {
+    const original = "Compare the decisions and the implementation.";
+    const instructions =
+      "Check access to both sources first. Report only pending decisions and discrepancies with evidence links. Code alone does not prove completion.";
+    const schedule = { cron: "0 18 * * *", timeZone: "America/Bogota" };
+    const created = await sam.post("/api/v1/automations", {
+      data: {
+        name: "Plaud and GitHub",
+        agentId: agent.id,
+        instructions: original,
+        trigger: { kind: "schedule", schedule },
+        target: { kind: "dm" },
+      },
+    });
+    expect(created.status()).toBe(201);
+    const { automation } = await created.json();
+    const call = async (args: Record<string, unknown>) => {
+      const start = cell.workspaceRequests.length;
+      await exchange(
+        sam,
+        agent.dmId,
+        `Update my existing review [[call ocw_automation_manage ${JSON.stringify(args)}]]`,
+      );
+      await expect.poll(() => cell.workspaceRequests.length).toBeGreaterThan(start);
+      const reply = cell.workspaceRequests[start];
+      expect(reply?.status).toBe(200);
+      expect(reply?.body?.ok).toBe(true);
+      return reply?.body;
+    };
+    const current = await call({ action: "get", automationId: automation.id });
+    expect(current?.item).toMatchObject({ version: automation.version, instructions: original });
+    const result = await call({
+      action: "update",
+      automationId: automation.id,
+      expectedVersion: automation.version,
+      instructions,
+    });
+    expect(result?.status).toBe("proposed");
+    const read = async () => (await sam.get(`/api/v1/automations/${automation.id}`)).json();
+    expect((await read()).instructions).toBe(original);
+    await page.goto(`${BASE_URL}/agent/approvals`);
+    const item = inboxItem(page, String(result?.approvalId));
+    await item.getByTestId("approval-item-open").click({ timeout: 20000 });
+    const review = page.getByTestId("schedule-review");
+    await expect(review).toContainText(instructions, { timeout: 15000 });
+    await expect(review).toContainText(original);
+    await expect(review).toContainText("America/Bogota");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await review.getByRole("button", { name: "Apply changes" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Apply changes" }).click();
+    await expect.poll(read).toMatchObject({
+      id: automation.id,
+      version: automation.version + 1,
+      instructions,
+      trigger: { schedule },
+    });
+    await expect(review).toContainText("Schedule updated");
+  } finally {
+    await context.close();
+    await cell.stop();
+  }
+});
+
+test("the agent reads an existing Work Zone session and changes it after the owner's approval", async ({
+  browser,
+}, info) => {
+  test.setTimeout(300_000);
+  const tag = `${mobileOf(info.project.name) ? "390" : "1440"}-${Date.now().toString(36)}`;
+  const agent = await freshNova();
+  const cell = await startCell();
+  const device = await startFakeDevice(sam, { name: `E2E Govern ${tag}`, projectName: `govern-${tag}` });
+  const { context, page } = await zoneContext(browser, MADRID, { project: info.project.name });
+  page.setDefaultTimeout(20_000);
+  let sessionId = "";
+  try {
+    const first = `Add a CHANGELOG entry ${tag}`;
+    const created = await sam.post("/api/v1/work-sessions", {
+      data: {
+        projectId: device.projectId,
+        runtime: "claude-code",
+        permissionMode: "acceptEdits",
+        title: `Totals ${tag}`,
+        prompt: first,
+      },
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    sessionId = ((await created.json()) as { id: string }).id;
+    const detail = async () =>
+      (await (await sam.get(`/api/v1/work-sessions/${sessionId}`)).json()) as {
+        session: { title: string; status: string };
+        prompts: Array<{ body: string; status: string }>;
+      };
+    // A new session reads idle before its first prompt starts: the prompt says when its turn is over.
+    const finished = async (body: string) => {
+      const state = async () => {
+        const { session, prompts } = await detail();
+        return [session.status, prompts.find((p) => p.body === body)?.status];
+      };
+      await expect.poll(state, { timeout: 60_000 }).toEqual(["idle", "completed"]);
+    };
+    await finished(first);
+
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      const start = cell.workspaceRequests.length;
+      await exchange(sam, agent.dmId, `Look after my session [[call ${tool} ${JSON.stringify(args)}]]`);
+      await expect.poll(() => cell.workspaceRequests.length).toBeGreaterThan(start);
+      const reply = cell.workspaceRequests[start];
+      expect(reply?.status).toBe(200);
+      expect(reply?.body, JSON.stringify(reply?.body)).toMatchObject({ ok: true });
+      return reply?.body;
+    };
+    const list = await call("ocw_work_zone_read", { action: "list", search: tag });
+    expect(list?.sessions).toEqual([
+      expect.objectContaining({ workSessionId: sessionId, title: `Totals ${tag}`, status: "idle" }),
+    ]);
+    const read = await call("ocw_work_zone_read", { action: "get", workSessionId: sessionId });
+    expect(read?.can).toEqual(expect.arrayContaining(["prompt", "rename", "archive"]));
+    expect(JSON.stringify(read)).not.toContain("/tmp/");
+
+    // ---- a prompt: nothing reaches the session until Sam approves exactly this text
+    const text = `Now add a regression test ${tag}`;
+    const asked = await call("ocw_work_zone_control", { action: "prompt", workSessionId: sessionId, text });
+    expect(asked?.status).toBe("proposed");
+    expect((await detail()).prompts.map((p) => p.body)).toEqual([first]);
+    await page.goto(`${BASE_URL}/agent/approvals`);
+    const item = inboxItem(page, String(asked?.approvalId));
+    await expect(item).toContainText("Work Zone", { timeout: 20_000 });
+    await item.getByTestId("approval-item-open").click();
+    const review = page.getByTestId("session-change-review");
+    await expect(review).toContainText(text, { timeout: 15_000 });
+    await expect(review).toContainText(`govern-${tag}`);
+    await reviewScreen(page, "adr0129-session-prompt-review", { touch: review });
+    await review.getByRole("button", { name: "Send prompt" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Send prompt" }).click();
+    await expect(review).toContainText("Prompt sent to the session");
+    await finished(text);
+
+    // ---- a short change is approved on its card in the chat; a refused one changes nothing
+    const rename = await call("ocw_work_zone_control", {
+      action: "rename",
+      workSessionId: sessionId,
+      title: `Invoices ${tag}`,
+    });
+    await page.goto(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    const card = page.locator(`[data-testid="agent-card"]`).filter({ hasText: `Invoices ${tag}` });
+    await expect(card).toHaveCount(1, { timeout: 20_000 });
+    await card.scrollIntoViewIfNeeded();
+    await reviewScreen(page, "adr0129-session-rename-card", { touch: card });
+    expect(rename?.status).toBe("proposed");
+    expect((await detail()).session.title).toBe(`Totals ${tag}`);
+    await card.getByTestId("agent-card-approve").click();
+    const confirm = page.getByTestId("agent-card-confirm");
+    await expect(confirm).toContainText("runs once with your permissions");
+    await confirm.getByTestId("agent-card-confirm-submit").click();
+    await expect.poll(async () => (await detail()).session.title).toBe(`Invoices ${tag}`);
+  } finally {
+    if (sessionId) await sam.post(`/api/v1/work-sessions/${sessionId}/archive`, { data: {} });
+    await context.close();
+    await device.stop();
+    await cell.stop();
+  }
 });

@@ -2461,6 +2461,17 @@ approval card, and only the person who asked (who becomes the run-as person) can
 first ("Created with changes"). Nothing runs until that person confirms; a bot cannot propose from a turn that read
 outside content.
 
+In a private owner conversation, a personal agent can inspect its existing scheduled tasks and reminders, preview a
+recurring schedule and check run history. It proposes an edit, pause, resume or one manual run against the existing
+identifier and version. Only the owner can apply it in the platform review. An edit preserves omitted schedule fields
+and clears previous automatic tool grants. A queued run is not proof of completion. See ADR-0130.
+
+In the same private chat, a personal agent can list and read the owner's existing Work Zone sessions and propose changes
+to them: a prompt (queued, steered or after a stop), a stop, an edit to the queue, settings, title, settling and
+archiving. The owner approves each change, and it applies with the owner's current rights to the session as reviewed. Only
+stopping the owner's own running turn needs no approval. The agent never raises a permission mode or answers a runtime's
+approval. See ADR-0129.
+
 ---
 
 ### 75. Delivery Targets
@@ -3995,6 +4006,10 @@ An authorized manager may teach and revise a workspace procedure in conversation
 See [ADR 0120](../adr/0120-reviewed-agent-proposals.md).
 
 ### 118. Company processes in the personal agent
+
+The owner can ask their agent which open requests and owned processes need attention. The private status tool
+reports the current state, next actor and agreed deadline when available. It exposes no other participant's
+private drafts or evidence and distinguishes missing access from an empty result (ADR-0130).
 
 An employee can address a colleague by name or ask for a unit lead. Resolve ambiguous people and units before review, distinguish a substitute from the lead, and verify active membership and the selected role again at send time. Support an explicit, private, resumable draft per employee and organization. The draft expires after 24 hours. A stale device cannot send an older revision. No text from another person, a source or an agent is a confirmation.
 

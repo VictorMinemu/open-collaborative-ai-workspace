@@ -60,7 +60,12 @@ export function invalidateApprovalCards(qc: QueryClient, id?: string) {
 }
 
 export function isProtectedReview(detail?: ApprovalDetail) {
-  return detail?.view?.type === "delegation" || detail?.view?.type === "adaptive";
+  return (
+    detail?.kind === "automation.change" ||
+    detail?.kind === "work_zone.change" ||
+    detail?.view?.type === "delegation" ||
+    detail?.view?.type === "adaptive"
+  );
 }
 
 export function onApprovalFrame(qc: QueryClient, frame: TopicFrame) {

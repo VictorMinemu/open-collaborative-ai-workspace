@@ -64,3 +64,16 @@ describe("the generic review", () => {
     );
   });
 });
+
+it("shows the entire schedule revision as inert text including the last line", () => {
+  const html = markup({
+    automationText: {
+      action: "update",
+      current: "Old instructions",
+      proposed: "x".repeat(3800) + "\n<img src=x> Check evidence",
+    },
+  });
+  expect(text(html)).toContain("Current text Old instructions Proposed text");
+  expect(html).toContain("&lt;img src=x&gt; Check evidence");
+  expect(html).not.toContain("<img");
+});

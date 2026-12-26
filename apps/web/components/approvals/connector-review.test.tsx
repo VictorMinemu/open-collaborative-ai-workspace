@@ -186,7 +186,11 @@ describe("the review of a connector call", () => {
 
 describe("the inbox", () => {
   it("lists it under Work Zone, with its own mark", () => {
-    expect(KIND_FILTER.work_zone.split(",")).toEqual(["work_zone.start", "work_connector.call"]);
+    expect(KIND_FILTER.work_zone.split(",")).toEqual([
+      "work_zone.start",
+      "work_connector.call",
+      "work_zone.change",
+    ]);
     const { view: _view, ...summary } = detail();
     const html = renderToStaticMarkup(
       <ul>

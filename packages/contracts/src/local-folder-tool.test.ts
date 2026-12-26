@@ -53,7 +53,7 @@ it("reserves one platform slot and gives no reusable policy or dangerous alias",
   expect(isDangerousToolName("read")).toBe(true);
   expect(isDangerousToolName("write")).toBe(true);
   expect(isDangerousToolName("ocw_local_folder")).toBe(false);
-  // 64 since 07.44: ocw_api_draft keeps one more slot.
-  expect(TURN_PLATFORM_RESERVE).toBe(64);
-  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 64);
+  // Includes four private work tools.
+  expect(TURN_PLATFORM_RESERVE).toBe(68);
+  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 68);
 });

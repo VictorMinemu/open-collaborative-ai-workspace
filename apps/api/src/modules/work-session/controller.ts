@@ -44,6 +44,8 @@ export interface SubmitWorkPromptOptions {
   hostFileProof?: string;
   /** 07.16 D-06: the bot that wrote the prompt in its sponsor's (`actor`'s) name; the arbiter applies its caps. */
   authorAgentId?: string;
+  /** ADR-0129: the bot that proposed the prompt its author approved. The author stays the person. */
+  proposedByAgentId?: string;
   /** 07.16 D-08: the prompt was written after outside content was read. */
   tainted?: boolean;
 }
@@ -180,6 +182,7 @@ export async function submitWorkPrompt(
     ...(opts.learningInput ? { learningInput: opts.learningInput } : {}),
     ...(opts.hostFileRefs ? { hostFileRefs: opts.hostFileRefs } : {}),
     ...(opts.authorAgentId ? { authorAgentId: opts.authorAgentId } : {}),
+    ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),
     ...(opts.tainted ? { tainted: true } : {}),
   });
   if (target && into) {

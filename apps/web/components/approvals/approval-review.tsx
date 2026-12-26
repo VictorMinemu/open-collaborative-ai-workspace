@@ -480,6 +480,32 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
   }
   if (detail.view.type === "fields" && detail.view.call)
     return <ConnectorCallReview detail={detail} call={detail.view.call} back={back} />;
+  if (
+    detail.view.type === "fields" &&
+    ((detail.kind === "automation.change" && detail.view.automationText) ||
+      (detail.kind === "work_zone.change" && detail.view.sessionChange))
+  ) {
+    if (q.isFetching) return <ReviewSkeleton />;
+    const state =
+      detail.status !== "pending" ? "decided" : detail.viewerCan.includes("decide") ? "decide" : "waiting";
+    return (
+      <ReviewFrame
+        key={detail.actionHash}
+        detail={detail}
+        title={detail.view.title}
+        back={back}
+        testId={detail.kind === "work_zone.change" ? "session-change-review" : "schedule-review"}
+        meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
+        footer={
+          <FooterBar stacked={stacked} state={state}>
+            <DelegatedChangeActions detail={detail} refetch={q.refetch} announce={announce} />
+          </FooterBar>
+        }
+      >
+        <FieldsView view={detail.view} />
+      </ReviewFrame>
+    );
+  }
   // Any other kind: the title and the generic fields.
   return (
     <ReviewFrame
@@ -637,10 +663,7 @@ function ReviewFrame({
 }) {
   // These read-only summaries have no focusable content. Their controls stay
   // in the persistent footer, so keyboard users need a tab stop to scroll.
-  const scrollAccess =
-    detail.view.type === "adaptive" || detail.view.type === "delegation"
-      ? { role: "region", "aria-label": title, tabIndex: 0 }
-      : {};
+  const scrollAccess = isProtectedReview(detail) ? { role: "region", "aria-label": title, tabIndex: 0 } : {};
   return (
     <div
       data-testid={testId}

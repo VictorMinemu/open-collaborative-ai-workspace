@@ -72,7 +72,8 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   if (kind === "automation.create") return { label: "Automation", icon: Workflow };
   if (kind === "work_project.create") return { label: "Project", icon: FolderPlus };
   if (kind === "work_project.update") return { label: "Project", icon: FolderSync };
-  if (kind === "work_zone.start") return { label: "Work Zone", icon: SquareTerminal };
+  if (kind === "work_zone.start" || kind === "work_zone.change")
+    return { label: "Work Zone", icon: SquareTerminal };
   if (kind === "question") return { label: "Question", icon: MessageCircleQuestionMark };
   // 07.26 (D-61, UI-SPEC § 2.5, § 7.5).
   if (kind === "memory.profile") return { label: "Profile", icon: IdCard };

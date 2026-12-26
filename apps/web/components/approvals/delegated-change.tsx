@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { useDecideApproval } from "@/lib/approval-queries";
 import { reviewDate } from "@/lib/delegation-queries";
+import { SESSION_CHANGE, sessionChangeFailed } from "./session-change";
 
 export function delegationOutcome(status: ApprovalRequestStatus, quorum?: QuorumProgress) {
   if (status === "denied") return "Rejected";
@@ -134,17 +135,46 @@ export function DelegatedChangeActions({
   refetch: () => unknown;
 }) {
   const lookup = detail.view.type === "adaptive";
-  const action = lookup ? "Approve this lookup" : "Approve this change";
-  const outcome = (state: ApprovalRequestStatus, q?: QuorumProgress) =>
-    lookup
-      ? state === "applied"
-        ? "Lookup approved"
-        : state === "approved"
-          ? "Approved. Waiting for the lookup."
-          : state === "failed"
-            ? "Lookup unavailable"
-            : delegationOutcome(state)
-      : delegationOutcome(state, q);
+  const schedule =
+    detail.kind === "automation.change" && detail.view.type === "fields"
+      ? detail.view.automationText
+      : undefined;
+  const session =
+    detail.kind === "work_zone.change" && detail.view.type === "fields"
+      ? detail.view.sessionChange
+      : undefined;
+  const action = session
+    ? SESSION_CHANGE[session.action].approve
+    : schedule
+      ? {
+          run: "Approve one run",
+          pause: "Pause schedule",
+          resume: "Resume schedule",
+          update: "Apply changes",
+        }[schedule.action]
+      : lookup
+        ? "Approve this lookup"
+        : "Approve this change";
+  const outcome = (state: ApprovalRequestStatus, q?: QuorumProgress, code = detail.resultCode) =>
+    session && state === "applied"
+      ? SESSION_CHANGE[session.action].applied
+      : session && state === "failed"
+        ? sessionChangeFailed(code)
+        : schedule && state === "applied"
+          ? schedule.action === "run"
+            ? "Run requested. Check run history for the result."
+            : "Schedule updated"
+          : schedule && state === "failed" && code === "version_conflict"
+            ? "The schedule changed. Ask for a new review."
+            : lookup
+              ? state === "applied"
+                ? "Lookup approved"
+                : state === "approved"
+                  ? "Approved. Waiting for the lookup."
+                  : state === "failed"
+                    ? "Lookup unavailable"
+                    : delegationOutcome(state)
+              : delegationOutcome(state, q);
   const decide = useDecideApproval();
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
   const [stale, setStale] = useState(false);
@@ -181,7 +211,7 @@ export function DelegatedChangeActions({
     status === "pending" &&
     detail.viewerCan.includes("decide") &&
     quorum?.canDecide !== false &&
-    (lookup || detail.view.type === "delegation") &&
+    (!!schedule || !!session || lookup || detail.view.type === "delegation") &&
     Date.parse(expiresAt) > Date.now() &&
     !stale;
   async function submit() {
@@ -197,7 +227,7 @@ export function DelegatedChangeActions({
     sent.current = true;
     try {
       const next = await decide.mutateAsync({ id, actionHash, outcome: asking, scope: "once" });
-      announce(outcome(next.status, next.quorum));
+      announce(outcome(next.status, next.quorum, next.resultCode));
     } catch {
       setStale(true);
       announce("This request changed. Review again.");
@@ -270,13 +300,21 @@ export function DelegatedChangeActions({
               {approving ? `${action}?` : lookup ? "Reject this lookup?" : "Reject this change?"}
             </DialogTitle>
             <DialogDescription>
-              {lookup
+              {session
                 ? approving
-                  ? "This permits one availability check for the displayed record only."
-                  : "This lookup will not run."
-                : approving
-                  ? "This approval is for the reviewed values only. The change can apply when everyone required has approved."
-                  : "The bot will not make this change."}
+                  ? "This applies once, only to the session and the values you reviewed."
+                  : "The session will stay as it is."
+                : schedule
+                  ? approving
+                    ? "This applies only to the schedule and version you reviewed."
+                    : "The schedule will stay unchanged."
+                  : lookup
+                    ? approving
+                      ? "This permits one availability check for the displayed record only."
+                      : "This lookup will not run."
+                    : approving
+                      ? "This approval is for the reviewed values only. The change can apply when everyone required has approved."
+                      : "The bot will not make this change."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
