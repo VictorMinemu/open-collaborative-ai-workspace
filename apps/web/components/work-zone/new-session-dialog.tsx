@@ -9,6 +9,7 @@ import {
   type RuntimeCompatibility,
   type RuntimeId,
   type RuntimeInfo,
+  type RuntimeMaintenanceStatus,
   runtimeAccountState,
   runtimeAccountStateText,
   runtimeCanStart,
@@ -128,14 +129,23 @@ function namesOf(names: readonly string[]): string {
  * (`broken`); an `unsupported` version stays usable with a warning. `whoUpdates` ends the note: "ask Owen to update".
  * 07.18 (PD-17): an agent the account pool serves on that device (`source`, from the preview) needs no sign-in there.
  * The Model surface shows the note on the agent's group (UI-SPEC § 1.4).
+ * ADR-0134: `maintenance` (the owner's and admins' view of the device) says when a missing agent is on its way.
  */
 export function runtimeCardState(
   info: RuntimeInfo | undefined,
   compat: RuntimeCompatibility | undefined,
   whoUpdates: string,
   source?: AccountSourcePreview,
+  maintenance?: RuntimeMaintenanceStatus,
 ): RuntimeReadiness {
-  if (!info?.installed) return { ready: false, note: "Not installed on this device", tone: "muted" };
+  if (!info?.installed) {
+    const note = !maintenance?.canUpdate
+      ? "Not installed on this device"
+      : maintenance.state !== "idle"
+        ? "Installing on this device…"
+        : "Not installed on this device · install it in Settings › Devices";
+    return { ready: false, note, tone: "muted" };
+  }
   if (info.unavailable) return { ready: false, note: CODEX_SANDBOX_UNAVAILABLE_MESSAGE, tone: "destructive" };
   // 07.18.1 (D-13): the pool would serve it, but the device's app is too old for the model proxy.
   const account = runtimeAccountState(info, source);
@@ -630,6 +640,7 @@ export function NewSessionDialog({
         device?.runtimeCompatibility?.[id],
         updater,
         pool?.[id],
+        device?.runtimeMaintenance?.runtimes.find((r) => r.runtime === id),
       );
     return { "claude-code": of("claude-code"), codex: of("codex") } satisfies Record<
       RuntimeId,
