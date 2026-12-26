@@ -45,7 +45,7 @@ import type { FileSource } from "@/lib/file-source";
 import { useUnits } from "@/lib/org-queries";
 import { useMe, useMembers } from "@/lib/queries";
 import { firstPublishTarget, publishChecksOf, reviewFileTextsOf } from "@/lib/skill-publish-checks";
-import { scopeWords } from "@/lib/skills-model";
+import { OCW_PUBLISHER, scopeWords } from "@/lib/skills-model";
 import {
   baseMovedOf,
   downloadSkillsZip,
@@ -489,14 +489,17 @@ export function SkillPageContainer({
   const [dialog, setDialog] = useState<SkillPageDialog>(initialDialog);
 
   const maintainer = detail?.viewer.maintainer ?? false;
+  // A catalog skill (07.45 D-20) is published by OCW and read only: no working copy, edit, new version or growth.
+  const catalog = detail?.scope.kind === "ocw";
+  const editor = maintainer && !catalog;
   const hasTab = (t: SkillPageTab) => !!detail && pageTabs(detail).includes(t);
   const versions = useSkillVersions(id, !!detail);
-  const wc = useWorkingCopy(id, maintainer);
+  const wc = useWorkingCopy(id, editor);
   const access = useSkillAccess(id, hasTab("access"));
   const usage = useSkillUsage(id, url.tab === "usage" || dialog?.kind === "archive");
   const review = useSkillPageReview(url.review);
   // Once loaded, the draft leaves the URL: a reload must never load it again over what she changed since.
-  useLoadDraft(id, url.draft, maintainer, () =>
+  useLoadDraft(id, url.draft, editor, () =>
     wc.loadDraft.mutate({ draftId: url.draft ?? "" }, { onSuccess: () => go({ draft: null }) }),
   );
 
@@ -532,7 +535,7 @@ export function SkillPageContainer({
           url={url}
           go={go}
           wc={wc}
-          canEdit={maintainer && !detail.archived}
+          canEdit={editor && !detail.archived}
           dialog={dialog}
           setDialog={setDialog}
           queryClient={qc}
@@ -571,8 +574,8 @@ export function SkillPageContainer({
         <TabBody>
           <AccessTab
             access={access.data}
-            ownerName={detail.owner.name}
-            isOwner={detail.owner.id === viewerId}
+            ownerName={detail.owner?.name ?? OCW_PUBLISHER}
+            isOwner={!!detail.owner && detail.owner.id === viewerId}
             archived={detail.archived}
             canShare={detail.acts.share}
             canPublish={detail.acts.publish}
@@ -624,8 +627,8 @@ export function SkillPageContainer({
         growth={
           viewerId &&
           me.data &&
-          maintainer &&
-          (detail.scope.kind !== "personal" || detail.owner.id === viewerId) ? (
+          editor &&
+          (detail.scope.kind !== "personal" || detail.owner?.id === viewerId) ? (
             <>
               <GrowthReviews
                 key={`${me.data.organization.id}:${viewerId}:${id}:${params.get("improvement") ?? ""}`}
@@ -642,7 +645,7 @@ export function SkillPageContainer({
             </>
           ) : null
         }
-        unsavedLine={maintainer && (detail.workingCopy?.changedFiles ?? 0) > 0}
+        unsavedLine={editor && (detail.workingCopy?.changedFiles ?? 0) > 0}
         header={
           <SkillHeader
             detail={detail}
@@ -1024,6 +1027,7 @@ function SkillFilesPanel({
       selectedVersion={version}
       workingCopy={canEdit ? { changed: changes.length } : null}
       canEdit={canEdit}
+      readOnly={detail.scope.kind === "ocw"}
       selectedPath={url.path}
       onVersion={(next) => go({ v: next === "working" ? null : next, path: null })}
       onOpen={(path) => go({ path })}
@@ -1530,7 +1534,7 @@ function ShareSkillDialog({
         <GrantRow
           key={g.id}
           grant={g}
-          isOwner={detail.owner.id === viewerId}
+          isOwner={!!detail.owner && detail.owner.id === viewerId}
           onLevel={(level) => m.updateGrant.mutate({ grantId: g.id, level })}
           onRemove={() => m.unshare.mutate({ grantId: g.id, name: g.grantee.name })}
         />

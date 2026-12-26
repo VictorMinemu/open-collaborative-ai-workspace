@@ -36,6 +36,8 @@ export interface FilesTabProps {
   workingCopy?: { changed: number } | null;
   /** Maintainers edit the working copy. */
   canEdit: boolean;
+  /** A catalog skill (07.45 D-20): saved versions only, never a working copy or an edit control, whatever `canEdit`. */
+  readOnly?: boolean;
   selectedPath?: string | null;
   onVersion: (version: FilesVersion) => void;
   onOpen: (path: string) => void;
@@ -54,7 +56,8 @@ export function FilesTab({
   versions,
   selectedVersion,
   workingCopy,
-  canEdit,
+  canEdit: canEditProp,
+  readOnly = false,
   selectedPath,
   onVersion,
   onOpen,
@@ -63,6 +66,7 @@ export function FilesTab({
   renderViewer,
   footer,
 }: FilesTabProps) {
+  const canEdit = canEditProp && !readOnly;
   const newestFirst = [...versions].sort((a, b) => b.seq - a.seq);
   const baseSeq = tree.source.kind === "working" ? tree.source.baseSeq : null;
   const offerWorking = canEdit && (workingCopy?.changed ?? 0) > 0;

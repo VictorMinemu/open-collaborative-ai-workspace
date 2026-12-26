@@ -17,8 +17,8 @@ export type SlashCommandId = "profile" | "import" | "compact" | "skill";
 /** The menu's two groups, in their order. */
 export type SlashGroup = "commands" | "skills";
 
-/** The scope of a skill as the menu names it ("Personal", "Team", "Company", "Project", "Built in"). */
-export type SlashSkillScope = "personal" | "team" | "company" | "project" | "builtin";
+/** The scope of a skill as the menu names it ("Personal", "Team", "Company", "Project", "Built in", "OCW"). */
+export type SlashSkillScope = "personal" | "team" | "company" | "project" | "builtin" | "ocw";
 
 /** One skill the server lists for this conversation (structural: the contracts' `SkillOption` fits it). */
 export interface SlashSkillOption {

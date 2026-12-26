@@ -1710,10 +1710,10 @@ describe("a catalog skill, published by OCW (07.45-04; D-07, D-17, D-20)", () =>
     const html = render(
       <HiddenByLine winner={{ id: SKILL, title: "Our meeting notes" }} reason="replaced_by_own" />,
     );
-    expect(text(html)).toBe("Hidden by «Our meeting notes»");
+    expect(flat(html)).toBe("Hidden by «Our meeting notes»");
     // The other reasons keep their words.
     const other = render(<HiddenByLine winner={{ id: SKILL, title: "Notes" }} reason="more_recent" />);
-    expect(text(other)).toBe("Hidden by «Notes» (installed more recently)");
+    expect(flat(other)).toBe("Hidden by «Notes» (installed more recently)");
   });
 
   it("the Access tab of a catalog skill names OCW and offers no Delete", () => {

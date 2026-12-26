@@ -18,6 +18,7 @@ import { AiChatMenu, AiChatMenuItem, AiChatMenuSeparator } from "@/components/ai
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
+import { OCW_PUBLISHER } from "@/lib/skills-model";
 import { ScopeChip } from "./scope-chip";
 import { isBuiltinDetail, type SkillPageDetail } from "./skill-page";
 import { SkillStateControl, type SkillStateControlProps } from "./skill-state-control";
@@ -160,6 +161,8 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
   const narrow = useSheetSurface();
   const title = detail.title;
   const builtin = isBuiltinDetail(detail);
+  // A catalog skill (07.45 D-20) is published by OCW: no Share or Delete, Archive and Restore stay with maintainers.
+  const catalog = !builtin && detail.scope.kind === "ocw";
   const maintainer = !builtin && detail.viewer.maintainer;
   const canShare =
     !builtin && maintainer && detail.acts.share && detail.scope.kind === "personal" && !!onShare;
@@ -172,7 +175,11 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
         scope={detail.scope.kind}
         unitName={detail.scope.unitName}
         projectName={detail.scope.projectName}
-        owner={{ name: detail.owner.name, isViewer: detail.owner.id === viewerId }}
+        owner={
+          detail.owner
+            ? { name: detail.owner.name, isViewer: detail.owner.id === viewerId }
+            : { name: OCW_PUBLISHER, isViewer: false }
+        }
       />
       <span aria-hidden>·</span>
       <span className="font-mono">{runningWords(detail)}</span>
@@ -188,7 +195,7 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
       (detail.scope.kind === "personal" ? "installed_by_others" : "scoped"));
   const archiveItem = !builtin && detail.acts.archive && !detail.archived && menu.onArchive;
   const restoreItem = !builtin && detail.acts.archive && detail.archived && menu.onRestore;
-  const deleteItem = maintainer && menu.onDelete;
+  const deleteItem = maintainer && !catalog && menu.onDelete;
   const deleteDisabled = !builtin && !detail.acts.delete;
 
   return (
@@ -245,7 +252,7 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
             <AiChatMenuItem testId="skill-more-copy-link" icon={<Copy />} onSelect={menu.onCopyLink}>
               {SKILL_HEADER_COPY.copyLink}
             </AiChatMenuItem>
-            {!builtin && maintainer && detail.facts.source && menu.onUpdateFromSource ? (
+            {!builtin && !catalog && maintainer && detail.facts.source && menu.onUpdateFromSource ? (
               <AiChatMenuItem
                 testId="skill-more-update-source"
                 icon={<RefreshCw />}

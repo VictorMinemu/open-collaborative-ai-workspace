@@ -569,7 +569,7 @@ export function skillFileAdapter({
         const seq = newestSeq(versions);
         if (seq === null) throw new TextSaveError({ kind: "invalid", message: SKILL_KEEP_FAILED });
         const file = await readSkillFile(skillId, seq, path);
-        const author = versions.find((v) => v.seq === seq)?.author.user.name;
+        const author = versions.find((v) => v.seq === seq)?.author.user?.name;
         return { text: file.text ?? "", version: file.sha256, by: author };
       } catch (err) {
         throw err instanceof TextSaveError ? err : skillSaveError(err);
