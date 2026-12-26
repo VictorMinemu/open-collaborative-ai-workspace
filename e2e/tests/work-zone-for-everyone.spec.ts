@@ -852,7 +852,7 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
   await pageChecks(a.page, a.captured, '[data-testid="device-list"]', "settings devices");
   await captureReview(a.page, `0722-devices-${tag}`);
 
-  // ---- creation off on the server: the member's dialog says no computer can create; the admin's has the link (D-20)
+  // ---- creation off on the server: the member's dialog says no computer can create; the admin's says why (D-20)
   await serverFact.getByTestId("device-projects-switch").click();
   await expect(serverFact.getByTestId("device-projects-switch")).toHaveAttribute("aria-checked", "false");
   dialog = await openNewProject(page);
@@ -863,8 +863,12 @@ test("clone refusals, admin switches, archive and the Work Zone off switch", asy
   await setDeviceProjectCreate(admin, desktop?.deviceId ?? "", false);
   try {
     dialog = await openNewProject(a.page);
-    await expect(dialog.getByText("No computer can create projects right now.")).toBeVisible();
-    await expect(dialog.getByRole("link", { name: "Turn it on in Settings › Devices" })).toBeVisible();
+    // Their own computers stay listed, each with why it can't (ADR-0106); the server is theirs too.
+    const off = dialog.locator(`[data-testid="where-row"][data-device-id="${desktop?.deviceId}"]`);
+    await expect(off).toContainText("Creating projects is turned off on it");
+    await expect(off).toBeDisabled();
+    await expect(dialog.getByTestId("where-row").filter({ hasText: e.serverName })).toBeDisabled();
+    await expect(dialog.getByTestId("new-project-submit")).toBeDisabled();
     await pageChecks(a.page, a.captured, '[data-testid="new-project-dialog"]', "new project, none");
     await captureReview(a.page, `0722-new-project-none-${tag}`);
     await a.page.keyboard.press("Escape");
