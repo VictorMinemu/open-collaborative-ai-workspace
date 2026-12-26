@@ -147,6 +147,18 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
     expect(hiddenReasonWords("required_company", "strip")).toBe("it's required by the company");
     expect(hiddenReasonWords("more_recent", "strip")).toBe("you installed it more recently");
   });
+
+  it("07.45: a catalog skill reads OCW, replaced_by_own has its words, and the read-only refusal a plain sentence", () => {
+    expect(scopeWords("ocw")).toEqual({ chip: "OCW", short: "OCW" });
+    expect(hiddenReasonWords("replaced_by_own", "row")).toBe("");
+    expect(hiddenReasonWords("replaced_by_own", "strip")).toBe("it's your own or your company's skill");
+    expect(STORE_REFUSAL_SENTENCES.skill_catalog_read_only).toBe(
+      "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+    );
+    expect(refusalText("skill_catalog_read_only")).toBe(
+      "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+    );
+  });
 });
 
 describe("findingSentence covers every code of § 3.4 and refusalText every import code", () => {
