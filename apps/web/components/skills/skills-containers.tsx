@@ -61,6 +61,8 @@ import {
   skillVersionsQueryOptions,
   useBuiltinSkill,
   useLoadDraft,
+  usePackMutations,
+  usePacks,
   useSkill,
   useSkillAccess,
   useSkillDiff,
@@ -103,6 +105,7 @@ import { type ShareCandidate, ShareDialog } from "./share-dialog";
 import { factsOf } from "./skill-facts";
 import { SkillHeader, stateControlOf } from "./skill-header";
 import { SkillList, type SkillListGroupProps } from "./skill-list";
+import { PackGrid } from "./skill-packs";
 import { pageTabs, SkillPage, type SkillPageState } from "./skill-page";
 import { type ReviewFileText, SkillReviewSheet } from "./skill-review-sheet";
 import type { SkillRowActions } from "./skill-row";
@@ -255,6 +258,10 @@ export function SkillsSectionContainer() {
     shared.groups.find((g) => g.key === "offers")?.rows.filter((r) => r.offer?.state === "offered").length ??
     0;
   const m = useSkillMutations(null);
+  // 07.45 D-18: Explore starts with the built-in packs; its search also reaches packs and catalog skills.
+  const explore = url.tab === "explore";
+  const packs = usePacks(validQuery(query), explore);
+  const packActs = usePackMutations();
 
   const go = (next: SkillsListState) => router.replace(skillsListHref(next), { scroll: false });
 
@@ -316,6 +323,26 @@ export function SkillsSectionContainer() {
     busy: busyFor([m.install, m.uninstall, m.setChannel, m.pin, m.unpin, m.offerInstall, m.offerReject]),
   };
 
+  const packRows = packs.data && validQuery(query).trim() ? packs.data.skills : [];
+  const lead =
+    explore && packs.data
+      ? {
+          node: (
+            <PackGrid
+              packs={packs.data.packs}
+              skills={packRows}
+              query={validQuery(query)}
+              viewerId={me.data?.user.id ?? ""}
+              rowActions={rowActions}
+              onInstall={(pack) => packActs.install.mutate({ packId: pack.id, title: pack.title })}
+              busy={(packId) => packActs.install.isPending && packActs.install.variables?.packId === packId}
+            />
+          ),
+          skills: packRows.length,
+          packs: packs.data.packs.length,
+        }
+      : undefined;
+
   const download = async (ids: string[]) => {
     setDownloading(true);
     try {
@@ -360,6 +387,7 @@ export function SkillsSectionContainer() {
         }
         viewerId={me.data?.user.id ?? ""}
         rowActions={rowActions}
+        lead={lead}
       />
       <ExportDialog
         open={exporting}
