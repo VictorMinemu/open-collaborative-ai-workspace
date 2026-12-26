@@ -453,13 +453,15 @@ describe("07.45 skill suggestion card (D-25)", () => {
   it("parses a view of at most three skill or pack items with the four live states", () => {
     expect(AgentCardSkillSuggestion.parse(view)).toEqual(view);
     for (const state of ["installable", "installed", "dismissed", "gone"]) {
-      expect(AgentCardSkillSuggestion.safeParse({ ...view, items: [{ ...skillItem, state }] }).success, state).toBe(
-        true,
-      );
+      expect(
+        AgentCardSkillSuggestion.safeParse({ ...view, items: [{ ...skillItem, state }] }).success,
+        state,
+      ).toBe(true);
     }
     expect(AgentCardSkillSuggestion.parse({ ...view, items: [] }).items).toEqual([]);
     expect(
-      AgentCardSkillSuggestion.safeParse({ ...view, items: [skillItem, packItem, skillItem, packItem] }).success,
+      AgentCardSkillSuggestion.safeParse({ ...view, items: [skillItem, packItem, skillItem, packItem] })
+        .success,
     ).toBe(false);
   });
 
