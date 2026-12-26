@@ -26,6 +26,7 @@ const base: SkillBase = {
   unitDepth: 0,
   state: "active",
   ownerUserId: ANA,
+  catalogKey: null,
   updatedAt: 0,
   stableVersionId: "4fad8e5c-5a6b-4c8d-8e3f-4a5b6c7d8e9f",
   candidateVersionId: null,

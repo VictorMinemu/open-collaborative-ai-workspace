@@ -705,7 +705,7 @@ describe("bots, conversations, sessions and export (R14, R16, R18)", () => {
   });
 
   it("SkillOption is what the slash menu reads and the conversation answer is capped at 200", () => {
-    expect(SKILL_OPTION_SCOPES).toEqual(["personal", "team", "company", "project", "builtin"]);
+    expect(SKILL_OPTION_SCOPES).toEqual(["personal", "team", "company", "project", "builtin", "ocw"]);
     const option = {
       name: "brand-voice",
       title: "Brand voice",
@@ -803,6 +803,7 @@ describe("refusal codes (§ 3.4)", () => {
       "sandbox_unavailable",
       "compact_busy",
       "compact_not_allowed",
+      "skill_catalog_read_only",
     ]);
     expect(SKILL_IMPORT_REFUSAL_CODES).toEqual([
       "no_skills",

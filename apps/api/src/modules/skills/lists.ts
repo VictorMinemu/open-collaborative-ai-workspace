@@ -175,7 +175,10 @@ export interface SkillBase {
   unitKind: "department" | "team" | "project" | null;
   unitDepth: number;
   state: "active" | "archived";
-  ownerUserId: string;
+  /** Null only for a catalog skill (07.45 D-05), published by OCW. */
+  ownerUserId: string | null;
+  /** The built-in catalog name of a catalog skill (07.45 D-05), else null. */
+  catalogKey: string | null;
   updatedAt: number;
   stableVersionId: string | null;
   candidateVersionId: string | null;
@@ -190,7 +193,8 @@ type BaseDb = {
   scope: string;
   scope_unit_id: string | null;
   state: string;
-  owner_user_id: string;
+  owner_user_id: string | null;
+  catalog_key: string | null;
   updated_at: unknown;
   stable_version_id: string | null;
   candidate_version_id: string | null;
@@ -215,6 +219,7 @@ const baseOf = (r: BaseDb): SkillBase => ({
   unitDepth: Number(r.unit_depth ?? 0),
   state: r.state === "archived" ? "archived" : "active",
   ownerUserId: r.owner_user_id,
+  catalogKey: r.catalog_key ?? null,
   updatedAt: epochMs(r.updated_at),
   stableVersionId: r.stable_version_id,
   candidateVersionId: r.candidate_version_id,
@@ -233,8 +238,8 @@ export async function readableSkills(tx: Tx, viewerId: string, where: SQL, q?: s
               or s.description ilike ${pattern} escape '\\')`
     : sql``;
   const res = await tx.execute(sql`
-    select s.id, s.name, s.title, s.description, s.scope, s.scope_unit_id, s.state, s.owner_user_id, s.updated_at,
-           s.stable_version_id, s.candidate_version_id, a.access,
+    select s.id, s.name, s.title, s.description, s.scope, s.scope_unit_id, s.state, s.owner_user_id, s.catalog_key,
+           s.updated_at, s.stable_version_id, s.candidate_version_id, a.access,
            u.name as unit_name, u.kind as unit_kind, coalesce(cardinality(u.path), 0) as unit_depth
       from app.skills s
      cross join lateral (select app.skill_access(s.id, ${viewerId}::uuid) as access) a
@@ -243,8 +248,9 @@ export async function readableSkills(tx: Tx, viewerId: string, where: SQL, q?: s
   return (res.rows as BaseDb[]).map(baseOf);
 }
 
-/** The scope chip of a row (UI-SPEC § 1.4): no unit for personal and company skills. */
+/** The scope chip of a row (UI-SPEC § 1.4): no unit for personal and company skills; `ocw` for a catalog skill. */
 export function scopeOf(b: SkillBase): SkillRowScope {
+  if (b.catalogKey !== null) return { kind: "ocw" };
   const name = b.unitName ? clip(b.unitName, 200) : undefined;
   switch (b.scope) {
     case "unit":
@@ -380,8 +386,10 @@ export async function rowViews(
     for (const v of res.rows as VersionDb[]) versions.set(v.id, v);
   }
   const owners = new Map<string, string>();
+  // A catalog skill has no owner (07.45 D-07): it is left out of the name lookup and shows the publisher OCW.
+  const ownerIds = [...new Set(bases.flatMap((b) => (b.ownerUserId ? [b.ownerUserId] : [])))];
   const ownerRes = await tx.execute(sql`
-    select user_id, display_name from app.org_members where user_id = any(${uuidArray(bases.map((b) => b.ownerUserId))})`);
+    select user_id, display_name from app.org_members where user_id = any(${uuidArray(ownerIds)})`);
   for (const o of ownerRes.rows as { user_id: string; display_name: string }[])
     owners.set(o.user_id, o.display_name);
 
@@ -407,7 +415,7 @@ export async function rowViews(
       title: b.title,
       description: clip(b.description, STORE_SKILL_LIMITS.listingDescription),
       scope: scopeOf(b),
-      owner: { id: b.ownerUserId, name: personName(owners.get(b.ownerUserId)) },
+      owner: b.ownerUserId ? { id: b.ownerUserId, name: personName(owners.get(b.ownerUserId)) } : null,
       viewer: viewerStateOf(b, f, isMaintainer),
       stable: v
         ? {

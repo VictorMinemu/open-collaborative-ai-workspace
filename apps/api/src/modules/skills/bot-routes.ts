@@ -251,7 +251,8 @@ async function botSkillCandidates(
     select count(*)::int as n from app.skill_installs where subject = 'agent' and subject_id = ${r.bot.id}::uuid`);
   const atCap = ((countRes.rows[0] as { n: number } | undefined)?.n ?? 0) >= STORE_SKILL_LIMITS.installs;
   const flagged = await flaggedSkills(tx, ids, "stable");
-  const ownerIds = [...new Set(bases.map((b) => b.ownerUserId))];
+  // A catalog skill has no owner (07.45 D-07): it is left out of the name lookup and offered with no owner.
+  const ownerIds = [...new Set(bases.flatMap((b) => (b.ownerUserId ? [b.ownerUserId] : [])))];
   const owners = new Map<string, string>();
   const res = await tx.execute(sql`
     select user_id, display_name from app.org_members where user_id = any(${uuidArray(ownerIds)})`);
@@ -276,7 +277,9 @@ async function botSkillCandidates(
       name: b.name,
       title: b.title,
       scope: scopeOf(b),
-      owner: { id: b.ownerUserId, name: owners.get(b.ownerUserId) ?? personName(null) },
+      owner: b.ownerUserId
+        ? { id: b.ownerUserId, name: owners.get(b.ownerUserId) ?? personName(null) }
+        : null,
       canInstall: reason === null && r.canConfigure,
       ...(reason ? { reason } : {}),
     };

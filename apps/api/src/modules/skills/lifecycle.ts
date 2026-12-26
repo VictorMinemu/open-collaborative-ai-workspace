@@ -239,7 +239,8 @@ export async function deleteSkill(
   if (base.scope !== "personal") throw invalid("Team, company and project skills are archived, not deleted");
   if (base.access !== "owner") throw notMaintainer();
   await tx.execute(sql`select 1 from app.skills where id = ${base.id}::uuid for update`);
-  if (await skillHeldByOthers(tx, base.id, base.ownerUserId)) {
+  // A personal skill always has an owner, and only its owner gets here (`access === "owner"`).
+  if (await skillHeldByOthers(tx, base.id, base.ownerUserId ?? p.actorUserId)) {
     throw conflict("Someone else has this skill", "skill_shared_with_others");
   }
   const { organizationId } = tenantOf(tx);
