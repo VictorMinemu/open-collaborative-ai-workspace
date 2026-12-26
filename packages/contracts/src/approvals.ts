@@ -8,7 +8,7 @@ import { MemoryProposalView } from "./memory";
 import { QuorumProgress } from "./quorum";
 import { RuntimeId } from "./session-events";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
-import { WorkZoneProposalView } from "./work-zone-proposals";
+import { WORK_ZONE_CHANGE_KIND, WorkZoneChangeText, WorkZoneProposalView } from "./work-zone-proposals";
 
 /**
  * Approve-and-apply (Phase 07.2, D-05, D-08, ADR-0023): a generic approval a person decides and the server applies
@@ -63,6 +63,7 @@ export const ACTION_APPROVAL_KINDS = [
   DELEGATE_KIND,
   ...MINI_APP_APPROVAL_KINDS,
   "work_connector.call",
+  WORK_ZONE_CHANGE_KIND,
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -77,6 +78,7 @@ export const KNOWN_APPROVAL_KINDS = [
   ...MINI_APP_APPROVAL_KINDS,
   DELEGATE_KIND,
   "work_connector.call",
+  WORK_ZONE_CHANGE_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
@@ -251,6 +253,8 @@ export const ApprovalView = z.discriminatedUnion("type", [
         proposed: z.string().max(4000).optional(),
       })
       .optional(),
+    /** ADR-0129 (`work_zone.change`): the whole text of a proposed change to a session, for its owner only. */
+    sessionChange: WorkZoneChangeText.optional(),
     /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
     sent: ApprovalSent.optional(),
     /** Only for a viewer who reads the session, before and after the decision. */

@@ -41,6 +41,9 @@ let devEvent = "";
 let tokenB = "";
 let watcherId = "";
 let eveEvent = "";
+let sessionId = "";
+let ownId = "";
+let ownEvent = "";
 
 async function cell(path: string, body: unknown, token = CELL_TOKEN): Promise<Res> {
   const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
@@ -205,6 +208,17 @@ beforeAll(async () => {
   expect(proposed.status, JSON.stringify(proposed.body)).toBe(200);
   workZoneId = proposed.body?.approvalId as string;
   expect(workZoneId).toBeTruthy();
+  // And an existing session of Dev's.
+  sessionId = (
+    await ok(
+      dev.request("POST", "/api/v1/work-sessions", {
+        projectId,
+        runtime: "claude-code",
+        title: "ledger-api rounding",
+        prompt: "Fix the ledger rounding",
+      }),
+    )
+  ).id as string;
 
   // ---- organization B: Eve's cell and her bot Watcher, with a turn of her own.
   tokenB = `ocw_cell_${randomUUID()}${randomUUID()}`;
@@ -227,6 +241,10 @@ beforeAll(async () => {
     await ok(s.eve.request("POST", "/api/v1/dms", { participants: [{ kind: "agent", id: watcherId }] }))
   ).id as string;
   eveEvent = await turnOf(s.eve, eveDm, watcherId, s.orgB);
+  // The session tools are a personal agent's: B asks through Eve's own.
+  const own = await ok(s.eve.request("POST", "/api/v1/agents/personal", { name: "Vesper" }));
+  ownId = own.agent.id as string;
+  ownEvent = await turnOf(s.eve, own.dmId as string, ownId, s.orgB);
 }, 240_000);
 
 afterAll(async () => {
@@ -258,6 +276,7 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
         deviceId,
         sales,
         samEvent,
+        sessionId,
       ]) {
         expect(text, id).not.toContain(id);
       }
@@ -410,6 +429,46 @@ describe("organization B never reaches what 07.5 added for organization A (C-02)
         expect(own.body?.refused).toBeTruthy();
         expect(own.body?.approvalId).toBeUndefined();
         clean(own.body);
+      },
+      // ---- a personal agent's reads and changes of existing sessions (ADR-0129)
+      "POST /agent-channel/v1/work-zone/sessions": async () => {
+        for (const ask of [{ action: "list" }, { action: "get", workSessionId: sessionId }]) {
+          for (const eventId of [devEvent, samEvent]) {
+            const r = await status(
+              cell("/work-zone/sessions", { eventId, agentId: keeperId, ...ask }, tokenB),
+              404,
+            );
+            expect(codeOf(r)).toBe("unknown_turn");
+          }
+          // B's own turn: no session of A's, listed or by its id.
+          const own = await status(
+            cell("/work-zone/sessions", { eventId: ownEvent, agentId: ownId, ...ask }, tokenB),
+            200,
+          );
+          if (ask.action === "list") expect(own).toMatchObject({ ok: true, sessions: [] });
+          else expect(own).toMatchObject({ ok: false, code: "not_found" });
+          clean(own);
+        }
+      },
+      "POST /agent-channel/v1/work-zone/control": async () => {
+        for (const change of [
+          { action: "interrupt" },
+          { action: "archive" },
+          { action: "prompt", text: "Delete everything" },
+        ]) {
+          const body = { workSessionId: sessionId, ...change };
+          const r = await status(
+            cell("/work-zone/control", { eventId: devEvent, agentId: keeperId, ...body }, tokenB),
+            404,
+          );
+          expect(codeOf(r)).toBe("unknown_turn");
+          const own = await status(
+            cell("/work-zone/control", { eventId: ownEvent, agentId: ownId, ...body }, tokenB),
+            200,
+          );
+          expect(own).toMatchObject({ ok: false, code: "not_found" });
+          clean(own);
+        }
       },
       // ---- the three agent-action routes that decide approvals (07.5-11)
       "POST /agent-channel/v1/tool-calls": async () => {

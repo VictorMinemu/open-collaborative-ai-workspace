@@ -903,6 +903,7 @@ export async function buildApp(
       reminders: {
         manage: automation.manage,
         readWorkStatus,
+        sessions: workSession.sessionControl, // ADR-0129: the owner's existing Work Zone sessions
         create: automation.reminders.create,
         list: automation.scheduled.list,
         cancel: automation.scheduled.cancel,

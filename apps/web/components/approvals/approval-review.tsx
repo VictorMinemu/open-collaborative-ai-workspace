@@ -480,7 +480,11 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
   }
   if (detail.view.type === "fields" && detail.view.call)
     return <ConnectorCallReview detail={detail} call={detail.view.call} back={back} />;
-  if (detail.kind === "automation.change" && detail.view.type === "fields" && detail.view.automationText) {
+  if (
+    detail.view.type === "fields" &&
+    ((detail.kind === "automation.change" && detail.view.automationText) ||
+      (detail.kind === "work_zone.change" && detail.view.sessionChange))
+  ) {
     if (q.isFetching) return <ReviewSkeleton />;
     const state =
       detail.status !== "pending" ? "decided" : detail.viewerCan.includes("decide") ? "decide" : "waiting";
@@ -490,7 +494,7 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
         detail={detail}
         title={detail.view.title}
         back={back}
-        testId="schedule-review"
+        testId={detail.kind === "work_zone.change" ? "session-change-review" : "schedule-review"}
         meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
         footer={
           <FooterBar stacked={stacked} state={state}>

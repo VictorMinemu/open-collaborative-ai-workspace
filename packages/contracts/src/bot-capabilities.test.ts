@@ -122,7 +122,12 @@ const expectedReserve = new Set([
   BUILTIN_TOOLS.delegateBot,
 ]).size;
 it("reserves private work tools without making changes eligible for reusable approvals", () => {
-  expect(PERSONAL_WORK_TOOL_NAMES).toEqual(["ocw_automation_manage", "ocw_work_status"]);
+  expect(PERSONAL_WORK_TOOL_NAMES).toEqual([
+    "ocw_automation_manage",
+    "ocw_work_status",
+    "ocw_work_zone_read",
+    "ocw_work_zone_control",
+  ]);
   expect(AUTOMATION_MANAGE_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
   expect(WORK_STATUS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
   for (const name of PERSONAL_WORK_TOOL_NAMES) {
@@ -1251,7 +1256,7 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(66);
+    expect(TURN_PLATFORM_RESERVE).toBe(68);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1798,7 +1803,7 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(7);
     // 61 before 07.41, plus two for connect and one for API drafting.
     expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 66);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 68);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {

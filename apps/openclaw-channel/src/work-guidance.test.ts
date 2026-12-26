@@ -32,7 +32,7 @@ it("sends through a connected service when asked and never sends the person to t
 });
 
 it("only teaches available workspace tools, including an edit after an earlier refusal", () => {
-  const tools = ["ocw_automation_manage", "ocw_work_status"];
+  const tools = ["ocw_automation_manage", "ocw_work_status", "ocw_work_zone_read", "ocw_work_zone_control"];
   const text = workGuidance("ok hazlo", true, tools);
   for (const tool of tools) {
     expect(text).toContain(tool);

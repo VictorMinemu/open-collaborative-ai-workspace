@@ -36,6 +36,32 @@ export const WORK_ZONE_PROPOSAL_LIMITS = {
 /** The `work_zone.start` approval kind (mode `server_apply`): Start creates the session as the person who clicked. */
 export const WORK_ZONE_START_KIND = "work_zone.start";
 
+/** The approval kind (`server_apply`) of a proposed change to an existing session. */
+export const WORK_ZONE_CHANGE_KIND = "work_zone.change";
+
+/** What a person may ask their agent to do to a session. */
+export const WorkZoneOperation = z.enum([
+  "prompt",
+  "interrupt",
+  "edit_prompt",
+  "cancel_prompt",
+  "run_next",
+  "settings",
+  "rename",
+  "settle",
+  "reopen",
+  "archive",
+]);
+export type WorkZoneOperation = z.infer<typeof WorkZoneOperation>;
+
+/** The review's exact text: what a session or a waiting prompt says now, and what it would say. */
+export const WorkZoneChangeText = z.strictObject({
+  action: WorkZoneOperation,
+  current: z.string().max(WORK_ZONE_PROPOSAL_LIMITS.promptChars).optional(),
+  proposed: z.string().max(WORK_ZONE_PROPOSAL_LIMITS.promptChars).optional(),
+});
+export type WorkZoneChangeText = z.infer<typeof WorkZoneChangeText>;
+
 /**
  * `POST /agent-channel/v1/work-zone/projects` (the `ocw_work_zone_projects` tool): the projects the turn's human may
  * start a session on. Strict: the human is the stored turn's, never a field (a `userId` key is refused).

@@ -88,6 +88,7 @@ import {
   decisionError as reviewDecisionError,
 } from "@/components/approvals/approval-review";
 import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quorum-progress";
+import { sessionChangeFailed } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import {
   DeviceState,
@@ -654,6 +655,7 @@ function LinkedDecisionButtons({
   const denyLabel = approveAction?.kind === "approve" ? (approveAction.denyLabel ?? "Deny") : "Deny";
   const hr = card.kind === "hr";
   const project = card.kind === "work_project" || card.kind === "work_project_update";
+  const session = link.kind === "work_zone.change";
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -721,10 +723,12 @@ function LinkedDecisionButtons({
                   : "Deny this proposal?"}
             </DialogTitle>
             <DialogDescription>
-              {project
+              {project || session
                 ? approving
                   ? `“${card.title}” runs once with your permissions.`
-                  : "Nothing changes if you cancel this proposal."
+                  : session
+                    ? "The session will stay as it is."
+                    : "Nothing changes if you cancel this proposal."
                 : hr
                   ? approving
                     ? `“${card.title}” is applied once and recorded in the HR log.`
@@ -2602,7 +2606,9 @@ function OrdinaryAgentCard({
           >
             <CircleX className="mt-0.5 size-4 shrink-0" aria-hidden />
             <span className="min-w-0 break-words">
-              {failedReason(link.resultCode, authorName ?? "the bot")}
+              {link.kind === "work_zone.change"
+                ? sessionChangeFailed(link.resultCode)
+                : failedReason(link.resultCode, authorName ?? "the bot")}
             </span>
           </p>
         ) : null}

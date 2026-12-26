@@ -192,7 +192,7 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
@@ -330,7 +330,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_projects]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(

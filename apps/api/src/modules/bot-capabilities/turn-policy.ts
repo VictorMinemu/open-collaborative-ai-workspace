@@ -81,6 +81,8 @@ import {
   WORK_SESSION_TOOL_FLAGS,
   WORK_SESSION_TOOL_NAMES,
   WORK_STATUS_FLAGS,
+  WORK_ZONE_CONTROL_FLAGS,
+  WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
 import {
   agents,
@@ -2037,9 +2039,17 @@ export async function turnPolicy(
         "bot.tool.use",
         (tool) => ({ ...computed.toolResource, tool }),
       );
+      // ADR-0129: their existing sessions, for a person who may use the Work Zone (its start or session tools are offered).
+      const usesWorkZone = !!workZone || !!computed.toolFlags[BUILTIN_TOOLS.workZoneProjects];
       for (const name of allowed) {
         if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
-        else if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
+        else if (name === BUILTIN_TOOLS.automationManage) {
+          if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
+        } else if (usesWorkZone)
+          reserve(
+            name,
+            name === BUILTIN_TOOLS.workZoneSessions ? WORK_ZONE_SESSIONS_FLAGS : WORK_ZONE_CONTROL_FLAGS,
+          );
       }
     }
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);

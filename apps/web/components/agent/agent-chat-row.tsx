@@ -194,6 +194,7 @@ function pendingAction(item: InboxItem | undefined, count: number) {
     case "connector.add":
       return "Review connection";
     case "work_zone.start":
+    case "work_zone.change":
       return "Review session";
     case "work_project.create":
     case "work_project.update":

@@ -571,7 +571,12 @@ describe("per-turn policy (D-07, SC4)", () => {
    * 07.24-31 (D-18, D-19): the three reminder tools, after the notice tool, on every turn a personal agent runs for its
    * owner while its `dateTime` capability is effective. Turn-scoped: never in the cell-wide view nor in `currentTurnTools`.
    */
-  const PRIVATE_WORK = ["ocw_automation_manage", "ocw_work_status"];
+  const PRIVATE_WORK = [
+    "ocw_automation_manage",
+    "ocw_work_status",
+    "ocw_work_zone_read",
+    "ocw_work_zone_control",
+  ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
    * 07.26-10 (D-22, D-25, D-36): after the file tool, every bot's turn offers the system-skill reader and the connector
@@ -645,6 +650,8 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_automation_propose: { untrustedOutput: false, sideEffecting: true },
         ocw_automation_manage: { untrustedOutput: false, sideEffecting: true },
         ocw_work_status: { untrustedOutput: false, sideEffecting: false },
+        ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
+        ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
@@ -790,6 +797,8 @@ describe("per-turn policy (D-07, SC4)", () => {
     for (const [kind, id, denied, other] of [
       ["user", samId, "ocw_work_status", "ocw_automation_manage"],
       ["agent", samBotId, "ocw_automation_manage", "ocw_work_status"],
+      ["user", samId, "ocw_work_zone_control", "ocw_work_zone_read"],
+      ["agent", samBotId, "ocw_work_zone_read", "ocw_work_zone_control"],
     ] as const) {
       const drop = await rule("deny", kind, id, "bot.tool.use", denied);
       try {

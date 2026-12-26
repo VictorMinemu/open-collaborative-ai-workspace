@@ -998,6 +998,10 @@ export const BUILTIN_TOOLS = {
   automationManage: "ocw_automation_manage",
   /** A private, bounded read of the owner's visible requests and processes. */
   workStatus: "ocw_work_status",
+  /** ADR-0129: the owner's Work Zone sessions, listed and read. */
+  workZoneSessions: "ocw_work_zone_read",
+  /** ADR-0129: one change to one of those sessions. The owner approves everything but stopping their own turn. */
+  workZoneControl: "ocw_work_zone_control",
   /**
    * 07.17.1.1.2 (D-02, ADR-0042): the bot's long tasks. `ocw_task_start` starts one in the turn's thread (one active
    * task per bot per thread), `ocw_task_continue` schedules this bot's own next turn there for the same person,
@@ -1290,10 +1294,18 @@ export const REMINDER_LIST_FLAGS: TurnToolFlags = { untrustedOutput: false, side
 /** 07.24 (D-19): cancelling ends one of the owner's reminders or tasks, so it is side-effecting. */
 export const REMINDER_CANCEL_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
-export const PERSONAL_WORK_TOOL_NAMES = [BUILTIN_TOOLS.automationManage, BUILTIN_TOOLS.workStatus] as const;
+export const PERSONAL_WORK_TOOL_NAMES = [
+  BUILTIN_TOOLS.automationManage,
+  BUILTIN_TOOLS.workStatus,
+  BUILTIN_TOOLS.workZoneSessions,
+  BUILTIN_TOOLS.workZoneControl,
+] as const;
 /** Proposal and read share a tool, so the whole tool is gated after outside content. */
 export const AUTOMATION_MANAGE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 export const WORK_STATUS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+/** Reading a session marks the turn (`session_output_read`) instead of tainting it, as `ocw_work_session_read` does. */
+export const WORK_ZONE_SESSIONS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
+export const WORK_ZONE_CONTROL_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 
 /** 07.24 (D-10, D-12): what the model is told about `ocw_ask` (the plugin registers the tool with it). */
 export const ASK_TOOL_DESCRIPTION =

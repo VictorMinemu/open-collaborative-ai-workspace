@@ -53,7 +53,7 @@ it("reserves one platform slot and gives no reusable policy or dangerous alias",
   expect(isDangerousToolName("read")).toBe(true);
   expect(isDangerousToolName("write")).toBe(true);
   expect(isDangerousToolName("ocw_local_folder")).toBe(false);
-  // Includes two private work tools.
-  expect(TURN_PLATFORM_RESERVE).toBe(66);
-  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 66);
+  // Includes four private work tools.
+  expect(TURN_PLATFORM_RESERVE).toBe(68);
+  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 68);
 });

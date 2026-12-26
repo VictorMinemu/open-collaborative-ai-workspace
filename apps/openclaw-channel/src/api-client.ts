@@ -187,6 +187,10 @@ import {
   AgentChannelAutomationManageResponse,
   type AgentChannelWorkStatus,
   AgentChannelWorkStatusResponse,
+  type AgentChannelWorkZoneControl,
+  AgentChannelWorkZoneControlResponse,
+  type AgentChannelWorkZoneSessions,
+  AgentChannelWorkZoneSessionsResponse,
 } from "./workspace-protocol.js";
 
 /** Process-wide brand of an `AgentChannelHttpError`, shared by every module instance of this plugin. */
@@ -1603,6 +1607,15 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async workStatus(body: AgentChannelWorkStatus, signal?: AbortSignal) {
       const raw = await request("POST", "/work/status", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return AgentChannelWorkStatusResponse.parse(raw);
+    },
+    async workZoneSessions(body: AgentChannelWorkZoneSessions, signal?: AbortSignal) {
+      const raw = await request("POST", "/work-zone/sessions", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelWorkZoneSessionsResponse.parse(raw);
+    },
+    // A proposal or a stop may have been recorded even when the response was lost. Never retry blindly.
+    async workZoneControl(body: AgentChannelWorkZoneControl, signal?: AbortSignal) {
+      const raw = await request("POST", "/work-zone/control", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelWorkZoneControlResponse.parse(raw);
     },
     async reminderList(
       body: AgentChannelReminderList,

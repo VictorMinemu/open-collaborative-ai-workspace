@@ -125,6 +125,12 @@ import {
   AgentChannelWebSearchResponse,
   webSearchStatusSentence,
 } from "../../packages/contracts/src/web-research";
+import {
+  AgentChannelWorkZoneControl,
+  AgentChannelWorkZoneControlResponse,
+  AgentChannelWorkZoneSessions,
+  AgentChannelWorkZoneSessionsResponse,
+} from "../../packages/contracts/src/work-zone-control";
 import { type BackgroundCell, backgroundCall } from "./background-cell";
 
 /**
@@ -983,6 +989,39 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     log: "workspaceRequests",
     done: (a) =>
       `${a.cases.length} cases, ${a.processes === null ? "processes unavailable" : `${a.processes.length} processes`}`,
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.workZoneSessions]: {
+    path: "/work-zone/sessions",
+    keys: new Set(["action", "search", "archived", "workSessionId", "cursor"]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelWorkZoneSessions,
+    answer: AgentChannelWorkZoneSessionsResponse,
+    log: "workspaceRequests",
+    done: (a) => (a.action === "list" ? `${a.sessions.length} sessions` : `read ${a.session.workSessionId}`),
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.workZoneControl]: {
+    path: "/work-zone/control",
+    keys: new Set([
+      "action",
+      "workSessionId",
+      "text",
+      "delivery",
+      "promptId",
+      "expectedVersion",
+      "title",
+      "model",
+      "effort",
+      "contextWindow",
+      "fastMode",
+      "permissionMode",
+    ]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelWorkZoneControl,
+    answer: AgentChannelWorkZoneControlResponse,
+    log: "workspaceRequests",
+    done: (a) => (a.status === "proposed" ? `proposed ${a.approvalId}` : `requested ${a.action}`),
     sentences: "api",
   },
   [BUILTIN_TOOLS.reminderCreate]: {

@@ -206,6 +206,8 @@ const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 /** ADR-0106: personal projects (a nullable creation parent, `projects.personal`). */
 const PERSONAL_PROJECTS = "20261231090000_personal_projects";
 const AUTOMATION_MANAGEMENT = "20261231091000_automation_management";
+/** ADR-0129: a proposed change to an existing session. */
+const WORK_ZONE_CHANGES = "20261231092000_work_zone_changes";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -337,6 +339,7 @@ const HEAD_ONLY = [
   COMPANY_OPERATIONS,
   PERSONAL_PROJECTS,
   AUTOMATION_MANAGEMENT,
+  WORK_ZONE_CHANGES,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2579,6 +2582,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COMPANY_OPERATIONS,
         PERSONAL_PROJECTS,
         AUTOMATION_MANAGEMENT,
+        WORK_ZONE_CHANGES,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

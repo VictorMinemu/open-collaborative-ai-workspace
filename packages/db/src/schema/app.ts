@@ -6332,6 +6332,11 @@ export const workZoneProposals = appSchema.table(
     prompt: text("prompt").notNull(),
     promptSha256: text("prompt_sha256").notNull(),
     workSessionId: uuid("work_session_id"),
+    /**
+     * ADR-0129: a change to the existing session `work_session_id` (kind `work_zone.change`), bound to the state it was
+     * proposed on; `prompt_sha256` is then the hash of this command. Null = a proposal to start a session.
+     */
+    change: jsonb("change").$type<Record<string, unknown>>(),
     createdAt: createdAt(),
     /** Phase 07.16 (D-18): the proposing turn had read outside content (its card says so). Set once, at insert. */
     tainted: boolean("tainted").notNull().default(false),

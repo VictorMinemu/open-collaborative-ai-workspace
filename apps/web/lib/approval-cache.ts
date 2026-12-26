@@ -62,6 +62,7 @@ export function invalidateApprovalCards(qc: QueryClient, id?: string) {
 export function isProtectedReview(detail?: ApprovalDetail) {
   return (
     detail?.kind === "automation.change" ||
+    detail?.kind === "work_zone.change" ||
     detail?.view?.type === "delegation" ||
     detail?.view?.type === "adaptive"
   );

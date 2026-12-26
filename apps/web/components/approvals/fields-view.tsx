@@ -1,6 +1,7 @@
 import type { ApprovalDetail } from "@ocw/contracts";
 import { useId } from "react";
 import { ArgumentsView } from "./arguments-view";
+import { sessionTextLabel } from "./session-change";
 import { Field, PreviewValue, RequestNotices, SECTION_TITLE } from "./tool-call-view";
 import { untrustedNodes } from "./untrusted-text";
 
@@ -14,6 +15,18 @@ export function FieldsView({ view }: { view: Extract<ApprovalDetail["view"], { t
   const { fields, sent } = view;
   const ours = sent ? fields.slice(0, sent.from) : fields;
   const args = sent ? fields.slice(sent.from) : [];
+  const { automationText: schedule, sessionChange: session } = view;
+  const texts = schedule
+    ? ([
+        ["Current text", schedule.current],
+        ["Proposed text", schedule.proposed],
+      ] as const)
+    : session
+      ? ([
+          [sessionTextLabel(session.action, "current"), session.current],
+          [sessionTextLabel(session.action, "proposed"), session.proposed],
+        ] as const)
+      : [];
   return (
     <>
       {ours.length > 0 ? (
@@ -26,14 +39,9 @@ export function FieldsView({ view }: { view: Extract<ApprovalDetail["view"], { t
           ))}
         </dl>
       ) : null}
-      {view.automationText ? (
+      {texts.some(([, text]) => text !== undefined) ? (
         <section className="grid min-w-0 gap-3">
-          {(
-            [
-              ["Current text", view.automationText.current],
-              ["Proposed text", view.automationText.proposed],
-            ] as const
-          ).map(([label, text]) =>
+          {texts.map(([label, text]) =>
             text === undefined ? null : (
               <div key={label} className="grid gap-1.5">
                 <h2 className={SECTION_TITLE}>{label}</h2>

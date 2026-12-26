@@ -62,3 +62,28 @@ it("shows the reviewed action only on a fresh, complete owner decision", () => {
   ).toContain("Apply changes");
   expect(show({ status: "failed", resultCode: "version_conflict" })).toContain("The schedule changed");
 });
+
+it("names the session change it approves, shows its text and says why it failed", () => {
+  const change = (sessionChange: object, over: Partial<ApprovalDetail> = {}, isFetching = false) =>
+    show(
+      {
+        kind: "work_zone.change",
+        view: { type: "fields", title: "Totals", fields: [], sessionChange } as ApprovalDetail["view"],
+        ...over,
+      },
+      isFetching,
+    );
+  const prompt = { action: "prompt", proposed: "Add a test <b>now</b>" };
+  expect(change(prompt)).toContain("Send prompt");
+  expect(change(prompt)).toContain("Add a test &lt;b&gt;now&lt;/b&gt;");
+  expect(change(prompt, {}, true)).not.toContain("Add a test");
+  expect(change(prompt, { viewerCan: [] })).not.toContain("Send prompt");
+  expect(change({ action: "rename", current: "Totals", proposed: "Invoices" })).toContain("New title");
+  expect(change({ action: "archive" }, { status: "applied" })).toContain("Session archived");
+  expect(change({ action: "interrupt" }, { status: "failed", resultCode: "turn_changed" })).toContain(
+    "That turn already ended",
+  );
+  expect(change({ action: "archive" }, { status: "failed", resultCode: "odd_code" })).not.toContain(
+    "odd_code",
+  );
+});

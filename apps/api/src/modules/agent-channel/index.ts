@@ -70,7 +70,7 @@ import type { SkillsModule } from "../skills";
 // Types only: the watched module reaches modules that import this one (a value import would be a cycle).
 import type { RecordWrites } from "../watched";
 import type { WebAccess } from "../web-research";
-import type { WorkSessionModule, WorkZoneProposalService } from "../work-session";
+import type { WorkSessionControl, WorkSessionModule, WorkZoneProposalService } from "../work-session";
 import { finishActivity } from "./activity";
 import { registerActivityRoute } from "./activity-report";
 import { registerApiDraftRoutes } from "./api-draft";
@@ -314,6 +314,8 @@ export function createAgentChannelModule(
     reminders?: {
       manage: ManageAutomation;
       readWorkStatus: typeof import("../background").readWorkStatus;
+      /** ADR-0129: absent = the `/work-zone/sessions` and `/work-zone/control` routes are not served. */
+      sessions?: WorkSessionControl | null;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];
       cancel: AutomationScheduled["cancel"];

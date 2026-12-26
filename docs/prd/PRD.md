@@ -2466,6 +2466,12 @@ recurring schedule and check run history. It proposes an edit, pause, resume or 
 identifier and version. Only the owner can apply it in the platform review. An edit preserves omitted schedule fields
 and clears previous automatic tool grants. A queued run is not proof of completion. See ADR-0128.
 
+In the same private chat, a personal agent can list and read the owner's existing Work Zone sessions and propose changes
+to them: a prompt (queued, steered or after a stop), a stop, an edit to the queue, settings, title, settling and
+archiving. The owner approves each change, and it applies with the owner's current rights to the session as reviewed. Only
+stopping the owner's own running turn needs no approval. The agent never raises a permission mode or answers a runtime's
+approval. See ADR-0129.
+
 ---
 
 ### 75. Delivery Targets

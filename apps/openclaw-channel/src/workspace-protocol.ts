@@ -1,10 +1,14 @@
 import { z } from "zod";
 import {
   AUTOMATION_LIMITS,
+  BotWorkSessionReadModel,
   REMINDER_NOTE_MAX,
   ReminderBoardDateSchedule,
   ReminderCronSchedule,
   ReminderOnceSchedule,
+  WorkSessionStatus,
+  WorkZonePermissionMode,
+  WorkZoneRuntimeId,
 } from "./agent-channel-protocol.js";
 
 // The standalone cell mirrors the Agent Channel API. Never accept identity or permission fields from a model.
@@ -155,4 +159,146 @@ export const AgentChannelWorkStatusResponse = z.union([
     processes: z.array(processRun).max(10).nullable(),
     moreProcesses: z.boolean(),
   }),
+]);
+
+// ADR-0129: the owner's existing Work Zone sessions (contracts `work-zone-control.ts`).
+const count = z.int().nonnegative();
+const name = z.string().max(200);
+const promptText = z.string().trim().min(1).max(50_000);
+const sessionId = { workSessionId: uuid };
+const queuedPrompt = { ...sessionId, promptId: uuid, expectedVersion: version };
+const delivery = z.enum(["queue", "steer", "interrupt"]);
+const settings = {
+  model: z.string().trim().min(1).max(200).nullable().optional(),
+  effort: z.string().trim().min(1).max(32).nullable().optional(),
+  contextWindow: z.int().min(1000).max(10_000_000).nullable().optional(),
+  fastMode: z.boolean().optional(),
+  permissionMode: WorkZonePermissionMode.optional(),
+};
+// The API also refuses a title with a line break or a host path.
+const title = z.string().trim().min(1).max(200);
+const queueCommand = z.enum(["cancel_prompt", "run_next"]);
+const sessionCommand = z.enum(["interrupt", "settle", "reopen", "archive"]);
+const operation = z.enum([
+  "prompt",
+  "interrupt",
+  "edit_prompt",
+  "cancel_prompt",
+  "run_next",
+  "settings",
+  "rename",
+  "settle",
+  "reopen",
+  "archive",
+]);
+
+export const sessionsParameters = z.strictObject({
+  action: z.enum(["list", "get"]),
+  search: z.string().trim().min(1).max(100).optional(),
+  archived: z.boolean().optional(),
+  workSessionId: uuid.optional(),
+  cursor: count.optional(),
+});
+export const sessionsInput = z.discriminatedUnion("action", [
+  sessionsParameters.pick({ search: true, archived: true }).extend({ action: z.literal("list") }),
+  z.strictObject({ action: z.literal("get"), ...sessionId, cursor: count.optional() }),
+]);
+
+export const controlParameters = z.strictObject({
+  action: operation,
+  ...sessionId,
+  text: promptText.optional(),
+  delivery: delivery.optional(),
+  promptId: uuid.optional(),
+  expectedVersion: version.optional(),
+  title: title.optional(),
+  ...settings,
+});
+export const controlInput = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("prompt"),
+    ...sessionId,
+    text: promptText,
+    delivery: delivery.default("queue"),
+  }),
+  z.strictObject({ action: z.literal("edit_prompt"), ...queuedPrompt, text: promptText }),
+  z.strictObject({ action: queueCommand, ...queuedPrompt }),
+  z
+    .strictObject({ action: z.literal("settings"), ...sessionId, ...settings })
+    .refine(
+      ({ action: _action, workSessionId: _id, ...patch }) =>
+        Object.values(patch).some((value) => value !== undefined),
+      "Include at least one setting",
+    ),
+  z.strictObject({ action: z.literal("rename"), ...sessionId, title }),
+  z.strictObject({ action: sessionCommand, ...sessionId }),
+]);
+export type AgentChannelWorkZoneSessions = z.infer<typeof sessionsInput> & {
+  eventId: string;
+  agentId: string;
+};
+export type AgentChannelWorkZoneControl = z.infer<typeof controlInput> & { eventId: string; agentId: string };
+
+const managed = z.strictObject({
+  ...sessionId,
+  title: name,
+  project: name,
+  device: z.strictObject({ name, online: z.boolean() }),
+  runtime: WorkZoneRuntimeId,
+  model: name.nullable(),
+  permissionMode: WorkZonePermissionMode,
+  status: WorkSessionStatus,
+  settled: z.boolean(),
+  mine: z.boolean(),
+  queued: count,
+  pendingApprovals: count,
+  runningSince: instant.nullable(),
+  updatedAt: instant,
+});
+export const AgentChannelWorkZoneSessionsResponse = z.union([
+  refused,
+  z.strictObject({ ok, action: z.literal("list"), sessions: z.array(managed).max(30), more: z.boolean() }),
+  z.strictObject({
+    ok,
+    action: z.literal("get"),
+    session: managed,
+    can: z.array(operation).max(operation.options.length),
+    settings: z.strictObject({
+      effort: z.string().max(64).nullable(),
+      contextWindow: z.int().nullable(),
+      fastMode: z.boolean(),
+      pending: z.boolean(),
+      models: z
+        .array(z.strictObject({ id: name, name, efforts: z.array(z.string().max(64)).max(20) }))
+        .max(30),
+      permissionModes: z.array(WorkZonePermissionMode).max(WorkZonePermissionMode.options.length),
+    }),
+    prompts: z
+      .array(
+        z.strictObject({
+          promptId: uuid,
+          version,
+          status: z.enum(["queued", "dispatched", "running"]),
+          author: name,
+          text: z.string().max(500),
+          runNext: z.boolean(),
+          can: z.array(z.enum(["edit_prompt", ...queueCommand.options])).max(3),
+        }),
+      )
+      .max(20),
+    morePrompts: z.boolean(),
+    read: BotWorkSessionReadModel.pick({
+      output: true,
+      tools: true,
+      changes: true,
+      approvals: true,
+      error: true,
+      cursor: true,
+    }),
+  }),
+]);
+export const AgentChannelWorkZoneControlResponse = z.union([
+  refused,
+  z.strictObject({ ok, action: operation, status: z.literal("proposed"), approvalId: uuid }),
+  z.strictObject({ ok, action: z.literal("interrupt"), status: z.literal("requested") }),
 ]);

@@ -86,8 +86,8 @@ export interface BotReadParams {
   session: SessionRow;
   /** The session's sponsor (`bot_work_sessions.sponsor_user_id`): the first decider. */
   sponsorUserId: string;
-  /** The bot reading: only its own prompts are listed. */
-  agentId: string;
+  /** The bot reading: only its own prompts are listed. Absent (ADR-0129) = the person's own read, under their rights. */
+  agentId?: string;
   /** A stream seq; absent = from the start. */
   cursor?: number;
 }
@@ -191,7 +191,7 @@ export async function readBotWorkSession(
   const verify = async () => {
     if (tenantOf(tx).userId !== p.sponsorUserId || tenantOf(tx).organizationId !== s.organizationId)
       throw new Error("Session unavailable");
-    if (s.startedByAgentId) {
+    if (s.startedByAgentId && p.agentId) {
       const own = await ownBotSession(tx, { agentId: p.agentId, workSessionId: s.id });
       if (!own || own.session.mcpBound || own.bot.sponsorUserId !== p.sponsorUserId)
         throw new Error("Session unavailable");
@@ -295,12 +295,14 @@ export async function readBotWorkSession(
     .groupBy(workPrompts.status);
   const n = (...statuses: PromptStatus[]) =>
     counts.filter((c) => statuses.includes(c.status)).reduce((t, c) => t + Number(c.n), 0);
-  const mine = await tx
-    .select({ id: workPrompts.id, status: workPrompts.status, position: workPrompts.position })
-    .from(workPrompts)
-    .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.authorAgentId, p.agentId)))
-    .orderBy(desc(workPrompts.position), desc(workPrompts.createdAt))
-    .limit(L.readMine);
+  const mine = p.agentId
+    ? await tx
+        .select({ id: workPrompts.id, status: workPrompts.status, position: workPrompts.position })
+        .from(workPrompts)
+        .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.authorAgentId, p.agentId)))
+        .orderBy(desc(workPrompts.position), desc(workPrompts.createdAt))
+        .limit(L.readMine)
+    : [];
 
   const deciders = await sessionDeciders(tx, deps.perms, { session: s, sponsorUserId: p.sponsorUserId });
   await verify();
