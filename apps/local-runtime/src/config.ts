@@ -517,6 +517,8 @@ export const LocalProjectSchema = z.object({
   creationId: z.string().optional(),
   /** 07.22 (D-04): the team (unit id) the folder was created for; its team folder is `teamFolders[unitId]`. */
   unitId: z.string().optional(),
+  /** ADR-0128: a folder its owner chose, until the server says the creation made a project of it (`confirm`). */
+  unconfirmed: z.literal(true).optional(),
 });
 export type LocalProject = z.infer<typeof LocalProjectSchema>;
 
@@ -591,13 +593,22 @@ export class ProjectRegistry {
   toSynced(): DeviceProjectAnnouncement[] {
     return this.projects
       .filter((p) => !p.scratch)
-      .map(({ localId, name, gitRemote, defaultBranch, git }) => ({
+      .map(({ localId, name, gitRemote, defaultBranch, git, unconfirmed }) => ({
         localId,
         name,
         gitRemote,
         defaultBranch,
         ...(git === undefined ? {} : { git }),
+        ...(unconfirmed ? { unconfirmed } : {}),
       }));
+  }
+
+  /** ADR-0128: the server knows these projects: a chosen folder among them is a project like any other from now on. */
+  async confirm(localIds: ReadonlySet<string>): Promise<void> {
+    const confirmed = this.projects.filter((p) => p.unconfirmed && localIds.has(p.localId));
+    if (confirmed.length === 0) return;
+    for (const p of confirmed) delete p.unconfirmed;
+    await this.save();
   }
 
   /**
@@ -629,22 +640,36 @@ export class ProjectRegistry {
 
   /**
    * Registers a folder (idempotent by its real path). 07.22: `origin` marks a folder this device created for a server
-   * creation (`creationId`) of a team (`unitId`).
+   * creation (`creationId`) of a team (`unitId`), or a folder its owner chose for one (ADR-0128: `chosen`), which must
+   * still be at exactly `path`. A chosen folder the server never confirmed is free to be chosen or added again.
    */
   async add(
     path: string,
     name?: string,
-    origin?: { creationId: string; unitId: string },
+    origin?: { creationId: string; unitId?: string; chosen?: true },
   ): Promise<LocalProject> {
     const abs = await realpath(resolve(path)).catch(() => {
       throw new Error("path does not exist");
     });
+    // Checked against the project rule at this very path: a link swapped in since then leads somewhere unchecked.
+    if (origin?.chosen && abs !== path) throw new Error("path changed");
     if (!(await stat(abs)).isDirectory()) throw new Error("path is not a directory");
     const helper = this.folderHelper ?? (await bundledFolderHelper());
     return withFolderCatalog(this.home, helper, async () => {
       await assertProjectClear(this.home, abs);
       const existing = this.projects.find((p) => p.path === abs);
-      if (existing) return existing;
+      if (existing && !existing.unconfirmed) return existing;
+      if (existing) {
+        // The earlier creation failed or was never answered. This one takes the entry, under its own name.
+        existing.name = name?.trim() || basename(abs);
+        if (origin?.chosen) existing.creationId = origin.creationId;
+        else {
+          delete existing.creationId;
+          delete existing.unconfirmed;
+        }
+        await this.save();
+        return existing;
+      }
       const info = (await isGitRepo(abs)) ? await repoInfo(abs) : null;
       const project: LocalProject = {
         localId: `lp_${randomUUID()}`,
@@ -655,7 +680,9 @@ export class ProjectRegistry {
         // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
         git: info !== null,
         addedAt: new Date().toISOString(),
-        ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
+        ...(origin ? { creationId: origin.creationId } : {}),
+        ...(origin?.unitId ? { unitId: origin.unitId } : {}),
+        ...(origin?.chosen ? { unconfirmed: true as const } : {}),
       };
       await assertProjectClear(this.home, abs);
       this.projects.push(project);

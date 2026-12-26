@@ -1111,6 +1111,7 @@ describe("GET /work-projects/creation-targets (UI-SPEC R1, U-9)", () => {
       online: true,
       mine: false,
       clone: false,
+      folders: false,
       ready: true,
       reason: null,
     });
@@ -1121,6 +1122,7 @@ describe("GET /work-projects/creation-targets (UI-SPEC R1, U-9)", () => {
       online: true,
       mine: true,
       clone: false,
+      folders: false,
       ready: true,
       reason: null,
     });

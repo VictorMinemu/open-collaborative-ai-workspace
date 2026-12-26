@@ -2,6 +2,8 @@ import {
   checkCloneUrlShape,
   folderSlug,
   folderSlugBase,
+  projectNameAnnounceable,
+  WORK_PROJECT_LIMITS,
   type WorkProjectCreation,
   WorkProjectCreationError,
   type WorkProjectCreationRequest,
@@ -158,12 +160,14 @@ export function defaultWhere(
 
 export const NAME_MISSING = "Enter a name";
 export const NAME_NO_SLUG = "Use at least one letter or number.";
+export const NAME_LIKE_PATH = "Use a name without / or \\, and not starting with ~.";
 
 /** Why a typed name can't be used: empty, or nothing a folder name can keep (only symbols or emoji). */
 export function nameFieldError(name: string): string | null {
   const trimmed = name.trim();
   if (!trimmed) return NAME_MISSING;
   if (folderSlugBase(trimmed) === "") return NAME_NO_SLUG;
+  if (!projectNameAnnounceable(trimmed)) return NAME_LIKE_PATH;
   return null;
 }
 
@@ -176,18 +180,30 @@ export type PreviewInput = {
   mine?: boolean | undefined;
   /** A valid Git URL's `owner/repo`: the line reads "Copies …". */
   repo?: string | undefined;
+  /** ADR-0128: the name of the chosen folder that already exists: the line reads "Uses …". */
+  existing?: string | undefined;
 };
 
 /** One piece of the preview line: `strong` = a name (foreground, 600), `muted` = the placeholder ellipsis. */
 export type PreviewPart = { text: string; strong?: boolean; muted?: boolean };
 
 /**
- * "Creates «{team} / {slug}» on {where}" (D-05), or "Copies {owner/repo} into «…» on {where}" with a Git URL. The slug is
+ * "Creates «{team} / {slug}» on {where}" (D-05), "Copies {owner/repo} into «…» on {where}" with a Git URL, or "Uses
+ * «{folder}» on {where}" with a folder that already exists (ADR-0128). The slug is
  * `folderSlug`, the function the device runs, so the preview equals the folder's base name; an empty name shows "…".
  */
 export function previewParts(input: PreviewInput): PreviewPart[] {
   const name = input.name.trim();
   const where = input.mine ? "your computer" : input.where;
+  if (input.existing !== undefined) {
+    return [
+      { text: "Uses «" },
+      { text: input.existing, strong: true },
+      { text: "» on " },
+      { text: where, strong: !input.mine },
+      { text: ". Its files stay as they are." },
+    ];
+  }
   const lead: PreviewPart[] = input.repo
     ? [{ text: "Copies " }, { text: input.repo, strong: true }, { text: " into «" }]
     : [{ text: "Creates «" }];
@@ -311,15 +327,88 @@ export function buildCreationRequest(input: {
   gitOpen: boolean;
   url: string;
   hosts: readonly string[];
+  /** ADR-0128: the device's reference to the chosen folder; with it no Git URL is ever sent. */
+  folder?: string | undefined;
 }): WorkProjectCreationRequest {
-  const clone = input.gitOpen ? validCloneUrl(input.url, input.hosts) : null;
+  const clone = input.gitOpen && !input.folder ? validCloneUrl(input.url, input.hosts) : null;
   const name = input.name.trim() || clone?.repoName || "";
   return {
     name,
     parentId: input.parentId,
     deviceId: input.deviceId,
-    source: clone ? { kind: "clone", url: clone.url } : { kind: "empty" },
+    source: input.folder
+      ? { kind: "folder", folder: input.folder }
+      : clone
+        ? { kind: "clone", url: clone.url }
+        : { kind: "empty" },
   };
+}
+
+// ---------------------------------------------------------------- a folder that already exists (ADR-0128)
+
+/** The folder the person chose on their own computer: the device's reference to it and its own name, never a path. */
+export type ChosenFolder = { id: string; name: string };
+
+export const FOLDER_MISSING = "Choose a folder";
+
+/** The chosen device can offer its folders (`yes`), needs an update first (`update`), or isn't the viewer's (`no`). */
+export function deviceFolders(
+  targets: readonly WorkProjectCreationTarget[],
+  deviceId: string | null | undefined,
+): "yes" | "update" | "no" {
+  const t = targets.find((d) => d.deviceId === deviceId);
+  if (!t?.mine) return "no";
+  return t.folders ? "yes" : "update";
+}
+
+export const foldersUpdateHint = (device: string) =>
+  `Update OCW on ${device} to choose a folder that already exists there.`;
+
+/** Choosing a folder names the project after it, unless the person typed a name. */
+export function nameAfterFolder(name: string, nameTyped: boolean, folder: string): string {
+  return nameTyped && name.trim() !== "" ? name : folder.trim().slice(0, WORK_PROJECT_LIMITS.nameMax);
+}
+
+/** Why the desktop's own folder picker gave no folder: null = say nothing (cancelled, or another computer). */
+export function pickedFolderError(
+  reason: "other_device" | "canceled" | "refused" | "in_use" | "failed",
+  device: string,
+): string | null {
+  switch (reason) {
+    case "other_device":
+    case "canceled":
+      return null;
+    case "refused":
+      return FOLDER_REFUSED;
+    case "in_use":
+      return folderInUse(device);
+    case "failed":
+      return "Couldn't use that folder. Try again.";
+  }
+}
+
+const FOLDER_REFUSED = "That folder can't be a project. Choose another one.";
+const folderInUse = (device: string) =>
+  `That folder is already a project on ${device}. Open it from the Work Zone, or choose another one.`;
+
+/** The sentence of a folder list that didn't load (never the server's own words). */
+export function folderListError(err: unknown, device: string): string {
+  switch (isApiError(err) ? err.code : null) {
+    case "device_timeout":
+      return `${device} didn't answer. It may be asking for permission on its screen.`;
+    case "folder_denied":
+      return `${device} doesn't let OCW read this folder. Allow it in its privacy settings, or choose another one.`;
+    case "folder_unavailable":
+      return "This folder isn't there anymore.";
+    case "device_offline":
+      return `${device} went offline. Try again when it's back.`;
+    case "device_not_accepting":
+      return `Creating projects is turned off on ${device}.`;
+    case "folder_unsupported":
+      return foldersUpdateHint(device);
+    default:
+      return "Couldn't load the folders. Try again.";
+  }
 }
 
 // ---------------------------------------------------------------- remembered device
@@ -390,7 +479,8 @@ export const cloneUnsupportedHint = (device: string) =>
 // ---------------------------------------------------------------- progress (UI-SPEC § 2.4, R9)
 
 /** `saving` until the API answered 202; then the creation's own phase. */
-export type ProgressPhase = "saving" | "creating" | "cloning";
+/** `adding`: a folder that already exists (ADR-0128). */
+export type ProgressPhase = "saving" | "creating" | "cloning" | "adding";
 
 export type ProgressInput = {
   phase: ProgressPhase;
@@ -418,6 +508,8 @@ export function progressStep(input: ProgressInput): string {
       return "Saving the project…";
     case "creating":
       return `Creating the folder on ${input.where ?? "the computer"}…`;
+    case "adding":
+      return `Adding the folder on ${input.where ?? "the computer"}…`;
     case "cloning":
       return `Copying from ${input.host ?? "the site"}…`;
   }
@@ -504,6 +596,14 @@ export function creationErrorText(code: WorkProjectCreationError | null, ctx: Cr
       return `Couldn't reach ${device}. Check that it's online, then try again.`;
     case "expired":
       return `${device} didn't answer in time. Try again in a moment.`;
+    case "folder_unsupported":
+      return foldersUpdateHint(device);
+    case "folder_unavailable":
+      return "That folder isn't there anymore. Choose it again.";
+    case "folder_refused":
+      return FOLDER_REFUSED;
+    case "folder_in_use":
+      return folderInUse(device);
     case "parent_invalid":
     case "create_failed":
     case "invalid":
@@ -511,9 +611,9 @@ export function creationErrorText(code: WorkProjectCreationError | null, ctx: Cr
   }
 }
 
-export type CreationErrorPlace = "name" | "team" | "url" | "form";
+export type CreationErrorPlace = "name" | "team" | "url" | "folder" | "form";
 
-/** Where the sentence goes: under Name, Team or the Git URL, else in the form's status line. */
+/** Where the sentence goes: under Name, Team, the Git URL or the chosen folder, else in the form's status line. */
 export function creationErrorPlace(code: WorkProjectCreationError | null): CreationErrorPlace {
   switch (code) {
     case "name_taken":
@@ -525,6 +625,10 @@ export function creationErrorPlace(code: WorkProjectCreationError | null): Creat
     case "clone_address_refused":
     case "clone_url_invalid":
       return "url";
+    case "folder_unavailable":
+    case "folder_refused":
+    case "folder_in_use":
+      return "folder";
     default:
       return "form";
   }
@@ -548,6 +652,7 @@ const FOCUS: Record<CreationErrorPlace, string> = {
   name: "project-name",
   team: "project-parent",
   url: "project-git-url",
+  folder: "project-folder-choose",
   form: "new-project-submit",
 };
 
@@ -555,6 +660,7 @@ export type CreationErrorPatch = {
   nameError?: string;
   teamError?: string;
   urlError?: CloneUrlFieldError;
+  folderError?: string;
   formError?: string;
   /** The element id (or the submit's test id) to focus. */
   focus: string;
@@ -581,6 +687,8 @@ export function creationErrorPatch(
         };
       }
       return { formError: text, focus: FOCUS.form };
+    case "folder":
+      return { folderError: text, focus: FOCUS.folder };
     case "form":
       return { formError: text, focus: FOCUS.form };
   }
@@ -599,12 +707,14 @@ export type CreatedView = {
   /** The device's name, or "your computer". */
   where: string;
   suffixed: boolean;
+  /** ADR-0128: a folder that already existed: `folder` is its own name. */
+  existing: boolean;
 };
 
 /** A done creation as the success panel reads it; null for anything not done. */
 export function createdView(
   creation: WorkProjectCreation,
-  ctx: { team: string; device: string; mine: boolean },
+  ctx: { team: string; device: string; mine: boolean; folder?: string | null | undefined },
 ): CreatedView | null {
   if (creation.state !== "done" || !creation.folderId || !creation.folder) return null;
   if (!creation.unitId && creation.parentId !== null) return null;
@@ -613,8 +723,9 @@ export function createdView(
     folderId: creation.folderId,
     name: creation.name,
     team: ctx.team,
-    folder: creation.folder.split("/").pop() ?? creation.folder,
+    folder: ctx.folder ?? creation.folder.split("/").pop() ?? creation.folder,
     where: ctx.mine ? "your computer" : ctx.device,
     suffixed: creation.suffixed,
+    existing: creation.sourceKind === "folder",
   };
 }

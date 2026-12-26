@@ -33,6 +33,9 @@ export const AddProjectArgs = z
 
 export const NoArgs = z.undefined();
 
+/** ADR-0128: the computer the page wants a folder of; the picker opens only when it is this one. */
+export const ChooseProjectFolderArgs = z.strictObject({ deviceId: z.uuid() });
+
 /** Main generates a new operation ID and obtains the exact row privately.
  * Neither a path nor an API challenge is an argument to the primary bridge. */
 export const WorkspaceEditorInput = LocalEditorOperation.pick({
@@ -308,6 +311,22 @@ export const LocalProject = z.object({
   addedAt: z.string(),
 });
 export type LocalProject = z.infer<typeof LocalProject>;
+
+/** Daemon `offerFolder` (ADR-0128): its reference to the picked folder, or a fixed reason. Strict: never a path. */
+export const OfferedFolder = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    folder: z.uuid(),
+    name: z.string().min(1).max(255),
+    project: z.boolean(),
+  }),
+  z.strictObject({ ok: z.literal(false), reason: z.enum(["off", "folder_unavailable", "folder_refused"]) }),
+]);
+
+/** `other_device`: the computer asked for is not this one, so nothing opened. */
+export type ChooseProjectFolderResult =
+  | { ok: true; folder: string; name: string }
+  | { ok: false; reason: "other_device" | "canceled" | "refused" | "in_use" | "failed" };
 
 /** What web content may see about a project: no path, no credentials. */
 export interface PublicProject {

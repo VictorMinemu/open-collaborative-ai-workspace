@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderPlus } from "lucide-react";
+import { Folder, FolderPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { type PreviewInput, previewLine, previewParts } from "./model";
@@ -14,6 +14,7 @@ const SETTLE_MS = 300;
  */
 export function CreationPreview(props: PreviewInput) {
   const line = previewLine(props);
+  const Icon = props.existing === undefined ? FolderPlus : Folder;
   const [announced, setAnnounced] = useState(line);
   useEffect(() => {
     if (line === announced) return;
@@ -27,7 +28,7 @@ export function CreationPreview(props: PreviewInput) {
       aria-live="polite"
       className="flex items-start gap-2 rounded-lg bg-muted/50 px-3 py-2.5 text-[13px] text-muted-foreground leading-snug"
     >
-      <FolderPlus aria-hidden className="mt-px size-4 shrink-0" />
+      <Icon aria-hidden className="mt-px size-4 shrink-0" />
       <span aria-hidden className="min-w-0 break-words">
         {previewParts(props).map((part, i) => (
           <span

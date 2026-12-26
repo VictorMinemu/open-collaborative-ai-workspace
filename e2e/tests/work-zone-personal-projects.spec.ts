@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
@@ -162,6 +162,180 @@ test("Personal projects: create on my other computer from the web, start a sessi
     await studio?.stop();
     rmSync(rootA, { recursive: true, force: true });
     rmSync(rootB, { recursive: true, force: true });
+    await samApi.dispose();
+    await adminApi.dispose();
+  }
+});
+
+/**
+ * ADR-0128: New project creates the folder by default and can use one that already exists. Sam has a project of their
+ * own in `~/dev/garden notes` on the studio. From the web Sam looks through the studio's folders, chooses it and starts
+ * a session in it; nothing is written in the folder. Then the same choice in the desktop app, whose own folder picker
+ * answers with the runtime's reference (the picker itself is the system's: here it answers for it).
+ */
+test("Personal projects: use a folder I already have, from the web and in the desktop app", async ({
+  browser,
+}, info) => {
+  test.setTimeout(240_000);
+  const mobile = info.project.name === "mobile";
+  const tag = mobile ? "390" : "1440";
+  const run = `${tag}-${Date.now().toString(36).slice(-5)}`;
+  const adminApi = await apiAs(ADMIN);
+  await ensureMember(adminApi, SAM, "developer");
+  const samApi = await apiAs(SAM);
+  const root = mkdtempSync(join(tmpdir(), "ocw-e2e-choose-root-"));
+  const home = mkdtempSync(join(tmpdir(), "ocw-e2e-choose-home-"));
+  const garden = `garden notes ${run}`;
+  mkdirSync(join(home, "dev", garden), { recursive: true });
+  writeFileSync(join(home, "dev", garden, "notes.txt"), "tomatoes\n");
+  for (const d of ["Accounts 2026", "music", ".ssh"]) mkdirSync(join(home, d));
+  mkdirSync(join(home, "dev", `shop ${run}`));
+  const studioName = `Sam studio ${run}`;
+  let studio: FakeDeviceHandle | null = null;
+  let sam: Awaited<ReturnType<typeof openAs>> | null = null;
+  let sessionId: string | null = null;
+
+  const foldersIn = async (into?: string) => {
+    const res = await samApi.get(`/api/v1/devices/${studio!.deviceId}/folders${into ? `?in=${into}` : ""}`);
+    expect(res.status()).toBe(200);
+    return ((await res.json()) as { folders: Array<{ id: string; name: string }> }).folders;
+  };
+
+  try {
+    studio = await startFakeDevice(samApi, {
+      name: studioName,
+      projectName: `sam-choose-${run}`,
+      host: "desktop",
+      projectsRoot: root,
+      env: { HOME: home },
+    });
+    await expect
+      .poll(
+        async () => {
+          const res = await samApi.get("/api/v1/work-projects/creation-targets");
+          const body = (await res.json()) as {
+            devices: Array<{ deviceId: string; ready: boolean; folders: boolean }>;
+          };
+          return body.devices.some((d) => d.deviceId === studio!.deviceId && d.ready && d.folders);
+        },
+        { timeout: 30_000, message: "Sam's studio offers its folders" },
+      )
+      .toBe(true);
+
+    sam = await openAs(browser, SAM, info.project.name);
+    const page = sam.page;
+    const openDialog = async () => {
+      await page.goto(`${BASE_URL}/work-zone/projects`);
+      await page.getByTestId("new-project").filter({ visible: true }).first().click();
+      const dialog = page.getByTestId("new-project-dialog");
+      await expect(dialog.getByTestId("new-project-parent")).toContainText("Personal", { timeout: 15_000 });
+      await dialog.locator(`[data-testid="where-row"][data-device-id="${studio!.deviceId}"]`).click();
+      return dialog;
+    };
+
+    // ---- the default is still a new folder; the other choice is one tap away
+    const dialog = await openDialog();
+    await expect(dialog.getByTestId("new-project-folder-new")).toHaveAttribute("aria-checked", "true");
+    await dialogShot(page, `choose-folder-default-${tag}`);
+    await dialog.getByTestId("new-project-folder-existing").click();
+    const folders = dialog.getByTestId("new-project-folder-browser");
+    await expect(folders.getByTestId("folder-row")).toHaveText(["Accounts 2026", "dev", "music"], {
+      timeout: 15_000,
+    });
+    await expect(folders.getByTestId("folder-use")).toBeDisabled();
+    await dialogShot(page, `choose-folder-home-${tag}`);
+    // Create without a folder says what is missing and goes there.
+    await dialog.getByLabel("Name").fill("Anything");
+    await dialog.getByTestId("new-project-submit").click();
+    await expect(dialog.getByTestId("new-project-folder-error")).toHaveText("Choose a folder");
+    await dialog.getByLabel("Name").fill("");
+
+    await folders.getByTestId("folder-row").filter({ hasText: "dev" }).click();
+    await folders.getByTestId("folder-row").filter({ hasText: garden }).click();
+    await expect(folders).toContainText("No folders inside.");
+    await dialogShot(page, `choose-folder-inside-${tag}`);
+    await folders.getByTestId("folder-back").click();
+    await folders.getByTestId("folder-row").filter({ hasText: garden }).click();
+    await folders.getByTestId("folder-use").click();
+    await expect(dialog.getByTestId("new-project-folder-chosen")).toContainText(garden);
+    await expect(dialog.getByLabel("Name")).toHaveValue(garden);
+    await expect(dialog.getByTestId("new-project-preview")).toContainText(
+      `Uses «${garden}» on ${studioName}. Its files stay as they are.`,
+    );
+    await dialogShot(page, `choose-folder-chosen-${tag}`);
+    await dialog.getByTestId("new-project-submit").click();
+    const created = dialog.getByTestId("new-project-created");
+    await expect(created).toContainText(`${garden} is ready`, { timeout: 30_000 });
+    await expect(created).toContainText(`«${garden}» on ${studioName}`);
+    await dialogShot(page, `choose-folder-created-${tag}`);
+    await page.keyboard.press("Escape");
+    expect(readdirSync(join(home, "dev", garden))).toEqual(["notes.txt"]);
+    expect(readdirSync(root)).toEqual([]);
+
+    // ---- a session works in it, and it can't be chosen twice
+    await openNewSession(page);
+    await pickFolder(page, garden);
+    await pickAgentModel(page, "claude-code");
+    await typeFirstPrompt(page, "Read my notes");
+    sessionId = await startSession(page);
+    await expect(page.getByTestId("assistant-message").first()).toContainText("I'll start by reading", {
+      timeout: 30_000,
+    });
+    const again = await openDialog();
+    await again.getByTestId("new-project-folder-existing").click();
+    await again.getByTestId("folder-row").filter({ hasText: "dev" }).click();
+    const taken = again.getByTestId("folder-row").filter({ hasText: garden });
+    await expect(taken).toContainText("Already a project");
+    await taken.click();
+    await expect(again.getByTestId("folder-use")).toBeDisabled();
+
+    // ---- in the desktop app of that computer: its own picker, no list
+    const dev = (await foldersIn()).find((f) => f.name === "dev")!;
+    const shop = (await foldersIn(dev.id)).find((f) => f.name.startsWith("shop"))!;
+    await page.addInitScript(
+      ({ folder, name, device }) => {
+        const answers = [
+          { ok: false, reason: "canceled" },
+          { ok: false, reason: "refused" },
+          { ok: true, folder, name },
+        ];
+        const bridge: Record<string, unknown> = {
+          isDesktop: true,
+          status: async () => ({ state: "online", label: "Online", paired: true }),
+          listProjects: async () => [],
+          onStatus: () => () => undefined,
+          chooseProjectFolder: async (id: string) =>
+            id === device ? answers.shift() : { ok: false, reason: "other_device" },
+        };
+        Object.defineProperty(window, "ocwDesktop", { value: bridge });
+      },
+      { folder: shop.id, name: shop.name, device: studio.deviceId },
+    );
+    const native = await openDialog();
+    await native.getByTestId("new-project-folder-existing").click();
+    await expect(native.getByTestId("new-project-folder-browser")).toHaveCount(0);
+    const pick = native.getByTestId("new-project-folder-pick");
+    await dialogShot(page, `choose-folder-desktop-${tag}`);
+    await pick.click(); // cancelled: nothing changes
+    await expect(pick).toBeEnabled();
+    await expect(native.getByTestId("new-project-folder-error")).toHaveCount(0);
+    await pick.click();
+    await expect(native.getByTestId("new-project-folder-error")).toContainText("can't be a project");
+    await pick.click();
+    await expect(native.getByTestId("new-project-folder-chosen")).toContainText(shop.name);
+    await native.getByTestId("new-project-submit").click();
+    await expect(native.getByTestId("new-project-created")).toContainText(`${shop.name} is ready`, {
+      timeout: 30_000,
+    });
+
+    // ---- nobody else looks through Sam's computer
+    expect((await adminApi.get(`/api/v1/devices/${studio.deviceId}/folders`)).status()).toBe(404);
+  } finally {
+    await sam?.context.close();
+    if (sessionId) await samApi.post(`/api/v1/work-sessions/${sessionId}/archive`, { data: {} });
+    await studio?.stop();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
     await samApi.dispose();
     await adminApi.dispose();
   }

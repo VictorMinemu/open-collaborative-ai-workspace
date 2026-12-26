@@ -71,6 +71,7 @@ import {
   DEVICE_LINK_PROTOCOL_VERSION,
   DEVICE_MODEL_PROXY_VERSION,
   DEVICE_PROJECT_CREATE_VERSION,
+  DEVICE_PROJECT_FOLDERS_VERSION,
   DEVICE_PROMPT_FILE_REFS_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
   DEVICE_SESSION_ARTIFACTS_VERSION,
@@ -83,6 +84,7 @@ import {
   type DeviceToServerFrame,
   DiffRequestPayload,
   DiffResultFrame,
+  FoldersListPayload,
   Id,
   InterruptPayload,
   LOCAL_CONTROL_PROOF_MS,
@@ -210,6 +212,7 @@ import {
 import { boundDiffFrame } from "./diff-frame.js";
 import { findExecutable } from "./exec-path.js";
 import { FakeRuntime } from "./fake/fake-runtime.js";
+import { FolderChoiceError, FolderChoices } from "./folder-choices.js";
 import { excludePromptUploads, type LinkedTree, readWorkingCopy, resolveDiffCheckout } from "./git.js";
 import {
   captureLegacyTokenSource,
@@ -262,6 +265,7 @@ import {
   createProjectFolder,
   ProjectCreateError,
   projectCreateResultFor,
+  registerChosenFolder,
   sweepStaleCreating,
 } from "./project-create.js";
 import { awaitProjectFolder, type ProjectFolderWait } from "./project-folder.js";
@@ -1120,6 +1124,8 @@ export class Daemon {
   private gitCloneSupported = false;
   /** 07.22-13 (Pitfall 1): when each queued `project.create` was received; its deadline counts from then. */
   private readonly projectReceivedAt = new Map<string, number>();
+  /** ADR-0128: the folders its owner was shown, by reference (memory only). */
+  private readonly folderChoices: FolderChoices;
   /** 07.22 (D-07): project creations run one at a time (suffix choice never races), in arrival order. */
   private projectChain: Promise<void> = Promise.resolve();
   /** 07.16 (D-19): the owner's local isolated-server mark, re-read on `reloadConfig`. */
@@ -1167,6 +1173,14 @@ export class Daemon {
   ) {
     this.usageOutbox = new UsageOutbox(home);
     this.registry = new ProjectRegistry(home);
+    this.folderChoices = new FolderChoices({
+      forbidden: [home],
+      registered: () =>
+        this.registry
+          .list()
+          .filter((p) => !p.unconfirmed)
+          .map((p) => p.path),
+    });
     this.codexSlots = codexSlots;
     for (const r of runtimes) {
       this.runtimes.set(r.id, r);
@@ -1892,6 +1906,13 @@ export class Daemon {
       this.folderService?.welcome(frame);
       return;
     }
+    if (frame.type === "projects.ack") {
+      const known = new Set(frame.projects.map((p) => p.localId));
+      void this.registry
+        .confirm(known)
+        .catch(() => this.log.warn("chosen folder not confirmed: the project list could not be saved"));
+      return;
+    }
     if (frame.type === "session.editor.receipt") {
       this.editor?.receipt(frame, this.link?.editorConnection);
       return;
@@ -2517,7 +2538,9 @@ export class Daemon {
       // 07.27 (D-23, D-58): this daemon loads a session's workspace skills bundle (start and configure).
       skills: DEVICE_SKILLS_VERSION,
       // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
-      ...(!this.folderService ? { projectCreate: this.projectCreateReport } : {}),
+      ...(!this.folderService
+        ? { projectCreate: this.projectCreateReport, projectFolders: DEVICE_PROJECT_FOLDERS_VERSION }
+        : {}),
     };
     this.artifactOffered = hello.sessionArtifacts === DEVICE_SESSION_ARTIFACTS_VERSION;
     await this.refreshProjectsGit();
@@ -3752,6 +3775,10 @@ export class Daemon {
         case "project.create":
           await this.createProject(cmd);
           break;
+        // ADR-0128: a read; it never waits behind a creation or a session.
+        case "folders.list":
+          await this.listFolders(cmd);
+          break;
         case "scratch.create":
         case "scratch.convert":
         case "scratch.delete":
@@ -3893,6 +3920,22 @@ export class Daemon {
     });
   }
 
+  /** ADR-0128: the same local switch as creating projects: with the projects folder off, nothing is listed or chosen. */
+  private async createFromChosenFolder(folder: string, name: string, creationId: string) {
+    if (!this.projectsRoot.ready) throw new ProjectCreateError("root_unavailable");
+    const path = await this.folderChoices.resolve(folder).catch((err: unknown) => {
+      throw new ProjectCreateError(err instanceof FolderChoiceError ? err.code : "folder_unavailable");
+    });
+    return registerChosenFolder(this.registry, path, name, creationId);
+  }
+
+  private async listFolders(cmd: CommandFrame): Promise<void> {
+    const payload = FoldersListPayload.safeParse(cmd.payload);
+    if (!payload.success || !this.projectsRoot.ready) throw new Error(INVALID_PAYLOAD_MESSAGE);
+    const result = await this.folderChoices.list(payload.data.in);
+    this.send({ type: "folders.list.result", requestId: cmd.id, result });
+  }
+
   private async createProject(cmd: CommandFrame): Promise<void> {
     const parsed = ProjectCreatePayload.safeParse(cmd.payload);
     if (!parsed.success) throw new ProjectCreateError("invalid");
@@ -3904,17 +3947,19 @@ export class Daemon {
       if (Date.now() >= deadlineAt) throw new ProjectCreateError("expired");
       if (payload.source.kind === "clone" && !this.gitCloneSupported)
         throw new ProjectCreateError("git_too_old");
-      const realRoot = await this.checkedProjectsRoot();
-      outcome = await createProjectFolder({
-        realRoot,
-        registry: this.registry,
-        payload,
-        creationId: cmd.id,
-        log: this.log,
-        deadlineAt,
-        maxPerTeam: this.projectsLimits.maxPerTeam,
-        cloneMaxBytes: this.projectsLimits.cloneMaxBytes,
-      });
+      if (payload.source.kind === "folder")
+        outcome = await this.createFromChosenFolder(payload.source.folder, payload.name, cmd.id);
+      else
+        outcome = await createProjectFolder({
+          realRoot: await this.checkedProjectsRoot(),
+          registry: this.registry,
+          payload,
+          creationId: cmd.id,
+          log: this.log,
+          deadlineAt,
+          maxPerTeam: this.projectsLimits.maxPerTeam,
+          cloneMaxBytes: this.projectsLimits.cloneMaxBytes,
+        });
     }
     this.send({
       type: "project.create.result",
@@ -3923,6 +3968,8 @@ export class Daemon {
       folder: outcome.folder,
       suffixed: outcome.suffixed,
     });
+    // ADR-0128: the server handles this list after the result, so its answer says whether the creation was accepted.
+    if (payload.source.kind === "folder") await this.syncProjects();
   }
 
   /**
@@ -5389,13 +5436,26 @@ export class Daemon {
         };
       }
       case "listProjects":
-        return this.registry.list();
+        return this.registry.list().filter((p) => !p.unconfirmed);
       case "addProject": {
         if (this.folderService) throw new Error("This device is dedicated to private folders.");
         const project = await this.registry.add(req.path, req.name);
         this.projectRevision++;
         await this.syncProjects();
         return project;
+      }
+      // ADR-0128: the desktop's native picker, on this computer only. The path stays here; the app gets a reference.
+      case "offerFolder": {
+        if (this.folderService) throw new Error("This device is dedicated to private folders.");
+        if (!this.projectsRoot.ready) return { ok: false, reason: "off" };
+        // Fixed reasons in the result: a local control error carries no detail.
+        return this.folderChoices.offer(req.path).then(
+          (offered) => ({ ok: true, ...offered }),
+          (err: unknown) => ({
+            ok: false,
+            reason: err instanceof FolderChoiceError ? err.code : "folder_unavailable",
+          }),
+        );
       }
       case "removeProject": {
         const removed = await this.registry.remove(req.localId);

@@ -83,6 +83,7 @@ import { finishProjectProposal, type ProjectToolService, registerWorkProjectKind
 export type { ProjectToolService } from "./project-kinds";
 
 import type { WorkCardReader } from "../chat";
+import { registerDeviceFolderRoutes } from "./device-folders";
 import { createLaunchCardReader, launchCardEvents } from "./launch-card";
 import { registerProjectRoutes } from "./projects";
 import { createDeviceProjectHandler, registerProjectCreationRoutes } from "./projects-create";
@@ -601,6 +602,7 @@ export function createWorkSessionModule(
       registerCompletedArchive(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       registerScratchExpiry(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));
+      registerDeviceFolderRoutes(app, core, perms, hub);
       registerProjectCreationRoutes(
         app,
         core,

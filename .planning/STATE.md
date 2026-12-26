@@ -169,6 +169,7 @@ Recent decisions affecting current work:
 | 261225-pam | Agents save memory without being asked, by the ocw-memory system skill (ADR-0126) | 2026-12-25 | (local) | [261225-pam-proactive-agent-memory](./quick/261225-pam-proactive-agent-memory/) |
 | 261225-wzp | Work Zone lists and the open session stay on screen while a device or the connection drops | 2026-12-25 | (PR) | [261225-wzp-keep-work-zone-lists-on-screen](./quick/261225-wzp-keep-work-zone-lists-on-screen/) |
 | 261225-shf | Personal projects on my computers (ADR-0106) can be shared with people and teams, one folder at a time (ADR-0127) | 2026-12-25 | (PR) | [261225-shf-share-personal-projects](./quick/261225-shf-share-personal-projects/) |
+| 261225-cef | New project can use a folder I already have, from the desktop picker or by browsing my computer from the web (ADR-0128) | 2026-12-25 | #181 | [261225-cef-choose-existing-folder](./quick/261225-cef-choose-existing-folder/) |
 
 ### Roadmap Evolution
 
