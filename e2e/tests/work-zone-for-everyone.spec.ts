@@ -553,9 +553,9 @@ test("the first session starts by typing, with two files, through four plain chi
   await expect(banner.or(answer).first()).toBeVisible({ timeout: 60_000 });
   if (await banner.isVisible()) await banner.getByTestId("approve-once").click();
   await expect(answer.last()).toContainText("Images: 1 (image/png)", { timeout: 60_000 });
-  await expect(answer.last()).toContainText(`Files: .ocw/uploads/brief.pdf (${PDF.length} bytes)`);
+  await expect(answer.last()).toContainText(`Files: OCW-Uploads/brief.pdf (${PDF.length} bytes)`);
   expect(
-    existsSync(join(e.realRoot, teamFolder, `${SLUG}-2`, ".ocw", "uploads", "brief.pdf")),
+    existsSync(join(e.realRoot, teamFolder, `${SLUG}-2`, "OCW-Uploads", "brief.pdf")),
     "the PDF is in the new folder's working tree",
   ).toBe(true);
   await expectNoPaths(page, captured, roots(), "session page");
