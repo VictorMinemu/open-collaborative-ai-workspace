@@ -206,6 +206,29 @@ describe("deleting a team project", () => {
     await ok(victor.request("DELETE", `/api/v1/work-projects/${project}`));
   });
 
+  it("nor while someone's session the caller can't see is open in it", async () => {
+    const folder = idOf(await sync(studio.device, ["hidden", "other"]), "hidden");
+    const project = await teamProject("Hidden", [folder]);
+    await grantWorkHost(stack, victor, {
+      deviceId: studio.deviceId,
+      projectId: folder,
+      runtime: "claude-code",
+      maxMode: "default",
+    });
+    const session = await startSession(victor, studio.device, folder, { title: "Theirs" });
+    // Bound to a private MCP audience without Víctor: not even the computer's owner reads it.
+    await su.query(
+      "update app.work_sessions set created_by = $2, mcp_bound = true, status = 'running' where id = $1",
+      [session, miaId],
+    );
+    await fails(victor.request("GET", `/api/v1/work-sessions/${session}`), 404);
+    expect(await fails(victor.request("DELETE", `/api/v1/work-projects/${project}`), 409)).toBe(
+      "folder_busy",
+    );
+    expect(await row(folder)).toEqual({ removed_at: null, forgotten_at: null });
+    expect(await statusOf(session)).toBe("running");
+  });
+
   it("only whoever may archive it: not a member, not another organization", async () => {
     const project = await teamProject("Kept", []);
     await ok(victor.request("POST", `/api/v1/units/${project}/members`, { userId: miaId }));

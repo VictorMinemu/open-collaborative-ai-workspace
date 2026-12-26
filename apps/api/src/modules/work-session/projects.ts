@@ -95,7 +95,7 @@ async function requireLink(tx: Tx, unitId: string, projectId: string) {
  * Non-archived sessions on a repository, whatever the caller can see (UI-SPEC U-7): a definer count, a number only
  * (P-10).
  */
-async function repoSessionCount(tx: Tx, projectId: string): Promise<number> {
+export async function repoSessionCount(tx: Tx, projectId: string): Promise<number> {
   const res = await tx.execute(sql`select app.work_project_repo_session_count(${projectId}::uuid) as n`);
   return Number((res.rows[0] as { n: number | string }).n);
 }

@@ -29,7 +29,8 @@ project".
 5. **Only the caller's own folders leave OCW.** When a team project is deleted, a folder on someone else's computer is
    only unlinked. Taking it out of OCW is its owner's decision.
 6. **Not while a session works.** A session that is starting, running or waiting for an approval in one of those folders
-   answers 409 `folder_busy`, and nothing changes.
+   answers 409 `folder_busy`, and nothing changes. The same goes for any open session the caller can't see, which is
+   counted without naming it.
 7. **The server remembers what was removed.** `projects.forgotten_at` is set once and never cleared. A sync never revives
    such a row, and its ack names it in `forget`, so the computer drops it from its list. The computer is told at once, or
    on its next sync when it was away. The same folder added again gets a new id and is a new project.

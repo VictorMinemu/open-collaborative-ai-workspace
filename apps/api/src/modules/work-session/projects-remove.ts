@@ -9,7 +9,7 @@ import type { ApprovalService } from "../approval";
 import { deviceFacts, endFolderSharing, loadDeviceAccess } from "../device";
 import { deleteUnit, lockUnits, orgTopic, type PermissionService, requireUnit } from "../organization";
 import { archiveWorkSession, type WorkSessionControllerDeps } from "./controller";
-import { projectFor, unlinkRepo } from "./projects";
+import { projectFor, repoSessionCount, unlinkRepo } from "./projects";
 
 /**
  * Deleting a project (ADR-0132). OCW forgets it: the team project's unit goes, its folders are unlinked, and the ones on
@@ -25,6 +25,19 @@ const WORKING: readonly WorkSessionStatus[] = ["provisioning", "running", "waiti
 const busy = (name: string) =>
   conflict(`A session is working in ${name}. Stop it first, then try again.`, "folder_busy");
 
+/** What is left after archiving is a session the caller can't see, or one that has just started. */
+const stillOpen = (name: string) =>
+  conflict(
+    `Someone's session is still open in ${name}. Ask them to archive it, then try again.`,
+    "folder_busy",
+  );
+
+/** Everyone who read a session through this folder is judged again once it is committed. */
+function recheckAccess(tx: Tx, deps: WorkSessionControllerDeps, deviceId: string): void {
+  const { organizationId, afterCommit } = tenantOf(tx);
+  afterCommit(() => deps.svc.onAccessChanged({ deviceId, organizationId }, "access_changed"));
+}
+
 /**
  * Takes a folder out of OCW: its sessions are archived (their history stays), its sharing ends and its device is told to
  * forget it now, or when it is back (`forgotten_at`).
@@ -35,25 +48,24 @@ async function removeFolder(
   deps: WorkSessionControllerDeps,
   { p, d }: FolderRow,
 ): Promise<void> {
-  const { svc, startDeps } = deps;
-  const open = () =>
-    tx
-      .select()
-      .from(workSessions)
-      .where(and(eq(workSessions.projectId, p.id), ne(workSessions.status, "archived")))
-      .orderBy(asc(workSessions.id));
-  const sessions = await open().for("update");
+  const sessions = await tx
+    .select()
+    .from(workSessions)
+    .where(and(eq(workSessions.projectId, p.id), ne(workSessions.status, "archived")))
+    .orderBy(asc(workSessions.id))
+    .for("update");
   if (sessions.some((s) => WORKING.includes(s.status))) throw busy(p.name);
   for (const s of sessions) await archiveWorkSession(tx, deps, s);
   await tx
     .update(projects)
     .set({ removedAt: sql`coalesce(${projects.removedAt}, now())`, forgottenAt: sql`now()` })
     .where(eq(projects.id, p.id));
-  // A start holds the folder's row until it commits, so one that won the race is visible only now.
-  if ((await open().limit(1)).length > 0) throw busy(p.name);
+  // Counted whatever the caller can see: the audience rules hide some sessions from the computer's owner too. Also a
+  // start that won the race for the folder's row, which is visible only now.
+  if ((await repoSessionCount(tx, p.id)) > 0) throw stillOpen(p.name);
   const { organizationId, afterCommit } = tenantOf(tx);
-  if (await endFolderSharing(tx, core, { projectId: p.id, deviceId: d.id }, "removed"))
-    afterCommit(() => svc.onAccessChanged({ deviceId: d.id, organizationId }, "access_changed"));
+  await endFolderSharing(tx, core, { projectId: p.id, deviceId: d.id }, "removed");
+  recheckAccess(tx, deps, d.id);
   await core.audit.record(tx, {
     action: "project.removed",
     resourceType: "project",
@@ -65,7 +77,7 @@ async function removeFolder(
     deviceId: d.id,
     count: 1,
   });
-  afterCommit(() => startDeps.hub.forgetProjects(d.id, [p.localId]));
+  afterCommit(() => deps.startDeps.hub.forgetProjects(d.id, [p.localId]));
 }
 
 export function registerProjectRemovalRoutes(
@@ -105,6 +117,7 @@ export function registerProjectRemovalRoutes(
           await unlinkRepo(tx, core, unit.id, { projectId: folder.p.id, deviceId: folder.d.id });
           if (folder.d.ownerUserId === userId && !folder.d.revokedAt)
             await removeFolder(tx, core, controller, folder);
+          else recheckAccess(tx, controller, folder.d.id);
         }
         await deleteUnit(core, tx, approvals, await requireUnit(tx, unit.id));
         return { ok: true as const };
