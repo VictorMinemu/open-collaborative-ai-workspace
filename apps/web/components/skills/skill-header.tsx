@@ -67,7 +67,7 @@ export function SkillPartOf({ packs }: { packs: ReadonlyArray<{ id: string; titl
           {i > 0 ? ", " : null}
           <Link
             href={`/skills/packs/${encodeURIComponent(p.id)}`}
-            className="text-foreground underline decoration-foreground/40 underline-offset-2 hover:decoration-foreground max-lg:inline-block max-lg:py-3"
+            className="text-foreground underline decoration-foreground/40 underline-offset-2 hover:decoration-foreground max-lg:inline-block max-lg:py-3.5"
           >
             {p.title}
           </Link>

@@ -304,3 +304,15 @@ export function canaryToken(name: string): string {
   const digest = createHash("sha256").update(`0727:${name}`, "utf8").digest("hex").slice(0, 12);
   return `ocw-canary-${name}-${digest}`;
 }
+
+/**
+ * Phase 07.45 (D-10, D-30): materializes the build's built-in catalog (skills and packs) into the caller's organization
+ * now, through the test-only `POST /api/v1/test/skills/catalog-sync` (mounted only with `OCW_TEST_ROUTES=on`), so a spec
+ * sees the catalog without waiting for the job. Answers whether anything changed; a repeated call changes nothing.
+ */
+export async function syncCatalog(api: APIRequestContext): Promise<{ changed: boolean }> {
+  const res = await api.post("/api/v1/test/skills/catalog-sync", { data: {} });
+  const body = await okJson<{ changed?: unknown }>(res, "sync the built-in catalog");
+  expect(typeof body.changed, "catalog-sync answers { changed }").toBe("boolean");
+  return { changed: body.changed === true };
+}
