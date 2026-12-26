@@ -2,8 +2,14 @@ import type { AgentCard, AgentCardApprovalLink, AgentCardResearch, AgentCardTask
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn } from "./agent-card";
+import {
+  SkillSuggestionBody,
+  skillSuggestionErrorText,
+  skillSuggestionPillOf,
+} from "./skill-suggestion-body";
 import { researchStopMutation, TaskStopButton } from "./task-card";
 
 /**
@@ -1864,6 +1870,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
         "mini_app_draft",
         "profile",
         "skill_draft",
+        "skill_suggestion",
       ]);
     });
 
@@ -2201,5 +2208,162 @@ describe("private mail approval", () => {
       render(toolCard({ fields, platformOwned: false }), "", viewer),
     ])
       expect(out).not.toContain('data-testid="edit-mail"');
+  });
+});
+
+describe("AgentCardView: the skill suggestion card (07.45 D-25)", () => {
+  const ANA = "01a11635-d6e7-7c87-9f17-b6b1dc048c01";
+  const MIA = "01a11635-d6e7-7c87-9f17-b6b1dc048c02";
+  const SKILL = "01a11635-d6e7-7c87-9f17-b6b1dc048c03";
+  const OTHER = "01a11635-d6e7-7c87-9f17-b6b1dc048c04";
+  const NOVA = { id: "01a11635-d6e7-7c87-9f17-b6b1dc048c05", name: "Nova" };
+  type View = NonNullable<AgentCard["skillSuggestion"]>;
+  type Item = View["items"][number];
+  const skillItem = (over: Partial<Item> = {}): Item =>
+    ({
+      itemKey: `s:${SKILL}`,
+      kind: "skill",
+      title: "Press release",
+      description: "Write a press release.",
+      reason: "You asked for a launch announcement.",
+      state: "installable",
+      skillId: SKILL,
+      ...over,
+    }) as Item;
+  const packItem = (over: Partial<Item> = {}): Item =>
+    ({
+      itemKey: "p:everyday-work",
+      kind: "pack",
+      title: "Everyday work",
+      description: "Meetings, email and planning.",
+      reason: "Useful for everyone.",
+      state: "installable",
+      packId: "everyday-work",
+      skillCount: 6,
+      ...over,
+    }) as Item;
+  const otherItem = (over: Partial<Item> = {}): Item =>
+    skillItem({ itemKey: `s:${OTHER}`, skillId: OTHER, title: "Weekly numbers", ...over } as Partial<Item>);
+  const view = (items: Item[], viewerIsAsker = true): View => ({ askerId: ANA, items, viewerIsAsker });
+  const card = (v: View | undefined): AgentCard => ({
+    kind: "skill_suggestion",
+    title: "Skills that could help",
+    fields: [{ label: "suggestion", value: "{}" }],
+    status: "info",
+    statusLabel: "Suggested",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-25T09:00:00.000Z",
+    following: false,
+    viewerCan: [],
+    platformOwned: true,
+    ...(v === undefined ? {} : { skillSuggestion: v }),
+  });
+  const SUMMARY = "Here are skills that could help with this. Install them or choose Not now.";
+
+  it("the asker sees each item with its reason and Install, Install pack and Not now", () => {
+    const html = render(card(view([skillItem(), packItem(), otherItem()])), SUMMARY, {
+      me: ANA,
+      author: NOVA,
+    });
+    expect(html).toContain('data-kind="skill_suggestion"');
+    expect(textOf(html, "agent-card-kind")).toBe("Skills");
+    expect(html).toContain('data-testid="skill-suggestion"');
+    expect(html).toContain('aria-label="Status: Suggested"');
+    expect(html).not.toContain("agent-card-fields");
+    expect(html).toContain("Press release");
+    expect(html).toContain("You asked for a launch announcement.");
+    expect(html).toContain("Pack · 6 skills");
+    expect(buttons(html)).toEqual(["Install", "Not now", "Install pack", "Not now", "Install", "Not now"]);
+  });
+
+  it("a decided item shows Installed with a link to its page, or Dismissed, and offers no action", () => {
+    const html = render(
+      card(
+        view([
+          skillItem({ state: "installed" }),
+          packItem({ state: "installed" }),
+          otherItem({ state: "dismissed" }),
+        ]),
+      ),
+      SUMMARY,
+      { me: ANA, author: NOVA },
+    );
+    expect(buttons(html)).toEqual([]);
+    expect(html).toContain("Installed");
+    expect(html).toContain("Dismissed");
+    expect(hrefs(html)).toEqual(expect.arrayContaining([`/skills/${SKILL}`, "/skills/packs/everyday-work"]));
+    expect(html).not.toContain(`/skills/${OTHER}`);
+    expect(html).toContain('aria-label="Status: Done"');
+  });
+
+  it("another reader sees the items without buttons; a gone item reads No longer available", () => {
+    const html = render(card(view([skillItem(), packItem({ state: "gone" })], false)), SUMMARY, {
+      me: MIA,
+      author: NOVA,
+    });
+    expect(buttons(html)).toEqual([]);
+    expect(html).toContain("Press release");
+    expect(html).toContain("No longer available");
+    expect(html).toContain("Only the person who asked can install these from here.");
+    const gone = render(card(view([skillItem({ state: "gone" })])), SUMMARY, { me: ANA, author: NOVA });
+    expect(buttons(gone)).toEqual([]);
+    expect(gone).toContain("No longer available");
+  });
+
+  it("without its view the card stays the generic frame with the stored summary", () => {
+    const html = render(card(undefined), SUMMARY, { me: ANA, author: NOVA });
+    expect(html).not.toContain('data-testid="skill-suggestion"');
+  });
+
+  it("a refusal shows its fixed sentence under the item", () => {
+    const html = renderToStaticMarkup(
+      <SkillSuggestionBody
+        view={view([skillItem(), packItem()])}
+        busyKey={null}
+        error={{ itemKey: "p:everyday-work", text: "This suggestion is out of date." }}
+        onDecide={() => {}}
+      />,
+    );
+    expect(textOf(html, "skill-suggestion-error")).toBe("This suggestion is out of date.");
+    expect(html.indexOf("skill-suggestion-error")).toBeGreaterThan(html.indexOf("Everyday work"));
+  });
+
+  it("refusal sentences: out of date, the cap with free slots, offline", () => {
+    expect(skillSuggestionErrorText(new ApiRequestError(409, "card_not_decidable", "x"))).toBe(
+      "This suggestion is out of date.",
+    );
+    expect(
+      skillSuggestionErrorText(
+        new ApiRequestError(409, "skill_install_cap", "x", { freeSlots: 2, needed: 6 }),
+      ),
+    ).toBe("This pack needs 6 free slots and you have 2. Uninstall some skills first.");
+    expect(
+      skillSuggestionErrorText(
+        new ApiRequestError(409, "skill_install_cap", "x", { freeSlots: 0, needed: 1 }),
+      ),
+    ).toBe("You've installed 50 skills. Uninstall one to install another.");
+    expect(skillSuggestionErrorText(new ApiRequestError(0, "network", "x"))).toBe(
+      "You're offline. Try again when you're back online.",
+    );
+  });
+
+  it("the pill: Suggested while anything is installable, Done when nothing is", () => {
+    expect(skillSuggestionPillOf(view([skillItem(), packItem({ state: "installed" })]))).toEqual({
+      status: "info",
+      label: "Suggested",
+    });
+    expect(
+      skillSuggestionPillOf(view([skillItem({ state: "dismissed" }), packItem({ state: "gone" })])),
+    ).toEqual({
+      status: "succeeded",
+      label: "Done",
+    });
+    // Another reader's pill does not depend on what she has installed.
+    expect(skillSuggestionPillOf(view([skillItem({ state: "installed" })], false))).toEqual({
+      status: "info",
+      label: "Suggested",
+    });
   });
 });
