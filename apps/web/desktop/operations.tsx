@@ -12,6 +12,9 @@ const BuiltinSkillContainer = lazy(() =>
 const SkillPageContainer = lazy(() =>
   import("@/components/skills/skills-containers").then((m) => ({ default: m.SkillPageContainer })),
 );
+const PackPageContainer = lazy(() =>
+  import("@/components/skills/pack-page").then((m) => ({ default: m.PackPageContainer })),
+);
 
 import { useHrAccess } from "@/lib/hr-queries";
 import type { LocalRoute } from "./router";
@@ -192,6 +195,12 @@ function Operations({ route }: { route: LocalRoute }) {
         return (
           <ModuleGate module="skills">
             <BuiltinSkillContainer key={params.name} name={params.name} />
+          </ModuleGate>
+        );
+      if (params.packId)
+        return (
+          <ModuleGate module="skills">
+            <PackPageContainer key={params.packId} packId={params.packId} />
           </ModuleGate>
         );
       return <Skills />;

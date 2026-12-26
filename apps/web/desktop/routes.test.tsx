@@ -25,6 +25,7 @@ function example(pattern: string) {
   return pattern
     .replace(/\/\[\[\.\.\.\w+\]\]/g, "")
     .replace("[name]", "about-ocw")
+    .replace("[packId]", "everyday-work")
     .replace(/\[\w+\]/g, id);
 }
 
@@ -56,6 +57,7 @@ describe("installed workspace page inventory", () => {
     expect(localRoute(`/memory/proposals/${id}`)?.params.id).toBe(id);
     expect(localRoute(`/memory/${id}/Notes/Team%20plans.md`)?.segments).toEqual(["Notes", "Team plans.md"]);
     expect(localRoute(`/login?next=${encodeURIComponent("/settings/profile")}`)?.kind).toBe("login");
+    expect(localRoute("/skills/packs/everyday-work")?.params.packId).toBe("everyday-work");
     for (const path of [
       `/memory/${id}/%2E%2E`,
       `/memory/${id}/%252e`,
@@ -70,6 +72,8 @@ describe("installed workspace page inventory", () => {
       "/api/v1/me",
       `/mini-apps/${id}/frame`,
       "/agent/quick",
+      "/skills/packs/Everyday_Work",
+      "/skills/packs/-everyday",
       "https://outside.invalid/",
     ])
       expect(localRoute(path), path).toBeNull();

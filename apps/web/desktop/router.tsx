@@ -94,6 +94,7 @@ export const installedPages = {
   "/skills/builtin/[name]": "skills",
   "/skills/import": "skills",
   "/skills/new": "skills",
+  "/skills/packs/[packId]": "skills",
   "/teams": "teams",
   "/teams/[unitId]": "teams",
   "/work-zone": "work-home",
@@ -145,7 +146,9 @@ function matchPage(pattern: Page, parts: string[]) {
       if (key !== value) return null;
       continue;
     }
-    if (!value || !(key === "[name]" ? /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) : validId(value))) return null;
+    // A built-in skill's name and a pack id (07.45) are slugs; every other parameter is an id.
+    const slug = key === "[name]" || key === "[packId]";
+    if (!value || !(slug ? /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) : validId(value))) return null;
     params[key.slice(1, -1)] = value;
   }
   return parts.length === expected.length ? { pattern, params } : null;
