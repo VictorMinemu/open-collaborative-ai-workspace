@@ -43,8 +43,8 @@ a phone or another computer. No absolute path may leave the device (principle 7)
     with its privacy or its team. The device clears the mark when `projects.ack` names the folder. A creation that failed
     shares nothing, and the folder can be chosen again.
 12. **A name that reads as a path is refused** (a `/` or `\`, or a leading `~` or `file:`), on the form and in the API.
-13. **Reading the folder runs nothing from it.** The Git status is read with `core.fsmonitor` off, because a repository's own
-    settings can name a program there.
+13. **Adding the folder runs nothing from it.** OCW reads its branch and remote and never its Git status, because a
+    repository's own settings can name programs that a status runs (`core.fsmonitor`, filters).
 
 ## Consequences
 

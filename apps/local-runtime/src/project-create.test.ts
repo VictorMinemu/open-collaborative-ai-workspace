@@ -442,15 +442,26 @@ describe("registerChosenFolder: a folder that already exists (ADR-0128)", () => 
     expect(registry.list()).toEqual([]);
   });
 
-  it("never runs a program the repository's own settings name", async () => {
-    const mine = tempDir("ocw-pcmine-");
-    const ran = join(tempDir("ocw-pcran-"), "ran");
-    const hook = join(mine, "hook.sh");
-    writeFileSync(hook, `#!/bin/sh\ntouch "${ran}"\n`);
-    chmodSync(hook, 0o755);
-    gitOut(mine, ["init", "-q"]);
-    gitOut(mine, ["config", "core.fsmonitor", hook]);
-    await registerChosenFolder(registry, mine, "Garden", randomUUID());
-    expect(existsSync(ran)).toBe(false);
-  });
+  it.each(["core.fsmonitor", "filter.trap.clean"])(
+    "never runs the program a repository names in %s",
+    async (key) => {
+      const mine = tempDir("ocw-pcmine-");
+      const ran = join(tempDir("ocw-pcran-"), "ran");
+      const hook = join(mine, "hook.sh");
+      gitOut(mine, ["init", "-q"]);
+      writeFileSync(join(mine, "a.txt"), "one\n");
+      gitOut(mine, ["add", "a.txt"]);
+      writeFileSync(hook, `#!/bin/sh\ntouch "${ran}"\ncat\n`);
+      chmodSync(hook, 0o755);
+      writeFileSync(join(mine, ".gitattributes"), "*.txt filter=trap\n");
+      gitOut(mine, ["config", key, hook]);
+      // Same size, other content: a status has to read the file through its filter.
+      writeFileSync(join(mine, "a.txt"), "two\n");
+      await registerChosenFolder(registry, mine, "Garden", randomUUID());
+      expect(existsSync(ran)).toBe(false);
+      // The trap works: Git's own status does run it.
+      gitOut(mine, ["status", "--porcelain"]);
+      expect(existsSync(ran)).toBe(true);
+    },
+  );
 });
