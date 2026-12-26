@@ -44,6 +44,7 @@ let olga: TestClient;
 let olgaId: string;
 let device: FakeDevice;
 let deviceId: string;
+let deviceToken: string;
 let atlasRepo: string;
 let notesRepo: string;
 let atlasUnit: string;
@@ -118,6 +119,7 @@ beforeAll(async () => {
 
   const paired = await pairDevice(stack, pia, "Pia's Mac");
   deviceId = paired.deviceId;
+  deviceToken = paired.token;
   device = await FakeDevice.connect(stack.baseUrl, paired.token);
   device.send({
     type: "projects.sync",
@@ -269,6 +271,37 @@ describe("the grant's settle follows the frame's author (07.13.1.1.2 D-06)", () 
     // The rename keeps its own decision (nobody typed the title); settle follows Olga's grain.
     expect(grantOf(hers)).toMatchObject({ rename: true, settle: false });
     expect(await storedPayload(hers.id)).not.toHaveProperty("sessionTools");
+    await finish(id, hers);
+  });
+});
+
+describe("the owner's own agent setup (ADR-0135)", () => {
+  it("is offered on the owner's start and prompts only, never stored, and never to an older daemon", async () => {
+    // The daemon connected so far announced nothing.
+    const old = await start(atlasRepo, { title: "Before" });
+    expect(old.start.payload).not.toHaveProperty("personalSetup");
+    const plain = await prompt(old.id);
+    expect(plain.payload).not.toHaveProperty("personalSetup");
+    await finish(old.id, plain);
+
+    const token = deviceToken;
+    device.close();
+    device = await FakeDevice.connect(stack.baseUrl, token, undefined, { personalSetup: 1 });
+    device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG]);
+    const { id, start: started } = await start(atlasRepo, { title: "After" });
+    expect(started.payload.personalSetup).toBe(true);
+    expect(await storedPayload(started.id)).not.toHaveProperty("personalSetup");
+    const own = await prompt(id);
+    expect(own.payload.personalSetup).toBe(true);
+    expect(await storedPayload(own.id)).not.toHaveProperty("personalSetup");
+    await finish(id, own);
+
+    // Olga may prompt this session on Pia's Mac, but never with Pia's setup.
+    const res = await olga.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "from Olga" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const hers = (await device.command("prompt", id)) as Cmd;
+    expect(hers.payload.promptId).toBe(res.body!.id);
+    expect(hers.payload).not.toHaveProperty("personalSetup");
     await finish(id, hers);
   });
 });

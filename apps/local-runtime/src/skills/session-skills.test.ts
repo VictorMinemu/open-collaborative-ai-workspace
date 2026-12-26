@@ -264,6 +264,7 @@ class SkillsRuntime implements AgentRuntime {
   readonly inEffect = new Map<string, SessionSkillsDelivery | null>();
   /** Order of what reached the runtime (`prompt:<id>`, `turn-end:<id>`, `skills:<names|none>`). */
   readonly calls: string[] = [];
+  readonly prompts: PromptPayload[] = [];
   /** While set, `prompt()` holds the turn open until it resolves. */
   promptHold: Promise<void> | null = null;
   private running = new Set<string>();
@@ -282,6 +283,7 @@ class SkillsRuntime implements AgentRuntime {
   /** Like the adapters: the turn is dispatched and runs on; `prompt()` returns once it started. */
   async prompt(sessionId: string, p: PromptPayload): Promise<void> {
     this.calls.push(`prompt:${p.promptId}`);
+    this.prompts.push(p);
     const sink = this.sinks.get(sessionId);
     this.running.add(sessionId);
     sink?.({ type: "prompt.started", promptId: p.promptId });
@@ -479,6 +481,34 @@ describe("07.27 skills at session start (D-23, D-34)", () => {
     const hello = await api.frame("hello");
     expect(hello.skills).toBe(DEVICE_SKILLS_VERSION);
     expect(DEVICE_SKILLS_VERSION).toBe(1);
+  });
+
+  it("ADR-0135: hello announces the owner's setup, and each start and prompt says whether it applies", async () => {
+    expect((await api.frame("hello")).personalSetup).toBe(1);
+    const mine = randomUUID();
+    api.send({
+      id: randomUUID(),
+      kind: "session.start",
+      sessionId: mine,
+      payload: { projectLocalId: localId, permissionMode: "default", personalSetup: true },
+    });
+    await api.waitUntil(() => runtime.started.length === 1);
+    expect(runtime.started[0]?.personalSetup).toBe(true);
+    const send = (promptId: string, more: object) =>
+      api.send({
+        id: randomUUID(),
+        kind: "prompt",
+        sessionId: mine,
+        payload: { promptId, text: "go", ...more },
+      });
+    send("p1", { personalSetup: true });
+    await api.waitUntil(() => runtime.calls.includes("turn-end:p1"));
+    send("p2", {});
+    await api.waitUntil(() => runtime.calls.includes("turn-end:p2"));
+    expect(runtime.prompts.map((p) => [p.promptId, p.personalSetup])).toEqual([
+      ["p1", true],
+      ["p2", undefined],
+    ]);
   });
 
   it("a start with skills ensures the bundle before the runtime starts", async () => {

@@ -243,6 +243,8 @@ export const DEVICE_PROMPT_FILES_VERSION = 1;
  * daemon gets no `skills` field and its sessions run without skills.
  */
 export const DEVICE_SKILLS_VERSION = 1;
+/** ADR-0135: the daemon loads the device owner's own agent setup in the turns that person writes. */
+export const DEVICE_PERSONAL_SETUP_VERSION = 1;
 
 /**
  * Phase 07.27 (D-23): the `conflict(message, code)` code and its fixed sentence the API answers a Work Zone prompt with
@@ -713,6 +715,8 @@ export const HelloFrame = z.object({
    * Optional so every older hello still parses (absent = the API never sends that device a `skills` field).
    */
   skills: z.number().int().min(1).optional(),
+  /** ADR-0135: `DEVICE_PERSONAL_SETUP_VERSION` or later. Absent = the API never sends `personalSetup`. */
+  personalSetup: z.number().int().min(1).optional().catch(undefined),
   /**
    * 07.18.1 (D-02, ADR-0057): `DEVICE_MODEL_PROXY_VERSION` when the daemon can run a session through the API's model
    * proxy. Optional so every 07.18 hello still parses (absent = the API never sends that device a `proxy` account or an
@@ -1654,6 +1658,12 @@ export const SessionStartPayload = z.object({
    * `skills`; the device answers `session.skills.applied`.
    */
   skills: SessionSkillsField.optional(),
+  /**
+   * ADR-0135: the session's creator owns this device, so its first turn may use their own
+   * Claude Code setup there (never its saved approvals). Added to the sent copy only, for a device whose hello carried
+   * `personalSetup`. Absent = the project's settings alone.
+   */
+  personalSetup: z.literal(true).optional(),
 });
 export type SessionStartPayload = z.infer<typeof SessionStartPayload>;
 
@@ -1768,6 +1778,12 @@ export const PromptPayload = z.object({
    * device whose hello carried `connectorBridge`. Absent or unreadable = none.
    */
   connectors: ConnectorBridgeGrantField,
+  /**
+   * ADR-0135: this prompt's author owns the device, so the turn may use their own
+   * Claude Code setup there (never its saved approvals). Added to the sent copy only, for a device whose hello carried
+   * `personalSetup`. Absent = the project's settings alone.
+   */
+  personalSetup: z.literal(true).optional(),
 });
 export type PromptPayload = z.infer<typeof PromptPayload>;
 

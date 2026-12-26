@@ -354,6 +354,8 @@ export class FakeDevice {
       browserPages?: Array<{ sessionId: string; signedIn: boolean }>;
       /** ADR-0045: the daemon copies prompt files into the tree (`hello.promptFiles`); sent only when given. */
       promptFiles?: 1;
+      /** ADR-0135: the daemon loads its owner's own agent setup (`hello.personalSetup`); sent only when given. */
+      personalSetup?: 1;
       /** 07.22 (R1): the daemon creates project folders (`hello.projectCreate`); sent only when given. */
       scratch?: boolean;
       projectCreate?: { version: 1; root: boolean; clone: boolean };
@@ -418,6 +420,7 @@ export class FakeDevice {
       ...(opts.browser ? { browser: opts.browser } : {}),
       ...(opts.browserPages ? { browserPages: opts.browserPages } : {}),
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),
+      ...(opts.personalSetup !== undefined ? { personalSetup: opts.personalSetup } : {}),
       ...(opts.scratch ? { scratch: true } : {}),
       ...(opts.projectCreate ? { projectCreate: opts.projectCreate } : {}),
       ...(opts.projectFolders ? { projectFolders: opts.projectFolders } : {}),

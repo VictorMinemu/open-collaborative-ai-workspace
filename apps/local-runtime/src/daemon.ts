@@ -70,6 +70,7 @@ import {
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   DEVICE_LINK_PROTOCOL_VERSION,
   DEVICE_MODEL_PROXY_VERSION,
+  DEVICE_PERSONAL_SETUP_VERSION,
   DEVICE_PROJECT_CREATE_VERSION,
   DEVICE_PROJECT_FOLDERS_VERSION,
   DEVICE_PROMPT_FILE_REFS_VERSION,
@@ -2541,6 +2542,8 @@ export class Daemon {
       promptFiles: DEVICE_PROMPT_FILES_VERSION,
       // 07.27 (D-23, D-58): this daemon loads a session's workspace skills bundle (start and configure).
       skills: DEVICE_SKILLS_VERSION,
+      // ADR-0135: this daemon can load the owner's own Claude Code setup in the turns they write.
+      personalSetup: DEVICE_PERSONAL_SETUP_VERSION,
       // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
       ...(!this.folderService
         ? { projectCreate: this.projectCreateReport, projectFolders: DEVICE_PROJECT_FOLDERS_VERSION }
@@ -4799,6 +4802,7 @@ export class Daemon {
             cwd,
             permissionMode: payload.permissionMode,
             ...(skills ? { skills: skills.delivery } : {}),
+            ...(payload.personalSetup ? { personalSetup: true } : {}),
             ...(account ? { account } : {}),
             onAccountSignal: (signal) => {
               if (this.sessions.get(cmd.sessionId) === active && !active.retiring)

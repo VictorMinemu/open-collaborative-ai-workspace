@@ -284,6 +284,11 @@ export interface StartSessionOptions {
    * `skill_read` (07.27-SPIKES.md, answer (b)). Absent = no skills: the launch is exactly as before 07.27.
    */
   skills?: SessionSkillsDelivery;
+  /**
+   * ADR-0135: the device's owner writes the first turn, so it may use their own agent setup on this computer. Each
+   * prompt says it again. Claude Code only: Codex always reads its own home.
+   */
+  personalSetup?: boolean;
 }
 
 /**
