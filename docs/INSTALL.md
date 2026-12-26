@@ -433,13 +433,21 @@ recent history kept, a fresh session when a summary fails) is set in Settings â€
 
 ## Keep Claude Code and Codex up to date on devices
 
-The Local Runtime on each device (desktop app or headless daemon) keeps the Claude Code and Codex CLIs it drives up to
-date by itself. It never cuts a running turn: it updates a CLI when that CLI has no turn running on the device, and
+The Local Runtime on each device (desktop app or headless daemon) installs the Claude Code and Codex CLIs it drives,
+and keeps them up to date by itself. It never cuts a running turn: it updates a CLI when that CLI has no turn running on the device, and
 new turns wait a few minutes at most (ADR-0032). This matters most on a shared server where several members run
 sessions and nobody watches the machine.
 
-**Install the CLIs so the daemon can update them.** Install them as the same OS user that runs the daemon, in that
-user's home:
+**Nobody has to install the CLIs first.** Once a device is paired and its organization's policy arrives, the runtime
+installs whichever of the two is missing with the vendor's official installer, in the home of the user that runs it,
+without `sudo` (ADR-0134). Each one is a download of up to 200 MB. If it fails, for example without network, it tries
+again after 10 minutes and then less often. At *Notify only* the owner or an admin presses **Install** in Settings â€º
+Devices. At *Off*, with `DISABLE_UPDATES` set (Claude Code), or when `runtime.json` names the path of a CLI, the
+runtime installs nothing. On Linux the installers need `bash`, `tar`, and `curl` or `wget`. Sessions served by the
+organization's account pool need no sign-in on the device. Without the pool, each person signs in to each CLI once.
+
+A CLI that is already there is left as it is. The runtime can update these installs, when they belong to the OS user
+that runs it:
 
 - Claude Code with Anthropic's native installer (`curl -fsSL https://claude.ai/install.sh | bash`): it lives in
   `~/.local/bin` and `~/.local/share/claude`, and the daemon updates it with `claude update`.
@@ -456,8 +464,8 @@ never uses `sudo`. pnpm, bun, yarn, Volta, mise and asdf installs are shown with
 
 | Level | What the device does |
 |---|---|
-| Automatic (default) | Checks at start and every 6 hours, and installs a newer version when the CLI is idle |
-| Notify only | Checks and shows "{version} available"; installs only when the owner or an admin presses Update now |
+| Automatic (default) | Installs a missing CLI. Checks at start and every 6 hours, and installs a newer version when the CLI is idle |
+| Notify only | Checks and shows "{version} available"; installs only when the owner or an admin presses Install or Update now |
 | Off | Never asks for the latest version and never installs |
 
 A device can only lower that level:
@@ -466,7 +474,7 @@ A device can only lower that level:
 ocw-runtime updates notify          # or automatic | off; written to runtime.json, applied at once
 ocw-runtime updates status          # what the daemon sees: versions, install method, level
 ocw-runtime updates check           # check now
-ocw-runtime updates now claude-code # update one CLI now (waits for its running turns to end)
+ocw-runtime updates now claude-code # install or update one CLI now (waits for its running turns to end)
 ```
 
 `OCW_RUNTIME_UPDATES=automatic|notify|off` in the daemon's environment wins over `runtime.json`. The desktop app has

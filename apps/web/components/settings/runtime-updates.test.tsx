@@ -22,6 +22,7 @@ import {
   runtimeUpdateStatus,
   SELF_NOT_BACK_AFTER_MS,
   selfTrackInterval,
+  updateNowBlock,
 } from "./runtime-updates";
 import { RuntimeUpdatesField } from "./work-zone-policy-settings";
 
@@ -147,11 +148,43 @@ describe("runtimeUpdateStatus", () => {
       "Not installed",
       "outline",
     ],
+    [
+      "being installed",
+      { method: "not_installed", installedVersion: null, reason: "not_installed", state: "running" },
+      "Installing…",
+      "outline",
+    ],
   ])("%s → %s", (_name, over, label, tone) => {
     const pill = runtimeUpdateStatus(status(over), NOW);
     expect(pill.label).toBe(label);
     expect(pill.tone).toBe(tone);
-    expect(pill.busy).toBe(label === "Updating…");
+    expect(pill.busy).toBe(label === "Updating…" || label === "Installing…");
+  });
+
+  it("a missing agent reads as an install, never an update (ADR-0134)", () => {
+    const missing = {
+      method: "not_installed",
+      reason: "not_installed",
+      installedVersion: null,
+      advisory: "unknown",
+      location: null,
+      updateCommand: null,
+    } as const;
+    const lastRun = (outcome: "failed" | "succeeded", toVersion: string | null) => ({
+      runId: "01a11635-d6e7-7c87-9f17-0000000000f1",
+      outcome,
+      at: ago(3 * HOUR),
+      fromVersion: null,
+      toVersion,
+    });
+    const failed = status({ ...missing, lastRun: lastRun("failed", null) });
+    expect(runtimeUpdateStatus(failed, NOW)).toMatchObject({ label: "Install failed", tone: "destructive" });
+    expect(lastRunText(failed, NOW)).toBe("Install failed 3 hours ago");
+    expect(lastRunText(status({ lastRun: lastRun("succeeded", "2.1.300") }), NOW)).toBe(
+      "Installed 2.1.300 · 3 hours ago",
+    );
+    expect(updateNowBlock(device(), status(missing))).toBeNull();
+    expect(updateNowBlock(device(), status({ ...missing, state: "running" }))).toBe("It is being installed");
   });
 
   it("says since when an update has been waiting", () => {

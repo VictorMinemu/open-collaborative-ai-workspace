@@ -190,6 +190,7 @@ Recent decisions affecting current work:
 | 261225-nfi | Compact short fields in mail previews and tool cards and show the MCP logo | 2026-12-25 | f6be8477b | [261225-nfi-compact-short-fields-in-chat-widgets](./quick/261225-nfi-compact-short-fields-in-chat-widgets/) |
 | 261226-prd | New project starts as Personal, and a project or personal folder can be deleted and added again (ADR-0132) | 2026-12-26 | #186 | [261226-prd-personal-default-delete-project](./quick/261226-prd-personal-default-delete-project/) |
 | 261226-cgc | Claude Code and Codex start in Git folders on a Mac: the checkout guard accepts root children and children that end at once (ADR-0133) | 2026-12-26 | #188 | [261226-cgc-checkout-guard-child-processes](./quick/261226-cgc-checkout-guard-child-processes/) |
+| 261226-icl | The runtime installs a missing Claude Code or Codex with the official installers and keeps it updated; Claude's macOS bundles recognised again (ADR-0134) | 2026-12-26 | PR to staging | [261226-icl-install-missing-clis](./quick/261226-icl-install-missing-clis/) |
 
 ### Roadmap Evolution
 

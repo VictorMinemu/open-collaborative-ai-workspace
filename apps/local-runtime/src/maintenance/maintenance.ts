@@ -13,6 +13,9 @@
 // PD-19: with `requireScratchHome` (fake-CLI mode and tests) an install whose real path is outside the scratch user
 // home is never run: the run ends `failed` ("refused outside a scratch home").
 //
+// ADR-0134: a CLI that is not on the device at all goes through the same steps (level, lock, gate, audit, snapshot) and
+// is installed with the vendor's own installer (`runInstall`); at `notify` only when somebody asks for it.
+//
 // No host path leaves the device: statuses carry only `publicInstallFields` and are validated with the contract
 // before they are sent; run output is already sanitised by the runner and is scrubbed and cut again here.
 
@@ -47,7 +50,8 @@ import { z } from "zod";
 import { errorMessage, type Logger, silentLogger } from "../logger.js";
 import type { AgentRuntime } from "../runtime.js";
 import type { RuntimeGate } from "./gate.js";
-import { type InstallResolution, resolveInstall } from "./install-method.js";
+import { type InstallResolution, isInstallable, resolveInstall } from "./install-method.js";
+import { type InstallerOptions, runInstall } from "./installer.js";
 import { RegistryClient } from "./registry.js";
 import {
   defaultLockDir,
@@ -74,6 +78,11 @@ export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const UNCHANGED_BACKOFF_MS = 24 * 60 * 60 * 1000;
 /** After a `failed` automatic run the same candidate waits for the next scheduled check. */
 export const FAILED_BACKOFF_MS = CHECK_EVERY_MS;
+/**
+ * ADR-0134: a missing CLI blocks every session, so its install does not wait for the next scheduled check: after a
+ * failure (or without network) it is tried again after this long, twice as long each time, at most a check's interval.
+ */
+export const INSTALL_RETRY_MS = 10 * 60 * 1000;
 /** How often a pending update looks for an idle moment besides the runtime's own activity. */
 export const PENDING_POLL_MS = 5_000;
 /** How often a draining update re-checks that the in-flight turns have finished. */
@@ -180,9 +189,11 @@ export interface RuntimeMaintenanceOptions {
   clearTimer?: (handle: TimerHandle) => void;
   log?: Logger;
   /** Test seams: install resolution, version probe and the runner. */
-  resolve?: (runtime: RuntimeId) => InstallResolution;
+  resolve?: (runtime: RuntimeId, opts?: { canInstall: boolean }) => InstallResolution;
   probe?: (binPath: string) => Promise<string | null>;
   run?: (opts: RunUpdateOptions) => Promise<RunResult>;
+  /** ADR-0134: installs a missing CLI. In scratch mode there is none unless a test gives it (never a real installer). */
+  install?: (opts: InstallerOptions) => Promise<RunResult>;
   /** The daemon's detected runtimes for the snapshot (`fresh` drops its cache first). */
   runtimeInfo?: (opts: { fresh: boolean }) => Promise<RuntimeInfo[]>;
   /** Sends a `runtime.maintenance` snapshot (the daemon sends it only while connected). */
@@ -237,6 +248,8 @@ interface RuntimeState {
   job: Job | null;
   /** candidate → no automatic retry before this time. */
   backoff: Map<string, number>;
+  /** Failed first installs in a row (ADR-0134): each waits twice as long as the last. */
+  installFailures: number;
   /** Broken candidates already reported once (D-04). */
   skippedBroken: Set<string>;
   pollTimer: TimerHandle | null;
@@ -329,6 +342,7 @@ export class RuntimeMaintenance {
         lastRun: null,
         job: null,
         backoff: new Map(),
+        installFailures: 0,
         skippedBroken: new Set(),
         pollTimer: null,
         staleTimer: null,
@@ -453,7 +467,14 @@ export class RuntimeMaintenance {
   private scheduleNextCheck(): void {
     if (this.stopped) return;
     if (this.checkTimer !== null) this.clearTimer(this.checkTimer);
-    const delay = CHECK_EVERY_MS + Math.round((this.random() * 2 - 1) * CHECK_JITTER_MS);
+    let delay = CHECK_EVERY_MS + Math.round((this.random() * 2 - 1) * CHECK_JITTER_MS);
+    if (this.effectiveLevel === "automatic") {
+      for (const st of this.states.values()) {
+        if (!isInstallable(st.resolution)) continue;
+        const until = st.latestVersion === null ? undefined : st.backoff.get(st.latestVersion);
+        delay = Math.min(delay, until === undefined ? INSTALL_RETRY_MS : Math.max(0, until - this.now()));
+      }
+    }
     this.checkTimer = this.setTimer(() => {
       this.checkTimer = null;
       void this.check();
@@ -486,12 +507,19 @@ export class RuntimeMaintenance {
     return run;
   }
 
+  /** ADR-0134: the vendors' installers, except in scratch mode (fake CLIs, tests): there only one a test injected. */
+  private get installer(): ((opts: InstallerOptions) => Promise<RunResult>) | null {
+    return this.opts.install ?? (this.opts.requireScratchHome ? null : runInstall);
+  }
+
   private resolve(runtime: RuntimeId): InstallResolution {
-    if (this.opts.resolve) return this.opts.resolve(runtime);
+    const canInstall = this.installer !== null;
+    if (this.opts.resolve) return this.opts.resolve(runtime, { canInstall });
     const configuredPath = this.opts.configuredPaths?.[runtime];
     return resolveInstall(runtime, {
       home: this.opts.userHome,
       env: this.opts.env,
+      canInstall,
       ...(configuredPath ? { configuredPath } : {}),
       ...(this.opts.which ? { which: this.opts.which } : {}),
     });
@@ -517,7 +545,7 @@ export class RuntimeMaintenance {
         if (level === "off") {
           st.latestVersion = null;
           st.checkedAt = null;
-        } else if (askRegistry && st.installedVersion !== null) {
+        } else if (askRegistry && (st.installedVersion !== null || isInstallable(resolution))) {
           st.latestVersion = await registry.latest(r.id, resolution.channel);
           st.checkedAt = this.now();
         }
@@ -560,7 +588,8 @@ export class RuntimeMaintenance {
         continue;
       }
       if (st.state !== "idle" || st.job) continue;
-      if (!st.resolution?.canUpdate || this.advisory(st) !== "behind" || st.latestVersion === null) continue;
+      if (!st.resolution?.canUpdate || st.latestVersion === null) continue;
+      if (!isInstallable(st.resolution) && this.advisory(st) !== "behind") continue;
       const candidate = st.latestVersion;
       if (compatibilityOf(this.manifest, r.id, candidate) === "broken") {
         this.skipBroken(r.id, st, candidate);
@@ -950,12 +979,22 @@ export class RuntimeMaintenance {
     }
   }
 
+  /** A failed automatic job: when the same candidate may be tried again. */
+  private backOff(st: RuntimeState, candidate: string): void {
+    let wait = FAILED_BACKOFF_MS;
+    if (isInstallable(st.resolution)) {
+      wait = Math.min(INSTALL_RETRY_MS * 2 ** st.installFailures, FAILED_BACKOFF_MS);
+      st.installFailures++;
+    }
+    st.backoff.set(candidate, this.now() + wait);
+  }
+
   /** The `finished` `failed` frame (and last run) of a job that never ran, with its command id when it has one. */
   private reportNotRun(runtime: RuntimeId, st: RuntimeState, job: Job, error: string): void {
     const at = new Date(this.now()).toISOString();
     const runId = randomUUID();
     st.lastRun = { runId, outcome: "failed", at, fromVersion: st.installedVersion, toVersion: null };
-    if (job.trigger === "automatic") st.backoff.set(job.candidate, this.now() + FAILED_BACKOFF_MS);
+    if (job.trigger === "automatic") this.backOff(st, job.candidate);
     const commandId = job.commandId && z.uuid().safeParse(job.commandId).success ? job.commandId : null;
     this.sendRun({
       type: "runtime.update.run",
@@ -998,6 +1037,8 @@ export class RuntimeMaintenance {
     if (osHome !== null && home === osHome) return false;
     const real = resolution.realPath;
     const root = resolution.installRoot;
+    // ADR-0134: nothing is there yet, so there is no real path to follow; only an injected installer gets this far.
+    if (isInstallable(resolution)) return root !== null && within(root, this.opts.userHome);
     return real !== null && root !== null && within(real, home) && within(realpathOr(root), home);
   }
 
@@ -1121,7 +1162,7 @@ export class RuntimeMaintenance {
         };
       } else {
         await this.retireBounded(adapter);
-        result = await (this.opts.run ?? runUpdate)({
+        const run: RunUpdateOptions = {
           resolution,
           candidate: job.candidate,
           lockDir: this.lockDir,
@@ -1133,7 +1174,11 @@ export class RuntimeMaintenance {
             st.state = p.state;
             void this.publish(true);
           },
-        });
+        };
+        result =
+          isInstallable(resolution) && this.installer
+            ? await this.installer({ ...run, reResolve: () => this.resolve(runtime) })
+            : await (this.opts.run ?? runUpdate)(run);
       }
     } catch (err) {
       result = {
@@ -1167,14 +1212,15 @@ export class RuntimeMaintenance {
     st.lastRun = { runId, outcome, at, fromVersion: from, toVersion: result.toVersion };
     if (result.toVersion !== null) st.installedVersion = result.toVersion;
     if (outcome === "unchanged") st.backoff.set(job.candidate, this.now() + UNCHANGED_BACKOFF_MS);
-    if (outcome === "failed" && job.trigger === "automatic") {
-      st.backoff.set(job.candidate, this.now() + FAILED_BACKOFF_MS);
-    }
     try {
       st.resolution = this.resolve(runtime);
     } catch {
       // keep the last resolution
     }
+    if (outcome === "failed" && job.trigger === "automatic") this.backOff(st, job.candidate);
+    if (outcome !== "failed") st.installFailures = 0;
+    // A first install that failed is not left until the next scheduled check.
+    if (outcome === "failed" && isInstallable(st.resolution)) this.scheduleNextCheck();
     const final = result;
     return async () => {
       try {

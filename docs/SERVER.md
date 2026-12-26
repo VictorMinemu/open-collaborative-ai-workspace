@@ -302,7 +302,10 @@ including Full access. A working account pool cannot resolve a sandbox failure.
 
 ## Sign in to Claude Code and Codex on the server
 
-Install the CLIs as the account that runs the runtime, in its home, so the runtime can find and update them:
+Once the server is paired, the runtime installs both CLIs in its account's home and keeps them up to date
+([INSTALL.md](INSTALL.md#keep-claude-code-and-codex-up-to-date-on-devices)). `ocw-runtime updates now claude-code` and
+`ocw-runtime updates now codex` do it at once. If the organization turned updates off, install them by hand as the
+account that runs the runtime:
 
 - Claude Code with Anthropic's native installer: `curl -fsSL https://claude.ai/install.sh | bash`.
 - Codex with OpenAI's standalone installer (see the Codex README).
@@ -310,7 +313,8 @@ Install the CLIs as the account that runs the runtime, in its home, so the runti
 [INSTALL.md › Keep Claude Code and Codex up to date](INSTALL.md#keep-claude-code-and-codex-up-to-date-on-devices) lists
 the other install methods the runtime can update.
 
-Then sign in as that account. Neither needs a browser on the server:
+If the organization's account pool serves the sessions, that is all. Otherwise sign in as that account. Neither needs a
+browser on the server:
 
 - **Claude Code:** `claude auth login`, press `c` to copy the login URL, open it on any computer and paste the code
   back. Or run `claude setup-token` on any computer and put `CLAUDE_CODE_OAUTH_TOKEN=…` in `~/.ocw/service.env`.
@@ -647,8 +651,8 @@ supervisor to verify the saved identity for this workspace.
 | `updates` | The runtime CLI updates level of the running runtime |
 | `service-env` | `~/.ocw/service.env`: absent, loaded (names), or refused |
 
-A new server shows `runtimes: fail` until Claude Code or Codex is installed and signed in: that is expected right
-after `setup`. Run as another account (for example root), the doctor checks that account's files and sign-ins, so run
+A new server shows `runtimes: fail` until Claude Code or Codex is installed and signed in: that is expected for the
+first minutes after `setup`, while the runtime installs them. Run as another account (for example root), the doctor checks that account's files and sign-ins, so run
 it as the service's account.
 
 Other common cases:

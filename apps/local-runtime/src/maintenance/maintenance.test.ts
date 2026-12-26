@@ -18,6 +18,7 @@ import type { InstallResolution } from "./install-method.js";
 import {
   CHECK_EVERY_MS,
   DRAIN_AFTER_MS,
+  INSTALL_RETRY_MS,
   ORG_LEVEL_GRACE_MS,
   PENDING_POLL_MS,
   REFUSED_OUTSIDE_SCRATCH_HOME,
@@ -1161,5 +1162,185 @@ describe("RuntimeMaintenance: exclusion with the OCW runtime's self-update (07.1
     await flush();
     expect(claudeStatus(h).state).toBe("pending");
     expect(h.m.jobActive).toBe(false);
+  });
+});
+
+describe("RuntimeMaintenance: a missing CLI is installed (ADR-0134)", () => {
+  const missing = (over: Partial<InstallResolution> = {}) =>
+    nativeResolution({
+      method: "not_installed",
+      binPath: null,
+      realPath: null,
+      location: null,
+      reason: "not_installed",
+      display: null,
+      ...over,
+    });
+
+  /** Nothing installed; `install` puts the candidate there unless a test says otherwise. */
+  function missingHarness(over: Partial<RuntimeMaintenanceOptions> & { local?: RuntimeUpdatesLevel } = {}) {
+    const installs: RunUpdateOptions[] = [];
+    let result: ((o: RunUpdateOptions) => RunResult) | null = null;
+    const h = harness({
+      resolve: () => (h.state.installed === null ? missing() : nativeResolution()),
+      install: async (o) => {
+        installs.push(o);
+        if (result) return result(o);
+        h.state.installed = o.candidate;
+        return { outcome: "succeeded", fromVersion: null, toVersion: o.candidate, output: "installed" };
+      },
+      ...over,
+    });
+    h.state.installed = null;
+    return { h, installs, fail: () => (result = () => FAILED), ok: () => (result = null) };
+  }
+  const FAILED: RunResult = {
+    outcome: "failed",
+    fromVersion: null,
+    toVersion: null,
+    output: "",
+    error: "the installer exited with code 1",
+  };
+
+  it("automatic: installs the channel's latest once the organization's policy arrived, then reports it", async () => {
+    const { h, installs } = missingHarness();
+    h.m.start({ paired: true });
+    await flush();
+    expect(h.registryCalls).toEqual([]);
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    expect(installs.map((o) => o.candidate)).toEqual(["2.1.300"]);
+    expect(h.runs).toEqual([]);
+    expect(h.adapter.refreshed).toBe(1);
+    expect(h.afterRuns).toEqual(["claude-code"]);
+    expect(h.runFrames.map((f) => [f.phase, f.fromVersion, f.toVersion, f.method])).toEqual([
+      ["started", null, null, "not_installed"],
+      ["finished", null, "2.1.300", "not_installed"],
+    ]);
+    expect(claudeStatus(h)).toMatchObject({
+      installedVersion: "2.1.300",
+      method: "native",
+      advisory: "current",
+      state: "idle",
+    });
+    expect(h.heldLocks.size).toBe(0);
+  });
+
+  it("notify: nothing by itself; the request installs it", async () => {
+    const { h, installs } = missingHarness();
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("notify", RUNTIME_COMPATIBILITY_MANIFEST);
+    await h.advance(2 * CHECK_EVERY_MS);
+    expect(installs).toEqual([]);
+    expect(claudeStatus(h)).toMatchObject({
+      method: "not_installed",
+      canUpdate: true,
+      latestVersion: "2.1.300",
+      advisory: "unknown",
+    });
+    expect(await h.m.requestUpdate("claude-code", "manual")).toEqual({ accepted: true });
+    await flush();
+    expect(installs).toHaveLength(1);
+  });
+
+  it("off, or a device without a Control Plane: never installs", async () => {
+    const off = missingHarness();
+    off.h.m.start({ paired: true });
+    off.h.m.setOrgPolicy("off", RUNTIME_COMPATIBILITY_MANIFEST);
+    await off.h.advance(2 * CHECK_EVERY_MS);
+    expect(off.installs).toEqual([]);
+    expect(off.h.registryCalls).toEqual([]);
+    const alone = missingHarness();
+    alone.h.m.start({ paired: false });
+    await alone.h.advance(2 * CHECK_EVERY_MS);
+    expect(alone.installs).toEqual([]);
+    expect(await alone.h.m.requestUpdate("claude-code", "local")).toMatchObject({ accepted: false });
+  });
+
+  it("a version marked broken is not installed", async () => {
+    const { h, installs } = missingHarness();
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", BROKEN_2_1_300);
+    await flush();
+    expect(installs).toEqual([]);
+    expect(h.runFrames).toMatchObject([{ outcome: "skipped_broken", candidate: "2.1.300" }]);
+  });
+
+  it("a failed install is tried again in minutes, waiting longer each time, not in six hours", async () => {
+    const { h, installs, fail, ok } = missingHarness();
+    fail();
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    expect(installs).toHaveLength(1);
+    expect(claudeStatus(h).lastRun).toMatchObject({ outcome: "failed" });
+    await h.advance(INSTALL_RETRY_MS - 1_000);
+    expect(installs).toHaveLength(1);
+    await h.advance(2_000);
+    expect(installs).toHaveLength(2);
+    await h.advance(INSTALL_RETRY_MS + 5_000);
+    expect(installs).toHaveLength(2);
+    ok();
+    await h.advance(INSTALL_RETRY_MS);
+    expect(installs).toHaveLength(3);
+    expect(claudeStatus(h).installedVersion).toBe("2.1.300");
+  });
+
+  it("without network at the first start, the install does not wait for the next six-hour check", async () => {
+    const { h, installs } = missingHarness();
+    h.state.latest = null;
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    expect(installs).toEqual([]);
+    h.state.latest = "2.1.300";
+    await h.advance(INSTALL_RETRY_MS + 1_000);
+    expect(installs).toHaveLength(1);
+  });
+
+  it("a CLI the person installed meanwhile is left alone", async () => {
+    const { h, installs } = missingHarness();
+    h.adapter.turns = 1; // not idle: the install waits
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    expect(claudeStatus(h).state).toBe("pending");
+    h.state.installed = "2.1.300";
+    await h.m.check();
+    h.adapter.turns = 0;
+    await h.advance(PENDING_POLL_MS * 2);
+    expect(installs).toEqual([]);
+    expect(h.runs).toEqual([]);
+  });
+
+  it("in a scratch home the vendor's installers are never reached", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ocw-scratch-"));
+    dirs.push(home);
+    const seen: Array<boolean | undefined> = [];
+    const h = harness({
+      userHome: home,
+      requireScratchHome: true,
+      resolve: (_rt, o) => {
+        seen.push(o?.canInstall);
+        return missing({ canUpdate: false });
+      },
+    });
+    h.state.installed = null;
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    expect(new Set(seen)).toEqual(new Set([false]));
+    expect(h.runFrames).toEqual([]);
+    // On a real device it can (looked at only: updates are off here).
+    const real = harness({
+      local: "off",
+      resolve: (_rt, o) => {
+        seen.push(o?.canInstall);
+        return missing();
+      },
+    });
+    seen.length = 0;
+    await real.m.check();
+    expect(new Set(seen)).toEqual(new Set([true]));
   });
 });

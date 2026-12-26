@@ -90,9 +90,11 @@ export interface OnboardingRuntimeLine {
 export function onboardingRuntimeState(
   r: Pick<RuntimeInfo, "installed" | "loggedIn" | "version" | "unavailable"> | undefined,
   source: DesktopAccountSource | undefined,
+  /** ADR-0134: what the device is doing about a missing runtime (`missingRuntimeText`). */
+  missing = "Not installed",
 ): OnboardingRuntimeLine {
   if (!r) return { tone: "off", text: "Checking…" };
-  if (!r.installed) return { tone: "off", text: "Not installed" };
+  if (!r.installed) return { tone: missing === "Not installed" ? "off" : "warn", text: missing };
   if (r.unavailable) return { tone: "warn", text: "Codex sandbox unavailable" };
   switch (source?.source) {
     case "pool":

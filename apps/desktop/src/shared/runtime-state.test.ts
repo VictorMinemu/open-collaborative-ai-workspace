@@ -109,6 +109,10 @@ describe("onboardingRuntimeState", () => {
       tone: "off",
       text: "Not installed",
     });
+    expect(onboardingRuntimeState({ ...claude, installed: false }, undefined, "Installing…")).toEqual({
+      tone: "warn",
+      text: "Installing…",
+    });
     expect(onboardingRuntimeState(undefined, { source: "pool" })).toEqual({ tone: "off", text: "Checking…" });
   });
 });

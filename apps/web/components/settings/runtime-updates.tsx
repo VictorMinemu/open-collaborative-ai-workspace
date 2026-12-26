@@ -18,7 +18,7 @@ import {
   type RuntimeUpdateTarget,
   runtimeInstallCommand,
 } from "@ocw/contracts";
-import { ChevronRight, History, Lock, RefreshCw, Server, TriangleAlert, X } from "lucide-react";
+import { ChevronRight, Download, History, Lock, RefreshCw, Server, TriangleAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
@@ -71,7 +71,7 @@ export const LEVEL_LABEL: Record<RuntimeUpdatesLevel, string> = {
 };
 
 const LEVEL_SENTENCE: Record<RuntimeUpdatesLevel, string> = {
-  automatic: "Updates install when the agent is idle; turns are never cut.",
+  automatic: "Agents install and update by themselves when idle; turns are never cut.",
   notify: "New versions are reported; install them with Update now.",
   off: "Updates are off.",
 };
@@ -89,6 +89,11 @@ export interface RuntimeUpdatePill {
 
 const UPDATING: ReadonlySet<RuntimeMaintenanceStatus["state"]> = new Set(["running", "draining", "queued"]);
 
+/** ADR-0134: nothing is installed yet, so what the device does (or would do) is an install, not an update. */
+export function isMissingRuntime(s: Pick<RuntimeMaintenanceStatus, "method" | "reason">): boolean {
+  return s.method === "not_installed" || s.reason === "not_installed";
+}
+
 /** The status pill of one runtime row (PD-15): an update in progress first, then what the version needs. */
 export function runtimeUpdateStatus(
   s: RuntimeMaintenanceStatus,
@@ -100,6 +105,11 @@ export function runtimeUpdateStatus(
     busy: false,
     ...(title ? { title } : {}),
   });
+  if (isMissingRuntime(s)) {
+    if (s.state !== "idle") return { label: "Installing…", tone: "outline", busy: true };
+    if (s.lastRun?.outcome === "failed") return pill("Install failed", "destructive");
+    return pill("Not installed", "outline");
+  }
   if (UPDATING.has(s.state)) return { label: "Updating…", tone: "outline", busy: true };
   if (s.state === "pending") {
     return pill(
@@ -108,7 +118,6 @@ export function runtimeUpdateStatus(
       s.pendingSince ? `since ${relativeTime(s.pendingSince, now)}` : undefined,
     );
   }
-  if (s.method === "not_installed" || s.reason === "not_installed") return pill("Not installed", "outline");
   if (s.installedCompatibility === "broken") return pill("Can't run sessions", "destructive");
   if (s.lastRun?.outcome === "failed" && s.advisory !== "current")
     return pill("Update failed", "destructive");
@@ -120,7 +129,7 @@ export function runtimeUpdateStatus(
 
 /** The row's last line: the last run, else the last check (null when neither happened). */
 export function lastRunText(
-  s: Pick<RuntimeMaintenanceStatus, "lastRun" | "checkedAt">,
+  s: Pick<RuntimeMaintenanceStatus, "lastRun" | "checkedAt"> & { method?: InstallMethod },
   now: number = Date.now(),
 ): string | null {
   const run = s.lastRun;
@@ -128,13 +137,14 @@ export function lastRunText(
     const when = relativeTime(run.at, now);
     switch (run.outcome) {
       case "succeeded":
+        if (!run.fromVersion && run.toVersion) return `Installed ${run.toVersion} · ${when}`;
         return run.fromVersion && run.toVersion && run.fromVersion !== run.toVersion
           ? `Updated ${run.fromVersion} → ${run.toVersion} · ${when}`
           : `Updated ${when}`;
       case "unchanged":
         return `Update ran ${when} · version unchanged`;
       case "failed":
-        return `Update failed ${when}`;
+        return `${s.method === "not_installed" ? "Install" : "Update"} failed ${when}`;
       case "skipped_broken":
         return `Skipped ${run.toVersion ?? "a version"} (known not to work) · ${when}`;
     }
@@ -160,6 +170,7 @@ export function compatFlag(
 export function updateNowBlock(device: Device, s: RuntimeMaintenanceStatus): string | null {
   if (device.status !== "online") return "The device is offline";
   if (device.runtimeMaintenance?.effectiveLevel === "off") return "Runtime updates are off";
+  if (isMissingRuntime(s) && s.state !== "idle") return "It is being installed";
   if (s.state === "pending") return "An update is waiting for an idle moment";
   if (s.state !== "idle") return "An update is in progress";
   if (s.advisory === "current") return "Already up to date";
@@ -342,9 +353,17 @@ export function RuntimeUpdateRow({
     if (!trackedRun || !TERMINAL.has(trackedRun.state)) return;
     setTracked(null);
     if (trackedRun.state === "succeeded" && trackedRun.toVersion) {
-      toast.success(`${label} updated to ${trackedRun.toVersion}`);
+      toast.success(
+        trackedRun.fromVersion
+          ? `${label} updated to ${trackedRun.toVersion}`
+          : `${label} ${trackedRun.toVersion} installed`,
+      );
     } else if (trackedRun.state === "failed") {
-      toast.error(`${label} update failed`, trackedRun.error ? { description: trackedRun.error } : undefined);
+      const what = trackedRun.fromVersion ? "update" : "install";
+      toast.error(
+        `${label} ${what} failed`,
+        trackedRun.error ? { description: trackedRun.error } : undefined,
+      );
     } else if (trackedRun.state === "refused" || trackedRun.state === "expired") {
       toast.error(trackedRun.error ?? `The device didn't run the ${label} update`);
     }
@@ -354,6 +373,7 @@ export function RuntimeUpdateRow({
   const last = lastRunText(s, now);
   const block = updateNowBlock(device, s);
   const busy = request.isPending || tracked !== null || pill.busy;
+  const missing = isMissingRuntime(s);
   return (
     <li
       data-testid="runtime-update-row"
@@ -395,8 +415,8 @@ export function RuntimeUpdateRow({
                 })
               }
             >
-              {busy ? <Spinner className="size-3.5" /> : <RefreshCw />}
-              {busy ? "Updating…" : "Update now"}
+              {busy ? <Spinner className="size-3.5" /> : missing ? <Download /> : <RefreshCw />}
+              {missing ? (busy ? "Installing…" : "Install") : busy ? "Updating…" : "Update now"}
             </Button>
           ) : null}
           <Button
@@ -417,8 +437,18 @@ export function RuntimeUpdateRow({
 
 function MethodLine({ status: s }: { status: RuntimeMaintenanceStatus }) {
   const method = METHOD_LABEL[s.method];
-  if (s.reason === "not_installed" || s.method === "not_installed") {
+  // An older runtime could not install it: it only says that it is missing.
+  if (s.reason === "not_installed" && !s.canUpdate) {
     return <p className="text-muted-foreground text-xs">Not installed on this device.</p>;
+  }
+  if (isMissingRuntime(s) && s.reason !== "updates_disabled") {
+    return (
+      <p className="text-muted-foreground text-xs">
+        {s.canUpdate
+          ? "OCW installs it with the official installer."
+          : "The account that runs OCW can't write to its own home folder, so OCW can't install it."}
+      </p>
+    );
   }
   if (s.reason === "updates_disabled") {
     return (

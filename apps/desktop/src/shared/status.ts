@@ -3,6 +3,7 @@
 
 import type { DaemonStatusPayload, DesktopStatus } from "./ipc";
 import { lifecycleLabel } from "./runtime-state";
+import { missingRuntimeText } from "./runtime-updates";
 
 export type DaemonProcessState = DesktopStatus["daemon"];
 
@@ -25,12 +26,22 @@ const LABELS: Record<DesktopStatus["state"], string> = {
   paused: "Runtime paused",
 };
 
+/** Only what differs from a plain "Not installed", so the status stays as it was on every other device. */
+function missingRuntimes(report: StatusInputs["report"]): Record<string, string> | null {
+  const entries = (report?.runtimeUpdates?.runtimes ?? [])
+    .filter((r) => !r.installedVersion)
+    .map((r) => [r.runtime, missingRuntimeText(r)] as const)
+    .filter(([, text]) => text !== "Not installed");
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}
+
 export function deriveStatus(input: StatusInputs): DesktopStatus {
   const report = !input.paused && input.daemon === "running" ? input.report : null;
   const paired = input.paired || report?.paired === true;
   const daemon =
     input.daemon === "running" && !report && paired && !input.paused ? "unavailable" : input.daemon;
   const blocked = input.paused ? null : lifecycleLabel(daemon);
+  const missing = missingRuntimes(report);
   let state: DesktopStatus["state"];
   if (input.paused) state = "paused";
   else if (blocked) state = "offline";
@@ -48,6 +59,7 @@ export function deriveStatus(input: StatusInputs): DesktopStatus {
     runtimes: report?.runtimes ?? [],
     fullAccessOptIn: report?.fullAccessOptIn ?? input.localFullAccess ?? false,
     ...(report?.accountSources ? { accountSources: report.accountSources } : {}),
+    ...(missing ? { missingRuntimes: missing } : {}),
   };
 }
 

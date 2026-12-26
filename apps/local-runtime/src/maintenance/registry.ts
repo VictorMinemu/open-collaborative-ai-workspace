@@ -125,7 +125,7 @@ export class RegistryClient {
 
 /**
  * The dist-tag the install follows (PD-10, Pitfall 6): Homebrew `claude-code` → `stable` (`claude-code@latest` →
- * `latest`); native Claude → `stable` when `~/.claude/settings.json` says `"autoUpdatesChannel": "stable"`; everything
+ * `latest`); native Claude (or a missing one, which installs as native) → `stable` when `~/.claude/settings.json` says `"autoUpdatesChannel": "stable"`; everything
  * else (npm, Codex) → `latest`. Codex has many prerelease tags, so only `latest` is ever read.
  */
 export function channelFor(
@@ -135,7 +135,8 @@ export function channelFor(
   if (resolution.runtime !== "claude-code") return "latest";
   if (resolution.method === "homebrew_cask")
     return resolution.brewName === "claude-code" ? "stable" : "latest";
-  if (resolution.method === "native") return nativeClaudeChannel(home);
+  if (resolution.method === "native" || resolution.method === "not_installed")
+    return nativeClaudeChannel(home);
   return "latest";
 }
 

@@ -359,6 +359,17 @@ describe("runUpdate (Phase 07.11, PD-11)", () => {
     expect(readdirSync(lockDir())).toEqual([]);
   });
 
+  it("an installer that ends while its pid is still being recorded never leaves the lock behind", async () => {
+    const locks = new InstallLock(lockDir());
+    for (let i = 0; i < 50; i++) {
+      const held = await locks.acquire("/an/install");
+      if (held === "busy") throw new Error(`the lock came back after release ${i}`);
+      // As the runner does: recorded on spawn, not awaited, and the installer may already be gone.
+      void held.recordInstaller(process.pid);
+      await held.release();
+    }
+  });
+
   it("two daemons judging the same stale lock: exactly one takes it over, the other's view never removes it (07.11 review ME-01)", async () => {
     const root = "/some/install/root";
     mkdirSync(lockDir(), { recursive: true, mode: 0o700 });

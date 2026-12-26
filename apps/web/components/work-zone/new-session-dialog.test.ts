@@ -1,4 +1,4 @@
-import type { Device, ModelControl, Project } from "@ocw/contracts";
+import type { Device, ModelControl, Project, RuntimeMaintenanceStatus } from "@ocw/contracts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -280,6 +280,17 @@ describe("runtimeCardState", () => {
     expect(runtimeCardState({ ...info, loggedIn: false }, "broken", ask).note).toBe(
       "Not signed in on this device",
     );
+  });
+
+  it("says when the device is installing the missing agent, or that it can (ADR-0134)", () => {
+    const missing = (state: "idle" | "running", canUpdate = true) =>
+      runtimeCardState(undefined, undefined, ask, undefined, {
+        state,
+        canUpdate,
+      } as RuntimeMaintenanceStatus);
+    expect(missing("running")).toEqual({ ready: false, note: "Installing on this device…", tone: "muted" });
+    expect(missing("idle").note).toBe("Not installed on this device · install it in Settings › Devices");
+    expect(missing("idle", false).note).toBe("Not installed on this device");
   });
 
   it("asks the owner, or points the owner to Settings › Devices", () => {

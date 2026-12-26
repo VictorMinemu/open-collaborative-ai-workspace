@@ -363,6 +363,8 @@ export interface DesktopStatus {
   fullAccessOptIn: boolean;
   /** 07.18.1 (D-12): where each runtime gets its account, from the daemon (source only); absent = not known. */
   accountSources?: DesktopAccountSources;
+  /** ADR-0134: per runtime id that is not installed, "Installing…" or "Install failed"; absent = nothing to say. */
+  missingRuntimes?: Record<string, string>;
 }
 
 /**

@@ -271,11 +271,12 @@ export function codexSignInLine(account: string, prefix = ""): string {
   );
 }
 
-/** Where to install a missing CLI: SERVER.md, rather than a vendor URL that may change. */
+/**
+ * How a missing CLI gets there (ADR-0134): the runtime installs it once paired; by hand, SERVER.md rather than a
+ * vendor URL that may change.
+ */
 export function runtimeInstallLine(runtime: RuntimeId, account: string): string {
-  return runtime === "claude-code"
-    ? `Install Claude Code as ${account}: see the native installer in SERVER.md`
-    : `Install Codex as ${account}: see SERVER.md`;
+  return `The runtime installs it by itself once paired. To do it now: \`ocw-runtime updates now ${runtime}\`, or by hand as ${account} (SERVER.md)`;
 }
 
 /** The account whose sign-ins count (the service's) and the prefix that runs a command as it. */

@@ -5125,14 +5125,18 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
       fakeUpdate?: Record<string, unknown>;
       maintenance?: Partial<RuntimeMaintenanceOptions>;
       selfUpdate?: boolean;
+      /** ADR-0134: Claude Code is not there; `install` is the test's stand-in for the vendor's installer. */
+      missing?: boolean;
     } = {},
   ): Promise<void> {
     await daemon.stop();
-    execFileSync(process.execPath, [FAKE_CLI, "install-fake", "claude-native", userHome, "2.1.290"]);
-    writeFileSync(
-      join(nativeRoot(), "fake-update.json"),
-      JSON.stringify({ next: "2.1.300", ...o.fakeUpdate }),
-    );
+    if (!o.missing) {
+      execFileSync(process.execPath, [FAKE_CLI, "install-fake", "claude-native", userHome, "2.1.290"]);
+      writeFileSync(
+        join(nativeRoot(), "fake-update.json"),
+        JSON.stringify({ next: "2.1.300", ...o.fakeUpdate }),
+      );
+    }
     runtime = new FakeRuntime();
     codex = new ScriptedRuntime("codex", 1);
     daemon = await Daemon.create({
@@ -5150,7 +5154,10 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
       link: { backoffMinMs: 20, backoffMaxMs: 50, heartbeatMs: 60_000 },
       maintenance: {
         userHome,
-        which: (name) => (name === "claude" ? join(claudeBin(), "claude") : null),
+        which: (name) => {
+          const claude = join(claudeBin(), "claude");
+          return name === "claude" && existsSync(claude) ? claude : null;
+        },
         ...o.maintenance,
       },
       // 07.17.1 regression: the same daemon with a SelfUpdate (a checkout: no installed build, it never updates).
@@ -5811,6 +5818,45 @@ describe("07.11 runtime updates: the daemon updates its CLIs by itself", () => {
     expect(
       server.allFrames.filter((f) => f.type === "runtime.update.run" && f.phase === "started"),
     ).toHaveLength(1);
+  }, 40_000);
+
+  it("ADR-0134: a missing Claude Code is installed after pairing, then updated like any other", async () => {
+    await updatesDaemon({
+      missing: true,
+      maintenance: {
+        install: async (o) => {
+          execFileSync(process.execPath, [FAKE_CLI, "install-fake", "claude-native", userHome, o.candidate]);
+          return { outcome: "succeeded", fromVersion: null, toVersion: o.candidate, output: "" };
+        },
+      },
+    });
+    await daemon.start();
+    await server.frame("hello");
+    // Nothing before the organization's policy.
+    expect(existsSync(join(claudeBin(), "claude"))).toBe(false);
+    server.push({ type: "runtime.config", policy: "automatic", manifest: RUNTIME_COMPATIBILITY_MANIFEST });
+    const finished = await server.frame(
+      "runtime.update.run",
+      (f) => f.phase === "finished" && f.runtime === "claude-code",
+      15_000,
+    );
+    expect(finished).toMatchObject({
+      trigger: "automatic",
+      outcome: "succeeded",
+      fromVersion: null,
+      toVersion: "2.1.300",
+    });
+    const after = await server.frame(
+      "runtime.maintenance",
+      (f) => f.runtimes.some((r) => r.runtime === "claude-code" && r.installedVersion === "2.1.300"),
+      10_000,
+    );
+    expect(after.runtimes.find((r) => r.runtime === "claude-code")).toMatchObject({
+      method: "native",
+      canUpdate: true,
+      advisory: "current",
+    });
+    expect(JSON.stringify(server.allFrames)).not.toContain(userHome);
   }, 40_000);
 
   it("control socket: runtimeCheck answers fresh statuses, runtimeUpdate runs with trigger local, both strict", async () => {

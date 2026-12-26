@@ -22,7 +22,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   type InstallResolution,
   NOTE_MANUAL,
-  NOTE_SDK_BUNDLED,
   publicInstallFields,
   type ResolveOptions,
   resolveInstall,
@@ -469,29 +468,120 @@ describe("resolveInstall (Phase 07.11, PD-09)", () => {
     expectPathFree(r);
   });
 
-  it("Claude Code not found anywhere is the SDK-bundled CLI: updates with the OCW runtime", () => {
-    const r = resolveWith("claude-code", [join(home, "nowhere")]);
+  it("macOS: a native Claude Code whose version is an app bundle is still native and updatable", () => {
+    const versions = join(home, ".local", "share", "claude", "versions");
+    const app = join(versions, "bundles", "2.1.357@72a7498efce8.e1d890c3", "claude.app", "Contents", "MacOS");
+    exe(join(app, "claude"));
+    link(join(app, "claude"), join(versions, "2.1.357"));
+    const bin = join(home, ".local", "bin");
+    link(join(versions, "2.1.357"), join(bin, "claude"));
+    const r = resolveWith("claude-code", [bin]);
     expect(r).toMatchObject({
-      method: "sdk_bundled",
-      canUpdate: false,
-      reason: "manual",
-      display: null,
-      location: null,
-      note: NOTE_SDK_BUNDLED,
+      method: "native",
+      canUpdate: true,
+      display: "claude update",
+      installRoot: realpathSync(join(home, ".local", "share", "claude")),
     });
-    expect(updateCommandFor(r, "2.1.300")).toBeNull();
+    expect(updateCommandFor(r, "2.1.360")).toMatchObject({ args: ["update"] });
     expectPathFree(r);
   });
 
-  it("Codex not found anywhere is not_installed", () => {
-    const r = resolveWith("codex", [join(home, "nowhere")]);
+  it.each(["claude-code", "codex"] as const)("%s not found anywhere is not_installed", (runtime) => {
+    const r = resolveWith(runtime, [join(home, "nowhere")]);
     expect(r).toMatchObject({
       method: "not_installed",
       canUpdate: false,
       reason: "not_installed",
       display: null,
+      location: null,
     });
+    expect(updateCommandFor(r, "2.1.300")).toBeNull();
     expectPathFree(r);
+  });
+
+  describe("a missing CLI this device may install (ADR-0134)", () => {
+    const missing = (runtime: "claude-code" | "codex", extra: Partial<ResolveOptions> = {}) =>
+      resolveWith(runtime, [join(home, "nowhere")], { canInstall: true, arch: "arm64", ...extra });
+
+    it.each(["darwin", "linux", "win32"] as const)("%s: both are installable, into the user's home", (p) => {
+      const claude = missing("claude-code", { platform: p });
+      expect(claude).toMatchObject({
+        method: "not_installed",
+        canUpdate: true,
+        reason: "not_installed",
+        installRoot: join(home, ".local", "share", "claude"),
+        channel: "latest",
+      });
+      const codex = missing("codex", { platform: p });
+      expect(codex).toMatchObject({
+        canUpdate: true,
+        installRoot: join(home, ".codex", "packages", "standalone"),
+      });
+      // Never the update command of an install that is not there.
+      expect(updateCommandFor(claude, "2.1.300")).toBeNull();
+      expectPathFree(claude);
+      expectPathFree(codex);
+    });
+
+    it("Codex goes under CODEX_HOME; Claude follows the stable channel its settings ask for", () => {
+      const codexHome = join(home, "cx");
+      expect(missing("codex", { env: { PATH: "", CODEX_HOME: codexHome } }).installRoot).toBe(
+        join(codexHome, "packages", "standalone"),
+      );
+      mkdirSync(join(home, ".claude"), { recursive: true });
+      writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ autoUpdatesChannel: "stable" }));
+      expect(missing("claude-code").channel).toBe("stable");
+    });
+
+    it("not for a pinned path, DISABLE_UPDATES, or a platform without an official installer", () => {
+      expect(missing("claude-code", { configuredPath: join(home, "gone", "claude") }).canUpdate).toBe(false);
+      expect(missing("claude-code", { env: { PATH: "", DISABLE_UPDATES: "1" } })).toMatchObject({
+        canUpdate: false,
+        reason: "updates_disabled",
+      });
+      expect(missing("codex", { platform: "freebsd" }).canUpdate).toBe(false);
+      expect(missing("codex", { arch: "ia32" }).canUpdate).toBe(false);
+    });
+
+    it.skipIf(IS_ROOT)("not when the home is not writable", () => {
+      lockDown(home);
+      expect(missing("claude-code")).toMatchObject({ canUpdate: false, reason: "needs_admin" });
+    });
+  });
+
+  describe("Windows", () => {
+    it("the official installs are recognised and update themselves", () => {
+      const bin = join(home, ".local", "bin");
+      exe(join(bin, "claude"));
+      mkdirSync(join(home, ".local", "share", "claude", "versions"), { recursive: true });
+      expect(resolveWith("claude-code", [bin], { platform: "win32" })).toMatchObject({
+        method: "native",
+        canUpdate: true,
+        display: "claude update",
+        installRoot: join(realTmp, "home", ".local", "share", "claude"),
+      });
+      const codexHome = join(home, ".codex");
+      const visible = join(home, "Programs", "Codex", "bin");
+      const release = join(codexHome, "packages", "standalone", "releases", "0.190.0-x", "bin");
+      exe(join(release, "codex"));
+      link(release, visible);
+      expect(resolveWith("codex", [visible], { platform: "win32" })).toMatchObject({
+        method: "codex_standalone",
+        canUpdate: true,
+        display: "codex update",
+        codexHome: realpathSync(codexHome),
+      });
+    });
+
+    it("anything else stays manual", () => {
+      const bin = join(home, "npm");
+      exe(join(bin, "claude"));
+      expect(resolveWith("claude-code", [bin], { platform: "win32" })).toMatchObject({
+        method: "windows",
+        canUpdate: false,
+        reason: "manual",
+      });
+    });
   });
 
   it("DISABLE_UPDATES in the environment makes Claude Code updates_disabled", () => {
