@@ -458,6 +458,7 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
       "teams",
       "bots",
       "search",
+      "skills",
     ]);
   });
 
@@ -471,6 +472,8 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     ["teams", "/teams"],
     ["bots", "/bots/automations?edit=x"],
     ["search", "/search?q=x"],
+    ["skills", "/skills"],
+    ["skills", "/skills/packs/everyday-work"],
   ];
   for (const [segment, href] of CASES) {
     it(`a root-relative link whose first segment is ${segment} renders as a same-tab in-app link without target=_blank`, () => {
@@ -500,6 +503,12 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     expect(html).not.toMatch(/<a[^>]*data-in-app[^>]*>evil</);
   });
 
+  it("//skills and /\\skills never render as in-app links", () => {
+    const html = render("[a](//skills) [b](/\\skills) [c](/skillsx)");
+    expectSafe(html);
+    expect(html).not.toContain("data-in-app");
+  });
+
   it("/agentx/y and /Agent/y are not in-app", () => {
     const html = render("[a](/agentx/y) [b](/Agent/y)");
     for (const label of ["a", "b"]) {
@@ -524,6 +533,10 @@ describe("Markdown: app links in chat (07.26 D-24, D-48)", () => {
     expect(inAppHref("/agentx")).toBeNull();
     expect(inAppHref("/Agent")).toBeNull();
     expect(inAppHref("https://ocw.example/agent")).toBeNull();
+    expect(inAppHref("/skills/packs/everyday-work")).toBe("/skills/packs/everyday-work");
+    expect(inAppHref("//skills")).toBeNull();
+    expect(inAppHref("/\\skills")).toBeNull();
+    expect(inAppHref("/skillsx")).toBeNull();
   });
 });
 

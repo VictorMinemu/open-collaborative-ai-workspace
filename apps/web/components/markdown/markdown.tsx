@@ -103,6 +103,7 @@ export const IN_APP_LINK_SEGMENTS = [
   "teams",
   "bots",
   "search",
+  "skills",
 ] as const;
 
 const IN_APP_SEGMENTS: ReadonlySet<string> = new Set(IN_APP_LINK_SEGMENTS);
