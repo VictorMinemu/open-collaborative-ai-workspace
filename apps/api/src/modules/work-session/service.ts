@@ -4428,7 +4428,8 @@ export class WorkSessionService implements DeviceSessionHandler {
    * ADR-0135: whether this start or prompt may use the device owner's own agent setup (their skills, plugins, hooks and
    * MCP servers, some signed in as them): only when that person wrote it. Never a bot, never a colleague who shares the
    * session, and never a bot's words under the owner's name: a prompt it proposed, or its edit of a waiting one, which
-   * they approved. A start or prompt that carries outside content (a chat handed over) gets none either. Decided at send time from who owns the device now.
+   * they approved. A session that was handed outside content gets none either, in any turn: it stays in
+   * the conversation. Decided at send time from who owns the device now.
    */
   private async preparePersonalSetup(tx: Tx, cmd: DeviceCommandRow): Promise<boolean> {
     const sessionId = cmd.workSessionId;
@@ -4444,20 +4445,19 @@ export class WorkSessionService implements DeviceSessionHandler {
       .from(workSessions)
       .innerJoin(devices, eq(devices.id, workSessions.deviceId))
       .where(and(eq(workSessions.id, sessionId), eq(devices.id, cmd.deviceId)));
-    if (!s) return false;
-    if (cmd.kind === "session.start") {
-      if (s.startedByAgentId !== null || s.createdBy !== s.owner || s.taintedAt !== null) return false;
-      const [foreign] = await tx
+    if (!s || s.taintedAt !== null) return false;
+    const inSession = async (match: SQL) => {
+      const [found] = await tx
         .select({ id: workPrompts.id })
         .from(workPrompts)
-        .where(
-          and(
-            eq(workPrompts.workSessionId, sessionId),
-            or(isNotNull(workPrompts.proposedByAgentId), eq(workPrompts.tainted, true)),
-          ),
-        )
+        .where(and(eq(workPrompts.workSessionId, sessionId), match))
         .limit(1);
-      return !foreign;
+      return !!found;
+    };
+    if (await inSession(eq(workPrompts.tainted, true))) return false;
+    if (cmd.kind === "session.start") {
+      if (s.startedByAgentId !== null || s.createdBy !== s.owner) return false;
+      return !(await inSession(isNotNull(workPrompts.proposedByAgentId)));
     }
     const promptId = cmd.payload.promptId;
     if (typeof promptId !== "string" || !UUID_RE.test(promptId)) return false;
@@ -4466,12 +4466,11 @@ export class WorkSessionService implements DeviceSessionHandler {
         userId: workPrompts.authorUserId,
         agentId: workPrompts.authorAgentId,
         proposedByAgentId: workPrompts.proposedByAgentId,
-        tainted: workPrompts.tainted,
         version: workPrompts.version,
       })
       .from(workPrompts)
       .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
-    if (!p || p.agentId !== null || p.proposedByAgentId !== null || p.tainted) return false;
+    if (!p || p.agentId !== null || p.proposedByAgentId !== null) return false;
     if (p.userId !== s.owner) return false;
     if (p.version === 1) return true;
     const [byBot] = await tx
