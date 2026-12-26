@@ -32,6 +32,7 @@ import {
   RESEARCH_TURN_TOOL_NAMES,
   type SEARCH_ROUTES,
   SEARCH_TOOL_NAMES,
+  SKILL_CATALOG_HINT_SENTENCE,
   type TaskProcessFact,
   TOOL_APPROVAL_LIMITS,
   type TurnAttachment,
@@ -677,8 +678,10 @@ function turnContextBlocks(
   }
   // 07.26 (D-22): the skills this bot may read, in any conversation (names and descriptions only). 07.27 (D-22, D-31): at
   // most 30 (required ones marked), and the count of the rest only when the turn carries it; a 07.26 turn renders the
-  // exact 07.26 payload.
+  // exact 07.26 payload. 07.45 (D-27, D-35): when the API offers `ocw_skill_find` it marks the turn, and the listing ends
+  // with the fixed catalog sentence (after the "more installed" line); without the mark the listing is unchanged.
   const skills = turn.skills ?? [];
+  const catalogHint = turn.skillCatalogHint === true;
   if (skills.length > 0) {
     const more = turn.moreInstalled ?? 0;
     blocks.push({
@@ -693,7 +696,15 @@ function turnContextBlocks(
           ...(s.required === true ? { required: true } : {}),
         })),
         ...(more > 0 ? { more: MORE_INSTALLED_LINE(more) } : {}),
+        ...(catalogHint ? { catalog: SKILL_CATALOG_HINT_SENTENCE } : {}),
       },
+    });
+  } else if (catalogHint) {
+    blocks.push({
+      label: AVAILABLE_SKILLS_LABEL,
+      source: "ocw",
+      type: "available_skills",
+      payload: { catalog: SKILL_CATALOG_HINT_SENTENCE },
     });
   }
   // 07.27 (D-25, D-31): the skill the person invoked with `/name`, its delivered text as the API sent it (the API
