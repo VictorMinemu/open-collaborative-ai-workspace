@@ -14,6 +14,6 @@ On their own computer, a person's messages run with their own Claude Code setup 
 - The same run inside the Git folder guard (ADR-0133): start, answer, change of author and release of the folder all worked.
 - A security review after the first merge (PR #192) held the release back. Fixed before it: a bot's text that the owner
   approved (proposed prompt, edited waiting prompt), a process left unconfirmed when its flag settings failed, and
-  approvals that are not rules (sandbox, added folders, auto mode guidance). Each was reproduced first.
+  a prompt with outside content (chat handoff), and approvals that are not rules (sandbox, added folders, auto mode guidance). Each was reproduced first.
 - Checks: lint, guard, typecheck, contracts, the whole local-runtime suite and the API integration tests of prompt
   delivery. The full `pnpm verify` and the browser E2E were not run.

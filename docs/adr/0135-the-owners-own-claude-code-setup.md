@@ -21,8 +21,8 @@ with no approval request.
 `session.start` and `prompt` when it sends the command, from the prompt's author and the device's current owner, and
 adds `personalSetup: true` to the sent copy. A colleague who shares the session, a bot (also one whose sponsor owns the
 device) and an isolated folder session never get it: those plugins and MCP servers may be signed in as the owner. Nor
-does a bot's text under the owner's name: a prompt it proposed, or its edit of a waiting one, which they approved. The
-API sends the key only to a device whose hello carried `personalSetup`.
+does a bot's text under the owner's name: a prompt it proposed, or its edit of a waiting one, which they approved. Nor
+does a prompt that carries outside content, such as a chat handed over to the Work Zone. The API sends the key only to a device whose hello carried `personalSetup`.
 
 **Between turns.** What Claude Code loads is fixed when its process starts. When the author changes between owner and
 other, the adapter resumes the session in a new process before the turn. A steer from the other side never joins the

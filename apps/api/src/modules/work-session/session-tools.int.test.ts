@@ -309,15 +309,18 @@ describe("the owner's own agent setup (ADR-0135)", () => {
     await finish(id, hers);
   });
 
-  it("is not offered for text a bot proposed, even when the owner approved it", async () => {
+  it.each([
+    ["text a bot proposed, even when the owner approved it", true],
+    ["a first prompt with outside content, even when the owner wrote it", false],
+  ])("is not offered for %s", async (_, byBot) => {
     const { core, deviceHub } = stack.built;
     const { rows } = await su.query("select organization_id from app.devices where id = $1", [deviceId]);
     const organizationId = rows[0].organization_id as string;
     const botId = randomUUID();
     await su.query(
       `insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, status, scope, owner_user_id)
-       values ($1, $2, 'Pia''s helper', 'pias-helper', '', 'mock', 'mock', 'ready', 'personal', $3)`,
-      [botId, organizationId, piaId],
+       values ($1, $2, 'Pia''s helper', $4, '', 'mock', 'mock', 'ready', 'personal', $3)`,
+      [botId, organizationId, piaId, `helper-${byBot}`],
     );
     const svc = deviceHub.sessionHandler as WorkSessionService;
     const deps = { core, perms: createPermissionService(core), svc, hub: deviceHub };
@@ -326,8 +329,8 @@ describe("the owner's own agent setup (ADR-0135)", () => {
         tx,
         deps,
         { userId: piaId, organizationId, clientKind: null },
-        { projectId: atlasRepo, deviceId, runtime: "claude-code", prompt: "Proposed by the bot" },
-        { proposedByAgentId: botId, approvalId: randomUUID() },
+        { projectId: atlasRepo, deviceId, runtime: "claude-code", prompt: "Not only her words" },
+        byBot ? { proposedByAgentId: botId, approvalId: randomUUID() } : { firstPromptTainted: true },
       ),
     );
     if (!res.ok) throw new Error(JSON.stringify(res));
