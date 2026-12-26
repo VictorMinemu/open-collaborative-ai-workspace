@@ -239,6 +239,31 @@ describe("ProjectsIndexBody", () => {
     expect(alone).not.toContain("shared-folders");
   });
 
+  it("removes only the viewer's own folders, and lists archived projects to restore or delete (ADR-0132)", () => {
+    const base = index().personalRepos[0]!;
+    const out = html(
+      <ProjectsIndexBody
+        data={index({
+          archivedProjects: [
+            { id: OTHER, name: "Old campaign", trail: ["Growth"], archivedAt: "2026-12-26T10:00:00Z" },
+          ],
+          personalRepos: [
+            { ...base, sharedWith: 0 },
+            { ...base, projectId: REPO2, name: "notes", sharedBy: { userId: ANA, name: "Ana Ruiz" } },
+          ],
+        })}
+        onNewSession={noop}
+        onRemove={noop}
+      />,
+    );
+    expect(out).toContain('aria-label="Remove scratch from OCW"');
+    expect(out).not.toContain('aria-label="Remove notes from OCW"');
+    expect(out).toContain(`href="/work-zone/projects/${OTHER}?tab=settings"`);
+    expect(text(out)).toContain("Archived Open one to restore it or delete it.");
+    // Nothing archived, or an older API: no section.
+    expect(html(<ProjectsIndexBody data={index()} onNewSession={noop} />)).not.toContain("archived-projects");
+  });
+
   it("shows the team empty state with its body, and the personal dashed box", () => {
     const out = html(
       <ProjectsIndexBody data={index({ teamProjects: [], personalRepos: [] })} onNewSession={noop} />,

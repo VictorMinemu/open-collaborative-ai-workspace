@@ -1,7 +1,8 @@
 "use client";
 
 import type { OrgUnit, WorkProjectDetail } from "@ocw/contracts";
-import { Archive, Info } from "lucide-react";
+import { Archive, Info, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { MembersSection, SectionHeader } from "@/components/organization/unit-detail";
 import type { UnitNode } from "@/components/organization/unit-meta";
@@ -11,6 +12,7 @@ import { errorMessage } from "@/lib/api";
 import { useUnits, useUnitsLive } from "@/lib/org-queries";
 import { useMe } from "@/lib/queries";
 import { useArchiveWorkProject, useRestoreWorkProject } from "@/lib/work-project-queries";
+import { DELETE_COPY, DeleteProjectDialog } from "./delete-dialogs";
 import { ProjectAccessLine } from "./project-access-line";
 import { ProjectDefaultSwitch } from "./project-default-switch";
 import { NAMING_RULE_COPY, ProjectNamingRule } from "./project-naming-rule";
@@ -70,7 +72,12 @@ export function ProjectSettings({ project }: { project: WorkProjectDetail }) {
       repos={<ProjectReposSection project={project} />}
       defaultSwitch={<ProjectDefaultSwitch project={project} />}
       namingRule={<ProjectNamingRule project={project} />}
-      archive={<ProjectArchiveSection project={project} />}
+      archive={
+        <>
+          <ProjectArchiveSection project={project} />
+          <ProjectDeleteSection project={project} />
+        </>
+      }
     />
   );
 }
@@ -95,7 +102,7 @@ export function ProjectSettingsLayout({
   people: React.ReactNode;
   teams: React.ReactNode;
   repos: React.ReactNode;
-  /** Archive project (D-17), last; renders nothing for viewers who may not archive. */
+  /** Archive (D-17) and Delete (ADR-0132), last; each renders nothing for viewers who may not. */
   archive?: React.ReactNode;
 }) {
   return (
@@ -188,6 +195,34 @@ export function ProjectArchiveBody({
           {pending ? <Spinner /> : <Archive />} {ARCHIVE_COPY.action}
         </Button>
       </div>
+    </section>
+  );
+}
+
+/** Delete project (ADR-0132), after Archive and also on an archived project; only with `viewerCan.delete`. */
+export function ProjectDeleteSection({
+  project,
+}: {
+  project: Pick<WorkProjectDetail, "id" | "name" | "repos" | "viewerCan">;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (project.viewerCan.delete !== true) return null;
+  return (
+    <section className="grid gap-3" aria-label={DELETE_COPY.section}>
+      <SectionHeader title={DELETE_COPY.section} />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
+        <p className="min-w-0 flex-1 basis-56 text-muted-foreground text-sm">{DELETE_COPY.hint}</p>
+        <Button
+          variant="destructive"
+          size="sm"
+          data-testid="project-delete"
+          className="max-md:h-11 max-sm:w-full"
+          onClick={() => setConfirming(true)}
+        >
+          <Trash2 /> {DELETE_COPY.action}
+        </Button>
+      </div>
+      <DeleteProjectDialog project={project} open={confirming} onClose={() => setConfirming(false)} />
     </section>
   );
 }

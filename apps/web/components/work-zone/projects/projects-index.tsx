@@ -1,7 +1,7 @@
 "use client";
 
 import type { PersonalRepo, WorkProjectIndex, WorkProjectSummary } from "@ocw/contracts";
-import { ChevronRight, FolderGit2, FolderKanban, Plus, UserPlus, Users } from "lucide-react";
+import { Archive, ChevronRight, FolderGit2, FolderKanban, Plus, Trash2, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { EmptyState } from "@/components/common/empty-state";
@@ -14,6 +14,7 @@ import { useWorkProjects, useWorkProjectsLive } from "@/lib/work-project-queries
 import { projectHref } from "@/lib/work-zone-routes";
 import { OnlineDot } from "../meta";
 import { useWorkZone } from "../work-zone-context";
+import { DELETE_COPY, RemoveFolderDialog } from "./delete-dialogs";
 import { NewProjectDialog } from "./new-project-dialog";
 import { sharedByText, sharedWithText, teamCaption, teamCounts, trailText } from "./project-labels";
 
@@ -30,6 +31,8 @@ export const INDEX_COPY = {
   /** Without the right to create (UI-SPEC Copywriting, "No right to create"). */
   emptyBodyNoCreate: "Ask your team lead to add you to a project.",
   personalEmpty: "No personal folders yet.",
+  archived: "Archived",
+  archivedHint: "Open one to restore it or delete it.",
 } as const;
 
 /** `/work-zone/projects` (UI-SPEC § 4.1): the team projects the API lets the viewer open, then their own folders. */
@@ -38,6 +41,7 @@ export function ProjectsIndex() {
   useWorkProjectsLive();
   const { openNewSession, openShareFolder } = useWorkZone();
   const [creating, setCreating] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
   const canCreate = index.data?.viewerCan.create === true;
 
   return (
@@ -61,9 +65,11 @@ export function ProjectsIndex() {
             onNewProject={canCreate ? () => setCreating(true) : undefined}
             onNewSession={openNewSession}
             onShare={openShareFolder}
+            onRemove={setRemoving}
           />
         )}
       </div>
+      <RemoveFolderDialog projectId={removing} onClose={() => setRemoving(null)} />
       {canCreate ? <NewProjectDialog open={creating} onOpenChange={setCreating} /> : null}
     </div>
   );
@@ -92,12 +98,15 @@ export function ProjectsIndexBody({
   onNewProject,
   onNewSession,
   onShare,
+  onRemove,
 }: {
   data: WorkProjectIndex | undefined;
   onNewProject?: (() => void) | undefined;
   onNewSession: (projectId: string) => void;
   onShare?: ((projectId: string) => void) | undefined;
+  onRemove?: ((projectId: string) => void) | undefined;
 }) {
+  const archived = data?.archivedProjects ?? [];
   const mine = data?.personalRepos.filter((r) => !r.sharedBy) ?? [];
   const shared = data?.personalRepos.filter((r) => r.sharedBy) ?? [];
   return (
@@ -153,6 +162,7 @@ export function ProjectsIndexBody({
                   repo={r}
                   onNewSession={() => onNewSession(r.projectId)}
                   onShare={onShare && r.sharedWith !== undefined ? () => onShare(r.projectId) : undefined}
+                  onRemove={onRemove && r.sharedWith !== undefined ? () => onRemove(r.projectId) : undefined}
                 />
               </li>
             ))}
@@ -177,7 +187,60 @@ export function ProjectsIndexBody({
           </ul>
         </section>
       ) : null}
+
+      {archived.length > 0 ? (
+        <section
+          className="grid gap-2"
+          aria-labelledby="archived-projects-heading"
+          data-testid="archived-projects"
+        >
+          <div>
+            <h2 id="archived-projects-heading" className="font-semibold text-sm">
+              {INDEX_COPY.archived}
+            </h2>
+            <p className="text-muted-foreground text-xs">{INDEX_COPY.archivedHint}</p>
+          </div>
+          <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-xs">
+            {archived.map((p) => (
+              <li key={p.id}>
+                <ArchivedProjectRow project={p} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
+  );
+}
+
+/** An archived project the viewer may restore or delete (ADR-0132): a link to its settings, where both are. */
+function ArchivedProjectRow({
+  project,
+}: {
+  project: NonNullable<WorkProjectIndex["archivedProjects"]>[number];
+}) {
+  return (
+    <Link
+      href={projectHref(project.id, "settings")}
+      data-testid={`archived-row-${project.id}`}
+      title={project.name}
+      className="group flex min-h-14 items-center gap-3 px-4 py-2 outline-none transition-colors hover:bg-accent/40 focus-visible:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
+    >
+      <span
+        aria-hidden
+        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+      >
+        <Archive className="size-4" />
+      </span>
+      <span className="grid min-w-0 flex-1">
+        <span className="truncate font-semibold text-sm">{project.name}</span>
+        <span className="truncate text-muted-foreground text-xs">{trailText(project.trail)}</span>
+      </span>
+      <ChevronRight
+        aria-hidden
+        className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+      />
+    </Link>
   );
 }
 
@@ -227,11 +290,14 @@ export function PersonalRepoRow({
   repo,
   onNewSession,
   onShare,
+  onRemove,
 }: {
   repo: PersonalRepo;
   onNewSession: () => void;
   /** Only on a folder of the viewer's own device (ADR-0127). */
   onShare?: (() => void) | undefined;
+  /** Only on a folder of the viewer's own device (ADR-0132). */
+  onRemove?: (() => void) | undefined;
 }) {
   const people = repo.sharedBy ? sharedByText(repo.sharedBy) : sharedWithText(repo.sharedWith);
   return (
@@ -288,6 +354,19 @@ export function PersonalRepoRow({
       >
         <Plus /> <span className="max-md:sr-only">New session</span>
       </Button>
+      {onRemove ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 text-muted-foreground max-md:size-11"
+          aria-label={`Remove ${repo.name} from OCW`}
+          title={DELETE_COPY.removeAction}
+          data-testid="remove-folder"
+          onClick={onRemove}
+        >
+          <Trash2 />
+        </Button>
+      ) : null}
     </div>
   );
 }
