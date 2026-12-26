@@ -691,7 +691,7 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
   expect(prompts[0]?.body === body && prompts[0]?.authorUserId === E().sia.id).toBe(true);
 
   // ---- New project (the admin, who has a server and "My computer"): Name → Team → Where (one stop, arrows select) →
-  // Start from a Git URL → Cancel → Create project; Enter in Name submits
+  // which folder → Start from a Git URL → Cancel → Create project; Enter in Name submits
   const a = await open(browser, ADMIN);
   const np = await openNewProject(a.page);
   const name = np.getByLabel("Name");
@@ -712,6 +712,9 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
     "aria-checked",
     "true",
   );
+  // On an own computer: a new folder or one that exists (ADR-0128), one stop.
+  await a.page.keyboard.press("Tab");
+  expect(await focused(a.page)).toBe("new-project-folder-new");
   await a.page.keyboard.press("Tab");
   expect(await focused(a.page)).toBe("new-project-git-toggle");
   await a.page.keyboard.press("Tab");
