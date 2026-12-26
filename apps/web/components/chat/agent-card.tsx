@@ -140,6 +140,7 @@ import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
 import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card";
 import { HrCard } from "./hr-card";
+import { McpLogo, mcpSource } from "./mcp-logo";
 import { MiniAppCard } from "./mini-app-card";
 import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
@@ -1031,7 +1032,8 @@ const isBlock = (value: string) => value.includes("\n") || value.length > 160;
 const HIDDEN_MARKER = /⟨U\+[0-9A-F]{4,6}⟩/;
 
 /**
- * A field list of an action card: label-left from 26rem, label over value below; values 14/400 through
+ * Short argument pairs share a line when they fit. Action details keep their aligned columns.
+ * Labels sit above values below 26rem. Values use 14/400 through
  * `UntrustedText`, block values clamped to 6 lines with Show more (display only: the full value is in the card).
  */
 export function ToolFieldList({
@@ -1053,7 +1055,9 @@ export function ToolFieldList({
   return (
     <dl
       className={cn(
-        "grid min-w-0 gap-y-2.5 @[26rem]:gap-y-1.5",
+        section === "value"
+          ? "flex min-w-0 flex-wrap items-start gap-x-6 gap-y-1.5"
+          : "grid min-w-0 gap-y-2.5 @[26rem]:gap-y-1.5",
         inline && "@[26rem]:grid-cols-2 @[26rem]:gap-x-4",
       )}
     >
@@ -1067,13 +1071,15 @@ export function ToolFieldList({
             // biome-ignore lint/suspicious/noArrayIndexKey: fields have no id and are replaced as a whole
             key={`${i}:${f.label}`}
             className={cn(
-              "grid min-w-0 gap-y-0.5 @[26rem]:gap-x-3",
-              inline
-                ? "@[26rem]:grid-cols-[auto_minmax(0,1fr)]"
-                : "@[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]",
+              "min-w-0 gap-y-0.5",
+              section === "value" && !block
+                ? "flex max-w-full flex-col gap-x-2 @[26rem]:flex-row @[26rem]:flex-wrap @[26rem]:items-baseline"
+                : inline
+                  ? "grid @[26rem]:gap-x-3 @[26rem]:grid-cols-[auto_minmax(0,1fr)]"
+                  : "grid basis-full @[26rem]:gap-x-3 @[26rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]",
             )}
           >
-            <dt className="break-words pt-px text-muted-foreground text-xs leading-5">{f.label}</dt>
+            <dt className="min-w-0 wrap-anywhere pt-px text-muted-foreground text-xs leading-5">{f.label}</dt>
             <dd
               data-testid={`agent-card-${section}-field-${keyOf(f.label)}`}
               className={cn(
@@ -2418,6 +2424,7 @@ function OrdinaryAgentCard({
   const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
   const mail = privateMail(card, viewerId, privateConversationId);
+  const mcp = mail ?? mcpSource(card);
   const automation = link && linkedKind === "automation" ? automationForViewer(card, link, viewerId) : null;
   // An open profile (pending, blocked, stale) reads Expired on its own at its expiry, like a question.
   const profileOpen =
@@ -2516,16 +2523,14 @@ function OrdinaryAgentCard({
             className={cn(
               "flex min-w-0 items-center gap-1.5 font-medium text-xs text-muted-foreground",
               // A linked card's badge wraps under the kind on narrow cards instead of hiding it.
-              badge && "flex-wrap gap-y-1",
+              badge && !mail && "flex-wrap gap-y-1",
+              mail && "items-start gap-2",
             )}
           >
+            {mcp ? <McpLogo /> : null}
             {mail ? (
-              <MailSource
-                provider={mail.provider}
-                source={fieldOf(card, "Source") ?? mail.provider}
-                tool={fieldOf(card, "Tool") ?? ""}
-              />
-            ) : genericConnection ? null : connect ? (
+              <MailSource provider={mail.provider} source={mail.source} tool={mail.tool} />
+            ) : genericConnection || mcp ? null : connect ? (
               <PlugZap className="size-3.5 shrink-0" aria-hidden />
             ) : (
               <KindIcon className="size-3.5 shrink-0" aria-hidden />
