@@ -5,6 +5,7 @@ import {
   CommandKind,
   DEVICE_PROJECT_CREATE_VERSION,
   DeviceToServerFrame,
+  FoldersListPayload,
   HelloFrame,
   ProjectCreateErrorCode,
   ProjectCreatePayload,
@@ -242,5 +243,53 @@ describe("CloneHostEntry and WorkZonePolicy.allowedCloneHosts (D-06)", () => {
       deadlineMs: 60_000,
     };
     expect(ProjectCreatePayload.safeParse(payload).success).toBe(false);
+  });
+});
+
+describe("a folder that already exists (ADR-0128, principle 7)", () => {
+  const folder = { id: uuid(20), name: "garden", git: true, project: false };
+  const frame = (result: unknown) => ({ type: "folders.list.result", requestId: uuid(21), result });
+
+  it("hello says whether the daemon offers its folders; a value it can't read is never a yes", () => {
+    expect(HelloFrame.parse(hello0721).projectFolders).toBeUndefined();
+    expect(HelloFrame.parse({ ...hello0721, projectFolders: 1 }).projectFolders).toBe(1);
+    expect(HelloFrame.parse({ ...hello0721, projectFolders: "/Users/ana" }).projectFolders).toBeUndefined();
+  });
+
+  it("a creation names the folder by the device's reference only", () => {
+    const source = (folder: unknown) =>
+      ProjectCreatePayload.safeParse({
+        unitId: uuid(1),
+        teamName: "Marketing",
+        name: "Garden",
+        slug: "garden",
+        deadlineMs: 60_000,
+        source: { kind: "folder", folder },
+      }).success;
+    expect(source(uuid(20))).toBe(true);
+    for (const bad of ["/Users/ana/garden", "~/garden", "garden", ""]) expect(source(bad), bad).toBe(false);
+  });
+
+  it("asks for one folder's list, or the home folder's", () => {
+    expect(CommandKind.options).toContain("folders.list");
+    expect(FoldersListPayload.safeParse({ in: null }).success).toBe(true);
+    expect(FoldersListPayload.safeParse({ in: uuid(20) }).success).toBe(true);
+    expect(FoldersListPayload.safeParse({ in: "/Users/ana" }).success).toBe(false);
+    expect(FoldersListPayload.safeParse({}).success).toBe(false);
+  });
+
+  it("the answer carries names and references, never a path", () => {
+    const list = (over: object) =>
+      DeviceToServerFrame.safeParse(frame({ ok: true, folders: [{ ...folder, ...over }], truncated: false }))
+        .success;
+    expect(list({})).toBe(true);
+    expect(list({ name: "Mis cosas (2026)" })).toBe(true);
+    for (const name of ["/Users/ana", "a/b", "..", ".", "C:\\x", "a\nb", ""])
+      expect(list({ name }), name).toBe(false);
+    expect(list({ path: "/Users/ana/garden" })).toBe(false);
+    expect(DeviceToServerFrame.safeParse(frame({ ok: false, reason: "denied" })).success).toBe(true);
+    expect(DeviceToServerFrame.safeParse(frame({ ok: false, reason: "EPERM: /Users/ana" })).success).toBe(
+      false,
+    );
   });
 });

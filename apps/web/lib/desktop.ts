@@ -49,6 +49,11 @@ export type DesktopAddProjectResult =
   | { ok: false; canceled: true }
   | { ok: false; canceled: false; error: string };
 
+/** Mirrors apps/desktop/src/shared/ipc.ts `ChooseProjectFolderResult`: a reference and a name, never a path. */
+export type DesktopChooseFolderResult =
+  | { ok: true; folder: string; name: string }
+  | { ok: false; reason: "other_device" | "canceled" | "refused" | "in_use" | "failed" };
+
 export interface DesktopStatus {
   state: "online" | "connecting" | "offline" | "needs_pairing" | "paused";
   label: string;
@@ -91,6 +96,8 @@ export interface OcwDesktopApi {
   manageLocalFolder?(input: FolderManage): Promise<FolderOutcome>;
   status(): Promise<DesktopStatus>;
   addProject(options?: { name?: string }): Promise<DesktopAddProjectResult>;
+  /** ADR-0128: the native folder picker for New project. Optional: older desktop builds lack it. */
+  chooseProjectFolder?(deviceId: string): Promise<DesktopChooseFolderResult>;
   listProjects(): Promise<DesktopProject[]>;
   onStatus(callback: (status: DesktopStatus) => void): () => void;
   /** Dock/taskbar badge = unread mentions (0 clears). Optional: desktop builds before 04-11 lack it. */

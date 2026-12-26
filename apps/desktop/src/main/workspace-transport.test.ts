@@ -2741,6 +2741,7 @@ describe("primary Work Zone requests and private host consent", () => {
       ready: true,
       reason: null,
       clone: false,
+      folders: true,
     };
     const targets = { devices: [target], cloneHosts: [] };
     const { request, send } = fixture();

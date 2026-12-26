@@ -29,6 +29,7 @@ import {
   hermeticGitEnv,
   ProjectCreateError,
   projectCreateResultFor,
+  registerChosenFolder,
   sweepStaleCreating,
 } from "./project-create.js";
 import { ensureProjectsRoot } from "./projects-root.js";
@@ -378,4 +379,89 @@ describe("sweepStaleCreating: temporary folders a crash left behind (Pattern 4)"
     expect(await sweepStaleCreating(registry, root, Date.now())).toBe(0);
     expect(existsSync(planted)).toBe(true);
   });
+});
+
+describe("registerChosenFolder: a folder that already exists (ADR-0128)", () => {
+  const source = { kind: "folder" as const, folder: randomUUID() };
+
+  it("registers it where it is, writes nothing in it, and answers without its path", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    writeFileSync(join(mine, "notes.txt"), "hello");
+    const creationId = randomUUID();
+    const result = await registerChosenFolder(registry, mine, "Garden", creationId);
+    expect(readdirSync(mine)).toEqual(["notes.txt"]);
+    expect(result).toMatchObject({ suffixed: false, announcement: { name: "Garden", git: false } });
+    for (const s of strings(result)) expect(s).not.toContain("/");
+    expect(registry.findByCreationId(creationId)?.path).toBe(mine);
+    // A repeated command after a restart finds the same project.
+    const reloaded = new ProjectRegistry(ocwHome);
+    await reloaded.load();
+    expect(projectCreateResultFor(reloaded, creationId, payload({ source }))).toEqual(result);
+  });
+
+  it("never takes over a folder that is already a project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    const before = await registry.add(mine, "Mine");
+    await expect(registerChosenFolder(registry, mine, "Garden", randomUUID())).rejects.toMatchObject({
+      code: "folder_in_use",
+    });
+    expect(registry.list()).toEqual([before]);
+  });
+
+  it("a creation the server never confirmed leaves the folder free; a confirmed one is a project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    const first = await registerChosenFolder(registry, mine, "Taken", randomUUID());
+    expect(registry.toSynced()).toEqual([expect.objectContaining({ unconfirmed: true })]);
+    const retry = randomUUID();
+    const second = await registerChosenFolder(registry, mine, "Garden", retry);
+    expect(second.announcement).toMatchObject({ localId: first.announcement.localId, name: "Garden" });
+    expect(registry.findByCreationId(retry)?.path).toBe(mine);
+    await registry.confirm(new Set([second.announcement.localId]));
+    const reloaded = new ProjectRegistry(ocwHome);
+    await reloaded.load();
+    expect(reloaded.toSynced()[0]).not.toHaveProperty("unconfirmed");
+    await expect(registerChosenFolder(reloaded, mine, "Again", randomUUID())).rejects.toMatchObject({
+      code: "folder_in_use",
+    });
+  });
+
+  it("added from the computer itself after a failed creation, it is an ordinary project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    await registerChosenFolder(registry, mine, "Garden", randomUUID());
+    const added = await registry.add(mine);
+    expect(added).not.toHaveProperty("unconfirmed");
+    expect(added).not.toHaveProperty("creationId");
+  });
+
+  it("refuses a folder that became a link after it was checked", async () => {
+    const link = join(tempDir("ocw-pclink-"), "garden");
+    symlinkSync(tempDir("ocw-pcmine-"), link);
+    await expect(registerChosenFolder(registry, link, "Garden", randomUUID())).rejects.toMatchObject({
+      code: "folder_unavailable",
+    });
+    expect(registry.list()).toEqual([]);
+  });
+
+  it.each(["core.fsmonitor", "filter.trap.clean"])(
+    "never runs the program a repository names in %s",
+    async (key) => {
+      const mine = tempDir("ocw-pcmine-");
+      const ran = join(tempDir("ocw-pcran-"), "ran");
+      const hook = join(mine, "hook.sh");
+      gitOut(mine, ["init", "-q"]);
+      writeFileSync(join(mine, "a.txt"), "one\n");
+      gitOut(mine, ["add", "a.txt"]);
+      writeFileSync(hook, `#!/bin/sh\ntouch "${ran}"\ncat\n`);
+      chmodSync(hook, 0o755);
+      writeFileSync(join(mine, ".gitattributes"), "*.txt filter=trap\n");
+      gitOut(mine, ["config", key, hook]);
+      // Same size, other content: a status has to read the file through its filter.
+      writeFileSync(join(mine, "a.txt"), "two\n");
+      await registerChosenFolder(registry, mine, "Garden", randomUUID());
+      expect(existsSync(ran)).toBe(false);
+      // The trap works: Git's own status does run it.
+      gitOut(mine, ["status", "--porcelain"]);
+      expect(existsSync(ran)).toBe(true);
+    },
+  );
 });

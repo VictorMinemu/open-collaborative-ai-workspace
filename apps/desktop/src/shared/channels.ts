@@ -27,6 +27,8 @@ export const Channels = {
   chooseLocalFolder: "ocw:choose-local-folder",
   manageLocalFolder: "ocw:manage-local-folder",
   addProject: "ocw:add-project",
+  /** ADR-0128: the native picker for New project; only the device's reference and the folder's name come back. */
+  chooseProjectFolder: "ocw:choose-project-folder",
   listProjects: "ocw:list-projects",
   statusChanged: "ocw:status-changed",
   /** Dock/taskbar badge = the unread mention count (CHAT-10); the only thing web content may set. */
