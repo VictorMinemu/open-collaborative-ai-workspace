@@ -1,10 +1,12 @@
 import {
   EventTypes,
   type InstallSkillPackResponse,
+  type RequireSkillPackResponse,
   type SkillPackDetailResponse,
   SkillPackId,
   type SkillPackListResponse,
   type SkillPackView,
+  type SkillRuleTarget,
   STORE_SKILL_LIMITS,
   type UninstallSkillPackResponse,
 } from "@ocw/contracts";
@@ -24,6 +26,7 @@ import {
   type ViewerFacts,
   viewerStateOf,
 } from "./lists";
+import { type RuleDeps, requireSkill } from "./rules";
 
 /**
  * Phase 07.45-08 (D-18, D-19, D-21; SKP-08): built-in packs for a person. A pack is the build catalog's
@@ -334,4 +337,31 @@ export async function uninstallPackFor(
     });
   }
   return { uninstalledSkillIds: uninstalled, keptRequiredSkillIds: kept };
+}
+
+/**
+ * `POST /skills/packs/:packId/require` (D-19): one Required rule per active pack skill on the company or a unit, in pack
+ * order, each through `requireSkill` (its `skill.enforce` decision on the target, audience check, 15 Required cap,
+ * `skill.enforced` audit and fan-out). The caller's one transaction makes it all or nothing: a refusal part-way rolls
+ * back every rule of this call. An existing rule is answered as it is, so a second call answers the same rules.
+ */
+export async function requirePack(
+  deps: RuleDeps,
+  req: FastifyRequest,
+  tx: Tx,
+  p: { packId: string; actorUserId: string; target: SkillRuleTarget },
+): Promise<RequireSkillPackResponse> {
+  const pack = await packOf(p.packId);
+  const rows = await packRows(tx, p.actorUserId, pack);
+  if (rows.length === 0) throw packNotFound();
+  const ruleIds: string[] = [];
+  for (const b of rows) {
+    const rule = await requireSkill(deps, req, tx, {
+      skillId: b.id,
+      actorUserId: p.actorUserId,
+      body: { target: p.target, version: "stable" },
+    });
+    ruleIds.push(rule.id);
+  }
+  return { packId: pack.id, ruleIds };
 }

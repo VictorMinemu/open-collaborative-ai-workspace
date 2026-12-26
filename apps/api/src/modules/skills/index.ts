@@ -116,7 +116,7 @@ export {
   skillObjectKey,
 } from "./objects";
 export { registerSkillPackRoutes } from "./pack-routes";
-export { getPack, installPackFor, listPacks, uninstallPackFor } from "./packs";
+export { getPack, installPackFor, listPacks, requirePack, uninstallPackFor } from "./packs";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
 export {
   assertNotCatalog,

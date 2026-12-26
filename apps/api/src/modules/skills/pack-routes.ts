@@ -1,5 +1,7 @@
 import {
   InstallSkillPackResponse,
+  RequireSkillPackRequest,
+  RequireSkillPackResponse,
   SkillPackDetailResponse,
   SkillPackListQuery,
   SkillPackListResponse,
@@ -11,7 +13,7 @@ import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, authOf, tenant } from "../../core";
 import type { SkillsCtx } from "./index";
-import { getPack, installPackFor, listPacks, uninstallPackFor } from "./packs";
+import { getPack, installPackFor, listPacks, requirePack, uninstallPackFor } from "./packs";
 
 /** The pack id stays a loose string here: anything that is not a known pack is the one 404 (`packs.ts`), never a 400. */
 const PackParams = z.object({ packId: z.string().max(100) });
@@ -25,7 +27,9 @@ const PackParams = z.object({ packId: z.string().max(100) });
  * - `GET /skills/packs?q=` → `SkillPackListResponse`;
  * - `GET /skills/packs/:packId` → `SkillPackDetailResponse`;
  * - `POST /skills/packs/:packId/install` → `InstallSkillPackResponse`;
- * - `DELETE /skills/packs/:packId/install` (`{ skillIds? }`) → `UninstallSkillPackResponse`.
+ * - `DELETE /skills/packs/:packId/install` (`{ skillIds? }`) → `UninstallSkillPackResponse`;
+ * - `POST /skills/packs/:packId/require` (`{ target }`) → `RequireSkillPackResponse` (D-19: `skill.enforce` decided by the
+ *   resolver on the target for every pack skill, inside `requireSkill`; all or nothing in this one transaction).
  */
 export function registerSkillPackRoutes(app: App, ctx: SkillsCtx): void {
   const { core, perms } = ctx;
@@ -101,6 +105,30 @@ export function registerSkillPackRoutes(app: App, ctx: SkillsCtx): void {
           viewerId: viewer.userId,
           packId: req.params.packId,
           skillIds: req.body?.skillIds,
+        }),
+      );
+    },
+  );
+
+  app.post(
+    "/skills/packs/:packId/require",
+    {
+      ...member,
+      logLevel: "info",
+      schema: {
+        tags,
+        params: PackParams,
+        body: RequireSkillPackRequest,
+        response: { 200: RequireSkillPackResponse },
+      },
+    },
+    async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return core.db.withTenant(tenant(req), (tx) =>
+        requirePack({ core, perms }, req, tx, {
+          packId: req.params.packId,
+          actorUserId: authOf(req).userId,
+          target: req.body.target,
         }),
       );
     },
