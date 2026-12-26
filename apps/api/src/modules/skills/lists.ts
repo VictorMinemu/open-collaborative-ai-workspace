@@ -78,7 +78,7 @@ export interface ViewerFacts {
   viewerId: string;
   effective: Map<string, EffectiveSkill>;
   installs: Map<string, OwnInstall>;
-  /** Her own install rows (the cap counts them, D-08). */
+  /** Her own install rows the cap counts (D-08): an archived skill's take no place (07.45 CR-01). */
   installCount: number;
   offers: Map<string, ViewerOffer>;
   /** Her latest use of each skill (ms), for In use's order. */
@@ -94,6 +94,7 @@ type InstallDb = {
   pin_seq: number | null;
   pin_semver: string | null;
   created_at: unknown;
+  archived: boolean;
 };
 type OfferDb = {
   skill_id: string;
@@ -110,9 +111,11 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
   );
   const installRows = (
     await tx.execute(sql`
-      select i.skill_id, i.channel, i.pinned_version_id, v.seq as pin_seq, v.semver as pin_semver, i.created_at
+      select i.skill_id, i.channel, i.pinned_version_id, v.seq as pin_seq, v.semver as pin_semver, i.created_at,
+             coalesce(k.state = 'archived', false) as archived
         from app.skill_installs i
         left join app.skill_versions v on v.id = i.pinned_version_id and v.skill_id = i.skill_id
+        left join app.skills k on k.id = i.skill_id
        where i.subject = 'user' and i.subject_id = ${viewerId}::uuid`)
   ).rows as InstallDb[];
   const installs = new Map<string, OwnInstall>();
@@ -154,7 +157,9 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
     ).rows as { id: string; name: string }[];
     for (const u of units) unitNames.set(u.id, u.name);
   }
-  return { viewerId, effective, installs, installCount: installRows.length, offers, lastUse, unitNames };
+  // 07.45 CR-01: an install of an archived skill takes no place (`installs.ts` `countedInstalls`).
+  const installCount = installRows.filter((r) => !r.archived).length;
+  return { viewerId, effective, installs, installCount, offers, lastUse, unitNames };
 }
 
 /** A member's display name as views show it (a person who left keeps a neutral label). */

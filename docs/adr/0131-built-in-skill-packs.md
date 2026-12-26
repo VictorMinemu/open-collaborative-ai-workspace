@@ -43,7 +43,10 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    a new hash inserts one version (`seq + 1`, "Updated with OCW <version>") and moves stable; a hash equal to an earlier
    version moves stable back to it; an unchanged build is a no-op without audit, so a maintainer's rollback or pin
    survives every restart. A skill the build drops is archived by sync (`archived_by` NULL) and restored when it
-   returns; an admin's archive is never undone by sync.
+   returns; an admin's archive is never undone by sync. As with any archived skill, installs stay and stop loading; an
+   install of an archived skill takes none of the 50 places, its person can always remove it (`DELETE
+   /skills/:id/install` from her own install row, a pack's Uninstall and Undo from her install rows, never only from
+   what she reads), and a restore brings it back even past the cap, which then refuses only new installs.
 4. **Read-only.** Every content write on a catalog skill answers 409 `skill_catalog_read_only`, for admins too: the
    working-copy routes, grants, publish and promote, review decisions, Mark as reviewed, delete, update-draft Save,
    growth publication, import update and the bot's update draft, with `createSkillVersion` refusing centrally. Install,

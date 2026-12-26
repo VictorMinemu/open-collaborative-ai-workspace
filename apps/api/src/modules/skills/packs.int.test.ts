@@ -8,6 +8,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import {
+  catalogVariant,
   fails,
   type Json,
   ok,
@@ -351,6 +352,119 @@ describe("install a pack for the person (D-21)", () => {
     const body = await fails(req(s.ana, "POST", `/skills/packs/${PACK}/install`), 409, "skill_install_cap");
     expect(body.error.details).toEqual({ freeSlots: 2, needed: pack.skills.length });
     expect(await ownInstalls(s.anaId)).toEqual(before);
+    await resetInstalls(s.anaId);
+  });
+});
+
+describe("an archived catalog skill stays hers to remove and takes no place (07.45 CR-01)", () => {
+  const WEEKLY = "weekly-planning";
+  /** A build that no longer ships `weekly-planning`: the sync archives its row (`archived_by` NULL). */
+  const dropWeekly = async () => {
+    const real = await catalogSkills();
+    expect(await syncCatalogFor(s, s.orgA, await catalogVariant(real, { drop: [WEEKLY] }))).toMatchObject({
+      archived: 1,
+    });
+  };
+  /** The running build again: the sync restores the row it archived. */
+  const restoreWeekly = async () => {
+    expect(await syncCatalogFor(s, s.orgA, await catalogSkills())).toMatchObject({ restored: 1 });
+  };
+  const weekly = () => rowId.get(WEEKLY) as string;
+
+  it("Undo and Uninstall pack remove an install the sync archived since", async () => {
+    await resetInstalls(s.anaId);
+    const res = await install(s.ana);
+    expect(res.installedSkillIds).toContain(weekly());
+    await dropWeekly();
+    try {
+      const undo = await uninstall(s.ana, { skillIds: res.installedSkillIds });
+      expect(sorted(undo.uninstalledSkillIds)).toEqual(sorted(res.installedSkillIds));
+      expect(await ownInstalls(s.anaId)).toEqual(new Map());
+    } finally {
+      await restoreWeekly();
+    }
+
+    await install(s.ana);
+    await dropWeekly();
+    try {
+      const all = await uninstall(s.ana);
+      expect(all.uninstalledSkillIds).toContain(weekly());
+      expect(await ownInstalls(s.anaId)).toEqual(new Map());
+    } finally {
+      await restoreWeekly();
+    }
+  });
+
+  it("Undo removes an install of a catalog row the build no longer lists in any pack", async () => {
+    await resetInstalls(s.anaId);
+    const res = await install(s.ana);
+    await s.su.query(
+      "update app.skills set catalog_key = 'retired-weekly', state = 'archived', archived_at = now() where id = $1",
+      [weekly()],
+    );
+    try {
+      const undo = await uninstall(s.ana, { skillIds: res.installedSkillIds });
+      expect(sorted(undo.uninstalledSkillIds)).toEqual(sorted(res.installedSkillIds));
+      expect(await ownInstalls(s.anaId)).toEqual(new Map());
+    } finally {
+      await s.su.query(
+        "update app.skills set catalog_key = $2, state = 'active', archived_at = null where id = $1",
+        [weekly(), WEEKLY],
+      );
+    }
+  });
+
+  it("the single uninstall of an archived skill she installed answers her row, never 404", async () => {
+    await resetInstalls(s.anaId);
+    await ok(req(s.ana, "POST", `/skills/${weekly()}/install`, {}));
+    await dropWeekly();
+    try {
+      await markAudits();
+      const viewer = await ok(req(s.ana, "DELETE", `/skills/${weekly()}/install`));
+      expect(viewer).toMatchObject({ state: "archived", canInstall: false, maintainer: false });
+      expect(await ownInstalls(s.anaId)).toEqual(new Map());
+      expect(await audits("skill.uninstalled", s.anaId)).toHaveLength(1);
+      // Nothing left to remove: the one 404 again.
+      await fails(req(s.ana, "DELETE", `/skills/${weekly()}/install`), 404, "skill_not_found");
+      // Mia never installed it and reads nothing of it.
+      await fails(req(s.mia, "DELETE", `/skills/${weekly()}/install`), 404, "skill_not_found");
+    } finally {
+      await restoreWeekly();
+    }
+  });
+
+  it("an archived install takes none of the 50 places; the restore brings it back and the cap holds after", async () => {
+    await resetInstalls(s.anaId);
+    await ok(req(s.ana, "POST", `/skills/${weekly()}/install`, {}));
+    for (let i = 0; i < STORE_SKILL_LIMITS.installs - 1; i++) {
+      await seedSkill(s.su, {
+        org: s.orgA,
+        ownerUserId: s.anaId,
+        scope: "personal",
+        name: `packs-archived-cap-${i}`,
+        install: { subject: "user", subjectId: s.anaId, mandatory: false },
+      });
+    }
+    const meeting = rowId.get("meeting-notes") as string;
+    await fails(req(s.ana, "POST", `/skills/${meeting}/install`, {}), 409, "skill_install_cap");
+    await dropWeekly();
+    try {
+      // 49 places taken: the archived one is not counted.
+      expect((await detail(s.ana)).skills.find((r) => r.id === meeting)?.viewer.canInstall).toBe(true);
+      await ok(req(s.ana, "POST", `/skills/${meeting}/install`, {}));
+    } finally {
+      await restoreWeekly();
+    }
+    // Restored: her install loads again, past the cap; new installs wait until she is under it.
+    expect((await ownInstalls(s.anaId)).size).toBe(STORE_SKILL_LIMITS.installs + 1);
+    expect((await detail(s.ana)).skills.find((r) => r.id === weekly())?.viewer.state).toBe("installed");
+    const clear = rowId.get("clear-writing") as string;
+    await fails(req(s.ana, "POST", `/skills/${clear}/install`, {}), 409, "skill_install_cap");
+    await s.su.query(
+      "delete from app.skill_installs where subject = 'user' and subject_id = $1 and skill_id in (select id from app.skills where name like 'packs-archived-cap-%')",
+      [s.anaId],
+    );
+    await s.su.query("delete from app.skills where name like 'packs-archived-cap-%'");
     await resetInstalls(s.anaId);
   });
 });

@@ -107,6 +107,19 @@ async function existingInstall(tx: Tx, t: InstallTarget): Promise<DbInstall | nu
   return (res.rows[0] as DbInstall | undefined) ?? null;
 }
 
+/**
+ * The subject's install rows that take one of the `STORE_SKILL_LIMITS.installs` places (D-08). 07.45 CR-01: an install
+ * of an archived skill takes none (it loads nowhere, and its reader may no longer see it to remove it); a restore brings
+ * it back even past the cap, which then refuses only new installs until the subject is under it again.
+ */
+export async function countedInstalls(tx: Tx, subject: InstallSubject, subjectId: string): Promise<number> {
+  const res = await tx.execute(sql`
+    select count(*)::int as n from app.skill_installs i
+     where i.subject = ${subject} and i.subject_id = ${subjectId}::uuid
+       and not exists (select 1 from app.skills s where s.id = i.skill_id and s.state = 'archived')`);
+  return (res.rows[0] as { n: number } | undefined)?.n ?? 0;
+}
+
 /** True when the skill is mandatory for the subject (a company, unit or project rule reaches them). */
 async function mandatoryFor(tx: Tx, t: InstallTarget): Promise<boolean> {
   const source =
@@ -173,10 +186,7 @@ export async function installSkillFor(
   const existing = await existingInstall(tx, p);
   if (existing) return updateInstall(tx, core, p, existing, channel, pin);
 
-  const count = await tx.execute(sql`
-    select count(*)::int as n from app.skill_installs
-     where subject = ${p.subject} and subject_id = ${p.subjectId}::uuid`);
-  if (((count.rows[0] as { n: number } | undefined)?.n ?? 0) >= STORE_SKILL_LIMITS.installs) {
+  if ((await countedInstalls(tx, p.subject, p.subjectId)) >= STORE_SKILL_LIMITS.installs) {
     throw new HttpError(409, "skill_install_cap", `At most ${STORE_SKILL_LIMITS.installs} installed skills`);
   }
   const { organizationId } = tenantOf(tx);

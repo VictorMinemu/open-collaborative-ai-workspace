@@ -17,7 +17,7 @@ import { findBot, loadBotFacts } from "../bot-capabilities";
 import { agentResource, type PermissionService } from "../organization";
 import { type EffectiveSkill, effectiveSkillsForAgent, effectiveSkillsForUser } from "./access";
 import type { SkillsCtx } from "./index";
-import { installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
+import { countedInstalls, installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
 import { personName, readableSkills, type SkillBase, scopeOf, uuidArray } from "./lists";
 
 /**
@@ -247,9 +247,7 @@ async function botSkillCandidates(
   const effective: EffectiveSkill[] =
     r.bot.scope === "personal" ? [] : await effectiveSkillsForAgent(tx, r.bot.id);
   const present = new Set(effective.map((e) => e.skillId));
-  const countRes = await tx.execute(sql`
-    select count(*)::int as n from app.skill_installs where subject = 'agent' and subject_id = ${r.bot.id}::uuid`);
-  const atCap = ((countRes.rows[0] as { n: number } | undefined)?.n ?? 0) >= STORE_SKILL_LIMITS.installs;
+  const atCap = (await countedInstalls(tx, "agent", r.bot.id)) >= STORE_SKILL_LIMITS.installs;
   const flagged = await flaggedSkills(tx, ids, "stable");
   // A catalog skill has no owner (07.45 D-07): it is left out of the name lookup and offered with no owner.
   const ownerIds = [...new Set(bases.flatMap((b) => (b.ownerUserId ? [b.ownerUserId] : [])))];

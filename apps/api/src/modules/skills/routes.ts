@@ -31,7 +31,7 @@ import { exportSkill, exportSkills, type SkillExport } from "./export";
 import { type SkillsCtx, systemSkills } from "./index";
 import { installSkillFor, patchSkillInstall, uninstallSkillFor } from "./installs";
 import { archiveSkill, deleteSkill, markVersionReviewed, restoreSkill, rollbackSkill } from "./lifecycle";
-import { listSkills, rowViewerFor, type SkillBase } from "./lists";
+import { listSkills, readableSkills, rowViewerFor, type SkillBase } from "./lists";
 import {
   builtinSkillDetail,
   notFound,
@@ -50,6 +50,7 @@ const IdParams = z.object({ id: z.string().max(100) });
 const SeqParams = z.object({ id: z.string().max(100), seq: z.string().max(20) });
 const FileParams = z.object({ id: z.string().max(100), seq: z.string().max(20), "*": z.string().max(1024) });
 const SeqQuery = z.coerce.number().int().min(1).max(1_000_000_000);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 type OwnInstallState = { channel: string; pinned_version_id: string | null } | null;
 
@@ -308,6 +309,30 @@ export function registerSkillStoreRoutes(app: App, ctx: SkillsCtx): void {
     { ...member, schema: { tags, params: IdParams, response: { 200: SkillRowViewer } } },
     async (req, reply) => {
       reply.header("cache-control", "no-store");
+      const viewer = viewerOf(req);
+      const skillId = req.params.id;
+      // 07.45 CR-01: her own install stays hers to remove when she no longer reads the skill (archived by an admin or
+      // by the catalog sync, which leaves only its maintainers reading it). She named an install she has, so the answer
+      // leaks nothing: the bare row state, never a title. Without an own install, the one 404 as before.
+      const orphan = UUID.test(skillId)
+        ? await core.db.withTenant(viewer, async (tx): Promise<SkillRowViewer | null> => {
+            const [readable] = await readableSkills(tx, viewer.userId, sql`s.id = ${skillId}::uuid`);
+            if (readable || !(await ownInstallOf(tx, viewer.userId, skillId))) return null;
+            await uninstallSkillFor(tx, core, target(viewer.userId, skillId));
+            await core.realtime.appendEvent(tx, `user:${viewer.userId}`, EventTypes.skillUpdated, {
+              skillId,
+            });
+            const res = await tx.execute(sql`select state from app.skills where id = ${skillId}::uuid`);
+            const state = (res.rows[0] as { state: string } | undefined)?.state;
+            return {
+              state: state === "archived" ? "archived" : "none",
+              channel: "stable",
+              maintainer: false,
+              canInstall: false,
+            };
+          })
+        : null;
+      if (orphan) return orphan;
       return installAct(req, async (tx, viewerId, base) => {
         await uninstallSkillFor(tx, core, target(viewerId, base.id));
       });

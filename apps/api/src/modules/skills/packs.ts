@@ -284,10 +284,25 @@ export async function installPackFor(
 }
 
 /**
+ * The person's own installs of catalog rows (any state, whether or not she still reads them): `catalog_key` by skill id.
+ * An install row of an organization skill is hers under RLS whatever the skill's state (07.45 CR-01).
+ */
+async function ownCatalogInstalls(tx: Tx, userId: string): Promise<Map<string, string>> {
+  const res = await tx.execute(sql`
+    select s.id, s.catalog_key from app.skill_installs i
+      join app.skills s on s.id = i.skill_id
+     where i.subject = 'user' and i.subject_id = ${userId}::uuid and s.catalog_key is not null`);
+  return new Map((res.rows as { id: string; catalog_key: string }[]).map((r) => [r.id, r.catalog_key]));
+}
+
+/**
  * `DELETE /skills/packs/:packId/install` (D-21): with `skillIds`, exactly those of the pack's skills (the Undo; ids
  * outside the pack are ignored); without, every pack skill. Each one Required for the person stays and is answered in
- * `keptRequiredSkillIds`; each other own install goes through `uninstallSkillFor`. Archived pack skills count, so an
- * install of one can be removed. One `skill.pack_uninstalled` audit when it removed anything.
+ * `keptRequiredSkillIds`; each other own install goes through `uninstallSkillFor`. 07.45 CR-01: her own installs are
+ * found from her install rows, not from what she reads, so an archived pack skill (by an admin, or by the sync when a
+ * build drops it) is removed too; the Undo also removes an install it names of a catalog row the running build lists in
+ * no pack any more (the build dropped it since the install). One `skill.pack_uninstalled` audit when it removed
+ * anything.
  */
 export async function uninstallPackFor(
   tx: Tx,
@@ -297,27 +312,34 @@ export async function uninstallPackFor(
   const pack = await packOf(p.packId);
   await lockPerson(tx, p.viewerId);
   const rows = await packRows(tx, p.viewerId, pack, { withArchived: true });
-  if (rows.length === 0) throw packNotFound();
   const asked = p.skillIds ? new Set(p.skillIds.map((id) => id.toLowerCase())) : null;
-  const targets = asked ? rows.filter((b) => asked.has(b.id.toLowerCase())) : rows;
+  const inPack = new Set(pack.skills);
+  const inAnyPack = new Set((await catalogSkills()).packs.flatMap((k) => k.skills));
+  const own = await ownCatalogInstalls(tx, p.viewerId);
+  const ownTargets = [...own].flatMap(([id, key]) =>
+    inPack.has(key) || (asked !== null && !inAnyPack.has(key)) ? [id] : [],
+  );
+  if (rows.length === 0 && ownTargets.length === 0) throw packNotFound();
+  const ordered = [...new Set([...rows.map((b) => b.id), ...ownTargets])];
+  const targets = asked ? ordered.filter((id) => asked.has(id.toLowerCase())) : ordered;
   const facts = await loadViewerFacts(tx, p.viewerId);
 
   const uninstalled: string[] = [];
   const kept: string[] = [];
-  for (const b of targets) {
-    if (facts.effective.get(b.id)?.mandatory) {
-      kept.push(b.id);
+  for (const id of targets) {
+    if (facts.effective.get(id)?.mandatory) {
+      kept.push(id);
       continue;
     }
-    if (!facts.installs.has(b.id)) continue;
+    if (!facts.installs.has(id)) continue;
     await uninstallSkillFor(tx, core, {
-      skillId: b.id,
+      skillId: id,
       subject: "user",
       subjectId: p.viewerId,
       actorUserId: p.viewerId,
     });
-    await frame(core, tx, p.viewerId, b.id);
-    uninstalled.push(b.id);
+    await frame(core, tx, p.viewerId, id);
+    uninstalled.push(id);
   }
   if (uninstalled.length > 0) {
     await core.audit.record(tx, {
