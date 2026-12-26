@@ -75,7 +75,9 @@ async function readableSkill(tx: Tx, t: InstallTarget): Promise<{ state: string 
  * A pin names one of the skill's released versions (D-04, D-27): any version of a personal skill (each became stable
  * when saved), else the current stable, the current candidate unless a review rejected it, or a version a review
  * approved. Only a maintainer (`app.skill_maintainer`) may pin an unreleased, pending or rejected version, so a reader
- * never runs text no reviewer let through. Anything else answers the same 404 `skill_not_found` as an unknown version.
+ * never runs text no reviewer let through. 07.45 (D-15): any version of a catalog row is released, so any reader may
+ * pin it (origin and `catalog_key` together, never origin alone). Anything else answers the same 404 `skill_not_found`
+ * as an unknown version.
  */
 async function assertPinnableVersion(
   tx: Tx,
@@ -88,6 +90,7 @@ async function assertPinnableVersion(
      where v.id = ${p.versionId}::uuid and v.skill_id = ${p.skillId}::uuid
        and (
          s.scope = 'personal'
+         or (v.origin = 'catalog' and s.catalog_key is not null)
          or v.id = s.stable_version_id
          or (v.id = s.candidate_version_id and not exists (
                select 1 from app.skill_reviews r where r.version_id = v.id and r.status = 'rejected'))

@@ -228,13 +228,20 @@ export async function skillRuleImpact(
 /** A version's manifest hash and whether its text is trusted for `userId` (D-48). */
 export interface SkillVersionTrust {
   manifestSha256: string;
-  /** True only when `userId` authored this version and every earlier one, and none came from outside content. */
+  /**
+   * True only when every version up to this one is `userId`'s own or the OCW catalog's (07.45 D-15), and none came from
+   * outside content.
+   */
   trusted: boolean;
 }
 
 /**
  * Phase 07.27-10 (D-48): the trust of a version's text for one person (a bot read answers `untrusted` and taints the
  * turn otherwise). Every version up to this one counts, so an edit by someone else keeps a later own version untrusted.
+ * 07.45 (D-15; T-07.45-07-01): a catalog version is trusted for every reader, and only on a row that is still a
+ * catalog row (origin and `catalog_key` together, never origin alone). A version without an author (a catalog one, or
+ * one whose author's account is gone) is never trusted by the author test alone (`coalesce`, so `bool_and` never skips
+ * it).
  * Null when the caller may not read the version (RLS) or it does not exist.
  */
 export async function skillVersionTrust(
@@ -243,8 +250,12 @@ export async function skillVersionTrust(
 ): Promise<SkillVersionTrust | null> {
   const res = await tx.execute(sql`
     select h.manifest_sha256,
-           bool_and(v.author_user_id = ${p.userId}::uuid and not v.outside_content) as trusted
+           bool_and(coalesce(
+             ((v.origin = 'catalog' and s.catalog_key is not null) or v.author_user_id = ${p.userId}::uuid)
+               and not v.outside_content,
+             false)) as trusted
       from app.skill_versions h
+      join app.skills s on s.id = h.skill_id
       join app.skill_versions v on v.skill_id = h.skill_id and v.seq <= h.seq
      where h.id = ${p.versionId}::uuid
      group by h.manifest_sha256`);
@@ -256,8 +267,9 @@ export async function skillVersionTrust(
  * Security review (D-48): which of `versionIds` may list their description as written on `userId`'s turn. A description
  * is listed only when `userId` wrote every version up to it with no outside content (`skillVersionTrust`'s rule), or a
  * reviewer let it through: the current stable of a team, company or project skill (reached only by review, D-27) or a
- * version a review approved, and in both cases not an outside-content version left unreviewed. A version the caller
- * cannot see is not returned (it lists the fixed sentence).
+ * version a review approved, and in both cases not an outside-content version left unreviewed. 07.45 (D-15): any
+ * version of a catalog row (origin and `catalog_key` together) is always listable. A version the caller cannot see is not returned (it
+ * lists the fixed sentence).
  */
 export async function listableSkillDescriptions(
   tx: Tx,
@@ -274,6 +286,7 @@ export async function listableSkillDescriptions(
            select 1 from app.skill_versions w
             where w.skill_id = v.skill_id and w.seq <= v.seq
               and (w.author_user_id is distinct from ${p.userId}::uuid or w.outside_content))
+         or (v.origin = 'catalog' and s.catalog_key is not null)
          or (
            (not v.outside_content or v.reviewed_at is not null)
            and (

@@ -144,8 +144,9 @@ async function versionBySeq(tx: Tx, skillId: string, seq: number): Promise<Versi
 /**
  * `POST /skills/:id/rollback { seq }` (D-04, U-11): makes version `seq` stable again, without a new version. Refusals:
  * 404, 403, 409 `skill_archived`, 400 `skill_invalid` (no such version, already stable, or, in a team, company or
- * project scope, a version no approved review made stable). Audited `skill.rolled_back { skillId, fromVersionId,
- * toVersionId }`.
+ * project scope, a version no approved review made stable). 07.45 (D-15): any version of a catalog row (origin
+ * `catalog` on a skill whose `catalog_key` is set) is a valid target. Audited `skill.rolled_back { skillId,
+ * fromVersionId, toVersionId }`.
  */
 export async function rollbackSkill(
   tx: Tx,
@@ -170,6 +171,10 @@ export async function rollbackSkill(
     const approved = await tx.execute(sql`
       select 1 from app.skill_reviews
        where skill_id = ${base.id}::uuid and version_id = ${version.id}::uuid and status = 'approved'
+      union all
+      select 1 from app.skill_versions v
+        join app.skills s on s.id = v.skill_id
+       where v.id = ${version.id}::uuid and v.origin = 'catalog' and s.catalog_key is not null
        limit 1`);
     if (approved.rows.length === 0) throw invalid("Only a version a review approved can be stable");
   }
