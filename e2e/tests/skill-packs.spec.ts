@@ -269,12 +269,10 @@ test("a catalog skill's page shows Part of and the OCW chip without write acts; 
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("skill-more-copy-link")).toBeHidden(WAIT);
     });
-    // The screen check runs on Versions (Part of is in the header on every tab): the Overview body renders the
-    // catalog's GFM checklists as unlabeled task-list checkboxes, a shared Markdown renderer defect logged in the
-    // phase's deferred-items.md.
-    await test.step("screen check on Versions", async () => {
-      await page.getByTestId("skill-tab-versions").click({ timeout: 15_000 });
-      await expect(page).toHaveURL(/[?&]tab=versions/);
+    // The screen check runs on Overview, where the catalog's GFM checklist renders named task-list checkboxes.
+    await test.step("screen check on Overview", async () => {
+      await page.getByTestId("skill-tab-overview").click({ timeout: 15_000 });
+      await expect(page).not.toHaveURL(/[?&]tab=/);
       await expect(partOf).toBeVisible();
       await reviewScreen(page, "0745-catalog-skill", { touch: '[data-testid="skill-page"]' });
     });

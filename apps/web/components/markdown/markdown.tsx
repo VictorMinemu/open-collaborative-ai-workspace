@@ -167,6 +167,46 @@ function resolverKey(resolve: (href: string) => string | null): number {
   return key;
 }
 
+/** The text a task item shows, without its checkbox or nested lists (their items are named on their own). */
+function itemText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (
+    node.type === "element" &&
+    (node.tagName === "ul" || node.tagName === "ol" || node.tagName === "input")
+  ) {
+    return "";
+  }
+  return (node.children ?? []).map(itemText).join("");
+}
+
+function isCheckbox(node: HastNode | undefined): boolean {
+  return node?.type === "element" && node.tagName === "input" && node.properties?.type === "checkbox";
+}
+
+/**
+ * GFM task items (`- [ ] …`) render a disabled checkbox with no name (axe `label`, critical): each one is named by its
+ * item's own text. Only `aria-label` is added; the checkbox stays disabled and keeps its checked state.
+ */
+function rehypeTaskListLabels() {
+  const visit = (node: HastNode) => {
+    if (node.type === "element" && node.tagName === "li") {
+      const children = node.children ?? [];
+      const first = children.find((c) => c.type === "element");
+      const box = isCheckbox(first)
+        ? first
+        : first?.tagName === "p"
+          ? (first.children ?? []).find((c) => c.type === "element" && isCheckbox(c))
+          : undefined;
+      if (box) {
+        const label = itemText(node).replace(/\s+/g, " ").trim();
+        if (label) box.properties = { ...box.properties, ariaLabel: label };
+      }
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  return visit;
+}
+
 /** streamdown's hardening plugin with our policy (it ships it; no second copy of rehype-harden). */
 const hardenPlugin = (defaultRehypePlugins.harden as [unknown, unknown])[0];
 
@@ -183,7 +223,12 @@ const HARDEN = [
   },
 ] as const;
 
-const REHYPE_PLUGINS = [rehypeImagesAsLinksAndPlainLargeCode, HARDEN, rehypeMentions] as const;
+const REHYPE_PLUGINS = [
+  rehypeImagesAsLinksAndPlainLargeCode,
+  HARDEN,
+  rehypeMentions,
+  rehypeTaskListLabels,
+] as const;
 
 const PLUGINS = { code };
 
@@ -556,6 +601,7 @@ export const Markdown = memo(function Markdown({
             [rehypeInAppLinks, { resolve, cacheKey: resolverKey(resolve) }],
             HARDEN,
             rehypeMentions,
+            rehypeTaskListLabels,
           ]
         : REHYPE_PLUGINS,
     [variant, resolve],
