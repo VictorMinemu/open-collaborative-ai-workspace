@@ -15,8 +15,14 @@ import { loadViewerFacts, readableSkills, type SkillBase, uuidArray, type Viewer
  * only.
  */
 
-/** One suggested item, as the card stores it: a skill by id or a pack by its catalog id. */
-export type SuggestionRef = { kind: "skill"; skillId: string } | { kind: "pack"; packId: string };
+/**
+ * One suggested item, as the card stores it: a skill by id or a pack by its catalog id. 07.45 WR-04: a pack item also
+ * carries the catalog names the pack held when the card was posted (`skillKeys`); its state, count and install then
+ * cover only those still in the pack, never a skill a later build added.
+ */
+export type SuggestionRef =
+  | { kind: "skill"; skillId: string }
+  | { kind: "pack"; packId: string; skillKeys?: readonly string[] | undefined };
 
 /** One item's live state for its reader, with what the card shows (bounded). */
 export interface SuggestionItemState {
@@ -98,8 +104,9 @@ function skillState(b: SkillBase | undefined, f: ViewerFacts, dismissed: Set<str
 
 /**
  * D-25: each item's live state for `viewerId`, in order. A skill: gone when unreadable or archived, installed when in
- * her effective set or installed by her, dismissed when she put it aside, else installable. A pack: gone when the build
- * has no such pack or she reads none of its active rows; installed when a pack install would add nothing (each row in
+ * her effective set or installed by her, dismissed when she put it aside, else installable. A pack (only its rows the
+ * card showed when it carries `skillKeys`, WR-04): gone when the build has no such pack or she reads none of its active
+ * rows; installed when a pack install would add nothing (each row in
  * use or replaced by her own same-name skill, `installPackFor`'s rule); dismissed when she put the pack aside; else
  * installable. A dismissed pack never blocks one of its skills (D-26).
  */
@@ -133,7 +140,12 @@ export async function suggestionStates(
       items.push({ state: "gone", title: "Pack", description: "" });
       continue;
     }
-    const names = [...pack.skills];
+    const shown = item.skillKeys ? new Set(item.skillKeys) : null;
+    const names = pack.skills.filter((n) => !shown || shown.has(n));
+    if (names.length === 0) {
+      items.push({ state: "gone", title: clip(pack.title, STORE_SKILL_LIMITS.titleMax), description: "" });
+      continue;
+    }
     const rows = (
       await readableSkills(
         tx,
@@ -144,16 +156,16 @@ export async function suggestionStates(
         )}]::text[])`,
       )
     ).filter((b) => b.catalogKey !== null && names.includes(b.catalogKey));
-    const shown = {
+    const view = {
       title: clip(pack.title, STORE_SKILL_LIMITS.titleMax),
       description: clip(pack.description, DESCRIPTION_MAX),
       skillCount: rows.length,
     };
-    if (rows.length === 0) items.push({ state: "gone", ...shown });
+    if (rows.length === 0) items.push({ state: "gone", ...view });
     else if (rows.every((b) => inUse(b.id, facts) || ownNames.has(b.name)))
-      items.push({ state: "installed", ...shown });
-    else if (dismissed.packKeys.has(pack.id)) items.push({ state: "dismissed", ...shown });
-    else items.push({ state: "installable", ...shown });
+      items.push({ state: "installed", ...view });
+    else if (dismissed.packKeys.has(pack.id)) items.push({ state: "dismissed", ...view });
+    else items.push({ state: "installable", ...view });
   }
   return { items, freeSlots };
 }

@@ -8,6 +8,7 @@ import {
   SkillSuggestionActionRequest,
   SkillSuggestionActionResponse,
   type SkillSuggestionItemKey,
+  StoreSkillName,
 } from "@ocw/contracts";
 import { messageCards, messages, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
@@ -20,6 +21,7 @@ import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { BOT_TURN_KINDS, convTopic, createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import {
+  catalogSkills,
   dismissSuggestion,
   installPackFor,
   installSkillFor,
@@ -39,7 +41,9 @@ import { postConnectorTurnCard } from "./connect-card";
  *
  * The payload lives in the card's own `fields` under fixed labels (connector-cards.ts's pattern, `message_cards` has no
  * payload column): one `suggestion` header (`{ v: 1, askerId }`) and one `item` per item (`{ itemKey, kind, skillId |
- * packId, reason }`), each a compact JSON of at most 500 characters. Titles and descriptions are never stored: they are
+ * packId, reason }`), each a compact JSON of at most 500 characters. 07.45 WR-04: a pack item also stores `skills`, the
+ * pack's catalog names when the card was posted, so its decision installs only what the card showed (those still in the
+ * pack); a pack item stored without them is not installable. Titles and descriptions are never stored: they are
  * read live for each reader, so an archived or unreadable skill shows as gone. Audits carry ids and counts only, never
  * the query, a title or the reason.
  *
@@ -69,9 +73,17 @@ export type SkillSuggestionDraftItem = SuggestionRef & { reason: string };
 
 const Reason = z.string().max(SKILL_FIND_LIMITS.reasonChars);
 const Header = z.strictObject({ v: z.literal(1), askerId: Id });
+/** A pack's catalog names as the card showed them (a pack holds 4 to 7; bounded well above). */
+const PackSkills = z.array(StoreSkillName).min(1).max(20);
 const StoredItem = z.discriminatedUnion("kind", [
   z.strictObject({ itemKey: z.string(), kind: z.literal("skill"), skillId: Id, reason: Reason }),
-  z.strictObject({ itemKey: z.string(), kind: z.literal("pack"), packId: SkillPackId, reason: Reason }),
+  z.strictObject({
+    itemKey: z.string(),
+    kind: z.literal("pack"),
+    packId: SkillPackId,
+    reason: Reason,
+    skills: PackSkills.optional(),
+  }),
 ]);
 type StoredItem = z.infer<typeof StoredItem>;
 
@@ -94,6 +106,21 @@ function cleanReason(text: string): string {
   return [...out.replace(/\s+/gu, " ").trim()].slice(0, SKILL_FIND_LIMITS.reasonChars).join("");
 }
 
+/**
+ * One item's stored value within `FIELD_VALUE_MAX`: the agent's reason is shortened (it is display text only) before a
+ * pack's skills or an id would be; null when even an empty reason does not fit.
+ */
+function storedValue(item: StoredItem): string | null {
+  const value = JSON.stringify(item);
+  if (value.length <= FIELD_VALUE_MAX) return value;
+  const chars = [...item.reason];
+  for (let n = chars.length - 1; n >= 0; n--) {
+    const shorter = JSON.stringify({ ...item, reason: chars.slice(0, n).join("").trimEnd() });
+    if (shorter.length <= FIELD_VALUE_MAX) return shorter;
+  }
+  return null;
+}
+
 /** The stored fields: the header, then at most `cardItems` distinct items (a field over 500 characters is dropped). */
 export function skillSuggestionFields(
   items: readonly SkillSuggestionDraftItem[],
@@ -110,11 +137,17 @@ export function skillSuggestionFields(
     const stored = StoredItem.safeParse(
       item.kind === "skill"
         ? { itemKey, kind: "skill", skillId: item.skillId, reason: cleanReason(item.reason) }
-        : { itemKey, kind: "pack", packId: item.packId, reason: cleanReason(item.reason) },
+        : {
+            itemKey,
+            kind: "pack",
+            packId: item.packId,
+            reason: cleanReason(item.reason),
+            ...(item.skillKeys ? { skills: [...item.skillKeys] } : {}),
+          },
     );
     if (!stored.success) continue;
-    const value = JSON.stringify(stored.data);
-    if (value.length > FIELD_VALUE_MAX) continue;
+    const value = storedValue(stored.data);
+    if (value === null) continue;
     seen.add(itemKey);
     out.push({ label: ITEM_LABEL, value });
   }
@@ -152,7 +185,9 @@ export function skillSuggestionPayloadOf(
 }
 
 const refOf = (item: StoredItem): SuggestionRef =>
-  item.kind === "skill" ? { kind: "skill", skillId: item.skillId } : { kind: "pack", packId: item.packId };
+  item.kind === "skill"
+    ? { kind: "skill", skillId: item.skillId }
+    : { kind: "pack", packId: item.packId, skillKeys: item.skills };
 
 /**
  * Posts the suggestion card for the turn's human in the turn's conversation and thread, as the turn's bot, through
@@ -169,7 +204,14 @@ export async function postSkillSuggestionCard(
 ): Promise<boolean> {
   if (turn.privateKind) return false;
   try {
-    const fields = skillSuggestionFields(draft.items, turn.userId);
+    // WR-04: each pack item carries the pack's skills as this build lists them, the set its decision is bound to.
+    const catalog = draft.items.some((i) => i.kind === "pack") ? await catalogSkills() : null;
+    const items = draft.items.flatMap((i): SkillSuggestionDraftItem[] => {
+      if (i.kind === "skill") return [i];
+      const pack = catalog?.pack(i.packId);
+      return pack ? [{ ...i, skillKeys: [...pack.skills] }] : [];
+    });
+    const fields = skillSuggestionFields(items, turn.userId);
     const payload = skillSuggestionPayloadOf(fields);
     if (!payload || payload.items.length === 0) return false;
     const queryKey = sha256Hex(draft.query.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " "));
@@ -433,7 +475,13 @@ export function registerSkillSuggestionCardRoutes(
                 metadata: { messageId: card.messageId, skillId: ref.skillId },
               });
             } else {
-              const res = await installPackFor(tx, core, { viewerId: userId, packId: ref.packId });
+              // WR-04: only the skills the card showed (still in the pack); a card that stored none is not bound.
+              if (!ref.skillKeys) throw notDecidable();
+              const res = await installPackFor(tx, core, {
+                viewerId: userId,
+                packId: ref.packId,
+                onlyKeys: ref.skillKeys,
+              });
               installedSkillIds = res.installedSkillIds;
               await core.audit.record(tx, {
                 action: "skill.suggestion_installed",

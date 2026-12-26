@@ -392,3 +392,93 @@ describe("deciding (D-25, T-07.45-16-01, -02, -03)", () => {
     );
   });
 });
+
+describe("a pack decision is bound to the pack the card showed (07.45 WR-04)", () => {
+  /** A pack sharing nothing with the packs and skills the other tests decide. */
+  const boundPack = async (): Promise<CatalogPack> => {
+    const taken = new Set(
+      (
+        await s.su.query("select catalog_key from app.skills where id = any($1::uuid[])", [
+          [skillA, skillB, otherPackSkill],
+        ])
+      ).rows.map((r) => r.catalog_key as string),
+    );
+    for (const n of [...everyday.skills, ...otherPack.skills]) taken.add(n);
+    const catalog = await catalogSkills();
+    const pack = catalog.packs.find(
+      (p) => p.id !== everyday.id && p.id !== otherPack.id && p.skills.every((n) => !taken.has(n)),
+    );
+    if (!pack) throw new Error("no free pack in the build");
+    return pack;
+  };
+  type Field = { label: string; value: string };
+  const fieldsOf = async (messageId: string): Promise<Field[]> =>
+    (await s.su.query("select fields from app.message_cards where message_id = $1", [messageId])).rows[0]
+      ?.fields as Field[];
+  const rewritePackItem = async (messageId: string, edit: (item: Json) => Json) => {
+    const fields = (await fieldsOf(messageId)).map((f) => {
+      if (f.label !== "item") return f;
+      const item = JSON.parse(f.value) as Json;
+      return item.kind === "pack" ? { ...f, value: JSON.stringify(edit(item)) } : f;
+    });
+    await s.su.query("update app.message_cards set fields = $2::jsonb where message_id = $1", [
+      messageId,
+      JSON.stringify(fields),
+    ]);
+  };
+
+  it("the card stores the pack's skills; Install pack installs only those still in the pack, never ones added since", async () => {
+    const pack = await boundPack();
+    const t = await turnOf(s.ana, s.anaId);
+    expect(await post(t, "bound pack", [{ kind: "pack", packId: pack.id, reason: "For your role." }])).toBe(
+      true,
+    );
+    const bound = await cardOf(t);
+    const stored = (await fieldsOf(bound)).filter((f) => f.label === "item").map((f) => JSON.parse(f.value));
+    expect(stored).toEqual([
+      expect.objectContaining({ kind: "pack", packId: pack.id, skills: [...pack.skills] }),
+    ]);
+
+    // As if the card was shown before a release added the last two skills, and listed one the pack has since dropped.
+    const shown = pack.skills.slice(0, pack.skills.length - 2);
+    await rewritePackItem(bound, (item) => ({ ...item, skills: [...shown, "zz-dropped-since"] }));
+    const view = await viewOf(s.ana, bound);
+    expect(view.items[0]).toMatchObject({ state: "installable", skillCount: shown.length });
+
+    const res = await decided(s.ana, bound, { itemKey: `p:${pack.id}`, action: "install" });
+    const shownIds = await Promise.all(shown.map((n) => idOf(s.orgA, n)));
+    expect([...res.installedSkillIds].sort()).toEqual([...shownIds].sort());
+    expect(res.state).toBe("installed");
+    const added = await Promise.all(pack.skills.slice(shown.length).map((n) => idOf(s.orgA, n)));
+    const installs = await s.su.query(
+      "select skill_id from app.skill_installs where subject = 'user' and subject_id = $1 and skill_id = any($2::uuid[])",
+      [s.anaId, added],
+    );
+    expect(installs.rows).toEqual([]);
+    await s.su.query(
+      "delete from app.skill_installs where subject = 'user' and subject_id = $1 and skill_id = any($2::uuid[])",
+      [s.anaId, shownIds],
+    );
+  });
+
+  it("a pack item stored without its skills is not installable from the card", async () => {
+    const pack = await boundPack();
+    const t = await turnOf(s.ana, s.anaId);
+    expect(await post(t, "no snapshot", [{ kind: "pack", packId: pack.id, reason: "For your role." }])).toBe(
+      true,
+    );
+    const legacy = await cardOf(t);
+    await rewritePackItem(legacy, ({ skills: _skills, ...rest }) => rest);
+    await fails(
+      decide(s.ana, legacy, { itemKey: `p:${pack.id}`, action: "install" }),
+      409,
+      "card_not_decidable",
+    );
+    const ids = await Promise.all(pack.skills.map((n) => idOf(s.orgA, n)));
+    const installs = await s.su.query(
+      "select skill_id from app.skill_installs where subject = 'user' and subject_id = $1 and skill_id = any($2::uuid[])",
+      [s.anaId, ids],
+    );
+    expect(installs.rows).toEqual([]);
+  });
+});

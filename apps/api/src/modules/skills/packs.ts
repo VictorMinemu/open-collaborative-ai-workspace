@@ -225,16 +225,21 @@ const frame = (core: Core, tx: Tx, userId: string, skillId: string) =>
  * same-name skill. An already installed skill is skipped before `installSkillFor` (which would reset its channel or
  * pin). When the free slots under `STORE_SKILL_LIMITS.installs` are fewer than needed it installs nothing and answers
  * 409 `skill_install_cap` with `{ freeSlots, needed }`. Answers the installed ids (the Undo's) and the replaced ones;
- * one `skill.pack_installed` audit when it installed anything.
+ * one `skill.pack_installed` audit when it installed anything. 07.45 WR-04: `onlyKeys` (a suggestion card's snapshot)
+ * limits it to those catalog names that are still in the pack, so a skill a later build added is never installed from a
+ * card that did not show it.
  */
 export async function installPackFor(
   tx: Tx,
   core: Core,
-  p: { viewerId: string; packId: string },
+  p: { viewerId: string; packId: string; onlyKeys?: readonly string[] | undefined },
 ): Promise<InstallSkillPackResponse> {
   const pack = await packOf(p.packId);
   await lockPerson(tx, p.viewerId);
-  const rows = await packRows(tx, p.viewerId, pack);
+  const only = p.onlyKeys ? new Set(p.onlyKeys) : null;
+  const rows = (await packRows(tx, p.viewerId, pack)).filter(
+    (b) => !only || (b.catalogKey !== null && only.has(b.catalogKey)),
+  );
   if (rows.length === 0) throw packNotFound();
   const facts = await loadViewerFacts(tx, p.viewerId);
   const own = await ownSkillNames(tx, p.viewerId);

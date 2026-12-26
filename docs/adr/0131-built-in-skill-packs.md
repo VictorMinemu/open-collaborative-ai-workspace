@@ -83,7 +83,9 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    most 3 items, a skill or a pack, with the agent's reason as untrusted text). Only the asker decides an item through
    `POST /cards/:messageId/skill-suggestion` (the install paths above, or Not now, which is remembered in
    `skill_suggestion_dismissals` and never suggested again; Explore still installs it); a stale item answers 409
-   `card_not_decidable`. Audit `skill.suggestion_posted`, `_installed`, `_dismissed`, ids only. The per-turn listing
+   `card_not_decidable`. A pack item stores, in the card's fields, the pack's catalog skill names when the card was
+   posted; its state, count and Install pack cover only those still in the pack, so a skill a later release adds is
+   never installed from a card that did not show it, and a pack item stored without them is not installable. Audit `skill.suggestion_posted`, `_installed`, `_dismissed`, ids only. The per-turn listing
    carries one fixed sentence about the catalog only when the tool is offered.
 9. **Onboarding offers, never installs.** After the profile is saved, the interview calls `ocw_skill_find` once with
    the person's role and posts one card with the matching packs and Everyday work. No launcher, no repeat. `about-ocw`
