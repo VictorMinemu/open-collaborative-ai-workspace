@@ -11,3 +11,4 @@ Out-of-scope findings logged during execution. They are not fixed by the plan th
   text) or render them as `role="img"` check marks. The fix is not in 07.45-15's files, and a shared renderer
   change needs its own tests. `e2e/tests/skill-packs.spec.ts` runs the catalog skill's screen check on the Versions
   tab until it is fixed.
+  **Fixed in a6043753c:** each task-list checkbox gets an `aria-label` from its item text; the screen check is back on Overview.
