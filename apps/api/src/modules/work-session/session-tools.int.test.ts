@@ -348,10 +348,15 @@ describe("the owner's own agent setup (ADR-0135)", () => {
     const proposed = (await device.command("prompt", id)) as Cmd;
     expect(proposed.payload).not.toHaveProperty("personalSetup");
     await finish(id, proposed);
-    // What Pia then writes herself is hers.
+    // What Pia then writes herself is hers, but outside content stays in the conversation.
     const own = await prompt(id);
-    expect(own.payload.personalSetup).toBe(true);
+    expect(own.payload.personalSetup).toBe(byBot ? true : undefined);
     await finish(id, own);
+    if (!byBot) return;
+    await su.query("update app.work_sessions set tainted_at = now() where id = $1", [id]);
+    const later = await prompt(id);
+    expect(later.payload).not.toHaveProperty("personalSetup");
+    await finish(id, later);
   });
 });
 
