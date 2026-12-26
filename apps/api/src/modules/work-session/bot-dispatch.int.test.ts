@@ -124,6 +124,9 @@ const profile = (
 const scoutProfile = (over: Partial<BotWorkZoneProfileInput> = {}) => profile(macId, billingId, over);
 const rexProfile = (over: Partial<BotWorkZoneProfileInput> = {}) => profile(serverId, infraId, over);
 
+/** The start frame of the latest `botSession`, as the device received it. */
+let lastBotStart: Cmd | undefined;
+
 /**
  * Start a bot session the way the bot's route does (07.16-06): Sam's tenant transaction, the bot's live layer from
  * `profileStatus`, then the device brings it to `idle`. `tainted` stands for a start turn that read outside content.
@@ -151,6 +154,7 @@ async function botSession(
     return res.session.id;
   });
   const start = (await device.command("session.start", id)) as Cmd;
+  lastBotStart = start;
   device.ack(start.id);
   device.event(id, {
     type: "session.started",
@@ -323,6 +327,7 @@ beforeAll(async () => {
   server = await FakeDevice.connect(stack.baseUrl, serverToken, undefined, {
     host: "service",
     isolatedServer: true,
+    personalSetup: 1,
   });
   server.send({
     type: "projects.sync",
@@ -421,6 +426,23 @@ describe("tracer: a bot's prompt runs at its own cap through the one arbiter (D-
     finish(mac, cmd);
     await idle(sid);
     await archive(mac, sid);
+  });
+
+  it("ADR-0135: a bot never gets its sponsor's own agent setup, though the sponsor owns the device", async () => {
+    const sid = await botSession(rexId, server, infraId, serverId, "acceptEdits");
+    expect(lastBotStart?.sessionId).toBe(sid);
+    expect(lastBotStart?.payload).not.toHaveProperty("personalSetup");
+    const bots = await agentPrompt(sid, rexId, "look at the logs");
+    let cmd = (await server.command("prompt", sid)) as Cmd;
+    expect(cmd.payload.promptId).toBe(bots);
+    expect(cmd.payload).not.toHaveProperty("personalSetup");
+    finish(server, cmd);
+    const sams = await prompt(sam, sid, "and these ones");
+    cmd = (await server.command("prompt", sid)) as Cmd;
+    expect(cmd.payload).toMatchObject({ promptId: sams, personalSetup: true });
+    finish(server, cmd);
+    await idle(sid);
+    await archive(server, sid);
   });
 
   it("a person raises the bot's session above its cap: the bot's turns stay at its cap, the person's do not", async () => {

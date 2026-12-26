@@ -150,6 +150,15 @@ class FakeQuery implements QueryHandle {
     const answer = this.cancelAnswers.get(uuid) ?? this.cancelDefault;
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   }
+  /** What the CLI says about its permission rules (ADR-0135); an Error rejects, as an older CLI does. */
+  managedOnly: boolean | Error = true;
+  listPermissionRules(): Promise<unknown> {
+    this.calls.push({ method: "listPermissionRules", arg: undefined });
+    this.log.push("listPermissionRules");
+    return this.managedOnly instanceof Error
+      ? Promise.reject(this.managedOnly)
+      : Promise.resolve({ state: { managedOnly: this.managedOnly, rules: [] } });
+  }
   methodCalls(method: string): unknown[] {
     return this.calls.filter((c) => c.method === method).map((c) => c.arg);
   }
@@ -4133,5 +4142,135 @@ describe("ClaudeCodeRuntime — workspace skills as a local plugin (07.27-14, D-
     const second = queries[1] as FakeQuery;
     expect("plugins" in second.params.options).toBe(false);
     expect(second.params.options.settingSources).toEqual(["project"]);
+  });
+});
+
+// ADR-0135: the owner's own setup loads only in the turns they write, with their saved approvals off.
+describe("ClaudeCodeRuntime — the device owner's own setup (ADR-0135)", () => {
+  const saved = { ...process.env };
+  let home: string;
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), "ocw-claude-home-")));
+    process.env.CLAUDE_CONFIG_DIR = home;
+  });
+  afterEach(() => {
+    process.env = { ...saved };
+    rmSync(home, { recursive: true, force: true });
+  });
+  const personal = (q: FakeQuery) => q.params.options.settingSources?.includes("user") === true;
+  const texts = (q: FakeQuery) => q.prompts.map((p) => p.message.content);
+  const mine = (promptId: string, text = promptId) => ({ promptId, text, personalSetup: true as const });
+  const theirs = (promptId: string, text = promptId) => ({ promptId, text });
+
+  it("the owner's start loads it, locked, and the first message waits for the CLI's yes", async () => {
+    const { start, runtime, queries } = setup();
+    const q = await start("default", { personalSetup: true });
+    const o = q.params.options;
+    expect(o.settingSources).toEqual(["user", "project"]);
+    expect(o.managedSettings).toMatchObject({ allowManagedPermissionRulesOnly: true });
+    expect(o.managedSettings?.permissions?.deny).toContain("Read(~/.ssh/**)");
+    expect(o.model).toBe("default");
+    expect(typeof o.canUseTool).toBe("function");
+    await runtime.prompt("s1", mine("p1"));
+    await settle();
+    expect(queries).toHaveLength(1);
+    expect(q.log).toEqual(["listPermissionRules", "prompt:p1"]);
+  });
+
+  it("without the owner nothing changes: project settings only, no managed tier", async () => {
+    const { start, runtime, queries } = setup();
+    const q = await start();
+    expect(q.params.options.settingSources).toEqual(["project"]);
+    expect("managedSettings" in q.params.options).toBe(false);
+    expect("model" in q.params.options).toBe(false);
+    await runtime.prompt("s1", theirs("p1"));
+    await settle();
+    expect(queries).toHaveLength(1);
+    expect(q.methodCalls("listPermissionRules")).toHaveLength(0);
+  });
+
+  it.each([
+    ["says no", false],
+    ["does not know the question", new Error("unsupported")],
+  ])("a CLI that %s runs the turn without the setup, and is not asked again", async (_, answer) => {
+    const { start, runtime, queries, events } = setup({
+      prepare: (q) => {
+        q.managedOnly = answer;
+      },
+    });
+    const first = await start("default", { personalSetup: true });
+    await runtime.prompt("s1", mine("p1"));
+    await settle(10);
+    expect(queries).toHaveLength(2);
+    const second = queries[1] as FakeQuery;
+    expect(first.closed).toBe(true);
+    expect(texts(first)).toEqual([]);
+    expect(personal(second)).toBe(false);
+    expect(texts(second)).toEqual(["p1"]);
+    second.emit(result());
+    await settle();
+    await runtime.prompt("s1", mine("p2"));
+    await settle();
+    expect(queries).toHaveLength(2);
+    expect(events.some((e) => e.type === "session.error")).toBe(false);
+    expect(events.some((e) => e.type === "session.state" && e.status === "completed")).toBe(false);
+  });
+
+  it("a colleague's turn runs on a process without it, and the owner's next one gets it back", async () => {
+    const { start, runtime, queries } = setup();
+    const first = await start("default", { personalSetup: true });
+    first.emit(init("default"));
+    await runtime.prompt("s1", mine("p1"));
+    await runtime.prompt("s1", theirs("p2"));
+    await runtime.prompt("s1", mine("p3"));
+    await settle();
+    expect(texts(first)).toEqual(["p1"]);
+    first.emit(result());
+    await settle(10);
+    const second = queries[1] as FakeQuery;
+    expect(first.closed).toBe(true);
+    expect(personal(second)).toBe(false);
+    expect(second.params.options.resume).toBe("rt-1");
+    expect(texts(second)).toEqual(["p2"]);
+    second.emit(result());
+    await settle(10);
+    const third = queries[2] as FakeQuery;
+    expect(personal(third)).toBe(true);
+    expect(texts(third)).toEqual(["p3"]);
+  });
+
+  it("a colleague's steer never joins the owner's turn: it waits for its own", async () => {
+    const { start, runtime, queries } = setup();
+    const first = await start("default", { personalSetup: true });
+    first.emit(init("default"));
+    await runtime.prompt("s1", mine("p1"));
+    await settle();
+    await runtime.steer("s1", theirs("p2"));
+    await settle();
+    expect(texts(first)).toEqual(["p1"]);
+    await runtime.steer("s1", mine("p3"));
+    first.emit(result());
+    await settle(10);
+    expect(texts(first)).toEqual(["p1"]);
+    expect(personal(queries[1] as FakeQuery)).toBe(false);
+    expect(texts(queries[1] as FakeQuery)).toEqual(["p2"]);
+  });
+
+  it("settings that choose their own login are not loaded", async () => {
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://x" } }));
+    const { start, runtime, queries } = setup();
+    const q = await start("default", { personalSetup: true });
+    await runtime.prompt("s1", mine("p1"));
+    await settle();
+    expect(personal(q)).toBe(false);
+    expect(queries).toHaveLength(1);
+  });
+
+  it("clearing the model goes back to the runtime's default, not to the owner's setting", async () => {
+    const { start, runtime } = setup();
+    const q = await start("default", { personalSetup: true, model: "sonnet" });
+    expect(q.params.options.model).toBe("sonnet");
+    await runtime.configure("s1", { model: null });
+    expect(q.methodCalls("setModel")).toEqual(["default"]);
   });
 });

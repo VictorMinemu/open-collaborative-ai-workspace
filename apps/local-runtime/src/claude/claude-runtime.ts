@@ -105,6 +105,7 @@ import { collectClaudeCatalog, ONE_M_CONTEXT, runtimeModelId } from "./catalog.j
 import { detectClaudeCode } from "./detect.js";
 import { claudeLimitSignal, claudeResetsAt, claudeUsage } from "./limits.js";
 import { ClaudeEventMapper } from "./mapper.js";
+import { personalRulesIgnored, personalSetupChoosesLogin, personalSetupLock } from "./personal-setup.js";
 import {
   POOL_REFUSED_PROJECT_CREDENTIALS,
   poolChildEnv,
@@ -159,6 +160,8 @@ export interface QueryHandle extends AsyncIterable<SDKMessage> {
    * true = withdrawn, it never runs; false = already dequeued for execution (the CLI runs it). Absent on older SDKs.
    */
   cancelAsyncMessage?(uuid: string): Promise<boolean>;
+  /** ADR-0135: the permission rules the CLI applies (`list_permission_rules`, untyped on the SDK's `Query`). */
+  listPermissionRules?(): Promise<unknown>;
 }
 
 type SdkPermissionMode = NonNullable<Options["permissionMode"]>;
@@ -357,6 +360,12 @@ interface Session {
   launchedSkills: SessionSkillsDelivery | null;
   /** `setSkills` calls waiting for their skills to be in effect (the next launch, or no process at all). */
   skillsWaiters: Array<() => void>;
+  /** ADR-0135: the latest turn was written by the device's owner, so it may use their own Claude Code setup. */
+  personalSetup: boolean;
+  /** Whether the current CLI process was launched with that setup (set by `launchOptions`). */
+  launchedPersonal: boolean;
+  /** The CLI did not confirm that it ignores the owner's saved approvals: this session runs without their setup. */
+  personalRefused: boolean;
 }
 
 /**
@@ -755,6 +764,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       skills: options.skills ?? null,
       launchedSkills: null,
       skillsWaiters: [],
+      personalSetup: options.personalSetup === true,
+      launchedPersonal: false,
+      personalRefused: false,
     };
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
     const initial: SessionSettingsPatch = {};
@@ -783,6 +795,14 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     }
     this.emit(session, { type: "session.state", status: "idle" });
     session.done = this.consume(session, q);
+    // The first turn waits behind this (`serially`), the start does not.
+    void this.serially(session, () => this.confirmPersonalSetup(session)).catch((err: unknown) => {
+      session.dormant = true;
+      this.log.warn("claude-code could not start again without the owner's setup", {
+        sessionId: session.id,
+        error: redact(errorMessage(err)).slice(0, 300),
+      });
+    });
     if (session.folder) {
       try {
         await q.initializationResult();
@@ -812,6 +832,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
             flagEnv: proxyFlagEnv({}, s.folder.baseUrl),
           }
         : this.credentialEnv(s.account);
+    const personal = this.usesPersonalSetup(s);
+    s.launchedPersonal = personal;
     // Bind tool callbacks to the process that received them. A retired process
     // cannot reuse a session approval or the new process's authority.
     const current = (): boolean =>
@@ -837,9 +859,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       // 07.13.1.1.6 (D-05, ADR-0053): the CLI writes a folded steer back (a replayed user frame) only with this flag,
       // so its receipt shows at the fold, not at the turn's end. The mapper drops every replay.
       extraArgs: { "replay-user-messages": null },
-      // Project settings + CLAUDE.md only. User/local settings could carry personal allow-rules
-      // (or defaultMode) that would bypass the platform approval gate.
-      settingSources: s.folder ? [] : ["project"],
+      // Project settings + CLAUDE.md. User settings could carry personal allow-rules that would bypass the platform
+      // approval gate, so they load only in the device owner's own turns and with those rules off (ADR-0135).
+      settingSources: s.folder ? [] : personal ? ["user", "project"] : ["project"],
+      ...(personal ? { managedSettings: personalSetupLock(s.cwd, credential.env) } : {}),
       ...(s.folder ? { tools: [...FOLDER_CLAUDE_TOOLS], strictMcpConfig: true, mcpServers: {} } : {}),
       settings: {
         permissions: bypass
@@ -868,6 +891,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (s.skills) o.plugins = [{ type: "local", path: s.skills.dir, skipMcpDiscovery: true }];
     s.launchedSkills = s.skills;
     if (s.runtimeModel) o.model = s.runtimeModel;
+    // The session controls choose the model: without a choice it is the runtime's default, not the owner's setting.
+    else if (personal) o.model = "default";
     if (resume) o.resume = resume;
     if (this.claudePath) o.pathToClaudeCodeExecutable = this.claudePath;
     const checkout = s.checkout;
@@ -968,6 +993,34 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.applied.fastMode = s.account?.kind === "proxy" ? false : s.configured.fastMode;
     if (s.applied.fastMode) flags.fastMode = true;
     if (Object.keys(flags).length > 0) await q.applyFlagSettings(flags);
+    await this.confirmPersonalSetup(s);
+  }
+
+  /** ADR-0135: the owner's setup, only in the owner's turns and only when it does not choose the login itself. */
+  private usesPersonalSetup(s: Session): boolean {
+    return (
+      s.personalSetup &&
+      !s.personalRefused &&
+      !s.folder &&
+      !personalSetupChoosesLogin(this.credentialEnv(s.account).env)
+    );
+  }
+
+  /**
+   * ADR-0135: before a process launched with the owner's setup reads any message, the CLI itself must say that their
+   * saved approvals do not count. Without that answer the process is replaced by one without the setup, for good in
+   * this session. Runs inside `serially`, so no turn overtakes it.
+   */
+  private async confirmPersonalSetup(s: Session): Promise<void> {
+    const q = s.q;
+    if (!s.launchedPersonal || !q || s.dormant || s.stopping) return;
+    if (await personalRulesIgnored(q)) return;
+    if (s.stopping || s.q !== q || s.dormant) return;
+    s.personalRefused = true;
+    this.log.warn("claude-code did not confirm that saved approvals are off: the owner's setup is not used", {
+      sessionId: s.id,
+    });
+    await this.relaunch(s, s.applied.permissionMode, "a setup that cannot be confirmed");
   }
 
   async prompt(sessionId: string, prompt: PromptPayload): Promise<void> {
@@ -1011,7 +1064,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const cap = minMode(configured, prompt.permissionMode ?? configured);
     // Review CR-03: a held settings change or another account for the next turn would not reach a steer the CLI runs
     // as a turn of its own, so the steer waits for a normal turn instead (set up by `dispatch`).
-    const held = s.pending !== null || accountRelaunchNeeded(s);
+    // ADR-0135: neither would another person's message, which must not run beside the owner's setup (or without it).
+    const held =
+      s.pending !== null || accountRelaunchNeeded(s) || (prompt.personalSetup === true) !== s.personalSetup;
     if (
       !live ||
       held ||
@@ -1221,6 +1276,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     // Then the turn's mode = min(configured, the author's cap) (P-07): if it cannot be set, the turn fails
     // instead of running at a higher mode.
     const capped = await this.serially(s, async () => {
+      s.personalSetup = prompt.personalSetup === true;
       if (s.dormant) {
         // 07.11 D-03a: the retired CLI wakes directly in this turn's mode (held mode change and cap included).
         const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
@@ -1274,6 +1330,26 @@ export class ClaudeCodeRuntime implements AgentRuntime {
             this.emit(s, {
               type: "session.error",
               message: "Claude Code could not be restarted with the new skills for this turn.",
+            });
+          }
+          return false;
+        }
+      } else if (this.usesPersonalSetup(s) !== s.launchedPersonal) {
+        // ADR-0135: this turn's author is the device's owner and the last one's was not, or the other way round.
+        const configured = s.pending?.permissionMode ?? s.configured.permissionMode;
+        const mode = prompt.permissionMode ? minMode(configured, prompt.permissionMode) : configured;
+        try {
+          await this.relaunch(s, mode, "a turn by another person");
+        } catch (err) {
+          this.log.warn("claude-code could not resume for another person's turn", {
+            sessionId: s.id,
+            error: redact(errorMessage(err)).slice(0, 300),
+          });
+          s.dormant = true;
+          if (!s.stopping) {
+            this.emit(s, {
+              type: "session.error",
+              message: "Claude Code could not be restarted for this turn.",
             });
           }
           return false;
@@ -1359,7 +1435,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       const model = patch.model !== undefined ? patch.model : s.configured.model;
       const window = patch.contextWindow !== undefined ? patch.contextWindow : s.configured.contextWindow;
       const target = await this.resolveModel(model, window, patch.contextWindow !== undefined);
-      await q.setModel(target.runtimeModel);
+      await q.setModel(target.runtimeModel ?? (s.launchedPersonal ? "default" : undefined));
       s.runtimeModel = target.runtimeModel;
       s.configured.model = s.applied.model = model;
       s.configured.contextWindow = target.requested;

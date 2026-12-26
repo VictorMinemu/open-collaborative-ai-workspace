@@ -478,6 +478,8 @@ interface LocalLink {
   browser: boolean;
   /** 07.18.1 (D-02): the device's hello carried `modelProxy`; only then may a proxy account go to this device. */
   modelProxy: boolean;
+  /** ADR-0135: the device's hello carried `personalSetup`; an older daemon may refuse a prompt with that key. */
+  personalSetup: boolean;
   scratch: boolean;
   folders: HelloFrame["folders"];
   folderLinkId: string;
@@ -1478,6 +1480,11 @@ export class DeviceHub {
     return !!link?.controlTargets && link.phase === "ready" && this.isCurrentSocket(deviceId, link.socket);
   }
 
+  /** ADR-0135: whether the device connected here can load its owner's own agent setup. */
+  loadsPersonalSetup(deviceId: string): boolean {
+    return this.links.get(deviceId)?.personalSetup === true;
+  }
+
   isConnectedHere(deviceId: string, expected?: { connectionId: string; generation: number }): boolean {
     const link = this.links.get(deviceId);
     return (
@@ -1576,6 +1583,7 @@ export class DeviceHub {
       stopListening: async () => {},
       browser: hello.browser !== undefined,
       modelProxy: hello.modelProxy !== undefined,
+      personalSetup: hello.personalSetup !== undefined,
       scratch: hello.scratch === true && hello.device.host === "service",
       folderLinkId: randomUUID(),
       folderRevisions: new Map(),

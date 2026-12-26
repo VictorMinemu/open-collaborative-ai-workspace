@@ -332,6 +332,8 @@ interface CommandPlan {
   browser?: SessionBrowserGrant;
   /** 07.13.1.1 (D-07, D-08, PD-10, PD-13): the turn's `ocw_session` grant, decided at send time (start and prompt). */
   sessionTools?: SessionToolsGrant;
+  /** ADR-0135: the turn's author owns the device: it may use their own agent setup there. */
+  personalSetup?: boolean;
 }
 
 /** The token account a stored `session.start` or `prompt` payload names (the API wrote it; checked anyway), or null. */
@@ -4232,6 +4234,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       p.imageAttachmentIds !== undefined ||
       p.browser !== undefined ||
       p.sessionTools !== undefined ||
+      p.personalSetup !== undefined ||
       p.worktree ||
       p.folderDeadline !== undefined
     )
@@ -4354,6 +4357,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const account = await this.prepareAccount(tx, cmd);
     const browser = await this.prepareBrowser(tx, cmd);
     const sessionTools = await this.prepareSessionTools(tx, cmd);
+    const personalSetup = await this.preparePersonalSetup(tx, cmd);
     const recap =
       cmd.kind === "prompt" && cmd.workSessionId && typeof cmd.payload.promptId === "string"
         ? await scratchRecap(tx, cmd.workSessionId, cmd.payload.promptId)
@@ -4363,6 +4367,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       account === undefined &&
       browser === undefined &&
       sessionTools === undefined &&
+      !personalSetup &&
       !admission &&
       !reference &&
       !launch &&
@@ -4375,6 +4380,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       account,
       ...(browser ? { browser } : {}),
       ...(sessionTools ? { sessionTools } : {}),
+      ...(personalSetup ? { personalSetup } : {}),
       ...(admission ? { admission } : {}),
       ...(reference ? { reference } : {}),
       ...(launch ? { launch } : {}),
@@ -4416,6 +4422,35 @@ export class WorkSessionService implements DeviceSessionHandler {
     const author = cmd.kind === "session.start" ? s.createdBy : await this.promptAuthor(tx, sessionId, cmd);
     const settle = author !== null && (await authorMaySettle(tx, this.deps.perms, s, author));
     return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null, settle };
+  }
+
+  /**
+   * ADR-0135: whether this start or prompt may use the device owner's own agent setup (their skills, plugins, hooks and
+   * MCP servers, some signed in as them): only when that person wrote it. Never a bot, and never a colleague who shares
+   * the session. Decided at send time from who owns the device now.
+   */
+  private async preparePersonalSetup(tx: Tx, cmd: DeviceCommandRow): Promise<boolean> {
+    const sessionId = cmd.workSessionId;
+    if (!sessionId || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return false;
+    if (!this.deps.hub.loadsPersonalSetup(cmd.deviceId)) return false;
+    const [s] = await tx
+      .select({
+        owner: devices.ownerUserId,
+        createdBy: workSessions.createdBy,
+        startedByAgentId: workSessions.startedByAgentId,
+      })
+      .from(workSessions)
+      .innerJoin(devices, eq(devices.id, workSessions.deviceId))
+      .where(and(eq(workSessions.id, sessionId), eq(devices.id, cmd.deviceId)));
+    if (!s) return false;
+    if (cmd.kind === "session.start") return s.startedByAgentId === null && s.createdBy === s.owner;
+    const promptId = cmd.payload.promptId;
+    if (typeof promptId !== "string" || !UUID_RE.test(promptId)) return false;
+    const [p] = await tx
+      .select({ userId: workPrompts.authorUserId, agentId: workPrompts.authorAgentId })
+      .from(workPrompts)
+      .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
+    return !!p && p.agentId === null && p.userId === s.owner;
   }
 
   /** The author of the `prompt` command's prompt, read by its id within the session; null when there is none. */
@@ -4545,8 +4580,18 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (!(plan instanceof ArtifactDelivery)) throw new CommandUndeliverableError("access_revoked");
       return plan.hydrate();
     }
-    const { images, account, browser, sessionTools, recap, folder, admission, reference, launch } =
-      plan as CommandPlan;
+    const {
+      images,
+      account,
+      browser,
+      sessionTools,
+      personalSetup,
+      recap,
+      folder,
+      admission,
+      reference,
+      launch,
+    } = plan as CommandPlan;
     if (cmd.payload.launchContext && !launch) throw new CommandUndeliverableError("access_revoked");
     if (admission && !admission.eligible) throw new CommandUndeliverableError("access_revoked");
     const unavailable = () =>
@@ -4557,6 +4602,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         browser ||
         images ||
         sessionTools ||
+        personalSetup ||
         account?.kind === "token" ||
         ((cmd.kind === "session.start" || (cmd.kind === "prompt" && cmd.payload.delivery !== "steer")) &&
           account?.kind !== "proxy")
@@ -4621,12 +4667,13 @@ export class WorkSessionService implements DeviceSessionHandler {
       const current = sent ? await currentPermit() : permit;
       return { ...payload, folderDeadline: current.deadline, ...(sent ? { account: sent } : {}) };
     }
-    if (!sent && !browser && !sessionTools) return payload;
+    if (!sent && !browser && !sessionTools && !personalSetup) return payload;
     return {
       ...payload,
       ...(sent ? { account: sent } : {}),
       ...(browser ? { browser } : {}),
       ...(sessionTools ? { sessionTools } : {}),
+      ...(personalSetup ? { personalSetup: true } : {}),
     };
   }
 
