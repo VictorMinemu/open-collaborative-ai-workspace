@@ -37,7 +37,12 @@ const development = entry === "--development";
 const inspectOnly = entry === "--ordinary" && args.length === 1 && args[0] === "--inspect-only";
 const specs = inspectOnly ? [] : args;
 // Power injection attaches only to a disposable development package before hardening.
-const ordinaryOnly = new Set(["workspace-windows.e2e.ts", "quick-chat.e2e.ts", "power.e2e.ts"]);
+const ordinaryOnly = new Set([
+  "workspace-windows.e2e.ts",
+  "quick-chat.e2e.ts",
+  "power.e2e.ts",
+  "workspace-relaunch.e2e.ts",
+]);
 const protectedSpecs = new Set([
   continuity,
   ...ordinaryOnly,
