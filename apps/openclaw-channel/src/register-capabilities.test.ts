@@ -150,6 +150,7 @@ describe("the five 07.24 tools in both plugin modes (D-10, D-05, D-19, D-31): as
       "ocw_connect",
       "ocw_connections",
       "ocw_api_draft",
+      "ocw_skill_find",
       "ocw_delegate_bot",
       "ocw_app_draft",
       "ocw_app_query",

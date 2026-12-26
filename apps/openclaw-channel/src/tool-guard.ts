@@ -61,6 +61,7 @@ import {
   REMINDER_LIST_TOOL,
   REMINDER_TOOL_NAMES,
   SKILL_DRAFT_TOOL_NAME,
+  SKILL_FIND_TOOL_NAME,
   SKILL_TOOL_NAME,
   TASK_CONTINUE_TOOL,
   TASK_FINISH_TOOL,
@@ -266,6 +267,9 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // claims the call and audits it; never `/tool-calls` (it would count twice).
   SKILL_DRAFT_TOOL_NAME,
   API_DRAFT_TOOL_NAME,
+  // 07.45 (D-23, D-24): `/skills/find` re-decides the turn, the tool on it, the human's `skill.use`, 3 a turn and the
+  // card limits, claims the call and audits it; never `/tool-calls` (it would count twice).
+  SKILL_FIND_TOOL_NAME,
   // 07.41 (D-01): `/connect` and `/connections` re-decide the turn, the tool on it, the asker's rights, the audience,
   // their own caps and taint, claim the call and audit it; never `/tool-calls` (it would count twice).
   CONNECT_TOOL_NAME,
@@ -389,6 +393,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // tainted turn and flags the draft with outside content (sticky on the saved version). No target is named by the model.
   SKILL_DRAFT_TOOL_NAME,
   API_DRAFT_TOOL_NAME,
+  // 07.45 (D-23): the find reads the platform's own catalog and may post a suggestion card only the turn's own person
+  // answers; no target is named by the model, so the route decides taint.
+  SKILL_FIND_TOOL_NAME,
   // 07.41 (R-05): after outside content the routes still connect an account for the person alone and still list,
   // revoke or disconnect (narrowing); they refuse widening shared access (`outside_content`). Audiences are resolved
   // server-side from the stored turn, so the routes decide taint.
@@ -479,6 +486,8 @@ const PROFILE_SKILL_FIND_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   // codes, labels and names, never outside content.
   [CONNECT_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
   [CONNECTIONS_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `SKILL_FIND_FLAGS` (07.45 D-23): a find may post a suggestion card; the answer is the platform's catalog.
+  [SKILL_FIND_TOOL_NAME]: { untrustedOutput: false, sideEffecting: true },
 };
 /** 07.15: the read tool, counted on its own budget (`ActiveTurn.attachmentReads`). */
 const ATTACHMENT_READ_TOOL = "ocw_attachment_read";

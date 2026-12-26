@@ -131,6 +131,12 @@ export const CONNECTIONS_TOOL_NAME = "ocw_connections";
 /** 07.44 D-02. The cell mirrors the name, and the Agent Channel decides every draft. */
 export const API_DRAFT_TOOL_NAME = "ocw_api_draft";
 /**
+ * 07.45 (D-23): `ocw_skill_find`, offered only on the turns whose tool list carries it (the API gates it to personal
+ * agent turns of a human with `skill.use`); never in `GET /cell`. Same value as contracts `BUILTIN_TOOLS.skillFind`,
+ * declared here without imports.
+ */
+export const SKILL_FIND_TOOL_NAME = "ocw_skill_find";
+/**
  * Bootstrap tools in the contracts' `BOOTSTRAP_TOOL_NAMES` order.
  */
 export const BOOTSTRAP_TOOL_NAMES = [
@@ -141,6 +147,7 @@ export const BOOTSTRAP_TOOL_NAMES = [
   CONNECT_TOOL_NAME,
   CONNECTIONS_TOOL_NAME,
   API_DRAFT_TOOL_NAME,
+  SKILL_FIND_TOOL_NAME,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
