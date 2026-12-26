@@ -205,9 +205,11 @@ const COORDINATION_CASES = "20261230090000_coordination_cases";
 const API_CLIENT_CREDENTIALS = "20261229093000_api_client_credentials";
 /** ADR-0106: personal projects (a nullable creation parent, `projects.personal`). */
 const PERSONAL_PROJECTS = "20261231090000_personal_projects";
-const AUTOMATION_MANAGEMENT = "20261231091000_automation_management";
+/** ADR-0128: a project of a folder that already exists (a device capability and a creation source). */
+const CHOSEN_PROJECT_FOLDERS = "20270101090000_chosen_project_folders";
+const AUTOMATION_MANAGEMENT = "20270101091000_automation_management";
 /** ADR-0129: a proposed change to an existing session. */
-const WORK_ZONE_CHANGES = "20261231092000_work_zone_changes";
+const WORK_ZONE_CHANGES = "20270101092000_work_zone_changes";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -338,6 +340,7 @@ const HEAD_ONLY = [
   COORDINATION_PREPARATION,
   COMPANY_OPERATIONS,
   PERSONAL_PROJECTS,
+  CHOSEN_PROJECT_FOLDERS,
   AUTOMATION_MANAGEMENT,
   WORK_ZONE_CHANGES,
 ];
@@ -2581,6 +2584,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         COORDINATION_PREPARATION,
         COMPANY_OPERATIONS,
         PERSONAL_PROJECTS,
+        CHOSEN_PROJECT_FOLDERS,
         AUTOMATION_MANAGEMENT,
         WORK_ZONE_CHANGES,
       ]);

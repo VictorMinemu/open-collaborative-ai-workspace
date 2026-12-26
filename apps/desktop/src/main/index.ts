@@ -69,6 +69,7 @@ import {
   ChatgptLoopbackAwaitArgs,
   ChatgptLoopbackCancelArgs,
   CheckServerArgs,
+  ChooseProjectFolderArgs,
   CompareFolderFileArgs,
   CompareFolderResultArgs,
   DaemonStatusPayload,
@@ -117,6 +118,7 @@ import {
   cancelChatgptLoopback,
   prepareChatgptLoopback,
 } from "./chatgpt-loopback";
+import { chooseProjectFolder } from "./choose-project-folder";
 import { ConfigStore } from "./config-store";
 import { cancelAllConnectorLoopbacks } from "./connector-loopback";
 import {
@@ -987,6 +989,20 @@ async function addProjectFlow(name?: string, active?: () => boolean): Promise<Ad
   }
 }
 
+/** ADR-0128: the picker behind "A folder I already have" in New project; the path goes to the local runtime only. */
+async function pickExistingFolder(): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: "Choose a folder",
+    buttonLabel: "Use this folder",
+    message: "Its files stay on this computer. The server sees the folder's name, never its path.",
+    properties: ["openDirectory"],
+  };
+  const picked = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options);
+  return picked.canceled ? null : (picked.filePaths[0] ?? null);
+}
+
 /**
  * 07.22 (D-04, T-07.22-05-03) "Projects folder…": where members' new projects are created on this computer (one
  * subfolder per team). Main process only: a native chooser, the daemon's folder rule, runtime.json, `reloadConfig`.
@@ -1533,6 +1549,14 @@ function registerIpc(): void {
   handle(Channels.manageLocalFolder, fromWeb, (arg, e) => localFolderFlow(e, parseArgs(FolderManage, arg)));
   handle(Channels.addProject, fromWeb, (arg, _event, active) =>
     addProjectFlow(parseArgs(AddProjectArgs, arg)?.name, active),
+  );
+  handle(Channels.chooseProjectFolder, fromWeb, (arg, _event, active) =>
+    chooseProjectFolder(parseArgs(ChooseProjectFolderArgs, arg).deviceId, {
+      deviceId: store.config.deviceId ?? null,
+      active,
+      pick: pickExistingFolder,
+      offer: (path) => controlRequest(socketPath, { cmd: "offerFolder", path }, 15_000),
+    }),
   );
   // CHAT-10 (T-04-11-01): the web app's unread mention count on the dock/taskbar badge. Trusted web sender only,
   // a validated integer, and nothing else reachable through it.

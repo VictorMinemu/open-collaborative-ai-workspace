@@ -320,6 +320,8 @@ import {
 } from "./work-launch";
 import {
   CreateWorkProjectRequest,
+  DeviceFolderList,
+  DeviceFolderQuery,
   WorkProjectCreation,
   WorkProjectCreationRequest,
   WorkProjectCreationTargets,
@@ -801,6 +803,8 @@ const operations = new Map<string, Operation>([
   ["GET notification-prefs", member(NotificationPrefs)],
   ["GET members", member(z.union([MemberDetailList, MemberList]))],
   ["GET devices", member(DeviceList)],
+  // ADR-0128: the folders on one of the person's own computers, to make a project of one of them.
+  ["GET devices/:id/folders", primary(DeviceFolderList, undefined, DeviceFolderQuery)],
   ["GET local-folders", member(FolderList)],
   ["GET local-folders/desktop/:id", member(FolderDesktopIdentity)],
   ["GET local-folders/:id/destinations", member(FolderDestinations)],

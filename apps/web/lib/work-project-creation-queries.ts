@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  DeviceFolderList,
   EventTypes,
   topic,
   WorkProjectCreation,
@@ -24,6 +25,8 @@ import { wzKeys } from "./workzone-queries";
 export const wpcKeys = {
   all: ["wp", "creation"] as const,
   targets: ["wp", "creation", "targets"] as const,
+  folders: ["wp", "creation", "folders"] as const,
+  folder: (deviceId: string, into: string | null) => ["wp", "creation", "folders", deviceId, into] as const,
   creation: (id: string) => ["wp", "creation", "one", id] as const,
 };
 
@@ -89,8 +92,37 @@ export function useWorkProjectCreation(id: string | null) {
   });
 }
 
+/** The device's references outlive this (30 minutes), so a level already seen opens at once on the way back. */
+const FOLDERS_FRESH_MS = 5 * 60_000;
+
+/**
+ * ADR-0128: `GET /devices/:id/folders`, the folders inside one of the viewer's own computer (`into` null = its home
+ * folder). The computer answers live and may be asking its owner for permission, so it is read once, never on its own.
+ */
+export function useDeviceFolders(deviceId: string, into: string | null) {
+  return useQuery({
+    queryKey: wpcKeys.folder(deviceId, into),
+    queryFn: ({ signal }) =>
+      api.get(`/api/v1/devices/${deviceId}/folders${into ? `?in=${into}` : ""}`, {
+        schema: DeviceFolderList,
+        signal,
+      }),
+    staleTime: FOLDERS_FRESH_MS,
+    gcTime: FOLDERS_FRESH_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** Forget every folder list: a device that restarted no longer knows the references in them. */
+export function forgetDeviceFolders(qc: QueryClient): void {
+  qc.removeQueries({ queryKey: wpcKeys.folders });
+}
+
 /** After a creation is done: the lists that show the new project and its folder read again. */
 export function refreshAfterCreation(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: wpKeys.index });
   void qc.invalidateQueries({ queryKey: wzKeys.projects });
+  forgetDeviceFolders(qc);
 }

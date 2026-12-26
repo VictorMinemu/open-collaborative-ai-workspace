@@ -1,0 +1,2 @@
+ALTER TABLE "app"."devices" ADD COLUMN "project_folders_supported" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "app"."work_project_creations" DROP CONSTRAINT "work_project_creations_source_ck", ADD CONSTRAINT "work_project_creations_source_ck" CHECK ("source" in ('empty','clone','folder'));

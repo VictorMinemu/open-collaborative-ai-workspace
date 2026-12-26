@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "7d2a721f-5dae-492e-a034-9820b106d6c9",
+  "id": "3ab265e3-a60b-4c43-a8fd-8dc9fa832d80",
   "prevIds": [
     "86aa6fd4-3417-4473-969f-ef20c8b23ff5"
   ],
@@ -11706,19 +11706,6 @@
       "table": "automation_conversations"
     },
     {
-      "type": "jsonb",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "management",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "automation_drafts"
-    },
-    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -21581,6 +21568,19 @@
       "generated": null,
       "identity": null,
       "name": "project_clone_supported",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "project_folders_supported",
       "entityType": "columns",
       "schema": "app",
       "table": "devices"
@@ -121373,7 +121373,7 @@
       "table": "work_project_creations"
     },
     {
-      "value": "\"source\" in ('empty','clone')",
+      "value": "\"source\" in ('empty','clone','folder')",
       "name": "work_project_creations_source_ck",
       "entityType": "checks",
       "schema": "app",
