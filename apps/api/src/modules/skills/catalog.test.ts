@@ -1,7 +1,14 @@
-import { prepareSkillVersion } from "@ocw/contracts";
+import { detectSensitive, prepareSkillVersion, SkillSemver, StoreSkillName } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
-import { type Catalog, type CatalogPack, type CatalogSkill, catalogSkills } from "./catalog";
+import {
+  type Catalog,
+  type CatalogPack,
+  type CatalogSkill,
+  catalogSkills,
+  SYSTEM_SKILL_NAMES,
+} from "./catalog";
 import { KNOWN_OCW_TOOLS } from "./drafts";
+import { KNOWN_TOOLS, rootPaths, toolNamesIn } from "./drift-rules";
 
 /**
  * Phase 07.45 (D-03, D-04): the catalog lint. Every skill the build ships must be safe (zero scanner findings of either
@@ -12,16 +19,164 @@ import { KNOWN_OCW_TOOLS } from "./drafts";
  * The command every content plan runs: `pnpm exec vitest run --project unit apps/api/src/modules/skills/catalog.test.ts`.
  */
 
-type LintCode = string;
+/** The rule codes, in the order a skill reports them. */
+const LINT_CODES = [
+  "scan",
+  "sensitive",
+  "name",
+  "frontmatter",
+  "title",
+  "description",
+  "version",
+  "size",
+  "sections",
+  "method_steps",
+  "quality_checks",
+  "url",
+  "root_path",
+  "unknown_tool",
+] as const;
+type LintCode = (typeof LINT_CODES)[number];
 
-/** One skill's broken rules, as codes (empty = shippable). */
-function lintCatalogSkill(_skill: CatalogSkill): LintCode[] {
-  return [];
+/** The D-03 sections, in order; the optional ones may follow Output format, in this order. */
+const REQUIRED_SECTIONS = ["When to use", "Inputs to ask for", "Method", "Quality checks", "Output format"];
+const OPTIONAL_SECTIONS = ["When to involve a professional", "Reference files"];
+const RESERVED_NAMES = new Set<string>(["docs", "tmp", ...SYSTEM_SKILL_NAMES]);
+const MIN_STEPS = 5;
+const MIN_CHECKS = 5;
+const SKILL_MD_MIN_BYTES = 2_000;
+const FILE_MAX_BYTES = 12_000;
+const TITLE_MAX = 120;
+const URL_SCHEME = /https?:\/\/|file:|mailto:/i;
+/** Only `name`, `description` and `version` (D-03): the store's optional keys are never set. */
+const FRONTMATTER_KEYS = ["version"];
+
+/** The lines of a Markdown text outside fenced blocks (fence lines included in the cut). */
+function outsideFences(markdown: string): string[] {
+  const out: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  for (const line of markdown.split("\n")) {
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const marker = open?.[1];
+      if (marker && marker[0] === fence.char && marker.length >= fence.length && line.trim() === marker)
+        fence = null;
+      continue;
+    }
+    if (open?.[1]) {
+      fence = { char: open[1][0] as string, length: open[1].length };
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** `##` sections of a `SKILL.md`, in order, with their lines (fenced blocks cut). */
+function sectionsIn(markdown: string): { heading: string; lines: string[] }[] {
+  const sections: { heading: string; lines: string[] }[] = [];
+  for (const line of outsideFences(markdown)) {
+    const heading = /^## (.+?)\s*$/.exec(line)?.[1];
+    if (heading !== undefined) sections.push({ heading, lines: [] });
+    else sections.at(-1)?.lines.push(line);
+  }
+  return sections;
+}
+
+function sectionsInOrder(headings: readonly string[]): boolean {
+  if (REQUIRED_SECTIONS.some((h, i) => headings[i] !== h)) return false;
+  let next = 0;
+  for (const h of headings.slice(REQUIRED_SECTIONS.length)) {
+    const at = OPTIONAL_SECTIONS.indexOf(h, next);
+    if (at === -1) return false;
+    next = at + 1;
+  }
+  return true;
+}
+
+/** One sentence: 20-300 characters, ending with a period, no sentence break inside. */
+function oneSentence(description: string): boolean {
+  const text = description.trim();
+  if (text.length < 20 || text.length > 300 || !text.endsWith(".")) return false;
+  return !/[.!?]\s+\p{Lu}/u.test(text.slice(0, -1));
+}
+
+/** One skill's broken rules, as codes (empty = shippable). Never returns any of the skill's text. */
+function lintCatalogSkill(skill: CatalogSkill): LintCode[] {
+  const broken = new Set<LintCode>();
+  if (skill.findings.length > 0) broken.add("scan");
+
+  const fm = skill.frontmatter;
+  if (
+    !StoreSkillName.safeParse(skill.name).success ||
+    RESERVED_NAMES.has(skill.name) ||
+    fm.name !== skill.name
+  ) {
+    broken.add("name");
+  }
+  const otherKeys = Object.keys(fm.otherKeys).sort();
+  if (
+    fm.license !== undefined ||
+    fm.compatibility !== undefined ||
+    fm.metadata !== undefined ||
+    fm.allowedTools !== undefined ||
+    otherKeys.join(",") !== FRONTMATTER_KEYS.join(",")
+  ) {
+    broken.add("frontmatter");
+  }
+  const title = skill.title.trim();
+  if (title.length < 1 || title.length > TITLE_MAX || title !== skill.title) broken.add("title");
+  if (!oneSentence(skill.description)) broken.add("description");
+  if (!SkillSemver.safeParse(skill.semver).success) broken.add("version");
+
+  const main = skill.files.find((f) => f.path === "SKILL.md");
+  for (const file of skill.files) {
+    const bytes = file.bytes.length;
+    if (bytes > FILE_MAX_BYTES || (file === main && bytes < SKILL_MD_MIN_BYTES)) broken.add("size");
+    const text = file.text;
+    if (text === undefined) continue;
+    if (detectSensitive(text).findings.length > 0) broken.add("sensitive");
+    if (URL_SCHEME.test(text)) broken.add("url");
+    if (rootPaths(text).length > 0) broken.add("root_path");
+    if (toolNamesIn(text).some((tool) => !KNOWN_TOOLS.has(tool))) broken.add("unknown_tool");
+  }
+
+  const sections = sectionsIn(main?.text ?? "");
+  if (!sectionsInOrder(sections.map((s) => s.heading))) broken.add("sections");
+  const method = sections.find((s) => s.heading === "Method");
+  if (method && method.lines.filter((l) => /^\d+\.\s/.test(l)).length < MIN_STEPS) broken.add("method_steps");
+  const quality = sections.find((s) => s.heading === "Quality checks");
+  if (quality && quality.lines.filter((l) => l.startsWith("- [ ] ")).length < MIN_CHECKS) {
+    broken.add("quality_checks");
+  }
+  return LINT_CODES.filter((code) => broken.has(code));
 }
 
 /** The catalog-wide rules: unique titles; packs of 1-7 unique, existing skills with at least one role. */
-function lintCatalog(_catalog: Pick<Catalog, "skills" | "packs">): string[] {
-  return [];
+function lintCatalog(catalog: Pick<Catalog, "skills" | "packs">): string[] {
+  const broken = new Set<string>();
+  const titles = new Set<string>();
+  for (const skill of catalog.skills.values()) {
+    const key = skill.title.trim().toLowerCase();
+    if (titles.has(key)) broken.add("title_duplicate");
+    titles.add(key);
+  }
+  const packIds = new Set<string>();
+  for (const p of catalog.packs) {
+    if (packIds.has(p.id)) broken.add("pack_id_duplicate");
+    packIds.add(p.id);
+    const unique = new Set(p.skills);
+    if (
+      p.skills.length < 1 ||
+      p.skills.length > 7 ||
+      unique.size !== p.skills.length ||
+      p.skills.some((name) => !catalog.skills.has(name))
+    ) {
+      broken.add("pack_skills");
+    }
+    if (p.roles.length < 1) broken.add("pack_roles");
+  }
+  return [...broken];
 }
 
 // ---------------------------------------------------------------- in-memory skills for the bite cases
@@ -161,7 +316,7 @@ describe("each catalog lint rule bites", () => {
     expect(lintCatalogSkill(await skillOf({ extra: "Call ocw_make_coffee when done." }))).toEqual([
       "unknown_tool",
     ]);
-    const known = KNOWN_OCW_TOOLS[0] as string;
+    const known = [...KNOWN_TOOLS].sort()[0] as string;
     expect(lintCatalogSkill(await skillOf({ extra: `Call ${known} when done.` }))).toEqual([]);
   });
 
