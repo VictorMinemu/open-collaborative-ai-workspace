@@ -316,10 +316,12 @@ static int instruction(void){
 
 #if defined(__APPLE__)
 /* Darwin has no child subreaper and NOTE_TRACK is unsupported. Watch the
- * stopped launch before exec. Associate every fork with owned process handles,
- * rejecting registration gaps rather than inferring exit from an empty group.
- * The extra task-held send right follows fork, exec and detached process groups.
- * Its absence is never sufficient to release a writer. */
+ * stopped launch before exec. Associate every fork with owned process handles.
+ * A child that ended before it could be watched is not a failure: adapters start
+ * short-lived programs all the time (ADR-0133). Anything it left behind keeps
+ * the extra task-held send right, which follows fork, exec and detached process
+ * groups, so the record is released only when every watched process has exited,
+ * the group is empty and that right is gone. */
 #include <mach/mach.h>
 #include <libproc.h>
 #include <sys/event.h>
@@ -353,53 +355,71 @@ static int prepare_monitor(void) {
   queue_fd=kqueue();
   return queue_fd>=0 && fcntl(queue_fd,F_SETFD,FD_CLOEXEC)==0;
 }
-static int process_key(pid_t pid,pid_t owner,Watch *out) {
-  struct proc_bsdinfo info;
-  REQUIRE(pid>0 && proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof info)==(int)sizeof info);
-  REQUIRE((!owner || info.pbi_ppid==(uint32_t)owner) &&
-          info.pbi_pid==(uint32_t)pid && info.pbi_uid==geteuid());
-  *out=(Watch){pid,info.pbi_start_tvsec,info.pbi_start_tvusec};
-  return 1;
+enum { FAILED=0, WATCHED=1, KNOWN=2, GONE=3 };
+/* A child can belong to root (ps, top and sudo are setuid), so its parent comes
+ * from the record every user may read. Its start time is private then: 0. */
+static int process_key(pid_t pid,Watch *out,uint32_t *owner) {
+  struct proc_bsdshortinfo info;
+  struct proc_bsdinfo times;
+  errno=0;
+  if(proc_pidinfo(pid,PROC_PIDT_SHORTBSDINFO,0,&info,sizeof info)!=(int)sizeof info)
+    return errno==ESRCH?GONE:FAILED;
+  REQUIRE(info.pbsi_pid==(uint32_t)pid);
+  *out=(Watch){pid,0,0};
+  *owner=info.pbsi_ppid;
+  if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&times,sizeof times)==(int)sizeof times){
+    out->sec=times.pbi_start_tvsec;
+    out->usec=times.pbi_start_tvusec;
+  }
+  return WATCHED;
 }
+static int same_process(const Watch *a,const Watch *b) {
+  return a->pid==b->pid && (!a->sec || !b->sec || (a->sec==b->sec && a->usec==b->usec));
+}
+/* The owner itself may end meanwhile, which hands its child to launchd (1). */
+static int owned(uint32_t parent_pid,pid_t owner) { return parent_pid==(uint32_t)owner || parent_pid==1; }
+static int follow_fork(pid_t owner);
 static int watch_process(pid_t pid,pid_t owner) {
   Watch key,again;
-  REQUIRE(process_key(pid,owner,&key));
+  uint32_t parent_pid;
+  REQUIRE(pid>0);
+  int found=process_key(pid,&key,&parent_pid);
+  if(found!=WATCHED)return found;
+  if(!owned(parent_pid,owner))return GONE;
   Watch *slot=NULL;
   for(unsigned i=0;i<MAX_WATCHES;i++){
     Watch *w=&watches[i];
-    if(w->pid==pid)return w->sec==key.sec && w->usec==key.usec ? 2 : 0;
+    if(w->pid==pid)return same_process(w,&key)?KNOWN:FAILED;
     if(!w->pid && !slot)slot=w;
   }
   REQUIRE(slot);
   struct kevent change;
   EV_SET(&change,(uintptr_t)pid,EVFILT_PROC,EV_ADD|EV_ENABLE|EV_CLEAR,NOTE_FORK|NOTE_EXIT,0,slot);
-  REQUIRE(kevent(queue_fd,&change,1,NULL,0,NULL)==0);
-  REQUIRE(process_key(pid,owner,&again) && again.sec==key.sec && again.usec==key.usec);
+  if(kevent(queue_fd,&change,1,NULL,0,NULL)<0)return errno==ESRCH?GONE:FAILED;
+  /* The handle now holds one process. Make sure it is the one that was found. */
+  found=process_key(pid,&again,&parent_pid);
+  if(found==FAILED)return FAILED;
+  if(found==GONE || !owned(parent_pid,owner) || !same_process(&key,&again)){
+    EV_SET(&change,(uintptr_t)pid,EVFILT_PROC,EV_DELETE,0,0,NULL);
+    return kevent(queue_fd,&change,1,NULL,0,NULL)==0 || errno==ENOENT ? GONE : FAILED;
+  }
   *slot=key;
   active_count++;
-  return 1;
+  /* It may have forked before the handle existed. */
+  return follow_fork(pid)?WATCHED:FAILED;
 }
 static int begin_monitor(pid_t pid) {
   REQUIRE(task_set_exception_ports(mach_task_self(),EXC_MASK_RPC_ALERT,MACH_PORT_NULL,
                                    EXCEPTION_DEFAULT,THREAD_STATE_NONE)==KERN_SUCCESS);
   REQUIRE(mach_port_deallocate(mach_task_self(),marker_port)==KERN_SUCCESS && marker_held()==1);
-  return watch_process(pid,getpid())==1;
+  return watch_process(pid,getpid())==WATCHED;
 }
-static int follow_fork(const Watch *owner) {
-  Watch key;
-  REQUIRE(process_key(owner->pid,0,&key) && key.sec==owner->sec && key.usec==owner->usec);
+static int follow_fork(pid_t owner) {
   pid_t children[MAX_WATCHES];
-  int bytes=proc_listpids(PROC_PPID_ONLY,(uint32_t)owner->pid,children,sizeof children);
-  REQUIRE(bytes>0 && bytes<(int)sizeof children && !(bytes%sizeof(pid_t)));
-  int added=0;
-  for(int i=0;i<bytes/(int)sizeof(pid_t);i++){
-    int observed=watch_process(children[i],owner->pid);
-    REQUIRE(observed);
-    if(observed==1)added++;
-  }
-  /* An unobserved short-lived intermediary could have spawned descendants
-   * in a different group. Preserve the record if attribution was too late. */
-  return added>0 && process_key(owner->pid,0,&key) && key.sec==owner->sec && key.usec==owner->usec;
+  int bytes=proc_listpids(PROC_PPID_ONLY,(uint32_t)owner,children,sizeof children);
+  REQUIRE(bytes>=0 && bytes<(int)sizeof children && !(bytes%sizeof(pid_t)));
+  for(int i=0;i<bytes/(int)sizeof(pid_t);i++)REQUIRE(watch_process(children[i],owner)!=FAILED);
+  return 1;
 }
 static int monitor_step(void) {
   struct timespec now={0,0};
@@ -414,7 +434,7 @@ static int monitor_step(void) {
       Watch *w=event->udata;
       REQUIRE(w && event->filter==EVFILT_PROC && !(event->flags&EV_ERROR) &&
               w->pid>0 && (uintptr_t)w->pid==event->ident);
-      if(event->fflags&NOTE_FORK)REQUIRE(follow_fork(w));
+      if(event->fflags&NOTE_FORK)REQUIRE(follow_fork(w->pid));
       if(event->fflags&NOTE_EXIT){
         w->pid=0;
         active_count--;
