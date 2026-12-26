@@ -25,6 +25,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import { useCan } from "@/lib/permissions";
 import {
+  forgetDeviceFolders,
   refreshAfterCreation,
   useCreateWorkProject,
   useCreationTargets,
@@ -39,9 +40,11 @@ import { useWorkZone } from "../work-zone-context";
 import { CreatedPanel } from "./new-project/created-panel";
 import { CreationPreview } from "./new-project/creation-preview";
 import { CreationProgress } from "./new-project/creation-progress";
+import { FolderChoice } from "./new-project/folder-choice";
 import { GitUrlDisclosure, gitTogglePatch } from "./new-project/git-url-disclosure";
 import {
   buildCreationRequest,
+  type ChosenFolder,
   type CloneUrlFieldError,
   CREATION_FAILED,
   type CreatedView,
@@ -55,8 +58,11 @@ import {
   creationErrorText,
   defaultWhere,
   deviceCanClone,
+  deviceFolders,
+  FOLDER_MISSING,
   NAME_MISSING,
   NAME_NO_SLUG,
+  nameAfterFolder,
   nameAfterUrlBlur,
   nameFieldError,
   ownDeviceReady,
@@ -124,6 +130,10 @@ export type NewProjectDraft = {
   deviceId: string | null;
   gitOpen: boolean;
   url: string;
+  /** ADR-0128: use a folder that already exists on the chosen computer instead of creating one (the default). */
+  existing: boolean;
+  folder: ChosenFolder | null;
+  folderError?: string | undefined;
   nameError?: string | undefined;
   /** A server refusal of the team (no longer allowed there, UI-SPEC § 2.5). */
   teamError?: string | undefined;
@@ -145,6 +155,8 @@ export const EMPTY_DRAFT: NewProjectDraft = {
   deviceId: null,
   gitOpen: false,
   url: "",
+  existing: false,
+  folder: null,
 };
 
 /** The Where label: not a `<label>` (a radio group has no single control), the same look. */
@@ -204,22 +216,25 @@ export function NewProjectForm({
   const hosts = targets?.cloneHosts ?? [];
   // A computer whose Git can't copy (`projectCreate.clone` false) never gets the disclosure, nor a "Copies…" preview.
   const canClone = deviceCanClone(targets?.devices ?? [], deviceId);
-  const gitOpen = draft.gitOpen && canClone;
+  const folders = where ? deviceFolders(targets?.devices ?? [], deviceId) : "no";
+  const existing = draft.existing && folders === "yes";
+  const gitOpen = draft.gitOpen && canClone && !existing;
   const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
   const preview =
-    team && where ? (
+    team && where && (!existing || draft.folder) ? (
       <CreationPreview
         team={team}
         name={draft.name.trim() || clone?.repoName || ""}
         where={where.deviceName}
         mine={false}
         repo={clone?.ownerRepo}
+        existing={existing ? draft.folder?.name : undefined}
       />
     ) : null;
   // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure. A chosen
   // computer that can't copy says why instead (its Git needs updating; never a path or a version).
   const git =
-    hosts.length === 0 || !where ? null : !canClone ? (
+    hosts.length === 0 || !where || existing ? null : !canClone ? (
       <p data-testid="new-project-git-unsupported" className="text-[12px] text-muted-foreground">
         {cloneUnsupportedHint(where.deviceName)}
       </p>
@@ -298,7 +313,13 @@ export function NewProjectForm({
               rows={rows}
               value={deviceId}
               disabled={busy}
-              onChange={(id) => onDraftChange({ deviceId: id })}
+              // A folder belongs to the computer it was chosen on.
+              onChange={(id) =>
+                onDraftChange({
+                  deviceId: id,
+                  ...(id === deviceId ? {} : { folder: null, folderError: undefined }),
+                })
+              }
             />
           ) : (
             <NoWhere
@@ -311,17 +332,41 @@ export function NewProjectForm({
             />
           )}
         </div>
+        {where && folders !== "no" ? (
+          <FolderChoice
+            // Another computer starts over: its folders are its own.
+            key={where.deviceId}
+            deviceId={where.deviceId}
+            device={where.deviceName}
+            supported={folders === "yes"}
+            existing={existing}
+            folder={draft.folder}
+            error={draft.folderError}
+            disabled={busy}
+            onExistingChange={(on) => onDraftChange({ existing: on, folderError: undefined })}
+            onFolderChange={(folder) =>
+              onDraftChange({
+                folder,
+                folderError: undefined,
+                ...(folder
+                  ? { name: nameAfterFolder(draft.name, draft.nameTyped, folder.name), nameError: undefined }
+                  : {}),
+              })
+            }
+            onError={(folderError) => onDraftChange({ folderError })}
+          />
+        ) : null}
         {gitOpen ? (
           <div className="grid gap-3">
             {git}
             {preview}
           </div>
-        ) : (
+        ) : preview || git ? (
           <div className="grid gap-3">
             {preview}
             {git}
           </div>
-        )}
+        ) : null}
       </DialogBody>
       <DialogFooter className="max-sm:grid max-sm:grid-cols-[auto_1fr] max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {pending && progress ? (
@@ -396,9 +441,9 @@ export function NewProjectDialog({
   const [created, setCreated] = useState<CreatedView | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   // What the running creation was sent with: its sentences and panel never depend on lists that changed meanwhile.
-  const [sent, setSent] = useState<(CreationErrorContext & { mine: boolean; startedAt: number }) | null>(
-    null,
-  );
+  const [sent, setSent] = useState<
+    (CreationErrorContext & { mine: boolean; startedAt: number; folder: string | null }) | null
+  >(null);
   const creation = useWorkProjectCreation(creationId);
   const openRef = useRef(open);
   openRef.current = open;
@@ -448,8 +493,15 @@ export function NewProjectDialog({
 
   const fail = (code: ReturnType<typeof creationErrorCode>, ctx: CreationErrorContext) => {
     const p = creationErrorPatch(code, { ...ctx, canManageWorkZone }, draft.gitOpen && canClone);
-    setDraft((d) => ({ ...d, nameError: p.nameError, teamError: p.teamError, urlError: p.urlError }));
+    setDraft((d) => ({
+      ...d,
+      nameError: p.nameError,
+      teamError: p.teamError,
+      urlError: p.urlError,
+      folderError: p.folderError,
+    }));
     setFormError(p.formError);
+    if (p.folderError) forgetDeviceFolders(qc);
     if (openRef.current) {
       setFocusId(p.focus);
       return;
@@ -471,8 +523,14 @@ export function NewProjectDialog({
       host: settled.cloneHost,
       mine: false,
       startedAt: 0,
+      folder: null,
     };
-    const view = createdView(settled, { team: ctx.team, device: ctx.device, mine: ctx.mine });
+    const view = createdView(settled, {
+      team: ctx.team,
+      device: ctx.device,
+      mine: ctx.mine,
+      folder: ctx.folder,
+    });
     if (view) {
       const { unitId, folderId, name } = view;
       refreshAfterCreation(qc);
@@ -502,7 +560,8 @@ export function NewProjectDialog({
     e.preventDefault();
     if (pending || (!parent && !personal) || !deviceId) return;
     const hosts = targets.data?.cloneHosts ?? [];
-    const gitOpen = draft.gitOpen && canClone;
+    const existing = draft.existing && deviceFolders(devices, deviceId) === "yes";
+    const gitOpen = draft.gitOpen && canClone && !existing;
     const request = buildCreationRequest({
       name: draft.name,
       parentId: parent?.id ?? null,
@@ -510,12 +569,16 @@ export function NewProjectDialog({
       gitOpen,
       url: draft.url,
       hosts,
+      folder: existing ? draft.folder?.id : undefined,
     });
     const nameError = nameFieldError(request.name) ?? undefined;
     const urlError = gitOpen ? (cloneUrlFieldError(draft.url, hosts) ?? undefined) : undefined;
-    if (nameError || urlError) {
-      setDraft((d) => ({ ...d, nameError, urlError }));
-      document.getElementById(nameError ? "project-name" : "project-git-url")?.focus();
+    const folderError = existing && !draft.folder ? FOLDER_MISSING : undefined;
+    if (nameError || urlError || folderError) {
+      setDraft((d) => ({ ...d, nameError, urlError, folderError }));
+      document
+        .getElementById(nameError ? "project-name" : urlError ? "project-git-url" : "project-folder-choose")
+        ?.focus();
       return;
     }
     const where = rows.find((r) => r.deviceId === deviceId);
@@ -528,9 +591,16 @@ export function NewProjectDialog({
       // ADR-0106: with several computers "your computer" is ambiguous: the device is always named.
       mine: false,
       startedAt: Date.now(),
+      folder: existing ? (draft.folder?.name ?? null) : null,
     };
     setSent(ctx);
-    setDraft((d) => ({ ...d, nameError: undefined, teamError: undefined, urlError: undefined }));
+    setDraft((d) => ({
+      ...d,
+      nameError: undefined,
+      teamError: undefined,
+      urlError: undefined,
+      folderError: undefined,
+    }));
     setFormError(undefined);
     create.mutate(request, {
       onSuccess: (started) => {
@@ -572,7 +642,14 @@ export function NewProjectDialog({
 
   const progress: CreationProgressState | undefined = sent
     ? {
-        phase: creationId === null ? "saving" : creation.data?.phase === "cloning" ? "cloning" : "creating",
+        phase:
+          creationId === null
+            ? "saving"
+            : creation.data?.phase === "cloning"
+              ? "cloning"
+              : sent.folder
+                ? "adding"
+                : "creating",
         where: sent.mine ? "your computer" : sent.device,
         host: sent.host,
         startedAt: sent.startedAt,

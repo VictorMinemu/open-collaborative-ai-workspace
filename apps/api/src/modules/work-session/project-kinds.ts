@@ -112,7 +112,8 @@ async function prepare(
   if (!device || !team || extraTeams.length !== (input.extraTeamUnitIds?.length ?? 0))
     return { refused: "not_allowed" };
   const checked = await checkWorkProject(tx, deps, actor(tx, userId), project.data);
-  if (!checked.ok) return { refused: checked.code };
+  // An agent never proposes a folder that already exists (ADR-0128), so its code can't come back here.
+  if (!checked.ok) return { refused: checked.code === "folder_unsupported" ? "not_allowed" : checked.code };
   return {
     kind: "work_project",
     name: checked.name,

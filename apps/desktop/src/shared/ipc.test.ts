@@ -409,6 +409,7 @@ describe("Full access opt-in is read-only outside the main process (ADR-0012, P-
       "chatgptLoopbackAwait",
       "chatgptLoopbackCancel",
       "chatgptLoopbackPrepare",
+      "chooseProjectFolder",
       "isDesktop",
       "listProjects",
       "onStatus",

@@ -95,7 +95,8 @@ export type WorkProjectCreationCode =
   | "clone_url_invalid"
   | "clone_host_not_allowed"
   | "clone_address_refused"
-  | "too_many_pending";
+  | "too_many_pending"
+  | "folder_unsupported";
 
 export type CreateWorkProjectResult =
   | { ok: true; creation: WorkProjectCreation }
@@ -129,6 +130,7 @@ const DEVICE_NOT_FOUND = "Device not found";
 const DEVICE_NOT_USABLE = "This device is not shared with you. Ask its owner to share it.";
 const NOT_YOUR_COMPUTER = "Projects are created on a server or on your own computer";
 const NOT_YOUR_DEVICE = "Personal projects are created on your own computers and servers";
+const NOT_YOUR_FOLDER = "Only folders on your own computers and servers can be chosen";
 /** ADR-0106: the folder name a personal project's folder is grouped under on the device (`<root>/personal/<slug>`). */
 export const PERSONAL_FOLDER_NAME = "Personal";
 
@@ -305,6 +307,17 @@ async function usableCreationDevice(
       message: `${d.name} does not create projects. Ask its owner to set up its projects folder.`,
     };
   }
+  if (input.source.kind === "folder") {
+    // ADR-0128: only the device's owner chooses one of its folders, for a personal or a team project.
+    if (d.ownerUserId !== actor.userId)
+      return { ok: false, code: "device_not_usable", message: NOT_YOUR_FOLDER };
+    if (!d.projectFoldersSupported)
+      return {
+        ok: false,
+        code: "folder_unsupported",
+        message: `${d.name} needs an update to use a folder that already exists there.`,
+      };
+  }
   let clone: { url: string; host: string; allowedHosts: string[] } | null = null;
   if (input.source.kind === "clone") {
     if (!d.projectCloneSupported) {
@@ -385,7 +398,7 @@ export async function createWorkProject(
             deviceId: d.id,
             name,
             slug,
-            source: clone ? "clone" : "empty",
+            source: input.source.kind,
             // D-08: the host only, never the URL or its path.
             cloneHost: clone?.host ?? null,
             expiresAt: sql`now() + make_interval(secs => ${(deadlineMs + EXPIRY_GRACE_MS) / 1000})`,
@@ -406,7 +419,11 @@ export async function createWorkProject(
     name,
     slug,
     // The device re-checks the URL against the same sites and pins git to the address it validated (07.22-13).
-    source: clone ? { kind: "clone", url: clone.url, allowedHosts: clone.allowedHosts } : { kind: "empty" },
+    source: clone
+      ? { kind: "clone", url: clone.url, allowedHosts: clone.allowedHosts }
+      : input.source.kind === "folder"
+        ? input.source
+        : { kind: "empty" },
     deadlineMs,
   });
   // The command id IS the creation id: the device's result and ack name it (`requestId`, `commandId`).
@@ -487,7 +504,7 @@ function notReadyReason(
 }
 
 /** The device announced project creation with a managed root set up, and its switch is on (R1). */
-function acceptsCreation(
+export function acceptsCreation(
   d: Pick<DeviceRow, "projectCreateVersion" | "projectRootConfigured" | "projectCreateEnabled">,
 ): boolean {
   return d.projectCreateVersion !== null && d.projectRootConfigured && d.projectCreateEnabled;
@@ -516,6 +533,7 @@ export function creationError(r: Extract<CreateWorkProjectResult, { ok: false }>
     case "device_offline":
     case "device_not_accepting":
     case "clone_unsupported":
+    case "folder_unsupported":
       return conflict(r.message, r.code);
     // T-07.22-12-05: a per-member cap on waiting work, like a rate limit.
     case "too_many_pending":
@@ -811,7 +829,14 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       }
       // A folder row already linked to a team project is never re-pointed by a device's answer.
       const [existing] = await tx
-        .select({ id: projects.id, linked: workProjectRepos.unitId, kind: projects.kind })
+        .select({
+          id: projects.id,
+          linked: workProjectRepos.unitId,
+          kind: projects.kind,
+          createdBy: projects.createdBy,
+          fresh: sql<boolean>`${projects.createdAt} >= ${creation.createdAt}`,
+          sessions: sql<number>`app.work_project_repo_session_count(${projects.id})`,
+        })
         .from(projects)
         .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
         .where(
@@ -876,8 +901,33 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         return;
       }
       if (existing?.linked) {
-        await failIn(tx, device, creation.id, "invalid", "device");
+        await failIn(
+          tx,
+          device,
+          creation.id,
+          creation.source === "folder" ? "folder_in_use" : "invalid",
+          "device",
+        );
         return;
+      }
+      if (creation.source === "folder") {
+        // ADR-0128: the folder's owner chose it. A folder that was already a project keeps its audience: joining a team
+        // is the link flow's decision, which says what changes. Only this creation's own re-announced row goes on.
+        const [host] = await tx
+          .select({ owner: devices.ownerUserId })
+          .from(devices)
+          .where(and(eq(devices.id, device.deviceId), isNull(devices.revokedAt)));
+        if (host?.owner !== creation.requestedBy) {
+          await failIn(tx, device, creation.id, "no_longer_allowed", "system");
+          return;
+        }
+        const ours =
+          !existing ||
+          (existing.createdBy === creation.requestedBy && existing.fresh && Number(existing.sessions) === 0);
+        if (!ours) {
+          await failIn(tx, device, creation.id, "folder_in_use", "device");
+          return;
+        }
       }
 
       // The folder row exactly as `projects.sync` writes it, so the link never waits for the next sync. Written before
@@ -1098,7 +1148,13 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         existing.fresh &&
         Number(existing.sessions) === 0;
       if (!ours) {
-        await failIn(tx, device, creation.id, "invalid", "device");
+        await failIn(
+          tx,
+          device,
+          creation.id,
+          creation.source === "folder" ? "folder_in_use" : "invalid",
+          "device",
+        );
         return;
       }
       [folder] = await tx
@@ -1292,6 +1348,7 @@ export async function creationTargets(
         online: d.status === "online",
         mine: d.ownerUserId === userId,
         clone: d.projectCloneSupported,
+        folders: d.ownerUserId === userId && d.projectFoldersSupported,
         ready: reason === null,
         reason,
       },

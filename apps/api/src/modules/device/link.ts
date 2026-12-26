@@ -391,6 +391,8 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
           // 07.22 (D-07, D-21): the work-session module accepts it only for a pending creation of this device.
           case "project.create.result":
             return hub.projectHandler?.onProjectCreateResult?.(device, frame);
+          case "folders.list.result":
+            return hub.onFoldersListResult(device, frame);
         }
       };
 

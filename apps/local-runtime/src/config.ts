@@ -629,12 +629,12 @@ export class ProjectRegistry {
 
   /**
    * Registers a folder (idempotent by its real path). 07.22: `origin` marks a folder this device created for a server
-   * creation (`creationId`) of a team (`unitId`).
+   * creation (`creationId`) of a team (`unitId`), or a folder its owner chose for one (ADR-0128: no `unitId`).
    */
   async add(
     path: string,
     name?: string,
-    origin?: { creationId: string; unitId: string },
+    origin?: { creationId: string; unitId?: string },
   ): Promise<LocalProject> {
     const abs = await realpath(resolve(path)).catch(() => {
       throw new Error("path does not exist");
@@ -655,7 +655,8 @@ export class ProjectRegistry {
         // A folder without git is a valid project (the Work Zone works without it); nothing is created in it.
         git: info !== null,
         addedAt: new Date().toISOString(),
-        ...(origin ? { creationId: origin.creationId, unitId: origin.unitId } : {}),
+        ...(origin ? { creationId: origin.creationId } : {}),
+        ...(origin?.unitId ? { unitId: origin.unitId } : {}),
       };
       await assertProjectClear(this.home, abs);
       this.projects.push(project);

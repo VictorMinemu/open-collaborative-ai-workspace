@@ -10729,4 +10729,96 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
     expect(existsSync(stale)).toBe(false);
     expect(readdirSync(team).sort()).toEqual(["notes", "spring-campaign"]);
   });
+
+  describe("ADR-0128: a folder that already exists on this computer", () => {
+    let ownerHome: string;
+    beforeEach(() => {
+      ownerHome = realpathSync(mkdtempSync(join(tmpdir(), "ocw-owner-")));
+      vi.stubEnv("HOME", ownerHome);
+      mkdirSync(join(ownerHome, "dev", "garden"), { recursive: true });
+      writeFileSync(join(ownerHome, "dev", "garden", "notes.txt"), "hello");
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      rmSync(ownerHome, { recursive: true, force: true });
+    });
+    const listed = async (into: string | null) => {
+      const id = randomUUID();
+      server.send({ id, kind: "folders.list", sessionId: NIL, payload: { in: into } });
+      const frame = await server.frame("folders.list.result", (f) => f.requestId === id);
+      expect(await ackOf(id)).toMatchObject({ ok: true });
+      if (!frame.result.ok) throw new Error(frame.result.reason);
+      return frame.result.folders;
+    };
+
+    it("lists names and references, then makes a project of the chosen one without writing in it", async () => {
+      await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "desktop" });
+      await daemon.start();
+      expect((await server.frame("hello")).projectFolders).toBe(1);
+      const dev = (await listed(null)).find((f) => f.name === "dev")!;
+      const garden = (await listed(dev.id)).find((f) => f.name === "garden")!;
+      expect(garden).toMatchObject({ git: false, project: false });
+      const id = randomUUID();
+      const command = createCmd(id, {
+        name: "Garden",
+        slug: "garden",
+        source: { kind: "folder", folder: garden.id },
+      });
+      server.send(command);
+      const result = await resultOf(id);
+      expect(result).toMatchObject({
+        folder: "garden",
+        suffixed: false,
+        project: { name: "Garden", git: false },
+      });
+      expect(await ackOf(id)).toMatchObject({ ok: true });
+      expect(JSON.stringify(server.last.frames)).not.toContain(ownerHome);
+      expect(readdirSync(join(ownerHome, "dev", "garden"))).toEqual(["notes.txt"]);
+      expect(readdirSync(projectsRoot)).toEqual([]);
+      expect((await listed(dev.id)).find((f) => f.name === "garden")).toMatchObject({ project: true });
+      // Chosen again: it already is a project.
+      const again = randomUUID();
+      server.send({ ...command, id: again });
+      expect(await ackOf(again)).toMatchObject({ ok: false, error: "folder_in_use" });
+    });
+
+    it("refuses a reference it never gave, and everything while creating projects is off here", async () => {
+      await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "desktop" });
+      await daemon.start();
+      await server.frame("hello");
+      const unknown = randomUUID();
+      server.send(createCmd(unknown, { source: { kind: "folder", folder: randomUUID() } }));
+      expect(await ackOf(unknown)).toMatchObject({ ok: false, error: "folder_unavailable" });
+
+      await projectDaemon({ OCW_RUNTIME_HOST: "service" });
+      const before = server.connections.length;
+      await daemon.start();
+      await server.waitFor(() => (server.connections.length > before ? true : undefined));
+      await server.waitFor(() => server.last.frames.find((f) => f.type === "projects.sync"));
+      const id = randomUUID();
+      server.send({ id, kind: "folders.list", sessionId: NIL, payload: { in: null } });
+      expect(await ackOf(id)).toMatchObject({ ok: false });
+      expect(server.last.frames.some((f) => f.type === "folders.list.result")).toBe(false);
+      expect(
+        await controlRequest(socketPath(), { cmd: "offerFolder", path: join(ownerHome, "dev", "garden") }),
+      ).toEqual({ ok: true, result: { ok: false, reason: "off" } });
+    });
+
+    it("the desktop's picker gets a reference and a name for the folder, never its path back", async () => {
+      await projectDaemon({ OCW_PROJECTS_ROOT: projectsRoot, OCW_RUNTIME_HOST: "desktop" });
+      await daemon.start();
+      await server.frame("hello");
+      const offer = async (path: string) => {
+        const res = await controlRequest(socketPath(), { cmd: "offerFolder", path });
+        return (res as { result: unknown }).result;
+      };
+      const offered = (await offer(join(ownerHome, "dev", "garden"))) as { folder: string };
+      expect(offered).toEqual({ ok: true, folder: expect.any(String), name: "garden", project: false });
+      expect(await offer(ownerHome)).toEqual({ ok: false, reason: "folder_refused" });
+      expect(await offer(join(ownerHome, "nope"))).toEqual({ ok: false, reason: "folder_unavailable" });
+      const id = randomUUID();
+      server.send(createCmd(id, { source: { kind: "folder", folder: offered.folder } }));
+      expect(await ackOf(id)).toMatchObject({ ok: true });
+    });
+  });
 });

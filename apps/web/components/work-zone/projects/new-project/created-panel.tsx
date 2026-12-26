@@ -45,7 +45,8 @@ export function CreatedPanel({
       </div>
       <Title className="font-semibold text-lg tracking-tight">{createdTitle(created.name)}</Title>
       <Description className="max-w-full break-words text-[13px] text-muted-foreground">
-        «{created.team} / {created.folder}» on {created.where}
+        {created.existing ? `«${created.folder}»` : `«${created.team} / ${created.folder}»`} on{" "}
+        {created.where}
       </Description>
       {created.suffixed ? (
         <p className="text-[12px] text-muted-foreground">

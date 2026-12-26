@@ -29,6 +29,7 @@ import {
   hermeticGitEnv,
   ProjectCreateError,
   projectCreateResultFor,
+  registerChosenFolder,
   sweepStaleCreating,
 } from "./project-create.js";
 import { ensureProjectsRoot } from "./projects-root.js";
@@ -377,5 +378,33 @@ describe("sweepStaleCreating: temporary folders a crash left behind (Pattern 4)"
     symlinkSync(outside, join(root, "marketing"));
     expect(await sweepStaleCreating(registry, root, Date.now())).toBe(0);
     expect(existsSync(planted)).toBe(true);
+  });
+});
+
+describe("registerChosenFolder: a folder that already exists (ADR-0128)", () => {
+  const source = { kind: "folder" as const, folder: randomUUID() };
+
+  it("registers it where it is, writes nothing in it, and answers without its path", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    writeFileSync(join(mine, "notes.txt"), "hello");
+    const creationId = randomUUID();
+    const result = await registerChosenFolder(registry, mine, "Garden", creationId);
+    expect(readdirSync(mine)).toEqual(["notes.txt"]);
+    expect(result).toMatchObject({ suffixed: false, announcement: { name: "Garden", git: false } });
+    for (const s of strings(result)) expect(s).not.toContain("/");
+    expect(registry.findByCreationId(creationId)?.path).toBe(mine);
+    // A repeated command after a restart finds the same project.
+    const reloaded = new ProjectRegistry(ocwHome);
+    await reloaded.load();
+    expect(projectCreateResultFor(reloaded, creationId, payload({ source }))).toEqual(result);
+  });
+
+  it("never takes over a folder that is already a project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    const before = await registry.add(mine, "Mine");
+    await expect(registerChosenFolder(registry, mine, "Garden", randomUUID())).rejects.toMatchObject({
+      code: "folder_in_use",
+    });
+    expect(registry.list()).toEqual([before]);
   });
 });

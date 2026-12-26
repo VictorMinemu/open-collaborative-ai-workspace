@@ -61,6 +61,7 @@ import {
 } from "./work-connectors";
 import {
   CloneUrl,
+  DeviceFolderList,
   FolderSlug,
   RelativeFolder,
   WORK_PROJECT_LIMITS,
@@ -269,6 +270,9 @@ export const ProjectCreateCapability = z.strictObject({
 });
 export type ProjectCreateCapability = z.infer<typeof ProjectCreateCapability>;
 
+/** ADR-0128: `hello.projectFolders` of a daemon that lists its folders and makes a project of one that already exists. */
+export const DEVICE_PROJECT_FOLDERS_VERSION = 1;
+
 /** 07.18 (PD-10): a Codex account slot on a device (`<ocw home>/accounts/codex/<slotId>/`). */
 export const SlotId = z.uuid();
 export type SlotId = z.infer<typeof SlotId>;
@@ -354,6 +358,11 @@ export const CommandKind = z.enum([
    * frame`, read as `runtime_too_old`.
    */
   "project.create",
+  /**
+   * ADR-0128: list the folders inside one of the owner's folders; payload `FoldersListPayload`. Device-level. Answered by
+   * a `folders.list.result` frame before the ack; the names are never stored.
+   */
+  "folders.list",
   "scratch.create",
   "scratch.convert",
   "scratch.delete",
@@ -683,6 +692,8 @@ export const HelloFrame = z.object({
    * (absent = the API never sends that device a `project.create`).
    */
   projectCreate: ProjectCreateCapability.optional(),
+  /** ADR-0128: `DEVICE_PROJECT_FOLDERS_VERSION` or later. Never folded into `projectCreate`, which is strict. */
+  projectFolders: z.number().int().min(1).optional().catch(undefined),
   // Folder negotiation is independent. An unknown helper revision withholds
   // the entire extension and cannot strand this device's ordinary sessions.
   folders: FolderCapabilities.optional().catch(undefined),
@@ -1206,6 +1217,22 @@ export const ProjectCreateResultFrame = z.strictObject({
 export type ProjectCreateResultFrame = z.infer<typeof ProjectCreateResultFrame>;
 
 /**
+ * ADR-0128: the answer to a `folders.list` command (`requestId` = the command id). Strict: names and the device's own
+ * references only. `denied` = the computer does not let the runtime read that folder.
+ */
+export const FoldersListResult = z.discriminatedUnion("ok", [
+  DeviceFolderList.extend({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), reason: z.enum(["gone", "denied", "failed"]) }),
+]);
+export type FoldersListResult = z.infer<typeof FoldersListResult>;
+export const FoldersListResultFrame = z.strictObject({
+  type: z.literal("folders.list.result"),
+  requestId: z.uuid(),
+  result: FoldersListResult,
+});
+export type FoldersListResultFrame = z.infer<typeof FoldersListResultFrame>;
+
+/**
  * Phase 07.27 (D-23, D-58): the device applied (or failed to apply) the skills bundle a `session.start` or
  * `session.configure` sent: `bundleId` null after `skills: null` removed every skill. Strict: ids and a flag only, never
  * a host path or an error text.
@@ -1254,6 +1281,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   WorkspaceMcpCallFrame,
   ConnectorCallFrame,
   ProjectCreateResultFrame,
+  FoldersListResultFrame,
   SessionSkillsAppliedFrame,
 ]);
 export type DeviceToServerFrame = z.infer<typeof DeviceToServerFrame>;
@@ -1845,6 +1873,9 @@ export const ProjectCreateErrorCode = WorkProjectCreationError.extract([
   "clone_failed",
   "team_folder_full",
   "create_failed",
+  "folder_unavailable",
+  "folder_refused",
+  "folder_in_use",
   "expired",
   "invalid",
 ]);
@@ -1871,10 +1902,16 @@ export const ProjectCreatePayload = z.strictObject({
       url: CloneUrl,
       allowedHosts: z.array(CloneHostEntry).max(WORK_PROJECT_LIMITS.cloneHostsMax),
     }),
+    // ADR-0128: sent only to a device that announced `projectFolders`.
+    z.strictObject({ kind: z.literal("folder"), folder: z.uuid() }),
   ]),
   deadlineMs: z.number().int().min(PROJECT_CREATE_DEADLINE_MS.min).max(PROJECT_CREATE_DEADLINE_MS.max),
 });
 export type ProjectCreatePayload = z.infer<typeof ProjectCreatePayload>;
+
+/** ADR-0128: payload of `folders.list`: the device's reference to the folder to look into; null = the home folder. */
+export const FoldersListPayload = z.strictObject({ in: z.uuid().nullable() });
+export type FoldersListPayload = z.infer<typeof FoldersListPayload>;
 
 /** The local id stays stable across moves. It is a key, never a filesystem path. */
 export const scratchLocalId = (id: string) => `scratch_${Id.parse(id)}`;

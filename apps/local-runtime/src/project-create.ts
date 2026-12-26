@@ -161,9 +161,10 @@ function announcementOf(registry: ProjectRegistry, entry: LocalProject): DeviceP
 export function projectCreateResultFor(
   registry: ProjectRegistry,
   creationId: string,
-  payload: Pick<ProjectCreatePayload, "slug">,
+  payload: Pick<ProjectCreatePayload, "slug"> & Partial<Pick<ProjectCreatePayload, "source">>,
 ): ProjectCreateOutcome | null {
   const entry = registry.findByCreationId(creationId);
+  if (entry && payload.source?.kind === "folder") return chosenOutcome(registry, entry);
   if (!entry?.unitId) return null;
   const team = registry.teamFolder(entry.unitId);
   const folder = RelativeFolder.safeParse(`${team}/${basename(entry.path)}`);
@@ -173,6 +174,30 @@ export function projectCreateResultFor(
     suffixed: basename(entry.path) !== payload.slug,
     announcement: announcementOf(registry, entry),
   };
+}
+
+/** A chosen folder keeps its place: `folder` is only its own name as a slug, for display. */
+const chosenOutcome = (registry: ProjectRegistry, entry: LocalProject): ProjectCreateOutcome => ({
+  folder: folderSlug(basename(entry.path)),
+  suffixed: false,
+  announcement: announcementOf(registry, entry),
+});
+
+/**
+ * ADR-0128: makes a project of a folder that already exists (`path`, already checked by `FolderChoices.resolve`).
+ * Nothing is written in it. A folder that is already a project here is refused, never taken over.
+ */
+export async function registerChosenFolder(
+  registry: ProjectRegistry,
+  path: string,
+  name: string,
+  creationId: string,
+): Promise<ProjectCreateOutcome> {
+  const entry = await registry.add(path, name, { creationId }).catch(() => {
+    throw new ProjectCreateError("folder_unavailable");
+  });
+  if (entry.creationId !== creationId) throw new ProjectCreateError("folder_in_use");
+  return chosenOutcome(registry, entry);
 }
 
 export interface CreateProjectFolderParams {

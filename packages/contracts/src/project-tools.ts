@@ -59,11 +59,13 @@ export const WorkProjectCreationGap = z.strictObject({
   reason: z.enum(WORK_PROJECT_GAP_REASONS),
 });
 export type WorkProjectCreationGap = z.infer<typeof WorkProjectCreationGap>;
+/** An agent never chooses a folder that already exists (ADR-0128): what it reads and proposes says nothing of it. */
+const AgentCreationTarget = WorkProjectCreationTarget.omit({ folders: true });
 export const AgentChannelWorkProjectTargetsResponse = z.union([
   refusal,
   z.strictObject({
     teams: z.array(named),
-    devices: z.array(WorkProjectCreationTarget),
+    devices: z.array(AgentCreationTarget),
     unavailable: z.array(WorkProjectCreationGap).max(WORK_PROJECT_GAPS_MAX).optional(),
   }),
 ]);
@@ -102,7 +104,7 @@ export type WorkProjectCreationPartial = z.infer<typeof WorkProjectCreationParti
 export const WorkProjectCardView = z.strictObject({
   name: WorkProjectCreationRequest.shape.name,
   team: named,
-  device: WorkProjectCreationTarget,
+  device: AgentCreationTarget,
   extraTeams: z.array(named).max(5),
   gitHost: z.string().max(253).nullable(),
   firstPrompt: z.string().max(4000).nullable(),

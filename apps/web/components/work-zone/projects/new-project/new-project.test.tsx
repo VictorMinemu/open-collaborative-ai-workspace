@@ -86,6 +86,7 @@ const target = (over: Partial<WorkProjectCreationTarget>): WorkProjectCreationTa
   online: true,
   mine: false,
   clone: true,
+  folders: false,
   ready: true,
   reason: null,
   ...over,

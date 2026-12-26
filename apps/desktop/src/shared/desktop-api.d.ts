@@ -26,6 +26,7 @@ import type {
   AddProjectResult,
   ChatgptLoopbackPrepared,
   ChatgptLoopbackResult,
+  ChooseProjectFolderResult,
   DesktopStatus,
   OpenChatWindowResult,
   OpenFileWindowArgs,
@@ -52,6 +53,8 @@ export interface OcwDesktopApi {
   manageLocalFolder?(input: FolderManage): Promise<FolderOutcome>;
   status(): Promise<DesktopStatus>;
   addProject(options?: { name?: string }): Promise<AddProjectResult>;
+  /** The native picker for New project (ADR-0128). Absent in desktop builds before it. */
+  chooseProjectFolder?(deviceId: string): Promise<ChooseProjectFolderResult>;
   listProjects(): Promise<PublicProject[]>;
   onStatus(callback: (status: DesktopStatus) => void): () => void;
   /** Dock/taskbar badge (unread mentions, 0 clears). Absent in desktop builds before 04-11. */
