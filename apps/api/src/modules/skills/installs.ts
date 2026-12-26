@@ -113,12 +113,31 @@ async function existingInstall(tx: Tx, t: InstallTarget): Promise<DbInstall | nu
  * it back even past the cap, which then refuses only new installs until the subject is under it again.
  */
 export async function countedInstalls(tx: Tx, subject: InstallSubject, subjectId: string): Promise<number> {
-  const res = await tx.execute(sql`
-    select count(*)::int as n from app.skill_installs i
-     where i.subject = ${subject} and i.subject_id = ${subjectId}::uuid
-       and not exists (select 1 from app.skills s where s.id = i.skill_id and s.state = 'archived')`);
-  return (res.rows[0] as { n: number } | undefined)?.n ?? 0;
+  return (await installPlaces(tx, subject, subjectId)).counted;
 }
+
+/**
+ * The subject's install rows: `counted` (those that take a place, above) and `rows` (every row, archived included).
+ * `STORE_SKILL_LIMITS.installRows` bounds `rows`, so archiving and installing again can never grow them without end.
+ */
+export async function installPlaces(
+  tx: Tx,
+  subject: InstallSubject,
+  subjectId: string,
+): Promise<{ counted: number; rows: number }> {
+  const res = await tx.execute(sql`
+    select count(*)::int as n,
+           count(*) filter (where not exists (
+             select 1 from app.skills s where s.id = i.skill_id and s.state = 'archived'))::int as counted
+      from app.skill_installs i
+     where i.subject = ${subject} and i.subject_id = ${subjectId}::uuid`);
+  const row = res.rows[0] as { n: number; counted: number } | undefined;
+  return { counted: row?.counted ?? 0, rows: row?.n ?? 0 };
+}
+
+/** New installs the subject may still add: under both the places cap and the absolute row bound. */
+export const freeInstallSlots = (p: { counted: number; rows: number }): number =>
+  Math.max(0, Math.min(STORE_SKILL_LIMITS.installs - p.counted, STORE_SKILL_LIMITS.installRows - p.rows));
 
 /** True when the skill is mandatory for the subject (a company, unit or project rule reaches them). */
 async function mandatoryFor(tx: Tx, t: InstallTarget): Promise<boolean> {
@@ -186,7 +205,7 @@ export async function installSkillFor(
   const existing = await existingInstall(tx, p);
   if (existing) return updateInstall(tx, core, p, existing, channel, pin);
 
-  if ((await countedInstalls(tx, p.subject, p.subjectId)) >= STORE_SKILL_LIMITS.installs) {
+  if (freeInstallSlots(await installPlaces(tx, p.subject, p.subjectId)) < 1) {
     throw new HttpError(409, "skill_install_cap", `At most ${STORE_SKILL_LIMITS.installs} installed skills`);
   }
   const { organizationId } = tenantOf(tx);

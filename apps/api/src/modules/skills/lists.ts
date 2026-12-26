@@ -18,6 +18,7 @@ import { z } from "zod";
 import { badRequest } from "../../lib/errors";
 import type { PermissionService } from "../organization";
 import { type EffectiveSkill, effectiveSkillsForUser, isSkillMaintainer } from "./access";
+import { freeInstallSlots, installPlaces } from "./installs";
 import type { SystemSkills } from "./loader";
 
 /**
@@ -80,6 +81,8 @@ export interface ViewerFacts {
   installs: Map<string, OwnInstall>;
   /** Her own install rows the cap counts (D-08): an archived skill's take no place (07.45 CR-01). */
   installCount: number;
+  /** Every own install row, archived included (`STORE_SKILL_LIMITS.installRows` bounds them). */
+  installRowCount: number;
   offers: Map<string, ViewerOffer>;
   /** Her latest use of each skill (ms), for In use's order. */
   lastUse: Map<string, number>;
@@ -116,7 +119,9 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
         from app.skill_installs i
         left join app.skill_versions v on v.id = i.pinned_version_id and v.skill_id = i.skill_id
         left join app.skills k on k.id = i.skill_id
-       where i.subject = 'user' and i.subject_id = ${viewerId}::uuid`)
+       where i.subject = 'user' and i.subject_id = ${viewerId}::uuid
+       order by coalesce(k.state = 'archived', false), i.created_at desc, i.id
+       limit ${STORE_SKILL_LIMITS.installRows}`)
   ).rows as InstallDb[];
   const installs = new Map<string, OwnInstall>();
   for (const r of installRows) {
@@ -157,9 +162,19 @@ export async function loadViewerFacts(tx: Tx, viewerId: string): Promise<ViewerF
     ).rows as { id: string; name: string }[];
     for (const u of units) unitNames.set(u.id, u.name);
   }
-  // 07.45 CR-01: an install of an archived skill takes no place (`installs.ts` `countedInstalls`).
-  const installCount = installRows.filter((r) => !r.archived).length;
-  return { viewerId, effective, installs, installCount, offers, lastUse, unitNames };
+  // 07.45 CR-01: an install of an archived skill takes no place (`installs.ts` `countedInstalls`); every row counts
+  // against `installRows`. The read is bounded by it (live rows first), so the counts come from the database.
+  const places = await installPlaces(tx, "user", viewerId);
+  return {
+    viewerId,
+    effective,
+    installs,
+    installCount: places.counted,
+    installRowCount: places.rows,
+    offers,
+    lastUse,
+    unitNames,
+  };
 }
 
 /** A member's display name as views show it (a person who left keeps a neutral label). */
@@ -299,7 +314,7 @@ export function viewerStateOf(b: SkillBase, f: ViewerFacts, maintainer: boolean)
   else if (eff?.mandatory) state = "required";
   else if (own || eff) state = "installed";
 
-  const atCap = !own && f.installCount >= STORE_SKILL_LIMITS.installs;
+  const atCap = !own && freeInstallSlots({ counted: f.installCount, rows: f.installRowCount }) < 1;
   const viewer: SkillRowViewer = {
     state,
     channel: own?.channel ?? "stable",

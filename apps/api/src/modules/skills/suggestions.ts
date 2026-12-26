@@ -2,6 +2,7 @@ import { type SkillSuggestionState, STORE_SKILL_LIMITS } from "@ocw/contracts";
 import { skillSuggestionDismissals, type Tx, tenantOf } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { catalogSkills } from "./catalog";
+import { freeInstallSlots } from "./installs";
 import { loadViewerFacts, readableSkills, type SkillBase, uuidArray, type ViewerFacts } from "./lists";
 
 /**
@@ -115,7 +116,7 @@ export async function suggestionStates(
   p: { viewerId: string; items: readonly SuggestionRef[] },
 ): Promise<SuggestionStates> {
   const facts = await loadViewerFacts(tx, p.viewerId);
-  const freeSlots = Math.max(0, STORE_SKILL_LIMITS.installs - facts.installCount);
+  const freeSlots = freeInstallSlots({ counted: facts.installCount, rows: facts.installRowCount });
   if (p.items.length === 0) return { items: [], freeSlots };
   const dismissed = await dismissedFor(tx, { userId: p.viewerId });
 

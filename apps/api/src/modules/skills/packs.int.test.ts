@@ -509,6 +509,53 @@ describe("an archived catalog skill stays hers to remove and takes no place (07.
   });
 });
 
+describe("an absolute bound on install rows (07.45 CR-01 follow-up)", () => {
+  /** `live` active and `archived` archived personal skills of Ana's, each installed by her (written directly). */
+  const fill = (live: number, archived: number) =>
+    s.su.query(
+      `with made as (
+         insert into app.skills (organization_id, owner_user_id, scope, name, title, description, state, archived_at)
+         select $1, $2, 'personal', 'rows-cap-' || lpad(g::text, 3, '0'), 'rows-cap-' || lpad(g::text, 3, '0'),
+                'Cap filler.', case when g > $3::int then 'archived' else 'active' end,
+                case when g > $3::int then now() end
+           from generate_series(1, $3::int + $4::int) g
+         returning id)
+       insert into app.skill_installs (organization_id, skill_id, subject, subject_id, channel, mandatory, installed_by)
+       select $1, id, 'user', $2, 'stable', false, $2 from made`,
+      [s.orgA, s.anaId, live, archived],
+    );
+  const clear = async () => {
+    await resetInstalls(s.anaId);
+    await s.su.query("delete from app.skills where name like 'rows-cap-%'");
+  };
+
+  for (const [live, archived] of [
+    [STORE_SKILL_LIMITS.installs, STORE_SKILL_LIMITS.installRows - STORE_SKILL_LIMITS.installs],
+    [STORE_SKILL_LIMITS.installs - 10, STORE_SKILL_LIMITS.installRows - STORE_SKILL_LIMITS.installs + 10],
+  ] as const) {
+    it(`at ${live} live and ${archived} archived installs nothing more installs, and the views stay in contract`, async () => {
+      await clear();
+      await fill(live, archived);
+      try {
+        const meeting = rowId.get("meeting-notes") as string;
+        await fails(req(s.ana, "POST", `/skills/${meeting}/install`, {}), 409, "skill_install_cap");
+        const body = await fails(
+          req(s.ana, "POST", `/skills/packs/${PACK}/install`),
+          409,
+          "skill_install_cap",
+        );
+        expect(body.error.details).toMatchObject({ freeSlots: 0 });
+        const d = await detail(s.ana);
+        expect(d.skills.find((r) => r.id === meeting)?.viewer.canInstall).toBe(false);
+        await ok(req(s.ana, "GET", "/skills?tab=mine"));
+        expect((await ownInstalls(s.anaId)).size).toBe(STORE_SKILL_LIMITS.installRows);
+      } finally {
+        await clear();
+      }
+    });
+  }
+});
+
 describe("organization B (T-07.45-08-04)", () => {
   it("Leo never reaches A's rows: no pack before B's sync, then only B's own rows", async () => {
     expect(await list(s.leo)).toEqual({ packs: [], skills: [] });

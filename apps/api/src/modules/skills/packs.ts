@@ -17,7 +17,7 @@ import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { orgResource, type PermissionService, unitResource } from "../organization";
 import { type CatalogPack, catalogSkills } from "./catalog";
-import { installSkillFor, uninstallSkillFor } from "./installs";
+import { freeInstallSlots, installSkillFor, uninstallSkillFor } from "./installs";
 import {
   loadViewerFacts,
   readableSkills,
@@ -252,7 +252,7 @@ export async function installPackFor(
     if (own.has(b.name)) replaced.push(b.id);
     else candidates.push(b.id);
   }
-  const freeSlots = Math.max(0, STORE_SKILL_LIMITS.installs - facts.installCount);
+  const freeSlots = freeInstallSlots({ counted: facts.installCount, rows: facts.installRowCount });
   if (candidates.length > freeSlots) {
     throw new HttpError(409, "skill_install_cap", `At most ${STORE_SKILL_LIMITS.installs} installed skills`, {
       freeSlots,

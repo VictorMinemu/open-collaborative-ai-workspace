@@ -61,8 +61,10 @@ export const STORE_SKILL_LIMITS = {
   draftsPerTurn: 1,
   /** Personal skills one person owns. */
   personalSkills: 100,
-  /** Installs per subject (a person or a bot). */
+  /** Installs per subject (a person or a bot); an install of an archived skill takes no place (07.45 CR-01). */
   installs: 50,
+  /** Install rows per subject in any state, archived included: the hard bound behind `installs` (07.45). */
+  installRows: 100,
   /** Required (mandatory) skills effective for one person. */
   mandatoryEffective: 15,
   /** People and teams one skill is shared with (a team counts once). */

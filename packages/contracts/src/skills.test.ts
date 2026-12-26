@@ -232,6 +232,7 @@ describe("store skills (07.27)", () => {
       draftsPerTurn: 1,
       personalSkills: 100,
       installs: 50,
+      installRows: 100,
       mandatoryEffective: 15,
       shareGrantees: 50,
       versions: 200,

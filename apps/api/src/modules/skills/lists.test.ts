@@ -55,6 +55,7 @@ function facts(winner: Partial<EffectiveSkill>, unitNames: [string, string][] = 
     ]),
     installs: new Map(),
     installCount: 0,
+    installRowCount: 0,
     offers: new Map(),
     lastUse: new Map(),
     unitNames: new Map(unitNames),

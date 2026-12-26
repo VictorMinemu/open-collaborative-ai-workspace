@@ -355,6 +355,51 @@ describe("changing and removing an install", () => {
   });
 });
 
+describe("an absolute bound on a bot's install rows (07.45 CR-01 follow-up)", () => {
+  /** `live` active and `archived` archived company skills, each installed on `agentId` (written directly). */
+  const fill = (agentId: string, prefix: string, live: number, archived: number) =>
+    s.su.query(
+      `with made as (
+         insert into app.skills (organization_id, owner_user_id, scope, name, title, description, state, archived_at)
+         select $1, $2, 'org', $5 || lpad(g::text, 3, '0'), $5 || lpad(g::text, 3, '0'), 'Cap filler.',
+                case when g > $4::int then 'archived' else 'active' end, case when g > $4::int then now() end
+           from generate_series(1, $4::int + $6::int) g
+         returning id)
+       insert into app.skill_installs (organization_id, skill_id, subject, subject_id, channel, mandatory, installed_by)
+       select $1, id, 'agent', $3, 'stable', false, $2 from made`,
+      [s.orgA, s.samId, agentId, live, prefix, archived],
+    );
+
+  it("at 50 live and 50 archived the view lists at most 50 installs (live first) and nothing more installs", async () => {
+    const vault = await teamBot("Vault");
+    await fill(
+      vault,
+      "vault-cap-",
+      STORE_SKILL_LIMITS.installs,
+      STORE_SKILL_LIMITS.installRows - STORE_SKILL_LIMITS.installs,
+    );
+    const res = BotSkillsView.parse(await ok(view(s.sam, vault) as Promise<Res>));
+    expect(res.installed).toHaveLength(STORE_SKILL_LIMITS.installs);
+    expect(res.installed.every((i) => !i.archived)).toBe(true);
+    await fails(install(s.sam, vault, finCompany.skillId) as Promise<Res>, 409, "skill_install_cap");
+  });
+
+  it("at 40 live and 60 archived (100 rows) nothing more installs, and the candidates say install_cap", async () => {
+    const keep = await teamBot("Keep");
+    await fill(
+      keep,
+      "keep-cap-",
+      STORE_SKILL_LIMITS.installs - 10,
+      STORE_SKILL_LIMITS.installRows - STORE_SKILL_LIMITS.installs + 10,
+    );
+    BotSkillsView.parse(await ok(view(s.sam, keep) as Promise<Res>));
+    await fails(install(s.sam, keep, finCompany.skillId) as Promise<Res>, 409, "skill_install_cap");
+    expect((await installRows(keep)).length).toBe(STORE_SKILL_LIMITS.installRows);
+    const [c] = (await ok(candidates(s.sam, keep, "fin-company") as Promise<Res>)) as unknown as Json[];
+    expect(c).toMatchObject({ name: "fin-company", canInstall: false, reason: "install_cap" });
+  });
+});
+
 describe("tenant isolation (D-37)", () => {
   it("Leo's organization gets 404 for every route on organization A's bot", async () => {
     const before = await installRows(finanzas);
