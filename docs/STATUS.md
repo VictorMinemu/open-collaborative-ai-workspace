@@ -1139,7 +1139,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   reviewed OCW skills in 19 packs (Everyday work and 18 roles, from finance and legal to sales and engineering). In
   Skills → Explore → Packs a person installs a whole pack in one tap and can undo it exactly, or installs single skills;
   admins and leads can require a pack. Built-in skills are read-only, synced from each release, and lose to a company's
-  or person's own skill with the same name. A personal agent can suggest a skill or pack on a card the person decides
+  own skill with the same name, and to a person's own unless they are required for that person. A personal agent can suggest a skill or pack on a card the person decides
   (Install or Not now, remembered), and the onboarding interview offers the packs that match the person's role. Verified
   locally only: cached `pnpm verify` passed, and the Playwright journey passed on desktop (1440) and mobile (390).
 

@@ -2815,7 +2815,7 @@ CREATE POLICY skill_import_files_owner_restrict ON app.skill_import_files AS RES
 -- per skill (its strongest install), at most 15 mandatory skills (the oldest rules first, D-08), then per name: mandatory
 -- beats installed, a deeper unit beats a shallower one and the company, then the newer install; the losers are answered
 -- with `hidden_by` = the winner. Not granted to the app role: only the two wrappers call it. Phase 07.45 replaces it in
--- the guarded "07.45 Built-in skill packs" block at the end of this file (catalog-loses first, D-34).
+-- the guarded "07.45 Built-in skill packs" block at the end of this file (a catalog row loses first, D-34, WR-03).
 CREATE OR REPLACE FUNCTION app.skill_effective_rows(p_user uuid, p_agent uuid, p_project_unit uuid)
 RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12656,13 +12656,16 @@ BEGIN
   REVOKE ALL ON FUNCTION app.skill_catalog_orgs(uuid, integer) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.skill_catalog_orgs(uuid, integer) TO ocw_app;
 
-  -- 07.45-07 (D-17, D-34; T-07.45-07-02, -03): the 07.27 resolver above, with one more rule. A catalog row
-  -- (`catalog_key` set) loses to any non-catalog skill of the same name, Required or not: `is_catalog` is the first
-  -- ranking key, before `mandatory`. A Required catalog row outranked that way takes none of the 15 Required places; it
-  -- is still answered (with `hidden_by`) while its winner is, so the person sees what replaced it, and dropped with its
-  -- winner when the cap drops that one (it never takes the place its winner lost). Everything else is unchanged: the same
-  -- candidates, versions, one row per skill, the oldest rules first, then mandatory, depth, the newer install. Same
-  -- signature, so the wrappers and grants stand.
+  -- 07.45-07 (D-17, D-34; T-07.45-07-02, -03), narrowed by 07.45 WR-03 (the owner's decision, AGENTS.md principle 6):
+  -- the 07.27 resolver above, with one more rule. A catalog row (`catalog_key` set) is outranked by a same-name
+  -- non-catalog skill the organization published (company, unit or project scope), Required or not, and by a same-name
+  -- personal skill only when the catalog row is not Required for the subject: a person's own skill never hides a Required
+  -- rule, so a Required catalog row beats it ("mandatory beats installed"). Being outranked is the first ranking key,
+  -- before `mandatory`. A Required catalog row outranked that way takes none of the 15 Required places; it is still
+  -- answered (with `hidden_by`) while its winner is, so the person sees what replaced it, and dropped with its winner when
+  -- the cap drops that one (it never takes the place its winner lost). Everything else is unchanged: the same candidates,
+  -- versions, one row per skill, the oldest rules first, then mandatory, depth, the newer install. Same signature, so the
+  -- wrappers and grants stand.
   CREATE OR REPLACE FUNCTION app.skill_effective_rows(p_user uuid, p_agent uuid, p_project_unit uuid)
   RETURNS TABLE (skill_id uuid, version_id uuid, reason text, mandatory boolean, required_unit_id uuid, hidden_by uuid)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12700,7 +12703,7 @@ BEGIN
     ),
     resolved AS (
       SELECT c.install_id, c.skill_id, c.mandatory, c.created_at, s.name, v.id AS vid,
-             s.catalog_key IS NOT NULL AS is_catalog,
+             s.catalog_key IS NOT NULL AS is_catalog, s.scope = 'personal' AS is_personal,
              CASE c.subject WHEN 'org' THEN 'mandatory_org' WHEN 'unit' THEN 'mandatory_unit'
                             WHEN 'project' THEN 'mandatory_project' ELSE 'installed' END AS why,
              CASE WHEN c.subject IN ('unit', 'project') THEN c.subject_id END AS unit_id,
@@ -12721,11 +12724,13 @@ BEGIN
       SELECT DISTINCT ON (r.skill_id) r.* FROM resolved r
       ORDER BY r.skill_id, r.mandatory DESC, r.depth DESC, r.created_at DESC, r.install_id DESC
     ),
-    -- Catalog rows a same-name non-catalog row outranks whatever the cap does to them.
+    -- Catalog rows a same-name non-catalog row outranks whatever the cap does to them: any the organization published,
+    -- a personal one only over a catalog row that is not Required (WR-03).
     outranked AS (
       SELECT p.install_id FROM per_skill p
        WHERE p.is_catalog
-         AND EXISTS (SELECT 1 FROM per_skill o WHERE o.name = p.name AND NOT o.is_catalog)
+         AND EXISTS (SELECT 1 FROM per_skill o
+                      WHERE o.name = p.name AND NOT o.is_catalog AND (NOT o.is_personal OR NOT p.mandatory))
     ),
     counted AS (
       SELECT p.* FROM per_skill p
@@ -12736,18 +12741,19 @@ BEGIN
                                   ORDER BY m.created_at, m.install_id LIMIT 15))
     ),
     capped AS (
-      SELECT k.* FROM counted k
+      SELECT k.*, false AS loses FROM counted k
       UNION ALL
-      SELECT p.* FROM per_skill p
+      SELECT p.*, true AS loses FROM per_skill p
        WHERE p.is_catalog
          AND p.install_id IN (SELECT x.install_id FROM outranked x)
-         AND EXISTS (SELECT 1 FROM counted k WHERE k.name = p.name AND NOT k.is_catalog)
+         AND EXISTS (SELECT 1 FROM counted k
+                      WHERE k.name = p.name AND NOT k.is_catalog AND (NOT k.is_personal OR NOT p.mandatory))
     ),
     ranked AS (
       SELECT c.*, first_value(c.skill_id) OVER w AS winner, row_number() OVER w AS rk
       FROM capped c
       WINDOW w AS (PARTITION BY c.name
-                   ORDER BY c.is_catalog ASC, c.mandatory DESC, c.depth DESC, c.created_at DESC, c.skill_id DESC)
+                   ORDER BY c.loses ASC, c.mandatory DESC, c.depth DESC, c.created_at DESC, c.skill_id DESC)
     )
     SELECT r.skill_id, r.vid, r.why, r.mandatory, r.unit_id, CASE WHEN r.rk > 1 THEN r.winner END
     FROM ranked r

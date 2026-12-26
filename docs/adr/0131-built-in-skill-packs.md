@@ -55,9 +55,14 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    every reader (`skillVersionTrust`, no taint on read), always listable, pinnable and a rollback target. Each predicate
    requires `origin = 'catalog'` together with `catalog_key is not null`; a NULL author is never trusted otherwise. Bot
    reads still count against the turn's store reads and still write `skill_uses`.
-6. **The catalog loses, first (D-34).** "Is catalog" is the first key of `app.skill_effective_rows`, before
-   `mandatory`: an organization's or a person's own skill with the same name always wins, even over a Required catalog
-   skill. A losing catalog row never takes one of the 15 Required places, and it is shown as replaced by the own skill.
+6. **The catalog loses, first (D-34, narrowed by the owner after review, WR-03).** "Is the catalog row outranked" is
+   the first key of `app.skill_effective_rows`, before `mandatory`. A same-name skill the organization published
+   (company, unit or project scope) always outranks a catalog row, even a Required one. A person's own personal skill
+   outranks it only when the catalog skill is not Required for that person: a Required rule an admin or a lead set is
+   never hidden by a skill a member writes (AGENTS.md principle 6, upper levels win), so there the 07.27 rule holds,
+   Required beats installed, and the personal skill shows "Hidden by" the Required one. A losing catalog row never takes
+   one of the 15 Required places (the cap check `membersAtCap` counts only rows that take one), and it is shown as
+   replaced by the own skill.
    Within each listing tier non-catalog skills come first. The Company tab and Explore's available group leave catalog
    rows out; they live in Explore → Packs.
 7. **Packs.** `GET /skills/packs`, `GET /skills/packs/:packId`, `POST|DELETE /skills/packs/:packId/install` and
@@ -89,7 +94,8 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
 - A new organization gets useful, reviewed skills without writing any, and only the person (or an admin or lead
   through Required) decides what becomes effective.
 - Catalog content changes ship with releases only. An organization that wants a different version pins or rolls back;
-  one that wants different text writes its own skill with the same name, which wins.
+  one that wants different text publishes its own company or team skill with the same name, which wins. A person's own
+  same-name skill wins only where the catalog skill is not Required for them.
 - The reserve grows by one built-in tool, so a turn can carry one catalog tool less.
 - Deferred: "Make a copy" of a catalog skill into a personal skill, an admin "Hide pack" (archiving per skill covers
   it), remote registries or marketplaces, and translations of catalog content.

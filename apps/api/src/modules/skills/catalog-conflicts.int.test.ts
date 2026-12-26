@@ -18,9 +18,11 @@ import { skillListingForTurn } from "./turn";
 
 /**
  * Phase 07.45-07 Task 2 (D-16, D-17, D-34; SKP-07; T-07.45-07-02, -03): a catalog skill never overrides what an
- * organization or a person wrote. In the effective set it loses to any non-catalog skill of the same name, Required or
- * not (catalog-loses is the first ranking key, before `mandatory`), shows "Hidden by" with the reason `replaced_by_own`,
- * and a Required catalog loser takes none of the 15 Required places. Two non-catalog skills of one name rank as before.
+ * organization wrote. In the effective set it loses to a same-name company, unit or project skill, Required or not,
+ * and to a same-name personal skill only when it is not Required for the person (07.45 WR-03, the owner's decision: a
+ * Required rule beats a person's own skill, AGENTS.md principle 6). A loser shows "Hidden by" with the reason
+ * `replaced_by_own`, and a Required catalog loser takes none of the 15 Required places. Two non-catalog skills of one
+ * name rank as before.
  * Inside each turn listing tier (required, recently used, rest) catalog skills come after the person's and the company's
  * own. The Company tab and Explore's existing groups list no catalog row; My skills lists an installed one. The
  * database refuses a non-catalog version on a catalog row and a catalog version on any other row (defence in depth).
@@ -141,10 +143,35 @@ describe("a catalog skill loses to any same-name non-catalog skill (D-17, D-34)"
     expect(viewer.hiddenBy).toMatchObject({ skillId: companySummary.skillId, reason: "replaced_by_own" });
   });
 
+  it("a Required catalog skill beats Ana's personal skill of the same name; it is not Required, it loses (WR-03)", async () => {
+    await s.su.query("delete from app.skill_installs where mandatory");
+    await orgRule(catId("meeting-notes"), new Date().toISOString());
+    try {
+      const rows = byName(await effectiveOf(s.anaId), "meeting-notes");
+      expect(rows.find((e) => e.skillId === catId("meeting-notes"))).toMatchObject({
+        mandatory: true,
+        hiddenBy: null,
+      });
+      expect(rows.find((e) => e.skillId === anaMeeting.skillId)?.hiddenBy).toBe(catId("meeting-notes"));
+      expect(await detailViewer(catId("meeting-notes"))).toMatchObject({ state: "required" });
+      expect((await detailViewer(anaMeeting.skillId)).hiddenBy).toMatchObject({
+        skillId: catId("meeting-notes"),
+        reason: "required_company",
+      });
+      const listing = await listingNames();
+      expect(listing.filter((n) => n === "meeting-notes")).toHaveLength(1);
+    } finally {
+      await s.su.query("delete from app.skill_installs where mandatory");
+    }
+    // The rule gone, her own skill wins over the catalog one she installed again.
+    const rows = byName(await effectiveOf(s.anaId), "meeting-notes");
+    expect(rows.find((e) => e.skillId === catId("meeting-notes"))?.hiddenBy).toBe(anaMeeting.skillId);
+  });
+
   it("a Required catalog loser takes none of the 15 Required places (T-07.45-07-03)", async () => {
     await s.su.query("delete from app.skill_installs where mandatory");
     // The catalog rule is the oldest, so the oldest-first cap would have given it a place.
-    await orgRule(catId("meeting-notes"), "2026-01-01T00:00:00Z");
+    await orgRule(catId("document-summary"), "2026-01-01T00:00:00Z");
     for (let i = 0; i < 15; i++) {
       const name = `cap-${String(i).padStart(2, "0")}`;
       const seeded = await seedSkill(s.su, {
@@ -160,8 +187,8 @@ describe("a catalog skill loses to any same-name non-catalog skill (D-17, D-34)"
     const required = effective.filter((e) => e.mandatory && e.name.startsWith("cap-"));
     expect(required).toHaveLength(15);
     expect(required.every((e) => e.hiddenBy === null)).toBe(true);
-    const loser = effective.find((e) => e.skillId === catId("meeting-notes"));
-    expect(loser).toMatchObject({ mandatory: true, hiddenBy: anaMeeting.skillId });
+    const loser = effective.find((e) => e.skillId === catId("document-summary"));
+    expect(loser).toMatchObject({ mandatory: true, hiddenBy: companySummary.skillId });
     await s.su.query("delete from app.skill_installs where mandatory");
   });
 

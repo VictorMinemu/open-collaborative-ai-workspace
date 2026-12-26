@@ -1984,7 +1984,8 @@ only mandatory makes it effective for everyone it covers.
 
 The built-in OCW catalog (role-based packs shipped with the platform) is installed like company skills, per skill
 or per pack, and a catalog skill is effective only when the person installs it or a mandatory rule requires it. It is
-read-only, and a company's or person's own skill with the same name always wins (ADR-0131,
+read-only. A company's own skill with the same name always wins, and a person's own wins unless a rule requires the
+catalog skill for them (ADR-0131,
 `docs/adr/0131-built-in-skill-packs.md`).
 
 When a new version becomes stable, devices pick it up at the next session start or resume.
