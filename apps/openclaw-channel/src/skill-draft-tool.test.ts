@@ -183,7 +183,7 @@ describe("ocw_skill_draft: a thin, closed caller of /skills/draft (07.27 D-11)",
   });
 
   it("every refusal code reads as its fixed sentence, never the API's text; HTTP failures are fixed sentences", async () => {
-    expect(SkillRefusalCode.options).toHaveLength(10);
+    expect(SkillRefusalCode.options).toHaveLength(11);
     for (const code of SkillRefusalCode.options) {
       const { begin, tool } = recording(async () => ({ ok: false, code, sentence: "API TEXT" }));
       begin();

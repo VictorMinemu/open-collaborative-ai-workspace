@@ -16,6 +16,7 @@ import {
   checkSkillDraftLimits,
   INTERNAL_SKILL_NAMES,
   isBinaryDraftText,
+  isCatalogSkill,
   isSkillMaintainer,
   prepareSkillDraft,
   replayedSkillDraft,
@@ -39,9 +40,10 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  * - tx1, AS the turn's human: the live turn (stopped or unreadable = 404) → the turn's row lock (its taint as it
  *   stands) → the tool on the turn → the full body (`AgentChannelSkillDraft`; any failure, an oversized body or 21
  *   files included, is `skill_invalid`) → a binary text (a NUL character or a program's header) is `skill_invalid` → a
- *   system skill's name (listed or internal) is `skill_name_reserved` → an update names a personal skill the human owns
- *   and maintains (anything else, an unknown id included, is `skill_not_maintainer`) and carries a changelog with the
- *   skill's own name → the draft as a version (`prepareSkillVersion`; not one = `skill_invalid`) → 07.27-25's limits
+ *   system skill's name (listed or internal) is `skill_name_reserved` → an update of a built-in catalog skill is
+ *   `skill_catalog_read_only` (07.45, D-14: nobody changes shipped content) → an update names a personal skill the
+ *   human owns and maintains (anything else, an unknown id included, is `skill_not_maintainer`) and carries a changelog
+ *   with the skill's own name → the draft as a version (`prepareSkillVersion`; not one = `skill_invalid`) → 07.27-25's limits
  *   under the human's advisory lock (`checkSkillDraftLimits`: one per turn, `skill_draft_turn_limit`; ten per person in
  *   24 hours, `skill_draft_daily_limit`; the identical call again answers the draft it staged, OCW-008) → the claim
  *   (`SKILL_DRAFT_FLAGS`, outside the turn's cap (`MAX_TOOL_CALLS_PER_TURN`) like the cell's gate; after outside content with `outsideContent`,
@@ -183,10 +185,14 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
                 name: skillsTable.name,
                 scope: skillsTable.scope,
                 ownerUserId: skillsTable.ownerUserId,
+                catalogKey: skillsTable.catalogKey,
               })
               .from(skillsTable)
               .where(eq(skillsTable.id, body.skillId))
               .limit(1);
+            // 07.45 (D-14): a catalog skill every member reads, so naming it tells the model nothing new.
+            if (skill && isCatalogSkill(skill))
+              return refuse(tx, { ...base, code: "skill_catalog_read_only" });
             const maintains =
               skill?.scope === "personal" &&
               skill.ownerUserId === turn.userId &&

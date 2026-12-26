@@ -7340,6 +7340,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "skill_draft_daily_limit",
       "sandbox_unavailable",
       "skill_draft_unavailable",
+      "skill_catalog_read_only",
     ]);
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);

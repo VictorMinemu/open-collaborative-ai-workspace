@@ -115,6 +115,13 @@ export {
   skillObjectKey,
 } from "./objects";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
+export {
+  assertNotCatalog,
+  assertSkillNotCatalog,
+  catalogReadOnly,
+  isCatalogSkill,
+  SKILL_CATALOG_READ_ONLY,
+} from "./read-only";
 export { handleSkillReviewExpire } from "./review-jobs";
 export { registerSkillReviewLookupRoutes, reviewOfApproval } from "./review-lookup-routes";
 export { registerSkillReviewRoutes } from "./review-routes";

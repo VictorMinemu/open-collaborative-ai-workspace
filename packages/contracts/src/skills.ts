@@ -180,6 +180,7 @@ export const SKILL_REFUSAL_CODES = [
   "skill_draft_daily_limit",
   "sandbox_unavailable",
   "skill_draft_unavailable",
+  "skill_catalog_read_only",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -200,6 +201,8 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
     "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
   skill_draft_unavailable:
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
+  skill_catalog_read_only:
+    "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
 };
 
 /** UTF-8 byte length (no Node `Buffer`). */

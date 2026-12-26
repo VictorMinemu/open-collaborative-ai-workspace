@@ -9,6 +9,7 @@ import { latestVersionOf, nextSemver } from "./drafts";
 import { growthExamples } from "./growth-examples";
 import type { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
+import { assertNotCatalog } from "./read-only";
 import { mayDecideReview, readReview, requestPromote, type SkillReviewRow } from "./review";
 import { createSkillVersion } from "./store";
 
@@ -114,6 +115,8 @@ export async function stageGrowthPublication(
 ) {
   const { pair, suggestionId, agentId, changelog } = input;
   const { skill, version, candidate } = pair;
+  // 07.45 (D-14): a built-in catalog skill is never improved by a growth review; refused before anything is staged.
+  assertNotCatalog(skill);
   const actorUserId = tenantOf(tx).userId;
   if (
     !actorUserId ||

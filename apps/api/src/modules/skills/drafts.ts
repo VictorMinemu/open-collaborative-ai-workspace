@@ -29,6 +29,7 @@ import { isSkillMaintainer } from "./access";
 import { listSkillVersionFiles } from "./files";
 import { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
+import { isCatalogSkill, SKILL_CATALOG_READ_ONLY } from "./read-only";
 import { createSkillVersion } from "./store";
 
 /**
@@ -446,6 +447,7 @@ export async function draftCurrentAndNext(
  * clean version (`skill_blocked`). Then the next version (seq n+1, the next patch, the draft's changelog, origin
  * `agent`, flagged when the turn had read outside content) becomes the stable version at once (personal skills have no
  * candidates), and the skill carries the outside-content flag from then on. Any store refusal is a code, never a throw.
+ * 07.45 (D-14): a built-in catalog skill is `skill_catalog_read_only` before anything else.
  */
 export async function saveDraftAsVersion(
   tx: Tx,
@@ -457,8 +459,13 @@ export async function saveDraftAsVersion(
   if (!draft.skillId || !payload || payload.changelog === null)
     return { ok: false, code: "skill_draft_gone" };
   const locked = await tx.execute(sql`
-    select scope, state, owner_user_id from app.skills where id = ${draft.skillId}::uuid for update`);
-  const skill = locked.rows[0] as { scope: string; state: string; owner_user_id: string | null } | undefined;
+    select scope, state, owner_user_id, catalog_key from app.skills where id = ${draft.skillId}::uuid for update`);
+  const skill = locked.rows[0] as
+    | { scope: string; state: string; owner_user_id: string | null; catalog_key: string | null }
+    | undefined;
+  // 07.45 (D-14): an update of a built-in catalog skill is never saved, whoever decides.
+  if (skill && isCatalogSkill({ catalogKey: skill.catalog_key }))
+    return { ok: false, code: SKILL_CATALOG_READ_ONLY };
   const maintains =
     skill?.scope === "personal" &&
     skill.owner_user_id === deciderUserId &&
@@ -495,7 +502,11 @@ export async function saveDraftAsVersion(
       outsideContent: draft.tainted,
     }));
   } catch (err) {
-    if (err instanceof HttpError && err.code === "skill_version_cap") return { ok: false, code: err.code };
+    if (
+      err instanceof HttpError &&
+      (err.code === "skill_version_cap" || err.code === SKILL_CATALOG_READ_ONLY)
+    )
+      return { ok: false, code: err.code };
     throw err;
   }
   await tx.execute(sql`

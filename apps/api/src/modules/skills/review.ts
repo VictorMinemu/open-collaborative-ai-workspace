@@ -32,6 +32,7 @@ import {
 import { isSkillMaintainer, skillAccess } from "./access";
 import { loadSkillVersionFiles } from "./files";
 import type { SkillsCtx } from "./index";
+import { assertNotCatalog, assertSkillNotCatalog } from "./read-only";
 
 /**
  * Phase 07.27-17 (D-04, D-05, D-26, D-27, D-28, D-35, D-36, D-45, D-58; UI-SPEC § 6.1, § 6.2, § 6.5, § 13): publishing a
@@ -187,11 +188,14 @@ interface SkillRow {
   state: "active" | "archived";
   stableVersionId: string | null;
   candidateVersionId: string | null;
+  /** 07.45: set for a built-in catalog skill, which no review publishes or promotes (D-14). */
+  catalogKey: string | null;
 }
 
 async function readSkill(tx: Tx, id: string, opts: { lock?: boolean } = {}): Promise<SkillRow | null> {
   const res = await tx.execute(sql`
-    select id, owner_user_id, scope, scope_unit_id, name, title, state, stable_version_id, candidate_version_id
+    select id, owner_user_id, scope, scope_unit_id, name, title, state, stable_version_id, candidate_version_id,
+           catalog_key
       from app.skills
      where id = ${id}::uuid
      ${opts.lock ? sql`for update` : sql``}`);
@@ -206,6 +210,7 @@ async function readSkill(tx: Tx, id: string, opts: { lock?: boolean } = {}): Pro
         state: SkillRow["state"];
         stable_version_id: string | null;
         candidate_version_id: string | null;
+        catalog_key: string | null;
       }
     | undefined;
   if (!r) return null;
@@ -219,6 +224,7 @@ async function readSkill(tx: Tx, id: string, opts: { lock?: boolean } = {}): Pro
     state: r.state,
     stableVersionId: r.stable_version_id,
     candidateVersionId: r.candidate_version_id,
+    catalogKey: r.catalog_key,
   };
 }
 
@@ -485,7 +491,10 @@ async function rescan(ctx: SkillsCtx, tx: Tx, version: VersionRow): Promise<Skil
   return prepared.findings;
 }
 
-/** The skill the actor asks about: readable (else 404), maintained by her (else 403), not archived (else 409). */
+/**
+ * The skill the actor asks about: readable (else 404), not a built-in catalog skill (else 409 `skill_catalog_read_only`,
+ * 07.45 D-14), maintained by her (else 403), not archived (else 409).
+ */
 async function maintainedSkill(
   ctx: SkillsCtx,
   tx: Tx,
@@ -494,6 +503,7 @@ async function maintainedSkill(
 ): Promise<SkillRow> {
   const skill = await readSkill(tx, skillId);
   if (!skill || (await skillAccess(tx, { skillId, userId: actorUserId })) === null) throw skillNotFound();
+  assertNotCatalog(skill);
   if (!(await isSkillMaintainer(tx, ctx.perms, { skillId, userId: actorUserId }))) {
     throw forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");
   }
@@ -801,6 +811,8 @@ export async function decideReview(
   },
 ): Promise<SkillReviewView> {
   const { request, review, mayDecide } = await visibleReview(ctx, tx, input.deciderUserId, input.reviewId);
+  // 07.45 (D-14): a review of a built-in catalog skill is never decided (nothing changes; it stays pending).
+  await assertSkillNotCatalog(tx, review.skillId);
   refuseUnlessPending(review, request);
   if (input.manifestSha !== review.manifestSha256) {
     throw conflict("This version changed since you opened it; reload it", "skill_review_stale");
@@ -1008,6 +1020,7 @@ export async function applyReview(
     async (): Promise<ApplyResult | SkillRow> => {
       const skill = await readSkill(tx, review.skillId, { lock: true });
       if (!skill) return { ok: false, code: "skill_review_gone" };
+      if (skill.catalogKey !== null) return { ok: false, code: "skill_catalog_read_only" };
       if (skill.state !== "active") return { ok: false, code: "skill_archived" };
       if (review.kind === "publish") {
         if (skill.scope !== "personal") return { ok: false, code: "skill_invalid" };

@@ -52,6 +52,7 @@ import { conflict, forbidden, HttpError, notFound } from "../../../lib/errors";
 import type { ObjectStorage } from "../../artifact";
 import { AuthzDeniedError, createPermissionService, orgResource } from "../../organization";
 import { isSkillMaintainer, skillAccess } from "../access";
+import { assertNotCatalog } from "../read-only";
 import { type ForgeTarget, forgeArchiveUrl } from "./forge";
 import {
   parseSkillArchive,
@@ -342,9 +343,10 @@ export interface SkillUpdateTarget {
 
 /**
  * The target of an Update from source (D-58), in the person's transaction: a skill they read (else 404
- * `skill_not_found`: an admin reads no one's personal skill, another organization's is not there), maintain (else 403
- * `skill_not_maintainer`), personal and imported (a recorded source, else 422 `skill_invalid`) and active (409
- * `skill_archived`). Checked when the import starts and again when it is applied.
+ * `skill_not_found`: an admin reads no one's personal skill, another organization's is not there), not a built-in catalog
+ * skill (else 409 `skill_catalog_read_only`), maintain (else 403 `skill_not_maintainer`), personal and imported (a
+ * recorded source, else 422 `skill_invalid`) and active (409 `skill_archived`). Checked when the import starts and again
+ * when it is applied.
  */
 export async function assertUpdateTarget(
   core: Core,
@@ -362,11 +364,14 @@ export async function assertUpdateTarget(
       scope: skills.scope,
       state: skills.state,
       source: skills.source,
+      catalogKey: skills.catalogKey,
     })
     .from(skills)
     .where(eq(skills.id, skillId))
     .limit(1);
   if (!skill || (await skillAccess(tx, { skillId, userId: viewer.userId })) === null) throw skillNotFound();
+  // 07.45 (D-14): a built-in catalog skill is never updated from a source (409 `skill_catalog_read_only`).
+  assertNotCatalog(skill);
   const perms = createPermissionService(core);
   if (!(await isSkillMaintainer(tx, perms, { skillId, userId: viewer.userId }))) {
     throw forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");

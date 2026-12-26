@@ -36,6 +36,7 @@ import { growthVersionPair } from "./growth-manifests";
 import type { SkillsCtx } from "./index";
 import { maintains, type SkillBase } from "./lists";
 import { getSkillObject, SkillStorageUnavailableError, skillObjectKey, skillStagingKey } from "./objects";
+import { assertNotCatalog, assertSkillNotCatalog } from "./read-only";
 import { checkEditedGrowthDraft } from "./save-kind";
 import { notFound, readableSkill } from "./skill-detail";
 import { createSkillVersion } from "./store";
@@ -125,9 +126,13 @@ const refOf = (v: VersionFacts): SkillVersionRef => ({ seq: v.seq, version: v.se
 
 // ---------------------------------------------------------------- access and reads
 
-/** The skill, when the actor maintains it: the one 404 for a skill she may not read, else 403. */
+/**
+ * The skill, when the actor maintains it: the one 404 for a skill she may not read, then 409 `skill_catalog_read_only`
+ * for a built-in catalog skill (07.45, D-14: no working copy of it is opened, read or written, by anyone), else 403.
+ */
 async function maintained(tx: Tx, ctx: SkillsCtx, p: Actor, write: boolean): Promise<SkillBase> {
   const base = await readableSkill(tx, p.userId, p.skillId);
+  assertNotCatalog(base);
   if (!(await maintains(tx, ctx.perms, p.userId, base))) {
     throw new HttpError(403, "skill_not_maintainer", "Only the skill's maintainers edit it");
   }
@@ -686,6 +691,8 @@ export async function startWorkingUpload(
   p: Actor & { request: StartWorkingUploadRequest },
 ): Promise<WorkingUploadView> {
   const r = p.request;
+  // 07.45 (D-14): a catalog skill is refused before anything else, storage included.
+  await assertSkillNotCatalog(tx, p.skillId);
   const storage = ctx.storage;
   if (!storage) throw new HttpError(503, "storage_unavailable", "File storage is not configured");
   const s = await loadState(tx, ctx, p, true);

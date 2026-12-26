@@ -369,3 +369,33 @@ describe("nobody else sees the draft (D-06, D-21, D-37)", () => {
     expect(await draftsOf(ev.eventId)).toEqual([]);
   });
 });
+
+describe("a built-in catalog skill is never drafted as an update (07.45-05, D-14)", () => {
+  it("Nova's update draft of meeting-notes is refused skill_catalog_read_only and stages nothing", async () => {
+    await core().db.withTenant({ organizationId: s.orgA, userId: null }, (tx) =>
+      core().jobs.sendInTx(tx, "skills.catalog_sync", { organizationId: s.orgA }),
+    );
+    expect(await core().jobs.drain("skills.catalog_sync")).toBeGreaterThanOrEqual(1);
+    const [catalog] = await q(
+      "select id from app.skills where organization_id = $1 and catalog_key = 'meeting-notes'",
+      [s.orgA],
+    );
+    expect(catalog?.id).toBeTruthy();
+    const versions = await q("select count(*)::int as n from app.skill_versions where skill_id = $1", [
+      catalog!.id,
+    ]);
+
+    const ev = await novaTurn();
+    const refused = await draft(ev, {
+      name: "meeting-notes",
+      skillId: catalog!.id,
+      changelog: "Shorter agenda",
+    });
+    expect(refused.body).toEqual(refusalOf("skill_catalog_read_only"));
+    expect(await draftsOf(ev.eventId)).toEqual([]);
+    expect(await toolCalls(ev.eventId)).toEqual([{ decision: "denied", reason: "skill_catalog_read_only" }]);
+    expect(
+      await q("select count(*)::int as n from app.skill_versions where skill_id = $1", [catalog!.id]),
+    ).toEqual(versions);
+  });
+});

@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 import { badRequest, conflict, forbidden } from "../../lib/errors";
 import type { SkillsCtx } from "./index";
 import { maintains, type SkillBase } from "./lists";
+import { assertNotCatalog } from "./read-only";
 import { notFound, readableSkill } from "./skill-detail";
 
 /**
@@ -29,14 +30,20 @@ const notMaintainer = () =>
   forbidden("Only the people who maintain this skill can do that", "skill_not_maintainer");
 const archived = () => conflict("This skill is archived", "skill_archived");
 
-/** The readable skill the actor maintains: 404 when she cannot read it, 403 when she reads it without maintaining it. */
+/**
+ * The readable skill the actor maintains: 404 when she cannot read it, 403 when she reads it without maintaining it.
+ * `content`: the act changes the skill's content or existence (mark reviewed, delete), refused first for a built-in
+ * catalog skill (07.45, D-14: 409 `skill_catalog_read_only`); rollback, archive and restore stay open to it.
+ */
 async function maintainedSkill(
   ctx: SkillsCtx,
   tx: Tx,
   actorUserId: string,
   skillId: string,
+  opts: { content?: boolean } = {},
 ): Promise<SkillBase> {
   const base = await readableSkill(tx, actorUserId, skillId);
+  if (opts.content) assertNotCatalog(base);
   if (!(await maintains(tx, ctx.perms, actorUserId, base))) throw notMaintainer();
   return base;
 }
@@ -235,7 +242,7 @@ export async function deleteSkill(
   ctx: SkillsCtx,
   p: { actorUserId: string; skillId: string },
 ): Promise<void> {
-  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId);
+  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId, { content: true });
   if (base.scope !== "personal") throw invalid("Team, company and project skills are archived, not deleted");
   if (base.access !== "owner") throw notMaintainer();
   await tx.execute(sql`select 1 from app.skills where id = ${base.id}::uuid for update`);
@@ -262,7 +269,7 @@ export async function markVersionReviewed(
   ctx: SkillsCtx,
   p: { actorUserId: string; skillId: string; seq: number },
 ): Promise<void> {
-  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId);
+  const base = await maintainedSkill(ctx, tx, p.actorUserId, p.skillId, { content: true });
   const version = await versionBySeq(tx, base.id, p.seq);
   if (!version) throw notFound();
   if (!version.outside_content) throw invalid("This version is not marked as outside content");

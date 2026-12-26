@@ -10,6 +10,7 @@ import { HttpError } from "../../lib/errors";
 import type { SkillsCtx } from "./index";
 import { installSkillFor } from "./installs";
 import { putSkillObject, SkillStorageUnavailableError, skillObjectKey } from "./objects";
+import { assertSkillNotCatalog } from "./read-only";
 
 /**
  * Phase 07.27 (D-02, D-04, D-08, D-33, D-35, D-51): writing the store. Every function runs in the caller's own tenant
@@ -85,13 +86,16 @@ async function insertVersionFiles(
  * Stores one immutable version of a skill the caller maintains (RLS: `skill_row_allowed` with write) and answers its
  * id: `seq` = the skill's last + 1 under the skill's lock (`skill_version_cap` past `STORE_SKILL_LIMITS.versions`),
  * text files into `skill_files`, binaries into object storage under their id-only key. Moves no pointer. Audited
- * `skill.version_created` with ids and counts.
+ * `skill.version_created` with ids and counts. Phase 07.45 (D-14): a built-in catalog skill is refused first (409
+ * `skill_catalog_read_only`), the backstop for every person- or agent-authored path; only the catalog sync writes its
+ * versions (`insertCatalogVersion`).
  */
 export async function createSkillVersion(
   tx: Tx,
   ctx: SkillsCtx,
   p: SkillVersionInput & { skillId: string },
 ): Promise<{ versionId: string; seq: number }> {
+  await assertSkillNotCatalog(tx, p.skillId);
   const { organizationId } = tenantOf(tx);
   await lock(tx, `skill_versions:${organizationId}:${p.skillId}`);
   const last = await tx.execute(sql`

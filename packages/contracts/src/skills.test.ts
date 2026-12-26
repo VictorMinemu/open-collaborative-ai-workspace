@@ -373,6 +373,7 @@ describe("store skills (07.27)", () => {
       "skill_draft_daily_limit",
       "sandbox_unavailable",
       "skill_draft_unavailable",
+      "skill_catalog_read_only",
     ]);
     expect(SkillRefusalCode.options).toEqual([...SKILL_REFUSAL_CODES]);
     expect(Object.keys(SKILL_SENTENCES)).toEqual([...SKILL_REFUSAL_CODES]);
@@ -398,6 +399,8 @@ describe("store skills (07.27)", () => {
         "There is no sandbox for this conversation, so the skill can't be copied there. Read its files instead.",
       skill_draft_unavailable:
         "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
+      skill_catalog_read_only:
+        "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
     });
   });
 
