@@ -88,7 +88,16 @@ export {
 /** Phase 07.19 (D-25, D-37): the rule writers the HR managers card reuses (rows, audit, one realtime event per request). */
 export { delegationPolicyRevision, deleteRuleRow, insertRuleRow, rulesChanged } from "./rules";
 export { sharePrincipals, sharingDirectory, sharingPeople, sharingTeam } from "./sharing";
-export { createUnit, loadUnit, lockUnits, orgTopic, requireUnit, type UnitRow, uuidArray } from "./units";
+export {
+  createUnit,
+  deleteUnit,
+  loadUnit,
+  lockUnits,
+  orgTopic,
+  requireUnit,
+  type UnitRow,
+  uuidArray,
+} from "./units";
 
 /** `member.updated` fields that change what a member may read (the rest are profile fields). */
 const ACCESS_FIELDS = new Set(["role", "status"]);

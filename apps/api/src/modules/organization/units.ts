@@ -482,6 +482,189 @@ async function addProjectCreator(core: Core, tx: Tx, unitId: string, userId: str
   });
 }
 
+/**
+ * Deletes a unit the caller was already allowed to delete, inside `lockUnits`: refuses with the reason while something
+ * still needs it, and records what goes with it. The unit route and a deleted team project (ADR-0132) share it.
+ */
+export async function deleteUnit(
+  core: Core,
+  tx: Tx,
+  approvals: OrganizationDeps["approvals"],
+  unit: UnitRow,
+): Promise<void> {
+  // The unit row is locked before the checks below: a row that references it (a rule, a key, a template) and is
+  // being inserted holds a KEY SHARE lock on it until its transaction ends, so the checks then see it committed
+  // and answer 409 instead of a cascade without its audit or a foreign-key 500 (07.5, WINDOWS #207).
+  await tx.execute(sql`select 1 from ${orgUnits} where ${orgUnits.id} = ${unit.id} for update`);
+  const [child] = await tx
+    .select({ id: orgUnits.id })
+    .from(orgUnits)
+    .where(eq(orgUnits.parentId, unit.id))
+    .limit(1);
+  if (child) throw conflict("Move or delete the units inside it first", "unit_has_children");
+  // Phase 07.9 (D-01, UI-SPEC U-7): a team project's repository links hold it (RESTRICT): unlinking turns their
+  // sessions personal and is decided and audited by its own route, never as a silent side effect of this one.
+  const [repo] = await tx
+    .select({ id: workProjectRepos.projectId })
+    .from(workProjectRepos)
+    .where(eq(workProjectRepos.unitId, unit.id))
+    .limit(1);
+  if (repo) throw conflict("Unlink this project's repositories first", "unit_has_repositories");
+  // AGENT-01 (T-06-07-03): a unit persona never silently widens to the organization; it is moved or deleted
+  // first. Checked before the RESTRICT foreign key would fire, so the caller gets a reason.
+  const [bot] = await tx
+    .select({ id: agents.id })
+    .from(agents)
+    .where(and(eq(agents.unitId, unit.id), isNull(agents.deletedAt)))
+    .limit(1);
+  if (bot) throw conflict("Move or delete the bots of this unit first", "unit_has_bots");
+  // MEM-01: the unit's memory scope cascades with the unit, so team memory is never dropped silently: any live
+  // file blocks the delete, except a root file holding only the template (or nothing). The root can be edited
+  // but never deleted, so its content decides, not its version (07.2-08). Soft-deleted files and pending
+  // proposals do not block: they cascade with the scope; the ids-only audit rows stay. Read directly: the
+  // memory module sits above this one.
+  const [memory] = await tx
+    .select({ id: memoryFiles.id })
+    .from(memoryFiles)
+    .innerJoin(memoryScopes, eq(memoryScopes.id, memoryFiles.scopeId))
+    .where(
+      and(
+        eq(memoryScopes.kind, "unit"),
+        eq(memoryScopes.unitId, unit.id),
+        isNull(memoryFiles.deletedAt),
+        sql`not (lower(${memoryFiles.path}) = ${memoryPathKey(MEMORY_ROOT_FILE)} and ${memoryFiles.content} in (${MEMORY_ROOT_TEMPLATE}, ''))`,
+      ),
+    )
+    .limit(1);
+  if (memory) throw conflict("Move or delete this unit's memory files first", "unit_has_memory");
+  // Phase 07.4: a unit key and a live agent template hold the unit (RESTRICT foreign keys), so the caller gets a
+  // reason instead of the database's refusal. Keys are deleted in Settings › Keychain, templates archived on the
+  // Bots page; archived templates go with the unit below (an agent started from one keeps its own copy).
+  const [key] = await tx
+    .select({ id: vaultItems.id })
+    .from(vaultItems)
+    .where(eq(vaultItems.unitId, unit.id))
+    .limit(1);
+  if (key) throw conflict("Delete this unit's keys first", "unit_has_keys");
+  const [liveTemplate] = await tx
+    .select({ id: agentTemplates.id })
+    .from(agentTemplates)
+    .where(and(eq(agentTemplates.unitId, unit.id), isNull(agentTemplates.archivedAt)))
+    .limit(1);
+  if (liveTemplate) throw conflict("Archive this unit's agent templates first", "unit_has_templates");
+  // Phase 07.27 (D-09): team and project skills are archived, never deleted, and their scope holds them
+  // (RESTRICT): a unit or project that ever held one stays, archived skills included.
+  const [skill] = await tx
+    .select({ id: skills.id })
+    .from(skills)
+    .where(eq(skills.scopeUnitId, unit.id))
+    .limit(1);
+  if (skill)
+    throw conflict("This unit holds skills, archived ones too, so it can't be deleted", "unit_has_skills");
+  // Phase 07.5: a unit's approval rules would cascade with it, with no `tool_approval_policy.deleted` audit
+  // (principle 12) and their history unreachable. They are removed in Settings › Approval policies first.
+  const [policy] = await tx
+    .select({ id: toolApprovalPolicies.id })
+    .from(toolApprovalPolicies)
+    .where(eq(toolApprovalPolicies.scopeUnitId, unit.id))
+    .limit(1);
+  if (policy) throw conflict("Remove this unit's approval rules first", "unit_has_policies");
+  // Pending proposals into the unit's memory cascade with its scope: their approvals close as failed
+  // `scope_gone` right after the delete (cards updated live, closure audited; WINDOWS 144). Read directly, like
+  // the memory check above.
+  const goneApprovals = (
+    await tx
+      .select({ id: approvalRequests.id })
+      .from(approvalRequests)
+      .innerJoin(memoryProposals, eq(memoryProposals.id, approvalRequests.resourceId))
+      .innerJoin(memoryScopes, eq(memoryScopes.id, memoryProposals.scopeId))
+      .where(
+        and(
+          eq(approvalRequests.resourceType, "memory_proposal"),
+          eq(approvalRequests.status, "pending"),
+          eq(memoryScopes.kind, "unit"),
+          eq(memoryScopes.unitId, unit.id),
+        ),
+      )
+  ).map((r) => r.id);
+  // Deleted personas keep their history, not their unit: release the reference.
+  await tx
+    .update(agents)
+    .set({ unitId: null })
+    .where(and(eq(agents.unitId, unit.id), isNotNull(agents.deletedAt)));
+  // Memberships and scoped rules cascade with the unit: record exactly what goes with it.
+  const removedMemberIds = (
+    await tx
+      .select({ userId: unitMemberships.userId })
+      .from(unitMemberships)
+      .where(eq(unitMemberships.unitId, unit.id))
+  ).map((r) => r.userId);
+  const removedRuleIds = (
+    await tx
+      .select({ id: permissionRules.id })
+      .from(permissionRules)
+      .where(eq(permissionRules.scopeUnitId, unit.id))
+  ).map((r) => r.id);
+  // Phase 07.9: the team projects this team or department was assigned to lose it with the unit (cascade).
+  const unassignedFromProjectIds = (
+    await tx
+      .select({ id: workProjectTeams.projectUnitId })
+      .from(workProjectTeams)
+      .where(eq(workProjectTeams.teamUnitId, unit.id))
+  ).map((r) => r.id);
+  // Archived templates of the unit: removed with it (versions cascade; agents.template_id is set null).
+  const removedTemplateIds = (
+    await tx
+      .delete(agentTemplates)
+      .where(eq(agentTemplates.unitId, unit.id))
+      .returning({ id: agentTemplates.id })
+  ).map((r) => r.id);
+  try {
+    await tx.delete(orgUnits).where(eq(orgUnits.id, unit.id));
+  } catch (err) {
+    // Defence in depth: the row lock above makes the check see every committed link.
+    if (constraintOf(err) === "work_project_repos_unit_fk") {
+      throw conflict("Unlink this project's repositories first", "unit_has_repositories");
+    }
+    if (constraintOf(err) === "skills_scope_unit_fk") {
+      throw conflict("This unit holds skills, archived ones too, so it can't be deleted", "unit_has_skills");
+    }
+    throw err;
+  }
+  await approvals.closeGone(tx, { ids: goneApprovals });
+  await core.audit.record(tx, {
+    action: "unit.deleted",
+    resourceType: "org_unit",
+    resourceId: unit.id,
+    metadata: {
+      name: unit.name,
+      kind: unit.kind,
+      parentId: unit.parentId,
+      removedMemberIds,
+      removedRuleIds,
+      ...(removedTemplateIds.length > 0 ? { removedTemplateIds } : {}),
+      ...(unassignedFromProjectIds.length > 0 ? { unassignedFromProjectIds } : {}),
+    },
+  });
+  await unitsChanged(core, tx, unit.id, "deleted");
+  for (const projectUnitId of unassignedFromProjectIds) {
+    await core.realtime.appendEvent(
+      tx,
+      orgTopic(tenantOf(tx).organizationId),
+      EventTypes.workProjectUpdated,
+      { unitId: projectUnitId },
+    );
+  }
+  for (const ruleId of removedRuleIds) {
+    await core.realtime.appendEvent(
+      tx,
+      orgTopic(tenantOf(tx).organizationId),
+      EventTypes.permissionRulesUpdated,
+      { ruleId, action: "deleted" },
+    );
+  }
+}
+
 // ---------------------------------------------------------------- routes
 
 export function registerUnitRoutes(
@@ -642,183 +825,7 @@ export function registerUnitRoutes(
         await lockUnits(tx);
         const unit = await requireUnit(tx, req.params.id);
         await assertCanManageUnit(req, tx, perms, unit);
-        // The unit row is locked before the checks below: a row that references it (a rule, a key, a template) and is
-        // being inserted holds a KEY SHARE lock on it until its transaction ends, so the checks then see it committed
-        // and answer 409 instead of a cascade without its audit or a foreign-key 500 (07.5, WINDOWS #207).
-        await tx.execute(sql`select 1 from ${orgUnits} where ${orgUnits.id} = ${unit.id} for update`);
-        const [child] = await tx
-          .select({ id: orgUnits.id })
-          .from(orgUnits)
-          .where(eq(orgUnits.parentId, unit.id))
-          .limit(1);
-        if (child) throw conflict("Move or delete the units inside it first", "unit_has_children");
-        // Phase 07.9 (D-01, UI-SPEC U-7): a team project's repository links hold it (RESTRICT): unlinking turns their
-        // sessions personal and is decided and audited by its own route, never as a silent side effect of this one.
-        const [repo] = await tx
-          .select({ id: workProjectRepos.projectId })
-          .from(workProjectRepos)
-          .where(eq(workProjectRepos.unitId, unit.id))
-          .limit(1);
-        if (repo) throw conflict("Unlink this project's repositories first", "unit_has_repositories");
-        // AGENT-01 (T-06-07-03): a unit persona never silently widens to the organization; it is moved or deleted
-        // first. Checked before the RESTRICT foreign key would fire, so the caller gets a reason.
-        const [bot] = await tx
-          .select({ id: agents.id })
-          .from(agents)
-          .where(and(eq(agents.unitId, unit.id), isNull(agents.deletedAt)))
-          .limit(1);
-        if (bot) throw conflict("Move or delete the bots of this unit first", "unit_has_bots");
-        // MEM-01: the unit's memory scope cascades with the unit, so team memory is never dropped silently: any live
-        // file blocks the delete, except a root file holding only the template (or nothing). The root can be edited
-        // but never deleted, so its content decides, not its version (07.2-08). Soft-deleted files and pending
-        // proposals do not block: they cascade with the scope; the ids-only audit rows stay. Read directly: the
-        // memory module sits above this one.
-        const [memory] = await tx
-          .select({ id: memoryFiles.id })
-          .from(memoryFiles)
-          .innerJoin(memoryScopes, eq(memoryScopes.id, memoryFiles.scopeId))
-          .where(
-            and(
-              eq(memoryScopes.kind, "unit"),
-              eq(memoryScopes.unitId, unit.id),
-              isNull(memoryFiles.deletedAt),
-              sql`not (lower(${memoryFiles.path}) = ${memoryPathKey(MEMORY_ROOT_FILE)} and ${memoryFiles.content} in (${MEMORY_ROOT_TEMPLATE}, ''))`,
-            ),
-          )
-          .limit(1);
-        if (memory) throw conflict("Move or delete this unit's memory files first", "unit_has_memory");
-        // Phase 07.4: a unit key and a live agent template hold the unit (RESTRICT foreign keys), so the caller gets a
-        // reason instead of the database's refusal. Keys are deleted in Settings › Keychain, templates archived on the
-        // Bots page; archived templates go with the unit below (an agent started from one keeps its own copy).
-        const [key] = await tx
-          .select({ id: vaultItems.id })
-          .from(vaultItems)
-          .where(eq(vaultItems.unitId, unit.id))
-          .limit(1);
-        if (key) throw conflict("Delete this unit's keys first", "unit_has_keys");
-        const [liveTemplate] = await tx
-          .select({ id: agentTemplates.id })
-          .from(agentTemplates)
-          .where(and(eq(agentTemplates.unitId, unit.id), isNull(agentTemplates.archivedAt)))
-          .limit(1);
-        if (liveTemplate) throw conflict("Archive this unit's agent templates first", "unit_has_templates");
-        // Phase 07.27 (D-09): team and project skills are archived, never deleted, and their scope holds them
-        // (RESTRICT): a unit or project that ever held one stays, archived skills included.
-        const [skill] = await tx
-          .select({ id: skills.id })
-          .from(skills)
-          .where(eq(skills.scopeUnitId, unit.id))
-          .limit(1);
-        if (skill)
-          throw conflict(
-            "This unit holds skills, archived ones too, so it can't be deleted",
-            "unit_has_skills",
-          );
-        // Phase 07.5: a unit's approval rules would cascade with it, with no `tool_approval_policy.deleted` audit
-        // (principle 12) and their history unreachable. They are removed in Settings › Approval policies first.
-        const [policy] = await tx
-          .select({ id: toolApprovalPolicies.id })
-          .from(toolApprovalPolicies)
-          .where(eq(toolApprovalPolicies.scopeUnitId, unit.id))
-          .limit(1);
-        if (policy) throw conflict("Remove this unit's approval rules first", "unit_has_policies");
-        // Pending proposals into the unit's memory cascade with its scope: their approvals close as failed
-        // `scope_gone` right after the delete (cards updated live, closure audited; WINDOWS 144). Read directly, like
-        // the memory check above.
-        const goneApprovals = (
-          await tx
-            .select({ id: approvalRequests.id })
-            .from(approvalRequests)
-            .innerJoin(memoryProposals, eq(memoryProposals.id, approvalRequests.resourceId))
-            .innerJoin(memoryScopes, eq(memoryScopes.id, memoryProposals.scopeId))
-            .where(
-              and(
-                eq(approvalRequests.resourceType, "memory_proposal"),
-                eq(approvalRequests.status, "pending"),
-                eq(memoryScopes.kind, "unit"),
-                eq(memoryScopes.unitId, unit.id),
-              ),
-            )
-        ).map((r) => r.id);
-        // Deleted personas keep their history, not their unit: release the reference.
-        await tx
-          .update(agents)
-          .set({ unitId: null })
-          .where(and(eq(agents.unitId, unit.id), isNotNull(agents.deletedAt)));
-        // Memberships and scoped rules cascade with the unit: record exactly what goes with it.
-        const removedMemberIds = (
-          await tx
-            .select({ userId: unitMemberships.userId })
-            .from(unitMemberships)
-            .where(eq(unitMemberships.unitId, unit.id))
-        ).map((r) => r.userId);
-        const removedRuleIds = (
-          await tx
-            .select({ id: permissionRules.id })
-            .from(permissionRules)
-            .where(eq(permissionRules.scopeUnitId, unit.id))
-        ).map((r) => r.id);
-        // Phase 07.9: the team projects this team or department was assigned to lose it with the unit (cascade).
-        const unassignedFromProjectIds = (
-          await tx
-            .select({ id: workProjectTeams.projectUnitId })
-            .from(workProjectTeams)
-            .where(eq(workProjectTeams.teamUnitId, unit.id))
-        ).map((r) => r.id);
-        // Archived templates of the unit: removed with it (versions cascade; agents.template_id is set null).
-        const removedTemplateIds = (
-          await tx
-            .delete(agentTemplates)
-            .where(eq(agentTemplates.unitId, unit.id))
-            .returning({ id: agentTemplates.id })
-        ).map((r) => r.id);
-        try {
-          await tx.delete(orgUnits).where(eq(orgUnits.id, unit.id));
-        } catch (err) {
-          // Defence in depth: the row lock above makes the check see every committed link.
-          if (constraintOf(err) === "work_project_repos_unit_fk") {
-            throw conflict("Unlink this project's repositories first", "unit_has_repositories");
-          }
-          if (constraintOf(err) === "skills_scope_unit_fk") {
-            throw conflict(
-              "This unit holds skills, archived ones too, so it can't be deleted",
-              "unit_has_skills",
-            );
-          }
-          throw err;
-        }
-        await deps.approvals.closeGone(tx, { ids: goneApprovals });
-        await core.audit.record(tx, {
-          action: "unit.deleted",
-          resourceType: "org_unit",
-          resourceId: unit.id,
-          metadata: {
-            name: unit.name,
-            kind: unit.kind,
-            parentId: unit.parentId,
-            removedMemberIds,
-            removedRuleIds,
-            ...(removedTemplateIds.length > 0 ? { removedTemplateIds } : {}),
-            ...(unassignedFromProjectIds.length > 0 ? { unassignedFromProjectIds } : {}),
-          },
-        });
-        await unitsChanged(core, tx, unit.id, "deleted");
-        for (const projectUnitId of unassignedFromProjectIds) {
-          await core.realtime.appendEvent(
-            tx,
-            orgTopic(tenantOf(tx).organizationId),
-            EventTypes.workProjectUpdated,
-            { unitId: projectUnitId },
-          );
-        }
-        for (const ruleId of removedRuleIds) {
-          await core.realtime.appendEvent(
-            tx,
-            orgTopic(tenantOf(tx).organizationId),
-            EventTypes.permissionRulesUpdated,
-            { ruleId, action: "deleted" },
-          );
-        }
+        await deleteUnit(core, tx, deps.approvals, unit);
         return { ok: true as const };
       }),
   );

@@ -88,6 +88,7 @@ import { registerDeviceFolderRoutes } from "./device-folders";
 import { createLaunchCardReader, launchCardEvents } from "./launch-card";
 import { registerProjectRoutes } from "./projects";
 import { createDeviceProjectHandler, registerProjectCreationRoutes } from "./projects-create";
+import { registerProjectRemovalRoutes } from "./projects-remove";
 import {
   listProposableProjects,
   proposeWorkZone,
@@ -599,6 +600,14 @@ export function createWorkSessionModule(
       registerArtifactRuntime(app, artifacts);
       app.addHook("onReady", recovery.start);
       registerProjectRoutes(app, core, perms, service);
+      if (deps.approvals)
+        registerProjectRemovalRoutes(
+          app,
+          core,
+          perms,
+          { core, svc: service, startDeps: { core, svc: service, hub, perms } },
+          deps.approvals,
+        );
       // 07.23-20 (D-07, R8): a Work Zone origin chip is named only for viewers who may read the session.
       core.originNames?.register("work_session", sessionOriginNames(perms));
       // 07.22 (D-07): `POST /work-projects/creations`, a creation's state, and where the viewer may create.

@@ -592,6 +592,7 @@ export interface FileAckWaiter {
  * `config` (07.11, PD-03): re-send `runtime.config` to the device (the org's runtime updates level changed).
  * `browser` (07.13, PD-12): forward one ephemeral browser frame to the device's socket (`sendBrowserFrame`).
  * `sources` (07.18.1, D-12): re-send `account.sources` to a proxy device (its organization's pool changed).
+ * `forget` (ADR-0132): tell the device which folders their owner removed from OCW.
  */
 type ControlMessage =
   | { op: "flush" }
@@ -599,7 +600,8 @@ type ControlMessage =
   | { op: "close"; code: number; reason: string }
   | { op: "config" }
   | { op: "browser"; frame: BrowserServerFrame }
-  | { op: "sources" };
+  | { op: "sources" }
+  | { op: "forget"; localIds: string[] };
 
 /**
  * What `sendBrowserFrame` did: sent on this instance's link (or refused there: `closed`, `too_large`, `unsupported`
@@ -1646,6 +1648,10 @@ export class DeviceHub {
       } else if (control.op === "close") socket.close(control.code, control.reason);
       else if (control.op === "config") void this.sendRuntimeConfig(link);
       else if (control.op === "sources") void this.sendAccountSources(link);
+      else if (control.op === "forget")
+        void this.withCurrentSocket(device, socket, () =>
+          this.send(socket, { type: "projects.ack", projects: [], forget: control.localIds }),
+        ).catch(() => this.opts.log.warn({ deviceId: device.deviceId }, "removed folders not announced"));
       else if (control.op === "browser") {
         // Re-checked here: only a well-formed browser frame, and only to a device that announced a browser (PD-20).
         const frame = BrowserServerFrame.safeParse(control.frame);
@@ -2111,6 +2117,16 @@ export class DeviceHub {
         ),
     );
     for (const { id } of online) await this.publishControl(id, { op: "sources" });
+  }
+
+  /**
+   * ADR-0132: these folders left OCW (`projects.forgotten_at` is committed). Best effort: a device that is away, or
+   * that missed it, hears it again in the ack of its next `projects.sync`.
+   */
+  async forgetProjects(deviceId: string, localIds: string[]): Promise<void> {
+    await this.publishControl(deviceId, { op: "forget", localIds }).catch(() =>
+      this.opts.log.warn({ deviceId }, "removed folders not announced"),
+    );
   }
 
   /** 07.11 (PD-03, PD-06): the device's maintenance snapshot; written only from its authenticated socket. */
