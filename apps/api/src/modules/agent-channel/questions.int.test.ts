@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { ASK_FLAGS, ASK_LIMITS, ASK_SENTENCES, type AskRefusal, BUILTIN_TOOLS } from "@ocw/contracts";
+import {
+  ASK_FLAGS,
+  ASK_LIMITS,
+  ASK_SENTENCES,
+  type AskRefusal,
+  BUILTIN_TOOLS,
+  PERSONAL_WORK_TOOL_NAMES,
+} from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "../../app";
 import { sha256Hex } from "../../lib/crypto";
@@ -412,6 +419,7 @@ describe("D-35: a question asked after outside content gives a tainted answer tu
     const turn = await deliveredFor(res.messageId as string, novaId);
     expect(turn.turn.tainted).toBe(true);
     expect(await turnRow(turn.eventId)).toMatchObject({ tainted: true, origin_kind: "question_answer" });
+    for (const name of PERSONAL_WORK_TOOL_NAMES) expect(turn.turn.tools).not.toContain(name);
     // D-31: the tainted answer turn may ask again.
     expect(turn.turn.tools).toContain(ASK);
   });
@@ -423,6 +431,7 @@ describe("D-35: a question asked after outside content gives a tainted answer tu
     const turn = await deliveredFor(res.messageId as string, novaId);
     expect(turn.turn.tainted).toBeUndefined();
     expect((await turnRow(turn.eventId)).tainted).toBe(false);
+    for (const name of PERSONAL_WORK_TOOL_NAMES) expect(turn.turn.tools).toContain(name);
   });
 });
 

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   BOOTSTRAP_TOOL_NAMES,
   BUILTIN_TOOLS,
+  PERSONAL_WORK_TOOL_NAMES,
   TURN_CATALOG_TOOLS_MAX,
   TURN_PLATFORM_RESERVE,
   TURN_TOOLS_MAX,
@@ -17,7 +18,7 @@ import { onboardingEventId } from "../agent-channel/onboarding-turns";
  * skills (`turn.skills`, the plugin's `available_skills` block): a personal agent's DM turn, a team bot's channel turn,
  * an automation run turn and the consulted bot's turn of a consult hop. The internal `onboarding` skill is never listed
  * (an interview turn carries it only in `turn.onboarding`), the HR agent's locked turn carries no listing, and on a full
- * catalog the three 07.26 tools keep their reserved slots (`TURN_PLATFORM_RESERVE` 36, `TURN_CATALOG_TOOLS_MAX` 92,
+ * catalog the platform tools keep their reserved slots (`TURN_PLATFORM_RESERVE`, `TURN_CATALOG_TOOLS_MAX`,
  * pinned here where turns are built). Real PostgreSQL, Redis and pg-boss; jobs drained by hand.
  *
  * Cast (on `startSandboxStack`): Ana = `s.sam` (standard member) with her personal agent Nova; Sam (admin) = `s.victor`,
@@ -242,6 +243,7 @@ describe("every bot turn lists about-ocw and offers ocw_skill_read (D-21, D-22)"
       const ev = await mentionIn(ana(), financeId, finanzasId);
       expect(ev.turn.tools).not.toContain(BUILTIN_TOOLS.skillRead);
       expect(ev.turn.skills).toBeUndefined();
+      for (const name of PERSONAL_WORK_TOOL_NAMES) expect(ev.turn.tools).not.toContain(name);
     } finally {
       await s.su.query("update app.hr_settings set agent_id = null where organization_id = $1", [s.orgA]);
     }
@@ -264,6 +266,7 @@ describe("the onboarding skill is never listed (D-21, T-0726-27-T)", () => {
     expect(start).toBeDefined();
     const ev = start!.payload as Json;
     expect(ev.turn.onboarding.skill.name).toBe("onboarding");
+    for (const name of PERSONAL_WORK_TOOL_NAMES) expect(ev.turn.tools).not.toContain(name);
     expect(ev.turn.skills).toEqual(listing());
     expect(ev.turn.tools).toContain(BUILTIN_TOOLS.skillRead);
   });
@@ -375,11 +378,11 @@ describe("ocw_skill_find only on a personal agent's private turns for its owner 
 
 describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-0726-27-D)", () => {
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
-  // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. 07.45 (D-23, D-36)
-  // reserves `ocw_skill_find`.
-  it("the reserve is 65 and the catalog ceiling 63 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(65);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(63);
+  // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. The four personal
+  // work tools keep their own slots. 07.45 (D-23, D-36) reserves `ocw_skill_find`.
+  it("the reserve is 69 and the catalog ceiling 59 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(69);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(59);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 
@@ -437,6 +440,7 @@ describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-
       await expectFull(team, sam(), finanzasId, [BUILTIN_TOOLS.skillRead, BUILTIN_TOOLS.connectorFind]);
       // The profile tool is a personal agent's, for its owner only.
       expect(team.turn.tools).not.toContain(BUILTIN_TOOLS.profilePropose);
+      for (const name of PERSONAL_WORK_TOOL_NAMES) expect(team.turn.tools).not.toContain(name);
 
       await ok(
         ana().request("PATCH", `/api/v1/agents/${novaId}/capabilities`, { tools: grants }) as Promise<Res>,
@@ -446,6 +450,7 @@ describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-
         BUILTIN_TOOLS.skillRead,
         BUILTIN_TOOLS.connectorFind,
         BUILTIN_TOOLS.profilePropose,
+        ...PERSONAL_WORK_TOOL_NAMES,
         // 07.45-18 (D-23): the catalog find keeps its reserved slot on a full owner turn.
         BUILTIN_TOOLS.skillFind,
       ]);

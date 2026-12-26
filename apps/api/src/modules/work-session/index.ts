@@ -11,6 +11,7 @@ import type { FastifyRequest } from "fastify";
 import type { DeviceCommandRow } from "../device";
 import { type TransferOrigin, transferAuthority } from "./file-authority";
 import { retainMcpSources } from "./mcp-audience";
+import { createSessionControl, type WorkSessionControl } from "./session-control";
 
 export {
   type ArtifactSelection,
@@ -83,6 +84,7 @@ import { finishProjectProposal, type ProjectToolService, registerWorkProjectKind
 export type { ProjectToolService } from "./project-kinds";
 
 import type { WorkCardReader } from "../chat";
+import { registerDeviceFolderRoutes } from "./device-folders";
 import { createLaunchCardReader, launchCardEvents } from "./launch-card";
 import { registerProjectRoutes } from "./projects";
 import { createDeviceProjectHandler, registerProjectCreationRoutes } from "./projects-create";
@@ -259,6 +261,8 @@ export interface WorkSessionModule extends ApiModule {
    * Null when the module was built without the approval service (no `work_zone.start` kind to request).
    */
   proposals: WorkZoneProposalService | null;
+  /** ADR-0129: `ocw_work_zone_read` and `ocw_work_zone_control`. Null without the approval service. */
+  sessionControl: WorkSessionControl | null;
   projectTools: ProjectToolService | null;
   /**
    * 07.16-15 (PD-03): a bot's own Work Zone sessions. The Agent Channel routes call these inside the bot's sponsor's
@@ -465,9 +469,12 @@ export function createWorkSessionModule(
 
   // 07.5-08 (D-03, P-08): Start on a bot's proposal is `createWorkSession` for the person who pressed it.
   let proposals: WorkZoneProposalService | null = null;
+  let sessionControl: WorkSessionControl | null = null;
   if (deps.approvals) {
     const approvals = deps.approvals;
     approvals.register(workZoneStartKind({ perms, start }));
+    // ADR-0129: the owner's existing sessions, read and governed by their personal agent (`work_zone.change`).
+    sessionControl = createSessionControl({ core, perms, svc: service, hub, approvals });
     const proposalDeps = { core, perms, start, approvals };
     proposals = {
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
@@ -601,6 +608,7 @@ export function createWorkSessionModule(
       registerCompletedArchive(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       registerScratchExpiry(core, { core, svc: service, startDeps: { core, svc: service, hub, perms } });
       core.jobs.work("work_project.creation_expire", (data) => projectHandler.expireCreation(data));
+      registerDeviceFolderRoutes(app, core, perms, hub);
       registerProjectCreationRoutes(
         app,
         core,
@@ -626,6 +634,7 @@ export function createWorkSessionModule(
     },
     start,
     proposals,
+    sessionControl,
     projectTools: deps.approvals
       ? registerWorkProjectKinds({
           core,
@@ -653,4 +662,5 @@ export function createWorkSessionModule(
 }
 
 export { folderModels, proxyPayerHash } from "./folder-models";
+export type { ControlTurn, WorkSessionControl } from "./session-control";
 export { createTransferSlots, guardTransferStream, sharedTransferSlots } from "./transfer-slots";

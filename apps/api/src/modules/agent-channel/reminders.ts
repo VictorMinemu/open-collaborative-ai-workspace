@@ -1,10 +1,19 @@
 import {
+  AgentChannelAutomationManage,
+  AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
   AgentChannelReminderCancelResponse,
   AgentChannelReminderCreate,
   AgentChannelReminderCreateResponse,
   AgentChannelReminderList,
   AgentChannelReminderListResponse,
+  AgentChannelWorkStatus,
+  AgentChannelWorkStatusResponse,
+  AgentChannelWorkZoneControl,
+  AgentChannelWorkZoneControlResponse,
+  AgentChannelWorkZoneSessions,
+  AgentChannelWorkZoneSessionsResponse,
+  AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CAP_PER_BOT,
@@ -14,6 +23,9 @@ import {
   type ReminderListItem,
   type ReminderRefusal,
   type TurnToolFlags,
+  WORK_STATUS_FLAGS,
+  WORK_ZONE_CONTROL_FLAGS,
+  WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
 import { agents, agentTurns, automations, type Tx, withSavepoint } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
@@ -25,11 +37,22 @@ import type {
   AutomationProposeInput,
   AutomationReminders,
   AutomationScheduled,
+  ManageAutomation,
   ProposalRefusal,
 } from "../automation";
+import type { PermissionService } from "../organization";
+import type { ControlTurn, WorkSessionControl } from "../work-session";
 import { type CellPrincipal, cellOf } from "./auth";
 import { proposeInTurn } from "./automation-proposals";
-import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+import {
+  type AgentTurnRow,
+  auditUnknownTurn,
+  cellAuditBase,
+  claimToolCall,
+  liveTurn,
+  markSessionOutputRead,
+} from "./claim";
+import { isOneHumanDm } from "./memory-files";
 
 /**
  * Phase 07.24 (D-16, D-18, D-19, D-23, D-31, D-34; AGS2-05): `POST /agent-channel/v1/reminders`, `/reminders/list` and
@@ -85,7 +108,12 @@ const refusal = (code: ReminderRefusal): Refused => ({
 
 /** What the routes use of the automation module (wired in app.ts). */
 export interface ReminderDeps {
+  perms: PermissionService;
   reminders: {
+    manage: ManageAutomation;
+    readWorkStatus: typeof import("../background").readWorkStatus;
+    /** ADR-0129: the owner's Work Zone sessions; absent = its two routes are not served. */
+    sessions?: WorkSessionControl | null;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
     cancel: AutomationScheduled["cancel"];
@@ -139,6 +167,14 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
 const proposalRefusal = (code: string): ReminderRefusal =>
   PROPOSAL_REFUSALS[code as ProposalRefusal] ?? (code === "tainted" ? "tainted" : "not_allowed");
 
+const controlTurn = (t: AgentTurnRow): ControlTurn => ({
+  eventId: t.eventId,
+  agentId: t.agentId,
+  userId: t.userId,
+  conversationId: t.conversationId,
+  messageId: t.messageId,
+});
+
 interface OwnerTurn {
   tx: Tx;
   cell: CellPrincipal;
@@ -148,9 +184,14 @@ interface OwnerTurn {
    * Claims the call with the tool's flags; null when allowed, else the answer: a stopped turn is gone (404), a turn that
    * read outside content is `tainted` (side-effecting tools only), the per-turn cap or a session read `not_in_turn`.
    * `outsideContent` lets a side-effecting call through on a tainted turn (and the audit says so); `reason` refuses it
-   * before the claim (recorded, the turn not counted).
+   * before the claim (recorded, the turn not counted). `sessionOutputExempt` (ADR-0129) lets it through after a session
+   * read.
    */
-  claim(p?: { outsideContent?: boolean; reason?: ReminderRefusal }): Promise<Refused | typeof UNKNOWN | null>;
+  claim(p?: {
+    outsideContent?: boolean;
+    sessionOutputExempt?: boolean;
+    reason?: ReminderRefusal;
+  }): Promise<Refused | typeof UNKNOWN | null>;
   /** A refusal decided after the claim: `agent.reminder.refused` with ids and the code only. */
   refusedAfterClaim(code: ReminderRefusal): Promise<Refused>;
 }
@@ -207,6 +248,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
             reason: p.reason ?? null,
             metadata,
             ...(p.outsideContent ? { outsideContent: true } : {}),
+            ...(p.sessionOutputExempt ? { sessionOutputExempt: true } : {}),
           });
           if (claimed.allowed) return null;
           if (p.reason) return refusal(p.reason);
@@ -261,6 +303,148 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
     return out;
   }
 
+  async function claimPrivate(
+    t: OwnerTurn,
+    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean } = {},
+  ) {
+    const { turn, tx } = t;
+    if (
+      turn.privateKind ||
+      turn.taskId ||
+      turn.chainId ||
+      (turn.originKind === "question_answer"
+        ? !turn.originRef
+        : !!turn.originRef || (turn.originKind !== "mention" && turn.originKind !== "reply_mode")) ||
+      !(await isOneHumanDm(tx, turn.conversationId, turn.userId))
+    )
+      return (await t.claim({ reason: "not_in_turn" })) ?? refusal("not_in_turn");
+    return t.claim(exempt);
+  }
+
+  /** The turn's taint as it stands, under its row lock (a concurrent read of outside content is seen or waits). */
+  async function taintedNow({ tx, turn }: OwnerTurn): Promise<boolean> {
+    const [fresh] = await tx
+      .select({ tainted: agentTurns.tainted })
+      .from(agentTurns)
+      .where(eq(agentTurns.eventId, turn.eventId))
+      .for("update");
+    return fresh?.tainted === true;
+  }
+
+  scope.post(
+    "/automations/manage",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelAutomationManage,
+        response: { 200: AgentChannelAutomationManageResponse },
+      },
+    },
+    async (req): Promise<AgentChannelAutomationManageResponse> => {
+      const body = req.body;
+      return inOwnerTurn<AgentChannelAutomationManageResponse>(
+        cellOf(req),
+        body,
+        BUILTIN_TOOLS.automationManage,
+        AUTOMATION_MANAGE_FLAGS,
+        async (t) => {
+          const claimed = await claimPrivate(t);
+          if (claimed) return claimed;
+          return deps.reminders.manage(t.tx, t.turn, body);
+        },
+      );
+    },
+  );
+  scope.post(
+    "/work/status",
+    {
+      config: { authz: "cell" as const },
+      schema: {
+        tags,
+        security: bearer,
+        body: AgentChannelWorkStatus,
+        response: { 200: AgentChannelWorkStatusResponse },
+      },
+    },
+    async (req): Promise<AgentChannelWorkStatusResponse> => {
+      const body = req.body;
+      return inOwnerTurn<AgentChannelWorkStatusResponse>(
+        cellOf(req),
+        body,
+        BUILTIN_TOOLS.workStatus,
+        WORK_STATUS_FLAGS,
+        async (t) => {
+          const claimed = await claimPrivate(t);
+          if (claimed) return claimed;
+          return deps.reminders.readWorkStatus(t.tx, deps.perms, t.turn.agentId);
+        },
+      );
+    },
+  );
+
+  // ADR-0129: reading a session marks the turn (`session_output_read`); a change is a proposal the owner approves, so
+  // it stays possible after a read and after outside content (the proposal then carries the warning).
+  const zone = deps.reminders.sessions;
+  if (zone) {
+    scope.post(
+      "/work-zone/sessions",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelWorkZoneSessions,
+          response: { 200: AgentChannelWorkZoneSessionsResponse },
+        },
+      },
+      async (req): Promise<AgentChannelWorkZoneSessionsResponse> => {
+        const body = req.body;
+        return inOwnerTurn<AgentChannelWorkZoneSessionsResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.workZoneSessions,
+          WORK_ZONE_SESSIONS_FLAGS,
+          async (t) => {
+            const claimed = await claimPrivate(t);
+            if (claimed) return claimed;
+            const out = await zone.sessions(t.tx, controlTurn(t.turn), body);
+            if (out.ok && out.action === "get") await markSessionOutputRead(t.tx, t.turn.eventId);
+            return out;
+          },
+        );
+      },
+    );
+    scope.post(
+      "/work-zone/control",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelWorkZoneControl,
+          response: { 200: AgentChannelWorkZoneControlResponse },
+        },
+      },
+      async (req): Promise<AgentChannelWorkZoneControlResponse> => {
+        const body = req.body;
+        return inOwnerTurn<AgentChannelWorkZoneControlResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.workZoneControl,
+          WORK_ZONE_CONTROL_FLAGS,
+          async (t) => {
+            const tainted = await taintedNow(t);
+            const claimed = await claimPrivate(t, { outsideContent: tainted, sessionOutputExempt: true });
+            if (claimed) return claimed;
+            return zone.control(t.tx, controlTurn(t.turn), body, tainted);
+          },
+        );
+      },
+    );
+  }
+
   scope.post(
     "/reminders",
     {
@@ -300,12 +484,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
 
         // D-31: the turn's taint as it stands, under its row lock (a concurrent call of this turn that read outside
         // content either committed before, and is seen here, or waits until this one commits).
-        const [fresh] = await tx
-          .select({ tainted: agentTurns.tainted })
-          .from(agentTurns)
-          .where(eq(agentTurns.eventId, turn.eventId))
-          .for("update");
-        const outsideContent = fresh?.tainted === true;
+        const outsideContent = await taintedNow(t);
         const claimed = await t.claim({ outsideContent });
         if (claimed) return claimed;
         let created: { automationId: string };

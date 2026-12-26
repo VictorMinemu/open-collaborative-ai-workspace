@@ -42,6 +42,7 @@ import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 import {
   API_DRAFT_TOOL_NAME,
   ASK_TOOL,
+  AUTOMATION_MANAGE_TOOL,
   BOARD_TOOL_NAME,
   CHAT_OPEN_TOOL,
   CONNECT_TOOL_NAME,
@@ -54,6 +55,7 @@ import {
   HR_TOOL_NAMES,
   MINI_APP_TOOL_NAMES,
   NOTICE_TOOL,
+  PERSONAL_WORK_TOOL_NAMES,
   PROFILE_TOOL_NAME,
   REACT_TOOL,
   REMINDER_CANCEL_TOOL,
@@ -73,6 +75,9 @@ import {
   WORK_SESSION_STOP_TOOL,
   WORK_SESSION_TOOL_NAMES,
   WORK_SESSION_UPLOAD_TOOL,
+  WORK_STATUS_TOOL,
+  WORK_ZONE_CONTROL_TOOL,
+  WORK_ZONE_SESSIONS_TOOL,
   type WorkSessionToolName,
 } from "./turn-scoped-tools.js";
 // work-zone-tools.ts imports from this module too; the sentence is only called while a call runs (see the note there).
@@ -319,6 +324,7 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // personal bot, the owner turn, the cap of 100 and created vs proposed, claim the call and audit it; never
   // `/tool-calls` (it would count twice).
   ...REMINDER_TOOL_NAMES,
+  ...PERSONAL_WORK_TOOL_NAMES,
   // 07.17.1.1.2 (PD-08): `/tasks/start|continue|finish` re-decide the turn, the tool on it, the task, the requester,
   // the policy and the budgets, claim the call (not counted) and audit it; never `/tool-calls`.
   ...TASK_TOOL_NAMES,
@@ -362,6 +368,8 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
  * anyway when its rules say so (D-08). Every `ALWAYS_SIDE_EFFECTING` tool keeps its local block.
  */
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
+  // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
+  WORK_ZONE_CONTROL_TOOL,
   WORK_SESSION_START_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_STOP_TOOL,
@@ -422,6 +430,8 @@ const SESSION_OUTPUT_EXEMPT: ReadonlySet<string> = new Set([
   // (`readOnly`) and answers `session_output` otherwise; the plugin does not know which session that was, so it asks.
   WORK_SESSION_UPLOAD_TOOL,
   WORK_SESSION_DOWNLOAD_TOOL,
+  // ADR-0129: a change the owner approves on a card; only the stop of their own turn is immediate.
+  WORK_ZONE_CONTROL_TOOL,
 ]);
 /**
  * 07.17 (D-12, PD-11): side-effecting calls that, after a session read, still reach their route, which decides the
@@ -463,6 +473,10 @@ const FILE_SEND_TOOL_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
  * flags only add restrictions.
  */
 const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
+  [AUTOMATION_MANAGE_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [WORK_STATUS_TOOL]: { untrustedOutput: false, sideEffecting: false },
+  [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
+  [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },

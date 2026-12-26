@@ -115,17 +115,9 @@ import {
   submitWorkPrompt,
   type WorkSessionControllerDeps,
 } from "./controller";
-import {
-  buildRuntimeControls,
-  buildSessionControls,
-  type ControlsContext,
-  decideSettings,
-  pickSettings,
-  requestedSettings,
-  storedSettings,
-} from "./controls";
+import { buildRuntimeControls, buildSessionControls } from "./controls";
 import { sessionFacts as sharedSessionFacts } from "./facts";
-import { folderClosed, requireFolderOwner } from "./folder-gate";
+import { requireFolderOwner } from "./folder-gate";
 import { following, setFollow } from "./follow";
 import { announceMention, canMention } from "./follow-notices";
 import { sessionNotFound } from "./hidden";
@@ -148,13 +140,13 @@ import {
   saveWorkZonePolicy,
   serverFileMaxBytes,
 } from "./policy";
-import { recordLastPermissionMode } from "./preferences";
 import { createWorkProject, creationError } from "./projects-create";
 import { lockPromptOperation } from "./prompt-identity";
 import { changePrompt, promptChoices, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
 import { assertConvertible } from "./scratch";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
+import { changeSettings } from "./settings-change";
 import { registerSettleRoutes } from "./settle";
 import { runSessionCommand } from "./slash";
 import {
@@ -854,92 +846,16 @@ export function registerWorkSessionRoutes(
       }),
   );
 
-  /**
-   * The one settings path (D-07, D-13, ADR-0012): `PATCH /settings` and settings slash commands. Call with the
-   * session LOCKED and `work_session.configure` asserted. Policy ∩ opt-in ∩ cap ∩ grain ∩ catalog decide; the
-   * change is stored, sent to the device as `session.configure`, audited (with its `source`) and emitted live.
-   */
-  async function applySettingsChange(
+  /** The one settings path (`settings-change.ts`), as the caller. */
+  function applySettingsChange(
     req: FastifyRequest,
     tx: Tx,
     s: SessionRow,
     patch: SessionSettingsPatch,
     source: "user" | "slash_command",
-  ): Promise<{ session: WorkSession; ctx: ControlsContext; changed: boolean }> {
-    const auth = authOf(req);
-    if (s.status === "archived") throw conflict("This session is archived", "session_archived");
-    const folder = await svc.folderFields(tx, s, auth.userId);
-    if (
-      s.folderPreparationId &&
-      ((patch.model !== undefined && patch.model !== s.model) || patch.permissionMode === "fullAccess")
-    )
-      throw folderClosed();
-    const current = requestedSettings(s);
-    const ctx = await controlsFor(tx, auth, s.deviceId, s.runtime, true, undefined, s.projectId);
-    const decision = decideSettings(current, patch, s.runtime, ctx);
-    if (!decision.ok) throw settingsDenied(decision.field, decision.reason);
-    const keys = [...decision.changed, ...decision.adjusted];
-    if (keys.length === 0) return { session: (await svc.session(tx, s.id))!, ctx, changed: false };
-    const next = decision.next;
-    if (
-      (await sessionAdmission(tx, perms, s, auth.userId, next.permissionMode ?? s.permissionMode)) !==
-      "allowed"
-    )
-      throw conflict("The host must authorize this session.", "host_admission_required");
-    await tx
-      .update(workSessions)
-      .set({
-        model: next.model ?? null,
-        permissionMode: next.permissionMode ?? s.permissionMode,
-        settings: storedSettings(next),
-        settingsPending: true,
-        updatedAt: sql`now()`,
-      })
-      .where(eq(workSessions.id, s.id));
-    // D-14: the device holds the change until the running turn ends and applies it before the next one.
-    await hub.enqueue(tx, {
-      deviceId: s.deviceId,
-      workSessionId: s.id,
-      kind: "session.configure",
-      payload: { ...folder, settings: pickSettings(next, keys), reason: source },
-    });
-    await core.audit.record(tx, {
-      action: "work_session.settings_changed",
-      resourceType: "work_session",
-      resourceId: s.id,
-      sessionId: s.id,
-      deviceId: s.deviceId,
-      clientKind: auth.clientKind,
-      metadata: {
-        changed: decision.changed,
-        from: pickSettings(current, keys),
-        to: pickSettings(next, keys),
-        adjusted: decision.adjusted,
-        source,
-      },
-    });
-    // D-04: entering and leaving Full access are audited on their own (actor, device, session, org).
-    const from = current.permissionMode;
-    const to = next.permissionMode ?? from;
-    if ((from === "fullAccess") !== (to === "fullAccess")) {
-      await core.audit.record(tx, {
-        action: to === "fullAccess" ? "work_session.full_access_entered" : "work_session.full_access_left",
-        resourceType: "work_session",
-        resourceId: s.id,
-        sessionId: s.id,
-        deviceId: s.deviceId,
-        clientKind: auth.clientKind,
-        metadata: { from, to, source },
-      });
-    }
-    // 07.13.1.1.3 (D-03): the caller's own accepted mode change (`source` user or slash command) is their last used
-    // mode. A refused change threw above, and `decideSettings` never adjusts the mode, so this is the mode they picked.
-    if (decision.changed.includes("permissionMode")) {
-      await recordLastPermissionMode(tx, next.permissionMode ?? s.permissionMode);
-    }
-    // 07.16 code review WR-07: a bot's session shows its mode and model on its live card; the card follows the change.
-    await svc.syncBotCard(tx, s);
-    return { session: (await svc.emitSession(tx, s.id))!, ctx, changed: true };
+  ) {
+    const { userId, clientKind } = authOf(req);
+    return changeSettings(tx, { core, perms, svc, hub }, { userId, clientKind }, s, patch, source);
   }
 
   /**

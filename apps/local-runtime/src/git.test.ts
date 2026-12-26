@@ -69,7 +69,6 @@ describe("git adapter", () => {
       isRepo: true,
       branch: "main",
       remote: "https://github.com/acme/app.git",
-      dirty: false,
     });
     expect(info.headSha).toMatch(/^[0-9a-f]{40}$/);
   });
@@ -84,7 +83,6 @@ describe("git adapter", () => {
       { path: "gone.txt", status: "deleted", additions: 0, deletions: 1 },
       { path: "new.ts", status: "untracked", additions: 2, deletions: 0 },
     ]);
-    expect((await repoInfo(repo)).dirty).toBe(true);
   });
 
   it("produces a unified patch including untracked files, without absolute paths", async () => {
@@ -468,7 +466,6 @@ describe("git adapter on a folder without git, and on a repository with no commi
       headSha: null,
       remote: null,
       defaultBranch: null,
-      dirty: false,
     });
   });
 

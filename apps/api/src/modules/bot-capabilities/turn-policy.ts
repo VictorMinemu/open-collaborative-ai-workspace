@@ -6,6 +6,7 @@ import {
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
   ATTACHMENT_READ_LIMITS,
+  AUTOMATION_MANAGE_FLAGS,
   BACKGROUND_TOOLS,
   BOOTSTRAP_TOOL_NAMES,
   type BotCapabilities,
@@ -41,6 +42,7 @@ import {
   NOTICE_FLAGS,
   OCW_WEB_TOOL_FLAGS,
   openClawToolCount,
+  PERSONAL_WORK_TOOL_NAMES,
   PROFILE_PROPOSE_FLAGS,
   REMINDER_CANCEL_FLAGS,
   REMINDER_CREATE_FLAGS,
@@ -79,6 +81,9 @@ import {
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
   WORK_SESSION_TOOL_NAMES,
+  WORK_STATUS_FLAGS,
+  WORK_ZONE_CONTROL_FLAGS,
+  WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
 import {
   agents,
@@ -241,6 +246,7 @@ const slotsOf = (t: { tools: readonly string[]; connectorTools: ReadonlySet<stri
  * bootstrap, search and research tools). An invoked skill's `allowed-tools` never narrows them away.
  */
 export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...PERSONAL_WORK_TOOL_NAMES,
   ...WORK_PROJECT_TOOL_NAMES,
   ...SANDBOX_TOOL_NAMES,
   ...BROWSER_TOOL_NAMES,
@@ -554,6 +560,7 @@ export function toolsOverLimit(
 }
 
 interface ComputedTurn extends AssembledTools {
+  toolResource: ReturnType<typeof agentResource>;
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
@@ -1058,6 +1065,7 @@ export async function computeTurn(
   }
   return {
     effective,
+    toolResource: resource,
     botName: row.name,
     dailyLimit: effectiveDailyLimit(row.scope, caps, policy),
     withheld,
@@ -2015,6 +2023,45 @@ export async function turnPolicy(
       computed.toolFlags[name] = flags;
     };
     if (delegationSession) reserve(BUILTIN_TOOLS.delegateBot, DELEGATE_FLAGS);
+    // Private work belongs to the owner asking in person. A bot's continuation, even in the same chat,
+    // must never acquire the owner's cross-conversation view or request a schedule change.
+    // Direct messages can still carry onboarding context. Its unattended opener has its own origin.
+    const ownerMessage =
+      !p.origin ||
+      (p.origin.kind === "question_answer"
+        ? !!p.origin.ref
+        : (p.origin.kind === "mention" || p.origin.kind === "reply_mode") && !p.origin.ref);
+    if (
+      ownerMessage &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      !taintedAtStart &&
+      !p.unattended &&
+      !p.chain &&
+      !p.invoked &&
+      !p.importReview &&
+      !p.task?.task
+    ) {
+      const allowed = await perms.filterFor(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+        PERSONAL_WORK_TOOL_NAMES,
+        "bot.tool.use",
+        (tool) => ({ ...computed.toolResource, tool }),
+      );
+      // ADR-0129: their existing sessions, for a person who may use the Work Zone (its start or session tools are offered).
+      const usesWorkZone = !!workZone || !!computed.toolFlags[BUILTIN_TOOLS.workZoneProjects];
+      for (const name of allowed) {
+        if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
+        else if (name === BUILTIN_TOOLS.automationManage) {
+          if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
+        } else if (usesWorkZone)
+          reserve(
+            name,
+            name === BUILTIN_TOOLS.workZoneSessions ? WORK_ZONE_SESSIONS_FLAGS : WORK_ZONE_CONTROL_FLAGS,
+          );
+      }
+    }
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);

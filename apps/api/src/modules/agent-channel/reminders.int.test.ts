@@ -512,6 +512,17 @@ describe("list and cancel stay within the owner's items with this bot (D-19, T-0
     alexItem = await restCreate(s.alex, taskBody(s.scoutId, "Alex's weekly report"));
   });
 
+  it("the owner's other agent cannot inspect or change this agent's schedule", async () => {
+    const ev = await irisTurn();
+    const target = { eventId: ev.eventId, agentId: irisId, automationId: orbitItem };
+    for (const command of [{ action: "get" }, { action: "pause", expectedVersion: 1 }]) {
+      expect(await ok(s.cell("/automations/manage", { ...target, ...command }))).toMatchObject({
+        ok: false,
+        code: "not_found",
+      });
+    }
+  });
+
   it("list returns only Sam's items for Nova", async () => {
     const ev = await irisTurn();
     const body = await ok(list(ev));
@@ -679,5 +690,143 @@ describe("the tools are offered where they belong, and every turn knows the pers
         "select count(*)::int as n from app.audit_events where metadata::text like '%Pacific/Auckland%'",
       ),
     ).toBe(0);
+  });
+});
+
+describe("personal automation management", () => {
+  const manage = (ev: Json, input: Json) =>
+    s.cell("/automations/manage", { eventId: ev.eventId, agentId: ev.agent.id, ...input });
+  const when = { kind: "cron", cron: "0 18 * * *", timeZone: "America/Bogota" };
+  async function fixture() {
+    const ev = await novaTurn();
+    const created = await ok(create(ev, run({ name: "Plaud and GitHub", when })));
+    expect((await decide(created.approvalId)).status).toBe("applied");
+    const [d] = await q(
+      "select automation_id from app.automation_drafts d join app.approval_requests a on a.resource_id=d.id where a.id=$1",
+      [created.approvalId],
+    );
+    return d!.automation_id as string;
+  }
+  it("reviews the exact change once and keeps the same Bogotá schedule and identity", async () => {
+    const automationId = await fixture();
+    const ev = await novaTurn();
+    const prior = await automationsOf(novaId, s.samId);
+    await s.su.query(
+      "insert into app.automation_tool_consents (organization_id,user_id,automation_id,tool,binding) values ($1,$2,$3,'m1234abcd__read',repeat('a',64))",
+      [s.orgA, s.samId, automationId],
+    );
+    const list = await ok(manage(ev, { action: "list" }));
+    expect(list).toMatchObject({ ok: true });
+    expect(list.items).toContainEqual(expect.objectContaining({ automationId, when }));
+    const { item } = await ok(manage(ev, { action: "get", automationId }));
+    expect(item).toMatchObject({ instructions: PROMPT, when, preapprovedToolCount: 1 });
+    const instructions =
+      "Check access first. Report only pending decisions or discrepancies with evidence links. Code alone does not prove completion.";
+    const input = { action: "update", automationId, expectedVersion: item.version, instructions };
+    const proposed = await ok(manage(ev, input));
+    expect(proposed).toMatchObject({ ok: true, status: "proposed" });
+    expect(await ok(manage(ev, input))).toEqual(proposed);
+    expect((await automationRow(automationId)).instructions).toBe(PROMPT);
+    const detail = await ok(s.sam.request("GET", "/api/v1/approvals/" + proposed.approvalId) as Promise<Res>);
+    expect(JSON.stringify(detail.view)).toContain(instructions);
+    expect(JSON.stringify(detail.view)).toContain("automatic tool permissions");
+    expect((await s.eve.request("GET", "/api/v1/approvals/" + proposed.approvalId)).status).toBe(404);
+    expect((await s.alex.request("GET", "/api/v1/approvals/" + proposed.approvalId)).status).toBe(404);
+    expect((await decide(proposed.approvalId)).status).toBe("applied");
+    expect(await automationsOf(novaId, s.samId)).toBe(prior);
+    const after = await ok(manage(await novaTurn(), { action: "get", automationId }));
+    expect(after.item).toMatchObject({
+      instructions,
+      when,
+      version: item.version + 1,
+      preapprovedToolCount: 0,
+    });
+    expect((await ok(manage(await novaTurn(), input))).code).toBe("version_conflict");
+  });
+  it("previews the local schedule, refuses a tainted turn and rejects stale approvals", async () => {
+    const automationId = await fixture();
+    const ev = await novaTurn();
+    const preview = await ok(manage(ev, { action: "preview", when }));
+    expect(preview).toMatchObject({ ok: true });
+    expect(preview.next[0]).toContain("T23:00:");
+    const input = { automationId, expectedVersion: (await automationRow(automationId)).version };
+    const one = await ok(manage(ev, { ...input, action: "pause" }));
+    const two = await ok(
+      manage(ev, { ...input, action: "update", instructions: "Do not overwrite a newer version" }),
+    );
+    expect((await decide(one.approvalId)).status).toBe("applied");
+    expect((await decide(two.approvalId)).status).toBe("failed");
+    expect((await automationRow(automationId)).instructions).toBe(PROMPT);
+    await taint(ev);
+    expect(await ok(manage(ev, { action: "get", automationId }))).toMatchObject({
+      ok: false,
+      code: "tainted",
+    });
+  });
+
+  it("queues one manual run only after approval, reports its actual status and prevents replay", async () => {
+    const automationId = await fixture();
+    const ev = await novaTurn();
+    const input = {
+      action: "run",
+      automationId,
+      expectedVersion: (await automationRow(automationId)).version,
+    };
+    const [a, b] = await Promise.all([ok(manage(ev, input)), ok(manage(ev, input))]);
+    expect(a).toEqual(b);
+    const history = async () => (await ok(manage(ev, { action: "runs", automationId }))).runs;
+    expect(await history()).toHaveLength(0);
+    expect((await decide(a.approvalId)).status).toBe("applied");
+    expect(await history()).toMatchObject([{ trigger: "manual", status: "queued" }]);
+    expect(await ok(manage(ev, input))).toMatchObject({ ok: false, code: "already_decided" });
+    expect(await history()).toHaveLength(1);
+  });
+  it("changes the time and note on the original notice, pauses and resumes, and blocks extra authority", async () => {
+    const ev = await novaTurn();
+    const { automationId } = await ok(create(ev, notice({ when })));
+    const next = { ...when, cron: "30 17 * * 1-5" };
+    const propose = async (action: string, extra: Json = {}) =>
+      ok(
+        manage(await novaTurn(), {
+          automationId,
+          expectedVersion: (await automationRow(automationId)).version,
+          action,
+          ...extra,
+        }),
+      );
+    const review = await propose("update", { when: next, reminderNote: "New reminder" });
+    expect((await decide(review.approvalId)).status).toBe("applied");
+    expect(await automationRow(automationId)).toMatchObject({
+      schedule_cron: next.cron,
+      reminder_note: "New reminder",
+    });
+    expect((await decide((await propose("pause")).approvalId)).status).toBe("applied");
+    expect((await automationRow(automationId)).status).toBe("paused");
+    expect((await decide((await propose("resume")).approvalId)).status).toBe("applied");
+    expect((await automationRow(automationId)).status).toBe("active");
+    expect(
+      (
+        await manage(await novaTurn(), {
+          action: "update",
+          automationId,
+          expectedVersion: 1,
+          instructions: "change",
+          preapprovedTools: ["send"],
+        })
+      ).status,
+    ).toBe(400);
+  });
+  it("exposes work status to the owner, never through another bot or a background turn", async () => {
+    const status = (ev: Json) => s.cell("/work/status", { eventId: ev.eventId, agentId: ev.agent.id });
+    const ev = await novaTurn();
+    expect(await ok(status(ev))).toMatchObject({ ok: true, cases: [] });
+    await s.su.query("update app.agent_turns set origin_kind='automation', origin_ref=$2 where event_id=$1", [
+      ev.eventId,
+      randomUUID(),
+    ]);
+    expect(await ok(status(ev))).toMatchObject({ ok: false, code: "not_in_turn" });
+    expect(await ok(manage(ev, { action: "list" }))).toMatchObject({ ok: false, code: "not_in_turn" });
+    const team = await turnIn(s.sam, s.samDm, s.scoutId);
+    expect(await ok(status(team))).toMatchObject({ ok: false, code: "not_in_turn" });
   });
 });

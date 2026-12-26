@@ -121,7 +121,7 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
     for (const k of KNOWN_APPROVAL_KINDS) expect(ApprovalKindId.safeParse(k).success, k).toBe(true);
   });
 
-  it("KNOWN_APPROVAL_KINDS appends Work Zone connector calls after delegated changes", () => {
+  it("KNOWN_APPROVAL_KINDS appends Work Zone connector calls and session changes after delegated changes", () => {
     // Appended after the existing three (append-only, 07.26 D-06, D-28), then skill.save and skill.publish (appended,
     // 07.27 D-11, D-45).
     expect(KNOWN_APPROVAL_KINDS).toEqual([
@@ -141,6 +141,8 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "agent.delegate_change",
       // Phase 07.42 (ADR-0117 §4).
       "work_connector.call",
+      // ADR-0129.
+      "work_zone.change",
     ]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);

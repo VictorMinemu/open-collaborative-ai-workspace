@@ -357,6 +357,8 @@ export class FakeDevice {
       /** 07.22 (R1): the daemon creates project folders (`hello.projectCreate`); sent only when given. */
       scratch?: boolean;
       projectCreate?: { version: 1; root: boolean; clone: boolean };
+      /** ADR-0128: the daemon offers its owner's folders (`hello.projectFolders`); sent only when given. */
+      projectFolders?: number;
       /**
        * 07.13.1.1.4 (D-02): the daemon steers a running turn (`steer: 1` on a hello runtime entry); sent only when given.
        * `1` announces it for both runtimes, `{ runtimes }` for the listed ones only.
@@ -418,6 +420,7 @@ export class FakeDevice {
       ...(opts.promptFiles !== undefined ? { promptFiles: opts.promptFiles } : {}),
       ...(opts.scratch ? { scratch: true } : {}),
       ...(opts.projectCreate ? { projectCreate: opts.projectCreate } : {}),
+      ...(opts.projectFolders ? { projectFolders: opts.projectFolders } : {}),
     });
     await d.next((f) => f.type === "welcome");
     return d;

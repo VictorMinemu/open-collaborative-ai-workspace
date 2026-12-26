@@ -63,6 +63,8 @@ export const LocalControlRequest = z.discriminatedUnion("cmd", [
   z.strictObject({ id, cmd: z.literal("resume"), ...power }),
   z.strictObject({ id, cmd: z.literal("listProjects") }),
   z.strictObject({ id, cmd: z.literal("addProject"), path: z.string().min(1), name: z.string().optional() }),
+  // ADR-0128: the folder chosen in the desktop's own picker; answered with the device's reference to it and its name.
+  z.strictObject({ id, cmd: z.literal("offerFolder"), path: z.string().min(1).max(4096) }),
   z.strictObject({ id, cmd: z.literal("removeProject"), localId: z.string() }),
   // Reload from this device only. Neither command takes settings or account values.
   z.strictObject({ id, cmd: z.literal("reloadConfig") }),
@@ -88,6 +90,8 @@ export const LocalControlCommand = LocalControlRequest.refine((value) => {
   switch (value.cmd) {
     case "addProject":
       return validText(value.path, 4096) && (value.name === undefined || validText(value.name, 512));
+    case "offerFolder":
+      return validText(value.path, 4096);
     case "removeProject":
       return validText(value.localId, 256);
     case "runsFromFolder":

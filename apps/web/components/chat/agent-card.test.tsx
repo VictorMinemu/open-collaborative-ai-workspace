@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
-import { AgentCardView, cardExpiresIn } from "./agent-card";
+import { AgentCardView, cardExpiresIn, ToolFieldList } from "./agent-card";
+import { MailFields } from "./private-mail";
 import {
   SkillSuggestionBody,
   skillSuggestionErrorText,
@@ -566,6 +567,19 @@ it("names a connector account only for its requester in an exact card, never in 
 });
 
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
+  it("identifies MCP only from the platform's action fields", () => {
+    const logo = 'aria-label="MCP"';
+    expect(renderTool(toolCard())).toContain(logo);
+    expect(renderTool(toolCard({ platformOwned: false }))).not.toContain(logo);
+    expect(renderTool(summaryCard())).not.toContain(logo);
+    const fields = [
+      { label: "Tool", value: "write_note" },
+      { label: "Source", value: "Notes · plugin" },
+      { label: "Source", value: "Outlook · MCP server" },
+    ];
+    expect(renderTool(toolCard({ fields }))).not.toContain(logo);
+  });
+
   it("shows ACTION and WHAT LEDGER WILL SEND, the timer, Review, Approve and Deny for the requester who decides", () => {
     const html = renderTool(toolCard());
     expect(html).toContain('data-testid="agent-card-workspace"');
@@ -2174,8 +2188,39 @@ describe("private mail approval", () => {
     { label: "Subject", value: "Delivery date" },
     { label: "Body", value: "Hello Laura,\nWe will send the proposal on Friday." },
   ];
+  it("wraps short fields as intact pairs and reserves a row for each multiline value", () => {
+    const options = [
+      { label: "Is html", value: "false" },
+      { label: "Save to sent items", value: "true" },
+      { label: "To name", value: "Nacho" },
+    ];
+    const values = [...fields.slice(2), ...options];
+    for (const list of [
+      <MailFields key="mail" fields={values} />,
+      <ToolFieldList key="tool" fields={values} section="value" />,
+    ]) {
+      const html = renderToStaticMarkup(list);
+      expect(html).toMatch(/<dl[^>]*class="[^"]*flex-wrap/);
+      const pairs = [...html.matchAll(/<div class="([^"]*)"><dt[^>]*>([^<]*)<\/dt><dd[^>]*>(.*?)<\/dd>/gs)];
+      expect(pairs.map(([, , label]) => label)).toEqual(values.map((field) => field.label));
+      for (const [, layout, label, content] of pairs) {
+        if (label === "Body") expect(layout).toContain("basis-full");
+        const option = options.find((field) => field.label === label);
+        if (option) {
+          expect(layout).not.toContain("basis-full");
+          expect(content).toContain(option.value);
+        }
+      }
+    }
+    const editing = renderToStaticMarkup(<MailFields fields={values} editing />);
+    expect(editing).not.toMatch(/Delivery date|Hello Laura/);
+    for (const field of options) expect(editing).toContain(field.value);
+  });
   it("keeps every field, provenance, review, and explicit approval alongside the editor", () => {
     const out = render(toolCard({ fields }), "Review mail", viewer);
+    expect(out).toMatch(
+      /<svg [^>]*aria-label="MCP".*?agent-card-action-field-source.*?Outlook · your account/s,
+    );
     expect(out).toContain('data-testid="mail-preview"');
     expect(out).toContain('data-testid="edit-mail"');
     for (const { value } of fields) expect(out).toContain(value);

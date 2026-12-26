@@ -52,8 +52,8 @@ describe("private bot chat protocol", () => {
       );
   });
   it("decides the reserved read by attached ordinal, never a target id", () => {
-    // 64 since 07.44: ocw_api_draft keeps one more slot. 65 since 07.45 (D-36): ocw_skill_find keeps one more.
-    expect(c.TURN_PLATFORM_RESERVE).toBe(65);
+    // Includes four private work tools. 69 since 07.45 (D-36): ocw_skill_find keeps one more.
+    expect(c.TURN_PLATFORM_RESERVE).toBe(69);
     expect(c.CONTEXT_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
     expect(c.isApprovableTool(c.CONTEXT_READ_TOOL_NAME)).toBe(false);
     expect(c.offersContextRead({})).toBe(false);

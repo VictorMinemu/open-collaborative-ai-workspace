@@ -110,23 +110,22 @@ export interface RepoInfo {
   headSha: string | null;
   remote: string | null;
   defaultBranch: string | null;
-  dirty: boolean;
 }
 
 export async function isGitRepo(cwd: string): Promise<boolean> {
   return (await gitOrNull(cwd, ["rev-parse", "--is-inside-work-tree"])) === "true";
 }
 
+/** Refs and settings only. Never `git status`: a repository's own `core.fsmonitor` and filters name programs it runs. */
 export async function repoInfo(cwd: string): Promise<RepoInfo> {
   if (!(await isGitRepo(cwd))) {
-    return { isRepo: false, branch: null, headSha: null, remote: null, defaultBranch: null, dirty: false };
+    return { isRepo: false, branch: null, headSha: null, remote: null, defaultBranch: null };
   }
-  const [branch, headSha, remote, originHead, status] = await Promise.all([
+  const [branch, headSha, remote, originHead] = await Promise.all([
     gitOrNull(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]),
     gitOrNull(cwd, ["rev-parse", "--verify", "-q", "HEAD"]),
     gitOrNull(cwd, ["remote", "get-url", "origin"]),
     gitOrNull(cwd, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]),
-    git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).then((r) => r.stdout),
   ]);
   const defaultBranch = originHead ? originHead.replace(/^origin\//, "") : branch;
   return {
@@ -135,7 +134,6 @@ export async function repoInfo(cwd: string): Promise<RepoInfo> {
     headSha,
     remote: sanitizeRemoteUrl(remote),
     defaultBranch,
-    dirty: status.length > 0,
   };
 }
 

@@ -29,6 +29,8 @@ import {
   type EventFrame,
   EventTypes,
   FolderCommand,
+  FoldersListResult,
+  type FoldersListResultFrame,
   type HelloFrame,
   Id,
   type ModelProxyCredential,
@@ -541,6 +543,8 @@ export async function retireDeviceGeneration(
 const deviceChannel = (deviceId: string) => `ocw:device:${deviceId}`;
 type DiffReply = DiffResultFrame | "unavailable" | null;
 const diffChannel = (requestId: string) => `ocw:diff:${requestId}`;
+/** ADR-0128: folder names pass through here to the one waiting request; they are never stored. */
+const foldersChannel = (requestId: string) => `ocw:folders:${requestId}`;
 /** 07.17.1.1 (PD-18): where the ack of a bot file transfer's command is published (the transfer id is the command id). */
 /** The Redis channel a file command's ack is published on (exported for tests). */
 export const fileAckChannel = (transferId: string) => `ocw:file:${transferId}`;
@@ -1186,6 +1190,56 @@ export class DeviceHub {
     };
   }
 
+  /** ADR-0128: subscribe before enqueueing `folders.list`; `wait` answers null when the device did not. */
+  async waitForFolders(requestId: string) {
+    const { promise, resolve } = Promise.withResolvers<FoldersListResult | null>();
+    const close = await this.opts.bus.subscribe(foldersChannel(requestId), (msg) => {
+      try {
+        const result = FoldersListResult.safeParse(JSON.parse(msg));
+        if (result.success) resolve(result.data);
+      } catch {
+        // Not an answer: keep waiting.
+      }
+    });
+    return {
+      wait: async (timeoutMs: number) => {
+        const timeout = setTimeout(() => resolve(null), timeoutMs);
+        try {
+          return await promise;
+        } finally {
+          clearTimeout(timeout);
+        }
+      },
+      close,
+    };
+  }
+
+  /** ADR-0128: only the answer to an open `folders.list` of this very device reaches the waiting request. */
+  async onFoldersListResult(device: VerifiedDeviceSocket, frame: FoldersListResultFrame): Promise<void> {
+    const [command] = await this.opts.db.withTenant(
+      { organizationId: device.organizationId, userId: null },
+      async (tx) => {
+        await assertCurrentDeviceAuthority(tx, device);
+        return tx
+          .select({ id: deviceCommands.id })
+          .from(deviceCommands)
+          .where(
+            and(
+              eq(deviceCommands.id, frame.requestId),
+              eq(deviceCommands.deviceId, device.deviceId),
+              eq(deviceCommands.kind, "folders.list"),
+              inArray(deviceCommands.status, ["pending", "sent"]),
+            ),
+          );
+      },
+    );
+    if (command) await this.publishFolders(command.id, frame.result);
+  }
+
+  private async publishFolders(requestId: string, result: FoldersListResult): Promise<void> {
+    await this.opts.bus.publish(foldersChannel(requestId), JSON.stringify(result));
+  }
+
   private cancelDiff(link: LocalLink, id: string) {
     const pending = link.diffs.get(id);
     link.diffs.delete(id);
@@ -1803,6 +1857,8 @@ export class DeviceHub {
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
           ...projectCreateColumns(hello.projectCreate),
+          // ADR-0128: likewise only from the device's own hello.
+          projectFoldersSupported: hello.projectCreate !== undefined && hello.projectFolders !== undefined,
           supportsScratch: hello.scratch === true && hello.device.host === "service",
         })
         .where(eq(devices.id, device.deviceId));
@@ -2404,6 +2460,11 @@ export class DeviceHub {
     if (row.kind === "folder.command") {
       if (!ok && row.payload.action === "stage")
         await this.handler?.onCommandResult(device, row, false, error);
+      return;
+    }
+    // ADR-0128: the list itself came first; a refusal ends the wait at once.
+    if (row.kind === "folders.list") {
+      if (!ok) await this.publishFolders(row.id, { ok: false, reason: "failed" });
       return;
     }
     // 07.17.1.1 (PD-18): a file command's ack goes to the route waiting for it; no session state changes with it.
@@ -3115,6 +3176,10 @@ export class DeviceHub {
               return onRuntimeUpdateAck(tx, this.maintenance, device, row, false, row.error);
             },
           );
+          continue;
+        }
+        if (row.kind === "folders.list") {
+          await this.publishFolders(row.id, { ok: false, reason: "failed" });
           continue;
         }
         if (isFileCommand(row)) {

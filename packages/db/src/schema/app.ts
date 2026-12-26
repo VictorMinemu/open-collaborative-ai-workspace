@@ -1884,6 +1884,8 @@ export const devices = appSchema.table(
     projectRootConfigured: boolean("project_root_configured").notNull().default(false),
     /** Phase 07.22 (D-06): the device said it can clone (git present, hardened). Written only from its own hello. */
     projectCloneSupported: boolean("project_clone_supported").notNull().default(false),
+    /** ADR-0128: its owner can choose a folder that already exists there. Written only from the device's own hello. */
+    projectFoldersSupported: boolean("project_folders_supported").notNull().default(false),
     /**
      * Phase 07.22 (D-04, discretion): the per-device "Members can create projects here" switch, set by whoever manages
      * the device. The device is a creation target only where it announced the capability AND this switch is on.
@@ -2912,7 +2914,7 @@ export const workProjectCreations = appSchema.table(
     name: text("name").notNull(),
     /** The project folder's slug (`folderSlug` grammar); the device may suffix it on collision (`suffixed`). */
     slug: text("slug").notNull(),
-    source: text("source", { enum: ["empty", "clone"] }).notNull(),
+    source: text("source", { enum: ["empty", "clone", "folder"] }).notNull(),
     /** The clone URL's host only (null unless `source = 'clone'`). */
     cloneHost: text("clone_host"),
     state: text("state", { enum: ["pending", "done", "failed"] })
@@ -2962,7 +2964,7 @@ export const workProjectCreations = appSchema.table(
     index("work_project_creations_device_idx").on(t.organizationId, t.deviceId, t.state),
     check("work_project_creations_name_ck", sql`char_length(${t.name}) between 1 and 120`),
     check("work_project_creations_slug_ck", sql`${t.slug} ~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$'`),
-    check("work_project_creations_source_ck", sql`${t.source} in ('empty','clone')`),
+    check("work_project_creations_source_ck", sql`${t.source} in ('empty','clone','folder')`),
     check(
       "work_project_creations_clone_host_ck",
       sql`(${t.source} = 'clone') = (${t.cloneHost} is not null) and char_length(${t.cloneHost}) <= 253`,
@@ -3766,6 +3768,8 @@ export const deviceCommands = appSchema.table(
         "account.logout",
         // 07.22 (D-07): device-level project folder creation; type-level only, as above.
         "project.create",
+        // ADR-0128: the folders on the owner's computer; the row holds a reference, never a name.
+        "folders.list",
         "scratch.create",
         "scratch.convert",
         "scratch.delete",
@@ -6335,6 +6339,11 @@ export const workZoneProposals = appSchema.table(
     prompt: text("prompt").notNull(),
     promptSha256: text("prompt_sha256").notNull(),
     workSessionId: uuid("work_session_id"),
+    /**
+     * ADR-0129: a change to the existing session `work_session_id` (kind `work_zone.change`), bound to the state it was
+     * proposed on; `prompt_sha256` is then the hash of this command. Null = a proposal to start a session.
+     */
+    change: jsonb("change").$type<Record<string, unknown>>(),
     createdAt: createdAt(),
     /** Phase 07.16 (D-18): the proposing turn had read outside content (its card says so). Set once, at insert. */
     tainted: boolean("tainted").notNull().default(false),
@@ -7666,6 +7675,7 @@ export const automationConversations = appSchema.table(
 export const automationDrafts = appSchema.table(
   "automation_drafts",
   {
+    management: jsonb("management").$type<Record<string, unknown>>(),
     routineTemplate: text("routine_template", { enum: ["morning", "monday", "ideas"] }),
     id: id(),
     growthSuggestionId: uuid("growth_suggestion_id"),

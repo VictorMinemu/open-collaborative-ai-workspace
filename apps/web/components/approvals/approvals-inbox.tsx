@@ -70,7 +70,7 @@ const KIND_LABEL: Record<ApprovalsKind, string> = { all: "All", action: "Actions
 export const KIND_FILTER: Record<ApprovalsKind, string> = {
   all: ACTION_KINDS,
   action: "tool.call,agent.delegate_change",
-  work_zone: "work_zone.start,work_connector.call",
+  work_zone: "work_zone.start,work_connector.call,work_zone.change",
 };
 const PAGE_SIZE = 30;
 
@@ -138,7 +138,11 @@ const CHIP_ICON: Record<string, LucideIcon> = { plug: Plug, globe: Globe, packag
 
 /** The kind glyph of a row (UI-SPEC: `Hand` for actions, `SquareTerminal` for Work Zone). */
 const kindIcon = (kind: string): LucideIcon =>
-  kind === "work_zone.start" ? SquareTerminal : kind === "work_connector.call" ? Plug : Hand;
+  kind === "work_zone.start" || kind === "work_zone.change"
+    ? SquareTerminal
+    : kind === "work_connector.call"
+      ? Plug
+      : Hand;
 
 /**
  * A row's accessible name (UI-SPEC "Accessibility Contract › Inbox"): "Start a session in billing-api, Scout for you,

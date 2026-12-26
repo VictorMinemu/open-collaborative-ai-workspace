@@ -434,6 +434,9 @@ const CLOSE_TAG = "</session_output>";
  */
 const DELIMITER_START = /<(?=\s*(?:\/\s*)?session_output)/giu;
 const neutral = (text: string) => text.replace(DELIMITER_START, "\uFF1C");
+/** Session data inside the labelled block, unable to close it (ADR-0129 shares the rule). */
+export const sessionBlock = (text: string) =>
+  [SESSION_OUTPUT_LABEL, OPEN_TAG, neutral(text), CLOSE_TAG].join("\n");
 /** One line of session data inside the block: flattened, bounded, the delimiter neutralised. */
 const dataLine = (value: string | null | undefined, max = 200) => neutral(label(value, max) ?? "");
 

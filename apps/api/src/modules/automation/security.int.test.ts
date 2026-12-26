@@ -829,6 +829,18 @@ const CASES: Record<string, Case> = {
     autoProposeSessionSummaries: false,
   })),
   // ---- the cell (12, 14): B's cell with A's turn
+  "POST /agent-channel/v1/automations/manage": cellRefused("/automations/manage", (a, eventId) => ({
+    eventId,
+    agentId: a.botId,
+    automationId: a.scheduleAutomationId,
+    action: "update",
+    expectedVersion: 1,
+    instructions: "From another organization",
+  })),
+  "POST /agent-channel/v1/work/status": cellRefused("/work/status", (a, eventId) => ({
+    eventId,
+    agentId: a.botId,
+  })),
   "POST /agent-channel/v1/automations/propose": cellRefused("/automations/propose", (a, eventId) => ({
     eventId,
     agentId: a.botId,
@@ -851,14 +863,15 @@ const CASES: Record<string, Case> = {
 };
 
 const PHASE_ROUTE =
-  /^[A-Z]+ (\/api\/v1\/(automations|hooks|mailboxes|digest|watched-records|me\/preferences)(\/|$)|\/api\/v1\/work-sessions\/:id\/memory|\/api\/v1\/agents\/:agentId\/scheduled$|\/agent-channel\/v1\/(automations|records|conversations)(\/|$))/u;
+  /^[A-Z]+ (\/api\/v1\/(automations|hooks|mailboxes|digest|watched-records|me\/preferences)(\/|$)|\/api\/v1\/work-sessions\/:id\/memory|\/api\/v1\/agents\/:agentId\/scheduled$|\/agent-channel\/v1\/(automations|records|conversations|work\/status)(\/|$))/u;
 
 /** Everything of organization A that organization B must never change. */
 async function snapshotA() {
   const rows = [];
-  // One client for all six reads. Keep the same table and row order on each side of the probe.
+  // One client for all reads. Keep the same table and row order on each side of the probe.
   for (const query of [
     "select id, name, status, next_run_at, updated_at from app.automations where organization_id = $1 order by id",
+    "select id, status, updated_at from app.automation_drafts where organization_id = $1 order by id",
     "select id, status from app.automation_runs where organization_id = $1 order by id",
     "select id, status, last_uid from app.mailboxes where organization_id = $1 order by id",
     "select id, snapshot_hash, check_interval_minutes from app.watched_records where organization_id = $1 order by id",

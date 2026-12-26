@@ -476,13 +476,25 @@ export const RelativeFolder = z
   });
 export type RelativeFolder = z.infer<typeof RelativeFolder>;
 
-/** What the new project's folder starts as: an empty Git repository, or a copy of a public https repository. */
+/**
+ * A project name a device's folder can be announced under: no separator and nothing that reads as a path, which the
+ * server never stores from a device (principle 7).
+ */
+export const projectNameAnnounceable = (name: string) =>
+  !/[\\/]/.test(name) && !/^(?:~|file:)/i.test(name.trim());
+
+/**
+ * What the new project's folder is: an empty Git repository, a copy of a public https repository, or (ADR-0128) a folder
+ * that already exists on the requester's own computer. `folder` is the device's own short-lived reference to it, from its
+ * folder list or its native picker: never a path (principle 7).
+ */
 export const WorkProjectCreationSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("empty") }),
   z.strictObject({ kind: z.literal("clone"), url: CloneUrl }),
+  z.strictObject({ kind: z.literal("folder"), folder: z.uuid() }),
 ]);
 export type WorkProjectCreationSource = z.infer<typeof WorkProjectCreationSource>;
-export const WorkProjectCreationSourceKind = z.enum(["empty", "clone"]);
+export const WorkProjectCreationSourceKind = z.enum(["empty", "clone", "folder"]);
 export type WorkProjectCreationSourceKind = z.infer<typeof WorkProjectCreationSourceKind>;
 
 /**
@@ -524,6 +536,8 @@ export const WorkProjectCreationError = z.enum([
   "clone_host_not_allowed",
   "clone_address_refused",
   "too_many_pending",
+  /** ADR-0128: the device's runtime is older than choosing a folder. */
+  "folder_unsupported",
   // asynchronous: reported by the device (`ProjectCreateErrorCode`)
   "root_unavailable",
   "git_missing",
@@ -537,6 +551,12 @@ export const WorkProjectCreationError = z.enum([
   "clone_failed",
   "team_folder_full",
   "create_failed",
+  /** ADR-0128: the chosen folder is gone, or its reference expired (the runtime restarted). */
+  "folder_unavailable",
+  /** ADR-0128: a folder that can't be a project (the home folder, a system folder, the runtime's own). */
+  "folder_refused",
+  /** ADR-0128: the folder is already a project on that device. */
+  "folder_in_use",
   // asynchronous: decided by the API
   "runtime_too_old",
   "undeliverable",
@@ -626,6 +646,8 @@ export const WorkProjectCreationTarget = z.object({
   online: z.boolean(),
   mine: z.boolean(),
   clone: z.boolean(),
+  /** ADR-0128: the viewer can choose a folder that already exists there (their own device, a recent runtime). */
+  folders: z.boolean().default(false),
   /**
    * ADR-0106: whether a project can be created there now. The viewer's own devices are listed even when not, with why:
    * `offline`, `no_root` (no projects folder set up), `off` (creation switched off), `too_old` (the daemon predates it).
@@ -642,6 +664,38 @@ export const WorkProjectCreationTargets = z.object({
   cloneHosts: z.array(HostName).max(WORK_PROJECT_LIMITS.cloneHostsMax),
 });
 export type WorkProjectCreationTargets = z.infer<typeof WorkProjectCreationTargets>;
+
+// ---------------------------------------------------------------- choosing a folder that already exists (ADR-0128)
+
+/** The most folders one level lists; more are cut (`truncated`). */
+export const DEVICE_FOLDERS_MAX = 500;
+
+/** One folder's own name, for display: never a separator or a control character, so never a path (principle 7). */
+export const DeviceFolderName = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((n) => !/[/\\\p{Cc}]/u.test(n) && n !== "." && n !== "..", { message: "invalid_folder_name" });
+export type DeviceFolderName = z.infer<typeof DeviceFolderName>;
+
+export const DeviceFolder = z.strictObject({
+  /** The device's own random reference, valid for a while on that running device only. */
+  id: z.uuid(),
+  name: DeviceFolderName,
+  git: z.boolean(),
+  /** Already a project on that device: it can be opened to look inside, not chosen again. */
+  project: z.boolean(),
+});
+export type DeviceFolder = z.infer<typeof DeviceFolder>;
+
+/** `GET /api/v1/devices/:id/folders?in=`: the folders inside one (the home folder without `in`), its owner only. */
+export const DeviceFolderList = z.strictObject({
+  folders: z.array(DeviceFolder).max(DEVICE_FOLDERS_MAX),
+  truncated: z.boolean(),
+});
+export type DeviceFolderList = z.infer<typeof DeviceFolderList>;
+export const DeviceFolderQuery = z.strictObject({ in: z.uuid().optional() });
+export type DeviceFolderQuery = z.infer<typeof DeviceFolderQuery>;
 
 /** `work_project.creation` on the requester's `user:` stream: a creation changed (re-read it by id). */
 export const WorkProjectCreationEvent = z.object({ creationId: Id });

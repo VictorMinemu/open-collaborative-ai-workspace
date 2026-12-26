@@ -1207,7 +1207,9 @@ function isEphemeral(frame: DeviceToServerFrame): boolean {
     frame.type === "heartbeat" ||
     frame.type === "workspace.mcp.call" ||
     frame.type === "connector.call" ||
-    frame.type === "session.files.result"
+    frame.type === "session.files.result" ||
+    // ADR-0128: folder names answer one waiting request and are never kept.
+    frame.type === "folders.list.result"
   )
     return true;
   return frame.type === "event" && frame.event.type === "assistant.delta";

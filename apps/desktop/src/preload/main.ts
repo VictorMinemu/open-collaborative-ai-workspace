@@ -113,6 +113,11 @@ const api = Object.freeze({
       Channels.addProject,
       options && typeof options.name === "string" ? { name: options.name } : undefined,
     ),
+  /** ADR-0128: the native picker for New project; answers a reference and the folder's name, never a path. */
+  chooseProjectFolder: (deviceId: unknown): Promise<unknown> =>
+    typeof deviceId === "string"
+      ? ipcRenderer.invoke(Channels.chooseProjectFolder, { deviceId })
+      : Promise.reject(new TypeError("chooseProjectFolder expects a device id")),
   /** Projects registered on this computer (names and ids only, never paths). */
   listProjects: (): Promise<unknown> => ipcRenderer.invoke(Channels.listProjects),
   /** Dock/taskbar badge = unread mentions (0 clears). Whole numbers only; the main process validates again. */

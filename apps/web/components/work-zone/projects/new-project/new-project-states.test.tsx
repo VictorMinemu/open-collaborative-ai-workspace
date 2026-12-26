@@ -58,6 +58,7 @@ const target = (over: Partial<WorkProjectCreationTarget>): WorkProjectCreationTa
   online: true,
   mine: false,
   clone: true,
+  folders: false,
   ready: true,
   reason: null,
   ...over,
@@ -167,6 +168,11 @@ describe("creationErrorText (UI-SPEC § 2.5, T-07.22-32-01)", () => {
     expired: "Company server didn't answer in time. Try again in a moment.",
     no_longer_allowed: "You can't create projects in Marketing anymore. Choose another team.",
     invalid: "Couldn't create the project. Try again.",
+    folder_unsupported: "Update OCW on Company server to choose a folder that already exists there.",
+    folder_unavailable: "That folder isn't there anymore. Choose it again.",
+    folder_refused: "That folder can't be a project. Choose another one.",
+    folder_in_use:
+      "That folder is already a project on Company server. Open it from the Work Zone, or choose another one.",
   };
 
   it("maps every WorkProjectCreationError value to its fixed sentence", () => {
@@ -427,6 +433,7 @@ describe("CreatedPanel (UI-SPEC § 2.6)", () => {
       folder: "spring-campaign-2",
       where: "Company server",
       suffixed: true,
+      existing: false,
     });
     expect(
       createdView(done({ folder: "spring-campaign", suffixed: false }), {
