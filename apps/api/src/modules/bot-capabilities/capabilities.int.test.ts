@@ -586,6 +586,8 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_work_project_update",
     "ocw_profile_propose",
     ...BOOTSTRAP_TEAM,
+    // 07.45-18 (D-23): last, only on a personal agent's private turn for its owner with skill.use.
+    "ocw_skill_find",
   ];
   const TURN_SCOPED = [
     ...TASKS,

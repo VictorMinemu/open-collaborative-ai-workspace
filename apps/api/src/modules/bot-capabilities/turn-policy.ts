@@ -52,6 +52,7 @@ import {
   SEARCH_TOOL_FLAGS,
   SEARCH_TOOL_NAMES,
   SKILL_DRAFT_FLAGS,
+  SKILL_FIND_FLAGS,
   SKILL_READ_FLAGS,
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
@@ -1884,6 +1885,15 @@ export async function turnPolicy(
       // confirm card; the route decides the rest (rights, caps, a grant refused after outside content).
       [BUILTIN_TOOLS.connections, CONNECTIONS_FLAGS] as const,
       [BUILTIN_TOOLS.skillDraft, SKILL_DRAFT_FLAGS] as const,
+      // Phase 07.45 (D-23, D-28): `ocw_skill_find` last (its `BOOTSTRAP_TOOL_NAMES` place), only on a personal agent's
+      // one-human private turn for its owner (the DM or an agent chat, the interview included: `scopeKind` is "dm" for
+      // both) whose human holds `skill.use`; never on a team bot, a shared chat or a channel. A tainted turn keeps it,
+      // like connector find: the route decides, the answer is the platform's own catalog and the card the platform's.
+      ...(computed.personalOwner &&
+      scopeKind === "dm" &&
+      (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "skill.use", orgResource())).allowed
+        ? [[BUILTIN_TOOLS.skillFind, SKILL_FIND_FLAGS] as const]
+        : []),
     ];
     for (const [name, flags] of bootstrap) {
       if (computed.toolFlags[name]) continue;
@@ -2160,6 +2170,8 @@ export async function turnPolicy(
         ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
         ...(skills ? { skills } : {}),
         ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
+        // 07.45 (D-35): the plugin's catalog line rides only with the tool it names.
+        ...(computed.toolFlags[BUILTIN_TOOLS.skillFind] ? { skillCatalogHint: true as const } : {}),
         ...(invoked ? { invokedSkill: TurnInvokedSkill.parse(invoked.skill) } : {}),
       };
   // 07.8-28 (WINDOWS #292, ADR-0029): a member's session loaded earlier by this bot in this conversation keeps its

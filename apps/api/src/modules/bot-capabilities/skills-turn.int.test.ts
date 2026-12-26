@@ -280,6 +280,99 @@ describe("the onboarding skill is never listed (D-21, T-0726-27-T)", () => {
   });
 });
 
+describe("ocw_skill_find only on a personal agent's private turns for its owner (07.45-18; D-23, D-35)", () => {
+  const FIND = BUILTIN_TOOLS.skillFind;
+  const offered = (ev: Json) => {
+    expect(ev.turn.tools).toContain(FIND);
+    expect(ev.turn.skillCatalogHint).toBe(true);
+  };
+  const notOffered = (ev: Json) => {
+    expect(ev.turn.tools).not.toContain(FIND);
+    expect(ev.turn.skillCatalogHint).toBeUndefined();
+  };
+  /** A new agent chat of Ana with Nova (its first turn is delivered on creation). */
+  const newChat = async (): Promise<string> => {
+    await s.su.query("delete from app.agent_usage_daily");
+    return (
+      await ok(
+        ana().request("POST", `/api/v1/agents/${novaId}/chats`, {
+          body: `a new topic ${randomUUID().slice(0, 6)}`,
+        }) as Promise<Res>,
+      )
+    ).chat.id as string;
+  };
+
+  it("Ana's DM with Nova offers it and marks the listing", async () => {
+    offered(await novaTurn());
+  });
+
+  it("Ana's agent chat with Nova offers it", async () => {
+    const chat = await newChat();
+    await s.su.query("delete from app.agent_usage_daily");
+    offered(await s.turnOf(ana(), chat, novaId));
+  });
+
+  it("a tainted agent chat of Ana keeps it (the route decides)", async () => {
+    const chat = await newChat();
+    await s.su.query("update app.agent_chats set tainted = true where conversation_id = $1", [chat]);
+    await s.su.query("delete from app.agent_usage_daily");
+    const ev = await s.turnOf(ana(), chat, novaId);
+    expect(ev.turn.tainted).toBe(true);
+    offered(ev);
+  });
+
+  it("a team bot's channel turn and a team bot's one-person DM never carry it", async () => {
+    notOffered(await mentionIn(ana(), financeId, finanzasId));
+    await s.su.query("delete from app.agent_usage_daily");
+    notOffered(await s.turnOf(ana(), s.samDm, s.scoutId));
+  });
+
+  it("a shared chat (Ana's group DM with Alex and Nova) never carries it", async () => {
+    const res = (await ana().request("POST", "/api/v1/dms", {
+      participants: [
+        { kind: "user", id: s.alexId },
+        { kind: "agent", id: novaId },
+      ],
+    })) as Res;
+    // A personal agent never joins a shared chat (structural); forced in by hand, its turn there is still not offered it.
+    expect(res.status).toBe(409);
+    const chat = novaDm;
+    await s.su.query(
+      `insert into app.conversation_members (organization_id, conversation_id, member_kind, member_id)
+       values ($1, $2, 'user', $3)`,
+      [s.orgA, chat, s.alexId],
+    );
+    try {
+      await s.su.query("delete from app.agent_usage_daily");
+      notOffered(await s.turnOf(ana(), chat, novaId));
+    } finally {
+      await s.su.query("delete from app.conversation_members where conversation_id = $1 and member_id = $2", [
+        chat,
+        s.alexId,
+      ]);
+    }
+  });
+
+  it("a member whose module access denies skill.use is not offered it", async () => {
+    const setSkills = (enabled: boolean) =>
+      ok(
+        sam().request("PUT", "/api/v1/module-access", {
+          module: "skills",
+          scopeUnitId: null,
+          subject: { kind: "user", userId: s.samId },
+          enabled,
+        }) as Promise<Res>,
+      );
+    await setSkills(false);
+    try {
+      notOffered(await novaTurn());
+    } finally {
+      await setSkills(true);
+    }
+    offered(await novaTurn());
+  });
+});
+
 describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-0726-27-D)", () => {
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
   // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. 07.45 (D-23, D-36)
@@ -353,7 +446,10 @@ describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-
         BUILTIN_TOOLS.skillRead,
         BUILTIN_TOOLS.connectorFind,
         BUILTIN_TOOLS.profilePropose,
+        // 07.45-18 (D-23): the catalog find keeps its reserved slot on a full owner turn.
+        BUILTIN_TOOLS.skillFind,
       ]);
+      expect(team.turn.tools).not.toContain(BUILTIN_TOOLS.skillFind);
     } finally {
       await s.su.query("delete from app.mcp_servers where id = $1", [bulkId]);
     }
