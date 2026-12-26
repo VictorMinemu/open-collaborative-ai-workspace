@@ -151,6 +151,7 @@ import {
   skillCardShownState,
 } from "./skill-draft-card";
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
+import { SkillSuggestionCard, skillSuggestionPillOf } from "./skill-suggestion-body";
 import { isActiveTask, TaskCard } from "./task-card";
 import {
   WorkCardNotice,
@@ -2401,6 +2402,9 @@ function OrdinaryAgentCard({
   // 07.41-08 (D-03, R-03): the connect card with its per-viewer view renders as `ConnectCard` (its pill, kind word and
   // accessible name in the card's language); without the view the generic frame shows the stored summary.
   const connect = plain && card.kind === "connect" ? (card.connect ?? null) : null;
+  // 07.45-16 (D-25): the skill suggestion card with its per-viewer view renders as `SkillSuggestionCard`; without the
+  // view the generic frame shows the stored summary.
+  const skillSuggestion = plain && card.kind === "skill_suggestion" ? (card.skillSuggestion ?? null) : null;
   const connectOpen =
     connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
   const connectNow = useNow(connectOpen ? connect.expiresAt : null);
@@ -2448,7 +2452,9 @@ function OrdinaryAgentCard({
             ? connectorSetupPillOf(connectorSetup)
             : connect
               ? connectPillOf(connect, connectNow)
-              : null);
+              : skillSuggestion
+                ? skillSuggestionPillOf(skillSuggestion)
+                : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
@@ -2727,6 +2733,8 @@ function OrdinaryAgentCard({
           now={connectNow}
           compact={compactConnection || inlineSignIn}
         />
+      ) : skillSuggestion ? (
+        <SkillSuggestionCard messageId={messageId} view={skillSuggestion} />
       ) : hasActions || card.decision ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (

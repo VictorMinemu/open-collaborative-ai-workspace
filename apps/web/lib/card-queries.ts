@@ -20,6 +20,8 @@ import {
   type SavedList,
   type SessionArtifactItem,
   SessionArtifactList,
+  type SkillSuggestionActionRequest,
+  SkillSuggestionActionResponse,
   type ThreadList,
   ThreadResponse,
   WorkCardInvalidation,
@@ -279,6 +281,26 @@ export function refreshCard(qc: QueryClient, messageId: string): Promise<void> {
     })
     .then((fresh) => patchCachedCard(qc, messageId, (c) => mergeCard(c, fresh)))
     .catch(() => {});
+}
+
+/**
+ * Phase 07.45 (D-25, D-26): the asker's Install / Install pack / Not now on one `skill_suggestion` item. Not optimistic:
+ * the card's per-viewer view is read again after every act, refused or not, and the skills lists (`["skills"]`) are
+ * read again after an install.
+ */
+export function useSkillSuggestionAction(messageId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SkillSuggestionActionRequest) =>
+      api.post(`/api/v1/cards/${messageId}/skill-suggestion`, {
+        body,
+        schema: SkillSuggestionActionResponse,
+      }),
+    onSuccess: (res) => {
+      if (res.installedSkillIds.length > 0) void qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+    onSettled: () => refreshCard(qc, messageId),
+  });
 }
 
 /**
