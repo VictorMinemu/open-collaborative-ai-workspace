@@ -4426,8 +4426,9 @@ export class WorkSessionService implements DeviceSessionHandler {
 
   /**
    * ADR-0135: whether this start or prompt may use the device owner's own agent setup (their skills, plugins, hooks and
-   * MCP servers, some signed in as them): only when that person wrote it. Never a bot, and never a colleague who shares
-   * the session. Decided at send time from who owns the device now.
+   * MCP servers, some signed in as them): only when that person wrote it. Never a bot, never a colleague who shares the
+   * session, and never a bot's words under the owner's name: a prompt it proposed, or its edit of a waiting one, which
+   * they approved. Decided at send time from who owns the device now.
    */
   private async preparePersonalSetup(tx: Tx, cmd: DeviceCommandRow): Promise<boolean> {
     const sessionId = cmd.workSessionId;
@@ -4443,14 +4444,43 @@ export class WorkSessionService implements DeviceSessionHandler {
       .innerJoin(devices, eq(devices.id, workSessions.deviceId))
       .where(and(eq(workSessions.id, sessionId), eq(devices.id, cmd.deviceId)));
     if (!s) return false;
-    if (cmd.kind === "session.start") return s.startedByAgentId === null && s.createdBy === s.owner;
+    if (cmd.kind === "session.start") {
+      if (s.startedByAgentId !== null || s.createdBy !== s.owner) return false;
+      const [proposed] = await tx
+        .select({ id: workPrompts.id })
+        .from(workPrompts)
+        .where(and(eq(workPrompts.workSessionId, sessionId), isNotNull(workPrompts.proposedByAgentId)))
+        .limit(1);
+      return !proposed;
+    }
     const promptId = cmd.payload.promptId;
     if (typeof promptId !== "string" || !UUID_RE.test(promptId)) return false;
     const [p] = await tx
-      .select({ userId: workPrompts.authorUserId, agentId: workPrompts.authorAgentId })
+      .select({
+        userId: workPrompts.authorUserId,
+        agentId: workPrompts.authorAgentId,
+        proposedByAgentId: workPrompts.proposedByAgentId,
+        version: workPrompts.version,
+      })
       .from(workPrompts)
       .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
-    return !!p && p.agentId === null && p.userId === s.owner;
+    if (!p || p.agentId !== null || p.proposedByAgentId !== null || p.userId !== s.owner) return false;
+    if (p.version === 1) return true;
+    const [byBot] = await tx
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.organizationId, cmd.organizationId),
+          eq(auditEvents.sessionId, sessionId),
+          eq(auditEvents.resourceType, "work_prompt"),
+          eq(auditEvents.resourceId, promptId),
+          eq(auditEvents.action, "work_prompt.edited"),
+          sql`${auditEvents.metadata} ? 'proposedByAgentId'`,
+        ),
+      )
+      .limit(1);
+    return !byBot;
   }
 
   /** The author of the `prompt` command's prompt, read by its id within the session; null when there is none. */

@@ -161,7 +161,7 @@ beforeAll(async () => {
     sam,
     paired.token,
     { localId: "lp_billing", name: "billing-api" },
-    { steer: 1, controlTargets: 1 },
+    { steer: 1, controlTargets: 1, personalSetup: 1 },
   ));
   device.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
   await deviceBarrier(device);
@@ -349,6 +349,33 @@ it("edits, moves and cancels waiting prompts at the version it read", async () =
   expect(await control(tainted, { action: "edit_prompt", ...at(queue[0]), text: "x" })).toMatchObject({
     code: "tainted",
   });
+});
+
+it("a waiting prompt the bot rewrote runs without the owner's own agent setup (ADR-0135)", async () => {
+  const { id, promptId } = await running();
+  for (const body of ["one", "two"])
+    await ok(
+      sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+        body,
+        requestedMode: "queue",
+        operationId: crypto.randomUUID(),
+      }),
+    );
+  const [one] = (await read(id)).prompts.filter((p: Json) => p.status === "queued");
+  const at = { workSessionId: id, promptId: one.promptId, expectedVersion: one.version };
+  expect((await change({ action: "edit_prompt", ...at, text: "ONE" })).status).toBe("applied");
+  await finish(id, promptId);
+  const rewritten = await device.command("prompt", id);
+  expect(rewritten.payload).toMatchObject({ promptId: one.promptId, text: "ONE" });
+  expect(rewritten.payload).not.toHaveProperty("personalSetup");
+  device.ack(rewritten.id);
+  device.event(id, { type: "prompt.started", promptId: one.promptId });
+  await finish(id, one.promptId);
+  const own = await device.command("prompt", id);
+  expect(own.payload).toMatchObject({ text: "two", personalSetup: true });
+  device.ack(own.id);
+  device.event(id, { type: "prompt.started", promptId: own.payload.promptId as string });
+  await finish(id, own.payload.promptId as string);
 });
 
 it("changes settings without ever raising the permission mode", async () => {

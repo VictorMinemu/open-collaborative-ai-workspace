@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { joinNamingRules, SessionToolsGrant } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -12,6 +13,9 @@ import {
   pairDevice,
   shareDevice,
 } from "../../testing-workzone";
+import { createPermissionService } from "../organization";
+import type { WorkSessionService } from "./service";
+import { createWorkSession } from "./start";
 
 /**
  * Phase 07.13.1.1-03 Task 3 (D-07, D-08, PD-06, PD-10, PD-13): the naming rules reach the places they are used. The
@@ -303,6 +307,48 @@ describe("the owner's own agent setup (ADR-0135)", () => {
     expect(hers.payload.promptId).toBe(res.body!.id);
     expect(hers.payload).not.toHaveProperty("personalSetup");
     await finish(id, hers);
+  });
+
+  it("is not offered for text a bot proposed, even when the owner approved it", async () => {
+    const { core, deviceHub } = stack.built;
+    const { rows } = await su.query("select organization_id from app.devices where id = $1", [deviceId]);
+    const organizationId = rows[0].organization_id as string;
+    const botId = randomUUID();
+    await su.query(
+      `insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, status, scope, owner_user_id)
+       values ($1, $2, 'Pia''s helper', 'pias-helper', '', 'mock', 'mock', 'ready', 'personal', $3)`,
+      [botId, organizationId, piaId],
+    );
+    const svc = deviceHub.sessionHandler as WorkSessionService;
+    const deps = { core, perms: createPermissionService(core), svc, hub: deviceHub };
+    const res = await core.db.withTenant({ organizationId, userId: piaId }, (tx) =>
+      createWorkSession(
+        tx,
+        deps,
+        { userId: piaId, organizationId, clientKind: null },
+        { projectId: atlasRepo, deviceId, runtime: "claude-code", prompt: "Proposed by the bot" },
+        { proposedByAgentId: botId, approvalId: randomUUID() },
+      ),
+    );
+    if (!res.ok) throw new Error(JSON.stringify(res));
+    const id = res.session.id;
+    const started = (await device.command("session.start", id)) as Cmd;
+    expect(started.payload).not.toHaveProperty("personalSetup");
+    device.ack(started.id);
+    device.event(id, {
+      type: "session.started",
+      runtime: "claude-code",
+      runtimeSessionId: `rt-${id}`,
+      permissionMode: "default",
+    });
+    device.event(id, { type: "session.state", status: "idle" });
+    const proposed = (await device.command("prompt", id)) as Cmd;
+    expect(proposed.payload).not.toHaveProperty("personalSetup");
+    await finish(id, proposed);
+    // What Pia then writes herself is hers.
+    const own = await prompt(id);
+    expect(own.payload.personalSetup).toBe(true);
+    await finish(id, own);
   });
 });
 
