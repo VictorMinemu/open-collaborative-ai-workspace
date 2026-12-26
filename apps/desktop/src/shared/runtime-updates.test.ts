@@ -89,6 +89,12 @@ describe("runtimeUpdateLines (07.11, D-09)", () => {
     expect(line({ latestVersion: null, advisory: "unknown" })).toBe("Claude Code 2.1.307");
   });
 
+  it("a missing agent the device is installing says so (ADR-0134)", () => {
+    const missing = { installedVersion: null, reason: "not_installed" };
+    expect(line({ ...missing, state: "running" })).toBe("Claude Code · installing…");
+    expect(line({ ...missing, lastRun: { outcome: "failed" } })).toBe("Claude Code · install failed");
+  });
+
   it("an older daemon without runtimeUpdates, or no report at all, gives no lines", () => {
     expect(runtimeUpdateLines(report())).toEqual([]);
     expect(runtimeUpdateLines(null)).toEqual([]);

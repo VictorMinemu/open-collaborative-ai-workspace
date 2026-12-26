@@ -36,6 +36,12 @@ function statusSuffix(r: RuntimeUpdateStatus): string | null {
   return null;
 }
 
+/** ADR-0134: what the device is doing about an agent that is not there yet. */
+export function missingRuntimeText(r: Pick<RuntimeUpdateStatus, "state" | "lastRun"> | undefined): string {
+  if (r?.state && r.state !== "idle") return "Installing…";
+  return r?.lastRun?.outcome === "failed" ? "Install failed" : "Not installed";
+}
+
 /**
  * One status line per maintained runtime: "Claude Code 2.1.307 · up to date", "· 2.1.312 available", "· updating…",
  * "· waiting for an idle moment", "· update failed". Nothing for a daemon that does not report runtime updates
@@ -45,7 +51,7 @@ export function runtimeUpdateLines(report: DaemonStatusPayload | null): string[]
   const runtimes = report?.runtimeUpdates?.runtimes ?? [];
   return runtimes.map((r) => {
     const name = RUNTIME_NAMES[r.runtime] ?? r.runtime;
-    if (!r.installedVersion) return `${name} · not installed`;
+    if (!r.installedVersion) return `${name} · ${missingRuntimeText(r).toLowerCase()}`;
     const suffix = statusSuffix(r);
     return suffix ? `${name} ${r.installedVersion} · ${suffix}` : `${name} ${r.installedVersion}`;
   });
