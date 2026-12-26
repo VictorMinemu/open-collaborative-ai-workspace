@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Completed 07.45-04-PLAN.md
-last_updated: "2026-12-26T00:29:40.571Z"
-state_head: 7ec57ffddec38fbb928bfee0ea160e15e389d892
+stopped_at: Completed 07.45-05-PLAN.md
+last_updated: "2026-12-26T00:55:02.762Z"
+state_head: e34438f52f94fe83060f2493391ee722792e8c76
 progress:
   total_phases: 89
   completed_phases: 21
   total_plans: 1666
-  completed_plans: 1633
+  completed_plans: 1634
 last_activity: 2026-12-24
 current_phase: 29
 current_phase_name: Built-in skill packs
@@ -94,6 +94,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | Phase 07.45 P02 | 5 min | 2 tasks | 3 files |
 | Phase 07.45 P03 | 8min | 2 tasks | 9 files |
 | Phase 07.45 P04 | 13min | 2 tasks | 24 files |
+| Phase 07.45 P05 | 25min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -147,6 +148,7 @@ Recent decisions affecting current work:
 - [Phase 29]: 07.45-03: catalog sync compares the build hash with catalog_sha256 (never stable); sync restores only rows it archived; admin-archived rows are skipped
 - [Phase 29]: 07.45-03: sync takes version locks of changing rows (id order) before the row locks, so it never deadlocks with a rollback
 - [Phase 07.45]: 07.45-04: catalog skills answer owner/author null and scope ocw; acts share/publish/delete false; web shows OCW and hides every write entry point
+- [Phase 29]: 07.45-05: catalog skills refuse every content write with 409 skill_catalog_read_only (after the readable check, before the maintainer check); createSkillVersion is the central backstop; bot code appended to SKILL_REFUSAL_CODES
 
 ### Pending Todos
 
@@ -209,6 +211,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-26T00:29:35.698Z
-Stopped at: Completed 07.45-04-PLAN.md
+Last session: 2026-12-26T00:54:57.533Z
+Stopped at: Completed 07.45-05-PLAN.md
 Resume file: None

@@ -800,7 +800,7 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **SKP-02**: One migration: `skills.catalog_key` and `catalog_sha256`, owner NULL only for catalog rows, a per-organization unique catalog key, the scoped-name index limited to non-catalog rows, `skill_versions.origin` gains `catalog` with author NULL only there, owner-only `skill_suggestion_dismissals`, `message_cards_kind_check` gains `skill_suggestion`, the catalog-loses ranking and a cross-organization lister; the upgrade chain passes.
 - [x] **SKP-03**: The `skills.catalog_sync { organizationId }` job runs at API start and after setup: it creates rows, adds a version or returns to an earlier one when the build changes, archives removed skills, never unarchives an admin's archive, keeps the organization's own same-name skill, and writes one `skill.catalog_synced` audit only when something changed.
 - [x] **SKP-04**: Owner and author are NULL-safe everywhere; views show OCW as the publisher; the contracts are nullable.
-- [ ] **SKP-05**: Every content write to a catalog skill answers 409 `skill_catalog_read_only`; install, uninstall, pin, channel, Required, archive and restore keep working.
+- [x] **SKP-05**: Every content write to a catalog skill answers 409 `skill_catalog_read_only`; install, uninstall, pin, channel, Required, archive and restore keep working.
 - [ ] **SKP-06**: Catalog versions are trusted (no taint), listable, pinnable by any reader and valid rollback targets; reads still count and are recorded.
 - [ ] **SKP-07**: Catalog skills come after the person's and the company's own skills in each listing tier and lose to any non-catalog skill of the same name, Required included ("Hidden by", "Replaced by your company's skill").
 - [ ] **SKP-08**: Packs API: list and read packs (with search), install and uninstall a pack in one transaction within the 50-install cap with an exact Undo, and require a pack for the company or a unit within the 15-Required cap; `skill.pack_installed` / `skill.pack_uninstalled` audits.
@@ -1383,7 +1383,7 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKP-02 | Phase 07.45 | Complete | ADR-0128 |
 | SKP-03 | Phase 07.45 | Complete | ADR-0128 |
 | SKP-04 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-05 | Phase 07.45 | Pending | ADR-0128 |
+| SKP-05 | Phase 07.45 | Complete | ADR-0128 |
 | SKP-06 | Phase 07.45 | Pending | ADR-0128 |
 | SKP-07 | Phase 07.45 | Pending | ADR-0128 |
 | SKP-08 | Phase 07.45 | Pending | ADR-0128 |
