@@ -376,3 +376,92 @@ describe("organization B (T-07.45-08-04)", () => {
     for (const r of leoInstalls.rows) expect(r.organization_id).toBe(s.orgB);
   });
 });
+
+describe("Require for… a pack (D-19; T-07.45-08-01, -03)", () => {
+  const requirePack = (c: TestClient, target: Json, id = PACK) =>
+    req(c, "POST", `/skills/packs/${id}/require`, { target });
+  /** The mandatory rules on the pack's rows: `subject:subjectId` per skill id. */
+  const packRules = async () =>
+    (
+      await s.su.query(
+        `select id, skill_id, subject, subject_id from app.skill_installs
+          where mandatory and skill_id = any($1::uuid[]) order by created_at, id`,
+        [ids()],
+      )
+    ).rows as Json[];
+  const clearRules = () => s.su.query("delete from app.skill_installs where mandatory");
+  const fanouts = async (ruleIds: readonly string[]) =>
+    (
+      await s.su.query(
+        "select count(*)::int as n from pgboss.job where name = 'skill_required.fanout' and data->>'installId' = any($1::text[])",
+        [ruleIds],
+      )
+    ).rows[0]?.n as number;
+
+  it("Sam requires Everyday work for the company: one rule per pack skill, each audited and fanned out; again, the same rules", async () => {
+    await clearRules();
+    await markAudits();
+    const res = await ok(requirePack(s.sam, { kind: "org" }));
+    expect(res.packId).toBe(PACK);
+    expect(res.ruleIds).toHaveLength(pack.skills.length);
+    const rules = await packRules();
+    expect(rules.map((r) => r.skill_id)).toEqual(ids());
+    for (const r of rules) expect(r).toMatchObject({ subject: "org", subject_id: null });
+    expect(sorted(rules.map((r) => r.id as string))).toEqual(sorted(res.ruleIds));
+    const enforced = await audits("skill.enforced", s.samId);
+    expect(sorted(enforced.map((a) => a.metadata.skillId as string))).toEqual(sorted(ids()));
+    expect(await fanouts(res.ruleIds)).toBe(pack.skills.length);
+
+    // Every pack skill is Required for Ana now.
+    const d = await detail(s.ana);
+    for (const row of d.skills) expect(row.viewer.state).toBe("required");
+
+    const again = await ok(requirePack(s.sam, { kind: "org" }));
+    expect(again.ruleIds).toEqual(res.ruleIds);
+    expect(await packRules()).toHaveLength(pack.skills.length);
+    expect(await audits("skill.enforced", s.samId)).toHaveLength(pack.skills.length);
+  });
+
+  it("Lia (lead of Sales) requires it for Sales; for the company or Finance the resolver refuses and nothing is written", async () => {
+    await clearRules();
+    await fails(requirePack(s.lia, { kind: "org" }), 403);
+    await fails(requirePack(s.lia, { kind: "unit", unitId: s.finance }), 403);
+    expect(await packRules()).toEqual([]);
+
+    const res = await ok(requirePack(s.lia, { kind: "unit", unitId: s.sales }));
+    expect(res.ruleIds).toHaveLength(pack.skills.length);
+    for (const r of await packRules()) expect(r).toMatchObject({ subject: "unit", subject_id: s.sales });
+  });
+
+  it("Ana (member) may require it nowhere", async () => {
+    await clearRules();
+    await fails(requirePack(s.ana, { kind: "org" }), 403);
+    await fails(requirePack(s.ana, { kind: "unit", unitId: s.sales }), 403);
+    expect(await packRules()).toEqual([]);
+  });
+
+  it("when a covered person would pass 15 Required part-way, the whole call is refused and no rule of it remains", async () => {
+    await clearRules();
+    expect(pack.skills.length).toBeGreaterThan(2);
+    // Two places left: the pack's first two rules would fit, its third would not.
+    for (let i = 0; i < STORE_SKILL_LIMITS.mandatoryEffective - 2; i++) {
+      await seedSkill(s.su, {
+        org: s.orgA,
+        ownerUserId: s.samId,
+        scope: "org",
+        name: `packs-required-${i}`,
+        install: { subject: "org", subjectId: null, mandatory: true },
+      });
+    }
+    await markAudits();
+    await fails(requirePack(s.sam, { kind: "org" }), 409, "skill_mandatory_cap");
+    expect(await packRules()).toEqual([]);
+    expect(await audits("skill.enforced", s.samId)).toEqual([]);
+    await clearRules();
+  });
+
+  it("an unknown pack is the one 404, and a malformed target a 400", async () => {
+    await fails(requirePack(s.sam, { kind: "org" }, "no-such-pack"), 404, "skill_pack_not_found");
+    await fails(requirePack(s.sam, { kind: "user", userId: s.anaId }), 400);
+  });
+});
