@@ -134,6 +134,14 @@ export { handleSkillOfferFanout, handleSkillRequiredFanout } from "./share-jobs"
 export { registerSkillShareRoutes } from "./share-routes";
 export { createPersonalSkill, createSkillVersion, type SkillVersionInput } from "./store";
 export {
+  dismissedFor,
+  dismissSuggestion,
+  type SuggestionItemState,
+  type SuggestionRef,
+  type SuggestionStates,
+  suggestionStates,
+} from "./suggestions";
+export {
   resolveSkillForTurn,
   skillListingForTurn,
   type TurnSkillAudience,
