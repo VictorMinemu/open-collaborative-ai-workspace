@@ -698,6 +698,76 @@ export const SkillAccessView = z.strictObject({
 });
 export type SkillAccessView = z.infer<typeof SkillAccessView>;
 
+// ---------------------------------------------------------------- built-in packs (07.45-08; D-18, D-19, D-21)
+
+/**
+ * A built-in pack as the viewer sees it: its catalog facts (`packs.json`) and, in her organization, how many of its
+ * skills are there (active catalog rows she reads) and how many of those are in use for her (installed or Required).
+ */
+export const SkillPackView = z.strictObject({
+  id: SkillPackId,
+  title: z.string().min(1).max(120),
+  description: z.string().min(1).max(300),
+  roles: z.array(z.string().min(1).max(60)).max(20),
+  skillCount: Count,
+  installedCount: Count,
+});
+export type SkillPackView = z.infer<typeof SkillPackView>;
+
+/** `GET /skills/packs?q=`: `q` (≤ 100 characters) also matches packs and catalog skills (D-18). */
+export const SkillPackListQuery = z.strictObject({ q: z.string().max(100).optional() });
+export type SkillPackListQuery = z.infer<typeof SkillPackListQuery>;
+
+/** `GET /skills/packs`: the packs (in catalog order) and, with `q`, the matching catalog skills as standard rows. */
+export const SkillPackListResponse = z.strictObject({
+  packs: z.array(SkillPackView).max(100),
+  skills: z.array(SkillRowView).max(50),
+});
+export type SkillPackListResponse = z.infer<typeof SkillPackListResponse>;
+
+/**
+ * `GET /skills/packs/:packId`: the pack, its skills in pack order as standard rows, and where the viewer may require it
+ * (the shape of `SkillAccessView.enforceTargets`: the company, and the units where she holds `skill.enforce`).
+ */
+export const SkillPackDetailResponse = z.strictObject({
+  pack: SkillPackView,
+  skills: z.array(SkillRowView).max(STORE_SKILL_LIMITS.installs),
+  requireTargets: SkillAccessView.shape.enforceTargets,
+});
+export type SkillPackDetailResponse = z.infer<typeof SkillPackDetailResponse>;
+
+/** `POST /skills/packs/:packId/install`: what this call installed (the Undo's ids) and what an own skill replaces. */
+export const InstallSkillPackResponse = z.strictObject({
+  packId: SkillPackId,
+  installedSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  replacedSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type InstallSkillPackResponse = z.infer<typeof InstallSkillPackResponse>;
+
+/** `DELETE /skills/packs/:packId/install`: with `skillIds`, exactly those (Undo); without, every own install of the pack. */
+export const UninstallSkillPackRequest = z.strictObject({
+  skillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs).optional(),
+});
+export type UninstallSkillPackRequest = z.infer<typeof UninstallSkillPackRequest>;
+
+/** What the uninstall removed, and the pack skills a rule keeps Required for the viewer. */
+export const UninstallSkillPackResponse = z.strictObject({
+  uninstalledSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  keptRequiredSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type UninstallSkillPackResponse = z.infer<typeof UninstallSkillPackResponse>;
+
+/** `POST /skills/packs/:packId/require` (D-19): one Required rule per pack skill on the company or a unit. */
+export const RequireSkillPackRequest = z.strictObject({ target: SkillRuleTarget });
+export type RequireSkillPackRequest = z.infer<typeof RequireSkillPackRequest>;
+
+/** The pack's rules on that target, in pack order (an existing rule is answered as it is). */
+export const RequireSkillPackResponse = z.strictObject({
+  packId: SkillPackId,
+  ruleIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type RequireSkillPackResponse = z.infer<typeof RequireSkillPackResponse>;
+
 // ---------------------------------------------------------------- publish and review (R10)
 
 /** Where a personal skill is published (D-26). */
@@ -859,6 +929,8 @@ export const SKILL_HTTP_REFUSAL_CODES = [
   "compact_not_allowed",
   /** Phase 07.45 (D-14): a content write on a built-in OCW skill. */
   "skill_catalog_read_only",
+  /** Phase 07.45-08 (D-18): an unknown pack id, or a pack with no skill in this organization. */
+  "skill_pack_not_found",
 ] as const;
 export const SkillHttpRefusalCode = z.enum(SKILL_HTTP_REFUSAL_CODES);
 export type SkillHttpRefusalCode = z.infer<typeof SkillHttpRefusalCode>;

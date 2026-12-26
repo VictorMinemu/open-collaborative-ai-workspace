@@ -429,6 +429,7 @@ export const SKILL_STORE_REFUSAL_CODES_LOCAL = [
   "compact_busy",
   "compact_not_allowed",
   "skill_catalog_read_only",
+  "skill_pack_not_found",
 ] as const;
 export type SkillStoreRefusalCode = (typeof SKILL_STORE_REFUSAL_CODES_LOCAL)[number];
 
@@ -472,6 +473,7 @@ export const STORE_REFUSAL_SENTENCES: Readonly<Record<SkillStoreRefusalCode, str
   compact_not_allowed: "Only people who can message {agent} here can do this.",
   skill_catalog_read_only:
     "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+  skill_pack_not_found: "This pack is not available.",
 };
 
 /** The sentences when a value is not known (no placeholder is ever shown). */

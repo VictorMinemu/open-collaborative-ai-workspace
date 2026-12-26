@@ -161,6 +161,13 @@ describe("scopeWords, stateOf, channelWords, bumpVersion, sortRows, matchesSkill
   });
 });
 
+describe("07.45-08: an unavailable pack", () => {
+  it("skill_pack_not_found reads a plain sentence", () => {
+    expect(STORE_REFUSAL_SENTENCES.skill_pack_not_found).toBe("This pack is not available.");
+    expect(refusalText("skill_pack_not_found")).toBe("This pack is not available.");
+  });
+});
+
 describe("findingSentence covers every code of § 3.4 and refusalText every import code", () => {
   it("every finding code has a sentence; the UI-SPEC closed sentences are used where they exist", () => {
     expect(SKILL_FINDING_CODES_LOCAL).toHaveLength(20);
