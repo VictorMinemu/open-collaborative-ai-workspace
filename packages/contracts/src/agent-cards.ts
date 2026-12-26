@@ -23,7 +23,8 @@ import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
 import { WorkProjectCardView, WorkProjectUpdateCardView } from "./project-tools";
 import { QuestionView } from "./questions";
-import { SkillDraftCardView } from "./skill-store";
+import { SkillDraftCardView, SkillPackId } from "./skill-store";
+import { SKILL_FIND_LIMITS, STORE_SKILL_LIMITS } from "./skills";
 import { ToolCallAccountFact } from "./tool-approvals";
 import { WorkZoneStartBlock } from "./work-zone-proposals";
 
@@ -84,6 +85,9 @@ export const AgentCardKind = z.enum([
   // Phase 07.41 (D-03, ADR-0115 §2): the platform-owned connect card (`ocw_connect` / `ocw_connections`), one kind for
   // its five widgets; agents never post it.
   "connect",
+  // Phase 07.45 (D-25): the platform-owned skill suggestion card (`ocw_skill_find`): at most three catalog skills or
+  // packs the asker may install or put aside; agents never post it.
+  "skill_suggestion",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -427,6 +431,71 @@ export const AgentCardConnectorSetup = z.strictObject({
 });
 export type AgentCardConnectorSetup = z.infer<typeof AgentCardConnectorSetup>;
 
+/** 07.45 (D-25): one suggestion's live state for its reader. */
+export const SKILL_SUGGESTION_STATES = ["installable", "installed", "dismissed", "gone"] as const;
+export type SkillSuggestionState = (typeof SKILL_SUGGESTION_STATES)[number];
+
+/** 07.45 (D-25): an item's stable key on its card: `s:<skill id>` or `p:<pack id>`. */
+export const SkillSuggestionItemKey = z.union([
+  z.string().regex(/^s:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+  z.string().regex(/^p:[a-z0-9][a-z0-9-]{0,63}$/),
+]);
+export type SkillSuggestionItemKey = z.infer<typeof SkillSuggestionItemKey>;
+
+const SkillSuggestionItemBase = {
+  title: z.string().min(1).max(STORE_SKILL_LIMITS.titleMax),
+  description: z.string().max(STORE_SKILL_LIMITS.descriptionMax),
+  /** The agent's one line (D-32), shown as plain text. */
+  reason: z.string().max(SKILL_FIND_LIMITS.reasonChars),
+  state: z.enum(SKILL_SUGGESTION_STATES),
+};
+
+/**
+ * 07.45 (D-25): the `skill_suggestion` card as its reader sees it, composed per viewer by the API (the 07.26 card view
+ * registry), never by an agent: each item's live state for this reader (installed when in her effective set, dismissed
+ * when she put it aside, gone when archived or unreadable, else installable) and whether she is the asker, the only
+ * person who may act on it.
+ */
+export const AgentCardSkillSuggestion = z.strictObject({
+  askerId: Id,
+  items: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({
+          itemKey: z.string().regex(/^s:/).pipe(SkillSuggestionItemKey),
+          kind: z.literal("skill"),
+          ...SkillSuggestionItemBase,
+          skillId: Id,
+        }),
+        z.strictObject({
+          itemKey: z.string().regex(/^p:/).pipe(SkillSuggestionItemKey),
+          kind: z.literal("pack"),
+          ...SkillSuggestionItemBase,
+          packId: SkillPackId,
+          skillCount: z.number().int().nonnegative(),
+        }),
+      ]),
+    )
+    .max(SKILL_FIND_LIMITS.cardItems),
+  viewerIsAsker: z.boolean(),
+});
+export type AgentCardSkillSuggestion = z.infer<typeof AgentCardSkillSuggestion>;
+
+/** 07.45 (D-25): `POST /api/v1/cards/:messageId/skill-suggestion`'s body: the item and the act, nothing else. */
+export const SkillSuggestionActionRequest = z.strictObject({
+  itemKey: SkillSuggestionItemKey,
+  action: z.enum(["install", "dismiss"]),
+});
+export type SkillSuggestionActionRequest = z.infer<typeof SkillSuggestionActionRequest>;
+
+/** The decision's answer: the item's state now and, for an install, the skill ids it installed. */
+export const SkillSuggestionActionResponse = z.strictObject({
+  itemKey: SkillSuggestionItemKey,
+  state: z.enum(SKILL_SUGGESTION_STATES),
+  installedSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+});
+export type SkillSuggestionActionResponse = z.infer<typeof SkillSuggestionActionResponse>;
+
 /** These references only come from GET /cards/:id. A changed release requires
  * a deliberate inspection before the viewer can open its replacement. */
 export const MiniAppDraftCardView = z.strictObject({ appId: Id, versionId: Id });
@@ -534,6 +603,11 @@ const CardShape = z.object({
    */
   connect: ConnectCardView.nullable().optional(),
   /**
+   * Phase 07.45 (D-25): the `skill_suggestion` card's view, composed per viewer by the API (the 07.26 card view
+   * registry), never by an agent; absent on every other card.
+   */
+  skillSuggestion: AgentCardSkillSuggestion.nullable().optional(),
+  /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
    */
@@ -580,6 +654,8 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "mini_app",
   // 07.41 (D-03): the connect card.
   "connect",
+  // 07.45 (D-25): the skill suggestion card.
+  "skill_suggestion",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = CardShape.pick({

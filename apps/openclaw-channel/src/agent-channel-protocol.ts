@@ -4625,6 +4625,8 @@ export const AGENT_CARD_KINDS = [
   "mini_app",
   // 07.41 (D-03): the connect card (`ocw_connect` / `ocw_connections`), platform-owned.
   "connect",
+  // 07.45 (D-25): the skill suggestion card (`ocw_skill_find`), platform-owned.
+  "skill_suggestion",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",

@@ -682,6 +682,8 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "mini_app",
         // Phase 07.41 (D-03): the connect card, one kind for its five widgets.
         "connect",
+        // Phase 07.45 (D-25, D-36): the skill suggestion card.
+        "skill_suggestion",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */

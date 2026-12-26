@@ -5357,9 +5357,9 @@ export const messageCards = appSchema.table(
         // Phase 07.41 (D-03): the platform-owned connect card (`ocw_connect` / `ocw_connections`), one kind for its
         // five widgets; its state lives in `connect_requests`.
         "connect",
-        // Phase 07.45 (D-25, D-36): the DB check below already admits `skill_suggestion` (the platform-owned skill
-        // suggestion card); the TypeScript kind joins this list together with contracts `AgentCardKind` in the plan
-        // that posts the card, so no card path sees a kind the contracts do not know yet.
+        // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card (`ocw_skill_find`); the DB check below
+        // admits it since the 07.45 migration.
+        "skill_suggestion",
       ],
     }).notNull(),
     title: text("title").notNull(),

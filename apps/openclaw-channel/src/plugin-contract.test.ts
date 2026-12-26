@@ -5062,9 +5062,10 @@ describe("07.17.1.1.2 tasks", () => {
     // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
-    // 07.41 (D-03): the connect card is platform-owned and last.
-    expect(m.AGENT_CARD_KINDS.at(-1)).toBe("connect");
+    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it, last.
+    expect(m.AGENT_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7370,14 +7371,15 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail.
-    expect(m.AGENT_CARD_KINDS.slice(-6)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it.
+    expect(m.AGENT_CARD_KINDS.slice(-7)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
       "mini_app_draft",
       "mini_app",
       "connect",
+      "skill_suggestion",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {

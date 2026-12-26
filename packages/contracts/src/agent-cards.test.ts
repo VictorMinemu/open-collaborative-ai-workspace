@@ -7,6 +7,7 @@ import {
   AgentCardKind,
   AgentCardPatch,
   AgentCardProfileView,
+  AgentCardSkillSuggestion,
   CONNECTOR_OFFER_STATES,
   ConnectorOfferCandidate,
   PLATFORM_OWNED_CARD_KINDS,
@@ -68,6 +69,8 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "mini_app",
     // 07.41 (D-03): the connect card (five widgets in one kind) joins at the end.
     "connect",
+    // 07.45 (D-25): the skill suggestion card joins after it.
+    "skill_suggestion",
   ];
   const POSTABLE = [
     "work_zone",
@@ -130,10 +133,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
   });
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
-    // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect at the end.
-    expect(AgentCardKind.options.slice(-9, -6)).toEqual(["profile", "connector_offer", "connector_setup"]);
-    expect(AgentCardKind.options.at(-1)).toBe("connect");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-1)).toBe("connect");
+    // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect, 07.45 skill_suggestion after it.
+    expect(AgentCardKind.options.slice(-10, -7)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.slice(-2)).toEqual(["connect", "skill_suggestion"]);
+    expect(PLATFORM_OWNED_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -291,10 +294,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    // 07.41 appended connect after it, so skill_draft is sixth from the end.
-    expect(AgentCardKind.options.at(-6)).toBe("skill_draft");
+    // 07.41 appended connect after it and 07.45 skill_suggestion, so skill_draft is seventh from the end.
+    expect(AgentCardKind.options.at(-7)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-6)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-7)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
@@ -402,5 +405,84 @@ describe("07.41 connect card (D-03)", () => {
       false,
     );
     expect(AgentCardInput.parse({ ...input, connect: reader })).not.toHaveProperty("connect");
+  });
+});
+
+describe("07.45 skill suggestion card (D-25)", () => {
+  const SKILL = "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6d";
+  const ASKER = "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6e";
+  const AT = "2026-12-25T10:00:00.000Z";
+  const skillItem = {
+    itemKey: `s:${SKILL}`,
+    kind: "skill",
+    title: "Press release",
+    description: "Write a press release.",
+    reason: "You asked for a launch announcement.",
+    state: "installable",
+    skillId: SKILL,
+  };
+  const packItem = {
+    itemKey: "p:everyday-work",
+    kind: "pack",
+    title: "Everyday work",
+    description: "Meetings, email and planning.",
+    reason: "Useful for everyone.",
+    state: "installed",
+    packId: "everyday-work",
+    skillCount: 6,
+  };
+  const view = { askerId: ASKER, items: [skillItem, packItem], viewerIsAsker: true };
+  const card = {
+    kind: "skill_suggestion",
+    title: "Skills for this",
+    fields: [],
+    status: "info",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: AT,
+    platformOwned: true,
+  };
+
+  it("is platform-owned and last: an agent can never post it", () => {
+    expect(AgentCardKind.options.at(-1)).toBe("skill_suggestion");
+    expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_suggestion");
+    expect(AgentCardInput.safeParse({ ...input, kind: "skill_suggestion" }).success).toBe(false);
+  });
+
+  it("parses a view of at most three skill or pack items with the four live states", () => {
+    expect(AgentCardSkillSuggestion.parse(view)).toEqual(view);
+    for (const state of ["installable", "installed", "dismissed", "gone"]) {
+      expect(AgentCardSkillSuggestion.safeParse({ ...view, items: [{ ...skillItem, state }] }).success, state).toBe(
+        true,
+      );
+    }
+    expect(AgentCardSkillSuggestion.parse({ ...view, items: [] }).items).toEqual([]);
+    expect(
+      AgentCardSkillSuggestion.safeParse({ ...view, items: [skillItem, packItem, skillItem, packItem] }).success,
+    ).toBe(false);
+  });
+
+  it("refuses an unknown state or kind, a bad item key, a long reason and any extra key", () => {
+    for (const bad of [
+      { ...skillItem, state: "pending" },
+      { ...skillItem, kind: "agent" },
+      { ...skillItem, itemKey: "x:1" },
+      { ...skillItem, itemKey: `s:${SKILL}`, kind: "pack" },
+      { ...packItem, itemKey: "p:Not A Pack" },
+      { ...skillItem, reason: "r".repeat(161) },
+      { ...skillItem, query: "the model's query" },
+    ]) {
+      expect(AgentCardSkillSuggestion.safeParse({ ...view, items: [bad] }).success, JSON.stringify(bad)).toBe(
+        false,
+      );
+    }
+    expect(AgentCardSkillSuggestion.safeParse({ ...view, extra: true }).success).toBe(false);
+  });
+
+  it("carries the view only on AgentCard, never on the agent's input", () => {
+    expect(AgentCard.parse({ ...card, skillSuggestion: view }).skillSuggestion).toEqual(view);
+    expect(AgentCard.parse({ ...card, skillSuggestion: null }).skillSuggestion).toBeNull();
+    expect(AgentCardInput.parse({ ...input, skillSuggestion: view })).not.toHaveProperty("skillSuggestion");
   });
 });

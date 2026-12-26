@@ -196,6 +196,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   mini_app: { label: "Mini app", icon: LayoutGrid },
   // Phase 07.41 (D-03): the platform-owned connect card (body: `ConnectCard`, 07.41-08).
   connect: { label: "Connection", icon: Plug },
+  // Phase 07.45 (D-25): the platform-owned skill suggestion card (body: `SkillSuggestionBody`, 07.45-16).
+  skill_suggestion: { label: "Skills", icon: Puzzle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
