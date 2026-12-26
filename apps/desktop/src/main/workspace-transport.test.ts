@@ -4748,6 +4748,24 @@ describe("installed sign-in across restarts (ADR-0133)", () => {
     transport.close();
   });
 
+  it("never saves while the main window is no longer live, as during an unpair", async () => {
+    const persist = persistence(null);
+    const { setup, event, send, readCookie } = fixture();
+    let alive = true;
+    const transport = createWorkspaceTransport({ ...setup, persist, live: () => alive });
+    send.mockImplementation(async () => Response.json(profile));
+    readCookie.mockImplementation(async () => {
+      // The reset starts after /me answered and before the cookie read settles.
+      alive = false;
+      return [persistent];
+    });
+    expect((await transport.request(event as unknown as IpcMainInvokeEvent, me)).status).toBe(200);
+    await settle();
+    expect(readCookie).toHaveBeenCalled();
+    expect(persist.save).not.toHaveBeenCalled();
+    transport.close();
+  });
+
   it.each([
     ["a session-only cookie", cookie()],
     ["a cookie that fails the strict checks", cookie({ expirationDate: expires / 1000, hostOnly: false })],

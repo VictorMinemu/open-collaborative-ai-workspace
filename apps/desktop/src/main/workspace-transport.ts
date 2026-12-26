@@ -1579,7 +1579,9 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     const cookie = await readSessionCookie(lease.session, api, "/api/v1/me");
     // A session-only cookie means the member did not ask to be remembered.
     if (!cookie || cookie.expirationDate === undefined) return;
-    if (current !== lease || !lease.viewer || closed || epoch !== version) return;
+    // A window that is no longer live (an unpair or a server change in progress) never writes the sign-in back.
+    if (current !== lease || !lease.viewer || closed || epoch !== version || !(options.live?.() ?? true))
+      return;
     const expires = Math.floor(cookie.expirationDate * 1000);
     const key = digest(`${cookie.value}\n${expires}`);
     if (key === savedDigest) return;

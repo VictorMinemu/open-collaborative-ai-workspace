@@ -28,7 +28,9 @@ after each update or restart.
   is re-saved only when its value or expiry changes.
 - The stored cookie is deleted on sign-out (before the request is sent), a `/me` 401 of a jar that tried it, a
   primary-operation 401, a viewer change, a new sign-in or join attempt, unpair and a server change. Quitting,
-  navigating and closing a window never delete it.
+  navigating and closing a window never delete it. A window that is no longer live (an unpair or a server change in
+  progress) never saves it back. Unpair is a device action, not a sign-out: a main window that stays signed in after
+  it may save its sign-in again on its next `/me`; signing out is how a member forgets it.
 - Detached chat, file and quick windows, the login and offline windows and every attachment transport never restore,
   save or delete it. The `WorkspaceWindow` type offers the store only to the main role.
 - A late restore or save is fenced by the current lease and a forget epoch. A restore that lands in a retired jar is
@@ -48,5 +50,8 @@ after each update or restart.
   member sees the sign-in page. A stolen profile on an unlocked machine with keyring access can replay the session
   until it expires or the member signs out. That is the same exposure as a browser profile, bounded by the 7-day
   server session.
-- Proof: `apps/desktop/e2e/workspace-relaunch.e2e.ts` signs in on a packaged build, relaunches the same profile
-  signed in with empty renderer and default-session jars, signs out, and relaunches to the sign-in page.
+- Proof: the unit tests of `workspace-session-store.ts` and `workspace-transport.ts`.
+  `apps/desktop/e2e/workspace-relaunch.e2e.ts` signs in on a packaged build, relaunches the same profile signed in
+  with empty renderer and default-session jars, signs out, and relaunches to the sign-in page. It has not passed yet:
+  on 2026-12-26 every packaged spec, including the unchanged `workspace-auth.e2e.ts`, timed out in `electron.launch`
+  on a release package whose `EnableNodeCliInspectArguments` fuse is disabled. Playwright needs that inspector.
