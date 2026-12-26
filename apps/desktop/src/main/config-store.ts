@@ -41,6 +41,14 @@ export interface TokenCipher {
   decrypt(cipher: Buffer): string;
 }
 
+/** Linux safeStorage backends backed by a real keyring. `basic_text` is weak; any other backend is unavailable. */
+export const STRONG_LINUX_KEYRINGS: readonly string[] = [
+  "gnome_libsecret",
+  "kwallet",
+  "kwallet5",
+  "kwallet6",
+];
+
 const Intent = z.enum(["new", "upgrade", "replace_lost_key"]);
 const Pairing = z.strictObject({
   apiUrl: DesktopOrigin,
@@ -244,10 +252,7 @@ export class ConfigStore {
         if (signed) throw new ProtectedFailure("weak");
         return true;
       }
-      if (
-        this.cipher.backend &&
-        !["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(backend ?? "")
-      )
+      if (this.cipher.backend && !STRONG_LINUX_KEYRINGS.includes(backend ?? ""))
         throw new ProtectedFailure("unavailable");
     } catch (error) {
       throw error instanceof ProtectedFailure ? error : new ProtectedFailure("unavailable");
