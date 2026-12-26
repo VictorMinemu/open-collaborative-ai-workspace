@@ -1286,6 +1286,42 @@ describe("RuntimeMaintenance: a missing CLI is installed (ADR-0134)", () => {
     expect(claudeStatus(h).installedVersion).toBe("2.1.300");
   });
 
+  it("while a retried install runs, the device does not keep checking", async () => {
+    let attempts = 0;
+    let finish: () => void = () => undefined;
+    const { h } = missingHarness({
+      install: async () => {
+        if (++attempts > 1) await new Promise<void>((r) => (finish = r));
+        return FAILED;
+      },
+    });
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", RUNTIME_COMPATIBILITY_MANIFEST);
+    await flush();
+    await h.advance(INSTALL_RETRY_MS + 1_000);
+    expect(attempts).toBe(2);
+    expect(claudeStatus(h).state).toBe("running");
+    const asked = h.registryCalls.length;
+    await h.advance(2 * INSTALL_RETRY_MS);
+    expect(h.registryCalls).toHaveLength(asked);
+    // It ends: the next attempt is due after the longer wait, and no sooner.
+    finish();
+    await h.advance(2 * INSTALL_RETRY_MS - 5_000);
+    expect(attempts).toBe(2);
+    await h.advance(10_000);
+    expect(attempts).toBe(3);
+  });
+
+  it("a version marked broken is not asked about every few minutes", async () => {
+    const { h } = missingHarness();
+    h.m.start({ paired: true });
+    h.m.setOrgPolicy("automatic", BROKEN_2_1_300);
+    await flush();
+    const asked = h.registryCalls.length;
+    await h.advance(CHECK_EVERY_MS - 60_000);
+    expect(h.registryCalls).toHaveLength(asked);
+  });
+
   it("without network at the first start, the install does not wait for the next six-hour check", async () => {
     const { h, installs } = missingHarness();
     h.state.latest = null;
