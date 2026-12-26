@@ -65,9 +65,9 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    Audit `skill.pack_installed`, `skill.pack_uninstalled`, only when something changed.
 8. **`ocw_skill_find` and the `skill_suggestion` card.** The tool (`query` ≤ 200, optional `roleHint`, optional
    `reason` ≤ 160) is offered only on a personal agent's private owner turns (DM, agent chat, interview) whose human
-   holds `skill.use`, never on team bots; it takes one place in the built-in reserve (`TURN_PLATFORM_RESERVE` 65,
-   catalog tools 63). The API decides it in `agent-channel/skill-find.ts` as the turn's human: lexical ranking, no model
-   call, over catalog skills the person reads, does not have, has not dismissed and that are listable; at most five
+   holds `skill.use`, never on team bots; it takes one place in the built-in reserve (`TURN_PLATFORM_RESERVE`
+   + 1, so one fewer catalog tool). The API decides it in `agent-channel/skill-find.ts` as the turn's human:
+   lexical ranking, no model call, over catalog skills the person reads, does not have, has not dismissed and that are listable; at most five
    results, 3 calls a turn, 1 card a turn, 10 cards a day. The platform posts at most one `skill_suggestion` card (at
    most 3 items, a skill or a pack, with the agent's reason as untrusted text). Only the asker decides an item through
    `POST /cards/:messageId/skill-suggestion` (the install paths above, or Not now, which is remembered in
