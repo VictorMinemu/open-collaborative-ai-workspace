@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "57ca7726-8408-4f5f-a5d5-cbc6a14cecca",
+  "id": "f866507a-ed75-4c1a-a769-2d9889b28e08",
   "prevIds": [
-    "86aa6fd4-3417-4473-969f-ef20c8b23ff5"
+    "63ef97cc-cc15-4f87-bf09-4ebd90e3731b"
   ],
   "ddl": [
     {
@@ -11712,6 +11712,19 @@
       "table": "automation_conversations"
     },
     {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "management",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,
@@ -21574,6 +21587,19 @@
       "generated": null,
       "identity": null,
       "name": "project_clone_supported",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "devices"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "project_folders_supported",
       "entityType": "columns",
       "schema": "app",
       "table": "devices"
@@ -60151,6 +60177,19 @@
       "generated": null,
       "identity": null,
       "name": "work_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_zone_proposals"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "change",
       "entityType": "columns",
       "schema": "app",
       "table": "work_zone_proposals"
@@ -121656,7 +121695,7 @@
       "table": "work_project_creations"
     },
     {
-      "value": "\"source\" in ('empty','clone')",
+      "value": "\"source\" in ('empty','clone','folder')",
       "name": "work_project_creations_source_ck",
       "entityType": "checks",
       "schema": "app",
