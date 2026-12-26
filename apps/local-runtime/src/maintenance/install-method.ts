@@ -5,8 +5,11 @@
 // No host path leaves the device (AGENTS principle 7): `binPath`, `realPath`, `installRoot`, `codexHome`, `prefix`
 // and `managerPath` are absolute and device-only; `display` comes from path-free templates and `location` is
 // `~`-relative or null. `publicInstallFields` is the only view that may leave the device.
+//
+// ADR-0134: a CLI that is not there at all can be installed by the device (`canInstall`); the vendors' own installers
+// put it exactly where the `native` and `codex_standalone` rows find it, so it is then updated like any other.
 
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, join, relative, sep } from "node:path";
 import {
   DisplayCommand,
@@ -117,12 +120,17 @@ export interface ResolveOptions {
   platform?: NodeJS.Platform;
   /** Root-owned trees a system package installs into (tests pass a temp directory). */
   systemDirs?: readonly string[];
+  /**
+   * ADR-0134: this caller can install a missing CLI, so `not_installed` may say `canUpdate`, with the root the vendor's
+   * installer will write. Default false: a missing CLI is only reported.
+   */
+  canInstall?: boolean;
+  arch?: string;
   /** The OS package manager; default detected from `/usr/bin/apt-get`, `/usr/bin/dnf`, `/sbin/apk`. */
   systemPackageManager?: SystemPackageManager | null;
 }
 
 export const NOTE_MANUAL = "Update it with the tool that installed it";
-export const NOTE_SDK_BUNDLED = "Updates with the OCW runtime";
 export const NOTE_NEEDS_ADMIN = "Needs an administrator: this install is not writable by the device's user";
 export const NOTE_DISABLED = "Updates are turned off for Claude Code on this device (DISABLE_UPDATES)";
 export const NOTE_NOT_INSTALLED = "Not installed";
@@ -142,6 +150,17 @@ function writable(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether `p`, or the nearest directory above it that exists, can be written: what a first install needs. */
+function creatable(p: string): boolean {
+  let dir = p;
+  while (!existsSync(dir)) {
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+  return writable(dir);
 }
 
 function executable(p: string): boolean {
@@ -240,7 +259,8 @@ function matchInstall(runtime: RuntimeId, binPath: string, realPath: string, ctx
   const paths = `${binPath}\n${realPath}`;
 
   if (runtime === "claude-code") {
-    const native = /^(.*)\/\.local\/share\/claude\/versions\/[^/]+$/.exec(realPath);
+    // `versions/<v>`, or on macOS the app bundle it links to: `versions/bundles/<v>@…/claude.app/Contents/MacOS/claude`.
+    const native = /^(.*)\/\.local\/share\/claude\/versions\/(?:[^/]+|bundles\/[^/]+\/.+)$/.exec(realPath);
     if (native) {
       const root = join(native[1] ?? "", ".local", "share", "claude");
       return {
@@ -353,6 +373,88 @@ function matchInstall(runtime: RuntimeId, binPath: string, realPath: string, ctx
 }
 
 /**
+ * Windows: the official installs only. Claude Code's launcher is a copy in `%USERPROFILE%\\.local\\bin` (its versions
+ * live beside it, as elsewhere); Codex's visible folder is a junction into its standalone tree. Null: anything else.
+ */
+function matchWindows(
+  runtime: RuntimeId,
+  binPath: string,
+  realPath: string,
+  homes: readonly string[],
+): Match | null {
+  const slashed = (p: string) => p.replaceAll("\\", "/").toLowerCase();
+  if (runtime === "claude-code") {
+    for (const home of homes) {
+      const root = join(home, ".local", "share", "claude");
+      if (slashed(dirname(realPath)) !== slashed(join(home, ".local", "bin"))) continue;
+      if (!existsSync(join(root, "versions"))) continue;
+      return {
+        method: "native",
+        installRoot: root,
+        writes: [root, dirname(realPath)],
+        template: "claude update",
+        updatable: true,
+      };
+    }
+    return null;
+  }
+  const at = slashed(realPath).indexOf("/packages/standalone/releases/");
+  if (at < 0) return null;
+  const codexHome = realPath.slice(0, at);
+  const root = join(codexHome, "packages", "standalone");
+  return {
+    method: "codex_standalone",
+    installRoot: root,
+    writes: [root, dirname(binPath)],
+    template: "codex update",
+    updatable: true,
+    codexHome,
+  };
+}
+
+/** Where the vendors publish an installer for (ADR-0134). */
+const INSTALLABLE_PLATFORMS: ReadonlySet<string> = new Set(["darwin", "linux", "win32"]);
+const INSTALLABLE_ARCHS: ReadonlySet<string> = new Set(["x64", "arm64"]);
+
+/** What the vendor's installer writes for `runtime` when it is not there yet; the lock key of a first install. */
+function firstInstallRoot(runtime: RuntimeId, home: string, env: NodeJS.ProcessEnv): string {
+  return runtime === "claude-code"
+    ? join(home, ".local", "share", "claude")
+    : join(env.CODEX_HOME?.trim() || join(home, ".codex"), "packages", "standalone");
+}
+
+/** ADR-0134: a CLI that is not on this device, and whether the device may install it. */
+function resolveMissing(
+  runtime: RuntimeId,
+  opts: ResolveOptions,
+): Partial<InstallResolution> & Pick<InstallResolution, "method"> {
+  const missing = { method: "not_installed", reason: "not_installed", note: NOTE_NOT_INSTALLED } as const;
+  const { home, env } = opts;
+  if (
+    !opts.canInstall ||
+    // The owner pinned a path: an install elsewhere would not be the one the runtime uses.
+    opts.configuredPath ||
+    !INSTALLABLE_PLATFORMS.has(opts.platform ?? process.platform) ||
+    !INSTALLABLE_ARCHS.has(opts.arch ?? process.arch)
+  ) {
+    return missing;
+  }
+  if (runtime === "claude-code" && claudeUpdatesDisabled(env, home)) {
+    return { ...missing, reason: "updates_disabled", note: NOTE_DISABLED };
+  }
+  const installRoot = firstInstallRoot(runtime, home, env);
+  if (![installRoot, join(home, ".local", "bin")].every(creatable)) {
+    return { ...missing, reason: "needs_admin", note: NOTE_NEEDS_ADMIN };
+  }
+  return { ...missing, installRoot, canUpdate: true };
+}
+
+/** ADR-0134: nothing is installed, and this device can put it there. */
+export function isInstallable(r: InstallResolution | null): r is InstallResolution {
+  return r?.method === "not_installed" && r.canUpdate;
+}
+
+/**
  * How `runtime` is installed on this device (D-01, PD-09): the binary (configured path or a fresh PATH lookup) →
  * realpath → the first matching row of the fixed table → writability (`needs_admin`, D-08) → `DISABLE_UPDATES` →
  * the path-free display command.
@@ -384,25 +486,27 @@ export function resolveInstall(runtime: RuntimeId, opts: ResolveOptions): Instal
   const binPath = opts.configuredPath ?? which(RUNTIME_BINARIES[runtime]);
   const realPath = binPath ? tryRealpath(binPath) : null;
   if (!binPath || !realPath) {
-    return runtime === "claude-code"
-      ? base({ method: "sdk_bundled", reason: "manual", note: NOTE_SDK_BUNDLED })
-      : base({ method: "not_installed", reason: "not_installed", note: NOTE_NOT_INSTALLED });
+    return base(resolveMissing(runtime, opts));
   }
 
   const found = { binPath, realPath, location: homeRelative(dirname(binPath), homes) };
-  if ((opts.platform ?? process.platform) === "win32") {
+  const windows = (opts.platform ?? process.platform) === "win32";
+  const official = windows ? matchWindows(runtime, binPath, realPath, homes) : null;
+  if (windows && !official) {
     return base({ method: "windows", ...found, reason: "manual", note: NOTE_MANUAL });
   }
 
   let detected: SystemPackageManager | null | undefined = opts.systemPackageManager;
-  const m = matchInstall(runtime, binPath, realPath, {
-    env,
-    systemDirs: (opts.systemDirs ?? DEFAULT_SYSTEM_DIRS).map((d) => tryRealpath(d) ?? d),
-    systemPackageManager: () => {
-      if (detected === undefined) detected = detectSystemPackageManager();
-      return detected;
-    },
-  });
+  const m =
+    official ??
+    matchInstall(runtime, binPath, realPath, {
+      env,
+      systemDirs: (opts.systemDirs ?? DEFAULT_SYSTEM_DIRS).map((d) => tryRealpath(d) ?? d),
+      systemPackageManager: () => {
+        if (detected === undefined) detected = detectSystemPackageManager();
+        return detected;
+      },
+    });
   const extras = {
     installRoot: m.installRoot,
     ...(m.codexHome ? { codexHome: m.codexHome } : {}),

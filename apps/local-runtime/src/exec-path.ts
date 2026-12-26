@@ -10,6 +10,10 @@ export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.en
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
   for (const extra of EXTRA_DIRS) dirs.push(join(homedir(), extra));
   dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+  // Where Codex's official installer puts it on Windows (a daemon started before the install has the old Path).
+  if (process.platform === "win32" && env.LOCALAPPDATA) {
+    dirs.push(join(env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin"));
+  }
   const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
   for (const dir of dirs) {
     for (const ext of exts) {

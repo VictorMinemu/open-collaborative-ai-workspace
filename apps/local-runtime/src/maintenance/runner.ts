@@ -116,20 +116,28 @@ export class InstallLock {
         } finally {
           await handle.close();
         }
+        // The installer's pid is recorded while it runs and nobody waits for it: a release must, or the record of an
+        // installer that already ended would put the lock file back after it was removed.
+        let recording: Promise<void> = Promise.resolve();
+        const record = async (installerPid: number) => {
+          const current = await readFile(file, "utf8").catch(() => null);
+          if (current !== token) return;
+          const next = JSON.stringify({ ...owner, installerPid });
+          // Replaced in one step (a reader never sees a half-written owner).
+          const tmp = `${file}.${owner.nonce}.tmp`;
+          await writeFile(tmp, next, { mode: 0o600 });
+          await rename(tmp, file);
+          token = next;
+        };
         return {
           release: async () => {
+            await recording.catch(() => undefined);
             const current = await readFile(file, "utf8").catch(() => null);
             if (current === token) await unlink(file).catch(() => undefined);
           },
-          recordInstaller: async (installerPid: number) => {
-            const current = await readFile(file, "utf8").catch(() => null);
-            if (current !== token) return;
-            const next = JSON.stringify({ ...owner, installerPid });
-            // Replaced in one step (a reader never sees a half-written owner).
-            const tmp = `${file}.${owner.nonce}.tmp`;
-            await writeFile(tmp, next, { mode: 0o600 });
-            await rename(tmp, file);
-            token = next;
+          recordInstaller: (installerPid) => {
+            recording = recording.catch(() => undefined).then(() => record(installerPid));
+            return recording;
           },
         };
       } catch (err) {
@@ -266,7 +274,7 @@ export interface RunUpdateOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
-interface ChildOutcome {
+export interface ChildOutcome {
   code: number | null;
   timedOut: boolean;
   spawnError: boolean;
@@ -310,7 +318,7 @@ const CHILD_ENV_KEEP = new Set([
   "XDG_CACHE_HOME",
   "XDG_DATA_HOME",
   "XDG_STATE_HOME",
-  // Windows (manual-only there today; kept so a future method finds a sane environment).
+  // Windows: what PowerShell and the official installers read.
   "SystemRoot",
   "SYSTEMROOT",
   "APPDATA",
@@ -319,12 +327,20 @@ const CHILD_ENV_KEEP = new Set([
   "PATHEXT",
   "ComSpec",
   "COMSPEC",
+  "OS",
+  "WINDIR",
+  "SYSTEMDRIVE",
+  "PROCESSOR_ARCHITECTURE",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
 ]);
 const CHILD_ENV_KEEP_PREFIXES = ["LC_", "npm_config_", "NPM_CONFIG_", "HOMEBREW_"];
 const CREDENTIAL_NAME_RE = /auth|token|passw|secret|_key$|otp/i;
 
 function keepForInstaller(name: string): boolean {
   if (name.startsWith("OCW_") || CREDENTIAL_NAME_RE.test(name)) return false;
+  // Windows names have no case (`Path`, `windir`).
+  if (process.platform === "win32" && CHILD_ENV_KEEP.has(name.toUpperCase())) return true;
   return CHILD_ENV_KEEP.has(name) || CHILD_ENV_KEEP_PREFIXES.some((p) => name.startsWith(p));
 }
 
@@ -358,7 +374,7 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-interface ChildLimits {
+export interface ChildLimits {
   timeoutMs: number;
   killGraceMs: number;
   /** After the installer exits, how long its output may take to drain before the pipes are closed. */
@@ -370,7 +386,7 @@ interface ChildLimits {
  * hold the pipes open for ever), on a spawn error, or at a hard deadline whatever the process and its pipes do
  * (07.11 review HI-03): the caller always gets an answer, so the gate is always reopened.
  */
-function runChild(
+export function runChild(
   spawnFn: typeof spawn,
   file: string,
   args: string[],
@@ -504,7 +520,31 @@ export async function runFixedCommand(p: {
   };
 }
 
-function failed(fromVersion: string | null, output: string, error: string): RunResult {
+/** The last line of each chunk as `running` progress: at most one a second, sanitised and cut. */
+export function progressReporter(
+  onProgress: ((progress: RunProgress) => void) | undefined,
+  home: string,
+  now: () => number,
+): (text: string) => void {
+  let lastAt = Number.NEGATIVE_INFINITY;
+  return (text) => {
+    if (!onProgress) return;
+    const t = now();
+    if (t - lastAt < PROGRESS_INTERVAL_MS) return;
+    const last = text
+      .split(/\r?\n|\r/)
+      .filter((l) => l.trim() !== "")
+      .at(-1);
+    const line = scrub(last ?? "", [], home)
+      .trim()
+      .slice(0, MAX_PROGRESS_CHARS);
+    if (!line) return;
+    lastAt = t;
+    onProgress({ state: "running", message: line });
+  };
+}
+
+export function failed(fromVersion: string | null, output: string, error: string): RunResult {
   return { outcome: "failed", fromVersion, toVersion: null, output, error };
 }
 
@@ -572,17 +612,8 @@ export async function runUpdate(opts: RunUpdateOptions): Promise<RunResult> {
       return { outcome: "unchanged", fromVersion, toVersion: fromVersion, output: "" };
     }
 
-    let lastProgressAt = Number.NEGATIVE_INFINITY;
-    const progress = (state: RunProgress["state"], text: string) => {
-      if (!opts.onProgress) return;
-      const t = now();
-      if (t - lastProgressAt < PROGRESS_INTERVAL_MS) return;
-      const line = scrub(text, [], home).trim().slice(0, MAX_PROGRESS_CHARS);
-      if (!line) return;
-      lastProgressAt = t;
-      opts.onProgress({ state, message: line });
-    };
-    progress("running", "Running the update");
+    const progress = progressReporter(opts.onProgress, home, now);
+    progress("Running the update");
     const child = await runChild(
       spawnFn,
       command.file,
@@ -594,11 +625,7 @@ export async function runUpdate(opts: RunUpdateOptions): Promise<RunResult> {
         killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
         stdioGraceMs: opts.stdioGraceMs ?? STDIO_GRACE_MS,
       },
-      (text) => {
-        const lines = text.split(/\r?\n|\r/).filter((l) => l.trim() !== "");
-        const last = lines[lines.length - 1];
-        if (last) progress("running", last);
-      },
+      progress,
       // HI-04: the lock names the installer, so it is not taken over while the installer outlives this daemon.
       (pid) => {
         held.recordInstaller(pid).catch(() => undefined);

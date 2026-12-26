@@ -588,7 +588,9 @@ describe("ocw-runtime doctor: every other check with its fix line (07.12, D-05, 
 
     const missing = await claude({ installed: false, version: null, loggedIn: false });
     expect(missing.status).toBe("warn");
-    expect(missing.fix).toBe("Install Claude Code as build: see the native installer in SERVER.md");
+    expect(missing.fix).toBe(
+      "The runtime installs it by itself once paired. To do it now: `ocw-runtime updates now claude-code`, or by hand as build (SERVER.md)",
+    );
 
     const old = await claude({ version: "2.1.200" });
     expect(old.status).toBe("warn");
