@@ -12,5 +12,296 @@
       "clear-writing",
       "weekly-planning"
     ]
+  },
+  {
+    "id": "leadership-strategy",
+    "title": "Leadership & strategy",
+    "description": "Strategy, goals, board updates and decisions for the people who run the company or a business unit.",
+    "roles": ["CEO", "founder", "general manager", "director", "executive", "head of department"],
+    "skills": [
+      "strategic-plan",
+      "okr-setting",
+      "board-update",
+      "decision-memo",
+      "competitive-analysis",
+      "market-sizing"
+    ]
+  },
+  {
+    "id": "finance-accounting",
+    "title": "Finance & accounting",
+    "description": "Budgets, cash, the month-end close and the numbers behind the business, with clear points to involve your accountant.",
+    "roles": ["CFO", "controller", "accountant", "FP&A analyst", "finance manager", "bookkeeper"],
+    "skills": [
+      "budget-variance",
+      "cash-flow-forecast",
+      "month-end-close",
+      "financial-statements",
+      "unit-economics",
+      "expense-review"
+    ]
+  },
+  {
+    "id": "marketing",
+    "title": "Marketing",
+    "description": "Plans, briefs, positioning, brand voice, launches and reports for a marketing team.",
+    "roles": ["CMO", "marketing manager", "brand manager", "product marketer", "marketing lead"],
+    "skills": [
+      "marketing-plan",
+      "campaign-brief",
+      "brand-voice",
+      "positioning",
+      "product-launch",
+      "marketing-report"
+    ]
+  },
+  {
+    "id": "content-social",
+    "title": "Content & social",
+    "description": "A content calendar and the posts, articles, newsletters, case studies and scripts that fill it.",
+    "roles": ["content marketer", "community manager", "social media manager", "copywriter", "editor"],
+    "skills": ["content-calendar", "blog-post", "social-posts", "newsletter", "case-study", "video-script"]
+  },
+  {
+    "id": "seo-web",
+    "title": "SEO & web",
+    "description": "Audits, keywords, page and technical fixes, AI search visibility and landing pages that convert.",
+    "roles": ["SEO specialist", "web manager", "webmaster", "content strategist", "growth marketer"],
+    "skills": [
+      "seo-audit",
+      "keyword-research",
+      "on-page-seo",
+      "ai-search-visibility",
+      "technical-seo",
+      "landing-page-cro"
+    ]
+  },
+  {
+    "id": "performance-marketing",
+    "title": "Performance marketing",
+    "description": "Paid campaigns, ad copy, experiments, tracking and email sequences measured against a target.",
+    "roles": [
+      "growth marketer",
+      "paid media specialist",
+      "PPC manager",
+      "performance marketer",
+      "demand generation"
+    ],
+    "skills": [
+      "paid-campaign-plan",
+      "ad-copy",
+      "ab-test-design",
+      "tracking-plan",
+      "email-sequence",
+      "landing-page-cro"
+    ]
+  },
+  {
+    "id": "sales",
+    "title": "Sales",
+    "description": "Research, outreach, discovery, proposals, objections and pipeline reviews from first touch to close.",
+    "roles": ["SDR", "BDR", "account executive", "sales manager", "head of sales", "account manager"],
+    "skills": [
+      "account-research",
+      "cold-outreach",
+      "discovery-call-prep",
+      "sales-proposal",
+      "objection-handling",
+      "pipeline-review"
+    ]
+  },
+  {
+    "id": "customer-success-support",
+    "title": "Customer success & support",
+    "description": "Replies, help articles, onboarding and health reviews that keep customers successful.",
+    "roles": ["customer success manager", "support agent", "support lead", "help desk", "account manager"],
+    "skills": [
+      "support-reply",
+      "help-article",
+      "customer-health-review",
+      "churn-risk",
+      "customer-onboarding",
+      "ticket-triage"
+    ]
+  },
+  {
+    "id": "people-hr",
+    "title": "People & HR",
+    "description": "Hiring, onboarding, reviews and one-on-ones done fairly and consistently.",
+    "roles": [
+      "HR manager",
+      "recruiter",
+      "people partner",
+      "talent acquisition",
+      "people manager",
+      "HR generalist"
+    ],
+    "skills": [
+      "job-description",
+      "interview-kit",
+      "candidate-scorecard",
+      "employee-onboarding",
+      "performance-review",
+      "one-on-one"
+    ]
+  },
+  {
+    "id": "legal-compliance",
+    "title": "Legal & compliance",
+    "description": "First-pass contract and privacy reviews, policies and risk memos, with clear points to involve counsel.",
+    "roles": [
+      "legal counsel",
+      "lawyer",
+      "compliance officer",
+      "paralegal",
+      "contracts manager",
+      "data protection officer"
+    ],
+    "skills": [
+      "contract-review",
+      "nda-triage",
+      "data-privacy-review",
+      "policy-drafting",
+      "compliance-checklist",
+      "legal-risk-memo"
+    ]
+  },
+  {
+    "id": "operations-procurement",
+    "title": "Operations & procurement",
+    "description": "Procedures, suppliers, quotes, stock, risks and process improvements that keep operations running.",
+    "roles": [
+      "COO",
+      "operations manager",
+      "procurement manager",
+      "buyer",
+      "supply chain manager",
+      "purchasing"
+    ],
+    "skills": [
+      "sop-writing",
+      "vendor-evaluation",
+      "request-for-quote",
+      "inventory-planning",
+      "risk-register",
+      "process-improvement"
+    ]
+  },
+  {
+    "id": "product",
+    "title": "Product",
+    "description": "Specs, research synthesis, prioritization, roadmaps, release notes and product metrics.",
+    "roles": ["product manager", "product owner", "head of product", "product lead"],
+    "skills": [
+      "product-spec",
+      "research-synthesis",
+      "roadmap-update",
+      "prioritization",
+      "release-notes",
+      "product-metrics"
+    ]
+  },
+  {
+    "id": "engineering-it",
+    "title": "Engineering & IT",
+    "description": "Designs, reviews, postmortems, runbooks, access requests and security checks for builders and IT.",
+    "roles": [
+      "software engineer",
+      "developer",
+      "engineering manager",
+      "IT administrator",
+      "DevOps engineer",
+      "SRE"
+    ],
+    "skills": [
+      "technical-design",
+      "code-review-checklist",
+      "incident-postmortem",
+      "runbook",
+      "access-request",
+      "security-checklist"
+    ]
+  },
+  {
+    "id": "data-analytics",
+    "title": "Data & analytics",
+    "description": "Analysis plans, queries, dashboards, KPI definitions, experiment readouts and data quality checks.",
+    "roles": ["data analyst", "BI analyst", "data scientist", "analytics engineer", "analytics lead"],
+    "skills": [
+      "analysis-plan",
+      "sql-query",
+      "dashboard-design",
+      "kpi-definition",
+      "ab-test-analysis",
+      "data-quality-check"
+    ]
+  },
+  {
+    "id": "design",
+    "title": "Design",
+    "description": "Briefs, UX reviews, interface copy, usability tests and clean handoffs to engineering.",
+    "roles": ["product designer", "UX designer", "UI designer", "brand designer", "UX researcher"],
+    "skills": [
+      "design-brief",
+      "ux-review",
+      "ux-writing",
+      "usability-test-plan",
+      "design-handoff",
+      "research-synthesis"
+    ]
+  },
+  {
+    "id": "projects-pmo",
+    "title": "Projects & PMO",
+    "description": "Charters, responsibilities, status reports, risks, retrospectives and agendas that keep projects on track.",
+    "roles": ["project manager", "program manager", "PMO", "delivery lead", "project coordinator"],
+    "skills": [
+      "project-charter",
+      "raci-matrix",
+      "status-report",
+      "risk-register",
+      "retrospective",
+      "meeting-agenda"
+    ]
+  },
+  {
+    "id": "executive-assistant-office",
+    "title": "Executive assistant & office",
+    "description": "Inbox, calendar, travel, events and meetings handled for an executive or an office.",
+    "roles": [
+      "executive assistant",
+      "office manager",
+      "administrative assistant",
+      "chief of staff",
+      "receptionist"
+    ],
+    "skills": [
+      "inbox-triage",
+      "meeting-scheduling",
+      "travel-plan",
+      "event-plan",
+      "meeting-notes",
+      "meeting-agenda"
+    ]
+  },
+  {
+    "id": "communications-pr",
+    "title": "Communications & PR",
+    "description": "Press releases, announcements, crisis statements, pitches and speeches in a clear voice.",
+    "roles": [
+      "communications manager",
+      "PR manager",
+      "spokesperson",
+      "internal communications",
+      "press officer"
+    ],
+    "skills": [
+      "press-release",
+      "internal-announcement",
+      "crisis-statement",
+      "media-pitch",
+      "speech-writing",
+      "clear-writing"
+    ]
   }
 ]

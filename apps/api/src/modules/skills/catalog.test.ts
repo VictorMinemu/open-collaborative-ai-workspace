@@ -152,9 +152,32 @@ function lintCatalogSkill(skill: CatalogSkill): LintCode[] {
   return LINT_CODES.filter((code) => broken.has(code));
 }
 
-/** The catalog-wide rules: unique titles; packs of 1-7 unique, existing skills with at least one role. */
+/** The packs whose every skill must say when to involve a professional (D-04; CATALOG §1). */
+const PROFESSIONAL_PACKS = new Set(["finance-accounting", "legal-compliance"]);
+/** Skills outside those packs that must say it too (the two HR skills of `people-hr`). */
+const PROFESSIONAL_SKILLS = new Set(["performance-review", "employee-onboarding"]);
+const PROFESSIONAL_SECTION = "When to involve a professional";
+
+/**
+ * The catalog-wide rules: unique titles; packs of 1-7 unique, existing skills with at least one role; every skill in at
+ * least one pack; the professional section in every finance and legal skill and the two HR skills.
+ */
 function lintCatalog(catalog: Pick<Catalog, "skills" | "packs">): string[] {
   const broken = new Set<string>();
+  const inPack = new Set(catalog.packs.flatMap((p) => p.skills));
+  const professional = new Set(PROFESSIONAL_SKILLS);
+  for (const p of catalog.packs) {
+    if (PROFESSIONAL_PACKS.has(p.id)) for (const name of p.skills) professional.add(name);
+  }
+  for (const skill of catalog.skills.values()) {
+    if (!inPack.has(skill.name)) broken.add("skill_no_pack");
+    if (professional.has(skill.name)) {
+      const main = skill.files.find((f) => f.path === "SKILL.md")?.text ?? "";
+      if (!sectionsIn(main).some((s) => s.heading === PROFESSIONAL_SECTION)) {
+        broken.add("professional_section");
+      }
+    }
+  }
   const titles = new Set<string>();
   for (const skill of catalog.skills.values()) {
     const key = skill.title.trim().toLowerCase();
@@ -266,6 +289,39 @@ const pack = (p: Partial<CatalogPack>): CatalogPack => ({
 
 // ---------------------------------------------------------------- the real catalog
 
+/** CATALOG §1, in display order. */
+const CATALOG_PACK_IDS = [
+  "everyday-work",
+  "leadership-strategy",
+  "finance-accounting",
+  "marketing",
+  "content-social",
+  "seo-web",
+  "performance-marketing",
+  "sales",
+  "customer-success-support",
+  "people-hr",
+  "legal-compliance",
+  "operations-procurement",
+  "product",
+  "engineering-it",
+  "data-analytics",
+  "design",
+  "projects-pmo",
+  "executive-assistant-office",
+  "communications-pr",
+];
+
+/** The six shared memberships of CATALOG §1, each with its packs in display order. */
+const SHARED_SKILLS: Record<string, string[]> = {
+  "meeting-agenda": ["projects-pmo", "executive-assistant-office"],
+  "meeting-notes": ["everyday-work", "executive-assistant-office"],
+  "clear-writing": ["everyday-work", "communications-pr"],
+  "landing-page-cro": ["seo-web", "performance-marketing"],
+  "research-synthesis": ["product", "design"],
+  "risk-register": ["operations-procurement", "projects-pmo"],
+};
+
 describe("the built-in catalog lint (D-03, D-04)", () => {
   it("every catalog skill in the build passes every rule (catalogSkills)", async () => {
     const catalog = await catalogSkills();
@@ -282,6 +338,23 @@ describe("the built-in catalog lint (D-03, D-04)", () => {
     const catalog = await catalogSkills();
     expect(catalog.packs.length).toBeGreaterThanOrEqual(1);
     expect(lintCatalog(catalog)).toEqual([]);
+  });
+
+  it("ships the 19 packs of CATALOG §1 in order, each of 4 to 7 skills with a role, shared skills in both packs", async () => {
+    const catalog = await catalogSkills();
+    expect(catalog.packs.map((p) => p.id)).toEqual(CATALOG_PACK_IDS);
+    for (const p of catalog.packs) {
+      expect(p.skills.length, p.id).toBeGreaterThanOrEqual(4);
+      expect(p.skills.length, p.id).toBeLessThanOrEqual(7);
+      expect(p.roles.length, p.id).toBeGreaterThanOrEqual(1);
+    }
+    expect(catalog.packs.reduce((n, p) => n + p.skills.length, 0)).toBe(catalog.skills.size + 6);
+    for (const [name, packs] of Object.entries(SHARED_SKILLS)) {
+      expect(
+        catalog.packsOf(name).map((p) => p.id),
+        name,
+      ).toEqual(packs);
+    }
   });
 
   it("the sample skill the bite cases start from passes, so each bite fires one rule alone", async () => {
@@ -411,19 +484,58 @@ describe("each catalog lint rule bites", () => {
       [a.name, a],
       [b.name, b],
     ]);
-    expect(lintCatalog({ skills, packs: [pack({})] })).toEqual(["title_duplicate"]);
+    const both = pack({ skills: [a.name, b.name] });
+    expect(lintCatalog({ skills, packs: [both] })).toEqual(["title_duplicate"]);
     const unique = new Map([
       [a.name, a],
       [b.name, { ...b, title: "Other skill" }],
     ]);
-    expect(lintCatalog({ skills: unique, packs: [pack({})] })).toEqual([]);
-    expect(lintCatalog({ skills: unique, packs: [pack({ skills: ["missing"] })] })).toEqual(["pack_skills"]);
-    expect(lintCatalog({ skills: unique, packs: [pack({ skills: [a.name, a.name] })] })).toEqual([
-      "pack_skills",
+    expect(lintCatalog({ skills: unique, packs: [both] })).toEqual([]);
+    const bad = (p: Partial<CatalogPack>) =>
+      lintCatalog({ skills: unique, packs: [both, pack({ id: "bad", ...p })] });
+    expect(bad({ skills: ["missing"] })).toEqual(["pack_skills"]);
+    expect(bad({ skills: [a.name, a.name] })).toEqual(["pack_skills"]);
+    expect(bad({ skills: Array.from({ length: 8 }, () => a.name) })).toEqual(["pack_skills"]);
+    expect(bad({ roles: [] })).toEqual(["pack_roles"]);
+  });
+
+  it("a catalog skill in no pack fails the coverage rule", async () => {
+    const a = await skillOf();
+    const b = { ...(await skillOf()), name: "other-skill", title: "Other skill" };
+    const skills = new Map([
+      [a.name, a],
+      [b.name, b],
     ]);
-    expect(
-      lintCatalog({ skills: unique, packs: [pack({ skills: Array.from({ length: 8 }, () => a.name) })] }),
-    ).toEqual(["pack_skills"]);
-    expect(lintCatalog({ skills: unique, packs: [pack({ roles: [] })] })).toEqual(["pack_roles"]);
+    expect(lintCatalog({ skills, packs: [pack({})] })).toEqual(["skill_no_pack"]);
+    expect(lintCatalog({ skills, packs: [pack({}), pack({ id: "other", skills: [b.name] })] })).toEqual([]);
+  });
+
+  it("a finance or legal skill, performance-review or employee-onboarding without the professional section fails", async () => {
+    const tail = [
+      ...sectionsOf({}),
+      { heading: PROFESSIONAL_SECTION, body: "Ask an accountant or a lawyer; rules differ by country." },
+    ];
+    const bare = await skillOf();
+    const withSection = await skillOf({ sections: tail });
+    const single = (skill: CatalogSkill, p: CatalogPack) =>
+      lintCatalog({ skills: new Map([[skill.name, skill]]), packs: [p] });
+    for (const id of ["finance-accounting", "legal-compliance"]) {
+      expect(single(bare, pack({ id })), id).toEqual(["professional_section"]);
+      expect(single(withSection, pack({ id })), id).toEqual([]);
+    }
+    for (const name of ["performance-review", "employee-onboarding"]) {
+      const hr = { ...bare, name };
+      expect(single(hr, pack({ id: "people-hr", skills: [name] })), name).toEqual(["professional_section"]);
+      expect(single({ ...withSection, name }, pack({ id: "people-hr", skills: [name] })), name).toEqual([]);
+    }
+    expect(single(bare, pack({ id: "people-hr" }))).toEqual([]);
+    const fenced = sectionsOf({}).map((s) =>
+      s.heading === "Output format"
+        ? { ...s, body: `\`\`\`markdown\n## ${PROFESSIONAL_SECTION}\n\`\`\`` }
+        : s,
+    );
+    expect(single(await skillOf({ sections: fenced }), pack({ id: "legal-compliance" }))).toEqual([
+      "professional_section",
+    ]);
   });
 });
