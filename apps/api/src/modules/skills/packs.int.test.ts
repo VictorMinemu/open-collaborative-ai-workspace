@@ -328,7 +328,9 @@ describe("install a pack for the person (D-21)", () => {
     } finally {
       await ok(req(s.sam, "DELETE", `/skills/${email}/rules/${rule.id}`), 204).catch(() => undefined);
       await s.su.query("delete from app.skill_installs where skill_id = $1", [email]);
-      await s.su.query("update app.skills set state = 'archived' where id = $1", [own.skillId]);
+      await s.su.query("update app.skills set state = 'archived', archived_at = now() where id = $1", [
+        own.skillId,
+      ]);
     }
   });
 

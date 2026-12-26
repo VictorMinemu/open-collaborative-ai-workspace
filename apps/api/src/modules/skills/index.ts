@@ -11,6 +11,7 @@ import { registerSkillImportRoutes } from "./import/routes";
 import { registerSkillJobs } from "./jobs";
 import { registerSkillApprovalKinds } from "./kinds";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills, type SystemSkills } from "./loader";
+import { registerSkillPackRoutes } from "./pack-routes";
 import { registerSkillReviewLookupRoutes } from "./review-lookup-routes";
 import { registerSkillReviewRoutes } from "./review-routes";
 import { registerSkillStoreRoutes } from "./routes";
@@ -114,6 +115,8 @@ export {
   SkillStorageUnavailableError,
   skillObjectKey,
 } from "./objects";
+export { registerSkillPackRoutes } from "./pack-routes";
+export { getPack, installPackFor, listPacks, uninstallPackFor } from "./packs";
 export { SKILL_PUBLISH_KIND, skillPublishKind } from "./publish-kind";
 export {
   assertNotCatalog,
@@ -197,6 +200,8 @@ export function createSkillsModule(
     name: "skills",
     ctx,
     register(app: App) {
+      // 07.45-08: the static `/skills/packs` paths beside the store routes (find-my-way prefers them over `:id`).
+      registerSkillPackRoutes(app, ctx);
       registerSkillStoreRoutes(app, ctx);
       registerSkillWorkingRoutes(app, ctx);
       registerSkillShareRoutes(app, ctx);
