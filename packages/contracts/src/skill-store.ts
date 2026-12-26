@@ -750,10 +750,14 @@ export const UninstallSkillPackRequest = z.strictObject({
 });
 export type UninstallSkillPackRequest = z.infer<typeof UninstallSkillPackRequest>;
 
-/** What the uninstall removed, and the pack skills a rule keeps Required for the viewer. */
+/**
+ * What the uninstall removed, the pack skills a rule keeps Required for the viewer and (07.45 WR-02, Uninstall pack
+ * only) the pack skills it kept because another pack the viewer has fully installed also holds them.
+ */
 export const UninstallSkillPackResponse = z.strictObject({
   uninstalledSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
   keptRequiredSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
+  keptInOtherPackSkillIds: z.array(Id).max(STORE_SKILL_LIMITS.installs),
 });
 export type UninstallSkillPackResponse = z.infer<typeof UninstallSkillPackResponse>;
 

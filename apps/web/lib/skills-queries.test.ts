@@ -264,6 +264,7 @@ describe("the working-copy upload answer", () => {
 describe("07.45-15: the pack reads and acts (D-18, D-21)", () => {
   const P1 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e1";
   const P2 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e2";
+  const P3 = "5d0c9b1e-2a3f-4b6c-8d7e-0000000000e3";
 
   it("the pack keys live under the lists, so a skill frame or a resync refreshes the pack counts", () => {
     expect(k.packList("").slice(0, 2)).toEqual(k.lists);
@@ -303,7 +304,11 @@ describe("07.45-15: the pack reads and acts (D-18, D-21)", () => {
       installedSkillIds: [P1, P2],
       replacedSkillIds: [],
     });
-    vi.mocked(api.del).mockResolvedValueOnce({ uninstalledSkillIds: [P1, P2], keptRequiredSkillIds: [] });
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1, P2],
+      keptRequiredSkillIds: [],
+      keptInOtherPackSkillIds: [],
+    });
     await new MutationObserver(qc, installPackMutationOptions(qc)).mutate({
       packId: "everyday-work",
       title: "Everyday work",
@@ -363,7 +368,11 @@ describe("07.45-15: the pack reads and acts (D-18, D-21)", () => {
   it("Uninstall pack names the skills a rule keeps Required", async () => {
     const { toast } = await import("sonner");
     const qc = new QueryClient();
-    vi.mocked(api.del).mockResolvedValueOnce({ uninstalledSkillIds: [P1], keptRequiredSkillIds: [P2] });
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1],
+      keptRequiredSkillIds: [P2],
+      keptInOtherPackSkillIds: [],
+    });
     await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
       packId: "everyday-work",
       title: "Everyday work",
@@ -374,6 +383,36 @@ describe("07.45-15: the pack reads and acts (D-18, D-21)", () => {
     });
     expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
       "Uninstalled «Everyday work». «Meeting notes» stays: it's required for you.",
+    );
+  });
+
+  it("Uninstall pack says which skills stay because another pack you have holds them (07.45 WR-02)", async () => {
+    const { toast } = await import("sonner");
+    const qc = new QueryClient();
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [P1],
+      keptRequiredSkillIds: [],
+      keptInOtherPackSkillIds: [P2],
+    });
+    await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+      titles: { [P2]: "Meeting notes" },
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Uninstalled «Everyday work». «Meeting notes» stays: another pack you have uses it.",
+    );
+    vi.mocked(api.del).mockResolvedValueOnce({
+      uninstalledSkillIds: [],
+      keptRequiredSkillIds: [P1],
+      keptInOtherPackSkillIds: [P2, P3],
+    });
+    await new MutationObserver(qc, uninstallPackMutationOptions(qc)).mutate({
+      packId: "everyday-work",
+      title: "Everyday work",
+    });
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Uninstalled «Everyday work». 1 skill stays: it's required for you. 2 skills stay: another pack you have uses them.",
     );
   });
 

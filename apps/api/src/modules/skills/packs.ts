@@ -301,8 +301,11 @@ async function ownCatalogInstalls(tx: Tx, userId: string): Promise<Map<string, s
  * `keptRequiredSkillIds`; each other own install goes through `uninstallSkillFor`. 07.45 CR-01: her own installs are
  * found from her install rows, not from what she reads, so an archived pack skill (by an admin, or by the sync when a
  * build drops it) is removed too; the Undo also removes an install it names of a catalog row the running build lists in
- * no pack any more (the build dropped it since the install). One `skill.pack_uninstalled` audit when it removed
- * anything.
+ * no pack any more (the build dropped it since the install). 07.45 WR-02: without `skillIds` (Uninstall pack), a skill
+ * that another pack also holds stays while that other pack is complete for her (every active row she reads installed,
+ * Required or replaced by her own same-name skill: Install pack would add nothing), answered in `keptInOtherPackSkillIds`.
+ * Installs record no origin, so an install she made by hand outside any pack is removed like the pack's own. One
+ * `skill.pack_uninstalled` audit when it removed anything.
  */
 export async function uninstallPackFor(
   tx: Tx,
@@ -314,7 +317,8 @@ export async function uninstallPackFor(
   const rows = await packRows(tx, p.viewerId, pack, { withArchived: true });
   const asked = p.skillIds ? new Set(p.skillIds.map((id) => id.toLowerCase())) : null;
   const inPack = new Set(pack.skills);
-  const inAnyPack = new Set((await catalogSkills()).packs.flatMap((k) => k.skills));
+  const catalog = await catalogSkills();
+  const inAnyPack = new Set(catalog.packs.flatMap((k) => k.skills));
   const own = await ownCatalogInstalls(tx, p.viewerId);
   const ownTargets = [...own].flatMap(([id, key]) =>
     inPack.has(key) || (asked !== null && !inAnyPack.has(key)) ? [id] : [],
@@ -323,15 +327,23 @@ export async function uninstallPackFor(
   const ordered = [...new Set([...rows.map((b) => b.id), ...ownTargets])];
   const targets = asked ? ordered.filter((id) => asked.has(id.toLowerCase())) : ordered;
   const facts = await loadViewerFacts(tx, p.viewerId);
+  const sharedKept = asked
+    ? new Set<string>()
+    : await heldByCompleteOtherPack(tx, p.viewerId, pack, rows, facts);
 
   const uninstalled: string[] = [];
   const kept: string[] = [];
+  const keptInOtherPack: string[] = [];
   for (const id of targets) {
     if (facts.effective.get(id)?.mandatory) {
       kept.push(id);
       continue;
     }
     if (!facts.installs.has(id)) continue;
+    if (sharedKept.has(id)) {
+      keptInOtherPack.push(id);
+      continue;
+    }
     await uninstallSkillFor(tx, core, {
       skillId: id,
       subject: "user",
@@ -358,7 +370,47 @@ export async function uninstallPackFor(
       },
     });
   }
-  return { uninstalledSkillIds: uninstalled, keptRequiredSkillIds: kept };
+  return {
+    uninstalledSkillIds: uninstalled,
+    keptRequiredSkillIds: kept,
+    keptInOtherPackSkillIds: keptInOtherPack,
+  };
+}
+
+/**
+ * WR-02: the ids of `pack`'s rows that another pack of the build also lists and that pack is complete for the person
+ * (each of its active rows she reads installed by her, Required for her or replaced by her own same-name skill; a pack
+ * with no such row is not complete). Read before anything is removed, so one call keeps every skill it shares.
+ */
+async function heldByCompleteOtherPack(
+  tx: Tx,
+  viewerId: string,
+  pack: CatalogPack,
+  rows: readonly SkillBase[],
+  facts: ViewerFacts,
+): Promise<Set<string>> {
+  const others = (await catalogSkills()).packs.filter(
+    (k) => k.id !== pack.id && k.skills.some((n) => pack.skills.includes(n)),
+  );
+  if (others.length === 0) return new Set();
+  const names = [...new Set(others.flatMap((k) => k.skills))];
+  const byKey = new Map(
+    (await readableSkills(tx, viewerId, sql`s.state = 'active' and ${keyIn(names)}`)).flatMap((b) =>
+      b.catalogKey ? [[b.catalogKey, b] as const] : [],
+    ),
+  );
+  const own = await ownSkillNames(tx, viewerId);
+  const done = (b: SkillBase) =>
+    facts.installs.has(b.id) || !!facts.effective.get(b.id)?.mandatory || own.has(b.name);
+  const complete = others.filter((k) => {
+    const live = k.skills.flatMap((n) => {
+      const b = byKey.get(n);
+      return b ? [b] : [];
+    });
+    return live.length > 0 && live.every(done);
+  });
+  const held = new Set(complete.flatMap((k) => k.skills));
+  return new Set(rows.flatMap((b) => (b.catalogKey && held.has(b.catalogKey) ? [b.id] : [])));
 }
 
 /**

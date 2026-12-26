@@ -69,6 +69,9 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    `POST /skills/packs/:packId/require`, behind `skill.use`. A pack install skips what the person already has, what is
    Required for them and what their own skill replaces, refuses 409 `skill_install_cap` with the free slots before
    writing anything, and goes through the per-skill install path. Undo removes exactly the ids the install added.
+   Uninstall pack removes the person's own installs of the pack's skills, Required ones staying, and keeps a skill that
+   another pack also lists while that other pack is complete for her (nothing left for its Install pack to add),
+   answered as `keptInOtherPackSkillIds`.
    Require for… calls the existing rule path once per skill in one transaction, within the 15 cap, following stable.
    Audit `skill.pack_installed`, `skill.pack_uninstalled`, only when something changed.
 8. **`ocw_skill_find` and the `skill_suggestion` card.** The tool (`query` ≤ 200, optional `roleHint`, optional
@@ -97,6 +100,9 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
   one that wants different text publishes its own company or team skill with the same name, which wins. A person's own
   same-name skill wins only where the catalog skill is not Required for them.
 - The reserve grows by one built-in tool, so a turn can carry one catalog tool less.
+- Installs record no origin (no pack column, no tracking table), so Uninstall pack cannot tell a skill the person
+  installed by hand (from its page, a card or with a pin) from one the pack added: it removes both, except a skill a
+  complete other pack holds. The Undo after Install pack is exact because it names the ids that install added.
 - Deferred: "Make a copy" of a catalog skill into a personal skill, an admin "Hide pack" (archiving per skill covers
   it), remote registries or marketplaces, and translations of catalog content.
 - Tests: `catalog.test.ts`, `catalog-sync.int.test.ts`, `catalog-enqueue.int.test.ts`, `catalog-read-only.int.test.ts`,

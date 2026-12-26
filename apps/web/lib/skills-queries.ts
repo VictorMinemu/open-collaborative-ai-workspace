@@ -1004,7 +1004,25 @@ function titleList(titles: readonly string[]): string {
   return q.length <= 1 ? (q[0] ?? "") : `${q.slice(0, -1).join(", ")} and ${q.at(-1)}`;
 }
 
-/** Uninstall pack (or the install's Undo): the toast says which pack skills a rule keeps Required for the viewer. */
+/** " «A» stays: <why it>." / " 2 skills stay: <why them>." (titles when every id has one, else a count). */
+function keptTail(
+  ids: readonly string[],
+  titles: Readonly<Record<string, string>>,
+  it: string,
+  them: string,
+): string {
+  if (ids.length === 0) return "";
+  const named = ids.map((id) => titles[id]).filter((t): t is string => !!t);
+  if (named.length === ids.length) {
+    return ` ${titleList(named)} ${named.length === 1 ? `stays: ${it}` : `stay: ${them}`}.`;
+  }
+  return ` ${ids.length === 1 ? `1 skill stays: ${it}` : `${ids.length} skills stay: ${them}`}.`;
+}
+
+/**
+ * Uninstall pack (or the install's Undo): the toast says which pack skills a rule keeps Required for the viewer and
+ * (07.45 WR-02) which stay because another pack she has fully installed holds them.
+ */
 export function uninstallPackMutationOptions(
   qc: QueryClient,
 ): MutationOptions<UninstallSkillPackResponse, unknown, UninstallPackInput> {
@@ -1016,15 +1034,19 @@ export function uninstallPackMutationOptions(
       }),
     onSuccess: (res, { title, titles = {}, undo }) => {
       if (undo) return;
-      const kept = res.keptRequiredSkillIds;
-      const named = kept.map((id) => titles[id]).filter((t): t is string => !!t);
-      let tail = "";
-      if (kept.length > 0 && named.length === kept.length) {
-        tail = ` ${titleList(named)} ${named.length === 1 ? "stays: it's" : "stay: they're"} required for you.`;
-      } else if (kept.length > 0) {
-        tail = ` ${kept.length === 1 ? "1 skill stays: it's" : `${kept.length} skills stay: they're`} required for you.`;
-      }
-      toast(`Uninstalled «${title}».${tail}`);
+      const required = keptTail(
+        res.keptRequiredSkillIds,
+        titles,
+        "it's required for you",
+        "they're required for you",
+      );
+      const shared = keptTail(
+        res.keptInOtherPackSkillIds,
+        titles,
+        "another pack you have uses it",
+        "another pack you have uses them",
+      );
+      toast(`Uninstalled «${title}».${required}${shared}`);
     },
     onError: (err) => {
       toast.error(packErrorText(err, PACK_UNINSTALL_FAILED));

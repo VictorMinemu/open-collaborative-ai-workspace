@@ -254,6 +254,7 @@ describe("install a pack for the person (D-21)", () => {
     const undo = await uninstall(s.ana, { skillIds: res.installedSkillIds });
     expect(sorted(undo.uninstalledSkillIds)).toEqual(sorted(res.installedSkillIds));
     expect(undo.keptRequiredSkillIds).toEqual([]);
+    expect(undo.keptInOtherPackSkillIds).toEqual([]);
     expect([...(await ownInstalls(s.anaId)).entries()]).toEqual([
       [meeting, { channel: "candidate", pin: stable }],
     ]);
@@ -279,6 +280,7 @@ describe("install a pack for the person (D-21)", () => {
     expect(await uninstall(s.ana, { skillIds: [other.skillId] })).toEqual({
       uninstalledSkillIds: [],
       keptRequiredSkillIds: [],
+      keptInOtherPackSkillIds: [],
     });
     expect((await ownInstalls(s.anaId)).has(other.skillId)).toBe(true);
 
@@ -352,6 +354,44 @@ describe("install a pack for the person (D-21)", () => {
     const body = await fails(req(s.ana, "POST", `/skills/packs/${PACK}/install`), 409, "skill_install_cap");
     expect(body.error.details).toEqual({ freeSlots: 2, needed: pack.skills.length });
     expect(await ownInstalls(s.anaId)).toEqual(before);
+    await resetInstalls(s.anaId);
+  });
+});
+
+describe("Uninstall pack keeps what another pack she has fully installed holds (07.45 WR-02)", () => {
+  const EA = "executive-assistant-office";
+
+  it("meeting-notes stays while Executive assistant is complete, and goes with the last pack that holds it", async () => {
+    const ea = (await catalogSkills()).pack(EA);
+    if (!ea) throw new Error("the build has no Executive assistant pack");
+    expect(ea.skills).toContain("meeting-notes");
+    const meeting = rowId.get("meeting-notes") as string;
+    await resetInstalls(s.anaId);
+    await install(s.ana);
+    const eaRes = await install(s.ana, EA);
+    expect(eaRes.installedSkillIds).not.toContain(meeting);
+
+    const first = await uninstall(s.ana);
+    expect(first.uninstalledSkillIds).not.toContain(meeting);
+    expect(first.keptInOtherPackSkillIds).toEqual([meeting]);
+    expect(sorted(first.uninstalledSkillIds)).toEqual(sorted(ids().filter((id) => id !== meeting)));
+    expect((await ownInstalls(s.anaId)).has(meeting)).toBe(true);
+
+    // Everyday work is no longer complete, so Executive assistant's uninstall takes meeting-notes with it.
+    const second = await uninstall(s.ana, undefined, EA);
+    expect(second.uninstalledSkillIds).toContain(meeting);
+    expect(second.keptInOtherPackSkillIds).toEqual([]);
+    expect(await ownInstalls(s.anaId)).toEqual(new Map());
+  });
+
+  it("the Undo still removes exactly the ids it names, a shared skill included", async () => {
+    await resetInstalls(s.anaId);
+    await install(s.ana, EA);
+    const res = await install(s.ana);
+    expect(res.installedSkillIds).not.toContain(rowId.get("meeting-notes"));
+    const undo = await uninstall(s.ana, { skillIds: res.installedSkillIds });
+    expect(sorted(undo.uninstalledSkillIds)).toEqual(sorted(res.installedSkillIds));
+    expect(undo.keptInOtherPackSkillIds).toEqual([]);
     await resetInstalls(s.anaId);
   });
 });

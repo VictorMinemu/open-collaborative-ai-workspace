@@ -1039,10 +1039,16 @@ describe("built-in packs (07.45-08; D-18, D-19, D-21)", () => {
     expect(UninstallSkillPackRequest.safeParse({ skillIds: ["not-a-uuid"] }).success).toBe(false);
     expect(UninstallSkillPackRequest.safeParse({ skillIds: [ID], all: true }).success).toBe(false);
     expect(
-      UninstallSkillPackResponse.safeParse({ uninstalledSkillIds: [ID], keptRequiredSkillIds: [ID2] })
-        .success,
+      UninstallSkillPackResponse.safeParse({
+        uninstalledSkillIds: [ID],
+        keptRequiredSkillIds: [ID2],
+        keptInOtherPackSkillIds: [ID3],
+      }).success,
     ).toBe(true);
     expect(UninstallSkillPackResponse.safeParse({ uninstalledSkillIds: [ID] }).success).toBe(false);
+    expect(
+      UninstallSkillPackResponse.safeParse({ uninstalledSkillIds: [ID], keptRequiredSkillIds: [] }).success,
+    ).toBe(false);
   });
 
   it("Require for… takes one rule target and answers the rule ids", () => {
