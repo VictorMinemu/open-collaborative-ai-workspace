@@ -579,12 +579,13 @@ export async function catalogVariant(
     const prepared = await prepareSkillVersion(files, { knownOcwTools: KNOWN_OCW_TOOLS });
     if (!prepared.ok || prepared.blocked) throw new Error(`catalogVariant: ${name} does not prepare`);
     const title = /^# (.+)$/mu.exec(prepared.body)?.[1]?.trim() ?? skill.title;
-    const version = (prepared.frontmatter as { version?: unknown }).version;
+    // The folder loader's frontmatter carries `version` (catalog.ts reads it there); read it the same way here.
+    const version = /^---\n[\s\S]*?^version: *(\S+) *$/mu.exec(text)?.[1];
     skills.set(name, {
       name,
       title,
       description: prepared.frontmatter.description,
-      semver: typeof version === "string" ? version : skill.semver,
+      semver: version ?? skill.semver,
       manifestSha256: prepared.manifestSha256,
       frontmatter: prepared.frontmatter,
       files: prepared.files,

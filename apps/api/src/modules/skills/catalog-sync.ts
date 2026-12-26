@@ -6,7 +6,7 @@ import type { SkillsCtx } from "./index";
 import { insertCatalogVersion } from "./store";
 
 /**
- * Phase 07.45 (D-05, D-06, D-10, D-11, D-13, D-37): the one seam that materializes the build's skill catalog
+ * Phase 07.45 (D-05, D-06, D-10, D-11, D-12, D-13, D-31, D-37): the one seam that materializes the build's skill catalog
  * (`catalog.ts`) into one organization, as the `skills.catalog_sync` job (ids only: `{ organizationId }`).
  *
  * One user-less tenant transaction of the organization (`withTenant({ organizationId, userId: null })`): the skills
@@ -15,13 +15,19 @@ import { insertCatalogVersion } from "./store";
  * - no row yet: a company row owned by nobody (`scope = 'org'`, `owner_user_id` null, `catalog_key` = the name,
  *   `catalog_sha256` = the build's manifest hash) and its seq-1 `catalog` version (`insertCatalogVersion`, the only
  *   writer of that origin) as its stable;
- * - a row whose `catalog_sha256` equals the build's hash: left alone (D-13, D-31: an unchanged build never moves
- *   stable, so a second run changes nothing and audits nothing).
- * Sync never installs a catalog skill for anyone. When something changed it records one `skill.catalog_synced`
- * (system actor, the organization as resource, counts and the build hash only; never a skill name or text).
+ * - a row an admin archived (`archived_by` set): never touched, neither its state nor its versions (D-12);
+ * - a row whose `catalog_sha256` equals the build's hash: left alone (D-13, D-31: the comparison is with the hash sync
+ *   last applied, never with stable, so an unchanged build never moves stable and a maintainer's rollback survives);
+ * - otherwise, a version of the skill with the build's hash already exists (a revert): stable moves to it and nothing is
+ *   inserted; else the next version (`seq + 1`, changelog `Updated with OCW <version>`) is inserted and made stable.
+ * A row the build no longer ships is archived by sync (`archived_by` stays null) and stops loading; when it returns,
+ * sync restores it (only the rows it archived itself) and then applies the content rule. Installs are never touched:
+ * pins stay on their version, the others follow stable. Sync never installs a catalog skill for anyone. When something
+ * changed it records one `skill.catalog_synced` (system actor, the organization as resource, counts and the build hash
+ * only; never a skill name or text).
  */
 
-/** What one run changed; every count but `created` is filled by the update, revert and archive branch (07.45-03). */
+/** What one run changed (each count is a number of catalog rows). */
 export interface CatalogSyncCounts {
   created: number;
   updated: number;
@@ -64,12 +70,61 @@ async function createCatalogSkill(tx: Tx, ctx: SkillsCtx, organizationId: string
   );
 }
 
+const NO_COUNTS = (): CatalogSyncCounts => ({
+  created: 0,
+  updated: 0,
+  reverted: 0,
+  archived: 0,
+  restored: 0,
+});
+
+/** The skill's versions are written under this lock (`store.ts` takes it too); reentrant within the transaction. */
+async function lockVersions(tx: Tx, organizationId: string, skillId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`skill_versions:${organizationId}:${skillId}`}, 0))`,
+  );
+}
+
 /**
- * A row whose recorded hash differs from the build's (a forward update or a revert, D-11, D-31) and rows the build no
- * longer ships (D-12) are the next plan's (07.45-03). Until then this branch refuses nothing and changes nothing, so a
- * build change leaves the rows as they are and the run stays a no-op for them.
+ * D-11, D-31: the row's recorded hash differs from the build's. A version with the build's hash already exists (the
+ * build went back to earlier content): stable moves to it, nothing is inserted. Else the next version is inserted and
+ * made stable. Either way `catalog_sha256` records what this run applied.
  */
-function pendingCatalogChange(_row: CatalogRow, _skill: CatalogSkill | undefined): void {}
+async function applyCatalogContent(
+  tx: Tx,
+  ctx: SkillsCtx,
+  organizationId: string,
+  row: CatalogRow,
+  skill: CatalogSkill,
+): Promise<"updated" | "reverted"> {
+  await lockVersions(tx, organizationId, row.id);
+  const existing = await tx.execute(sql`
+    select id from app.skill_versions
+     where skill_id = ${row.id}::uuid and manifest_sha256 = ${skill.manifestSha256}`);
+  let versionId = (existing.rows[0] as { id: string } | undefined)?.id;
+  const outcome = versionId ? "reverted" : "updated";
+  if (!versionId) {
+    const last = await tx.execute(sql`
+      select coalesce(max(seq), 0)::int as seq from app.skill_versions where skill_id = ${row.id}::uuid`);
+    const seq = ((last.rows[0] as { seq: number } | undefined)?.seq ?? 0) + 1;
+    ({ versionId } = await insertCatalogVersion(tx, ctx, {
+      skillId: row.id,
+      seq,
+      files: skill.files,
+      frontmatter: skill.frontmatter,
+      manifestSha256: skill.manifestSha256,
+      findings: skill.findings,
+      semver: skill.semver,
+      changelog: `Updated with OCW ${skill.semver}`,
+    }));
+  }
+  await tx.execute(sql`
+    update app.skills
+       set stable_version_id = ${versionId}::uuid, catalog_sha256 = ${skill.manifestSha256}, title = ${skill.title},
+           description = ${skill.description}, updated_at = now()
+     where id = ${row.id}::uuid`);
+  return outcome;
+}
 
 export async function handleCatalogSync(
   ctx: SkillsCtx,
@@ -82,6 +137,19 @@ export async function handleCatalogSync(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`skills.catalog_sync:${organizationId}`}, 0))`,
     );
+    // Lock order (Pitfall 2): a rollback takes a skill's version lock, then its row. Sync takes the version locks of the
+    // rows whose content it will change first, in id order, and only then the rows, so the two never wait on each other
+    // in a cycle.
+    const pre = await tx.execute(sql`
+      select id, catalog_key, catalog_sha256, archived_by from app.skills
+       where organization_id = ${organizationId}::uuid and catalog_key is not null
+       order by id`);
+    for (const r of pre.rows as unknown as CatalogRow[]) {
+      const skill = built.skills.get(r.catalog_key);
+      if (skill && r.archived_by === null && r.catalog_sha256 !== skill.manifestSha256) {
+        await lockVersions(tx, organizationId, r.id);
+      }
+    }
     const res = await tx.execute(sql`
       select id, catalog_key, catalog_sha256, state, archived_by from app.skills
        where organization_id = ${organizationId}::uuid and catalog_key is not null
@@ -89,7 +157,7 @@ export async function handleCatalogSync(
        for update`);
     const rows = new Map((res.rows as unknown as CatalogRow[]).map((r) => [r.catalog_key, r]));
 
-    const counts: CatalogSyncCounts = { created: 0, updated: 0, reverted: 0, archived: 0, restored: 0 };
+    const counts = NO_COUNTS();
     for (const skill of built.skills.values()) {
       const row = rows.get(skill.name);
       if (!row) {
@@ -97,11 +165,26 @@ export async function handleCatalogSync(
         counts.created += 1;
         continue;
       }
+      // D-12: an admin's archive is final for sync; it never restores the row nor changes its versions.
+      if (row.archived_by !== null) continue;
+      if (row.state === "archived") {
+        // Archived by sync (archived_by null) and back in the build: restore it (RESEARCH Open Question 6).
+        await tx.execute(sql`
+          update app.skills set state = 'active', archived_at = null, updated_at = now()
+           where id = ${row.id}::uuid and archived_by is null`);
+        counts.restored += 1;
+      }
       if (row.catalog_sha256 === skill.manifestSha256) continue;
-      pendingCatalogChange(row, skill);
+      counts[await applyCatalogContent(tx, ctx, organizationId, row, skill)] += 1;
     }
     for (const row of rows.values()) {
-      if (!built.skills.has(row.catalog_key)) pendingCatalogChange(row, undefined);
+      if (built.skills.has(row.catalog_key)) continue;
+      if (row.state !== "active" || row.archived_by !== null) continue;
+      // D-12: no longer shipped. Archived by sync (archived_by stays null), so it stops loading and a return restores it.
+      await tx.execute(sql`
+        update app.skills set state = 'archived', archived_at = now(), updated_at = now()
+         where id = ${row.id}::uuid and archived_by is null`);
+      counts.archived += 1;
     }
 
     const changed = Object.values(counts).some((n) => n > 0);
