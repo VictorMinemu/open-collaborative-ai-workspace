@@ -418,7 +418,7 @@ agent suggests the right skills or pack on a card they decide, including right a
 skills are trusted and never override the company's or the person's own skills.
 **Requirements**: SKP-01, SKP-02, SKP-03, SKP-04, SKP-05, SKP-06, SKP-07, SKP-08, SKP-09, SKP-10, SKP-11, SKP-12, SKP-13
 **Depends on:** Phase 07
-**Plans:** 13/19 plans executed
+**Plans:** 15/19 plans executed
 
 Plans:
 **Wave 1**
@@ -436,7 +436,7 @@ Plans:
 **Wave 3** *(blocked on Wave 2 completion)*
 
 - [x] 07.45-07-PLAN.md — Catalog trust, pin and rollback; catalog-last order; catalog loses conflicts; Work Zone and AI chat delivery
-- [ ] 07.45-08-PLAN.md — Packs API: list, read, install, uninstall with exact Undo, Require for a pack
+- [x] 07.45-08-PLAN.md — Packs API: list, read, install, uninstall with exact Undo, Require for a pack
 - [x] 07.45-09-PLAN.md — Content: Leadership & strategy, Finance & accounting, Projects & PMO (17 skills)
 - [x] 07.45-10-PLAN.md — Content: Marketing, Content & social, Communications & PR (17 skills)
 - [x] 07.45-11-PLAN.md — Content: SEO & web, Performance marketing, Design (16 skills)
@@ -448,7 +448,7 @@ Plans:
 
 - [ ] 07.45-15-PLAN.md — Web: Explore Packs, pack page, Require for…, Part of; Playwright at 390 and 1440
 - [ ] 07.45-16-PLAN.md — skill_suggestion platform card: registries, post, asker-only decide, dismissals, web body
-- [ ] 07.45-17-PLAN.md — Integration: full packs.json, coverage and professional-section lint, onboarding offer, about-ocw, skills link segment
+- [x] 07.45-17-PLAN.md — Integration: full packs.json, coverage and professional-section lint, onboarding offer, about-ocw, skills link segment
 
 **Wave 5** *(blocked on Wave 4 completion)*
 
