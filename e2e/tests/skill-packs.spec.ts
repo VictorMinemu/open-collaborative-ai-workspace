@@ -115,6 +115,8 @@ test("Explore starts with Packs; Install pack, its exact Undo, and My skills lis
       .evaluateAll((els) => els.map((e) => e.getAttribute("data-group")));
     expect(order[0]).toBe("packs");
     const listed = SkillPackListResponse.parse(await (await pia.get("/api/v1/skills/packs")).json());
+    // The full catalog (07.45-19): Everyday work and the 18 role packs, all synced and listed.
+    expect(listed.packs).toHaveLength(19);
     await expect(page.getByTestId("pack-card")).toHaveCount(listed.packs.length);
     await expect(card(page)).toContainText(PACK_TITLE);
     await expect(card(page)).toContainText(`${listed.packs.find((p) => p.id === PACK)?.skillCount} skills`);
