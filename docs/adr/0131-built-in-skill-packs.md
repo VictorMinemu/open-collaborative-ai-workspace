@@ -60,7 +60,9 @@ role-based set that works air-gapped, never installs itself, never crowds out a 
    (company, unit or project scope) always outranks a catalog row, even a Required one. A person's own personal skill
    outranks it only when the catalog skill is not Required for that person: a Required rule an admin or a lead set is
    never hidden by a skill a member writes (AGENTS.md principle 6, upper levels win), so there the 07.27 rule holds,
-   Required beats installed, and the personal skill shows "Hidden by" the Required one. A losing catalog row never takes
+   Required beats installed, and the personal skill shows "Hidden by" the Required one. When a skill the organization
+   published outranks a Required catalog row, a same-name personal skill still never wins the name: in a name that
+   holds a Required catalog row, personal rows rank last. A losing catalog row never takes
    one of the 15 Required places (the cap check `membersAtCap` counts only rows that take one), and it is shown as
    replaced by the own skill.
    Within each listing tier non-catalog skills come first. The Company tab and Explore's available group leave catalog

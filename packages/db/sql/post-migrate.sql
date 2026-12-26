@@ -12660,8 +12660,9 @@ BEGIN
   -- the 07.27 resolver above, with one more rule. A catalog row (`catalog_key` set) is outranked by a same-name
   -- non-catalog skill the organization published (company, unit or project scope), Required or not, and by a same-name
   -- personal skill only when the catalog row is not Required for the subject: a person's own skill never hides a Required
-  -- rule, so a Required catalog row beats it ("mandatory beats installed"). Being outranked is the first ranking key,
-  -- before `mandatory`. A Required catalog row outranked that way takes none of the 15 Required places; it is still
+  -- rule, so a Required catalog row beats it ("mandatory beats installed"). Being outranked is the first ranking key;
+  -- the second puts personal rows last in a name that holds a Required catalog row, so when the organization's skill
+  -- outranks that row, the organization's skill (never a newer personal one) wins; then `mandatory`. A Required catalog row outranked that way takes none of the 15 Required places; it is still
   -- answered (with `hidden_by`) while its winner is, so the person sees what replaced it, and dropped with its winner when
   -- the cap drops that one (it never takes the place its winner lost). Everything else is unchanged: the same candidates,
   -- versions, one row per skill, the oldest rules first, then mandatory, depth, the newer install. Same signature, so the
@@ -12749,11 +12750,18 @@ BEGIN
          AND EXISTS (SELECT 1 FROM counted k
                       WHERE k.name = p.name AND NOT k.is_catalog AND (NOT k.is_personal OR NOT p.mandatory))
     ),
+    -- Per name: is a Required catalog row among them? Then a personal row ranks after every other (WR-03 follow-up):
+    -- the catalog row may lose to a skill the organization published, but a personal skill never wins that name.
+    flagged AS (
+      SELECT c.*, bool_or(c.is_catalog AND c.mandatory) OVER (PARTITION BY c.name) AS required_catalog
+      FROM capped c
+    ),
     ranked AS (
       SELECT c.*, first_value(c.skill_id) OVER w AS winner, row_number() OVER w AS rk
-      FROM capped c
+      FROM flagged c
       WINDOW w AS (PARTITION BY c.name
-                   ORDER BY c.loses ASC, c.mandatory DESC, c.depth DESC, c.created_at DESC, c.skill_id DESC)
+                   ORDER BY c.loses ASC, (c.required_catalog AND c.is_personal) ASC, c.mandatory DESC, c.depth DESC,
+                            c.created_at DESC, c.skill_id DESC)
     )
     SELECT r.skill_id, r.vid, r.why, r.mandatory, r.unit_id, CASE WHEN r.rk > 1 THEN r.winner END
     FROM ranked r

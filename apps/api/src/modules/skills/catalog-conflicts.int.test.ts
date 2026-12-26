@@ -192,6 +192,56 @@ describe("a catalog skill loses to any same-name non-catalog skill (D-17, D-34)"
     await s.su.query("delete from app.skill_installs where mandatory");
   });
 
+  it("Required catalog + the company's skill + a newer personal skill: the company's wins, never the personal one (WR-03 follow-up)", async () => {
+    await s.su.query("delete from app.skill_installs where mandatory");
+    const name = "three-way";
+    // The catalog row stands in for a catalog skill named like the others (catalog names are the build's; this one
+    // borrows weekly-planning's row under a test name and gives it back after).
+    const catalogRow = catId("weekly-planning");
+    await s.su.query("update app.skills set name = $2 where id = $1", [catalogRow, name]);
+    const company = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.samId,
+      scope: "org",
+      name,
+      ...named(name),
+      install: { subject: "user", subjectId: s.anaId, mandatory: false },
+    });
+    const personal = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.anaId,
+      scope: "personal",
+      name,
+      ...named(name),
+    });
+    // Ana's own install of her personal skill is the newest of the three.
+    await s.su.query(
+      `insert into app.skill_installs
+         (organization_id, skill_id, subject, subject_id, channel, pinned_version_id, mandatory, installed_by, created_at)
+       values ($1, $2, 'user', $3, 'stable', null, false, $3, now() + interval '1 hour')`,
+      [s.orgA, personal.skillId, s.anaId],
+    );
+    await orgRule(catalogRow, new Date().toISOString());
+    try {
+      // By id: the catalog row's version still names it weekly-planning; the resolver ranks by the row's name.
+      const three = new Set([catalogRow, company.skillId, personal.skillId]);
+      const rows = (await effectiveOf(s.anaId)).filter((e) => three.has(e.skillId));
+      expect(rows).toHaveLength(3);
+      expect(rows.find((e) => e.skillId === company.skillId)?.hiddenBy).toBeNull();
+      expect(rows.find((e) => e.skillId === catalogRow)).toMatchObject({
+        mandatory: true,
+        hiddenBy: company.skillId,
+      });
+      expect(rows.find((e) => e.skillId === personal.skillId)?.hiddenBy).toBe(company.skillId);
+    } finally {
+      await s.su.query("delete from app.skill_installs where mandatory");
+      await s.su.query("delete from app.skill_installs where skill_id = any($1::uuid[])", [
+        [company.skillId, personal.skillId],
+      ]);
+      await s.su.query("update app.skills set name = 'weekly-planning' where id = $1", [catalogRow]);
+    }
+  });
+
   it("the 15 Required cap check does not count a Required catalog skill an own skill replaced (WR-01)", async () => {
     await s.su.query("delete from app.skill_installs where mandatory");
     // Everyone the company covers has the company's own document-summary, which replaces the Required catalog one.
