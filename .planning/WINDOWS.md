@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 180
+open_count: 181
 waived_count: 7
 fixed_count: 150
-total_count: 337
-last_updated: 2026-12-25T23:55:18.078Z
+total_count: 338
+last_updated: 2026-12-28T12:35:09.726Z
 ---
 
 # Broken Windows Ledger
@@ -352,6 +352,7 @@ last_updated: 2026-12-25T23:55:18.078Z
 | 335 | 07.18.1 | stub | apps/api/src/modules/model-proxy/auth.ts |  | openCredential returns null for provider openai until plan 12 adds the server_chatgpt access token (no OpenAI route exists yet) | fixed |  | 2026-12-08T17:40:11.906Z | 2026-12-08T18:21:07.307Z |
 | 336 | 08 | unrun-verify | e2e/proof/headless-server.proof.ts | 82 | 08-25 Linux service setup returned 78 before pairing. Repeat protected enrollment, restart, child separation, sharing, browser, archive and revocation with a qualified provider. | open |  | 2026-12-15T19:22:57.275Z |  |
 | 337 | 07.45 | stub | apps/api/src/modules/skills/catalog-sync.ts |  | pendingCatalogChange: update/revert/archive branch is a no-op until 07.45-03 | open |  | 2026-12-25T23:55:18.078Z |  |
+| 338 | quick-261226-dtx | unrun-verify | apps/desktop/e2e/workspace-relaunch.e2e.ts |  | Packaged relaunch e2e not passed locally: electron.launch Timeout 45000ms on this Mac, also for the unchanged workspace-auth spec on base code | open |  | 2026-12-28T12:35:09.726Z |  |
 
 ````json
 [
@@ -4397,6 +4398,18 @@ last_updated: 2026-12-25T23:55:18.078Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-25T23:55:18.078Z",
+    "resolved_at": null
+  },
+  {
+    "id": 338,
+    "kind": "unrun-verify",
+    "phase": "quick-261226-dtx",
+    "file": "apps/desktop/e2e/workspace-relaunch.e2e.ts",
+    "line": null,
+    "description": "Packaged relaunch e2e not passed locally: electron.launch Timeout 45000ms on this Mac, also for the unchanged workspace-auth spec on base code",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-28T12:35:09.726Z",
     "resolved_at": null
   }
 ]
