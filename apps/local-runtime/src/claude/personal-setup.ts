@@ -6,6 +6,11 @@
 // rules of every settings file (and the `allowed-tools` of personal skills) and asks again. It drops the deny and ask
 // rules of those files, and of `--settings`, too: they are handed over here, in the managed tier, where they count.
 //
+// Two more ways in a settings file to approve something without a rule (same probe). A sandbox that lets its commands run
+// unasked: turned off in the flag settings (`PERSONAL_SETUP_PINS`). Folders added to the workspace, whose files are read
+// (and in Accept edits written) unasked, and guidance for auto mode's own judge: nothing outranks them, so a setup with
+// one of them is not loaded (`personalSetupUnsuitable`).
+//
 // The SDK drops `managedSettings` on a computer whose administrator manages Claude Code, and an older CLI may not know
 // the key. So nothing is assumed: `personalRulesIgnored` asks the running CLI, and without a yes the setup is not used.
 
@@ -61,14 +66,37 @@ function settingsOf(dir: string): Record<string, unknown> | null | "unreadable" 
  * Whether the owner's settings choose the login, provider or address Claude Code uses. OCW chooses those (the device's
  * own login or the pool), so such a setup is not loaded: it could bill another account or send a pool credential away.
  */
-export function personalSetupChoosesLogin(env: Env): boolean {
-  const settings = settingsOf(userDir(env));
-  if (settings === null) return false;
-  if (settings === "unreadable") return true;
+function choosesLogin(settings: Record<string, unknown>): boolean {
   if (CREDENTIAL_HELPERS.some((key) => settings[key] !== undefined && settings[key] !== null)) return true;
   if (settings.env === undefined) return false;
   return !isRecord(settings.env) || Object.keys(settings.env).some((key) => CREDENTIAL_VARS.has(key));
 }
+
+/** Whether the owner's settings approve something that is no permission rule, so the lock below cannot turn it off. */
+function widensAccess(settings: Record<string, unknown>): boolean {
+  if (settings.autoMode !== undefined && settings.autoMode !== null) return true;
+  if (settings.permissions === undefined) return false;
+  if (!isRecord(settings.permissions)) return true;
+  const folders = settings.permissions.additionalDirectories;
+  return folders !== undefined && !(Array.isArray(folders) && folders.length === 0);
+}
+
+/** Whether the owner's setup must stay out: its settings choose the login, open more than the project, or are unreadable. */
+export function personalSetupUnsuitable(env: Env): boolean {
+  const settings = settingsOf(userDir(env));
+  if (settings === null) return false;
+  return settings === "unreadable" || choosesLogin(settings) || widensAccess(settings);
+}
+
+/**
+ * Flag settings of a launch with the owner's setup, above every settings file: sandboxed commands ask like any other,
+ * and only OCW follows or steers the session (no Remote Control, no copy on claude.ai).
+ */
+export const PERSONAL_SETUP_PINS = {
+  sandbox: { autoAllowBashIfSandboxed: false },
+  disableRemoteControl: true,
+  autoUploadSessions: false,
+} satisfies Settings;
 
 const FILE_RULE = /^(Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep)\(\/(?!\/)(.*)\)$/s;
 

@@ -612,6 +612,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
                 : { status: "cancelled" as const }),
           },
           assertNotSlashCommand,
+          p.agentId,
         );
         return;
       case "settings": {

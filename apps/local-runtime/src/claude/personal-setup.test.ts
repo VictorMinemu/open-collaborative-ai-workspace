@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { personalRulesIgnored, personalSetupChoosesLogin, personalSetupLock } from "./personal-setup.js";
+import { personalRulesIgnored, personalSetupLock, personalSetupUnsuitable } from "./personal-setup.js";
 
 let root: string;
 let env: Record<string, string>;
@@ -22,11 +22,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-describe("personalSetupChoosesLogin", () => {
-  it("no file, and ordinary settings, choose nothing", () => {
-    expect(personalSetupChoosesLogin(env)).toBe(false);
+describe("personalSetupUnsuitable", () => {
+  it("no file, and ordinary settings, are fine", () => {
+    expect(personalSetupUnsuitable(env)).toBe(false);
     user({ model: "opus", enabledPlugins: { a: true }, env: { FOO: "1" }, permissions: { allow: ["Bash"] } });
-    expect(personalSetupChoosesLogin(env)).toBe(false);
+    expect(personalSetupUnsuitable(env)).toBe(false);
+    user({ permissions: { additionalDirectories: [] }, sandbox: { enabled: true } });
+    expect(personalSetupUnsuitable(env)).toBe(false);
   });
 
   it.each([
@@ -39,15 +41,19 @@ describe("personalSetupChoosesLogin", () => {
     [{ env: "nonsense" }],
     ["{ not json"],
     ["[]"],
-  ])("%j does, or cannot be ruled out", (settings) => {
+    [{ permissions: { additionalDirectories: ["~/other"] } }],
+    [{ permissions: { additionalDirectories: "~/other" } }],
+    [{ permissions: "nonsense" }],
+    [{ autoMode: { allow: ["everything"] } }],
+  ])("%j chooses the login, opens more than the project, or cannot be read", (settings) => {
     user(settings);
-    expect(personalSetupChoosesLogin(env)).toBe(true);
+    expect(personalSetupUnsuitable(env)).toBe(true);
   });
 
   it("reads CLAUDE_CONFIG_DIR when Claude Code would", () => {
     mkdirSync(join(root, "other"));
     writeFileSync(join(root, "other", "settings.json"), JSON.stringify({ apiKeyHelper: "x" }));
-    expect(personalSetupChoosesLogin({ ...env, CLAUDE_CONFIG_DIR: join(root, "other") })).toBe(true);
+    expect(personalSetupUnsuitable({ ...env, CLAUDE_CONFIG_DIR: join(root, "other") })).toBe(true);
   });
 });
 

@@ -4266,6 +4266,53 @@ describe("ClaudeCodeRuntime — the device owner's own setup (ADR-0135)", () => 
     expect(queries).toHaveLength(1);
   });
 
+  it.each([
+    ["opens other folders", { permissions: { additionalDirectories: ["/other"] } }],
+    ["guides auto mode", { autoMode: { allow: ["everything"] } }],
+  ])("a setup that %s is not loaded", async (_, settings) => {
+    writeFileSync(join(home, "settings.json"), JSON.stringify(settings));
+    const { start } = setup();
+    expect(personal(await start("default", { personalSetup: true }))).toBe(false);
+  });
+
+  it("a sandbox of the owner's never lets a command run unasked, and nobody follows the session elsewhere", async () => {
+    const { start } = setup();
+    const q = await start("default", { personalSetup: true });
+    expect(q.params.options.settings).toMatchObject({
+      sandbox: { autoAllowBashIfSandboxed: false },
+      disableRemoteControl: true,
+      autoUploadSessions: false,
+      permissions: { disableBypassPermissionsMode: "disable" },
+    });
+    const other = await setup().start();
+    expect(other.params.options.settings).not.toHaveProperty("sandbox");
+  });
+
+  it("a process that was not confirmed gets no message, even when its settings cannot be applied", async () => {
+    const { start, runtime, queries } = setup({
+      prepare: (q) => {
+        if (!personal(q)) return;
+        q.managedOnly = false;
+        q.applyFlagSettings = () => Promise.reject(new Error("control request failed"));
+      },
+    });
+    const first = await start();
+    first.emit(init("default"));
+    await runtime.configure("s1", { effort: "high" });
+    await runtime.prompt("s1", mine("p1"));
+    await settle(10);
+    await runtime.prompt("s1", mine("p2"));
+    await settle(10);
+    queries.at(-1)?.emit(result());
+    await settle(10);
+    expect(queries.some(personal)).toBe(true);
+    for (const q of queries.filter(personal)) {
+      expect(q.closed).toBe(true);
+      expect(texts(q)).toEqual([]);
+    }
+    expect(queries.filter((q) => !personal(q)).flatMap(texts)).toEqual(["p1", "p2"]);
+  });
+
   it("clearing the model goes back to the runtime's default, not to the owner's setting", async () => {
     const { start, runtime } = setup();
     const q = await start("default", { personalSetup: true, model: "sonnet" });

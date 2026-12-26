@@ -275,6 +275,8 @@ export async function changePrompt(
   promptId: string,
   change: UpdatePromptRequest,
   checkText: typeof assertNotSlashCommand,
+  /** The bot whose proposal the actor approved; its words are never taken for the actor's own (ADR-0135). */
+  proposedByAgentId?: string,
 ) {
   const scope = and(eq(workPrompts.organizationId, s.organizationId), eq(workPrompts.workSessionId, s.id));
   const [p] = await tx
@@ -414,6 +416,7 @@ export async function changePrompt(
       mutationOperationId: operation.operationId,
       queueRevision: revision,
       mutation: verb,
+      ...(proposedByAgentId ? { proposedByAgentId } : {}),
       priority: saved.get(p.id)!.priority,
       runNext: saved.get(p.id)!.runNext,
       position: saved.get(p.id)!.position,

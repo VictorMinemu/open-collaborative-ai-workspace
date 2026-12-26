@@ -20,7 +20,8 @@ with no approval request.
 **Whose turns.** The setup loads only in a turn that the owner of the device wrote. The API decides it for each
 `session.start` and `prompt` when it sends the command, from the prompt's author and the device's current owner, and
 adds `personalSetup: true` to the sent copy. A colleague who shares the session, a bot (also one whose sponsor owns the
-device) and an isolated folder session never get it: those plugins and MCP servers may be signed in as the owner. The
+device) and an isolated folder session never get it: those plugins and MCP servers may be signed in as the owner. Nor
+does a bot's text under the owner's name: a prompt it proposed, or its edit of a waiting one, which they approved. The
 API sends the key only to a device whose hello carried `personalSetup`.
 
 **Between turns.** What Claude Code loads is fixed when its process starts. When the author changes between owner and
@@ -35,7 +36,14 @@ rules. The permission mode, `canUseTool` and our `PreToolUse` hook stay as they 
 **Confirmed, never assumed.** The SDK drops `managedSettings` where an administrator manages Claude Code, and an old CLI
 may not know the key. Before the first message, the adapter asks the running CLI (`list_permission_rules`). Without
 `managedOnly: true` within 45 seconds, it replaces the process with one that has the project's settings only, for the
-rest of the session.
+rest of the session. The answer belongs to one process: every new one is asked first, and one that did not answer never
+gets a message.
+
+**Approvals that are not rules.** The same probe found two more ways to run a tool unasked, which the lock does not
+cover. `sandbox.autoAllowBashIfSandboxed` lets sandboxed commands run: the flag settings turn it off.
+`permissions.additionalDirectories` opens files outside the project: nothing outranks it, so a setup that has it is not
+loaded. The same goes for `autoMode`, which guides auto mode's own judge. The flag settings also turn off Remote Control
+and the copy of sessions on claude.ai, because only OCW follows and steers its sessions.
 
 **The login stays OCW's.** Settings that choose a credential, provider or address (`apiKeyHelper`,
 `ANTHROPIC_BASE_URL`, Bedrock and similar) could bill another account or send a pool credential elsewhere. Such a setup

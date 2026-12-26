@@ -105,7 +105,12 @@ import { collectClaudeCatalog, ONE_M_CONTEXT, runtimeModelId } from "./catalog.j
 import { detectClaudeCode } from "./detect.js";
 import { claudeLimitSignal, claudeResetsAt, claudeUsage } from "./limits.js";
 import { ClaudeEventMapper } from "./mapper.js";
-import { personalRulesIgnored, personalSetupChoosesLogin, personalSetupLock } from "./personal-setup.js";
+import {
+  PERSONAL_SETUP_PINS,
+  personalRulesIgnored,
+  personalSetupLock,
+  personalSetupUnsuitable,
+} from "./personal-setup.js";
 import {
   POOL_REFUSED_PROJECT_CREDENTIALS,
   poolChildEnv,
@@ -364,6 +369,8 @@ interface Session {
   personalSetup: boolean;
   /** Whether the current CLI process was launched with that setup (set by `launchOptions`). */
   launchedPersonal: boolean;
+  /** The process whose CLI said that it ignores the owner's saved approvals; no other one with their setup gets a message. */
+  personalConfirmed: QueryHandle | null;
   /** The CLI did not confirm that it ignores the owner's saved approvals: this session runs without their setup. */
   personalRefused: boolean;
 }
@@ -766,6 +773,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       skillsWaiters: [],
       personalSetup: options.personalSetup === true,
       launchedPersonal: false,
+      personalConfirmed: null,
       personalRefused: false,
     };
     // Start-time effort / fast mode / context window go through the same between-turn path (first turn).
@@ -871,6 +879,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         // 07.18 (D-13, A-06): the flag layer beats project settings, so a repository cannot redirect the token.
         // 07.18.1 (D-04): for a proxy credential it pins the proxy's base URL; the credential itself never goes here.
         ...(credential.flagEnv ? { env: credential.flagEnv } : {}),
+        ...(personal ? PERSONAL_SETUP_PINS : {}),
       },
       env: credential.env,
       abortController: s.abort,
@@ -986,6 +995,10 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.applied.permissionMode = mode;
     this.syncImageInput(s);
     s.done = this.consume(s, q);
+    // Before anything else that may fail, so no process with the owner's setup is left running unconfirmed. When it is
+    // replaced here, the replacement already has its flag settings.
+    await this.confirmPersonalSetup(s);
+    if (s.q !== q) return;
     const flags: { effortLevel?: SdkEffortLevel | null; fastMode?: boolean } = {};
     if (s.applied.effort !== null) flags.effortLevel = s.applied.effort as SdkEffortLevel;
     // 07.18.1 (D-06): a process launched through the proxy never gets fast mode back (usage credits). Review clients
@@ -993,16 +1006,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     s.applied.fastMode = s.account?.kind === "proxy" ? false : s.configured.fastMode;
     if (s.applied.fastMode) flags.fastMode = true;
     if (Object.keys(flags).length > 0) await q.applyFlagSettings(flags);
-    await this.confirmPersonalSetup(s);
   }
 
-  /** ADR-0135: the owner's setup, only in the owner's turns and only when it does not choose the login itself. */
+  /** ADR-0135: the owner's setup, only in the owner's turns and only when nothing in it speaks against it. */
   private usesPersonalSetup(s: Session): boolean {
     return (
       s.personalSetup &&
       !s.personalRefused &&
       !s.folder &&
-      !personalSetupChoosesLogin(this.credentialEnv(s.account).env)
+      !personalSetupUnsuitable(this.credentialEnv(s.account).env)
     );
   }
 
@@ -1013,8 +1025,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
    */
   private async confirmPersonalSetup(s: Session): Promise<void> {
     const q = s.q;
-    if (!s.launchedPersonal || !q || s.dormant || s.stopping) return;
-    if (await personalRulesIgnored(q)) return;
+    if (!s.launchedPersonal || !q || s.personalConfirmed === q || s.dormant || s.stopping) return;
+    if (await personalRulesIgnored(q)) {
+      s.personalConfirmed = q;
+      return;
+    }
     if (s.stopping || s.q !== q || s.dormant) return;
     s.personalRefused = true;
     this.log.warn("claude-code did not confirm that saved approvals are off: the owner's setup is not used", {
@@ -1354,6 +1369,19 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           }
           return false;
         }
+      }
+      if (s.launchedPersonal && s.personalConfirmed !== s.q) {
+        // Every launch confirms its process or replaces it. Should one ever slip through, it is closed, never used.
+        await this.closeQuery(s);
+        s.dormant = true;
+        this.settleSkills(s);
+        if (!s.stopping) {
+          this.emit(s, {
+            type: "session.error",
+            message: "Claude Code could not be restarted for this turn.",
+          });
+        }
+        return false;
       }
       this.settleSkills(s);
       // 07.13 (PD-07), 07.13.1.1: our servers offered (or withdrawn, or with new naming rules) as this turn's grants
