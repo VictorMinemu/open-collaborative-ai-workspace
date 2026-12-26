@@ -468,17 +468,26 @@ export class RuntimeMaintenance {
     if (this.stopped) return;
     if (this.checkTimer !== null) this.clearTimer(this.checkTimer);
     let delay = CHECK_EVERY_MS + Math.round((this.random() * 2 - 1) * CHECK_JITTER_MS);
-    if (this.effectiveLevel === "automatic") {
-      for (const st of this.states.values()) {
-        if (!isInstallable(st.resolution)) continue;
-        const until = st.latestVersion === null ? undefined : st.backoff.get(st.latestVersion);
-        delay = Math.min(delay, until === undefined ? INSTALL_RETRY_MS : Math.max(0, until - this.now()));
-      }
-    }
+    for (const r of this.runtimes) delay = Math.min(delay, this.installRetryIn(r.id) ?? delay);
     this.checkTimer = this.setTimer(() => {
       this.checkTimer = null;
       void this.check();
     }, delay);
+  }
+
+  /**
+   * ADR-0134: when a missing CLI needs a check sooner than the schedule, or null. Never while its install is under way
+   * (that job reports by itself) or when the version on offer is marked broken; never less than a second, so a deadline
+   * that has just passed cannot make the checks spin.
+   */
+  private installRetryIn(runtime: RuntimeId): number | null {
+    const st = this.stateOf(runtime);
+    if (this.effectiveLevel !== "automatic" || st.job || !isInstallable(st.resolution)) return null;
+    const latest = st.latestVersion;
+    if (latest === null) return INSTALL_RETRY_MS;
+    if (compatibilityOf(this.manifest, runtime, latest) === "broken") return null;
+    const until = st.backoff.get(latest);
+    return until === undefined ? INSTALL_RETRY_MS : Math.max(1_000, until - this.now());
   }
 
   // ---- checks ----
@@ -556,8 +565,9 @@ export class RuntimeMaintenance {
         });
       }
     }
-    if (askRegistry) this.scheduleNextCheck();
+    // First the jobs, then the timer: an install that starts now needs no check of its own.
     this.evaluate();
+    if (askRegistry) this.scheduleNextCheck();
     await this.publish(false);
   }
 
@@ -946,6 +956,7 @@ export class RuntimeMaintenance {
     this.dropJob(st);
     if (wasHolding) this.releaseHeld(runtime, st, heldPhase);
     this.reportNotRun(runtime, st, job, error);
+    if (this.installRetryIn(runtime) !== null) this.scheduleNextCheck();
     void this.publish(true);
   }
 
@@ -1068,6 +1079,8 @@ export class RuntimeMaintenance {
       if (st.job === job) this.dropJob(st);
       gate.open();
     }
+    // A first install that failed is not left until the next scheduled check.
+    if (this.installRetryIn(runtime) !== null) this.scheduleNextCheck();
     try {
       await report?.();
     } catch (err) {
@@ -1219,8 +1232,6 @@ export class RuntimeMaintenance {
     }
     if (outcome === "failed" && job.trigger === "automatic") this.backOff(st, job.candidate);
     if (outcome !== "failed") st.installFailures = 0;
-    // A first install that failed is not left until the next scheduled check.
-    if (outcome === "failed" && isInstallable(st.resolution)) this.scheduleNextCheck();
     const final = result;
     return async () => {
       try {
