@@ -1135,6 +1135,14 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   The organization can restrict new services. Each account keeps its reviewed version until an authorized update.
   Bots and Work Zone use the same accounts and require approval for writes. Tests used local service fixtures.
 
+- **07.45 Built-in skill packs** ([ADR-0131](adr/0131-built-in-skill-packs.md)). Every organization now gets 108
+  reviewed OCW skills in 19 packs (Everyday work and 18 roles, from finance and legal to sales and engineering). In
+  Skills → Explore → Packs a person installs a whole pack in one tap and can undo it exactly, or installs single skills;
+  admins and leads can require a pack. Built-in skills are read-only, synced from each release, and lose to a company's
+  or person's own skill with the same name. A personal agent can suggest a skill or pack on a card the person decides
+  (Install or Not now, remembered), and the onboarding interview offers the packs that match the person's role. Verified
+  locally only: cached `pnpm verify` passed, and the Playwright journey passed on desktop (1440) and mobile (390).
+
 - **08 Device trust and Work Zone permissions** ([local checks](../.planning/phases/08-device-trust-protocol-and-work-zone-permissions/08-VALIDATION.md), integration in progress).
   The service ties device work to the current connection. Two API replicas exercised replacement,
   reconnect and withdrawal while waiting for browser, usage and workspace tool results.
