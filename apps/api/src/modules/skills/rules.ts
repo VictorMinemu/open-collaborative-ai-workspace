@@ -172,13 +172,22 @@ const effectiveFor = (c: RuleCoverage, user: SQL): SQL =>
     ? sql`app.effective_skills(${user}, ${c.unitId}::uuid)`
     : sql`app.effective_skills(${user})`;
 
-/** How many covered members already hold `mandatoryEffective` required skills other than this one (D-08). */
+/**
+ * How many covered members already hold `mandatoryEffective` required skills other than this one (D-08). Only rows that
+ * take one of the places count, as the resolver gives them (07.45 WR-01, ADR-0131 § 6): a hidden Required catalog row
+ * (replaced by a same-name skill the organization published) takes none; a hidden non-catalog Required row still takes
+ * its place, as under the 07.27 rule.
+ */
 async function membersAtCap(tx: Tx, skillId: string, c: RuleCoverage): Promise<number> {
   const res = await tx.execute(sql`
     select count(*)::int as n
       from (${coveredMembers(c)}) c
      where (select count(*) from ${effectiveFor(c, sql`c.user_id`)} e
-             where e.mandatory and e.skill_id <> ${skillId}::uuid) >= ${STORE_SKILL_LIMITS.mandatoryEffective}`);
+             where e.mandatory and e.skill_id <> ${skillId}::uuid
+               and (e.hidden_by is null
+                    or not exists (select 1 from app.skills k
+                                    where k.id = e.skill_id and k.catalog_key is not null)))
+           >= ${STORE_SKILL_LIMITS.mandatoryEffective}`);
   return (res.rows[0] as { n: number }).n;
 }
 

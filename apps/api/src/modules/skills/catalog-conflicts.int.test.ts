@@ -192,6 +192,55 @@ describe("a catalog skill loses to any same-name non-catalog skill (D-17, D-34)"
     await s.su.query("delete from app.skill_installs where mandatory");
   });
 
+  it("the 15 Required cap check does not count a Required catalog skill an own skill replaced (WR-01)", async () => {
+    await s.su.query("delete from app.skill_installs where mandatory");
+    // Everyone the company covers has the company's own document-summary, which replaces the Required catalog one.
+    await s.su.query(
+      `insert into app.skill_installs
+         (organization_id, skill_id, subject, subject_id, channel, pinned_version_id, mandatory, installed_by)
+       select $1, $2, 'user', om.user_id, 'stable', null, false, om.user_id
+         from app.org_members om where om.organization_id = $1 and om.deactivated_at is null
+       on conflict do nothing`,
+      [s.orgA, companySummary.skillId],
+    );
+    await orgRule(catId("document-summary"), "2026-01-01T00:00:00Z");
+    for (let i = 0; i < 14; i++) {
+      const name = `wr01-cap-${String(i).padStart(2, "0")}`;
+      const seeded = await seedSkill(s.su, {
+        org: s.orgA,
+        ownerUserId: s.samId,
+        scope: "org",
+        name,
+        ...named(name),
+      });
+      await orgRule(seeded.skillId, `2026-02-${String(i + 1).padStart(2, "0")}T00:00:00Z`);
+    }
+    const fifteenth = await seedSkill(s.su, {
+      org: s.orgA,
+      ownerUserId: s.samId,
+      scope: "org",
+      name: "wr01-fifteenth",
+      ...named("wr01-fifteenth"),
+    });
+    try {
+      await ok(
+        s.sam.request("POST", `/api/v1/skills/${fifteenth.skillId}/rules`, {
+          target: { kind: "org" },
+          version: "stable",
+        }) as Promise<Res>,
+      );
+      const required = (await effectiveOf(s.anaId)).filter((e) => e.mandatory && e.hiddenBy === null);
+      expect(required).toHaveLength(15);
+      expect(required.some((e) => e.skillId === fifteenth.skillId)).toBe(true);
+    } finally {
+      await s.su.query("delete from app.skill_installs where mandatory");
+      await s.su.query("delete from app.skill_installs where skill_id = $1 and subject_id <> $2", [
+        companySummary.skillId,
+        s.anaId,
+      ]);
+    }
+  });
+
   it("two non-catalog skills of one name keep today's ranking (the newer install wins, more_recent)", async () => {
     await s.su.query("delete from app.skill_installs where mandatory");
     const company = await seedSkill(s.su, {
