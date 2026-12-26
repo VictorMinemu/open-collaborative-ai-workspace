@@ -10775,7 +10775,18 @@ describe("07.22-07 project.create: a folder inside the managed root, answered be
       expect(JSON.stringify(server.last.frames)).not.toContain(ownerHome);
       expect(readdirSync(join(ownerHome, "dev", "garden"))).toEqual(["notes.txt"]);
       expect(readdirSync(projectsRoot)).toEqual([]);
-      expect((await listed(dev.id)).find((f) => f.name === "garden")).toMatchObject({ project: true });
+      // The server reads the new list after the result: until it names the folder, it is not a project here either.
+      const synced = await server.frame("projects.sync", (f) => f.projects.some((p) => p.name === "Garden"));
+      const announced = synced.projects.find((p) => p.name === "Garden")!;
+      expect(announced.unconfirmed).toBe(true);
+      expect((await listed(dev.id)).find((f) => f.name === "garden")).toMatchObject({ project: false });
+      server.push({
+        type: "projects.ack",
+        projects: [{ localId: announced.localId, projectId: randomUUID() }],
+      });
+      await vi.waitFor(async () =>
+        expect((await listed(dev.id)).find((f) => f.name === "garden")).toMatchObject({ project: true }),
+      );
       // Chosen again: it already is a project.
       const again = randomUUID();
       server.send({ ...command, id: again });

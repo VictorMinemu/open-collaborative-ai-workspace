@@ -477,6 +477,13 @@ export const RelativeFolder = z
 export type RelativeFolder = z.infer<typeof RelativeFolder>;
 
 /**
+ * A project name a device's folder can be announced under: no separator and nothing that reads as a path, which the
+ * server never stores from a device (principle 7).
+ */
+export const projectNameAnnounceable = (name: string) =>
+  !/[\\/]/.test(name) && !/^(?:~|file:)/i.test(name.trim());
+
+/**
  * What the new project's folder is: an empty Git repository, a copy of a public https repository, or (ADR-0128) a folder
  * that already exists on the requester's own computer. `folder` is the device's own short-lived reference to it, from its
  * folder list or its native picker: never a path (principle 7).

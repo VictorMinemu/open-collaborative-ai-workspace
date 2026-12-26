@@ -2,6 +2,7 @@ import {
   checkCloneUrlShape,
   folderSlug,
   folderSlugBase,
+  projectNameAnnounceable,
   WORK_PROJECT_LIMITS,
   type WorkProjectCreation,
   WorkProjectCreationError,
@@ -159,12 +160,14 @@ export function defaultWhere(
 
 export const NAME_MISSING = "Enter a name";
 export const NAME_NO_SLUG = "Use at least one letter or number.";
+export const NAME_LIKE_PATH = "Use a name without / or \\, and not starting with ~.";
 
 /** Why a typed name can't be used: empty, or nothing a folder name can keep (only symbols or emoji). */
 export function nameFieldError(name: string): string | null {
   const trimmed = name.trim();
   if (!trimmed) return NAME_MISSING;
   if (folderSlugBase(trimmed) === "") return NAME_NO_SLUG;
+  if (!projectNameAnnounceable(trimmed)) return NAME_LIKE_PATH;
   return null;
 }
 

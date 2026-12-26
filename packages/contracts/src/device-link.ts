@@ -311,6 +311,11 @@ export const DeviceProjectAnnouncement = z.object({
   defaultBranch: z.string().max(255).nullable(),
   /** False when the project folder is in no git repository (the Work Zone works without git). Absent on older devices. */
   git: z.boolean().optional(),
+  /**
+   * ADR-0128: a folder its owner chose for a creation the server has not confirmed to the device yet. A sync never makes
+   * a project of it: only the creation's own result does, with the audience the owner chose.
+   */
+  unconfirmed: z.literal(true).optional(),
 });
 export type DeviceProjectAnnouncement = z.infer<typeof DeviceProjectAnnouncement>;
 

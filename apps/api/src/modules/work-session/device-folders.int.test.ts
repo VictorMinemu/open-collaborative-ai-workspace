@@ -253,6 +253,50 @@ describe("a project of the chosen folder", () => {
     }
   });
 
+  /** What the computer says after every creation and reconnect; the ack names the projects the server knows. */
+  async function sync(projects: Array<Record<string, unknown>>) {
+    laptop.device.send({
+      type: "projects.sync",
+      projects: projects.map((p) => ({ gitRemote: null, defaultBranch: null, git: false, ...p })),
+    });
+    const ack = await laptop.device.next((f) => f.type === "projects.ack");
+    return (ack.projects as Array<{ localId: string }>).map((p) => p.localId);
+  }
+  const rows = async (localId: string) =>
+    (await su.query("select id, personal, removed_at from app.projects where local_id = $1", [localId])).rows;
+
+  it("a failed creation shares nothing: the server never makes a project of an unconfirmed folder", async () => {
+    // The name was taken while the computer worked: its folder must not stay behind as one of the computer's own.
+    const body = await ok(create(dee, laptop.deviceId, "Clash", { parentId: web }), 202);
+    await laptop.device.command("project.create");
+    await ok(victor.request("POST", "/api/v1/work-projects", { name: "Clash", parentId: web }), 200);
+    const chosen = { localId: "clash", name: "Clash", unconfirmed: true };
+    expect(await sync([chosen])).toEqual([]);
+    laptop.device.answerProjectCreate(body.id, chosen, "clash");
+    laptop.device.ack(body.id);
+    expect((await settledAs(dee, body.id, "failed")).error).toBe("name_taken");
+    expect(await sync([chosen])).toEqual([]);
+    expect(await rows("clash")).toEqual([]);
+  });
+
+  it("an accepted one is named back to the computer and stays private", async () => {
+    const body = await ok(create(dee, laptop.deviceId, "Diary"), 202);
+    await laptop.device.command("project.create");
+    const chosen = { localId: "diary", name: "Diary", unconfirmed: true };
+    // A reconnect announces it before the result is delivered again.
+    expect(await sync([chosen])).toEqual([]);
+    laptop.device.answerProjectCreate(body.id, chosen, "diary");
+    laptop.device.ack(body.id);
+    await settledAs(dee, body.id, "done");
+    expect(await sync([chosen])).toEqual(["diary"]);
+    expect(await rows("diary")).toEqual([expect.objectContaining({ personal: true, removed_at: null })]);
+  });
+
+  it("a name that reads as a path is refused before the computer is asked", async () => {
+    for (const name of ["Web / Q4", "a\\b", "~notes"])
+      expect((await create(dee, laptop.deviceId, name)).status).toBe(400);
+  });
+
   it("a team project of a folder on the member's own computer", async () => {
     const body = await ok(create(dee, laptop.deviceId, "Shop", { parentId: web }), 202);
     await laptop.device.command("project.create");

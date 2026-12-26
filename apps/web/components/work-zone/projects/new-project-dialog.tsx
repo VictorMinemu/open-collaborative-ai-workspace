@@ -159,6 +159,10 @@ export const EMPTY_DRAFT: NewProjectDraft = {
   folder: null,
 };
 
+/** The chosen folder, only while Where is the computer it was chosen on. */
+const folderOn = (draft: NewProjectDraft, deviceId: string | null) =>
+  draft.deviceId === deviceId ? draft.folder : null;
+
 /** The Where label: not a `<label>` (a radio group has no single control), the same look. */
 const FIELD_LABEL = "font-medium text-[13px] leading-none text-foreground";
 
@@ -218,17 +222,18 @@ export function NewProjectForm({
   const canClone = deviceCanClone(targets?.devices ?? [], deviceId);
   const folders = where ? deviceFolders(targets?.devices ?? [], deviceId) : "no";
   const existing = draft.existing && folders === "yes";
+  const folder = folderOn(draft, deviceId);
   const gitOpen = draft.gitOpen && canClone && !existing;
   const clone = gitOpen ? validCloneUrl(draft.url, hosts) : null;
   const preview =
-    team && where && (!existing || draft.folder) ? (
+    team && where && (!existing || folder) ? (
       <CreationPreview
         team={team}
         name={draft.name.trim() || clone?.repoName || ""}
         where={where.deviceName}
         mine={false}
         repo={clone?.ownerRepo}
-        existing={existing ? draft.folder?.name : undefined}
+        existing={existing ? folder?.name : undefined}
       />
     ) : null;
   // No site allowed (members can only create empty projects) or no computer to copy onto: no disclosure. A chosen
@@ -340,12 +345,16 @@ export function NewProjectForm({
             device={where.deviceName}
             supported={folders === "yes"}
             existing={existing}
-            folder={draft.folder}
+            folder={folder}
             error={draft.folderError}
             disabled={busy}
-            onExistingChange={(on) => onDraftChange({ existing: on, folderError: undefined })}
+            onExistingChange={(on) =>
+              onDraftChange({ existing: on, folderError: undefined, deviceId: where.deviceId })
+            }
             onFolderChange={(folder) =>
               onDraftChange({
+                // The folder is that computer's: Where stays on it, also when the default would move.
+                deviceId: where.deviceId,
                 folder,
                 folderError: undefined,
                 ...(folder
@@ -561,6 +570,7 @@ export function NewProjectDialog({
     if (pending || (!parent && !personal) || !deviceId) return;
     const hosts = targets.data?.cloneHosts ?? [];
     const existing = draft.existing && deviceFolders(devices, deviceId) === "yes";
+    const folder = existing ? folderOn(draft, deviceId) : null;
     const gitOpen = draft.gitOpen && canClone && !existing;
     const request = buildCreationRequest({
       name: draft.name,
@@ -569,11 +579,11 @@ export function NewProjectDialog({
       gitOpen,
       url: draft.url,
       hosts,
-      folder: existing ? draft.folder?.id : undefined,
+      folder: folder?.id,
     });
     const nameError = nameFieldError(request.name) ?? undefined;
     const urlError = gitOpen ? (cloneUrlFieldError(draft.url, hosts) ?? undefined) : undefined;
-    const folderError = existing && !draft.folder ? FOLDER_MISSING : undefined;
+    const folderError = existing && !folder ? FOLDER_MISSING : undefined;
     if (nameError || urlError || folderError) {
       setDraft((d) => ({ ...d, nameError, urlError, folderError }));
       document
@@ -591,7 +601,7 @@ export function NewProjectDialog({
       // ADR-0106: with several computers "your computer" is ambiguous: the device is always named.
       mine: false,
       startedAt: Date.now(),
-      folder: existing ? (draft.folder?.name ?? null) : null,
+      folder: folder?.name ?? null,
     };
     setSent(ctx);
     setDraft((d) => ({

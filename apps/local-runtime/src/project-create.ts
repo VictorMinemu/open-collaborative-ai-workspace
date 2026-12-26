@@ -185,7 +185,8 @@ const chosenOutcome = (registry: ProjectRegistry, entry: LocalProject): ProjectC
 
 /**
  * ADR-0128: makes a project of a folder that already exists (`path`, already checked by `FolderChoices.resolve`).
- * Nothing is written in it. A folder that is already a project here is refused, never taken over.
+ * Nothing is written in it. A folder that is already a project here is refused, never taken over. It stays unconfirmed
+ * until the server says the creation made a project of it, so a creation that fails shares nothing.
  */
 export async function registerChosenFolder(
   registry: ProjectRegistry,
@@ -193,7 +194,7 @@ export async function registerChosenFolder(
   name: string,
   creationId: string,
 ): Promise<ProjectCreateOutcome> {
-  const entry = await registry.add(path, name, { creationId }).catch(() => {
+  const entry = await registry.add(path, name, { creationId, chosen: true }).catch(() => {
     throw new ProjectCreateError("folder_unavailable");
   });
   if (entry.creationId !== creationId) throw new ProjectCreateError("folder_in_use");

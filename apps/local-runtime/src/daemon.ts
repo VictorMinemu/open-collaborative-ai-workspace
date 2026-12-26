@@ -1175,7 +1175,11 @@ export class Daemon {
     this.registry = new ProjectRegistry(home);
     this.folderChoices = new FolderChoices({
       forbidden: [home],
-      registered: () => this.registry.list().map((p) => p.path),
+      registered: () =>
+        this.registry
+          .list()
+          .filter((p) => !p.unconfirmed)
+          .map((p) => p.path),
     });
     this.codexSlots = codexSlots;
     for (const r of runtimes) {
@@ -1900,6 +1904,13 @@ export class Daemon {
         for (const active of this.sessions.values()) this.flushAnswers(active, true);
       this.folders?.welcome(frame);
       this.folderService?.welcome(frame);
+      return;
+    }
+    if (frame.type === "projects.ack") {
+      const known = new Set(frame.projects.map((p) => p.localId));
+      void this.registry
+        .confirm(known)
+        .catch(() => this.log.warn("chosen folder not confirmed: the project list could not be saved"));
       return;
     }
     if (frame.type === "session.editor.receipt") {
@@ -3957,6 +3968,8 @@ export class Daemon {
       folder: outcome.folder,
       suffixed: outcome.suffixed,
     });
+    // ADR-0128: the server handles this list after the result, so its answer says whether the creation was accepted.
+    if (payload.source.kind === "folder") await this.syncProjects();
   }
 
   /**
@@ -5423,7 +5436,7 @@ export class Daemon {
         };
       }
       case "listProjects":
-        return this.registry.list();
+        return this.registry.list().filter((p) => !p.unconfirmed);
       case "addProject": {
         if (this.folderService) throw new Error("This device is dedicated to private folders.");
         const project = await this.registry.add(req.path, req.name);

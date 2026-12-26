@@ -86,6 +86,8 @@ function form(over: Partial<Parameters<typeof NewProjectForm>[0]> = {}) {
 const radio = (html: string, testId: string) =>
   html.match(/<button[^>]*>/g)?.find((b) => b.includes(`data-testid="${testId}"`)) ?? "";
 
+const chosen = { ...EMPTY_DRAFT, name: "Garden", existing: true, folder: { id: REF, name: "garden" } };
+
 describe("the form", () => {
   it("creates a new folder by default and offers one that already exists", () => {
     const out = form();
@@ -107,12 +109,18 @@ describe("the form", () => {
 
   it("the chosen folder: its name, Change, and that nothing in it changes", () => {
     const out = form({
-      draft: { ...EMPTY_DRAFT, name: "Garden", existing: true, folder: { id: REF, name: "garden" } },
+      draft: { ...chosen, deviceId: mac.deviceId },
     });
     expect(out).toContain('data-testid="new-project-folder-chosen"');
     expect(out).not.toContain('data-testid="new-project-folder-browser"');
     expect(text(out)).toContain("Uses «garden» on Ana's MacBook. Its files stay as they are.");
     expect(out).not.toContain(REF);
+  });
+
+  it("a folder never moves to another computer with Where", () => {
+    const out = form({ draft: { ...chosen, deviceId: id("c9") } });
+    expect(out).not.toContain('data-testid="new-project-folder-chosen"');
+    expect(out).toContain('data-testid="new-project-folder-browser"');
   });
 
   it("shows why a folder couldn't be used under it", () => {

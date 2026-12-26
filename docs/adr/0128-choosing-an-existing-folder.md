@@ -38,6 +38,13 @@ a phone or another computer. No absolute path may leave the device (principle 7)
    audience can't change this way. Joining a team is still the link flow's decision.
 9. **The computer's switch covers it.** With creating projects off, or no projects folder, nothing is listed or chosen.
 10. **An older runtime** does not announce `projectFolders`. The API never asks it, and the screen says to update OCW there.
+11. **Only an accepted creation makes the folder a project.** The device registers the folder as `unconfirmed` and announces
+    it that way. The API's project sync never creates a row for an unconfirmed folder; only the creation's own result does,
+    with its privacy or its team. The device clears the mark when `projects.ack` names the folder. A creation that failed
+    shares nothing, and the folder can be chosen again.
+12. **A name that reads as a path is refused** (a `/` or `\`, or a leading `~` or `file:`), on the form and in the API.
+13. **Reading the folder runs nothing from it.** The Git status is read with `core.fsmonitor` off, because a repository's own
+    settings can name a program there.
 
 ## Consequences
 
@@ -45,5 +52,5 @@ a phone or another computer. No absolute path may leave the device (principle 7)
 - Folders outside the home folder, such as another disk, can be chosen only in that computer's desktop app.
 - macOS may ask for permission on the computer's screen the first time Desktop, Documents or Downloads is opened. The list
   waits 15 seconds and then says so.
-- Tests: `folder-choices.test.ts`, the ADR-0128 cases of `daemon.test.ts`, `device-folders.int.test.ts`,
+- Tests: `folder-choices.test.ts`, `project-create.test.ts`, the ADR-0128 cases of `daemon.test.ts`, `device-folders.int.test.ts`,
   `folder-choice.test.tsx`, `choose-project-folder.test.ts` and the e2e `work-zone-personal-projects.spec.ts`.

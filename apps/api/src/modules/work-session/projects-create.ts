@@ -6,6 +6,7 @@ import {
   ProjectCreateErrorCode,
   ProjectCreatePayload,
   type ProjectCreateResultFrame,
+  projectNameAnnounceable,
   ScratchConvertPayload,
   scratchLocalId,
   WORK_PROJECT_GAPS_MAX,
@@ -567,12 +568,17 @@ export function registerProjectCreationRoutes(
     preHandler: [requireUser, perms.requirePermission("work_session.read")],
   };
 
+  // The device would create the folder and the server then refuse its announcement: say no before anything is made.
+  const CreationBody = WorkProjectCreationRequest.refine((b) => projectNameAnnounceable(b.name), {
+    path: ["name"],
+    message: "invalid_project_name",
+  });
   app.post(
     "/work-projects/creations",
     {
       config: { authz: "user" },
       preHandler: requireUser,
-      schema: { tags, body: WorkProjectCreationRequest, response: { 202: WorkProjectCreation } },
+      schema: { tags, body: CreationBody, response: { 202: WorkProjectCreation } },
     },
     async (req, reply) => {
       const creation = await core.db.withTenant(tenant(req), async (tx) => {
@@ -833,9 +839,6 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
           id: projects.id,
           linked: workProjectRepos.unitId,
           kind: projects.kind,
-          createdBy: projects.createdBy,
-          fresh: sql<boolean>`${projects.createdAt} >= ${creation.createdAt}`,
-          sessions: sql<number>`app.work_project_repo_session_count(${projects.id})`,
         })
         .from(projects)
         .leftJoin(workProjectRepos, eq(workProjectRepos.projectId, projects.id))
@@ -912,7 +915,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
       }
       if (creation.source === "folder") {
         // ADR-0128: the folder's owner chose it. A folder that was already a project keeps its audience: joining a team
-        // is the link flow's decision, which says what changes. Only this creation's own re-announced row goes on.
+        // is the link flow's decision, which says what changes. A sync never made this creation's row (`unconfirmed`).
         const [host] = await tx
           .select({ owner: devices.ownerUserId })
           .from(devices)
@@ -921,10 +924,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
           await failIn(tx, device, creation.id, "no_longer_allowed", "system");
           return;
         }
-        const ours =
-          !existing ||
-          (existing.createdBy === creation.requestedBy && existing.fresh && Number(existing.sessions) === 0);
-        if (!ours) {
+        if (existing) {
           await failIn(tx, device, creation.id, "folder_in_use", "device");
           return;
         }
@@ -932,34 +932,38 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
 
       // The folder row exactly as `projects.sync` writes it, so the link never waits for the next sync. Written before
       // the team project: when the name was taken meanwhile, the folder still exists on the device and stays one of
-      // its unlinked folders (D-21).
-      const [folder] = moved
-        ? [{ id: moved.projectId }]
-        : await tx
-            .insert(projects)
-            .values({
-              organizationId: device.organizationId,
-              deviceId: device.deviceId,
-              localId: announced.localId,
+      // its unlinked folders (D-21). A folder the person already had never stays behind that way (ADR-0128): its row
+      // and the team project are written together or not at all.
+      const writeFolder = async (db: Tx) => {
+        const [row] = await db
+          .insert(projects)
+          .values({
+            organizationId: device.organizationId,
+            deviceId: device.deviceId,
+            localId: announced.localId,
+            name: announced.name,
+            gitRemote: announced.gitRemote,
+            defaultBranch: announced.defaultBranch,
+            git: announced.git ?? null,
+            createdBy: device.ownerUserId,
+          })
+          .onConflictDoUpdate({
+            target: [projects.deviceId, projects.localId],
+            setWhere: and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId)),
+            set: {
               name: announced.name,
               gitRemote: announced.gitRemote,
               defaultBranch: announced.defaultBranch,
               git: announced.git ?? null,
-              createdBy: device.ownerUserId,
-            })
-            .onConflictDoUpdate({
-              target: [projects.deviceId, projects.localId],
-              setWhere: and(eq(projects.kind, "folder"), isNull(projects.folderPreparationId)),
-              set: {
-                name: announced.name,
-                gitRemote: announced.gitRemote,
-                defaultBranch: announced.defaultBranch,
-                git: announced.git ?? null,
-                removedAt: null,
-              },
-            })
-            .returning({ id: projects.id });
-      if (!folder) {
+              removedAt: null,
+            },
+          })
+          .returning({ id: projects.id });
+        return row;
+      };
+      const chosen = creation.source === "folder";
+      let folder = moved ? { id: moved.projectId } : chosen ? undefined : await writeFolder(tx);
+      if (!folder && !chosen) {
         await failIn(tx, device, creation.id, "invalid", "device");
         return;
       }
@@ -969,13 +973,15 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
         // D-21: the team project only now, through the one unit-creation path (audited, the requester joins it).
         const unit = await withSavepoint(
           tx,
-          (sp) =>
-            createUnit(core, sp, {
+          async (sp) => {
+            if (chosen) folder = await writeFolder(sp);
+            return createUnit(core, sp, {
               kind: "project",
               name: creation.name,
               parentId: creation.parentUnitId,
               createdBy: creation.requestedBy,
-            }),
+            });
+          },
           () => true,
         );
         unitId = unit.id;
@@ -1141,6 +1147,7 @@ export function createDeviceProjectHandler(deps: DeviceProjectHandlerDeps) {
     let folder: { id: string } | undefined;
     if (existing) {
       const ours =
+        creation.source !== "folder" &&
         existing.kind === "folder" &&
         existing.preparation === null &&
         existing.linked === null &&

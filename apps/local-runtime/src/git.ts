@@ -126,7 +126,15 @@ export async function repoInfo(cwd: string): Promise<RepoInfo> {
     gitOrNull(cwd, ["rev-parse", "--verify", "-q", "HEAD"]),
     gitOrNull(cwd, ["remote", "get-url", "origin"]),
     gitOrNull(cwd, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]),
-    git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).then((r) => r.stdout),
+    // A repository's own `core.fsmonitor` names a program: reading a folder's state never runs it.
+    git(cwd, [
+      "-c",
+      "core.fsmonitor=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+    ]).then((r) => r.stdout),
   ]);
   const defaultBranch = originHead ? originHead.replace(/^origin\//, "") : branch;
   return {

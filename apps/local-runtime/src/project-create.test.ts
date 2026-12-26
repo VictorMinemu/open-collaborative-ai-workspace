@@ -407,4 +407,50 @@ describe("registerChosenFolder: a folder that already exists (ADR-0128)", () => 
     });
     expect(registry.list()).toEqual([before]);
   });
+
+  it("a creation the server never confirmed leaves the folder free; a confirmed one is a project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    const first = await registerChosenFolder(registry, mine, "Taken", randomUUID());
+    expect(registry.toSynced()).toEqual([expect.objectContaining({ unconfirmed: true })]);
+    const retry = randomUUID();
+    const second = await registerChosenFolder(registry, mine, "Garden", retry);
+    expect(second.announcement).toMatchObject({ localId: first.announcement.localId, name: "Garden" });
+    expect(registry.findByCreationId(retry)?.path).toBe(mine);
+    await registry.confirm(new Set([second.announcement.localId]));
+    const reloaded = new ProjectRegistry(ocwHome);
+    await reloaded.load();
+    expect(reloaded.toSynced()[0]).not.toHaveProperty("unconfirmed");
+    await expect(registerChosenFolder(reloaded, mine, "Again", randomUUID())).rejects.toMatchObject({
+      code: "folder_in_use",
+    });
+  });
+
+  it("added from the computer itself after a failed creation, it is an ordinary project", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    await registerChosenFolder(registry, mine, "Garden", randomUUID());
+    const added = await registry.add(mine);
+    expect(added).not.toHaveProperty("unconfirmed");
+    expect(added).not.toHaveProperty("creationId");
+  });
+
+  it("refuses a folder that became a link after it was checked", async () => {
+    const link = join(tempDir("ocw-pclink-"), "garden");
+    symlinkSync(tempDir("ocw-pcmine-"), link);
+    await expect(registerChosenFolder(registry, link, "Garden", randomUUID())).rejects.toMatchObject({
+      code: "folder_unavailable",
+    });
+    expect(registry.list()).toEqual([]);
+  });
+
+  it("never runs a program the repository's own settings name", async () => {
+    const mine = tempDir("ocw-pcmine-");
+    const ran = join(tempDir("ocw-pcran-"), "ran");
+    const hook = join(mine, "hook.sh");
+    writeFileSync(hook, `#!/bin/sh\ntouch "${ran}"\n`);
+    chmodSync(hook, 0o755);
+    gitOut(mine, ["init", "-q"]);
+    gitOut(mine, ["config", "core.fsmonitor", hook]);
+    await registerChosenFolder(registry, mine, "Garden", randomUUID());
+    expect(existsSync(ran)).toBe(false);
+  });
 });

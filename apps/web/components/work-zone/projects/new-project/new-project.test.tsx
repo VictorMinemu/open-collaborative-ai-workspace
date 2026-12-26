@@ -226,6 +226,9 @@ describe("model (D-05, R5, R7)", () => {
     expect(nameFieldError("   ")).toBe("Enter a name");
     expect(nameFieldError("🎉")).toBe("Use at least one letter or number.");
     expect(nameFieldError("Spring campaign")).toBeNull();
+    // A computer can't announce a project under a name that reads as a path.
+    for (const name of ["Web / Q4", "a\\b", "~notes"])
+      expect(nameFieldError(name)).toBe("Use a name without / or \\, and not starting with ~.");
   });
 
   it("remembers the chosen device in ocw.workZone.newProject, ignoring anything malformed", () => {

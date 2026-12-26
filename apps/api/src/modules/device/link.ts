@@ -418,6 +418,15 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
                   );
                 if (!converted) continue;
               }
+              // ADR-0128: a chosen folder whose creation the server did not finish stays unknown here. A sync knows
+              // nothing of the audience its owner chose, so it may only refresh a row the creation already made.
+              if (p.unconfirmed) {
+                const [known] = await tx
+                  .select({ id: projects.id })
+                  .from(projects)
+                  .where(and(eq(projects.deviceId, device.deviceId), eq(projects.localId, p.localId)));
+                if (!known) continue;
+              }
               const [row] = await tx
                 .insert(projects)
                 .values({
