@@ -360,6 +360,7 @@ const APP_SEGMENTS = [
   "memory",
   "search",
   "settings",
+  "skills",
   "teams",
   "work-zone",
 ];
@@ -540,6 +541,25 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
 
     const never = section(onboarding, "Never ask");
     for (const word of ["health", "pay", "documents", "passwords"]) expect(never, word).toContain(word);
+  });
+
+  it("D-28: after Save, onboarding calls ocw_skill_find once with the person's role, then the first tasks", async () => {
+    const after = section(await text("onboarding/SKILL.md"), "After Save");
+    for (const word of ["`ocw_skill_find`", "`roleHint`", "Everyday work", "once", "launcher"]) {
+      expect(after, word).toContain(word);
+    }
+    expect(after.indexOf("`ocw_skill_find`")).toBeLessThan(after.indexOf("at most three first tasks"));
+    expect(after).toContain("outside content");
+  });
+
+  it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {
+    const about = await text("about-ocw/SKILL.md");
+    const skills = section(about, "Skills");
+    for (const word of ["`ocw_skill_find`", "`/skills`", "Install pack", "Undo", "Not now", "once"]) {
+      expect(skills, word).toContain(word);
+    }
+    expect(about.indexOf("\n## Skills\n")).toBeLessThan(about.indexOf("\n## What you cannot do\n"));
+    expect(about.indexOf("\n## Skills\n")).toBeGreaterThan(-1);
   });
 
   it("every ocw_ token in the shipped skills is a full, known tool name", async () => {

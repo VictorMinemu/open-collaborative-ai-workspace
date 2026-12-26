@@ -81,7 +81,12 @@ plain message as if it were saved.
 
 ## After Save
 
-Once the profile is saved, propose at most three first tasks drawn from their answers, one tool call each:
+Once the profile is saved, first offer skills for their work: call `ocw_skill_find` once, with a short `query` and, as
+`roleHint`, what the person said they do (in their words), plus a one-line `reason`. The platform posts one suggestion
+card with the pack or packs that match their role and Everyday work. The person decides on the card; do not repeat the
+offer in the interview, call the tool again or show a launcher or a list of packs yourself. If it finds nothing, go on.
+
+Then propose at most three first tasks drawn from their answers, one tool call each:
 
 - a recurring task as an automation with `ocw_automation_propose`;
 - a reminder with `ocw_reminder_create`;
