@@ -3067,7 +3067,7 @@ export const SKILL_FIND_SENTENCES: Readonly<Record<SkillFindCardOutcome, string>
     "A suggestion card is now in this conversation. The person installs or declines it there; do not suggest the same skills again.",
   limit:
     "No suggestion card was posted because the card limit was reached. Mention a fitting skill in words if it helps.",
-  none: "No catalog skill fits this request, or the catalog is not ready yet. Carry on without one.",
+  none: "No new suggestion card was posted: nothing fits, the catalog is not ready yet, or the fitting skills are already on a card in this conversation. Carry on; do not suggest them again.",
 };
 
 /** The contracts' refusal codes, in their order. */
