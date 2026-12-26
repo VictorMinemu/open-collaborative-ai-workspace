@@ -9,6 +9,7 @@ import * as connectorFind from "./modules/agent-channel/connector-find";
 import * as importTurns from "./modules/agent-channel/import-turns";
 import * as onboardingTurns from "./modules/agent-channel/onboarding-turns";
 import * as profilePropose from "./modules/agent-channel/profile-propose";
+import * as skillFind from "./modules/agent-channel/skill-find";
 import * as skills from "./modules/agent-channel/skills";
 import { importReviewFor } from "./modules/assistant-import";
 import * as botAccountRoutes from "./modules/connectors/bot-account-routes";
@@ -42,6 +43,7 @@ const { spyRegistrars } = vi.hoisted(() => ({
 vi.mock("./modules/agent-channel/profile-propose", async (orig) => spyRegistrars(await orig()));
 vi.mock("./modules/agent-channel/skills", async (orig) => spyRegistrars(await orig()));
 vi.mock("./modules/agent-channel/connector-find", async (orig) => spyRegistrars(await orig()));
+vi.mock("./modules/agent-channel/skill-find", async (orig) => spyRegistrars(await orig()));
 vi.mock("./modules/agent-channel/connector-cards", async (orig) => spyRegistrars(await orig()));
 vi.mock("./modules/agent-channel/onboarding-turns", async (orig) => spyRegistrars(await orig()));
 vi.mock("./modules/agent-channel/import-turns", async (orig) => spyRegistrars(await orig()));
@@ -120,6 +122,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
       connectorFind.registerConnectorFindRoutes,
       connectorFind.registerConnectorFindUserRoutes,
       connectorCards.registerConnectorCardRoutes,
+      // 07.45-18 (D-24): the skill find cell route
+      skillFind.registerSkillFindRoutes,
       // connectors
       proposals.registerProposals,
       proposalRoutes.registerProposalRoutes,
@@ -131,7 +135,7 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
       agentOnboardingRoutes.registerOnboardingRoutes,
       agentOnboardingRoutes.registerOnboardingJobs,
     ].map(spied);
-    expect(spies).toHaveLength(15);
+    expect(spies).toHaveLength(16);
     for (const spy of spies) {
       expect(vi.isMockFunction(spy), spy.getMockName()).toBe(true);
       expect(spy, spy.getMockName()).toHaveBeenCalledTimes(1);
@@ -145,6 +149,7 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
     expect(cellScope).not.toBe(userApp);
     expect(spied(profilePropose.registerProfileProposeRoutes).mock.calls[0]?.[0]).toBe(cellScope);
     expect(spied(connectorFind.registerConnectorFindRoutes).mock.calls[0]?.[0]).toBe(cellScope);
+    expect(spied(skillFind.registerSkillFindRoutes).mock.calls[0]?.[0]).toBe(cellScope);
     expect(spied(connectorCards.registerConnectorCardRoutes).mock.calls[0]?.[0]).toBe(userApp);
 
     // The connectors module's proposals reach the agent channel's connector cards (the same object).
@@ -205,6 +210,8 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
       "mini_app_draft",
       "profile",
       "skill_draft",
+      // 07.45-16: the skill suggestion card projects each item's live state per viewer.
+      "skill_suggestion",
       "work_project",
       "work_project_update",
     ]);

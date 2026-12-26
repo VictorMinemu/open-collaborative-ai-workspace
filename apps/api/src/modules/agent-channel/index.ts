@@ -133,6 +133,7 @@ import { registerResearchRoutes } from "./research";
 import { registerSandboxRoutes, type SandboxBudgets } from "./sandbox";
 import { registerSearchToolRoutes } from "./search-tools";
 import { registerSkillDraftRoutes } from "./skill-draft";
+import { registerSkillFindRoutes } from "./skill-find";
 import { registerSkillSuggestionCardRoutes, registerSkillSuggestionCardView } from "./skill-suggestion-card";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
@@ -956,6 +957,8 @@ export function createAgentChannelModule(
           registerCompactRoutes(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
           registerConnectorFindRoutes(scope, core, { perms });
+          // 07.45 (D-23, D-24): a person's own agent looks up OCW catalog skills and posts one suggestion card (07.45-18).
+          registerSkillFindRoutes(scope, core, { perms });
           // 07.41 (D-01, D-02): a bot connects a service for its turn's human by talking (`ocw_connect`, 07.41-02).
           registerConnectRoutes(scope, core, { perms });
           // 07.41 (D-01, D-03): who can use a connection; access changes as one confirm card (`ocw_connections`).
