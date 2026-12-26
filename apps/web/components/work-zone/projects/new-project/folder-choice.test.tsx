@@ -154,17 +154,17 @@ describe("looking through the folders", () => {
 
   it("the home folder can't be used itself and has no way back", () => {
     const out = level();
-    expect(use(out)).toContain("disabled");
+    expect(use(out)).toContain('disabled=""');
     expect(out).not.toContain('data-testid="folder-back"');
     expect(text(out)).toContain("Open the folder you want to use.");
   });
 
   it("an open folder can be used, unless it is already a project", () => {
     const open = level({ current: { id: id("f1"), name: "garden", project: false } });
-    expect(use(open)).not.toMatch(/ disabled/);
+    expect(use(open)).not.toContain('disabled=""');
     expect(open).toContain('aria-label="Back to Home"');
     const taken = level({ current: { id: id("f2"), name: "Taxes 2026", project: true } });
-    expect(use(taken)).toMatch(/ disabled/);
+    expect(use(taken)).toContain('disabled=""');
     expect(text(taken)).toContain("This folder is already a project.");
   });
 
