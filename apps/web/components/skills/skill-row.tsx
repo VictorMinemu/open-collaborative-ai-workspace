@@ -3,6 +3,7 @@
 import type { SkillRowView } from "@ocw/contracts";
 import { Archive, FlaskConical, Package, Pin, Plus, Puzzle, ShieldAlert, TriangleAlert } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { OCW_PUBLISHER, scopeKey } from "@/lib/skills-model";
@@ -182,10 +183,13 @@ export function SkillRow({
   row,
   viewerId,
   actions,
+  hiddenLine,
 }: {
   row: SkillRowView;
   viewerId: string;
   actions: SkillRowActions;
+  /** 07.45 D-19: the line in place of "Hidden by «…»" (the pack page's "Replaced by your company's skill «…»"). */
+  hiddenLine?: ReactNode;
 }) {
   const v = row.viewer;
   const builtin = row.scope.kind === "builtin";
@@ -247,7 +251,9 @@ export function SkillRow({
             {row.description}
           </p>
         ) : null}
-        {v.hiddenBy ? (
+        {hiddenLine && v.hiddenBy ? (
+          hiddenLine
+        ) : v.hiddenBy ? (
           <HiddenByLine
             winner={{ id: v.hiddenBy.skillId, title: v.hiddenBy.title }}
             reason={v.hiddenBy.reason}

@@ -13,7 +13,8 @@ import {
   Share2,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import Link from "next/link";
+import { Fragment, useState } from "react";
 import { AiChatMenu, AiChatMenuItem, AiChatMenuSeparator } from "@/components/ai-chat/ai-chat-header";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
@@ -46,7 +47,35 @@ export const SKILL_HEADER_COPY = {
   restore: "Restore",
   delete: "Delete…",
   updated: (age: string) => `updated ${age}`,
+  partOf: "Part of:",
 } as const;
+
+/**
+ * 07.45 D-20: "Part of: ‹pack›, ‹pack›" under a catalog skill's header, each pack a link to its page. Names come from
+ * the detail's `catalog.packs` (the build's catalog), rendered as text.
+ */
+export function SkillPartOf({ packs }: { packs: ReadonlyArray<{ id: string; title: string }> }) {
+  if (packs.length === 0) return null;
+  return (
+    <p
+      data-testid="skill-part-of"
+      className="px-4 pb-2 text-muted-foreground text-xs max-sm:pl-3 sm:-mt-1 sm:px-2 sm:pl-[2.6rem]"
+    >
+      {SKILL_HEADER_COPY.partOf}{" "}
+      {packs.map((p, i) => (
+        <Fragment key={p.id}>
+          {i > 0 ? ", " : null}
+          <Link
+            href={`/skills/packs/${encodeURIComponent(p.id)}`}
+            className="text-foreground underline decoration-foreground/40 underline-offset-2 hover:decoration-foreground max-lg:inline-block max-lg:py-3"
+          >
+            {p.title}
+          </Link>
+        </Fragment>
+      ))}
+    </p>
+  );
+}
 
 /** Why Delete is disabled (§ 2.8). */
 export const DELETE_REASON_WORDS: Readonly<Record<SkillDeleteReason, string>> = {
@@ -197,8 +226,9 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
   const restoreItem = !builtin && detail.acts.archive && detail.archived && menu.onRestore;
   const deleteItem = maintainer && !catalog && menu.onDelete;
   const deleteDisabled = !builtin && !detail.acts.delete;
+  const partOf = catalog ? (detail.catalog?.packs ?? []) : [];
 
-  return (
+  const band = (
     <PageHeader
       // Phones: the title block takes the whole first row and the state control and More move to a second row, so the
       // title and its caption are never squeezed into a narrow column beside them.
@@ -297,5 +327,13 @@ export function SkillHeader({ detail, viewerId, stateControl, onShare, menu, now
         </>
       }
     />
+  );
+  // A non-catalog skill keeps the header exactly as it was.
+  if (partOf.length === 0) return band;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      {band}
+      <SkillPartOf packs={partOf} />
+    </div>
   );
 }
