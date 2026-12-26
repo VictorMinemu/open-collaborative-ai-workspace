@@ -188,6 +188,7 @@ Recent decisions affecting current work:
 | 261225-shf | Personal projects on my computers (ADR-0106) can be shared with people and teams, one folder at a time (ADR-0127) | 2026-12-25 | (PR) | [261225-shf-share-personal-projects](./quick/261225-shf-share-personal-projects/) |
 | 261225-cef | New project can use a folder I already have, from the desktop picker or by browsing my computer from the web (ADR-0128) | 2026-12-25 | #181 | [261225-cef-choose-existing-folder](./quick/261225-cef-choose-existing-folder/) |
 | 261225-nfi | Compact short fields in mail previews and tool cards and show the MCP logo | 2026-12-25 | f6be8477b | [261225-nfi-compact-short-fields-in-chat-widgets](./quick/261225-nfi-compact-short-fields-in-chat-widgets/) |
+| 261226-prd | New project starts as Personal, and a project or personal folder can be deleted and added again (ADR-0132) | 2026-12-26 | (PR) | [261226-prd-personal-default-delete-project](./quick/261226-prd-personal-default-delete-project/) |
 
 ### Roadmap Evolution
 
