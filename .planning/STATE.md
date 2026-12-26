@@ -2,14 +2,14 @@
 gsd_state_version: 1.0
 milestone: v1.0
 status: executing
-stopped_at: Completed 07.45-02-PLAN.md
-last_updated: "2026-12-26T00:02:15.314Z"
-state_head: 1b0e08a215941c79b099edcd901d4a74a7b183af
+stopped_at: Completed 07.45-03-PLAN.md
+last_updated: "2026-12-26T00:14:43.288Z"
+state_head: ee094d0f30b7fad0d38864ee35258d4979bb263a
 progress:
   total_phases: 89
   completed_phases: 21
   total_plans: 1666
-  completed_plans: 1631
+  completed_plans: 1632
 last_activity: 2026-12-24
 current_phase: 29
 current_phase_name: Built-in skill packs
@@ -92,6 +92,7 @@ The [roadmap](ROADMAP.md) maps 39 requirements to 162 plans across phases 8–12
 | Phase 07.18.1 P17 | 92 min | 3 tasks | 11 files |
 | Phase 07.45 P01 | 17min | 3 tasks | 26 files |
 | Phase 07.45 P02 | 5 min | 2 tasks | 3 files |
+| Phase 07.45 P03 | 8min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -142,6 +143,8 @@ Recent decisions affecting current work:
 - [Phase 07.45]: 07.45-01: post-migrate additions for new tables go in a guarded DO block at the end (upgrade tests replay prefixes on older schemas)
 - [Phase 07.45]: 07.45-01: message_cards DB check admits skill_suggestion; the Drizzle TS kind joins with contracts AgentCardKind in the card plan
 - [Phase 07.45]: 07.45-02: catalog lint section rule is exact (five D-03 headings in order, optional professional/reference sections after); ocw_ tokens must be known tools (plan rule, not CATALOG.md's stricter none)
+- [Phase 29]: 07.45-03: catalog sync compares the build hash with catalog_sha256 (never stable); sync restores only rows it archived; admin-archived rows are skipped
+- [Phase 29]: 07.45-03: sync takes version locks of changing rows (id order) before the row locks, so it never deadlocks with a rollback
 
 ### Pending Todos
 
@@ -204,6 +207,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-26T00:02:12.970Z
-Stopped at: Completed 07.45-02-PLAN.md
+Last session: 2026-12-26T00:14:41.521Z
+Stopped at: Completed 07.45-03-PLAN.md
 Resume file: None

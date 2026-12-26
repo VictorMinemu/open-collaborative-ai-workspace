@@ -418,7 +418,7 @@ agent suggests the right skills or pack on a card they decide, including right a
 skills are trusted and never override the company's or the person's own skills.
 **Requirements**: SKP-01, SKP-02, SKP-03, SKP-04, SKP-05, SKP-06, SKP-07, SKP-08, SKP-09, SKP-10, SKP-11, SKP-12, SKP-13
 **Depends on:** Phase 07
-**Plans:** 2/19 plans executed
+**Plans:** 3/19 plans executed
 
 Plans:
 **Wave 1**
@@ -428,7 +428,7 @@ Plans:
 **Wave 2** *(blocked on Wave 1 completion)*
 
 - [x] 07.45-02-PLAN.md — Catalog lint (scanner clean incl. warnings, sections, sizes, paths, tools, names)
-- [ ] 07.45-03-PLAN.md — Sync completeness (new version, revert, archive, collision, audit), enqueue at boot and setup, e2e test route
+- [x] 07.45-03-PLAN.md — Sync completeness (new version, revert, archive, collision, audit), enqueue at boot and setup, e2e test route
 - [ ] 07.45-04-PLAN.md — NULL-safe owner and author, OCW publisher in contracts, API views and the web skill page
 - [ ] 07.45-05-PLAN.md — Read-only guard on every content write path (409 skill_catalog_read_only)
 - [ ] 07.45-06-PLAN.md — ocw_skill_find contracts, reserve 65 / catalog 63 with pins, plugin tool and listing hint

@@ -798,7 +798,7 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 
 - [ ] **SKP-01**: OCW ships a catalog in the build (`catalog/packs.json` and `catalog/skills/<name>/`), loaded by `catalogSkills()` on the system skills parser and validated at boot: 19 role packs, 108 original skills, and a lint (packs and skills cover each other, zero scanner findings including warnings, known `ocw_*` names only, real in-app paths, unique names that are not system names).
 - [x] **SKP-02**: One migration: `skills.catalog_key` and `catalog_sha256`, owner NULL only for catalog rows, a per-organization unique catalog key, the scoped-name index limited to non-catalog rows, `skill_versions.origin` gains `catalog` with author NULL only there, owner-only `skill_suggestion_dismissals`, `message_cards_kind_check` gains `skill_suggestion`, the catalog-loses ranking and a cross-organization lister; the upgrade chain passes.
-- [ ] **SKP-03**: The `skills.catalog_sync { organizationId }` job runs at API start and after setup: it creates rows, adds a version or returns to an earlier one when the build changes, archives removed skills, never unarchives an admin's archive, keeps the organization's own same-name skill, and writes one `skill.catalog_synced` audit only when something changed.
+- [x] **SKP-03**: The `skills.catalog_sync { organizationId }` job runs at API start and after setup: it creates rows, adds a version or returns to an earlier one when the build changes, archives removed skills, never unarchives an admin's archive, keeps the organization's own same-name skill, and writes one `skill.catalog_synced` audit only when something changed.
 - [ ] **SKP-04**: Owner and author are NULL-safe everywhere; views show OCW as the publisher; the contracts are nullable.
 - [ ] **SKP-05**: Every content write to a catalog skill answers 409 `skill_catalog_read_only`; install, uninstall, pin, channel, Required, archive and restore keep working.
 - [ ] **SKP-06**: Catalog versions are trusted (no taint), listable, pinnable by any reader and valid rollback targets; reads still count and are recorded.
@@ -1381,7 +1381,7 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | CC-43 | Phase 07.44 | Complete | ADR-0115 |
 | SKP-01 | Phase 07.45 | Pending | ADR-0128 |
 | SKP-02 | Phase 07.45 | Complete | ADR-0128 |
-| SKP-03 | Phase 07.45 | Pending | ADR-0128 |
+| SKP-03 | Phase 07.45 | Complete | ADR-0128 |
 | SKP-04 | Phase 07.45 | Pending | ADR-0128 |
 | SKP-05 | Phase 07.45 | Pending | ADR-0128 |
 | SKP-06 | Phase 07.45 | Pending | ADR-0128 |
