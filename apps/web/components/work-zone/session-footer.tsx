@@ -4,6 +4,7 @@ import type { WorkSession, WorkspaceMcpStatus as WorkspaceView } from "@ocw/cont
 import { FolderGit2, GitPullRequestArrow, Laptop } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useDeviceOwnerName, useSessionSkills } from "@/lib/skill-surface-queries";
+import { cn } from "@/lib/utils";
 import { BrowserStatusChip } from "./browser/browser-status-chip";
 import { SkillsChip } from "./skills-chip";
 import { WorkspaceMcpStatus } from "./workspace-mcp-status";
@@ -17,9 +18,12 @@ import { WorkspaceMcpStatus } from "./workspace-mcp-status";
 export function SessionFooter({
   session,
   workspace,
+  plain = false,
 }: {
   session: WorkSession;
   workspace?: WorkspaceView | undefined;
+  /** Inside the phone's options sheet: no strip attached to the composer's card. */
+  plain?: boolean;
 }) {
   const d = session.diffStat;
   const skills = useSessionSkills(session.id).data;
@@ -27,7 +31,10 @@ export function SessionFooter({
   return (
     <div
       data-testid="session-footer"
-      className="scrollbar-thin mx-3 flex h-8 min-w-0 items-center gap-3 overflow-x-auto rounded-b-xl border border-t-0 bg-muted/30 px-3.5 text-[12px] text-muted-foreground max-sm:h-11 max-sm:gap-2 sm:mx-5"
+      className={cn(
+        "scrollbar-thin flex h-8 min-w-0 items-center gap-3 overflow-x-auto text-[12px] text-muted-foreground max-sm:h-11 max-sm:gap-2",
+        plain ? "h-11 border-t px-3" : "mx-3 rounded-b-xl border border-t-0 bg-muted/30 px-3.5 sm:mx-5",
+      )}
     >
       <Tooltip content={session.worktree ? "Own git worktree" : "Project checkout"}>
         <span className="flex shrink-0 items-center gap-1.5">

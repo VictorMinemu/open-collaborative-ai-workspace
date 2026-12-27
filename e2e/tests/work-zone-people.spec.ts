@@ -7,6 +7,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import { inDetails, onPhone, openPhonePanel, sessionActions, showDetails } from "../support/session-controls";
 import { startFakeDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject } from "../support/work-zone-projects";
 import { ADMIN, API_URL, shot } from "./env";
@@ -21,6 +22,7 @@ const idle = (page: Page) =>
   expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout });
 
 async function openPeople(page: Page) {
+  await showDetails(page);
   await trigger(page).press("Enter");
   await expect(people(page)).toHaveAttribute("data-panel", "people", { timeout });
   await expect(people(page).getByTestId("people-heading")).toBeFocused();
@@ -31,7 +33,7 @@ async function openPeople(page: Page) {
 async function closePeople(page: Page) {
   await people(page).getByRole("button", { name: "Close panel" }).press("Escape");
   await expect(people(page)).toHaveCount(0);
-  await expect(trigger(page)).toBeFocused();
+  await expect(onPhone(page) ? sessionActions(page) : trigger(page)).toBeFocused();
 }
 
 // A phone sheet hides the page from assistive technology. Its header must still
@@ -152,7 +154,7 @@ test("one roster across two windows follows activity, revocation and re-entry", 
     for (const tab of [background, page]) {
       await tab.goto(url);
       await idle(tab);
-      await expect(trigger(tab)).toBeVisible();
+      await inDetails(tab, () => expect(trigger(tab)).toBeVisible());
     }
     await hidden(background, true);
     await page.bringToFront();
@@ -180,13 +182,17 @@ test("one roster across two windows follows activity, revocation and re-entry", 
     await expect(follow(page, "Follow")).toBeEnabled();
     await follow(page, "Follow").press("Enter");
     await expect(follow(page, "Unfollow")).toBeEnabled({ timeout });
-    await expect(background.getByRole("button", { name: "Unfollow", exact: true })).toBeEnabled({ timeout });
+    await inDetails(background, () =>
+      expect(background.getByRole("button", { name: "Unfollow", exact: true })).toBeEnabled({ timeout }),
+    );
     await see(peer, reader, member.name, "Following");
     await closePeople(page);
     await page.getByTestId("composer").fill("Draft review");
     await see(peer, reader, member.name, "Typing");
     await see(peer, reader, member.name, "Following");
-    await page.getByTestId("session-header").getByRole("button", { name: "Changes", exact: true }).click();
+    if (onPhone(page)) await openPhonePanel(page, "changes");
+    else
+      await page.getByTestId("session-header").getByRole("button", { name: "Changes", exact: true }).click();
     await expect(page.getByTestId("changes-panel")).toBeVisible({ timeout });
     await see(peer, reader, member.name, "Viewing diff");
     await people(page).getByRole("button", { name: "Close panel" }).click();
@@ -199,7 +205,7 @@ test("one roster across two windows follows activity, revocation and re-entry", 
     await review(peer);
     await closePeople(peer);
     await page.bringToFront();
-    if (info.project.name === "mobile") await trigger(page).tap();
+    if (onPhone(page)) await openPhonePanel(page, "people");
     else await trigger(page).click();
     await expect(people(page)).toHaveAttribute("data-panel", "people");
     await peer.bringToFront();

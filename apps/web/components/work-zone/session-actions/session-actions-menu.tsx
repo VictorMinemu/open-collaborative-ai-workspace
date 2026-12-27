@@ -67,6 +67,49 @@ export function SessionMenuItems({
   );
 }
 
+/** The same entries as plain rows, for the phone's session sheet (a sheet is not a menu). */
+export function SessionActionRows({
+  menu,
+  onSelect,
+  className,
+}: {
+  menu: SessionMenu;
+  onSelect: (action: SessionAction) => void;
+  className: string;
+}) {
+  const entries = menuEntries(menu);
+  if (entries.length === 0) return null;
+  return (
+    <div className="grid border-t pt-2">
+      {entries.map((e) => {
+        if (e.kind === "separator") return null;
+        if (e.kind === "reason")
+          return (
+            <p
+              key="reason"
+              data-testid={e.testId}
+              className="px-3 py-2 text-muted-foreground text-xs leading-snug"
+            >
+              {e.text}
+            </p>
+          );
+        const Icon = ICON[e.action];
+        return (
+          <button
+            key={e.action}
+            type="button"
+            data-testid={e.testId}
+            onClick={() => onSelect(e.action)}
+            className={className}
+          >
+            <Icon aria-hidden /> {e.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * The menu's effects for one session (D-04, D-05): Settle / Move back to active with their toasts (a refusal toasts the
  * API's message as worded), and the Rename, Assign to me and Archive dialogs (Archive asks first: review WR-05, for the

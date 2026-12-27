@@ -15,6 +15,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
+import { showDetails } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
@@ -223,6 +224,8 @@ test("tracer: Leo turns the default off from the Settings tab, and his next sess
     const s = await startSession(leo, repoA.projectId, `Private by default ${run}`);
     expect(s.visibility?.kind).toBe("owner");
     await page.goto(`/work-zone/${s.id}`);
+    await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
+    await showDetails(page);
     await expect(page.getByTestId("visibility-chip")).toHaveAttribute("data-kind", "owner", {
       timeout: 30_000,
     });

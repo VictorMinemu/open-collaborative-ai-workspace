@@ -79,7 +79,12 @@ test("a device or the connection dropping never blanks the Work Zone", async ({ 
     expect.soft(await lists(), "after reconnecting").toEqual([]);
 
     await page.goto(`${BASE_URL}/work-zone/${id}`);
-    const session = await watch(page, '[data-testid="session-view"]', title);
+    // A phone keeps the title in the top bar, above the session itself.
+    const session = await watch(
+      page,
+      tag === "mobile" ? 'body:has([data-testid="session-view"]) header' : '[data-testid="session-view"]',
+      title,
+    );
     const composer = page.getByTestId("composer");
     await composer.fill("A note I have not sent");
     await context.setOffline(true);

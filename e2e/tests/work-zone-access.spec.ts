@@ -5,6 +5,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { BASE_URL } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll } from "../support/layout";
+import { hideDetails, onPhone, showDetails } from "../support/session-controls";
 import {
   accessFixture,
   heldRead,
@@ -53,14 +54,15 @@ async function visiblePatch(page: Page) {
   await expect
     .poll(() => page.getByTestId("changed-file").filter({ hasText: privateFile }).count(), { timeout })
     .toBe(1);
-  await count(page, "footer-diffstat", 1);
+  // A phone keeps the strip in the prompt options; its bar carries the number of files instead.
+  await count(page, "footer-diffstat", onPhone(page) ? 0 : 1);
   await count(page, "changes-card", 1);
   await expect
     .poll(
       () =>
         page
           .getByTestId("session-header")
-          .getByTestId(/^(?:tab|open)-changes$/u)
+          .getByTestId(/^(?:tab|open|bar)-changes$/u)
           .filter({ hasText: "1" })
           .count(),
       { timeout },
@@ -79,6 +81,7 @@ async function masked(page: Page) {
     "refresh-diff",
     "tab-changes",
     "open-changes",
+    "bar-changes",
   ])
     await count(page, id, 0);
   await expect
@@ -250,9 +253,12 @@ test("only the viewer losing Changes drops late patches and keeps the conversati
       document.documentElement.style.fontSize = size;
     }, previous);
     await page.setViewportSize(viewport);
+    await showDetails(page);
     await expect
       .poll(() => page.getByTestId(mobile ? "open-queue" : "tab-queue").count(), { timeout })
       .toBe(1);
+    await masked(page);
+    await hideDetails(page);
     expect(reader.seen.diffReads).toBe(reads + 1);
     const before = reader.seen.changed;
     reader.seen.allowSummary = true;

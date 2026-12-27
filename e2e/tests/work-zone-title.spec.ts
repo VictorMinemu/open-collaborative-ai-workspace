@@ -38,7 +38,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 async function bothThemes(page: Page, name: string) {

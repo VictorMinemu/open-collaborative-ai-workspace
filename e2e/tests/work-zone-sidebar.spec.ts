@@ -14,6 +14,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { sessionHeader, showDetails } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
@@ -393,7 +394,9 @@ test("Personal: her repository and a project she can't open, never named on her 
     // 07.10-07 (HI-01, ME-01): the session on her device, in a project she can't open. Its header chip says so (never
     // "everyone who can use" her device) and its panel is the read-only hidden form, naming no project.
     await page.goto(`/work-zone/${S.onDevice}`);
-    const chip = page.getByTestId("session-header").getByTestId("visibility-chip");
+    await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
+    await showDetails(page);
+    const chip = sessionHeader(page).getByTestId("visibility-chip");
     await expect(chip).toHaveAccessibleName(
       "Visible to Everyone in a project you can't open. See who can see this session",
       { timeout: 30_000 },

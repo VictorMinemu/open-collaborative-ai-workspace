@@ -26,6 +26,7 @@ import {
   startSession,
 } from "../support/new-session";
 import { apiRequests, finishedBodies } from "../support/responses";
+import { hideDetails, sessionHeader, showDetails } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
@@ -347,9 +348,12 @@ test("new session: grouped repositories, one 'Visible to' line, a draft choice a
       projectId: devA.projectId,
       visibility: { kind: "owner" },
     });
-    const chip = page.getByTestId("session-header").getByTestId("visibility-chip");
+    await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
+    await showDetails(page);
+    const chip = sessionHeader(page).getByTestId("visibility-chip");
     await expect(chip).toHaveAttribute("data-kind", "owner");
     await expect(chip).toHaveAccessibleName("Visible to Only you. Change who can see this session");
+    await hideDetails(page);
     expect(saves).toBe(0);
 
     // ---- a stale choice: People with Leo, then Leo leaves the project before Start (D-04, D-13)

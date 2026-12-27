@@ -17,6 +17,13 @@ import {
   unnamedControls,
 } from "../support/layout";
 import {
+  hideDetails,
+  inDetails,
+  sessionActions,
+  sessionHeader,
+  showDetails,
+} from "../support/session-controls";
+import {
   type OwnerDevices,
   sessionAs,
   startOwnerDevices,
@@ -100,32 +107,24 @@ async function idle(page: Page): Promise<void> {
 
 /** The header's owner: the chip's accessible name from 768 px, the "Owner · <name>" line below. */
 async function expectOwner(page: Page, name: string, timeout = 10_000): Promise<void> {
-  const owner = page.getByTestId("session-header").getByTestId("session-owner");
-  if (mobile) await expect(owner).toContainText(`Owner · ${name}`, { timeout });
+  const owner = sessionHeader(page).getByTestId("session-owner");
+  if (mobile) await inDetails(page, () => expect(owner).toContainText(`Owner · ${name}`, { timeout }));
   else await expect(owner).toHaveAttribute("aria-label", `Owner: ${name}`, { timeout });
 }
 
-const actionsButton = (page: Page) =>
-  page.getByTestId("session-header").getByRole("button", { name: "Session actions", exact: true });
-
-/** Opens the header's Session actions menu; on a phone every item in it is a 44 px row. */
+/** Opens the header's Session actions: a menu, or the session's sheet on a phone, whose rows a finger can hit. */
 async function openActions(page: Page): Promise<void> {
-  await actionsButton(page).click();
-  const menu = page.getByRole("menu");
-  await expect(menu).toBeVisible();
-  if (!mobile) return;
-  // The menu opens with a scale transition: measure once it has settled, not mid-animation.
-  for (const item of await menu.getByRole("menuitem").all()) {
-    await expect
-      .poll(async () => (await item.boundingBox())?.height ?? 0, {
-        message: `menu item ${await item.textContent()}`,
-        timeout: 2_000,
-      })
-      .toBeGreaterThanOrEqual(43.5);
+  if (mobile) {
+    await showDetails(page);
+    await expectTouchTargets(page, '[data-testid="session-details"]');
+    return;
   }
+  await sessionActions(page).click();
+  await expect(page.getByRole("menu")).toBeVisible();
 }
 
 async function closeMenu(page: Page): Promise<void> {
+  if (mobile) return hideDetails(page);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
@@ -156,7 +155,7 @@ async function checkSurface(page: Page, selector: string, label: string, touch =
  */
 async function expectActionsTarget(page: Page): Promise<void> {
   if (!mobile) return;
-  const box = await actionsButton(page).boundingBox();
+  const box = await sessionActions(page).boundingBox();
   expect.soft(box?.width ?? 0, "Session actions width").toBeGreaterThanOrEqual(43.5);
   expect.soft(box?.height ?? 0, "Session actions height").toBeGreaterThanOrEqual(43.5);
 }
@@ -311,6 +310,7 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   await captureReview(anaPage, `0713111-header-owner-${tag}`);
 
   // ---- Assign to me: what changes, no warning (Pia stays in the project's audience)
+  await showDetails(piaPage);
   const piaChip = piaPage.getByTestId("visibility-chip");
   await piaChip.press("Enter");
   const piaPanel = piaPage.getByTestId("visibility-panel");
@@ -328,7 +328,6 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
 
   // The owner moves in both headers (Pia's without a reload) and both timelines carry the take-over line.
   await expectOwner(anaPage, ANA.name);
-  await expectOwner(piaPage, ANA.name);
   // Transferring ownership leaves Pia in the audience with no stale editor.
   await expect(piaPanel).toHaveAttribute("data-editable", "false", { timeout: 15_000 });
   await expect(piaPanel.getByRole("radio")).toHaveCount(0);
@@ -336,8 +335,9 @@ test("Sessions by person: Ana takes over Pia's session on the shared server", as
   await expect(piaPage.getByTestId("session-share")).toHaveCount(0);
   await expect(piaPanel.locator("[data-visibility-title]")).toBeFocused();
   await piaPage.keyboard.press("Escape");
-  await expect(piaChip).toBeFocused();
-  await expect(anaPage.getByTestId("session-share")).toContainText("Share");
+  await expect(mobile ? sessionActions(piaPage) : piaChip).toBeFocused();
+  await expectOwner(piaPage, ANA.name);
+  await inDetails(anaPage, () => expect(anaPage.getByTestId("session-share")).toContainText("Share"));
   for (const page of [anaPage, piaPage]) {
     await expect(
       page
@@ -400,7 +400,7 @@ test("a desktop device's session cannot be assigned", async ({ browser }) => {
     "Only sessions on a server can be assigned.",
   );
   await expect(anaPage.getByTestId("session-assign")).toHaveCount(0);
-  await expect(anaPage.getByRole("menuitem", { name: "Assign to me…" })).toHaveCount(0);
+  await expect(anaPage.getByText("Assign to me…", { exact: true })).toHaveCount(0);
   await captureReview(anaPage, `0713111-assign-reason-${tag}`);
   await closeMenu(anaPage);
 

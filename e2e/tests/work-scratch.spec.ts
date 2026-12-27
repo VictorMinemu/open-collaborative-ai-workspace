@@ -6,6 +6,7 @@ import { SAM_ADMIN, samAdminApi } from "../support/connector-find";
 import { captureThemes, workspace } from "../support/files-activity";
 import { workServer } from "../support/files-work";
 import { openNewSession, openSurface, pickMode, startSession, typeFirstPrompt } from "../support/new-session";
+import { inDetails, openPhonePanel, showDetails } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { waitIdle } from "../support/work-zone-owners";
 
@@ -62,6 +63,7 @@ test("No project creates an owner-only temporary folder on the service daemon an
     writeFileSync(join(local, "review.md"), marker, { flag: "wx" });
     const mobile = project === "mobile";
     const chip = field("scratch-chip");
+    await showDetails(page);
     await expect(chip).toHaveAttribute("data-days", "14");
     await expect(chip).toHaveAccessibleName("Temporary folder · expires in 14 days");
     const visibleLabel = chip.locator("span:visible").first();
@@ -70,9 +72,14 @@ test("No project creates an owner-only temporary folder on the service daemon an
       await visibleLabel.evaluate((el) => el.scrollWidth <= el.clientWidth),
       "expiry fits the header",
     ).toBe(true);
-    await field(mobile ? "open-changes" : "tab-changes").click();
+    if (mobile) await openPhonePanel(page, "changes");
+    else await field("tab-changes").click();
     await expect(field("scratch-changes")).toContainText("Changes aren’t tracked");
-    if (mobile) await page.keyboard.press("Escape");
+    if (mobile) {
+      await page.keyboard.press("Escape");
+      await expect(field("session-panel")).toHaveCount(0);
+      await showDetails(page);
+    }
     await chip.click();
     await expect(field("scratch-popover")).toContainText(name);
     await captureThemes(page, "scratch-session", '[data-testid="scratch-popover"]');
@@ -83,7 +90,7 @@ test("No project creates an owner-only temporary folder on the service daemon an
     );
     expect(moved.rowCount).toBe(1);
     await page.reload();
-    await expect(chip).toHaveAttribute("data-days", "2");
+    await inDetails(page, () => expect(chip).toHaveAttribute("data-days", "2"));
     const warning = field("scratch-expiry");
     await expect(warning).toContainText("Convert it to a project");
     await captureThemes(page, "scratch-expiring", '[data-testid="scratch-expiry"]');
@@ -99,7 +106,7 @@ test("No project creates an owner-only temporary folder on the service daemon an
     await captureThemes(page, "scratch-convert", '[data-testid="convert-dialog"]');
     await submit.click();
     await expect(modal).toBeHidden({ timeout: 30000 });
-    await expect(chip).toHaveCount(0);
+    await inDetails(page, () => expect(chip).toHaveCount(0));
     await expect(warning).toHaveCount(0);
     if (session.runtime === "claude-code")
       await expect(field("session-view")).toContainText("The next turn starts a new");

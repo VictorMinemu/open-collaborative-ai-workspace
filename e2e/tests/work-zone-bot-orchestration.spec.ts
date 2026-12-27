@@ -22,6 +22,7 @@ import { cellToken } from "../support/cell-token";
 import { freshChannel, messageRow, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import { showDetails } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import {
   type FakeDeviceHandle,
@@ -323,6 +324,7 @@ async function idleAtlasSession(): Promise<{ sessionId: string; rootId: string; 
 /** The session view's Changes (the side panel at 1440, the sheet on phones) and the row of `path` in it. */
 async function openChanges(page: Page, path: string): Promise<Locator> {
   if (mobile) {
+    await showDetails(page);
     const open = page.getByTestId("open-changes");
     await expectFingerSized(open);
     await open.click();
@@ -648,12 +650,17 @@ test("Ana asks @Atlas in the channel: the live card, Open session and back, the 
     await card.getByTestId("agent-card-open").click();
     await expect(page).toHaveURL(new RegExp(`/work-zone/${sessionId}$`), { timeout: 15_000 });
     await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 15_000 });
+    await showDetails(page);
     const back = page.getByTestId("session-back");
     await expect(back).toContainText(`Back to #${eng.name}`, { timeout: 15_000 });
     await expect(back).toHaveAttribute("href", `/chat/${eng.id}?thread=${rootId}&m=${cardId}`);
     await expect(page.getByTestId("prompt-bubble").first()).toContainText(PROMPT, { timeout: 30_000 });
     await expectFingerSized(back);
-    await checkScreen(page, "0716-session-back", '[data-testid="session-header"]');
+    await checkScreen(
+      page,
+      "0716-session-back",
+      mobile ? '[data-testid="session-details"]' : '[data-testid="session-header"]',
+    );
     await captureReview(page, `0716-session-back-${w}`);
 
     // ---- back to the thread, the card highlighted

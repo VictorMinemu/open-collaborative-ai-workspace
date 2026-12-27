@@ -24,12 +24,15 @@ export function MobileTopBar({
   open,
   onOpenChange,
   onSlot,
+  onBarSlot,
 }: {
   me: MeResponse;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Receives the drawer element where pages portal their SectionSidebar. */
   onSlot: (el: HTMLElement | null) => void;
+  /** Receives the element where a page may portal its own header (`mobileBarSlot`). */
+  onBarSlot: (el: HTMLElement | null) => void;
 }) {
   // A notification under the pointer can stay open while a session waits for approval.
   const header = useRef<HTMLElement>(null);
@@ -44,7 +47,7 @@ export function MobileTopBar({
   return (
     <header
       ref={header}
-      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background/85 px-2 backdrop-blur-md"
+      className="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b bg-background/85 px-2 backdrop-blur-md has-[[data-page-bar]:not(:empty)]:h-12 has-[[data-page-bar]:not(:empty)]:gap-0.5 has-[[data-page-bar]:not(:empty)]:px-1"
     >
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetTrigger
@@ -70,7 +73,9 @@ export function MobileTopBar({
         </SheetContent>
       </Sheet>
 
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* While a page fills this, the workspace's own title, Search and account give it their room. */}
+      <div ref={onBarSlot} data-page-bar="" className="peer/bar flex min-w-0 flex-1 empty:hidden" />
+      <div className="flex min-w-0 flex-1 items-center gap-2 peer-[:not(:empty)]/bar:hidden">
         <OrgAvatar name={me.organization.name} className="size-7 rounded-md text-xs" />
         {section?.badge ? (
           <CountedTitle item={section} />
@@ -88,11 +93,13 @@ export function MobileTopBar({
         data-testid="open-search"
         aria-label="Search"
         onClick={() => palette.open()}
-        className="inline-flex size-11 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="peer-[:not(:empty)]/bar:hidden inline-flex size-11 items-center justify-center rounded-lg text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <Search className="size-5" />
       </button>
-      <UserMenu me={me} compact />
+      <div className="flex shrink-0 peer-[:not(:empty)]/bar:hidden">
+        <UserMenu me={me} compact />
+      </div>
     </header>
   );
 }

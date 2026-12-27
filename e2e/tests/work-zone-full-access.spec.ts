@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { contrastOf } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { inOptions, onPhone } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
   createTeamProject,
@@ -28,7 +29,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 test("Full access: an opted-in device runs the owner's session without prompts; a device without the opt-in is refused", async ({
@@ -115,11 +116,14 @@ test("Full access: an opted-in device runs the owner's session without prompts; 
     const view = page.getByTestId("session-view");
     await expect(view).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
     // The header names the session's mode to every controller.
-    await expect(view.getByText(/full ?access/i).first()).toBeVisible();
+    if (onPhone(page)) await expect(page.getByTestId("full-access-badge")).toBeVisible();
+    else await expect(view.getByText(/full ?access/i).first()).toBeVisible();
     // D-04: the composer's permission chip names Full access in the warning tone for every controller.
     const chip = page.getByTestId("permission-chip");
-    await expect(chip).toContainText("Full access");
-    await expect(chip).toHaveAttribute("data-tone", "warning");
+    await inOptions(page, async () => {
+      await expect(chip).toContainText("Full access");
+      await expect(chip).toHaveAttribute("data-tone", "warning");
+    });
     await expect(page.getByTestId("session-header")).toContainText("Full access");
     // D-04, D-17: the persistent header badge (ref-4 header), for this controller and for a second one.
     await expect(page.getByTestId("session-header").getByTestId("full-access-badge")).toBeVisible();

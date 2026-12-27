@@ -93,7 +93,7 @@ test("one authorized patch keeps its file and line across layouts", async ({ bro
     // The initial automatic observation warms the same scoped query used by the card.
     await observe("Review the sample");
     await expect(page.getByTestId("changes-card").filter({ hasText: extra })).toHaveCount(1, { timeout });
-    const open = page.getByTestId("session-header").getByTestId(/^(?:tab|open)-changes$/u);
+    const open = page.getByTestId("session-header").getByTestId(/^(?:tab|open|bar)-changes$/u);
     if (mobile) await open.tap();
     else await open.press("Enter");
     const panel = page.getByTestId("changes-panel");

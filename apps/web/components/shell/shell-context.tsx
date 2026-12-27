@@ -96,12 +96,18 @@ export interface ShellContextValue {
   isDesktop: boolean;
   /** Element inside the mobile drawer where the current page's SectionSidebar is portalled. */
   mobileSectionSlot: HTMLElement | null;
+  /**
+   * Element inside the phone's top bar. A page that portals its own header here replaces the section title, Search and
+   * the account button (all of them stay in the drawer or one page back), so the phone shows one bar, not two.
+   */
+  mobileBarSlot: HTMLElement | null;
   closeMobileNav: () => void;
 }
 
 export const ShellContext = createContext<ShellContextValue>({
   isDesktop: true,
   mobileSectionSlot: null,
+  mobileBarSlot: null,
   closeMobileNav: () => {},
 });
 

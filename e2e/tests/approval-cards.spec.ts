@@ -37,6 +37,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { apiRequests, finishedBodies } from "../support/responses";
+import { openPhonePanel } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { grantPromptAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
@@ -890,7 +891,8 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     // The runtime asks before writing (Ask first), so the bot's prompt is still running when Sam adds one.
     await sam.page.getByTestId("composer").fill("Also add a CHANGELOG entry");
     await sam.page.getByTestId("send-prompt").click();
-    await sam.page.getByTestId(mobile ? "open-queue" : "tab-queue").click();
+    if (mobile) await openPhonePanel(sam.page, "queue");
+    else await sam.page.getByTestId("tab-queue").click();
     const queue = sam.page.getByTestId("queue-panel");
     await expect(queue).toBeVisible();
     const running = queue.locator("div").filter({ hasText: "Running now" }).first();

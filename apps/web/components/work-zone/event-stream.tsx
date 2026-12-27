@@ -454,6 +454,8 @@ function formatTokens(n: number) {
 }
 
 interface StreamProps {
+  /** A phone keeps the views and Activity in the session sheet, so the transcript starts at the top. */
+  toolbar?: boolean;
   activityButton: ReactNode;
   mode: StreamMode;
   onModeChange: (mode: StreamMode) => void;
@@ -644,6 +646,45 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
   }
 }
 
+/** Normal, Verbose or Summary: in the transcript's toolbar, and in the session sheet on a phone. */
+export function TranscriptViews({
+  mode,
+  onChange,
+  className,
+}: {
+  mode: StreamMode;
+  onChange: (mode: StreamMode) => void;
+  className?: string;
+}) {
+  const name = useId();
+  return (
+    <fieldset className={cn("inline-flex min-w-0 flex-wrap gap-0.5 rounded-lg bg-muted p-0.5", className)}>
+      <legend className="sr-only">Transcript view</legend>
+      {streamModes.map((key) => (
+        <label
+          key={key}
+          className={cn(
+            "relative inline-flex min-h-[44px] min-w-[44px] flex-auto cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium has-focus-visible:ring-2 has-focus-visible:ring-ring lg:min-h-8",
+            mode === key
+              ? "bg-background text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <input
+            className="absolute inset-0 size-full cursor-pointer opacity-0"
+            type="radio"
+            name={name}
+            value={key}
+            checked={mode === key}
+            onChange={() => onChange(key)}
+          />
+          {modeLabels[key]}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 function StreamToolbar({
   mode,
   onChange,
@@ -653,42 +694,19 @@ function StreamToolbar({
   onChange: (mode: StreamMode) => void;
   activityButton: ReactNode;
 }) {
-  const name = useId();
   return (
     <div
       data-testid="stream-toolbar"
       className="sticky top-3 z-10 flex min-w-0 flex-wrap items-center justify-between gap-1 bg-background py-1"
     >
-      <fieldset className="inline-flex min-w-0 flex-wrap gap-0.5 rounded-lg bg-muted p-0.5">
-        <legend className="sr-only">Transcript view</legend>
-        {streamModes.map((key) => (
-          <label
-            key={key}
-            className={cn(
-              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium has-focus-visible:ring-2 has-focus-visible:ring-ring lg:min-h-8",
-              mode === key
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <input
-              className="absolute inset-0 size-full cursor-pointer opacity-0"
-              type="radio"
-              name={name}
-              value={key}
-              checked={mode === key}
-              onChange={() => onChange(key)}
-            />
-            {modeLabels[key]}
-          </label>
-        ))}
-      </fieldset>
+      <TranscriptViews mode={mode} onChange={onChange} />
       {activityButton}
     </div>
   );
 }
 
 function LiveEventStream({
+  toolbar = true,
   activityButton,
   mode,
   onModeChange,
@@ -744,9 +762,9 @@ function LiveEventStream({
       ref={onMount}
       tabIndex={-1}
       data-testid="event-stream"
-      className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-6 sm:px-6 sm:py-8"
+      className="mx-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-5 px-4 py-4 sm:px-6 sm:py-8"
     >
-      <StreamToolbar mode={mode} onChange={onModeChange} activityButton={activityButton} />
+      {toolbar ? <StreamToolbar mode={mode} onChange={onModeChange} activityButton={activityButton} /> : null}
       {missingStart(events) ? (
         <p data-testid="partial-history" className="text-muted-foreground text-xs">
           Earlier events may be outside this view.

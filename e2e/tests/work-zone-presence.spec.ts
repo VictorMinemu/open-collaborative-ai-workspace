@@ -4,6 +4,14 @@ import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissio
 import { WorkSession, WorkSessionDetail } from "../../packages/contracts/src/work-session";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { test } from "../support/keys-test";
+import {
+  hideDetails,
+  inDetails,
+  onPhone,
+  openPhonePanel,
+  sessionHeader,
+  showDetails,
+} from "../support/session-controls";
 import { startFakeDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
@@ -13,7 +21,9 @@ test.describe.configure({ mode: "serial" });
 const timeout = 20_000;
 const header = (page: Page) => page.getByTestId("session-header");
 const viewers = (page: Page) => header(page).getByTestId("session-viewers");
-const button = (page: Page, name: string) => header(page).getByRole("button", { name, exact: true });
+const button = (page: Page, name: string) => sessionHeader(page).getByRole("button", { name, exact: true });
+const offers = (page: Page, name: "Follow" | "Unfollow") =>
+  inDetails(page, () => expect(button(page, name)).toBeEnabled({ timeout }));
 const idle = (page: Page) =>
   expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout });
 
@@ -56,7 +66,7 @@ async function layout(page: Page) {
         Math.max(document.documentElement.scrollWidth - innerWidth, el.scrollWidth - el.clientWidth),
       );
       expect(overflow).toBeLessThanOrEqual(1);
-      for (const name of ["Unfollow", "Queue", "Changes", "Session actions"]) {
+      for (const name of mobile ? ["Session actions"] : ["Unfollow", "Queue", "Changes", "Session actions"]) {
         const box = await button(page, name).boundingBox();
         expect(box?.width ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
         expect(box?.height ?? 0).toBeGreaterThanOrEqual(mobile ? 44 : 24);
@@ -125,25 +135,27 @@ test("five labels remain accessible across focus, sleep and permission changes",
     for (const tab of [background, page]) {
       await tab.goto(url);
       await idle(tab);
-      await expect(button(tab, "Follow")).toBeEnabled({ timeout });
+      await offers(tab, "Follow");
     }
     await hidden(background, true);
     await page.bringToFront();
     await see(peer, reader, "Active");
+    await showDetails(page);
     await button(page, "Follow").press("Enter");
-    await expect(button(page, "Unfollow")).toBeEnabled({ timeout });
-    await expect(button(background, "Unfollow")).toBeEnabled({ timeout });
+    await offers(page, "Unfollow");
+    await offers(background, "Unfollow");
     await see(peer, reader, "Following");
     await page.reload();
     await idle(page);
-    await expect(button(page, "Unfollow")).toBeEnabled({ timeout });
+    await offers(page, "Unfollow");
     await layout(page);
     const composer = page.getByTestId("composer");
     await composer.fill("Pending review");
     await see(peer, reader, "Typing");
     await composer.blur();
     await see(peer, reader, "Following");
-    await button(page, "Changes").click();
+    if (onPhone(page)) await openPhonePanel(page, "changes");
+    else await button(page, "Changes").click();
     await expect(page.getByTestId("changes-panel")).toBeVisible({ timeout });
     await see(peer, reader, "Viewing diff");
     if (info.project.name === "mobile")
@@ -178,12 +190,14 @@ test("five labels remain accessible across focus, sleep and permission changes",
     await expect.poll(async () => Number((await detail()).session.deviceOnline), { timeout }).toBe(0);
     expect((await detail()).viewerCan?.includes(G.PROMPT)).toBe(false);
     await page.bringToFront();
+    await showDetails(page);
     await button(page, "Unfollow").press("Enter");
     await expect(button(page, "Follow")).toBeEnabled({ timeout });
     await see(peer, reader, "Active");
     expect((await detail()).following).toBe(false);
     await button(page, "Follow").press("Enter");
     await see(peer, reader, "Following");
+    await hideDetails(page);
     expect((await detail()).following).toBe(true);
     await rule(reader, G.VIEW, "deny");
     for (const tab of [background, page]) {

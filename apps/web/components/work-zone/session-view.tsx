@@ -16,6 +16,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowDown,
   ArrowLeft,
   FileDiff,
   GitBranch,
@@ -37,10 +38,10 @@ import { EmptyState } from "@/components/common/empty-state";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
-import { useMediaQuery } from "@/hooks/use-media-query";
+import { useIsDesktop, useMediaQuery } from "@/hooks/use-media-query";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { isApiError } from "@/lib/api";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
@@ -64,7 +65,7 @@ import {
 } from "@/lib/workzone-queries";
 import { SessionFolderStatus } from "../local-folders/folder-session-status";
 import { FolderStatusProvider, useFolderStatus } from "../local-folders/folder-status-provider";
-import { AgentBar } from "./agent-bar";
+import { AgentBar, StopTurnButton, stoppableTurn } from "./agent-bar";
 import { ApprovalBanner } from "./approval-banner";
 import { ChangesCard } from "./changes-card";
 import { CheckoutActions } from "./checkout-choice";
@@ -80,8 +81,8 @@ import {
   permissionModeMeta,
   RUNTIMES,
   StatusChip,
-  StatusDot,
 } from "./meta";
+import { PhoneSessionHeader } from "./phone-session-header";
 import { normalQueuePosition, queuedPrompts, queueTarget } from "./prompt-state";
 import { createQueueState, QueueContext, queueSteer } from "./queue-panel";
 import { steerQueued } from "./queued-bubbles";
@@ -469,11 +470,22 @@ function LoadedSession({
     close: closePanel,
     returnToTimeline,
     changesWithdrawn,
-  } = useSessionPanel(wide, session.browser, showChanges, hasTimeline, query.data?.checkingChanges === true);
+  } = useSessionPanel(
+    wide,
+    session.browser,
+    showChanges,
+    hasTimeline,
+    // The new read lands one render before the live state takes it: until both agree nothing was decided, and a phone's
+    // open Changes must not close for somebody whose access did not change.
+    query.data?.checkingChanges === true || state.rightsPending === true,
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const returnScrollTop = useRef<number | null>(null);
   const [mode, setMode] = useState<StreamMode>("normal");
+  // Below 768 the conversation owns the screen: one bar on top, one row to write in (`PhoneSessionHeader`).
+  const phone = !useIsDesktop();
+  const [away, setAway] = useState(false);
   const reading = useRef<ReadingSpot[] | null>(null);
   function changeMode(next: StreamMode) {
     const el = scroller.current;
@@ -565,6 +577,7 @@ function LoadedSession({
   const canSteer = online && canPrompt && viewerCan.includes("work_session.steer");
   const canQueue = viewerCan.includes("work_session.queue");
   const canInterrupt = online && viewerCan.includes("work_session.interrupt");
+  const stoppable = stoppableTurn(session.status, canInterrupt, target);
   const agentBar = (
     <AgentBar
       session={session}
@@ -698,6 +711,16 @@ function LoadedSession({
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [contentSize]);
+  // The composer grows and shrinks (a longer text, a question above it): whoever was at the bottom stays there.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const inBanner = askedCall?.callId ?? null;
   const places = useMemo(
     () => ({
@@ -766,6 +789,9 @@ function LoadedSession({
           follow={follow}
           session={session}
           people={people}
+          hasTimeline={hasTimeline}
+          mode={mode}
+          onModeChange={changeMode}
           panel={openTab}
           wide={wide}
           onPanel={(t, trigger) => (openTab === t ? closePanel() : openPanel(t, trigger))}
@@ -818,22 +844,27 @@ function LoadedSession({
             enabled={canDrop}
             hint={`Images only · up to ${WORK_PROMPT_MAX_IMAGES}`}
             onFiles={(files) => composer.current?.addFiles(files)}
-            className="min-w-0"
+            className="relative min-w-0"
           >
             <div
               ref={scroller}
               data-testid="session-scroller"
+              // A phone keeps the stream's own buttons in the session's sheet, so the conversation itself takes the keys.
+              {...(phone ? { role: "region", "aria-label": "Conversation", tabIndex: 0 } : {})}
               onScroll={(e) => {
                 const el = e.currentTarget;
                 if (el.scrollTop !== returnScrollTop.current) returnScrollTop.current = null;
-                pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+                pinned.current = below < 80;
+                setAway(below > el.clientHeight / 2);
               }}
               // The stream fades under the borderless header (ref-4).
-              className="scrollbar-thin min-h-0 flex-1 overflow-y-auto [mask-image:linear-gradient(to_bottom,transparent,black_20px)]"
+              className="scrollbar-thin min-h-0 flex-1 overflow-y-auto outline-none [mask-image:linear-gradient(to_bottom,transparent,black_20px)] focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset"
             >
               <ConnectorPlaces value={places}>
                 <EventStream
                   history={history}
+                  toolbar={!phone}
                   activityButton={
                     <Button
                       variant="ghost"
@@ -869,6 +900,25 @@ function LoadedSession({
               </ConnectorPlaces>
             </div>
             <SessionMemoryStrip session={session} />
+            {phone && away ? (
+              <div className="relative">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  aria-label="Go to the latest message"
+                  data-testid="jump-latest"
+                  onClick={() => {
+                    const el = scroller.current;
+                    pinned.current = true;
+                    el?.scrollTo({ top: el.scrollHeight });
+                  }}
+                  className="absolute right-3 bottom-2 z-10 size-11 rounded-full bg-background shadow-md dark:bg-background"
+                >
+                  <ArrowDown />
+                </Button>
+              </div>
+            ) : null}
             <div
               ref={dock}
               className={cn(
@@ -965,8 +1015,12 @@ function LoadedSession({
                     const row = steerableFirst && queueTarget(steerableFirst, session.queueRevision);
                     if (row) steerQueued(steer, row);
                   }}
-                  above={agentBar}
-                  below={<SessionFooter session={session} workspace={workspace} />}
+                  compact={phone}
+                  stop={
+                    phone && stoppable ? <StopTurnButton sessionId={session.id} turn={stoppable} /> : null
+                  }
+                  above={phone ? null : agentBar}
+                  below={<SessionFooter session={session} workspace={workspace} plain={phone} />}
                 />
               )}
             </div>
@@ -1120,6 +1174,9 @@ function SessionHeader({
   follow,
   session,
   people,
+  hasTimeline,
+  mode,
+  onModeChange,
   panel,
   wide,
   onPanel,
@@ -1137,6 +1194,9 @@ function SessionHeader({
   follow: ReturnType<typeof useWorkSessionFollow>;
   session: WorkSession;
   people: SessionRoster;
+  hasTimeline: boolean;
+  mode: StreamMode;
+  onModeChange: (mode: StreamMode) => void;
   /** The open side panel on wide screens. */
   panel: PanelTab | null;
   wide: boolean;
@@ -1157,6 +1217,7 @@ function SessionHeader({
   // The API's answer to a rename, shown until the live stream brings a session at least as new (no flash of the old
   // title between the dialog closing and the `ws:` frame).
   const [renamed, setRenamed] = useState<Pick<WorkSession, "title" | "updatedAt"> | null>(null);
+  const [visibilityOpen, setVisibilityOpen] = useState(false);
   const shownTitle = renamed && renamed.updatedAt > session.updatedAt ? renamed.title : session.title;
   useOfferContext("work_session", session.id, shownTitle);
   // The shared session actions menu (07.13.1.1.2, D-05): its mutations, toasts and dialogs (mounted outside the menu).
@@ -1175,10 +1236,8 @@ function SessionHeader({
   );
   const { owner } = people;
   const me = people.me ?? undefined;
-  // Below 768 (the 44 px touch rule) the header has two rows: the project and the controls, then the title on its
-  // own line, so the 44 px controls never squeeze the title (07.9 polish).
   const project = sessionProject(session);
-  const md = useMediaQuery("(min-width: 768px)", true);
+  const md = useIsDesktop();
   const browserOn = session.browser?.status === "available";
   // The menu (D-05): Rename, Assign to me (or why not, as the API decided it for this viewer, 07.13.1.1 PD-14),
   // Settle / Move back to active and Archive, each only when allowed.
@@ -1189,10 +1248,9 @@ function SessionHeader({
     canArchive,
     assign: assignMenuState({ assign, session }, me),
   });
-  const browserItem = !md && browserOn;
   // Nothing to offer (an archived session, a reader): the button stays in place but opens no empty menu.
   menu.ask = !!useAskMyAgent();
-  const menuEmpty = !browserItem && menuEntries(menu).length === 0;
+  const menuEmpty = menuEntries(menu).length === 0;
   useEffect(() => {
     document.title = `${shownTitle} · Work Zone`;
   }, [shownTitle]);
@@ -1224,18 +1282,94 @@ function SessionHeader({
     </Tooltip>
   );
 
+  const place = session.scratch ? (
+    <ScratchChip session={session} />
+  ) : (
+    <>
+      <ProjectMark name={project.name} />
+      {project.href ? (
+        <Link
+          href={project.href}
+          data-testid="session-project-link"
+          title={project.name}
+          className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:min-w-11 max-md:leading-11"
+        >
+          {project.name}
+        </Link>
+      ) : (
+        <span className="truncate" data-testid="session-project" title={project.name}>
+          {project.name}
+        </span>
+      )}
+    </>
+  );
+  const notices = (
+    <>
+      {panel !== "people" && people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
+      <OfflineStatus status={session.status} offlineSince={session.offlineSince} />
+      {session.lastError && (session.status === "failed" || session.status === "idle") ? (
+        <p
+          role="alert"
+          className={cn(
+            "mt-1 text-destructive text-xs",
+            session.lastError !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE && "line-clamp-2",
+          )}
+        >
+          {sessionErrorText(session.lastError, queued)}
+        </p>
+      ) : null}
+    </>
+  );
+
+  if (!md)
+    return (
+      <>
+        <PhoneSessionHeader
+          session={session}
+          title={shownTitle}
+          projectName={session.scratch ? "Temporary folder" : project.name}
+          details={
+            <>
+              {origin ? <SessionBackLink origin={origin} /> : null}
+              <div className="flex min-w-0 items-center gap-1.5">{place}</div>
+              <SessionContext session={session} canViewChanges={showChanges} />
+              <OwnerLine {...owner} />
+              <SessionAccountChip session={session} className="w-fit max-w-full" />
+            </>
+          }
+          people={people}
+          follow={follow}
+          usage={usage}
+          panel={panel}
+          onPanel={onPanel}
+          queued={queued}
+          changesCount={changesCount}
+          showChanges={showChanges}
+          hasTimeline={hasTimeline}
+          mode={mode}
+          onModeChange={onModeChange}
+          menu={menu}
+          onAction={actions.onSelect}
+          viewerId={me}
+          canChangeVisibility={canChangeVisibility}
+          checkingRights={checkingRights}
+          visibilityOpen={visibilityOpen}
+          onVisibilityOpenChange={setVisibilityOpen}
+        />
+        <div className="shrink-0 px-4 pb-1 empty:hidden">{notices}</div>
+        {actions.dialogs}
+      </>
+    );
+
   const title = (
-    <span className="flex min-w-0 items-center gap-2">
-      <StatusDot status={session.status} className="md:hidden" />
-      <h1
-        className="truncate font-medium text-[15px] leading-snug tracking-tight md:text-[14.5px]"
-        tabIndex={-1}
-        data-testid="session-title"
-        title={shownTitle}
-      >
-        {shownTitle}
-      </h1>
-    </span>
+    <h1
+      className="truncate font-medium text-[14.5px] leading-snug tracking-tight"
+      tabIndex={-1}
+      data-testid="session-title"
+      title={shownTitle}
+    >
+      {shownTitle}
+    </h1>
   );
 
   return (
@@ -1250,46 +1384,23 @@ function SessionHeader({
               session.scratch ? "shrink-0 max-w-full md:max-w-[80%]" : "md:max-w-[45%]",
             )}
           >
-            {session.scratch ? (
-              <ScratchChip session={session} />
-            ) : (
-              <>
-                <ProjectMark name={project.name} />
-                {project.href ? (
-                  <Link
-                    href={project.href}
-                    data-testid="session-project-link"
-                    title={project.name}
-                    className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/40"
-                  >
-                    {project.name}
-                  </Link>
-                ) : (
-                  <span className="truncate" data-testid="session-project" title={project.name}>
-                    {project.name}
-                  </span>
-                )}
-              </>
-            )}
-            {!md && session.fullAccess ? <FullAccessBadge className="ml-1 h-5 px-1.5 text-[11px]" /> : null}
+            {place}
           </span>
-          {md ? (
-            <>
-              <span aria-hidden className="text-muted-foreground/50">
-                /
-              </span>
-              {title}
-            </>
-          ) : null}
+          <span aria-hidden className="text-muted-foreground/50">
+            /
+          </span>
+          {title}
         </nav>
         <div className="flex min-w-0 items-center gap-[6px] md:shrink-0">
-          {md && session.fullAccess ? <FullAccessBadge /> : null}
+          {session.fullAccess ? <FullAccessBadge /> : null}
           {session.scratch ? null : (
             <VisibilityChip
               session={session}
               viewerId={me}
               canChange={canChangeVisibility}
               checking={checkingRights}
+              open={visibilityOpen}
+              onOpenChange={setVisibilityOpen}
             />
           )}
           {isParked(session) ? null : (
@@ -1298,8 +1409,7 @@ function SessionHeader({
           <div className="flex items-center">
             {panelButton("queue", "Queue", <ListOrdered />, queued)}
             {showChanges ? panelButton("changes", "Changes", <FileDiff />, changesCount) : null}
-            {/* Below 768 a fourth 44 px button would push the row off a 390 px screen: Browser is in the menu there. */}
-            {md && browserOn ? panelButton("browser", "Browser", <Globe />, 0) : null}
+            {browserOn ? panelButton("browser", "Browser", <Globe />, 0) : null}
           </div>
           <Menu.Root disabled={menuEmpty}>
             <Menu.Trigger
@@ -1315,16 +1425,7 @@ function SessionHeader({
               <MoreHorizontal />
             </Menu.Trigger>
             <DropdownMenuContent align="end">
-              {browserItem ? (
-                <DropdownMenuItem
-                  data-testid="open-browser"
-                  className="max-md:min-h-11"
-                  onClick={() => onPanel("browser")}
-                >
-                  <Globe /> Browser
-                </DropdownMenuItem>
-              ) : null}
-              <SessionMenuItems menu={menu} onSelect={actions.onSelect} leading={browserItem} />
+              <SessionMenuItems menu={menu} onSelect={actions.onSelect} />
             </DropdownMenuContent>
           </Menu.Root>
           {actions.dialogs}
@@ -1332,7 +1433,6 @@ function SessionHeader({
       </div>
       <div className="flex min-h-[44px] min-w-0 flex-wrap items-center gap-x-2 md:min-h-9 md:flex-nowrap">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          {md ? null : title}
           <div
             className="scrollbar-thin flex min-w-0 items-center gap-3 overflow-x-auto overscroll-x-contain py-0.5 focus-visible:ring-2 focus-visible:ring-inset"
             role="region"
@@ -1341,8 +1441,8 @@ function SessionHeader({
             tabIndex={0}
           >
             <SessionContext session={session} canViewChanges={showChanges} />
-            {md ? <OwnerChip {...owner} /> : <OwnerLine {...owner} className="max-w-[12rem] shrink-0" />}
-            <SessionAccountChip session={session} compact={md} className="shrink-0" />
+            <OwnerChip {...owner} />
+            <SessionAccountChip session={session} compact className="shrink-0" />
           </div>
         </div>
         <div className="order-last min-w-0 w-full md:order-none md:w-auto md:max-w-[48%]">
@@ -1365,19 +1465,7 @@ function SessionHeader({
           ) : null}
         </div>
       </div>
-      {panel !== "people" && people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
-      <OfflineStatus status={session.status} offlineSince={session.offlineSince} />
-      {session.lastError && (session.status === "failed" || session.status === "idle") ? (
-        <p
-          role="alert"
-          className={cn(
-            "mt-1 text-destructive text-xs",
-            session.lastError !== CODEX_SANDBOX_UNAVAILABLE_MESSAGE && "line-clamp-2",
-          )}
-        >
-          {sessionErrorText(session.lastError, queued)}
-        </p>
-      ) : null}
+      {notices}
     </header>
   );
 }

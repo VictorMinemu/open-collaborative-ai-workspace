@@ -7,7 +7,7 @@ import {
   type WorkSession,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowUp, CornerDownRight, FileText, ListPlus, Paperclip, X } from "lucide-react";
+import { ArrowUp, CornerDownRight, FileText, ListPlus, Paperclip, Plus, X } from "lucide-react";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -29,6 +29,7 @@ import {
 import { DictationBar, DictationButton } from "@/components/dictation/dictation-controls";
 import { useFolderStatus } from "@/components/local-folders/folder-status-provider";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, errorMessage, isApiError } from "@/lib/api";
@@ -72,6 +73,14 @@ import {
 
 /** Thin divider between the composer chips (ref-1). */
 const ChipDivider = () => <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />;
+
+/** A control of the phone's options sheet with its name. */
+const OptionRow = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div className="flex min-h-12 min-w-0 items-center justify-between gap-3 pl-3">
+    <span className="shrink-0 text-[14px]">{label}</span>
+    <span className="flex min-w-0 justify-end">{children}</span>
+  </div>
+);
 
 /**
  * ADR-0045: the paperclip takes any file. Images the model reads go to it inline; every other file is copied into the
@@ -138,6 +147,8 @@ export function Composer({
   apiRef,
   above,
   below,
+  compact = false,
+  stop,
   steerableFirst = null,
   onSteerFirst,
   onTyping,
@@ -162,6 +173,13 @@ export function Composer({
   above?: ReactNode;
   /** Attached under the card (ref-4 footer strip). */
   below?: ReactNode;
+  /**
+   * A phone's composer: one row (options, the text, the microphone, Send), so the conversation keeps the screen. The
+   * model, effort, permissions, files and `below` are in the sheet the + opens.
+   */
+  compact?: boolean;
+  /** With `compact`: Stop, shown in Send's place while a turn runs and there is nothing to send. */
+  stop?: ReactNode;
   /** 07.13.1.1.6 (D-01): the first queued prompt that may be steered (`firstSteerable`), for the empty-composer key. */
   steerableFirst?: WorkPrompt | null;
   /** 07.13.1.1.6 (D-01): steers `steerableFirst` (⌘/Ctrl+Shift+Enter in an empty composer). */
@@ -313,6 +331,8 @@ export function Composer({
   const refusalOf = (item: QueueItem): string | null => refusals.get(item.localId) ?? null;
   const refused = tray.items.some((i) => i.status !== "error" && refusalOf(i) !== null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const uploading = tray.busy || tray.blocked || refused;
   // D-13 / P-06: a `/command` goes to the session controls and never carries files.
   const slashWithFiles = text.trimStart().startsWith("/") && (tray.items.length > 0 || hasReferences);
@@ -572,6 +592,7 @@ export function Composer({
     }
   }
 
+  const hasText = text.trim().length > 0;
   // Where the prompt runs is in the footer strip (ref-4); the hint line only appears when something is notable.
   const problem = slashWithFiles ? SLASH_REASON : trayProblem;
   const hint = problem
@@ -582,10 +603,10 @@ export function Composer({
         : "Connection lost. What you send goes out when it is back."
       : session.status === "host_offline"
         ? `${session.deviceName} is offline — prompts wait in the queue`
-        : willQueue
+        : willQueue && (!compact || hasText)
           ? composerQueueHint(steerMode === "ready", queuePosition)
           : null;
-  const showPending = session.settings.pending && phone;
+  const showPending = session.settings.pending && (phone || compact);
 
   // D-14: a change accepted while a turn runs waits for the next one; every controller sees it until the device reports.
   const pendingMarker = (
@@ -598,12 +619,146 @@ export function Composer({
     </span>
   );
 
+  const nothingToSend =
+    !hasText && !tray.items.length && !hasReferences && !sending && dictation.phase === "idle";
+  // A phone gives Steer and Interrupt their own row, so they wait there until there is something to send.
+  const controlSends = (showReplace || steerMode !== "hidden") && !(compact && nothingToSend);
+  const editor = (
+    <textarea
+      ref={ref}
+      readOnly={checking}
+      aria-autocomplete="list"
+      aria-controls={mentions.options.length ? mentions.listId : undefined}
+      aria-activedescendant={mentions.options.length ? mentions.optionId(mentions.active) : undefined}
+      onSelect={(event) => {
+        if (!composing.current && actions.mention && !checking) mentions.search(event.currentTarget);
+      }}
+      data-testid="composer"
+      rows={1}
+      value={text}
+      disabled={!actions.editable}
+      {...growth.fields}
+      onCompositionStartCapture={() => {
+        composing.current = true;
+        mentions.dismiss();
+        onTyping?.(true);
+      }}
+      onCompositionEndCapture={(event) => {
+        composing.current = false;
+        if (actions.mention) mentions.search(event.currentTarget);
+      }}
+      onBlur={() => {
+        composing.current = false;
+        mentions.dismiss();
+        onTyping?.(false);
+      }}
+      onChange={(e) => {
+        onTyping?.(e.target.value.length > 0);
+        growth.change(e.nativeEvent);
+        setText(e.target.value);
+        if (!composing.current) mentions.search(e.currentTarget);
+      }}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      placeholder={
+        archived
+          ? "This session is archived"
+          : !actions.editable
+            ? "Read-only session"
+            : `Ask ${RUNTIMES[session.runtime].label} to…`
+      }
+      aria-label="Prompt"
+      className={cn(
+        "block max-h-[220px] resize-none bg-transparent text-base outline-none placeholder:text-muted-foreground",
+        compact
+          ? "min-h-11 min-w-0 flex-1 px-1 py-2.5 leading-6 placeholder:truncate"
+          : "min-h-[56px] w-full px-4 pt-3.5 pb-1 leading-relaxed lg:text-sm",
+      )}
+    />
+  );
+  const dictateButton = (
+    <DictationButton
+      dictation={dictation}
+      className={cn(buttonVariants({ variant: "ghost", size: "icon" }), PAPERCLIP_CLASSES)}
+    />
+  );
+  const controlButtons = (
+    <>
+      {showReplace ? (
+        <Tooltip content="Stop this turn and run this instruction next">
+          <Button
+            type="button"
+            variant="secondary"
+            data-testid="interrupt-send"
+            aria-label="Interrupt and send"
+            disabled={!canSubmit}
+            onClick={() => void submit(undefined, "interrupt")}
+            className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
+          >
+            {compact ? "Interrupt" : "Interrupt and send"}
+          </Button>
+        </Tooltip>
+      ) : null}
+      {steerMode === "hidden" ? null : (
+        <Tooltip content={steerMode === "files" ? STEER_FILES_NOTE : STEER_TOOLTIP(steerShortcut)}>
+          <span data-testid="composer-steer" className="inline-flex">
+            <Button
+              type="button"
+              variant="secondary"
+              data-testid="steer-send"
+              disabled={steerMode === "files" || !canSubmit}
+              title={steerMode === "files" ? STEER_FILES_NOTE : undefined}
+              onClick={() => void submit(undefined, "steer")}
+              className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
+            >
+              {queue.isPending ? <Spinner /> : <CornerDownRight />}
+              Steer
+            </Button>
+          </span>
+        </Tooltip>
+      )}
+    </>
+  );
+  const sendButton = (
+    <Button
+      type="submit"
+      size={queueLabel && !compact ? "default" : "icon"}
+      disabled={!canSubmit || !canEnqueue}
+      title={canEnqueue ? sendBlockedReason : "You do not have permission to queue a prompt."}
+      aria-label={queueLabel ? "Add to queue" : "Send"}
+      data-testid="send-prompt"
+      className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
+    >
+      {sending ? <Spinner /> : queueLabel ? <ListPlus /> : <ArrowUp className="size-[18px]" />}
+      {queueLabel && !compact ? "Queue" : null}
+    </Button>
+  );
+
   return (
     <form
       onSubmit={submit}
       data-testid="composer-form"
-      className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4"
+      className={cn(
+        "mx-auto w-full max-w-3xl",
+        compact
+          ? "px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          : "px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4",
+      )}
     >
+      {attachable ? (
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          tabIndex={-1}
+          data-testid="attach-file"
+          onChange={(e) => {
+            addFiles(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+      ) : null}
       {above}
       <HeldPrompts
         scope={draftScope}
@@ -686,172 +841,161 @@ export function Composer({
             ))}
           </ul>
         ) : null}
-        <textarea
-          ref={ref}
-          readOnly={checking}
-          aria-autocomplete="list"
-          aria-controls={mentions.options.length ? mentions.listId : undefined}
-          aria-activedescendant={mentions.options.length ? mentions.optionId(mentions.active) : undefined}
-          onSelect={(event) => {
-            if (!composing.current && actions.mention && !checking) mentions.search(event.currentTarget);
-          }}
-          data-testid="composer"
-          rows={1}
-          value={text}
-          disabled={!actions.editable}
-          {...growth.fields}
-          onCompositionStartCapture={() => {
-            composing.current = true;
-            mentions.dismiss();
-            onTyping?.(true);
-          }}
-          onCompositionEndCapture={(event) => {
-            composing.current = false;
-            if (actions.mention) mentions.search(event.currentTarget);
-          }}
-          onBlur={() => {
-            composing.current = false;
-            mentions.dismiss();
-            onTyping?.(false);
-          }}
-          onChange={(e) => {
-            onTyping?.(e.target.value.length > 0);
-            growth.change(e.nativeEvent);
-            setText(e.target.value);
-            if (!composing.current) mentions.search(e.currentTarget);
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          placeholder={
-            archived
-              ? "This session is archived"
-              : !actions.editable
-                ? "Read-only session"
-                : `Ask ${RUNTIMES[session.runtime].label} to…`
-          }
-          aria-label="Prompt"
-          className="block max-h-[220px] min-h-[56px] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base leading-relaxed outline-none placeholder:text-muted-foreground lg:text-sm"
-        />
-        {/* Session controls (D-16, ref-1): model · reasoning · permission, driven only by GET /controls. On a phone
+        {compact ? (
+          <>
+            <div className="flex min-w-0 items-end p-0.5">
+              <Button
+                ref={optionsButton}
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Prompt options"
+                aria-haspopup="dialog"
+                aria-expanded={optionsOpen}
+                onClick={() => setOptionsOpen(true)}
+                className="size-11 rounded-full text-muted-foreground"
+              >
+                <Plus className="size-5" />
+              </Button>
+              {editor}
+              {hasText ? null : dictateButton}
+              {stop && nothingToSend ? stop : controlSends ? null : sendButton}
+            </div>
+            {controlSends ? (
+              <div className="flex flex-wrap items-center justify-end gap-1.5 px-1 pb-1">
+                {controlButtons}
+                {sendButton}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {editor}
+            {/* Session controls (D-16, ref-1): model · reasoning · permission, driven only by GET /controls. On a phone
             the bar takes two rows (model · reasoning, then permission and the actions) so no chip is cut. */}
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2 pb-2">
-          <div
-            data-testid="composer-controls"
-            className="flex min-w-0 basis-full items-center sm:basis-auto sm:flex-1"
-          >
-            <ModelPicker session={session} disabled={archived || !canConfigure} />
-            {controls.data ? (
-              <>
-                {/* Renders nothing (divider included) for a model without efforts, windows or fast mode. */}
-                <ReasoningMenu
-                  session={session}
-                  controls={controls.data}
-                  disabled={archived || !canConfigure}
-                  leading={<ChipDivider />}
-                />
-                {phone ? null : (
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-2 pb-2">
+              <div
+                data-testid="composer-controls"
+                className="flex min-w-0 basis-full items-center sm:basis-auto sm:flex-1"
+              >
+                <ModelPicker session={session} disabled={archived || !canConfigure} />
+                {controls.data ? (
                   <>
-                    <ChipDivider />
-                    <PermissionMenu
+                    {/* Renders nothing (divider included) for a model without efforts, windows or fast mode. */}
+                    <ReasoningMenu
                       session={session}
                       controls={controls.data}
                       disabled={archived || !canConfigure}
+                      leading={<ChipDivider />}
                     />
+                    {phone ? null : (
+                      <>
+                        <ChipDivider />
+                        <PermissionMenu
+                          session={session}
+                          controls={controls.data}
+                          disabled={archived || !canConfigure}
+                        />
+                      </>
+                    )}
                   </>
-                )}
-              </>
-            ) : null}
-          </div>
-          {phone && controls.data ? (
-            <PermissionMenu session={session} controls={controls.data} disabled={archived || !canConfigure} />
-          ) : null}
-          <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-            {session.settings.pending && !phone ? pendingMarker : null}
-            <DictationButton
-              dictation={dictation}
-              className={cn(buttonVariants({ variant: "ghost", size: "icon" }), PAPERCLIP_CLASSES)}
-            />
-            {attachable ? (
-              <>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  multiple
-                  hidden
-                  tabIndex={-1}
-                  data-testid="attach-file"
-                  onChange={(e) => {
-                    addFiles(Array.from(e.target.files ?? []));
-                    e.target.value = "";
-                  }}
+                ) : null}
+              </div>
+              {phone && controls.data ? (
+                <PermissionMenu
+                  session={session}
+                  controls={controls.data}
+                  disabled={archived || !canConfigure}
                 />
-                <Tooltip content={ATTACH_HINT}>
-                  <span className="inline-flex">
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={!canAttach}
-                      data-testid="attach"
-                      aria-label={ATTACH_HINT}
-                      onClick={() => fileInput.current?.click()}
-                      className={PAPERCLIP_CLASSES}
-                    >
-                      <Paperclip className="size-[18px]" />
-                    </Button>
-                  </span>
-                </Tooltip>
-              </>
-            ) : null}
-            {showReplace ? (
-              <Tooltip content="Stop this turn and run this instruction next">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  data-testid="interrupt-send"
-                  disabled={!canSubmit}
-                  onClick={() => void submit(undefined, "interrupt")}
-                  className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
-                >
-                  Interrupt and send
-                </Button>
-              </Tooltip>
-            ) : null}
-            {steerMode === "hidden" ? null : (
-              <Tooltip content={steerMode === "files" ? STEER_FILES_NOTE : STEER_TOOLTIP(steerShortcut)}>
-                <span data-testid="composer-steer" className="inline-flex">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    data-testid="steer-send"
-                    disabled={steerMode === "files" || !canSubmit}
-                    title={steerMode === "files" ? STEER_FILES_NOTE : undefined}
-                    onClick={() => void submit(undefined, "steer")}
-                    className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
-                  >
-                    {queue.isPending ? <Spinner /> : <CornerDownRight />}
-                    Steer
-                  </Button>
-                </span>
-              </Tooltip>
-            )}
-            {/* Stop lives in the agent bar above the card (ref-4): same `interrupt` mutation and test id. */}
-            <Button
-              type="submit"
-              size={queueLabel ? "default" : "icon"}
-              disabled={!canSubmit || !canEnqueue}
-              title={canEnqueue ? sendBlockedReason : "You do not have permission to queue a prompt."}
-              aria-label={queueLabel ? "Add to queue" : "Send"}
-              data-testid="send-prompt"
-              className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
-            >
-              {sending ? <Spinner /> : queueLabel ? <ListPlus /> : <ArrowUp className="size-[18px]" />}
-              {queueLabel ? "Queue" : null}
-            </Button>
-          </div>
-        </div>
+              ) : null}
+              <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+                {session.settings.pending && !phone ? pendingMarker : null}
+                {dictateButton}
+                {attachable ? (
+                  <Tooltip content={ATTACH_HINT}>
+                    <span className="inline-flex">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        disabled={!canAttach}
+                        data-testid="attach"
+                        aria-label={ATTACH_HINT}
+                        onClick={() => fileInput.current?.click()}
+                        className={PAPERCLIP_CLASSES}
+                      >
+                        <Paperclip className="size-[18px]" />
+                      </Button>
+                    </span>
+                  </Tooltip>
+                ) : null}
+                {controlButtons}
+                {/* Stop lives in the agent bar above the card (ref-4): same `interrupt` mutation and test id. */}
+                {sendButton}
+              </div>
+            </div>
+          </>
+        )}
       </div>
-      {below}
+      {compact ? (
+        <Sheet open={optionsOpen} onOpenChange={setOptionsOpen}>
+          <SheetContent
+            side="bottom"
+            data-testid="composer-options"
+            finalFocus={optionsButton}
+            className="h-auto max-h-[85dvh] gap-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          >
+            <div aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" />
+            <SheetTitle className="px-5 pt-3 pb-1 text-[15px]">Prompt options</SheetTitle>
+            <div className="grid min-h-0 gap-0.5 overflow-y-auto px-2">
+              {attachable ? (
+                <button
+                  type="button"
+                  disabled={!canAttach}
+                  data-testid="attach"
+                  aria-label={ATTACH_HINT}
+                  onClick={() => {
+                    setOptionsOpen(false);
+                    fileInput.current?.click();
+                  }}
+                  className="flex min-h-12 items-center gap-2.5 rounded-lg px-3 text-left text-[14px] outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:opacity-50"
+                >
+                  <Paperclip aria-hidden className="size-4 text-muted-foreground" />
+                  <span className="flex-1">Attach files</span>
+                  <span className="text-[12.5px] text-muted-foreground">
+                    up to {WORK_PROMPT_MAX_ATTACHMENTS}
+                  </span>
+                </button>
+              ) : null}
+              <div data-testid="composer-controls" className="grid gap-0.5">
+                <OptionRow label="Model">
+                  <ModelPicker session={session} disabled={archived || !canConfigure} />
+                </OptionRow>
+                {controls.data ? (
+                  <>
+                    <ReasoningMenu
+                      session={session}
+                      controls={controls.data}
+                      disabled={archived || !canConfigure}
+                      row={(chip) => <OptionRow label="Thinking">{chip}</OptionRow>}
+                    />
+                    <OptionRow label="Permissions">
+                      <PermissionMenu
+                        session={session}
+                        controls={controls.data}
+                        disabled={archived || !canConfigure}
+                      />
+                    </OptionRow>
+                  </>
+                ) : null}
+              </div>
+              {below}
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : (
+        below
+      )}
       {hint || showPending ? (
         <p
           data-testid="composer-hint"

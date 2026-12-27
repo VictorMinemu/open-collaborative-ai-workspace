@@ -32,6 +32,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const navigatedFromDrawer = useRef(false);
   // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
   useEnsureTimeZone(me);
@@ -68,9 +69,10 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
     () => ({
       isDesktop,
       mobileSectionSlot: isDesktop ? null : slot,
+      mobileBarSlot: isDesktop ? null : barSlot,
       closeMobileNav: () => setMobileOpen(false),
     }),
-    [isDesktop, slot],
+    [isDesktop, slot, barSlot],
   );
 
   return (
@@ -95,7 +97,13 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
                 {isDesktop ? <AppRail me={me} /> : null}
                 <div className="flex min-w-0 flex-1 flex-col">
                   {isDesktop ? null : (
-                    <MobileTopBar me={me} open={mobileOpen} onOpenChange={setMobileOpen} onSlot={setSlot} />
+                    <MobileTopBar
+                      me={me}
+                      open={mobileOpen}
+                      onOpenChange={setMobileOpen}
+                      onSlot={setSlot}
+                      onBarSlot={setBarSlot}
+                    />
                   )}
                   {/* 07.13.1.1.1 (D-08): admins only, while a pool account needs them; it takes its own row. */}
                   <PoolAlertBanner />

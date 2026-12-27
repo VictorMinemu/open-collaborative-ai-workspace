@@ -24,6 +24,13 @@ import {
   pickMode,
   typeFirstPrompt,
 } from "../support/new-session";
+import {
+  inDetails,
+  onPhone,
+  openPhonePanel,
+  sessionActions,
+  sessionHeader,
+} from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { releaseFixtureCheckout, startFakeDevice, startReplayDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject, shareDevice } from "../support/work-zone-projects";
@@ -35,8 +42,7 @@ const sessions = "/api/v1/work-sessions";
 const origin = { origin: BASE_URL };
 const prefix = "Café 🪷";
 const answer = `${prefix} is ready.`;
-const header = (page: Page, name: string) =>
-  page.getByTestId("session-header").getByRole("button", { name, exact: true });
+const header = (page: Page, name: string) => sessionHeader(page).getByRole("button", { name, exact: true });
 const status = (page: Page, value: string) =>
   expect(page.getByTestId("session-view")).toHaveAttribute("data-status", value, { timeout });
 const composer = (page: Page) => page.getByTestId("composer");
@@ -149,7 +155,7 @@ async function layout(page: Page) {
           Math.max(document.documentElement.scrollWidth - innerWidth, el.scrollWidth - el.clientWidth),
         ),
       ).toBeLessThanOrEqual(1);
-      const target = header(page, "Queue");
+      const target = onPhone(page) ? sessionActions(page) : header(page, "Queue");
       await target.focus();
       await expect(target).toBeFocused();
       await expect(target).toBeInViewport();
@@ -300,7 +306,8 @@ async function editQueue(
   };
   // Save the version that was opened before a teammate moved the other prompt.
   await edit("Discard this stale edit.");
-  await header(peer, "Queue").press("Enter");
+  if (onPhone(peer)) await openPhonePanel(peer, "queue");
+  else await header(peer, "Queue").press("Enter");
   await expect(queue(peer)).toHaveCount(2, { timeout });
   await expect(queue(peer).first()).toContainText(second.body);
   await expect(queue(peer).first().getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
@@ -593,8 +600,8 @@ test("two members queue, reconnect and recover one authorized transcript", async
     const ledger = () => receipts(id, device.deviceId, prompts, operations);
     const countsBefore = { commands: 3, operations: 7, charges: 3, matched: 3, stopped: false };
     await expect.poll(ledger, { timeout }).toEqual(countsBefore);
-    await header(peer, "Session actions").press("Enter");
-    await peer.getByRole("menuitem", { name: "Archive session" }).press("Enter");
+    await sessionActions(peer).press("Enter");
+    await peer.getByRole(onPhone(peer) ? "button" : "menuitem", { name: "Archive session" }).press("Enter");
     await expect(peer.getByTestId("archive-session").getByRole("button", { name: "Cancel" })).toBeFocused();
     await peer.getByTestId("archive-session-submit").press("Enter");
     await expect(peer).toHaveURL(`${BASE_URL}/work-zone`, { timeout });
@@ -664,15 +671,17 @@ test("a role change clears cached actions before the next operation", async ({ b
       await status(page, "idle");
       await layout(page);
     }
-    await header(peer, "Follow").press("Enter");
-    await expect(header(peer, "Unfollow")).toBeEnabled({ timeout });
+    await inDetails(peer, async () => {
+      await header(peer, "Follow").press("Enter");
+      await expect(header(peer, "Unfollow")).toBeEnabled({ timeout });
+    });
     await see(host, member, "Following");
     await background(peer, true);
     await see(host, member, "Away");
     await background(peer, false);
     await see(host, member, "Following");
     await peer.reload();
-    await expect(header(peer, "Unfollow")).toBeEnabled({ timeout });
+    await inDetails(peer, () => expect(header(peer, "Unfollow")).toBeEnabled({ timeout }));
     await see(host, member, "Following");
     const first = await submit(host, id, "Write a sample note.");
     const review = peer.getByTestId("approval-banner");
@@ -758,16 +767,24 @@ test("a role change clears cached actions before the next operation", async ({ b
     });
     const changed = peer.getByTestId("changed-file");
     const patch = peer.getByTestId("file-diff");
+    // A phone keeps the strip in the prompt options, under the open Changes sheet.
     const footer = peer.getByTestId("session-footer");
+    const branchShown = async (shown: boolean) => {
+      if (onPhone(peer)) return;
+      if (shown) return expect(footer).toContainText("main");
+      await expect(footer).not.toContainText("main");
+      await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
+    };
     const denied = "You don’t have permission to do that in this session.";
     try {
       // Hold only the transport. The real resolver receives the stale click after the role change.
       await send(peer).click();
       await expect.poll(() => submitted, { timeout }).toBe(1);
-      await header(peer, "Changes").press("Enter");
+      if (onPhone(peer)) await openPhonePanel(peer, "changes");
+      else await header(peer, "Changes").press("Enter");
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
-      await expect(footer).toContainText("main");
+      await branchShown(true);
       await see(host, member, "Viewing diff");
       await assign("viewer", 2);
       await expect(peer.getByText("You can’t view changes in this session.", { exact: true })).toBeVisible({
@@ -775,8 +792,7 @@ test("a role change clears cached actions before the next operation", async ({ b
       });
       await expect(patch).toHaveCount(0);
       await expect(changed).toHaveCount(0);
-      await expect(footer).not.toContainText("main");
-      await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
+      await branchShown(false);
       await see(host, member, "Following");
       const restricted = await detail(peer, id);
       expect(
@@ -807,7 +823,7 @@ test("a role change clears cached actions before the next operation", async ({ b
       await assign("collaborator", 3);
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
-      await expect(footer).toContainText("main");
+      await branchShown(true);
       if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
       else await header(peer, "Changes").press("Enter");
       await expect(patch).toHaveCount(0);

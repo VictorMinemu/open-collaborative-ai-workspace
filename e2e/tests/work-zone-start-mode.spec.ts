@@ -25,6 +25,7 @@ import {
   pickFolder,
   startSession,
 } from "../support/new-session";
+import { showOptions } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -284,6 +285,7 @@ test("Start in the last mode I used: a mode changed in a session is where the ne
   // ---- the composer's permission menu moves the session to Automatic; the API records it as her last mode
   await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
   await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
+  await showOptions(page);
   const chip = page.getByTestId("permission-chip");
   await expect(chip).toContainText("Full access", { timeout: 15_000 });
   await chip.click();

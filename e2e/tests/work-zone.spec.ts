@@ -11,6 +11,7 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
+import { inDetails, openPhonePanel } from "../support/session-controls";
 import { grantPromptAction, grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
@@ -38,7 +39,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 test.describe.configure({ mode: "serial" });
@@ -114,16 +115,20 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(banner).toContainText("notes/ocw-change-1.md");
     // The approval can name the proposed write. The shared timeline carries only tool metadata.
     const verbose = page.getByRole("radio", { name: "Verbose", exact: true });
-    await verbose.click();
-    await expect(verbose).toBeChecked();
+    await inDetails(page, async () => {
+      await verbose.click();
+      await expect(verbose).toBeChecked();
+    });
     const readCard = page.getByTestId("tool-card").filter({ hasText: "Read", visible: true }).first();
     await expect(readCard).toBeVisible();
     await expect(readCard).toContainText("Read");
     await expect(readCard).toContainText("Tool started");
     await expect(page.getByTestId("tool-card").filter({ hasText: "README.md" })).toHaveCount(0);
     const normal = page.getByRole("radio", { name: "Normal", exact: true });
-    await normal.click();
-    await expect(normal).toBeChecked();
+    await inDetails(page, async () => {
+      await normal.click();
+      await expect(normal).toBeChecked();
+    });
     await page.getByTestId("composer").fill("Then add a changelog entry for the guide");
     const queuePost = page.waitForRequest(
       (request) =>
@@ -239,7 +244,7 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     await expect(viewers(page).getByTestId("presence-stack")).toHaveCount(0);
 
     // ---- changes from the device
-    if (mobile) await page.getByTestId("open-changes").click();
+    if (mobile) await openPhonePanel(page, "changes");
     else await page.getByTestId("tab-changes").click();
     await expect(page.getByTestId("changed-file")).toHaveCount(2, { timeout: 20_000 });
     await expect(page.getByTestId("file-diff").first()).toContainText("CONTRIBUTING");

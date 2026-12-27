@@ -38,6 +38,13 @@ export type PanelTab =
   | "context"
   | "files";
 
+/** The button in the page that opens a panel, whichever header is on screen. */
+function openerOf(tab: PanelTab) {
+  if (tab === "people") return '[data-testid="session-people-button"]';
+  if (tab === "context") return '[data-testid="session-usage"]';
+  return `[data-testid="tab-${tab}"], [data-testid="open-${tab}"]`;
+}
+
 function headerPanel(tab: PanelTab) {
   return tab === "people" || tab === "context";
 }
@@ -136,6 +143,8 @@ export function useSessionPanel(
       ? choice
       : null;
   const invoker = useRef<HTMLElement | null>(null);
+  /** The person closed the panel; a panel that was taken away gives the focus to the title instead. */
+  const closed = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const previous = useRef(selected);
   const dockedChanges = useRef(false);
@@ -145,10 +154,11 @@ export function useSessionPanel(
       const active = trigger ?? document.activeElement;
       if (
         active instanceof HTMLElement &&
-        root.current?.contains(active) &&
+        (root.current?.contains(active) || active.closest("[data-session-bar]")) &&
         !active.closest('[data-testid="session-panel"]')
       )
         invoker.current = active;
+      closed.current = false;
       setWithdrawn(false);
       setChoice(tab);
       if (wide && !headerPanel(tab)) rememberPanel(tab);
@@ -156,6 +166,7 @@ export function useSessionPanel(
     [wide],
   );
   const close = useCallback(() => {
+    closed.current = true;
     setChoice(null);
     if (!choice || !headerPanel(choice)) rememberPanel(null);
   }, [choice]);
@@ -180,14 +191,24 @@ export function useSessionPanel(
     setWithdrawn(choice === "changes" && !checkingChanges);
   }, [choice, selected, wide, checkingChanges]);
   useLayoutEffect(() => {
-    const lost = previous.current && !selected;
+    const lost = selected ? null : previous.current;
     previous.current = selected;
     if (!lost) return;
     const target = invoker.current;
     const frame = requestAnimationFrame(() => {
-      const heading = root.current?.querySelector<HTMLElement>('[data-testid="session-title"]');
+      // On a phone the title and the buttons are in the shell's top bar, outside this view.
+      const page = root.current?.ownerDocument ?? document;
+      const heading = page.querySelector<HTMLElement>('[data-testid="session-title"]');
       if (!heading) return;
-      const focus = target?.isConnected && target.getClientRects().length ? target : heading;
+      // Turning the screen can swap the header: the button that opens this panel now stands for the one that is gone.
+      const now =
+        closed.current && target && !target.isConnected
+          ? (page.querySelector<HTMLElement>(openerOf(lost)) ??
+            page.querySelector<HTMLElement>(
+              '[data-session-bar] [aria-haspopup="dialog"][aria-label="Session actions"]',
+            ))
+          : target;
+      const focus = now?.getClientRects().length ? now : heading;
       focus.focus();
       if (focus.hasAttribute("data-stream-key")) focus.scrollIntoView({ block: "center" });
     });
