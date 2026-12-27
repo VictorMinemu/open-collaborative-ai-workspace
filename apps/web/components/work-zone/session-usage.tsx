@@ -5,6 +5,7 @@ import { ChartColumn } from "lucide-react";
 import type { ReactNode } from "react";
 import { formatCostMicros } from "@/lib/ai-format";
 import { usagePending } from "@/lib/use-live-session";
+import { cn } from "@/lib/utils";
 import { RUNTIMES } from "./meta";
 
 type Source = {
@@ -78,9 +79,11 @@ export function SessionUsageIndicator({
   usage,
   open,
   onOpen,
+  className,
 }: Source & {
   open: boolean;
   onOpen: (trigger: HTMLButtonElement) => void;
+  className?: string;
 }) {
   const view = summary({ session, usage });
   return (
@@ -89,7 +92,10 @@ export function SessionUsageIndicator({
       data-testid="session-usage"
       aria-expanded={open}
       onClick={(event) => onOpen(event.currentTarget)}
-      className="inline-flex min-h-[44px] max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-expanded:bg-accent aria-expanded:text-foreground"
+      className={cn(
+        "inline-flex min-h-[44px] max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-2 py-1 text-left text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-expanded:bg-accent aria-expanded:text-foreground",
+        className,
+      )}
     >
       <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
         <ChartColumn aria-hidden className="size-4 shrink-0" />

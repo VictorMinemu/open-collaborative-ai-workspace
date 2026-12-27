@@ -2,7 +2,8 @@
 
 import { type SessionVisibilityKind, topic, type WorkSession } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useLayoutEffect, useMemo, useState } from "react";
+import { type RefObject, useId, useLayoutEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetCloseButton, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useSheetSurface } from "@/components/work-zone/control-surface";
@@ -60,14 +61,35 @@ export function VisibilityChip({
   viewerId,
   canChange,
   checking,
+  open,
+  onOpenChange,
+  entrySlot,
+  onOpened,
+  finalFocus,
 }: {
   session: ChipSession;
   viewerId: string | null | undefined;
   canChange: boolean;
   checking: boolean;
+  /** Held by the session header, so turning the screen (another header, another chip) keeps the panel open. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /**
+   * On a phone the chip is a row of the session sheet: it is drawn in this element while that sheet is open (null: not
+   * drawn). The panel, its reads and a pending Undo stay here, so closing the sheet never drops them.
+   */
+  entrySlot?: HTMLElement | null;
+  /** The panel opened: the caller closes the sheet the chip was in. */
+  onOpened?: () => void;
+  /** Where focus goes when the panel closes and the chip is gone. */
+  finalFocus?: RefObject<HTMLElement | null>;
 }) {
-  const sheet = useSheetSurface();
-  const [open, setOpen] = useState(false);
+  const inSheet = entrySlot !== undefined;
+  const sheet = useSheetSurface() || inSheet;
+  const setOpen = (next: boolean) => {
+    onOpenChange(next);
+    if (next) onOpened?.();
+  };
   const qc = useQueryClient();
   const me = useMe({ enabled: false }).data;
   const { update, pending, scope } = useUpdateSessionVisibility(session.id);
@@ -132,8 +154,11 @@ export function VisibilityChip({
       aria-label={name}
       title={name}
       className={cn(
-        "relative flex h-8 min-w-0 shrink items-center gap-1.5 rounded-lg border px-2 text-[12.5px] text-muted-foreground outline-none transition-colors before:absolute before:-inset-[7px] before:z-10 hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent data-popup-open:text-foreground md:before:hidden",
-        sheet && quiet && "w-8 justify-center px-0",
+        "relative flex min-w-0 shrink items-center gap-1.5 rounded-lg border text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 data-popup-open:bg-accent data-popup-open:text-foreground",
+        inSheet
+          ? "h-11 px-3 text-[14px]"
+          : "h-8 px-2 text-[12.5px] before:absolute before:-inset-[7px] before:z-10 md:before:hidden",
+        sheet && quiet && !inSheet && "w-8 justify-center px-0",
       )}
     >
       <Icon aria-hidden className="size-3.5 shrink-0" />
@@ -141,7 +166,7 @@ export function VisibilityChip({
         data-testid="visibility-chip-label"
         className={cn(
           "truncate font-medium",
-          sheet ? (quiet ? "sr-only" : "max-w-[6.5rem]") : "max-w-[10rem]",
+          inSheet ? "max-w-[12rem]" : sheet ? (quiet ? "sr-only" : "max-w-[6.5rem]") : "max-w-[10rem]",
         )}
       >
         {label}
@@ -150,7 +175,7 @@ export function VisibilityChip({
   );
 
   // Keep the trigger and popup mounted when Share becomes inspect-only.
-  const entry = (
+  const row = (
     <div
       data-testid={editable ? "session-share" : undefined}
       className="flex min-w-0 items-center gap-2 text-[12px] font-medium max-md:[&_button]:min-w-[32px]"
@@ -167,6 +192,8 @@ export function VisibilityChip({
       )}
     </div>
   );
+  const entry = entrySlot === undefined ? row : entrySlot ? createPortal(row, entrySlot) : null;
+  const closeFocus = finalFocus ? { finalFocus } : {};
   const panel = (
     <VisibilityPanel
       key={`${scope.generation}:${session.createdBy}:${editable}:${checking}`}
@@ -189,6 +216,7 @@ export function VisibilityChip({
           side="bottom"
           data-testid="visibility-sheet"
           initialFocus={sheetFocus}
+          {...closeFocus}
           showClose={false}
           className="h-auto max-h-[85dvh] gap-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
@@ -207,6 +235,7 @@ export function VisibilityChip({
         align="end"
         data-testid="visibility-popover"
         initialFocus={focusTarget}
+        {...closeFocus}
         className="w-[22rem] max-w-[calc(100vw-1rem)] p-0"
       >
         {panel}

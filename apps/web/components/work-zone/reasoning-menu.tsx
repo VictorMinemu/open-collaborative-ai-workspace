@@ -70,12 +70,15 @@ export function ReasoningMenu({
   controls,
   disabled = false,
   leading,
+  row,
 }: {
   session: WorkSession;
   controls: SessionControls;
   disabled?: boolean;
   /** Rendered before the chip only when the chip itself renders (the composer's divider). */
   leading?: ReactNode;
+  /** Wraps the chip when it renders (the phone's options sheet names it). */
+  row?: (chip: ReactNode) => ReactNode;
 }) {
   const update = useUpdateSessionSettings(session.id);
   const [open, setOpen] = useState(false);
@@ -111,100 +114,103 @@ export function ReasoningMenu({
     </ControlChip>
   );
 
+  const menu = (
+    <ControlSurface
+      trigger={trigger}
+      title="Reasoning and context"
+      testId="reasoning-menu"
+      open={open}
+      onOpenChange={setOpen}
+      className="w-[min(16.5rem,calc(100vw-1.5rem))]"
+    >
+      {efforts.length > 0 ? (
+        <SurfaceSection title="How hard to think">
+          {defaultIsListed ? null : (
+            <SurfaceOption
+              data-testid="reasoning-option"
+              data-kind="effort"
+              data-value="default"
+              selected={effort === null}
+              onSelect={() => choose({ effort: null })}
+              secondary={`${RUNTIMES[session.runtime].label} decides`}
+            >
+              Default
+            </SurfaceOption>
+          )}
+          {efforts.map((e) => (
+            <SurfaceOption
+              key={e.value}
+              data-testid="reasoning-option"
+              data-kind="effort"
+              data-value={e.value}
+              selected={(effort ?? model.defaultEffort) === e.value}
+              disabled={!e.available}
+              reason={e.available ? null : controlReasonText(e, ctx)}
+              secondary={e.description}
+              onSelect={() => choose({ effort: e.value })}
+            >
+              {effortLabel(e.value)}
+              {e.value === model.defaultEffort ? <DefaultTag /> : null}
+            </SurfaceOption>
+          ))}
+        </SurfaceSection>
+      ) : null}
+      {windows.length > 1 || window ? (
+        <SurfaceSection title="Context Window" plain={windows.length <= 1}>
+          {windows.length > 1 ? (
+            windows.map((w) => (
+              <SurfaceOption
+                key={w.value}
+                data-testid="reasoning-option"
+                data-kind="context"
+                data-value={String(w.value)}
+                selected={window === w.value}
+                disabled={!w.available}
+                reason={w.available ? null : controlReasonText(w, ctx)}
+                onSelect={() => choose({ contextWindow: w.value })}
+              >
+                {contextWindowLabel(w.value)}
+                {w.value === model.defaultContextWindow ? <DefaultTag /> : null}
+              </SurfaceOption>
+            ))
+          ) : window ? (
+            <div data-testid="context-fixed" className="flex items-baseline gap-2 px-2.5 py-1.5">
+              <span className="text-[14px] text-foreground leading-6">{contextWindowLabel(window)}</span>
+              <span className="text-[12px] text-muted-foreground">Fixed for this model</span>
+            </div>
+          ) : null}
+        </SurfaceSection>
+      ) : null}
+      {fastShown ? (
+        <SurfaceSection title="Fast Mode" note={controls.fastModeCost}>
+          <SurfaceOption
+            data-testid="reasoning-option"
+            data-kind="fast"
+            data-value="on"
+            selected={fastOn}
+            disabled={!model.fastMode.available}
+            reason={model.fastMode.available ? null : controlReasonText(model.fastMode, ctx)}
+            onSelect={() => choose({ fastMode: true })}
+          >
+            On
+          </SurfaceOption>
+          <SurfaceOption
+            data-testid="reasoning-option"
+            data-kind="fast"
+            data-value="off"
+            selected={!fastOn}
+            onSelect={() => choose({ fastMode: false })}
+          >
+            Off
+          </SurfaceOption>
+        </SurfaceSection>
+      ) : null}
+    </ControlSurface>
+  );
   return (
     <>
       {leading}
-      <ControlSurface
-        trigger={trigger}
-        title="Reasoning and context"
-        testId="reasoning-menu"
-        open={open}
-        onOpenChange={setOpen}
-        className="w-[min(16.5rem,calc(100vw-1.5rem))]"
-      >
-        {efforts.length > 0 ? (
-          <SurfaceSection title="How hard to think">
-            {defaultIsListed ? null : (
-              <SurfaceOption
-                data-testid="reasoning-option"
-                data-kind="effort"
-                data-value="default"
-                selected={effort === null}
-                onSelect={() => choose({ effort: null })}
-                secondary={`${RUNTIMES[session.runtime].label} decides`}
-              >
-                Default
-              </SurfaceOption>
-            )}
-            {efforts.map((e) => (
-              <SurfaceOption
-                key={e.value}
-                data-testid="reasoning-option"
-                data-kind="effort"
-                data-value={e.value}
-                selected={(effort ?? model.defaultEffort) === e.value}
-                disabled={!e.available}
-                reason={e.available ? null : controlReasonText(e, ctx)}
-                secondary={e.description}
-                onSelect={() => choose({ effort: e.value })}
-              >
-                {effortLabel(e.value)}
-                {e.value === model.defaultEffort ? <DefaultTag /> : null}
-              </SurfaceOption>
-            ))}
-          </SurfaceSection>
-        ) : null}
-        {windows.length > 1 || window ? (
-          <SurfaceSection title="Context Window" plain={windows.length <= 1}>
-            {windows.length > 1 ? (
-              windows.map((w) => (
-                <SurfaceOption
-                  key={w.value}
-                  data-testid="reasoning-option"
-                  data-kind="context"
-                  data-value={String(w.value)}
-                  selected={window === w.value}
-                  disabled={!w.available}
-                  reason={w.available ? null : controlReasonText(w, ctx)}
-                  onSelect={() => choose({ contextWindow: w.value })}
-                >
-                  {contextWindowLabel(w.value)}
-                  {w.value === model.defaultContextWindow ? <DefaultTag /> : null}
-                </SurfaceOption>
-              ))
-            ) : window ? (
-              <div data-testid="context-fixed" className="flex items-baseline gap-2 px-2.5 py-1.5">
-                <span className="text-[14px] text-foreground leading-6">{contextWindowLabel(window)}</span>
-                <span className="text-[12px] text-muted-foreground">Fixed for this model</span>
-              </div>
-            ) : null}
-          </SurfaceSection>
-        ) : null}
-        {fastShown ? (
-          <SurfaceSection title="Fast Mode" note={controls.fastModeCost}>
-            <SurfaceOption
-              data-testid="reasoning-option"
-              data-kind="fast"
-              data-value="on"
-              selected={fastOn}
-              disabled={!model.fastMode.available}
-              reason={model.fastMode.available ? null : controlReasonText(model.fastMode, ctx)}
-              onSelect={() => choose({ fastMode: true })}
-            >
-              On
-            </SurfaceOption>
-            <SurfaceOption
-              data-testid="reasoning-option"
-              data-kind="fast"
-              data-value="off"
-              selected={!fastOn}
-              onSelect={() => choose({ fastMode: false })}
-            >
-              Off
-            </SurfaceOption>
-          </SurfaceSection>
-        ) : null}
-      </ControlSurface>
+      {row ? row(menu) : menu}
     </>
   );
 }
