@@ -30,8 +30,8 @@ import { ADMIN } from "./env";
 test.describe.configure({ mode: "serial" });
 
 const DEFAULT_LIMITS = {
-  maxSandboxes: 10,
-  maxBrowsers: 3,
+  maxSandboxes: 40,
+  maxBrowsers: 20,
   cpuMinutesPerDay: 600,
   diskPerBotMb: 2048,
   diskTotalMb: 51_200,
@@ -311,8 +311,8 @@ test("limits save with the version read; an invalid value and a stale version ar
 
   // Out of range: the row says the range and Save stays off.
   const sandboxes = page.getByTestId("limit-input-maxSandboxes");
-  await sandboxes.fill("101");
-  await expect(form.getByTestId("limit-error")).toHaveText("Use a whole number from 0 to 100");
+  await sandboxes.fill("1001");
+  await expect(form.getByTestId("limit-error")).toHaveText("Use a whole number from 0 to 1000");
   await expect(save).toBeDisabled();
 
   // A valid change saves with a toast; the API holds it.

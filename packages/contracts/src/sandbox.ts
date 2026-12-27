@@ -471,9 +471,12 @@ export type SandboxMoveResponse = z.infer<typeof SandboxMoveResponse>;
 
 // ---------------------------------------------------------------- organization settings (D-09, D-12)
 
+/** The most sandboxes, and the most browsers, an organization may run at once (ADR-0136). The server's memory is the real limit. */
+export const SANDBOX_CONTAINERS_MAX = 1_000;
+
 export const SandboxLimitsSettings = z.object({
-  maxSandboxes: z.number().int().min(0).max(100),
-  maxBrowsers: z.number().int().min(0).max(50),
+  maxSandboxes: z.number().int().min(0).max(SANDBOX_CONTAINERS_MAX),
+  maxBrowsers: z.number().int().min(0).max(SANDBOX_CONTAINERS_MAX),
   cpuMinutesPerDay: z.number().int().min(1).max(100_000),
   diskPerBotMb: z.number().int().min(64).max(102_400),
   diskTotalMb: z.number().int().min(64).max(1_048_576),
@@ -507,8 +510,8 @@ export const DEFAULT_SANDBOX_SETTINGS: Omit<SandboxSettings, "version" | "update
   browserEgress: "public",
   allowHosts: [],
   limits: {
-    maxSandboxes: 10,
-    maxBrowsers: 3,
+    maxSandboxes: 40,
+    maxBrowsers: 20,
     cpuMinutesPerDay: 600,
     diskPerBotMb: 2048,
     diskTotalMb: 51_200,

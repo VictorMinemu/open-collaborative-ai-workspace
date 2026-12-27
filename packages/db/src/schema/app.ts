@@ -6446,8 +6446,8 @@ export const sandboxPolicies = appSchema.table(
       .notNull()
       .default("public"),
     egressAllowHosts: text("egress_allow_hosts").array().notNull().default(sql`'{}'::text[]`),
-    maxSandboxes: integer("max_sandboxes").notNull().default(10),
-    maxBrowsers: integer("max_browsers").notNull().default(3),
+    maxSandboxes: integer("max_sandboxes").notNull().default(40),
+    maxBrowsers: integer("max_browsers").notNull().default(20),
     cpuMinutesPerDay: integer("cpu_minutes_per_day").notNull().default(600),
     diskPerBotMb: integer("disk_per_bot_mb").notNull().default(2048),
     diskTotalMb: integer("disk_total_mb").notNull().default(51_200),
@@ -6470,7 +6470,7 @@ export const sandboxPolicies = appSchema.table(
     ),
     check(
       "sandbox_policies_limits_check",
-      sql`${t.maxSandboxes} between 0 and 100 and ${t.maxBrowsers} between 0 and 50
+      sql`${t.maxSandboxes} between 0 and 1000 and ${t.maxBrowsers} between 0 and 1000
         and ${t.cpuMinutesPerDay} between 1 and 100000 and ${t.diskPerBotMb} between 64 and 102400
         and ${t.diskTotalMb} between 64 and 1048576`,
     ),
