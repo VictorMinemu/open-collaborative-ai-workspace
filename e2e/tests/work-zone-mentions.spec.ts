@@ -13,6 +13,7 @@ import { apiAs, BASE_URL, openAs, userIdOf } from "../support/actors";
 import { mockup, pasteFiles } from "../support/files";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll } from "../support/layout";
+import { onPhone, openPhonePanel } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
@@ -22,6 +23,13 @@ const file = "docs/Design 文.md";
 const box = (page: Page) => page.getByRole("textbox", { name: "Prompt", exact: true });
 const choice = (page: Page) => page.getByRole("option", { name: file, exact: true });
 const chip = (page: Page) => page.getByRole("button", { name: `Remove reference ${file}`, exact: true });
+const openQueue = (page: Page) =>
+  onPhone(page)
+    ? openPhonePanel(page, "queue")
+    : page
+        .getByTestId("session-header")
+        .getByTestId(/^(?:tab|open)-queue$/u)
+        .click();
 type Files = NonNullable<FakeDeviceHandle["files"]>;
 interface Fixture {
   page: Page;
@@ -220,8 +228,7 @@ test("a chosen Unicode file reaches the signed host once and a lookup-only host 
     await finish(f);
     await files.reconnect({ sessionFiles: true, promptFileRefs: false });
     await expect.poll(async () => (await detail()).fileAccess?.promptFileRefs, { timeout }).toBe(false);
-    const opener = page.getByTestId("session-header").getByTestId(/^(?:tab|open)-queue$/u);
-    await opener.click();
+    await openQueue(page);
     await page.getByRole("tab", { name: "Files", exact: true }).click({ timeout });
     const panel = page.getByTestId("files-panel");
     await panel.getByRole("searchbox").fill("docs/De");
@@ -457,10 +464,7 @@ test("a body-only retry preserves the selected file and ordered inline and overf
 
     await page.reload();
     await expect(bubble.getByTestId("prompt-file-reference")).toHaveText(file, { timeout });
-    await page
-      .getByTestId("session-header")
-      .getByTestId(/^(?:tab|open)-queue$/u)
-      .click();
+    await openQueue(page);
     const panel = page.getByTestId("queue-panel");
     const row = panel.getByTestId("queued-prompt");
     const reference = row.getByTestId("prompt-file-reference");

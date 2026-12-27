@@ -13,6 +13,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import { onPhone, sessionActions, showDetails } from "../support/session-controls";
 import { asSuperuser } from "../support/superuser";
 import { grantSessionAction } from "../support/work-zone-actions";
 import {
@@ -192,6 +193,7 @@ async function start(api: APIRequestContext, device: FakeDeviceHandle, shared = 
 }
 
 async function openPanel(page: Page, touch = false) {
+  await showDetails(page);
   const trigger = page.getByTestId("session-usage");
   if (touch) await trigger.tap();
   else await trigger.press("Enter");
@@ -205,7 +207,7 @@ async function openPanel(page: Page, touch = false) {
 async function closePanel(page: Page) {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("session-panel")).toHaveCount(0);
-  await expect(page.getByTestId("session-usage")).toBeFocused();
+  await expect(onPhone(page) ? sessionActions(page) : page.getByTestId("session-usage")).toBeFocused();
 }
 
 test("Context shows one accepted receipt and distinguishes an unknown price from a measured zero", async ({
@@ -246,6 +248,7 @@ test("Context shows one accepted receipt and distinguishes an unknown price from
     expect(await ledger(id)).toBe(1);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`${BASE_URL}/work-zone/${id}`);
+    await showDetails(page);
     const trigger = page.getByTestId("session-usage");
     await expect(trigger).toHaveAccessibleName(/Context.*91 tokens.*200,000 window.*Your cost Unpriced/u, {
       timeout,
@@ -292,6 +295,7 @@ test("Context shows one accepted receipt and distinguishes an unknown price from
     expect((await detail(owner, id)).sessionUsage?.yourCost?.costMicrosUsd).toBe(0);
     expect(await ledger(id)).toBe(2);
     await page.reload();
+    await showDetails(page);
     await expect(trigger).toContainText("$0 measured", { timeout });
     await openPanel(page, mobile);
     await expect(panel).toContainText("$0 measured");
@@ -302,6 +306,7 @@ test("Context shows one accepted receipt and distinguishes an unknown price from
       document.documentElement.style.fontSize = "200%";
     });
     await expectNoSidewaysScroll(page);
+    await showDetails(page);
     expect(
       await trigger.evaluate(
         (node) => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().height >= 44,
@@ -448,6 +453,7 @@ test("A late receipt settles after reconnect, a confirmed model takes effect and
     const page = owner.page;
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(url);
+    await showDetails(page);
     const trigger = page.getByTestId("session-usage");
     await expect(trigger).toContainText("200,000 window", { timeout });
     await prompt(admin, id);
@@ -543,12 +549,14 @@ test("A late receipt settles after reconnect, a confirmed model takes effect and
     await expectNoSeriousA11y(page, '[data-testid="session-panel"]', { requireAxe: true });
     await shot(page, `wz-usage-settled-${width}`);
     await closePanel(page);
+    await showDetails(page);
     await expect(trigger).toHaveAccessibleName(/91 tokens.*1,000,000 window.*Your cost Unpriced/);
     expect(await ledger(id)).toBe(1);
 
     const viewer = await openAs(browser, reader, info.project.name);
     cleanup.push(() => viewer.context.close());
     await viewer.page.goto(url);
+    await showDetails(viewer.page);
     const other = viewer.page.getByTestId("session-usage");
     await expect(other).toContainText("91 tokens", { timeout });
     expect((await detail(member, id)).sessionUsage?.yourCost).toBeNull();

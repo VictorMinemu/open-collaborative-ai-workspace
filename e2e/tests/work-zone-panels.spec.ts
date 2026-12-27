@@ -17,6 +17,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, userIdOf } from "../support/actors";
 import { test } from "../support/keys-test";
 import { expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
+import { inDetails, onPhone, openPhonePanel, sessionActions } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { setBrowserPolicy, WORK_LIVE_SOCKET } from "../support/work-zone-browser";
 import { type FakeDeviceHandle, releaseFixtureCheckout, startFakeDevice } from "../support/work-zone-device";
@@ -31,7 +32,13 @@ import { ADMIN, shot } from "./env";
 
 const timeout = 30_000;
 const surface = (page: Page) => page.getByTestId("session-panel");
-const opener = (page: Page) => page.getByTestId("session-header").getByTestId(/^(?:tab|open)-queue$/u);
+/** What opens the Queue and has the focus back when a panel closes: its button, or a phone's ⋯. */
+const opener = (page: Page) =>
+  onPhone(page)
+    ? sessionActions(page)
+    : page.getByTestId("session-header").getByTestId(/^(?:tab|open)-queue$/u);
+const openQueue = (page: Page) =>
+  onPhone(page) ? openPhonePanel(page, "queue") : opener(page).press("Enter");
 async function queue(page: Page, width: number) {
   const panel = surface(page);
   await expect(panel).toHaveCount(1, { timeout });
@@ -151,9 +158,7 @@ test("one Queue follows the active layout without starting Browser or a second s
     await expect(page.getByTestId("work-live-panel")).toHaveCount(0);
     expect(browserRequests).toBe(0);
     expect(diffReads).toBe(0);
-    const trigger = opener(page);
-    if (mobile) await trigger.tap();
-    else await trigger.press("Enter");
+    await openQueue(page);
     await queue(page, width);
     await expect(surface(page).getByRole("tab", { name: "Browser" })).toHaveCount(1);
     await expect(surface(page).getByRole("tab", { name: "Changes" })).toHaveCount(0);
@@ -165,13 +170,11 @@ test("one Queue follows the active layout without starting Browser or a second s
     }
     await surface(page).getByRole("button", { name: "Close panel" }).click();
     await expect(surface(page)).toHaveCount(0);
-    await expect(trigger).toBeFocused();
+    await expect(opener(page)).toBeFocused();
     await expect(page.getByTestId("send-prompt")).toBeVisible();
     rule = await grantSessionAction(admin, await userIdOf(admin), G.DIFF_VIEW);
-    await expect(page.getByTestId("session-header").getByTestId(/^(?:tab|open)-changes$/u)).toBeVisible({
-      timeout,
-    });
-    await trigger.press("Enter");
+    await inDetails(page, () => expect(page.getByTestId(/^(?:tab|open)-changes$/u)).toBeVisible({ timeout }));
+    await openQueue(page);
     await queue(page, width);
     await linkedTabs(page, "Queue");
     await expect(surface(page).getByRole("tab", { name: "Queue" })).toBeFocused();
@@ -228,9 +231,9 @@ test("one Queue follows the active layout without starting Browser or a second s
     expect(subscriptions).toBe(1);
     await page.keyboard.press("Escape");
     await expect(surface(page)).toHaveCount(0);
-    await expect(trigger).toBeFocused();
+    await expect(opener(page)).toBeFocused();
     await expect(page.getByTestId("session-title")).toHaveText("Panel review");
-    await expect(page.getByTestId("queue-count")).toHaveText("0");
+    await inDetails(page, () => expect(page.getByTestId("queue-count")).toHaveText("0"));
     await expect(page.getByTestId("send-prompt")).toBeVisible();
     await expect(page.getByTestId("composer")).toBeEditable({ timeout });
     expect(browserRequests).toBe(0);
@@ -283,13 +286,12 @@ test("Activity follows both viewers until the owner narrows the audience", async
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(`${BASE_URL}/work-zone/${session}`);
       await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout });
-      await expect(page.getByTestId("open-activity")).toBeVisible();
+      await inDetails(page, () => expect(page.getByTestId("open-activity")).toBeVisible());
     }
     const [owner, reader] = pages as [Page, Page];
     const open = async (page: Page) => {
-      const button = page.getByTestId("open-activity");
-      if (mobile) await button.tap();
-      else await button.press("Enter");
+      if (mobile) await openPhonePanel(page, "activity");
+      else await page.getByTestId("open-activity").press("Enter");
       await expect(surface(page)).toHaveAttribute("data-panel", "activity");
       await expect(surface(page).getByRole("tab", { name: "Activity", selected: true })).toBeFocused();
       await expect(surface(page).getByRole("tabpanel", { name: "Activity" })).toHaveCount(1);
@@ -350,7 +352,7 @@ test("Activity follows both viewers until the owner narrows the audience", async
     await expect(owner.getByTestId("activity-panel")).toBeVisible();
     await expect(steps(owner).filter({ hasText: "Read" })).toHaveCount(1);
     await owner.keyboard.press("Escape");
-    await expect(owner.getByTestId("open-activity")).toBeFocused();
+    await expect(mobile ? sessionActions(owner) : owner.getByTestId("open-activity")).toBeFocused();
   } finally {
     for (const context of contexts) await context.close();
     if (session)
@@ -383,7 +385,6 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
   const panel = page.getByTestId("terminal-panel");
   const output = panel.getByRole("region", { name: "Command output" });
   const terminal = surface(page).getByRole("tab", { name: "Terminal" });
-  const trigger = opener(page);
   const marker =
     /Preview line|Preview complete|Second preview|Withdrawn preview|Generic result canary|example\.invalid/u;
   const empty = async () => {
@@ -433,8 +434,7 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
     const view = page.getByTestId("session-view");
     await expect(view).toHaveAttribute("data-status", "idle", { timeout });
     await expect.poll(() => subscriptions, { timeout }).toBe(1);
-    if (mobile) await trigger.tap();
-    else await trigger.press("Enter");
+    await openQueue(page);
     await queue(page, width);
     await open();
     const prompt = await admin.post(`${path}/prompts`, {
@@ -531,7 +531,7 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
     expect((await admin.delete(`/api/v1/permission-rules/${rule}`)).status()).toBe(200);
     rule = undefined;
     await expect(surface(page)).toHaveCount(0, { timeout });
-    await expect(trigger).toBeFocused();
+    await expect(opener(page)).toBeFocused();
     await empty();
     await expect(view).toBeVisible();
     const fresh = await admin.get(path);
@@ -543,7 +543,7 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
     await expect(view).toHaveAttribute("data-status", "running");
     expect(detail.viewerCan).not.toContain(G.TERMINAL_VIEW);
     expect(marker.test(JSON.stringify(detail))).toBe(false);
-    await trigger.press("Enter");
+    await openQueue(page);
     await queue(page, 320);
     await expect(terminal).toHaveCount(0);
     const cut = delivered;
@@ -555,7 +555,7 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
     expect(subscriptions).toBe(1);
     await empty();
     await page.keyboard.press("Escape");
-    await expect(trigger).toBeFocused();
+    await expect(opener(page)).toBeFocused();
     await page.evaluate((size) => {
       document.documentElement.style.fontSize = size;
     }, previous);
@@ -563,7 +563,7 @@ test("Terminal reads a bounded live burst and forgets it when only its grant is 
     rule = await grantSessionAction(admin, host, G.TERMINAL_VIEW);
     await page.reload();
     await expect(view).toHaveAttribute("data-status", "idle", { timeout });
-    await trigger.press("Enter");
+    await openQueue(page);
     await open();
     await empty();
     info.annotations.push({
@@ -688,10 +688,7 @@ async function withCheckoutFiles(
 }
 
 async function openFiles(page: Page, mobile: boolean) {
-  if (!(await surface(page).count())) {
-    if (mobile) await opener(page).tap();
-    else await opener(page).press("Enter");
-  }
+  if (!(await surface(page).count())) await openQueue(page);
   const tab = surface(page).getByRole("tab", { name: "Files" });
   await expect(tab).toBeVisible({ timeout });
   if (mobile) await tab.tap();
@@ -981,7 +978,7 @@ test("Files discards older searches and exact selections on checkout replacement
           await cleared();
         },
       );
-      await opener(page).press("Enter");
+      await openQueue(page);
       await expect(surface(page)).toHaveAttribute("data-panel", "queue");
       await expect(surface(page).getByRole("tab", { name: "Files" })).toHaveCount(0);
       await hidden("README.md");

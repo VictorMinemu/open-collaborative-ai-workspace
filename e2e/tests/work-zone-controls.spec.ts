@@ -12,6 +12,7 @@ import {
   pickMode,
   startSession,
 } from "../support/new-session";
+import { hideOptions, showOptions } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
 import {
@@ -41,7 +42,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 async function bothThemes(page: Page, name: string) {
@@ -114,6 +115,7 @@ test("Work Zone model picker (ref): search, favorites, provider rail, shortcuts 
     await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", {
       timeout: 30_000,
     });
+    await showOptions(page);
     const chip = page.getByTestId("model-chip");
     // The device's runtime reported its catalog: the default model is shown, never a hard-coded name.
     await expect(chip).toContainText("Claude Opus 5.5", { timeout: 15_000 });
@@ -125,6 +127,7 @@ test("Work Zone model picker (ref): search, favorites, provider rail, shortcuts 
     sam = await openAs(browser, SAM, info.project.name);
     await sam.page.goto(`${BASE_URL}/work-zone/${sessionId}`);
     await expect(sam.page.getByTestId("session-view")).toBeVisible();
+    await showOptions(sam.page);
     await expect(sam.page.getByTestId("model-chip")).toContainText("Claude Opus 5.5", { timeout: 15_000 });
 
     // ---- the picker: search box, rail (favorites + both runtimes), current models with shortcuts, Legacy row
@@ -195,6 +198,7 @@ test("Work Zone model picker (ref): search, favorites, provider rail, shortcuts 
     await expect(options).toHaveCount(1);
     await expect(options.first()).toHaveAttribute("data-model-id", "sonnet");
     await page.reload();
+    await showOptions(page);
     await expect(chip).toContainText("Claude Sonnet 5.5", { timeout: 15_000 });
     await chip.click();
     await picker.getByTestId("model-rail-favorites").click();
@@ -205,6 +209,7 @@ test("Work Zone model picker (ref): search, favorites, provider rail, shortcuts 
     await expect(picker).toBeHidden();
 
     // ---- the next turn runs on the new model
+    await hideOptions(page);
     await page.getByTestId("composer").fill("Summarise the README for a new teammate");
     await page.getByTestId("send-prompt").click();
     await expect(page.getByTestId("assistant-message").last()).toContainText("Model: sonnet", {
@@ -266,6 +271,8 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await sam.page.goto(`${BASE_URL}/work-zone/${sessionId}`);
 
     // ---- the bar of ref-1: model · reasoning · permission, attach (any file, 06.1 and ADR-0045) and send
+    await showOptions(page);
+    await showOptions(sam.page);
     const reasoningChip = page.getByTestId("reasoning-chip");
     const permissionChip = page.getByTestId("permission-chip");
     await expect(reasoningChip).toHaveText(claudeEffort ? /Medium · 1M/ : /1M/, { timeout: 15_000 });
@@ -333,12 +340,16 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await expect(permission).toBeHidden();
     await expect(permissionChip).toContainText("Ask first", { timeout: 10_000 });
     await expect(sam.page.getByTestId("permission-chip")).toContainText("Ask first", { timeout: 10_000 });
+    await hideOptions(page);
     await page.getByTestId("composer").fill("Add a short CONTRIBUTING guide for new teammates");
     await page.getByTestId("send-prompt").click();
     const banner = page.getByTestId("approval-banner");
     await expect(banner).toBeVisible({ timeout: 30_000 });
+    await showOptions(page);
     await permissionChip.click();
     await permission.locator('[data-value="acceptEdits"]').click();
+    await expect(permission).toBeHidden();
+    await hideOptions(page);
     await expect(page.getByTestId("settings-pending")).toHaveText("Applies to the next turn", {
       timeout: 10_000,
     });
@@ -355,6 +366,7 @@ test("Work Zone reasoning and permission menus (ref): only real options, reasons
     await expect(view).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
     await expect(page.getByTestId("settings-pending")).toHaveCount(0, { timeout: 15_000 });
     await expect(sam.page.getByTestId("settings-pending")).toHaveCount(0, { timeout: 15_000 });
+    await showOptions(page);
     await expect(permissionChip).toContainText("Edit without asking");
 
     // ---- switching to a model without efforts, windows or fast mode resets the reasoning chip (WZC-02)
@@ -473,6 +485,7 @@ test("New session dialog: only the chosen device's catalog models and the modes 
     };
     expect(detail.session).toMatchObject({ model: "sonnet", permissionMode: "acceptEdits" });
     expect(detail.session.settings.requested.effort).toBe("high");
+    await showOptions(page);
     await expect(page.getByTestId("model-chip")).toContainText("Claude Sonnet 5.5", { timeout: 15_000 });
     await expect(page.getByTestId("reasoning-chip")).toContainText("High");
     await expect(page.getByTestId("permission-chip")).toContainText("Edit without asking");

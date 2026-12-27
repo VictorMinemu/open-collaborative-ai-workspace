@@ -19,6 +19,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { onPhone, openPhonePanel, workingControl } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -89,7 +90,8 @@ const promptByBody = async (sessionId: string, body: string): Promise<Prompt | u
 
 /** Opens the Queue: the side panel on a wide screen, the sheet on a phone. */
 async function openQueue(page: Page): Promise<void> {
-  await page.getByTestId(mobile ? "open-queue" : "tab-queue").click();
+  if (mobile) await openPhonePanel(page, "queue");
+  else await page.getByTestId("tab-queue").click();
   await expect(page.getByTestId("queue-panel")).toBeVisible();
 }
 
@@ -189,15 +191,21 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   const page = await open(browser);
   await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
   await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("agent-bar")).toContainText("1 agent working", { timeout: 30_000 });
+  await expect(workingControl(page)).toBeVisible({ timeout: 30_000 });
 
   // ---- two prompts queued while the turn is held; the composer offers Steer beside Queue
   await queuePrompt(page, second);
   await queuePrompt(page, third);
   const composerSteer = page.getByTestId("composer-steer");
+  // A phone shows both over a written text; with nothing to send, Stop has the place.
+  if (onPhone(page)) {
+    await expect(composerSteer).toHaveCount(0);
+    await page.getByTestId("composer").fill("Something to send");
+  }
   await expect(composerSteer.getByTestId("steer-send")).toBeVisible();
   await expect(page.getByTestId("send-prompt")).toHaveAccessibleName("Add to queue");
   await expectTouchTargets(page, '[data-testid="composer-steer"]');
+  if (onPhone(page)) await page.getByTestId("composer").fill("");
 
   // ---- the Queue: Steer on both, the tooltip names the shortcut; axe in both themes, names, 390 px, 44 px
   await openQueue(page);
@@ -295,7 +303,7 @@ test("Steer a queued prompt into the running turn from the Queue and from the co
   });
   expect(next.ok(), await next.text()).toBe(true);
   const fourthId = ((await next.json()) as { id: string }).id;
-  await expect(page.getByTestId("agent-bar")).toContainText("1 agent working", { timeout: 30_000 });
+  await expect(workingControl(page)).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(`[data-turn="${fourthId}"][data-turn-running]`)).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("composer").fill(fifth);
   await expect(page.getByTestId("steer-send")).toBeEnabled();

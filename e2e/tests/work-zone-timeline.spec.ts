@@ -19,6 +19,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { hideDetails, inDetails, onPhone, showDetails, workingControl } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -220,7 +221,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   const page = await open(browser);
   await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
   await expect(page.getByTestId("session-view")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("agent-bar")).toContainText("1 agent working", { timeout: 30_000 });
+  await expect(workingControl(page)).toBeVisible({ timeout: 30_000 });
 
   // ---- the held turn's work log (D-04): "Working for…", the fake's thought and its Read as a compact row
   const running = page.locator(`[data-turn="${firstId}"][data-turn-running]`);
@@ -247,7 +248,8 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
     }).observe(region, { childList: true, subtree: true, characterData: true });
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expectTouchTargets(page, page.getByTestId("stream-toolbar"));
+  await showDetails(page);
+  await expectTouchTargets(page, page.getByTestId(onPhone(page) ? "session-details" : "stream-toolbar"));
   await expect(normal).toBeChecked();
   await normal.press("ArrowRight");
   await expect(verbose).toBeChecked();
@@ -258,6 +260,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   await expect(page.getByTestId("steer-announcer")).toHaveCount(1);
   await verbose.press("ArrowLeft");
   await expect(normal).toBeChecked();
+  await hideDetails(page);
   expect((await detail(sessionId)).prompts.find((p) => p.id === firstId)?.status).toBe("running");
   // Review WR-10 (D-07): the live tool row is a 44 px target on a phone.
   await expectTouchTargets(page, running.getByTestId("live-work"));
@@ -327,8 +330,11 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   await expectNoSidewaysScroll(page, "session with a steer waiting to be read");
   await captureReview(page, `07131116-steer-waiting-${tag}`);
   for (const view of [summary, verbose, normal]) {
+    await showDetails(page);
     await view.check();
     await expect(view).toBeChecked();
+    const name = await view.inputValue();
+    await hideDetails(page);
     await expect(mark).toHaveAttribute("data-state", "waiting");
     await expect(steered).toContainText(TINA.name);
     await expect(shownBubbles(page)).toHaveCount(1);
@@ -340,7 +346,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
       await expect(running.getByTestId("thought-line")).toHaveCount(0);
     }
     await expectNoSidewaysScroll(page);
-    await captureReview(page, `wz-stream-${await view.inputValue()}-live-${tag}`);
+    await captureReview(page, `wz-stream-${name}-live-${tag}`);
   }
 
   // ---- released: the steer is read ("Steer received", axe again for the green), the turn folds into "Worked for…"
@@ -396,14 +402,17 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   const top = () => firstTurn.evaluate((node) => node.getBoundingClientRect().top);
   const initial = await top();
   for (const view of [verbose, normal, summary]) {
+    await showDetails(page);
     await view.check();
     await expect(view).toBeChecked();
+    const name = await view.inputValue();
+    await hideDetails(page);
     await expect.poll(async () => Math.abs((await top()) - initial)).toBeLessThan(2);
     await expect(firstTurn.getByTestId("steer-mark")).toHaveCount(1);
     await expect(firstTurn.getByTestId("assistant-message").last()).toContainText(`Steered: ${second}`);
     await expect(announcer).toHaveAttribute("data-observed", "1");
     await axeBothThemes(page);
-    await captureReview(page, `wz-stream-${await view.inputValue()}-history-${tag}`);
+    await captureReview(page, `wz-stream-${name}-history-${tag}`);
   }
   await expect(firstTurn.getByTestId("turn-outcome")).toBeVisible();
   await expect(firstTurn.getByTestId("tool-card")).toHaveCount(0);
@@ -442,7 +451,9 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   const banner = page.getByTestId("approval-banner");
   await expect(banner).toBeVisible({ timeout: 30_000 });
   for (const view of [summary, normal, verbose, summary]) {
+    await showDetails(page);
     await view.check();
+    await hideDetails(page);
     await expect(banner).toHaveCount(1);
     await expect(banner.getByTestId("approve-once")).toBeEnabled();
     await expect(banner.getByTestId("deny")).toBeEnabled();
@@ -480,7 +491,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   });
   await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
   const stream = page.getByTestId("event-stream");
-  await normal.check();
+  await inDetails(page, () => normal.check());
   await expect(stream.getByTestId("tool-group")).toHaveText([/^Used 8 tools/, /^Used 6 tools/]);
   await expect(stream.getByText(text)).toBeVisible();
   await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(0);
@@ -489,7 +500,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   await captureReview(page, `wz-stream-loose-normal-${tag}`);
   await stream.getByRole("button", { name: "Used 8 tools" }).click();
   await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(8);
-  await verbose.check();
+  await inDetails(page, () => verbose.check());
   await expect(stream.getByTestId("tool-group")).toHaveCount(0);
   await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(14);
   await page.unroute(detailUrl);
@@ -510,7 +521,7 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
     await route.fulfill({ response, json: body });
   });
   await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
-  await normal.check();
+  await inDetails(page, () => normal.check());
   const long = stream.locator("[data-turn-running]");
   await expect(long.getByTestId("prompt-bubble")).toBeVisible();
   await expect(long.getByTestId("tool-group")).toHaveCount(2);

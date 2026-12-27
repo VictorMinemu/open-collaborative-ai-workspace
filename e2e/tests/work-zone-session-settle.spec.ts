@@ -16,6 +16,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { sessionActions, showDetails } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { startSessionAs, waitIdle } from "../support/work-zone-owners";
 import {
@@ -353,11 +354,9 @@ test("on a phone the ⋯ is always there, 44 px; Settle, then the header brings 
 
   // ---- the session's header ⋯ offers Move back to active and brings the row back
   await goSession(piaPage, S.main);
-  await piaPage
-    .getByTestId("session-header")
-    .getByRole("button", { name: "Session actions", exact: true })
-    .click();
-  const header = await openMenu(piaPage);
+  if (mobile) await showDetails(piaPage);
+  else await sessionActions(piaPage).click();
+  const header = mobile ? piaPage.getByTestId("session-details") : await openMenu(piaPage);
   await expect(header.getByTestId("session-settle")).toHaveCount(0);
   await header.getByTestId("session-unsettle").click();
   await expectToast(piaPage, UNSETTLED_TOAST);

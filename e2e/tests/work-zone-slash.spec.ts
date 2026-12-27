@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { inOptions, showOptions } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
   createTeamProject,
@@ -25,7 +26,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 const toast = (page: Page, text: string | RegExp) =>
@@ -75,10 +76,11 @@ test("Work Zone slash commands: /model changes the chip for both controllers; /c
       timeout: 30_000,
     });
     const chip = page.getByTestId("model-chip");
-    await expect(chip).toContainText("Claude Opus 5.5", { timeout: 15_000 });
+    await inOptions(page, () => expect(chip).toContainText("Claude Opus 5.5", { timeout: 15_000 }));
 
     sam = await openAs(browser, SAM, info.project.name);
     await sam.page.goto(`${BASE_URL}/work-zone/${sessionId}`);
+    await showOptions(sam.page);
     await expect(sam.page.getByTestId("model-chip")).toContainText("Claude Opus 5.5", { timeout: 15_000 });
 
     // ---- the admin types `/model sonnet` and presses Enter
@@ -91,7 +93,7 @@ test("Work Zone slash commands: /model changes the chip for both controllers; /c
     // The toast never covers the composer or its send button (03.2 reference review, observation 3).
     await expect.poll(() => toastCoversComposer(page, "Model set to"), { timeout: 5_000 }).toBe(false);
     await expect(composer).toHaveValue("");
-    await expect(chip).toContainText("Claude Sonnet 5.5", { timeout: 10_000 });
+    await inOptions(page, () => expect(chip).toContainText("Claude Sonnet 5.5", { timeout: 10_000 }));
     await expect(sam.page.getByTestId("model-chip")).toContainText("Claude Sonnet 5.5", { timeout: 10_000 });
     // The command never became a prompt.
     await expect(page.getByTestId("prompt-bubble")).toHaveCount(0);

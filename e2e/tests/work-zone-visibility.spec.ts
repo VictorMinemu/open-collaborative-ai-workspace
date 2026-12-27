@@ -20,6 +20,14 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { finishedBodies } from "../support/responses";
+import {
+  hideDetails,
+  inDetails,
+  onPhone,
+  sessionActions,
+  sessionHeader,
+  showDetails,
+} from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
@@ -131,11 +139,12 @@ function countPuts(page: Page, sessionId: string): () => number {
   return () => n;
 }
 
-const chip = (page: Page) => page.getByTestId("session-header").getByTestId("visibility-chip");
+const chip = (page: Page) => sessionHeader(page).getByTestId("visibility-chip");
 const panel = (page: Page) => page.getByTestId("visibility-panel");
 
 /** Opens the chip's popover (≥ 640) or sheet (< 640) and waits for the API's answer. */
 async function openPanel(page: Page): Promise<Locator> {
+  await showDetails(page);
   await chip(page).click();
   const p = panel(page);
   await expect(p).toBeVisible();
@@ -146,6 +155,18 @@ async function openPanel(page: Page): Promise<Locator> {
 async function closePanel(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(panel(page)).toHaveCount(0);
+}
+
+/** What the chip says. A phone keeps it in the session's sheet, so an open panel gives way and comes back. */
+async function chipSays(page: Page, says: { kind?: string; label?: string; name?: string }): Promise<void> {
+  const reopen = onPhone(page) && (await panel(page).isVisible());
+  if (reopen) await closePanel(page);
+  await inDetails(page, async () => {
+    if (says.kind) await expect(chip(page)).toHaveAttribute("data-kind", says.kind);
+    if (says.label) await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText(says.label);
+    if (says.name) await expect(chip(page)).toHaveAccessibleName(says.name);
+  });
+  if (reopen) await openPanel(page);
 }
 
 /** The session rows of the signed-in person's sidebar (opened from the menu on a phone). */
@@ -168,25 +189,11 @@ async function closeMobileNav(page: Page, mobile: boolean): Promise<void> {
   }
 }
 
-/**
- * The chip's hit area below 768 is 44 × 44 through its `::before` extension (UI-SPEC §1.1): a point 5 px outside its
- * box on every side still lands on it.
- */
+/** The chip is a row of the session's sheet below 768: at least 44 × 44 by itself. */
 async function expectChipHitArea(page: Page): Promise<void> {
-  const missed = await chip(page).evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const points: Array<[string, number, number]> = [
-      ["left", r.left - 5, r.top + r.height / 2],
-      ["right", r.right + 5, r.top + r.height / 2],
-      ["top", r.left + r.width / 2, r.top - 5],
-      ["bottom", r.left + r.width / 2, r.bottom + 5],
-    ];
-    return points.flatMap(([side, x, y]) => {
-      const hit = document.elementFromPoint(x, y);
-      return hit === el || el.contains(hit) ? [] : [`${side}: ${hit?.outerHTML.slice(0, 80) ?? "nothing"}`];
-    });
-  });
-  expect(missed, "the chip's touch target reaches 44 px on every side").toEqual([]);
+  const box = await chip(page).boundingBox();
+  expect(box?.height ?? 0, "the chip's height").toBeGreaterThanOrEqual(44);
+  expect(box?.width ?? 0, "the chip's width").toBeGreaterThanOrEqual(44);
 }
 
 /** No focus ring left over from a keyboard close in a review screenshot. */
@@ -240,20 +247,19 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
 
     await ana.page.goto(`${BASE_URL}/work-zone/${sessionId}`);
     await expect(ana.page.getByTestId("session-title")).toHaveText(title);
-    // The chip reads the session's own summary: Project, the default (icon only below 640).
-    await expect(chip(ana.page)).toHaveAttribute("data-kind", "project");
-    await expect(chip(ana.page).getByTestId("visibility-chip-label")).toHaveText("Project");
-    await expect(chip(ana.page)).toHaveAccessibleName(
-      `Visible to Everyone in Portal ${run}. Change who can see this session`,
-    );
+    // The chip reads the session's own summary: Project, the default.
+    await chipSays(ana.page, {
+      kind: "project",
+      label: "Project",
+      name: `Visible to Everyone in Portal ${run}. Change who can see this session`,
+    });
+    await showDetails(ana.page);
     // The project segment of the breadcrumb opens the team project.
     await expect(ana.page.getByTestId("session-project-link")).toHaveAttribute(
       "href",
       `/work-zone/projects/${project.unitId}`,
     );
     if (mobile) {
-      const label = chip(ana.page).getByTestId("visibility-chip-label");
-      expect(await label.evaluate((el) => getComputedStyle(el).position)).toBe("absolute"); // sr-only
       await expectChipHitArea(ana.page);
     }
     await captureReview(ana.page, `session-chip-default-${tag}`);
@@ -293,8 +299,8 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
     ).toBeVisible();
     await expect(leo.page.getByRole("link", { name: "Back to Work Zone" })).toBeVisible();
 
-    await expect(chip(ana.page)).toHaveAttribute("data-kind", "owner");
-    await expect(chip(ana.page).getByTestId("visibility-chip-label")).toHaveText("Only me");
+    // (on a phone the chip is under the open sheet: it is read again at the end)
+    if (!mobile) await chipSays(ana.page, { kind: "owner", label: "Only me" });
     await expect(ana.page.getByTestId("who-can-see")).toContainText("Only you can see this");
     const toast = ana.page
       .locator("[data-sonner-toast]")
@@ -332,14 +338,17 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
     expect(review.status()).toBe(200);
     expect(undo.status()).toBe(200);
     expect(count()).toBe(1);
-    await expect(chip(ana.page)).toHaveAttribute("data-kind", "project");
-    await expect
-      .poll(() =>
-        ana.page.evaluate(
-          () => !!document.activeElement?.matches('[data-visibility-title], [data-testid="visibility-chip"]'),
-        ),
-      )
-      .toBe(true);
+    if (mobile) await expect(sessionActions(ana.page)).toBeFocused();
+    else
+      await expect
+        .poll(() =>
+          ana.page.evaluate(
+            () =>
+              !!document.activeElement?.matches('[data-visibility-title], [data-testid="visibility-chip"]'),
+          ),
+        )
+        .toBe(true);
+    await chipSays(ana.page, { kind: "project" });
     await expect(leo.page.getByTestId("session-reopen")).toBeVisible({ timeout: 5_000 });
     await expect(await sidebarRow(leo.page, mobile, title)).toHaveCount(1);
     await closeMobileNav(leo.page, mobile);
@@ -354,10 +363,12 @@ test("narrow from the header: Only me takes the session from Leo live, Undo give
     for (const body of await bodies()) expect(body).not.toContain(title);
 
     if ((await panel(ana.page).count()) > 0) await closePanel(ana.page);
-    await expect(chip(ana.page)).toHaveAttribute("data-kind", "owner");
+    await chipSays(ana.page, { kind: "owner" });
     await blur(ana.page);
+    await showDetails(ana.page);
     await captureReview(ana.page, `session-chip-${tag}`);
     if (mobile) await expectChipHitArea(ana.page);
+    await hideDetails(ana.page);
   } finally {
     await f.cleanup();
   }
@@ -452,7 +463,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     // ---- the teams session: Web checked, Ops not, Legacy inactive; checking Ops applies at once and drops Legacy
     await page.goto(`${BASE_URL}/work-zone/${teamsId}`);
     await expect(page.getByTestId("session-title")).toHaveText(T.teams);
-    await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText(`Web ${run}`);
+    await chipSays(page, { label: `Web ${run}` });
     await openPanel(page);
     const picker = page.getByTestId("team-picker");
     await expect(picker).toBeVisible();
@@ -468,7 +479,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     await page.getByTestId(`team-option-${ops}`).click();
     expect((await checkOps).status()).toBe(200);
     await expect(picker.getByTestId("visibility-inactive")).toHaveCount(0);
-    await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText("2 teams");
+    await chipSays(page, { label: "2 teams" });
 
     // See all lists everyone with the reason they can see it.
     await page.getByTestId("who-can-see-toggle").click();
@@ -498,7 +509,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     const pickPia = page.waitForResponse((r) => isVisibilityPut(teamsId)(r.request()));
     await page.getByTestId(`people-option-${piaId}`).click();
     expect((await pickPia).status()).toBe(200);
-    await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText("2 people");
+    await chipSays(page, { label: "2 people" });
     await expect(page.getByTestId(`people-remove-${piaId}`)).toBeVisible();
     await input.fill("Le");
     await expect(page.getByTestId(`people-option-${leoId}`)).toBeVisible();
@@ -512,7 +523,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     const pickLeo = page.waitForResponse((r) => isVisibilityPut(teamsId)(r.request()));
     await page.getByTestId(`people-option-${leoId}`).click();
     expect((await pickLeo).status()).toBe(200);
-    await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText("3 people");
+    await chipSays(page, { label: "3 people" });
     expect(await unnamedControls(page)).toEqual([]);
     await expectNoSidewaysScroll(page, "people picker");
     await closePanel(page);
@@ -524,7 +535,7 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     const left = page.getByTestId("people-picker").getByTestId("visibility-inactive");
     await expect(left).toContainText(LEO.name);
     await expect(left).toContainText(`Left ${portalName}`);
-    await expect(chip(page).getByTestId("visibility-chip-label")).toHaveText("2 people");
+    await chipSays(page, { label: "2 people" });
     await closePanel(page);
     await f.post(`/api/v1/units/${project.unitId}/members`, { userId: leoId, role: "member" });
 
@@ -550,9 +561,9 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
     f.contexts.push(leo.context);
     await leo.page.goto(`${BASE_URL}/work-zone/${plainId}`);
     await expect(leo.page.getByTestId("session-title")).toHaveText(T.plain);
-    await expect(chip(leo.page)).toHaveAccessibleName(
-      `Visible to Everyone in ${portalName}. See who can see this session`,
-    );
+    await chipSays(leo.page, {
+      name: `Visible to Everyone in ${portalName}. See who can see this session`,
+    });
     await openPanel(leo.page);
     await expect(panel(leo.page)).toHaveAttribute("data-editable", "false");
     await expect(panel(leo.page).locator('input[type="radio"]')).toHaveCount(0);
@@ -597,11 +608,8 @@ test("the whole panel: teams, people, inactive entries, See all, read-only, pers
       `You left ${portalName}, so you can't change this.`,
     );
     await closePanel(pia.page);
-    await pia.page
-      .getByTestId("session-header")
-      .getByRole("button", { name: "Session actions", exact: true })
-      .click();
-    await pia.page.getByRole("menuitem", { name: "Archive session" }).click();
+    await sessionActions(pia.page).click();
+    await pia.page.getByRole(mobile ? "button" : "menuitem", { name: "Archive session" }).click();
     // 07.13.1.1.2 review WR-05: Archive asks first.
     await expect(pia.page.getByTestId("archive-session")).toContainText("This can't be undone.");
     await pia.page.getByTestId("archive-session-submit").click();
@@ -633,33 +641,24 @@ test("the chip and its sheet keep the header calm at 390 and the icon readable i
     await expect(page).toHaveURL(/\/agent/);
     await page.goto(`/work-zone/${id}`);
     await expect(page.getByTestId("session-title")).toHaveText(`Calm header ${run}`);
-    const box = await chip(page).boundingBox();
-    expect(box?.width).toBe(32);
-    expect(box?.height).toBe(32);
-    const icon = chip(page).locator("svg");
+    // One bar with the title and ⋯; the chip, with its words, is in the sheet ⋯ opens.
+    const more = await sessionActions(page).boundingBox();
+    expect(more?.width ?? 0, "Session actions width").toBeGreaterThanOrEqual(44);
+    expect(more?.height ?? 0, "Session actions height").toBeGreaterThanOrEqual(44);
+    await expect(chip(page)).toHaveCount(0);
+    await expectNoSidewaysScroll(page, "session header");
+    await showDetails(page);
+    const icon = chip(page).locator("svg").first();
     expect(await contrastOf(icon)).toBeGreaterThanOrEqual(3);
     await page.emulateMedia({ colorScheme: "dark" });
     expect(await contrastOf(icon)).toBeGreaterThanOrEqual(3);
     await page.emulateMedia({ colorScheme: "light" });
+    await expect(chip(page).getByTestId("visibility-chip-label")).toBeVisible();
     await expectChipHitArea(page);
-    await expectNoSidewaysScroll(page, "session header");
-
-    // 07.9 polish: Queue, Changes and the menu are 44 px on a phone, on the project's row; the title has its own
-    // line under them, the full width of the header.
-    const header = page.getByTestId("session-header");
-    for (const name of ["Queue", "Changes", "Session actions"]) {
-      const b = await header.getByRole("button", { name, exact: true }).boundingBox();
-      expect(b?.width ?? 0, `${name} width`).toBeGreaterThanOrEqual(44);
-      expect(b?.height ?? 0, `${name} height`).toBeGreaterThanOrEqual(44);
-    }
-    const titleBox = await page.getByTestId("session-title").boundingBox();
-    const chipBox = await chip(page).boundingBox();
-    expect(titleBox!.y, "the title sits under the controls").toBeGreaterThanOrEqual(
-      chipBox!.y + chipBox!.height,
-    );
+    await expectNoSidewaysScroll(page, "session details");
     // The primitive's sheet close (Queue here) is 44 px too, its icon where the 32 px one was.
     await page.getByTestId("open-queue").click();
-    const close = page.getByRole("dialog").getByRole("button", { name: "Close" });
+    const close = page.getByTestId("session-panel").getByRole("button", { name: "Close panel" });
     await expect(close).toBeVisible();
     const closeBox = await close.boundingBox();
     expect(closeBox?.width).toBeGreaterThanOrEqual(44);
@@ -724,23 +723,28 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
       await expect(page.getByTestId("people-picker")).toHaveCount(0);
       await expect(page.getByTestId(`people-option-${reader}`)).toHaveCount(0);
       await expect(share).toHaveCount(0);
-      await expect(chip(page)).toHaveAttribute("aria-label", /See who can see this session$/u);
+      if (!onPhone(page))
+        await expect(chip(page)).toHaveAttribute("aria-label", /See who can see this session$/u);
     }
     async function restore() {
       await f.del(`/api/v1/permission-rules/${denyId}`);
       denyId = undefined;
-      await expect(share).toContainText("Share", { timeout });
+      if (!onPhone(page)) await expect(share).toContainText("Share", { timeout });
       await expect(panel(page)).toHaveAttribute("data-editable", "true", { timeout });
       await expect(page.getByTestId("people-picker")).toHaveCount(0);
     }
 
+    await showDetails(page);
     await expect(share).toContainText("Share", { timeout });
     await chip(page).press("Enter");
     await expect(panel(page)).toHaveAttribute("data-editable", "true");
     await expect(page.getByTestId("who-can-see-always")).toContainText(ADMIN_FIRST);
-    await page.getByTestId("visibility-option-people").click();
-    await page.getByTestId("people-input").fill("Robin");
-    await expect(page.getByTestId(`people-option-${reader}`)).toBeVisible({ timeout });
+    // A late frame of the grants above starts the panel afresh, as any rights change does.
+    await expect(async () => {
+      await page.getByTestId("visibility-option-people").click({ timeout: 2_000 });
+      await page.getByTestId("people-input").fill("Robin", { timeout: 2_000 });
+      await expect(page.getByTestId(`people-option-${reader}`)).toBeVisible({ timeout: 4_000 });
+    }).toPass({ timeout });
     await deny();
     expect(puts()).toBe(0);
     const refused = await page.request.put(visibility, {
@@ -748,13 +752,14 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
       headers: { origin: BASE_URL },
     });
     expect(refused.status()).toBe(403);
-    await expect(chip(page)).toHaveAttribute("data-kind", "project");
+    // On a phone the chip is in the session's sheet, which gave way to the panel.
+    if (!onPhone(page)) await expect(chip(page)).toHaveAttribute("data-kind", "project");
     await expectNoSeriousA11y(page, '[data-testid="visibility-panel"]', { requireAxe: true });
     await restore();
 
     const undo = page.locator("[data-sonner-toast]").getByRole("button", { name: "Undo", exact: true });
     await page.getByTestId("visibility-option-owner").locator("input").press("Space");
-    await expect(chip(page)).toHaveAttribute("data-kind", "owner", { timeout });
+    if (!onPhone(page)) await expect(chip(page)).toHaveAttribute("data-kind", "owner", { timeout });
     await expect(undo).toBeVisible();
     await deny();
     await expect(undo).toHaveCount(0);
@@ -784,10 +789,11 @@ test("an explicit owner denial clears a private picker and revokes Undo without 
     if (info.project.name === "desktop") await expect(page.getByTestId("visibility-sheet")).toHaveCount(0);
     await expect(panel(page)).toHaveAttribute("data-editable", "true", { timeout });
     await page.getByTestId("visibility-option-project").locator("input").press("Space");
-    await expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout });
-    expect(puts()).toBe(2);
+    if (!onPhone(page)) await expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout });
+    await expect.poll(puts, { timeout }).toBe(2);
     await closePanel(page);
-    await expect(chip(page)).toBeFocused();
+    await expect(onPhone(page) ? sessionActions(page) : chip(page)).toBeFocused();
+    await inDetails(page, () => expect(chip(page)).toHaveAttribute("data-kind", "project", { timeout }));
   } finally {
     try {
       if (denyId) await f.del(`/api/v1/permission-rules/${denyId}`);

@@ -447,7 +447,8 @@ async function fits(page: Page): Promise<void> {
     banner.getByTestId("connector-allow"),
     banner.getByTestId("connector-deny"),
     page.getByTestId("composer"),
-    page.getByTestId("send-prompt"),
+    // With nothing written, a phone shows Stop in Send's place while a turn runs.
+    page.locator('[data-testid="send-prompt"], [data-testid="interrupt"]').first(),
   ])
     await expect(part)
       .toBeInViewport({ ratio: 1 })

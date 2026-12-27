@@ -17,6 +17,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { onPhone, openPhonePanel } from "../support/session-controls";
 import { startReplayDevice } from "../support/work-zone-device";
 import { createTeamProject, linkRepo, removeTeamProject, shareDevice } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
@@ -32,6 +33,7 @@ const toggle = (page: Page) =>
 
 async function showQueue(page: Page) {
   if (await panel(page).isVisible()) return;
+  if (onPhone(page)) return openPhonePanel(page, "queue");
   await expect(toggle(page)).toBeVisible({ timeout });
   if (!(await panel(page).isVisible())) await toggle(page).press("Enter");
   await expect(panel(page)).toBeVisible({ timeout });
@@ -69,7 +71,8 @@ async function order(page: Page, expected: WorkPrompt[]) {
       { timeout, message: "both controllers see the same waiting order" },
     )
     .toBe(true);
-  await expect(page.getByTestId("queue-count")).toHaveText(String(expected.length));
+  // A phone says the number in the session's sheet, never beside the open queue.
+  if (!onPhone(page)) await expect(page.getByTestId("queue-count")).toHaveText(String(expected.length));
 }
 
 async function change(page: Page, path: string, prompt: WorkPrompt, action: () => Promise<unknown>) {
@@ -146,7 +149,10 @@ async function checkShortcut(page: Page, path: string, count: number) {
     const revision = (await detail(page, path)).session.queueRevision;
     const composer = page.getByTestId("composer");
     await expect(page.getByTestId("timeline-queued")).toHaveCount(count, { timeout });
+    // A phone keeps the empty composer to one row: the hint arrives with the text.
+    if (onPhone(page)) await composer.fill("Draft");
     await expect(page.getByTestId("composer-hint")).toContainText(`#${count + 1} in queue`);
+    if (onPhone(page)) await composer.fill("");
     await expect(page.getByTestId("timeline-steer")).toHaveCount(0);
     await composer.press("ControlOrMeta+Shift+Enter");
     await page.getByTestId("timeline-queued").first().press("ControlOrMeta+Shift+Enter");

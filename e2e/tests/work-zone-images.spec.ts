@@ -10,6 +10,7 @@ import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissio
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import { bothThemes, dropFiles, type FileSpec, mockup, pasteFiles } from "../support/files";
+import { inOptions, openPhonePanel } from "../support/session-controls";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -33,7 +34,7 @@ async function signIn(page: Page) {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/);
+  await expect(page).toHaveURL(/\/agent/);
 }
 
 /** Waits until an `<img>` decoded (natural width > 0). */
@@ -132,8 +133,10 @@ test("Work Zone images: a pasted screenshot reaches the device and every control
 
     // ---- the paperclip is a real picker now; a pasted screenshot joins the tray inside the card, above the text
     const attach = page.getByTestId("attach");
-    await expect(attach).toBeEnabled();
-    await expect(attach).toHaveAttribute("aria-label", /Attach files/);
+    await inOptions(page, async () => {
+      await expect(attach).toBeEnabled();
+      await expect(attach).toHaveAttribute("aria-label", /Attach files/);
+    });
     const composer = page.getByTestId("composer");
     await pasteScreenshot(page, composer, mockup(1200, 800, [79, 70, 229]));
     const form = page.getByTestId("composer-form");
@@ -226,7 +229,8 @@ async function addFiles(page: Page, files: FileSpec[], mobile: boolean) {
 
 /** Opens the Queue: the side panel on a wide screen, the sheet on a phone. */
 async function openQueue(page: Page, mobile: boolean) {
-  await page.getByTestId(mobile ? "open-queue" : "tab-queue").click();
+  if (mobile) await openPhonePanel(page, "queue");
+  else await page.getByTestId("tab-queue").click();
   await expect(page.getByTestId("queue-panel")).toBeVisible();
 }
 
