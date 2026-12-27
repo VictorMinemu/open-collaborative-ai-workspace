@@ -388,21 +388,29 @@ export class ClaudeEventMapper {
         if (name === "Bash") {
           const command = asRecord(block.input).command;
           if (
-            block.type !== "tool_use" ||
-            isSubagent ||
-            !this.currentPromptId ||
             typeof block.id !== "string" ||
             !block.id ||
-            typeof msg.session_id !== "string" ||
-            !msg.session_id ||
-            (this.runtimeSessionId && this.runtimeSessionId !== msg.session_id) ||
             typeof command !== "string" ||
             !command.trim() ||
             this.toolNames.has(toolUseId) ||
-            this.commands.has(toolUseId) ||
-            this.commands.size >= 256
+            this.commands.has(toolUseId)
           )
             continue;
+          if (
+            block.type !== "tool_use" ||
+            isSubagent ||
+            !this.currentPromptId ||
+            typeof msg.session_id !== "string" ||
+            !msg.session_id ||
+            (this.runtimeSessionId && this.runtimeSessionId !== msg.session_id) ||
+            this.commands.size >= 256
+          ) {
+            // A helper's command, or one outside a prompt, has no terminal of its own. Its result still arrives, so it is
+            // a plain tool row: without this start the timeline shows a nameless "Tool completed" for each one.
+            this.toolNames.set(toolUseId, name);
+            out.push({ type: "tool.started", toolUseId, name, summary: "Command started" });
+            continue;
+          }
           const start = observedCommand("claude-code");
           this.commands.set(toolUseId, {
             commandId: start.commandId,

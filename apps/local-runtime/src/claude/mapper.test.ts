@@ -825,6 +825,24 @@ describe("Claude command observations", () => {
     expect(run([use, complete])[0]).not.toEqual(events[0]);
   });
 
+  it("names a helper's command, so its end never arrives without a start", () => {
+    const child = { parent_tool_use_id: "toolu_task" };
+    const events = run([sdk({ ...use, ...child }), sdk({ ...result("private output", ""), ...child })]);
+    expect(events.map((e) => e.type)).toEqual(["tool.started", "tool.completed"]);
+    expect(events[0]).toEqual({
+      type: "tool.started",
+      toolUseId: "toolu_synthetic_bash",
+      name: "Bash",
+      summary: "Command started",
+    });
+    expect(events[1]).toMatchObject({
+      toolUseId: "toolu_synthetic_bash",
+      ok: true,
+      summary: "Bash completed",
+    });
+    expect(chunks(events)).toEqual([]);
+  });
+
   it("redacts split credentials and paths before enforcing one UTF-8 budget for both streams", () => {
     const secret = ["sk", "proj", "a".repeat(32)].join("-");
     const text = `${"x".repeat(8186)} ${secret}\n/tmp/private /Users/person/relative ${"🌍".repeat(32_768)}`;
