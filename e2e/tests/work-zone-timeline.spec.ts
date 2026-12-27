@@ -454,4 +454,70 @@ test("Queued prompts in the chat, Steer waiting then received, and the compact w
   await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", { timeout: 30_000 });
   await expect(page.getByTestId("approval-line")).toHaveAttribute("data-status", "denied");
   await expect(page.getByTestId("assistant-message").last()).toBeVisible();
+
+  // A helper's work after its turn, or a long session whose prompts scrolled out of the loaded events: no turn holds it,
+  // and Normal still folds it. Only Verbose lists each tool.
+  const ended = (n: number) => ({
+    type: "tool.completed",
+    toolUseId: `helper-${n}`,
+    ok: true,
+    summary: "Tool completed",
+  });
+  const text = "Halfway there.";
+  const helper = [
+    ...Array.from({ length: 8 }, (_, n) => ended(n)),
+    { type: "assistant.message", messageId: "helper-note", text },
+    ...Array.from({ length: 6 }, (_, n) => ended(20 + n)),
+  ];
+  const detailUrl = new RegExp(`/api/v1/work-sessions/${sessionId}(\\?.*)?$`);
+  await page.route(detailUrl, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { events: Array<{ event: unknown }>; prompts: unknown[] };
+    expect(body.events.length).toBeGreaterThanOrEqual(helper.length);
+    body.events = body.events.slice(-helper.length).map((row, i) => ({ ...row, event: helper[i] }));
+    body.prompts = [];
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
+  const stream = page.getByTestId("event-stream");
+  await normal.check();
+  await expect(stream.getByTestId("tool-group")).toHaveText([/^Used 8 tools/, /^Used 6 tools/]);
+  await expect(stream.getByText(text)).toBeVisible();
+  await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(0);
+  await expectNoSidewaysScroll(page, "work outside a loaded turn");
+  await axeBothThemes(page);
+  await captureReview(page, `wz-stream-loose-normal-${tag}`);
+  await stream.getByRole("button", { name: "Used 8 tools" }).click();
+  await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(8);
+  await verbose.check();
+  await expect(stream.getByTestId("tool-group")).toHaveCount(0);
+  await expect(stream.getByTestId("tool-card").filter({ visible: true })).toHaveCount(14);
+  await page.unroute(detailUrl);
+
+  // A turn so long that its start scrolled out of the loaded events: its prompt leads its work, and is not "sending".
+  await page.route(detailUrl, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as {
+      session: object;
+      events: Array<{ event: unknown }>;
+      prompts: object[];
+    };
+    const last = body.prompts.at(-1);
+    const dispatchedAt = new Date(Date.now() - 4.5 * 3_600_000).toISOString();
+    body.session = { ...body.session, status: "running" };
+    body.events = body.events.slice(-helper.length).map((row, i) => ({ ...row, event: helper[i] }));
+    body.prompts = [{ ...last, status: "running", steeredInto: null, completedAt: null, dispatchedAt }];
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto(`${BASE_URL}/work-zone/${sessionId}`);
+  await normal.check();
+  const long = stream.locator("[data-turn-running]");
+  await expect(long.getByTestId("prompt-bubble")).toBeVisible();
+  await expect(long.getByTestId("tool-group")).toHaveCount(2);
+  await expect(long.getByText(/^Working for 4h 30m/)).toBeVisible();
+  await expect(stream.getByText(/sending to/)).toHaveCount(0);
+  await expectNoSidewaysScroll(page, "a running turn without its start");
+  await axeBothThemes(page);
+  await captureReview(page, `wz-stream-long-turn-${tag}`);
+  await page.unroute(detailUrl);
 });
