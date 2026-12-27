@@ -192,6 +192,7 @@ Recent decisions affecting current work:
 | 261226-cgc | Claude Code and Codex start in Git folders on a Mac: the checkout guard accepts root children and children that end at once (ADR-0133) | 2026-12-26 | #188 | [261226-cgc-checkout-guard-child-processes](./quick/261226-cgc-checkout-guard-child-processes/) |
 | 261226-icl | The runtime installs a missing Claude Code or Codex with the official installers and keeps it updated; Claude's macOS bundles recognised again (ADR-0134) | 2026-12-26 | PR to staging | [261226-icl-install-missing-clis](./quick/261226-icl-install-missing-clis/) |
 | 261226-pcs | The device owner's own Claude Code setup (skills, agents, plugins, hooks, MCP) in the turns they write, saved approvals off (ADR-0135) | 2026-12-26 | PR to staging | [261226-pcs-personal-claude-setup](./quick/261226-pcs-personal-claude-setup/) |
+| 261226-wzp | On a phone the Work Zone conversation owns the screen: one bar on top, one row to write in, the rest in two sheets | 2026-12-26 | PR to staging | [261226-wzp-work-zone-phone](./quick/261226-wzp-work-zone-phone/) |
 
 ### Roadmap Evolution
 
