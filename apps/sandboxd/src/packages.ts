@@ -17,6 +17,7 @@ import {
 import { z } from "zod";
 import { type Docker, DockerUnavailableError, demux } from "./docker";
 import type { Egress } from "./egress-attach";
+import { createBotNetwork } from "./networks.ts";
 import { OutputTail, SandboxdFailure } from "./sandboxes";
 import {
   type DockerRuntime,
@@ -1444,7 +1445,7 @@ export function dockerPackageRunner(options: DockerRunnerOptions): PackageRunner
             runId,
             kind,
           });
-          const created = await call("POST", "/networks/create", spec);
+          const created = await createBotNetwork(call, spec);
           if (created.status !== 201) throw down("cannot create the package run's network");
           networkCreated = true;
           attached = true;
