@@ -36,7 +36,7 @@ A module that is off wins over every switch.
 | Section | What it controls | Default |
 | --- | --- | --- |
 | **Isolation** | Read only: gVisor, hardened containers, *service not reachable*, or *Docker too old*; for the browser, *container-only* when Chromium cannot use its own sandbox on this host | — |
-| **Limits** | Sandboxes running at once (0–100), browsers at once (0–50), CPU minutes per day (1–100,000), disk per bot (1–100 GB), disk in total (1–1,024 GB), how long a sign-in lasts (1–90 days) | 10, 3, 600, 2 GB, 50 GB, 30 days |
+| **Limits** | Sandboxes running at once (0–1,000), browsers at once (0–1,000), CPU minutes per day (1–100,000), disk per bot (1–100 GB), disk in total (1–1,024 GB), how long a sign-in lasts (1–90 days) | 40, 20, 600, 2 GB, 50 GB, 30 days |
 | **Network** | The browser's and the shell's internet access: **Off**, **Allowlist** (only the hosts you list, up to 64) or **Public** (any public host). Private hosts come from Settings › MCP servers › *Private network hosts* | Browser Public, Shell Allowlist |
 | **Sandbox packages** | Approved npm, PyPI, Debian and ClawHub packages for every bot's sandbox (below) | none |
 | **Stop everything** | The kill switch: stops every sandbox and browser at once, including anyone signing in. Files are kept. Resume turns it back on | — |
@@ -145,6 +145,10 @@ in**: they take control of the page in the live view, sign in themselves and **H
 
 ## Limits to know
 
+- **How many at once** depends on the server's memory: count 2 GB for each browser and 1 GB for each shell in use at the
+  same moment, then set *Limits* to what fits. Idle ones stop on their own.
+- **Networks:** each bot has its own. When Docker's address pools are used up (about 30 networks), sandboxd takes
+  subnets from `198.18.0.0/15` by itself; nothing to configure.
 - **Disk** is a soft quota: sandboxd measures before writes and every minute and stops a sandbox that goes over. For a
   hard limit, use XFS project quotas (infra/sandbox/README.md). The packages volume has no quota of its own.
 - **Proxy restarts:** a running sandbox keeps the proxy's old address until its next start or restart, and has no

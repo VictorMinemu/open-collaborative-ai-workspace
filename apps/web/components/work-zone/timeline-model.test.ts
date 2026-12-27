@@ -10,6 +10,7 @@ import {
   buildTurnView,
   connectorCalls,
   liveTurnId,
+  looseEntries,
   looseSteering,
   oldestWaiting,
   QUEUED_SHOWN,
@@ -573,6 +574,112 @@ describe("buildTurnView › steers waiting and the turn's own mark", () => {
     expect(view.mark).toBe(mark);
     expect(view.segments).toEqual([]);
     expect(view.live).toBeNull();
+  });
+});
+
+describe("looseEntries: work outside a loaded turn", () => {
+  /** The start scrolled out of the window, or a background helper that went on after its turn ended. */
+  const loose = (events: SessionEvent[], approvals: WorkApproval[] = []) => {
+    const turns = groupTurns(buildItems(live(events, [], approvals)), []);
+    return turns.filter((t) => t.promptId === null).flatMap((t) => t.items);
+  };
+  const work = [
+    toolDone("lost-1"),
+    toolDone("lost-2"),
+    toolStart("t1", "Read"),
+    toolDone("t1"),
+    note("m1", "Halfway."),
+    toolStart("t2", "Workspace"),
+    toolDone("t2"),
+    toolStart("t3", "Read"),
+  ];
+
+  it("folds consecutive tools in Normal and Summary and keeps the notes between them", () => {
+    for (const mode of ["normal", "summary"] as const) {
+      const entries = looseEntries(loose(work), mode);
+      expect(entries.map(shape)).toEqual(["group(Tool,Tool,Read)", "assistant", "group(Workspace,Read)"]);
+      expect(entries[0]).toMatchObject({ summary: "Read 1 file, used 2 other tools" });
+    }
+  });
+
+  it("lists every step in Verbose", () => {
+    const items = loose(work);
+    expect(looseEntries(items, "verbose").map((e) => e.key)).toEqual(items.map((i) => i.key));
+  });
+
+  it("folds what a helper does after its turn was completed", () => {
+    const after = loose([started(), completed(), ...work]);
+    expect(looseEntries(after, "normal").filter((e) => e.kind === "group")).toHaveLength(2);
+  });
+
+  it("never folds a pending approval", () => {
+    const items = loose([toolDone("a"), ask("ap1"), toolDone("b")], [approval("ap1", "pending")]);
+    expect(looseEntries(items, "normal").map(shape)).toEqual([
+      "group(Tool)",
+      "approval:pending",
+      "group(Tool)",
+    ]);
+  });
+});
+
+describe("a running turn that began before the loaded events", () => {
+  const dispatchedAt = new Date(T0 - 4 * 3_600_000).toISOString();
+  const long = prompt(P1, { dispatchedAt });
+  const work = [toolDone("lost"), toolStart("t1", "Read"), toolDone("t1"), note("m1", "Halfway.")];
+  const turnsOf = (state: LiveSession) => groupTurns(buildItems(state), state.prompts);
+
+  it("holds its work in its own turn, and never says that it is still being sent", () => {
+    const state = live([...work, toolStart("t2", "Bash")], [long]);
+    expect(buildItems(state).some((i) => i.kind === "prompt" && i.pending)).toBe(false);
+    const turns = turnsOf(state);
+    expect(turns.map((t) => t.promptId)).toEqual([P1]);
+    expect(turns[0]).toMatchObject({ startedAt: dispatchedAt, done: false });
+    expect(liveTurnId(turns, { status: "running" })).toBe(P1);
+    expect(buildTurnView(turns[0]!, state.prompts).segments[0]?.entries.map(shape)).toEqual([
+      "group(Tool,Read)",
+      "assistant",
+      "group(Bash)",
+    ]);
+  });
+
+  it("keeps its prompt and its work when it ends, before and after the queue says so", () => {
+    for (const status of ["running", "completed"] as const) {
+      const turns = turnsOf(live([...work, completed()], [{ ...long, status }]));
+      expect(turns.map((t) => [t.promptId, t.done, t.prompt?.key])).toEqual([[P1, true, `p${P1}`]]);
+      expect(turns[0]?.finalMessage?.text).toBe("Halfway.");
+    }
+  });
+
+  it("keeps the turn that ended before it out of it", () => {
+    const ended = prompt(P2, { status: "completed", dispatchedAt });
+    const turns = turnsOf(live([toolDone("a"), completed(P2), toolDone("b")], [ended, long]));
+    expect(turns.map((t) => [t.promptId, t.items.length])).toEqual([
+      [P2, 1],
+      [P1, 1],
+    ]);
+  });
+
+  it("gives a prompt that ended without starting no work of a loaded session", () => {
+    const init = { type: "session.started" } as SessionEvent;
+    const turns = turnsOf(live([init, toolDone("a"), completed()], [{ ...long, status: "completed" }]));
+    expect(turns.map((t) => t.promptId)).toEqual([null]);
+  });
+
+  it("keeps an answer interrupted before it out of it", () => {
+    const state = live(work, [long]);
+    const at = new Date(T0 - 5 * 3_600_000).toISOString();
+    state.confirmed = new Map([
+      ["old", { text: "Cut", at, end: 3, firstSeq: 0, lastSeq: 0, interrupted: true }],
+    ]);
+    expect(turnsOf(state).map((t) => [t.promptId, t.items.length])).toEqual([
+      [null, 1],
+      [P1, 3],
+    ]);
+  });
+
+  it("still says that a prompt is being sent until the device starts it", () => {
+    const items = buildItems(live(work, [prompt(P1, { status: "dispatched", dispatchedAt })]));
+    expect(items.at(-1)).toMatchObject({ kind: "prompt", pending: true });
   });
 });
 

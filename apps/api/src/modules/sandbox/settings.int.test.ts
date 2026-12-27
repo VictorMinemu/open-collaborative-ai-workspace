@@ -115,8 +115,8 @@ describe("GET /api/v1/sandbox/settings", () => {
         browserEgress: "public",
         allowHosts: [],
         limits: {
-          maxSandboxes: 10,
-          maxBrowsers: 3,
+          maxSandboxes: 40,
+          maxBrowsers: 20,
           cpuMinutesPerDay: 600,
           diskPerBotMb: 2048,
           diskTotalMb: 51200,
@@ -261,7 +261,7 @@ describe("PUT /api/v1/sandbox/settings: versioned, validated, audited, pushed", 
       [
         {
           limits: {
-            maxSandboxes: 101,
+            maxSandboxes: 1001,
             maxBrowsers: 3,
             cpuMinutesPerDay: 600,
             diskPerBotMb: 2048,
@@ -307,7 +307,7 @@ describe("PUT /api/v1/sandbox/settings: versioned, validated, audited, pushed", 
       }
       return "saved";
     };
-    expect(await attempt({ maxSandboxes: 101 })).toBe("limits_out_of_range");
+    expect(await attempt({ maxSandboxes: 1001 })).toBe("limits_out_of_range");
     expect(await attempt({ browserSessionMaxDays: 0 })).toBe("limits_out_of_range");
     expect(await attempt({ egressAllowHosts: Array.from({ length: 65 }, (_, i) => `h${i}.x.org`) })).toBe(
       "invalid_allow_host",

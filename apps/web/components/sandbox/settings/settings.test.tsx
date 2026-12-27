@@ -180,7 +180,7 @@ describe("Limits", () => {
     expect(html).toContain("140 used today");
     expect(html).toContain("9.4 GB used");
     expect(html).toContain('aria-label="Sandboxes running"');
-    expect(html).toMatch(/role="progressbar"[^>]*aria-valuemax="10"[^>]*aria-valuenow="3"/);
+    expect(html).toMatch(/role="progressbar"[^>]*aria-valuemax="40"[^>]*aria-valuenow="3"/);
     // Disk per bot in whole GB from the stored MB.
     expect(html).toMatch(
       /data-testid="limit-input-diskPerBotGb"[^>]*value="2"|value="2"[^>]*data-testid="limit-input-diskPerBotGb"/,
@@ -188,8 +188,8 @@ describe("Limits", () => {
   });
 
   it("says the range under an invalid value", () => {
-    const html = render({ maxSandboxes: "101" });
-    expect(html).toContain("Use a whole number from 0 to 100");
+    const html = render({ maxSandboxes: "1001" });
+    expect(html).toContain("Use a whole number from 0 to 1000");
     expect(html).toContain('aria-invalid="true"');
     expect(render({ cpuMinutesPerDay: "1.5" })).toContain("Use a whole number from 1 to 100000");
   });
@@ -207,7 +207,7 @@ describe("Limits", () => {
     expect(draft.diskPerBotGb).toBe("1.5");
     expect(limitsFromDraft({ ...draft, maxSandboxes: "12" }, saved)).toEqual({ ...saved, maxSandboxes: 12 });
     expect(limitsFromDraft({ ...draft, diskTotalGb: "40" }, saved)?.diskTotalMb).toBe(40 * 1024);
-    expect(limitsFromDraft({ ...draft, maxBrowsers: "51" }, saved)).toBeNull();
+    expect(limitsFromDraft({ ...draft, maxBrowsers: "1001" }, saved)).toBeNull();
     expect(LIMIT_FIELDS.map((f) => f.label)).toEqual([
       "Sandboxes at once",
       "Browsers at once",

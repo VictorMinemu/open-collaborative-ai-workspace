@@ -2,8 +2,10 @@
 # Isolated e2e stack for executors. It never touches the owner's running demo: it uses its own database
 # (ocw_e2e) in the existing compose postgres, Redis logical DB 9, API 127.0.0.1:4290, web 127.0.0.1:3290
 # built into apps/web/.next-e2e, the fake model/MCP/ClawHub server (infra/fake-model) on 127.0.0.1:4291, its own
-# Garage (attachments, ADR-0015) in the separate compose project `ocw-e2e-storage` on 127.0.0.1:4292, and a
-# machine-wide lock so concurrent runs queue. CI uses it only for the real-cell proof (.github/workflows/cell-proof.yml).
+# Garage (attachments, ADR-0015) in the separate compose project `ocw-e2e-storage` on 127.0.0.1:4292. Several runs work
+# at once, each on its own stack (scripts/e2e-lock.sh): an ordinary run takes the first free one of OCW_E2E_SLOTS
+# (default 4; slot N ≥ 2 = its own disposable compose project on ports 4<N+1>89-98), a run with its own setup file,
+# project and ports never waits, and only one run at a time uses the same checkout or the fixed-name proofs. CI uses it only for the real-cell proof (.github/workflows/cell-proof.yml).
 #   bash scripts/e2e-isolated.sh [--keep-db] [--rebuild-web] [--sandbox] [playwright args...]
 #   bash scripts/e2e-isolated.sh [--keep-db] [--sandbox] --cmd "<shell command run against the stack>"
 # OCW_E2E_ENV_FILE selects a setup-generated env file (absolute or repo-relative) for this run and its
@@ -42,7 +44,8 @@ FAKE_PORT="${OCW_E2E_FAKE_PORT:-4291}"   # fake model + fake MCP (/mcp, bearer F
 STORAGE_PORT="${OCW_E2E_STORAGE_PORT:-4292}"   # Garage S3 API of the harness's own compose project
 STORAGE_PROJECT="${OCW_E2E_STORAGE_PROJECT:-ocw-e2e-storage}"   # the ONLY compose project this script runs lifecycle commands on
 WEB_DIST=.next-e2e
-LOCK=/tmp/ocw-e2e.lock
+LOCK=/tmp/ocw-e2e.lock   # the machine lock: slot 1 and every proof with fixed names
+slot=1                   # 2 and up: this run's own Postgres, Redis and Garage, removed on exit
 SANDBOX_PORT="${OCW_E2E_SANDBOX_PORT:-4293}"   # --sandbox: the real sandboxd broker (host process, loopback)
 SANDBOX_NS="${OCW_E2E_SANDBOX_NS:-ocw-e2e}"    # --sandbox: the ONLY label namespace this script removes
 mail=0; [ "${OCW_E2E_MAIL:-0}" = 1 ] && mail=1   # OCW_E2E_MAIL=1: GreenMail (scripts/e2e-greenmail.sh)
@@ -131,21 +134,32 @@ case "$E2E_ENV_FILE" in /*) ;; *) E2E_ENV_FILE="$PWD/$E2E_ENV_FILE" ;; esac
 readonly E2E_ENV_FILE E2E_DB E2E_REDIS_DB
 
 # ---------------------------------------------------------------- lock (portable)
-release_lock() { :; }
-if command -v flock >/dev/null 2>&1; then
-  exec 9>"$LOCK"
-  echo "e2e-isolated: waiting for $LOCK"; flock 9
-elif command -v shlock >/dev/null 2>&1; then
-  until shlock -f "$LOCK" -p $$; do echo "e2e-isolated: waiting for $LOCK"; sleep 3; done
-  release_lock() { rm -f "$LOCK"; }
+. scripts/e2e-lock.sh
+wait_lock "$E2E_LOCK_DIR/ocw-e2e.checkout-$(printf '%s' "$PWD" | cksum | cut -d' ' -f1).lock" 7 "another run in this checkout"
+ordinary=1 dedicated=""
+fixed_names="$artifact$artifact_compose$sandbox$mail$background_proof${OCW_KEYS_PRIVATE:-0}${OCW_CHMU_EVIDENCE:-0}"
+case "$fixed_names$messaging$packaged_folders" in *[!0]*) ordinary=0 ;; esac
+case "${args[*]-}" in *chmu* | *mini-app* | *delg-public* | *keys*) ordinary=0 ;; esac
+if [ "$ordinary" -eq 1 ]; then dedicated="$(dedicated_stack "$E2E_ENV_FILE" || true)"; fi
+# A run that names any part of its stack, a command or a kept database means the default stack exactly.
+if [ "$keep_db" -eq 1 ] || [ -n "$cmd" ] || [ -n "${COMPOSE_PROJECT_NAME:-}" ] ||
+  [ -n "$(env | grep -E '^OCW_E2E_(ENV_FILE|API_HOST|[A-Z]+_PORT|STORAGE_PROJECT|SANDBOX_NS)=.' || true)" ]; then
+  ordinary=0
+fi
+if [ -n "$dedicated" ]; then
+  wait_lock "$E2E_LOCK_DIR/ocw-e2e.project-$dedicated.lock" 9 "another run on this project"
+elif [ "$ordinary" -eq 1 ]; then
+  claim_slot "${OCW_E2E_SLOTS:-4}"
+  slot="$E2E_SLOT"
 else
-  until mkdir "$LOCK.d" 2>/dev/null; do
-    holder="$(cat "$LOCK.d/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$LOCK.d"; continue; fi
-    echo "e2e-isolated: waiting for $LOCK.d"; sleep 3
-  done
-  echo $$ >"$LOCK.d/pid"
-  release_lock() { rm -rf "$LOCK.d"; }
+  wait_lock "$LOCK" 9 "the shared stack"
+fi
+if [ "$slot" -gt 1 ]; then
+  slot_base=$((4200 + (slot - 1) * 100))
+  WEB_PORT=$((slot_base + 89)) API_PORT=$((slot_base + 90)) FAKE_PORT=$((slot_base + 91))
+  STORAGE_PORT=$((slot_base + 92)) SANDBOX_PORT=$((slot_base + 93))
+  STORAGE_PROJECT="ocw-e2e-slot-$slot-storage"
+  echo "e2e-isolated: slot $slot, API 127.0.0.1:$API_PORT, web 127.0.0.1:$WEB_PORT"
 fi
 
 # ---------------------------------------------------------------- keep the Mac awake (macOS)
@@ -165,7 +179,7 @@ report_sleeps() {
   printf '%s\n' "$slept" | sed -E 's/^([0-9-]+ [0-9:]+) [+-][0-9]+[[:space:]]+Sleep[[:space:]]+/  \1  /'
 }
 
-# Both artifact runners share this machine lock, including setup and teardown.
+# Both artifact runners share the machine lock, including setup and teardown.
 if [ "$artifact_compose" -eq 1 ]; then
   trap release_lock EXIT
   OCW_ART_LOCK_OWNER=$$ node scripts/gate/compose-gate.mjs ${args[@]+"${args[@]}"} >&8
@@ -231,6 +245,7 @@ storage() {
   fi
 }
 storage_started=0
+slot_started=0
 proof_databases=0
 # --sandbox: images this script builds (tag :e2e, label ocw.namespace=ocw-e2e). Each row: Dockerfile, build context, tag,
 # and the broker variable that reads it; a row is built only when its Dockerfile exists and apps/sandboxd reads its
@@ -312,6 +327,11 @@ cleanup() {
     else
       code=1
     fi
+  elif [ "$slot" -gt 1 ]; then
+    if [ "$slot_started" -eq 1 ]; then
+      storage down -v >/dev/null 2>&1 || true
+      project_compose down -v >/dev/null 2>&1 || true
+    fi
   elif [ "$storage_started" -eq 1 ]; then storage stop garage >/dev/null 2>&1 || true; fi
   if [ "$proof_databases" -eq 1 ]; then project_compose stop postgres redis >/dev/null 2>&1 || true; fi
   release_lock
@@ -356,6 +376,14 @@ elif [ "$artifact" -eq 1 ]; then
   caller_presidio=""
 else
   set -a; . "$E2E_ENV_FILE"; set +a
+fi
+if [ "$slot" -gt 1 ]; then
+  # The setup file describes the shared database. This slot has its own server with the same generated credentials.
+  export COMPOSE_PROJECT_NAME="ocw-e2e-slot-$slot" OCW_POSTGRES_PORT=$((slot_base + 97)) OCW_REDIS_PORT=$((slot_base + 98))
+  for v in DATABASE_URL AUTH_DATABASE_URL MIGRATE_SUPERUSER_URL MIGRATOR_DATABASE_URL; do
+    export "$v=$(moved_url "${!v}" "$OCW_POSTGRES_PORT")"
+  done
+  export REDIS_URL="$(moved_url "$REDIS_URL" "$OCW_REDIS_PORT")"
 fi
 if [ "$packaged_folders" -eq 1 ]; then
   valid_packaged_folders && [ "$COMPOSE_PROJECT_NAME" = "$folder_project" ] &&
@@ -509,6 +537,11 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -z "${OCW_E2E_ENV_FILE:-}" ]; then
       break
     fi
   done
+fi
+if [ "$slot" -gt 1 ]; then
+  # Left by an interrupted run of this slot, perhaps with another checkout's credentials.
+  slot_started=1
+  project_compose down -v >/dev/null 2>&1 || true
 fi
 if [ -z "$(project_compose ps --status running -q postgres)" ] || [ -z "$(project_compose ps --status running -q redis)" ]; then
   proof_databases=$background_proof

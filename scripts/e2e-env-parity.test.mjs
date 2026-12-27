@@ -34,6 +34,9 @@ const ALLOWED_DIFFERENCES = {
   OCW_WHISPER_MODEL: "as OCW_WHISPER_URL",
   OCW_INCOGNITO_REVIEWS:
     "the local runner clears operator reviews and the fresh test workspace starts without reviews",
+  OCW_POSTGRES_PORT:
+    "slot 2 and up of the runner start their own database; CI's .env already names its slot's NN02",
+  OCW_REDIS_PORT: "as OCW_POSTGRES_PORT (NN03)",
   OCW_S3_PORT:
     "CI uses its compose Garage (keys and port NN04 from `pnpm setup:env --ports NN`); the runner its own on :4292",
   OCW_S3_ENDPOINT: "as OCW_S3_PORT",

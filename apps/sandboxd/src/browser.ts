@@ -32,6 +32,7 @@ import {
 import { type AgentDiag, AgentError, type AgentLink, openAgentLink } from "./agent-link";
 import { type Docker, DockerUnavailableError } from "./docker";
 import type { Egress } from "./egress-attach";
+import { createBotNetwork } from "./networks.ts";
 import { privateBrowserOperation } from "./private-signin";
 import { type Clock, type SandboxdEventInput, SandboxdFailure, type Sandboxes } from "./sandboxes";
 import type { LogLine } from "./server";
@@ -346,7 +347,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       return spec.Name;
     }
     if (res.status !== 404) throw down("the Docker daemon is unavailable");
-    const created = await call("POST", "/networks/create", spec);
+    const created = await createBotNetwork(call, spec);
     if (created.status !== 201 && created.status !== 409) throw down("the Docker daemon is unavailable");
     return spec.Name;
   }

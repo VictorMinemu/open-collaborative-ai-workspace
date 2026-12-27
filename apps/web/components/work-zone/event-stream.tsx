@@ -59,6 +59,7 @@ import {
   type ConnectorCallPlace,
   connectorCalls,
   liveTurnId,
+  looseEntries,
   looseSteering,
   type SteerMark as SteerMarkState,
   type TurnView,
@@ -136,6 +137,13 @@ export function ownerChangedSentence(
   return `${to} took over this session from ${from}`;
 }
 
+/** What a turn whose start is not loaded comes after: the end of another turn, or an answer cut before its dispatch. */
+function endedBefore(item: Item, prompt: WorkPrompt): boolean {
+  if (item.kind === "turn") return true;
+  if (item.kind !== "assistant" || !item.interrupted || !item.at || !prompt.dispatchedAt) return false;
+  return Date.parse(item.at) < Date.parse(prompt.dispatchedAt);
+}
+
 export function buildItems(
   state: Pick<LiveSession, "events" | "prompts" | "approvals" | "streaming" | "confirmed">,
   formatTime: (iso: string) => string = hhmm,
@@ -173,6 +181,21 @@ export function buildItems(
         seq: row.lastSeq,
       });
     }
+  }
+
+  /**
+   * A long turn whose start scrolled out of the loaded events: its prompt leads what is loaded of it. Only the device's
+   * start sets `running`, so such a prompt is never still being sent.
+   */
+  const leadAt = (p: WorkPrompt) => items.findLastIndex((item) => endedBefore(item, p)) + 1;
+  function lead(p: WorkPrompt) {
+    started.add(p.id);
+    items.splice(leadAt(p), 0, {
+      kind: "prompt",
+      key: `p${p.id}`,
+      promptId: p.id,
+      prompt: p,
+    });
   }
 
   for (const { seq, at, event: e } of orderedEvents(state.events)) {
@@ -300,6 +323,9 @@ export function buildItems(
             steerEnded: e.interrupted ? "cancelled" : "failed",
           });
         }
+        const p = prompts.get(e.promptId);
+        const cut = started.size === 0 && missingStart(state.events);
+        if (cut && p && !p.steeredInto && leadAt(p) < items.length) lead(p);
         const label = e.interrupted
           ? "Interrupted"
           : e.isError
@@ -379,9 +405,9 @@ export function buildItems(
   // Prompts handed to the device that have not started yet. A steer (07.13.1.1.4) is never one: the queue shows it
   // "Steering…" until it joins, then `prompt.steered` places it inside the running turn.
   for (const p of state.prompts) {
-    if ((p.status === "dispatched" || p.status === "running") && !started.has(p.id) && !p.steeredInto) {
-      items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
-    }
+    if (started.has(p.id) || p.steeredInto) continue;
+    if (p.status === "dispatched") items.push({ kind: "prompt", key: `p${p.id}`, prompt: p, pending: true });
+    if (p.status === "running") lead(p);
   }
   items.push(...streamingFrom(finals, state.streaming, state.confirmed));
   return items;
@@ -738,16 +764,7 @@ function LiveEventStream({
       {turns.map((turn, i) => {
         const view = views[i];
         return turn.promptId === null || !view ? (
-          turn.items.map((item) => (
-            <div
-              key={item.key}
-              data-stream-key={item.key}
-              tabIndex={-1}
-              className="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <StreamItem item={item} session={session} />
-            </div>
-          ))
+          <LooseItems key={`loose-${turn.items[0]?.key}`} items={turn.items} mode={mode} session={session} />
         ) : (
           <TurnBlock
             key={turn.prompt?.key ?? turn.promptId}
@@ -791,6 +808,33 @@ function LiveEventStream({
     </div>
   );
 }
+
+/** What no loaded turn holds (`looseEntries`). Each row keeps its first item's key, which the reading anchor uses. */
+const LooseItems = memo(function LooseItems({
+  items,
+  mode,
+  session,
+}: {
+  items: Item[];
+  mode: StreamMode;
+  session: WorkSession;
+}) {
+  const entries = useMemo(() => looseEntries(items, mode), [items, mode]);
+  return entries.map((entry) => (
+    <div
+      key={entry.key}
+      data-stream-key={entry.kind === "group" ? entry.members[0]?.key : entry.key}
+      tabIndex={-1}
+      className="rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {entry.kind === "group" ? (
+        <WorkGroupRows group={entry} renderItem={(item) => <StreamItem item={item} session={session} />} />
+      ) : (
+        <StreamItem item={entry.item} session={session} />
+      )}
+    </div>
+  ));
+});
 
 /**
  * A turn of ref-4, as `buildTurnView` models it (07.13.1.1.6, D-02, D-04): the prompt bubble (with its mark when it was

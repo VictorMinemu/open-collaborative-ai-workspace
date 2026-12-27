@@ -277,6 +277,16 @@ function groupEntries(items: readonly Item[]): SegmentEntry[] {
   return out;
 }
 
+/**
+ * Work outside a loaded turn: its prompt scrolled out of the window, or a background helper went on after the turn
+ * ended. It folds like a turn's work, so a long session never lists hundreds of tools one by one. Only Verbose does.
+ */
+export function looseEntries(items: readonly Item[], mode: "normal" | "verbose" | "summary"): SegmentEntry[] {
+  return mode === "verbose"
+    ? items.map((item) => ({ kind: "item", key: item.key, item }))
+    : groupEntries(items);
+}
+
 /** Folds a segment's items: a done one pins what must stay visible, then its work becomes groups. */
 function finishSegment(segment: Segment, items: readonly Item[]): Segment {
   segment.pinned = segment.done ? items.filter(pinnedWhenDone) : [];

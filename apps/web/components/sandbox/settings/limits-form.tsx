@@ -1,6 +1,11 @@
 "use client";
 
-import { SANDBOX_LIMITS, type SandboxLimitsSettings, type SandboxSettingsView } from "@ocw/contracts";
+import {
+  SANDBOX_CONTAINERS_MAX,
+  SANDBOX_LIMITS,
+  type SandboxLimitsSettings,
+  type SandboxSettingsView,
+} from "@ocw/contracts";
 import { useId, useState } from "react";
 import { formatBytes } from "@/components/chat/attachments/files";
 import { QuotaMeter, quotaTone } from "@/components/sandbox/quota-meter";
@@ -77,8 +82,8 @@ interface Field {
 
 /** The API's ranges (`SandboxLimitsSettings`), disk in whole GB. */
 export const LIMIT_FIELDS: readonly Field[] = [
-  { key: "maxSandboxes", label: "Sandboxes at once", min: 0, max: 100 },
-  { key: "maxBrowsers", label: "Browsers at once", min: 0, max: 50 },
+  { key: "maxSandboxes", label: "Sandboxes at once", min: 0, max: SANDBOX_CONTAINERS_MAX },
+  { key: "maxBrowsers", label: "Browsers at once", min: 0, max: SANDBOX_CONTAINERS_MAX },
   { key: "cpuMinutesPerDay", label: "CPU per day (minutes)", min: 1, max: 100_000 },
   { key: "diskPerBotGb", label: "Disk per bot (GB)", min: 1, max: 100 },
   { key: "diskTotalGb", label: "Disk in total (GB)", min: 1, max: 1024 },

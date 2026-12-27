@@ -185,7 +185,7 @@ afterAll(async () => {
 });
 
 describe("sandbox policies (D-01, D-09, D-12)", () => {
-  it("a new organization's row reads the defaults: off, shell allow list, public browser, 10/3/600/2048/51200, 30 days", async () => {
+  it("a new organization's row reads the defaults: off, shell allow list, public browser, 40/20/600/2048/51200, 30 days", async () => {
     const o = await seedOrg();
     await db.query("insert into app.sandbox_policies (organization_id) values ($1)", [o.id]);
     const row = await db.query(
@@ -200,8 +200,8 @@ describe("sandbox policies (D-01, D-09, D-12)", () => {
         sandbox_egress_mode: "allowlist",
         browser_egress_mode: "public",
         egress_allow_hosts: [],
-        max_sandboxes: 10,
-        max_browsers: 3,
+        max_sandboxes: 40,
+        max_browsers: 20,
         cpu_minutes_per_day: 600,
         disk_per_bot_mb: 2048,
         disk_total_mb: 51200,
@@ -229,9 +229,9 @@ describe("sandbox policies (D-01, D-09, D-12)", () => {
       constraint: "sandbox_policies_allow_hosts_check",
     });
     for (const bad of [
-      "max_sandboxes = 101",
+      "max_sandboxes = 1001",
       "max_sandboxes = -1",
-      "max_browsers = 51",
+      "max_browsers = 1001",
       "cpu_minutes_per_day = 0",
       "cpu_minutes_per_day = 100001",
       "disk_per_bot_mb = 63",
@@ -244,7 +244,7 @@ describe("sandbox policies (D-01, D-09, D-12)", () => {
       "max_sandboxes = 0, max_browsers = 0, cpu_minutes_per_day = 1, disk_per_bot_mb = 64, disk_total_mb = 64",
     );
     await set(
-      "max_sandboxes = 100, max_browsers = 50, cpu_minutes_per_day = 100000, disk_per_bot_mb = 102400, disk_total_mb = 1048576",
+      "max_sandboxes = 1000, max_browsers = 1000, cpu_minutes_per_day = 100000, disk_per_bot_mb = 102400, disk_total_mb = 1048576",
     );
     await refused(set("browser_session_max_days = 91"), {
       constraint: "sandbox_policies_session_days_check",

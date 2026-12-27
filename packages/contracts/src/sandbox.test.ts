@@ -361,8 +361,8 @@ describe("sandbox settings, isolation and status (D-09, D-11, D-12, D-14)", () =
       browserEgress: "public",
       allowHosts: [],
       limits: {
-        maxSandboxes: 10,
-        maxBrowsers: 3,
+        maxSandboxes: 40,
+        maxBrowsers: 20,
         cpuMinutesPerDay: 600,
         diskPerBotMb: 2048,
         diskTotalMb: 51_200,
@@ -378,9 +378,11 @@ describe("sandbox settings, isolation and status (D-09, D-11, D-12, D-14)", () =
       }).success,
     ).toBe(false);
     expect(SandboxSettings.safeParse({ ...settings, browserSessionMaxDays: 91 }).success).toBe(false);
-    expect(
-      SandboxSettings.safeParse({ ...settings, limits: { ...settings.limits, maxSandboxes: 101 } }).success,
-    ).toBe(false);
+    for (const key of ["maxSandboxes", "maxBrowsers"]) {
+      const at = (n: number) =>
+        SandboxSettings.safeParse({ ...settings, limits: { ...settings.limits, [key]: n } }).success;
+      expect([at(1_000), at(1_001)]).toEqual([true, false]);
+    }
     expect(
       SandboxSettings.parse({ ...settings, killed: { at: NOW, by: { id: ID, displayName: "Ada" } } }).killed
         ?.by?.id,

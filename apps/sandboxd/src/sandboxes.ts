@@ -21,6 +21,7 @@ import {
 } from "@ocw/contracts";
 import { type Docker, DockerUnavailableError, demux } from "./docker";
 import type { Egress } from "./egress-attach";
+import { createBotNetwork } from "./networks.ts";
 import {
   type ContainerLimits,
   DISK_ROOM_ENV,
@@ -603,7 +604,7 @@ export function createSandboxes(options: SandboxesOptions): Sandboxes {
       return spec.Name;
     }
     if (res.status !== 404) throw dockerDown();
-    const created = await call("POST", "/networks/create", spec);
+    const created = await createBotNetwork(call, spec);
     if (created.status !== 201) throw dockerDown();
     return spec.Name;
   }
