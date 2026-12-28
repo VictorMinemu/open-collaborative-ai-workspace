@@ -45,6 +45,7 @@ import {
   isDangerousToolName,
   isProxyConnectorToolName,
   MAX_SANDBOX_CALLS_PER_TURN,
+  MEMORY_LIMITS,
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
   openClawToolCount,
@@ -67,6 +68,7 @@ import {
   TURN_ATTACHMENT_NOTES,
   TURN_CATALOG_TOOLS_MAX,
   TURN_INVOKED_SKILL_BYTES,
+  TURN_PERSON_CONTEXT_BYTES,
   TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
@@ -1611,22 +1613,25 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
     personContext: ctx,
   });
 
-  it("an onboarding block whose skill text exceeds 32 KiB or whose person context exceeds 8 KiB is refused", () => {
+  it("an onboarding block whose skill text exceeds 32 KiB or whose person context exceeds TURN_PERSON_CONTEXT_BYTES is refused", () => {
     expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_768))).success).toBe(true);
     expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_769))).success).toBe(false);
     // 16,385 two-byte characters are 32,770 UTF-8 bytes: the cap counts bytes, not characters.
     expect(TurnOnboardingBlock.safeParse(block("é".repeat(16_385))).success).toBe(false);
     expect(TurnPersonContext.safeParse(personContext).success).toBe(true);
-    // A person context whose JSON is exactly 8,193 bytes, every field within its own cap.
+    // Phase 33 (D-03): the serialized bound is 12 KiB, room for a full 6 KiB profile beside the lists.
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(12_288);
+    // A person context whose JSON is exactly one byte over the bound, every field within its own cap.
     const projects = Array.from({ length: 20 }, (_, i) => `${i}`.padEnd(200, "p"));
-    const base = JSON.stringify({ ...personContext, workZoneProjects: projects, currentProfile: "" });
+    const available = Array.from({ length: 30 }, (_, i) => `${i}`.padEnd(120, "c"));
+    const lists = { ...personContext, workZoneProjects: projects, connectorsAvailable: available };
+    const base = JSON.stringify({ ...lists, currentProfile: "" });
     const big = {
-      ...personContext,
-      workZoneProjects: projects,
-      currentProfile: "x".repeat(8_193 - new TextEncoder().encode(base).length),
+      ...lists,
+      currentProfile: "x".repeat(TURN_PERSON_CONTEXT_BYTES + 1 - new TextEncoder().encode(base).length),
     };
-    expect(big.currentProfile.length).toBeLessThanOrEqual(4_096);
-    expect(new TextEncoder().encode(JSON.stringify(big)).length).toBe(8_193);
+    expect(big.currentProfile.length).toBeLessThanOrEqual(MEMORY_LIMITS.profileBytes);
+    expect(new TextEncoder().encode(JSON.stringify(big)).length).toBe(TURN_PERSON_CONTEXT_BYTES + 1);
     expect(TurnPersonContext.safeParse(big).success).toBe(false);
     expect(TurnOnboardingBlock.safeParse(block("hi", big)).success).toBe(false);
     const fits = { ...big, currentProfile: big.currentProfile.slice(1) };
@@ -1646,6 +1651,25 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
       TurnPersonContext.safeParse({ ...personContext, importPath: "https://evil.example/agent" }).success,
     ).toBe(false);
     expect(TurnPersonContext.safeParse({ ...personContext, orgRole: "owner" }).success).toBe(false);
+  });
+
+  it("Phase 33 (D-03): a person context carries a 6,144-byte profile beside short lists; 6,145 bytes is refused", () => {
+    const head = "## Who you are\n";
+    const profile = (bytes: number) => `${head}${"a".repeat(bytes - head.length)}`;
+    expect(new TextEncoder().encode(profile(MEMORY_LIMITS.profileBytes)).length).toBe(6_144);
+    const full = TurnPersonContext.safeParse({
+      ...personContext,
+      currentProfile: profile(MEMORY_LIMITS.profileBytes),
+    });
+    expect(full.success).toBe(true);
+    expect(full.data?.currentProfile).toBe(profile(MEMORY_LIMITS.profileBytes));
+    expect(TurnOnboardingBlock.safeParse(block("hi", full.data)).success).toBe(true);
+    expect(
+      TurnPersonContext.safeParse({
+        ...personContext,
+        currentProfile: profile(MEMORY_LIMITS.profileBytes + 1),
+      }).success,
+    ).toBe(false);
   });
 
   it("importReview files carry scope-relative paths only: `/abs`, `..` and over 300 files refused", () => {
