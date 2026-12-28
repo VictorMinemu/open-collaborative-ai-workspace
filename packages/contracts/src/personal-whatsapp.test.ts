@@ -266,6 +266,24 @@ describe("hasHiddenCharacters (34-16: what the owner approves is exactly what is
     ["ZWJ before a space", "a\u200D b"],
     ["ZWJ after a space", "a \u200Db"],
     ["double ZWJ", "a\u200D\u200Db"],
+    ["variation selector supplement start", "a\u{E0100}b"],
+    ["variation selector supplement end", "a\u{E01EF}b"],
+    ["variation selector 1", "a\uFE00b"],
+    ["variation selector after a letter", "a\uFE0Fb"],
+    ["leading variation selector", "\uFE0Fhi"],
+    ["combining grapheme joiner", "a\u034Fb"],
+    ["hangul filler", "a\u3164b"],
+    ["hangul choseong filler", "a\u115Fb"],
+    ["hangul jungseong filler", "a\u1160b"],
+    ["halfwidth hangul filler", "a\uFFA0b"],
+    ["braille blank", "a\u2800b"],
+    ["line separator", "a\u2028b"],
+    ["paragraph separator", "a\u2029b"],
+    ["repeated FE0F", "\u2764\uFE0F\uFE0F"],
+    ["ZWJ between letters", "a\u200Db"],
+    ["ZWJ after an emoji before a letter", "\u{1F469}\u200Db"],
+    // Accepted trade-off: tag sequences (England flag) are refused, tag characters are always hidden.
+    ["England flag tag sequence", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"],
   ];
   it.each(refused)("refuses %s", (_name, text) => {
     expect(hasHiddenCharacters(text)).toBe(true);
@@ -278,6 +296,10 @@ describe("hasHiddenCharacters (34-16: what the owner approves is exactly what is
       "❤️ gracias",
       "✔\uFE0E ok",
       "👨\u200D👩\u200D👧",
+      "👍🏽 vale",
+      "👩🏽\u200D💻",
+      "❤\uFE0F\u200D🔥",
+      "Mañana a las 9, ¿te parece? Él está en Cádiz",
       "مرحبا",
       "Ünïcödé ñ",
     ])
