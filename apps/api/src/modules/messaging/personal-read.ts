@@ -5,8 +5,15 @@ import {
   type WhatsAppMessageView,
   WhatsAppSenderName,
 } from "@ocw/contracts";
-import { messagingPersonal, messagingPersonalChats, messagingPersonalMessages, type Tx } from "@ocw/db";
-import { and, desc, eq, gt, isNull, or, type SQL, sql } from "drizzle-orm";
+import {
+  automations,
+  messagingPersonal,
+  messagingPersonalChats,
+  messagingPersonalCursors,
+  messagingPersonalMessages,
+  type Tx,
+} from "@ocw/db";
+import { and, asc, desc, eq, gt, gte, isNull, or, type SQL, sql } from "drizzle-orm";
 
 // Phase 34 (D-02, D-03, D-04): the personal read model. Every read of a member's own WhatsApp goes through these
 // functions, so the allowlist, the retention and the name rules live in one place. Each function takes the caller's
@@ -295,4 +302,124 @@ export async function searchMessages(
     .orderBy(desc(messagingPersonalMessages.sentAt), desc(messagingPersonalMessages.seq))
     .limit(limit + 1);
   return { ok: true, messages: rows.slice(0, limit).map(messageView), more: rows.length > limit };
+}
+
+// ---------------------------------------------------------------- follow-up cursors (D-04)
+
+/** Room left in a 32 KiB read answer for its envelope (action, flags, sizes). */
+const ENVELOPE_BYTES = 2_048;
+type FollowUp = { automationId: string; linkId: string; createdAt: string };
+
+/**
+ * What a follow-up has not considered yet: incoming messages (never the owner's own) of allowed chats, visible, sent at
+ * or after the automation's creation and past the chat's cursor (seq order; no cursor = from the start). Only an
+ * automation that runs as the owner of these rows and reads personal WhatsApp counts: another member's automation id
+ * finds nothing, even in the owner's transaction.
+ */
+function newSince(input: FollowUp) {
+  const automation = and(
+    eq(automations.organizationId, messagingPersonalMessages.organizationId),
+    eq(automations.id, input.automationId),
+    eq(automations.runAsUserId, messagingPersonalMessages.ownerUserId),
+    eq(automations.sourceKind, "personal_whatsapp"),
+  ) as SQL;
+  const cursor = and(
+    eq(messagingPersonalCursors.organizationId, messagingPersonalMessages.organizationId),
+    eq(messagingPersonalCursors.automationId, automations.id),
+    eq(messagingPersonalCursors.chatId, messagingPersonalMessages.chatId),
+  ) as SQL;
+  const where = and(
+    eq(messagingPersonalMessages.linkId, input.linkId),
+    eq(messagingPersonalMessages.fromMe, false),
+    visibleMessage,
+    allowedChat,
+    gte(messagingPersonalMessages.sentAt, input.createdAt),
+    sql`${messagingPersonalMessages.seq} > coalesce(${messagingPersonalCursors.lastSeq}, 0)`,
+  ) as SQL;
+  return { automation, cursor, where };
+}
+
+/**
+ * The runner's pre-check (no model): whether anything is new for this follow-up. One indexed `exists`-style query in
+ * the run-as owner's transaction; false in anyone else's.
+ */
+export async function hasNewSince(tx: Tx, input: FollowUp): Promise<boolean> {
+  const q = newSince(input);
+  const rows = await tx
+    .select({ one: sql<number>`1` })
+    .from(messagingPersonalMessages)
+    .innerJoin(messagingPersonalChats, chatOfMessage)
+    .innerJoin(messagingPersonal, personalOfChat)
+    .innerJoin(automations, q.automation)
+    .leftJoin(messagingPersonalCursors, q.cursor)
+    .where(q.where)
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * The new messages of a follow-up run, oldest first (seq order), at most `limit` (≤ `WHATSAPP_LIMITS.newPerRun`) and
+ * at most `maxBytes` of serialized views (always at least one), and the chats' cursors moved to the highest seq
+ * returned, in the caller's transaction: what is returned is considered once, and nothing past it is skipped (each
+ * chat's returned messages are a prefix of its unread ones). Runs of one automation are serialized by a lock.
+ */
+export async function readNew(
+  tx: Tx,
+  input: FollowUp & { limit?: number; maxBytes?: number },
+): Promise<{ messages: WhatsAppMessageView[]; more: boolean }> {
+  const limit = clampLimit(input.limit, WHATSAPP_LIMITS.newPerRun);
+  const maxBytes = Math.min(input.maxBytes ?? Infinity, WHATSAPP_LIMITS.answerBytes - ENVELOPE_BYTES);
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`personal-follow-up:${input.automationId}`}, 0))`,
+  );
+  const q = newSince(input);
+  const rows = await tx
+    .select({
+      ...messageColumns,
+      organizationId: messagingPersonalMessages.organizationId,
+      ownerUserId: messagingPersonalMessages.ownerUserId,
+    })
+    .from(messagingPersonalMessages)
+    .innerJoin(messagingPersonalChats, chatOfMessage)
+    .innerJoin(messagingPersonal, personalOfChat)
+    .innerJoin(automations, q.automation)
+    .leftJoin(messagingPersonalCursors, q.cursor)
+    .where(q.where)
+    .orderBy(asc(messagingPersonalMessages.seq))
+    .limit(limit + 1);
+  const messages: WhatsAppMessageView[] = [];
+  const highest = new Map<string, { seq: number; organizationId: string; ownerUserId: string }>();
+  let bytes = 0;
+  for (const row of rows.slice(0, limit)) {
+    const view = messageView(row);
+    const size = Buffer.byteLength(JSON.stringify(view)) + 1;
+    if (messages.length && bytes + size > maxBytes) break;
+    bytes += size;
+    messages.push(view);
+    highest.set(row.chatId, {
+      seq: row.seq,
+      organizationId: row.organizationId,
+      ownerUserId: row.ownerUserId,
+    });
+  }
+  if (highest.size)
+    await tx
+      .insert(messagingPersonalCursors)
+      .values(
+        [...highest].map(([chatId, h]) => ({
+          organizationId: h.organizationId,
+          automationId: input.automationId,
+          chatId,
+          ownerUserId: h.ownerUserId,
+          lastSeq: h.seq,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [messagingPersonalCursors.automationId, messagingPersonalCursors.chatId],
+        set: {
+          lastSeq: sql`greatest(${messagingPersonalCursors.lastSeq}, excluded.last_seq)`,
+          updatedAt: sql`now()`,
+        },
+      });
+  return { messages, more: rows.length > messages.length };
 }

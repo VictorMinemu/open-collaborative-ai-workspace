@@ -1,14 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { WhatsAppChatView, WhatsAppMessageView } from "@ocw/contracts";
+import { WHATSAPP_LIMITS, WhatsAppChatView, WhatsAppMessageView } from "@ocw/contracts";
 import { createTenantDb, type TenantDb, type Tx } from "@ocw/db";
 import { startTestDatabase } from "@ocw/db/testing";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  hasNewSince,
   listAllowedChats,
   listChatNames,
   PERSONAL_CHAT_LABELS,
   readMessages,
+  readNew,
   searchMessages,
 } from "./personal-read";
 
@@ -22,8 +25,10 @@ const org = randomUUID(),
   owner = randomUUID(),
   member = randomUUID(),
   pager = randomUUID(),
+  follower = randomUUID(),
   foreign = randomUUID(),
-  agent = randomUUID();
+  agent = randomUUID(),
+  memberAgent = randomUUID();
 const DAY = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const hex = () => randomBytes(32).toString("hex");
@@ -117,6 +122,7 @@ beforeAll(async () => {
     [owner, org],
     [member, org],
     [pager, org],
+    [follower, org],
     [foreign, otherOrg],
   ] as const) {
     await mig.query("insert into auth.user(id,name,email) values ($1,'Test',$2)", [id, `${id}@example.test`]);
@@ -125,10 +131,14 @@ beforeAll(async () => {
       [tenant, id],
     );
   }
-  await mig.query(
-    "insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, scope, owner_user_id) values ($1, $2, 'Alter', 'alter', 'x', 'mock', 'mock-1', 'personal', $3)",
-    [agent, org, owner],
-  );
+  for (const [id, user, username] of [
+    [agent, follower, "alter"],
+    [memberAgent, member, "alter-member"],
+  ] as const)
+    await mig.query(
+      "insert into app.agents (id, organization_id, name, username, instructions, model_provider, model_id, scope, owner_user_id) values ($1, $2, 'Alter', $3, 'x', 'mock', 'mock-1', 'personal', $4)",
+      [id, org, username, user],
+    );
 }, 240_000);
 afterAll(async () => {
   await app?.close();
@@ -409,5 +419,155 @@ describe("personal chats, messages and search for the owner", () => {
         await run((tx) => searchMessages(tx, { linkId: link, query: "cancion", chatRef: chats.work })),
       ).toEqual(refused);
     }
+  });
+});
+
+describe("follow-up cursors: hasNewSince and readNew", () => {
+  let link: string;
+  const chats = {} as Record<"work" | "team" | "family", string>;
+  const HOUR = 3_600_000;
+  const start = Date.now();
+  async function seedAutomation(user: string, agentId: string) {
+    return (
+      await mig.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+          time_zone, target_kind, source_kind, next_run_at)
+         values ($1, 'Follow-up', $2, $3, $3, 'schedule', '*/10 * * * *', 'UTC', 'dm', 'personal_whatsapp', now()) returning id`,
+        [org, agentId, user],
+      )
+    ).rows[0].id as string;
+  }
+  async function cursors(automationId: string, userId = follower) {
+    return as(userId, async (tx) =>
+      (
+        await tx.execute<{ chat_id: string; last_seq: string }>(
+          sql`select chat_id, last_seq from app.messaging_personal_cursors where automation_id = ${automationId}`,
+        )
+      ).rows
+        .map((r) => ({ chatId: r.chat_id, lastSeq: Number(r.last_seq) }))
+        .sort((a, b) => a.lastSeq - b.lastSeq),
+    );
+  }
+  const incoming = (chat: string, at: number, body = "Can you add the export?") =>
+    seedMessage(link, chat, follower, { body, at, senderName: "Nacho" });
+  beforeAll(async () => {
+    link = await seedLink(follower, "chosen");
+    chats.work = await seedChat(link, follower, { name: "Nacho", allowed: true });
+    chats.team = await seedChat(link, follower, { name: "Equipo", group: true, allowed: true });
+    chats.family = await seedChat(link, follower, { name: "Mamá", allowed: false });
+  });
+
+  it("says whether an incoming message in an allowed chat is newer than the automation", async () => {
+    const created = start - 6 * HOUR;
+    const automationId = await seedAutomation(follower, agent);
+    const input = { automationId, linkId: link, createdAt: iso(created) };
+    const has = () => as(follower, (tx) => hasNewSince(tx, input));
+    await incoming(chats.work, created - 60_000, "Before the follow-up existed");
+    expect(await has()).toBe(false);
+    await incoming(chats.family, created + 60_000, "Not allowed");
+    await seedMessage(link, chats.work, follower, { body: "Mine", fromMe: true, at: created + 60_000 });
+    await seedMessage(link, chats.work, follower, {
+      body: "Expired",
+      at: created + 60_000,
+      expiresAt: Date.now() - 1_000,
+    });
+    await seedMessage(link, chats.work, follower, { at: created + 60_000, revoked: true });
+    expect(await has()).toBe(false);
+    const fresh = await incoming(chats.work, created + 120_000);
+    expect(await has()).toBe(true);
+
+    // readNew returns it once and moves the chat's cursor to it.
+    const first = await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }));
+    expect(first.messages.map((m) => m.messageRef)).toEqual([fresh.id]);
+    expect(first.more).toBe(false);
+    expect(first.messages[0]).toMatchObject({ chatRef: chats.work, chatName: "Nacho", sender: "Nacho" });
+    for (const m of first.messages) expect(WhatsAppMessageView.safeParse(m).success).toBe(true);
+    expect(await cursors(automationId)).toEqual([{ chatId: chats.work, lastSeq: fresh.seq }]);
+    expect(await has()).toBe(false);
+    expect((await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }))).messages).toEqual([]);
+
+    // A later message in each allowed chat comes once, oldest first, and each chat gets its own cursor.
+    const a = await incoming(chats.team, created + 180_000);
+    const b = await incoming(chats.work, created + 170_000);
+    expect(await has()).toBe(true);
+    const next = await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }));
+    expect(next.messages.map((m) => m.messageRef)).toEqual([a.id, b.id]);
+    expect(await cursors(automationId)).toEqual([
+      { chatId: chats.team, lastSeq: a.seq },
+      { chatId: chats.work, lastSeq: b.seq },
+    ]);
+    expect((await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }))).messages).toEqual([]);
+  });
+
+  it("returns at most the limit, oldest first, and advances cursors only to what it returned", async () => {
+    const created = start - 4 * HOUR;
+    const automationId = await seedAutomation(follower, agent);
+    const input = { automationId, linkId: link, createdAt: iso(created) };
+    const seeded = [];
+    for (let i = 0; i < 5; i++)
+      seeded.push(await incoming(i % 2 ? chats.team : chats.work, created + (i + 1) * 60_000, `Item ${i}`));
+    const first = await as(follower, (tx) => readNew(tx, { ...input, limit: 3 }));
+    expect(first.messages.map((m) => m.text)).toEqual(["Item 0", "Item 1", "Item 2"]);
+    expect(first.more).toBe(true);
+    expect(await cursors(automationId)).toEqual([
+      { chatId: chats.team, lastSeq: seeded[1]?.seq },
+      { chatId: chats.work, lastSeq: seeded[2]?.seq },
+    ]);
+    expect(await as(follower, (tx) => hasNewSince(tx, input))).toBe(true);
+    const rest = await as(follower, (tx) => readNew(tx, { ...input, limit: 3 }));
+    expect(rest.messages.map((m) => m.text)).toEqual(["Item 3", "Item 4"]);
+    expect(rest.more).toBe(false);
+    expect(await as(follower, (tx) => hasNewSince(tx, input))).toBe(false);
+  });
+
+  it("never goes past the newPerRun cap and cuts by answer size without losing a message", async () => {
+    const created = start - 2 * HOUR;
+    const automationId = await seedAutomation(follower, agent);
+    const input = { automationId, linkId: link, createdAt: iso(created) };
+    const long = "x".repeat(1_000);
+    for (let i = 0; i < 3; i++) await incoming(chats.work, created + (i + 1) * 60_000, `${i}${long}`);
+    const capped = await as(follower, (tx) => readNew(tx, { ...input, limit: 500, maxBytes: 2_800 }));
+    expect(capped.messages.map((m) => m.text[0])).toEqual(["0", "1"]);
+    expect(capped.more).toBe(true);
+    const rest = await as(follower, (tx) => readNew(tx, { ...input, limit: 500 }));
+    expect(rest.messages.map((m) => m.text[0])).toEqual(["2"]);
+    expect(WHATSAPP_LIMITS.newPerRun).toBe(100);
+    for (let i = 0; i < 101; i++) await incoming(chats.team, created + HOUR / 2 + i * 1_000, `Bulk ${i}`);
+    const bulk = await as(follower, (tx) => readNew(tx, { ...input, limit: 500 }));
+    expect(bulk.messages).toHaveLength(100);
+    expect(bulk.more).toBe(true);
+    expect((await as(follower, (tx) => readNew(tx, input))).messages.map((m) => m.text)).toEqual([
+      "Bulk 100",
+    ]);
+  });
+
+  it("keeps cursors owner-only: another member neither sees nor advances them", async () => {
+    const created = start - HOUR;
+    const automationId = await seedAutomation(follower, agent);
+    const input = { automationId, linkId: link, createdAt: iso(created) };
+    const pending = await incoming(chats.work, created + 60_000);
+    await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }));
+    const mine = await cursors(automationId);
+    expect(mine).toEqual([{ chatId: chats.work, lastSeq: pending.seq }]);
+    const later = await incoming(chats.work, created + 120_000);
+
+    // The member's transaction sees no cursor, nothing new, and cannot move the owner's cursors.
+    expect(await cursors(automationId, member)).toEqual([]);
+    expect(await as(member, (tx) => hasNewSince(tx, input))).toBe(false);
+    expect((await as(member, (tx) => readNew(tx, { ...input, limit: 100 }))).messages).toEqual([]);
+    expect(await as(member, (tx) => hasNewSince(tx, input), otherOrg)).toBe(false);
+    expect(await cursors(automationId)).toEqual(mine);
+
+    // Another member's automation reads nothing of the owner's link, even in the owner's own transaction.
+    const theirs = await seedAutomation(member, memberAgent);
+    const foreignInput = { automationId: theirs, linkId: link, createdAt: iso(created) };
+    expect(await as(follower, (tx) => hasNewSince(tx, foreignInput))).toBe(false);
+    expect((await as(follower, (tx) => readNew(tx, { ...foreignInput, limit: 100 }))).messages).toEqual([]);
+    expect(await cursors(theirs)).toEqual([]);
+    expect(await cursors(theirs, member)).toEqual([]);
+
+    // The owner still gets the later message exactly once.
+    const after = await as(follower, (tx) => readNew(tx, { ...input, limit: 100 }));
+    expect(after.messages.map((m) => m.messageRef)).toEqual([later.id]);
   });
 });
