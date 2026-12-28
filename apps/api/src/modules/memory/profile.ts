@@ -92,7 +92,8 @@ const REFUSAL_LINES_MAX = 50;
 const HEADING_TO_KEY: ReadonlyMap<string, ProfileSectionKey> = new Map(
   PROFILE_SECTIONS.map((s) => [`## ${s.heading}`, s.key]),
 );
-const LEVEL_TWO_HEADING = /^##\s/u;
+/** `parseProfileMarkdown`'s rule: a level-two heading line, indented or not (IN-01). */
+const LEVEL_TWO_HEADING = /^\s*##\s/u;
 
 /**
  * Which profile section each line of `content` belongs to (index = line number - 1), by `parseProfileMarkdown`'s rule:

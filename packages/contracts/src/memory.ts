@@ -574,7 +574,8 @@ export function renderProfileMarkdown(sections: ProfileSectionsValue): string {
 const HEADING_TO_KEY: ReadonlyMap<string, ProfileSectionKey> = new Map(
   PROFILE_SECTIONS.map((s) => [`## ${s.heading}`, s.key]),
 );
-const LEVEL_TWO_HEADING = /^##\s/u;
+/** A level-two heading line, indented or not: the same rule as `ProfileSectionText`'s refinement (IN-01). */
+const LEVEL_TWO_HEADING = /^\s*##\s/u;
 
 /**
  * Reads a `PROFILE.md` back into sections (the card's Edit and re-run paths). A line equal to a known `## <heading>`

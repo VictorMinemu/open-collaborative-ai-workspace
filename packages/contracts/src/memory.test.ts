@@ -563,6 +563,16 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
     expect(parseProfileMarkdown("")).toEqual({ sections: {}, other: "" });
   });
 
+  it("IN-01: the parser treats an indented ## line like the section refinement does, so a parsed section always validates", () => {
+    for (const line of ["  ## Work mail", "\t## Clients"]) {
+      const parsed = parseProfileMarkdown(`## Who you are\nAna.\n${line}\nShort and direct.\n`);
+      expect(parsed.sections).toEqual({ whoYouAre: "Ana." });
+      // Kept as other text (trimmed as a whole), never dropped.
+      expect(parsed.other).toBe(`${line.trim()}\nShort and direct.`);
+      expect(ProfileSections.safeParse(parsed.sections).success).toBe(true);
+    }
+  });
+
   it("a rendered profile over MEMORY_LIMITS.profileBytes (6144) is refused by ProfileSections.superRefine", () => {
     const ten = Object.fromEntries(PROFILE_SECTIONS.map((s) => [s.key, "x".repeat(700)]));
     expect(new TextEncoder().encode(renderProfileMarkdown(ten)).length).toBeGreaterThan(6_144);
