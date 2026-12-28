@@ -1,5 +1,6 @@
 import {
   messagingOutbox as deliveries,
+  messagingLinks as links,
   messagingMessages as messages,
   type Tx,
   tenantOf,
@@ -89,6 +90,9 @@ export async function maintainAccount(core: Core, data: Account, c?: Connections
   const d = { core, perms: createPermissionService(core) };
   await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
     let l = await lockLink(tx, data.linkId);
+    // The org inbox's lease, thread, assignment and retention work never runs on a member's personal link;
+    // its windows and purge belong to the personal path (phase 34).
+    if (l.mode === "personal") return;
     if (l.writer && l.leaseUntil && Date.parse(l.leaseUntil) <= Date.now()) {
       await invalidate(tx, core, l.id);
       const resume =
@@ -219,6 +223,8 @@ export function registerMaintenance({ core }: Deps, c: Connections) {
     );
     for (const { organization_id: organizationId, link_id: linkId } of due.rows) {
       await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+        const [link] = await tx.select({ mode: links.mode }).from(links).where(eq(links.id, linkId));
+        if (!link || link.mode === "personal") return;
         await core.jobs.sendInTx(tx, "messaging.maintain", { organizationId, linkId });
       });
     }

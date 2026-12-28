@@ -6,7 +6,7 @@ import {
   MessagingAccounts,
 } from "@ocw/contracts";
 import { messagingAcl, messagingLinks, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest } from "../../lib/errors";
 import { orgResource } from "../organization";
@@ -142,6 +142,7 @@ export function registerAccountRoutes(app: App, d: Deps, c: Connections) {
             eq(messagingAcl.linkId, messagingLinks.id),
           ),
         )
+        .where(ne(messagingLinks.mode, "personal"))
         .orderBy(asc(messagingLinks.id), asc(messagingAcl.userId));
       const accounts = groupAccounts(rows).map(({ link, grants }) => accountSnapshot(link, userId, grants));
       return {
