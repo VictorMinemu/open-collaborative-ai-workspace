@@ -23,8 +23,9 @@ let controller: ReturnType<typeof createWhatsAppController>;
 const identity = "34611009001";
 const team = "120363000000000001@g.us",
   ana = "34600000001@s.whatsapp.net",
-  hidden = "34600000002@s.whatsapp.net";
-const chats = {} as Record<"team" | "ana" | "hidden", string>;
+  hidden = "34600000002@s.whatsapp.net",
+  nameless = "34600000003@s.whatsapp.net";
+const chats = {} as Record<"team" | "ana" | "hidden" | "nameless", string>;
 
 async function chatId(jid: string) {
   return (
@@ -59,15 +60,17 @@ beforeAll(async () => {
       { jid: team, group: true, name: "Equipo producto", lastAt: Date.now() - 60_000 },
       { jid: ana, group: false, name: "Ana", lastAt: null },
       { jid: hidden, group: false, name: "Private", lastAt: null },
+      { jid: nameless, group: false, name: null, lastAt: null },
     ],
   });
-  await eventually(async () => !!(await chatId(hidden)));
+  await eventually(async () => !!(await chatId(hidden)) && !!(await chatId(nameless)));
   chats.team = await chatId(team);
   chats.ana = await chatId(ana);
   chats.hidden = await chatId(hidden);
+  chats.nameless = await chatId(nameless);
   await s.su.query(
     "update app.messaging_personal_chats set allowed = true, allowed_at = now() where id = any($1::uuid[])",
-    [[chats.team, chats.ana]],
+    [[chats.team, chats.ana, chats.nameless]],
   );
 }, 240_000);
 afterAll(async () => {
@@ -417,6 +420,38 @@ describe("live conditions", () => {
     expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
     await s.su.query(cases[1]?.reset ?? "");
     expect(await draftById(draft.id)).toMatchObject({ state: "cancelled", body: null });
+  });
+
+  it("refuses a send whose recipient the owner cannot identify, and never names it by its number", async () => {
+    const { draft, approval } = await proposed("canary-nameless hi", chats.nameless);
+    // No name, a name that is a phone number, or only a neutral label: blocked, whatever the hash.
+    for (const name of [null, "+34 600 11 22 33", "Chat", "Grupo"]) {
+      await s.su.query("update app.messaging_personal_chats set name = $2 where id = $1", [chats.nameless, name]);
+      const { view, actionHash } = await sendView(approval.id);
+      expect(view).toMatchObject({ state: "blocked", reason: "recipient_unknown", chatName: null });
+      expect(JSON.stringify(view)).not.toMatch(/600|34600/);
+      const refused = await decide(approval.id, actionHash);
+      expect(refused.status).toBe(409);
+      expect((await draftById(draft.id)).state).toBe("pending");
+    }
+    await s.su.query("update app.messaging_personal_chats set name = null where id = $1", [chats.nameless]);
+    expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
+  });
+
+  it("binds the approval to the recipient shown: a chat renamed after review needs a new decision", async () => {
+    const { draft, approval } = await proposed("canary-rename hello", chats.ana);
+    expect((await sendView(approval.id)).view.chatName).toBe("Ana");
+    await s.su.query("update app.messaging_personal_chats set name = 'Ana (work)' where id = $1", [chats.ana]);
+    try {
+      const changed = await decide(approval.id, approval.action_hash);
+      expect(changed.status).toBe(409);
+      expect(codeOf(changed)).toBe("approval_action_changed");
+      expect((await draftById(draft.id)).state).toBe("pending");
+    } finally {
+      await s.su.query("update app.messaging_personal_chats set name = 'Ana' where id = $1", [chats.ana]);
+    }
+    // Back to the name the owner reviewed: the shown hash holds again.
+    expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
   });
 
   it("answers draft_only, with no card and no draft row, while sending after approval is off", async () => {
