@@ -1,20 +1,26 @@
 "use client";
 
 import { Link2 } from "lucide-react";
-import { Suspense } from "react";
+import { useRouter } from "next/navigation";
+import { Suspense, useEffect } from "react";
 import { ModuleOff, ModuleSkeleton, useModule } from "@/components/shell/module-gate";
 import { PageHeader } from "@/components/shell/page-header";
+import { ADVANCED_SETTINGS_HREF } from "@/lib/advanced-queries";
 import { useConnectors, useShares } from "@/lib/connector-queries";
-import { AdvancedConnectionsSettings } from "./advanced-connections-settings";
 import { ConnectionsSettings } from "./connections-settings";
 
 /**
  * Settings › Connections with the Bots module (ADR-0024). Connecting is part of Bots (`connector.connect`), but
  * withdrawing never is (WINDOWS #196): with Bots off the page still opens while the member has a connection or an
  * allowed conversation, in the withdrawal view (Disconnect and Revoke only); with nothing left it is the module's off
- * state, like every other Bots page.
+ * state, like every other Bots page. The company-wide advanced connections setup lives in Settings › MCP servers
+ * (admins only); old `#advanced` links to this page are forwarded there.
  */
 export function ConnectionsPage() {
+  const router = useRouter();
+  useEffect(() => {
+    if (location.hash === "#advanced") router.replace(ADVANCED_SETTINGS_HREF);
+  }, [router]);
   const status = useModule("bots");
   const off = status === "off";
   const connectors = useConnectors(off);
@@ -38,7 +44,6 @@ export function ConnectionsPage() {
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <Suspense fallback={null}>
           <ConnectionsSettings />
-          {!off ? <AdvancedConnectionsSettings /> : null}
         </Suspense>
       </div>
     </>

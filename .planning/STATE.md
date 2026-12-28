@@ -196,6 +196,7 @@ Recent decisions affecting current work:
 | 261226-wzp | On a phone the Work Zone conversation owns the screen: one bar on top, one row to write in, the rest in two sheets | 2026-12-26 | PR to staging | [261226-wzp-work-zone-phone](./quick/261226-wzp-work-zone-phone/) |
 | 261227-sq1 | Guard staging promotion and preserve production data through migration | 2026-12-27 | (local) | [261227-sq1-safe-staging-promotion](./quick/261227-sq1-safe-staging-promotion/) |
 | 261228-e5o | Agents share files after outside content; persona files in AI chats with preview and download (ADR-0141) | 2026-12-28 | (local) | [261228-e5o-agent-file-sending-preview-on-click-down](./quick/261228-e5o-agent-file-sending-preview-on-click-down/) |
+| 261228-fcf | Move Composio advanced connections to Settings › MCP servers as a prominent card; drop the incident sentence | 2026-12-28 | 6117cae1a | [261228-fcf-move-composio-advanced-connections-setup](./quick/261228-fcf-move-composio-advanced-connections-setup/) |
 
 ### Roadmap Evolution
 

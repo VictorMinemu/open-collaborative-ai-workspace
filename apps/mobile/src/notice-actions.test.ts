@@ -11,7 +11,7 @@ it("opens advanced connection Settings from a current system notice", async () =
     source: "system",
     link: { kind: "advanced_connections" },
   };
-  expect(await noticeDestination(async () => seen, seen)).toBe("/settings/connections#advanced");
+  expect(await noticeDestination(async () => seen, seen)).toBe("/settings/mcp-servers#advanced");
 });
 const item: Notice = {
   id: randomUUID(),
