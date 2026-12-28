@@ -23,12 +23,14 @@ import {
   removePersonalAgents,
   reviewScreen,
   startCell,
+  tagOf,
 } from "../support/agent-section";
 import { ANA, captureHeld } from "../support/approvals-notices";
 import { cellToken, freshTeamBot, openPersonalAgentChat } from "../support/bot-tools";
 import { postAs } from "../support/chat";
 import { seedHoldedCatalog } from "../support/connector-find";
 import type { FakeCellOptions, FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
+import { captureReview } from "../support/layout";
 import { putMemoryFile } from "../support/memory";
 import { answerInterview, freshInterviewAgent, type InterviewStep } from "../support/onboarding";
 import { asSuperuser } from "../support/superuser";
@@ -690,6 +692,45 @@ test.describe("the interview", () => {
       await expect(page).toHaveURL(new RegExp(`/agent/${nova.id}/import$`), WAIT);
       expect((await messagesOf(ana, nova.dmId)).map((message) => message.id)).toEqual(before);
       void box2;
+    } finally {
+      await cell.stop();
+      await closeAll(context);
+      await ana.dispose();
+      await admin.dispose();
+    }
+  });
+
+  test("the subtle fog sits in the interview chat's tray only while the interview runs and leaves after Skip", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const { admin, ana, anaId } = await anaSetup();
+    const nova = await freshNova(ana, anaId);
+    const cell = await interviewCell([{ say: GREETING }]);
+    let context: BrowserContext | null = null;
+    try {
+      await startTurn(cell, nova.dmId, "Nova");
+      const opened = await openAs(browser, ANA, info.project.name);
+      context = opened.context;
+      const page = opened.page;
+      await openPersonalAgentChat(page, nova.id, nova.dmId);
+      await expect(agentMessage(page, GREETING)).toBeVisible(WAIT);
+      await expect(strip(page)).toBeVisible(WAIT);
+
+      // ---- Phase 33 (D-01, UI-SPEC § 3): while the strip runs, the tray (and only the tray) carries the subtle fog
+      const trayFog = page.locator("[data-chat-tray] [data-testid=fog-background][data-variant=subtle]");
+      await expect(trayFog).toHaveCount(1, WAIT);
+      await expect(trayFog).toHaveAttribute("aria-hidden", "true");
+      await expect(page.getByTestId("message-list").locator('[data-testid="fog-background"]')).toHaveCount(0);
+      await captureReview(page, `0033-interview-fog-${tagOf(info.project.name)}`);
+
+      // ---- Skip interview: the strip leaves and the fog fades out with it (600 ms), gone within 2 s
+      await page.getByTestId("interview-skip").click();
+      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
+      await expect(strip(page)).toHaveCount(0);
+      await expect(trayFog).toHaveCount(0, { timeout: 2_000 });
+      await expect(page.locator('[data-chat-tray] [data-testid="fog-background"]')).toHaveCount(0);
+      expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
     } finally {
       await cell.stop();
       await closeAll(context);
