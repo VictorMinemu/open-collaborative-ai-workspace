@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { testPort } from "@ocw/db/testing";
 import { GenericContainer, type StartedTestContainer, Wait } from "testcontainers";
 import type { TestClient } from "./testing";
 
@@ -56,7 +57,7 @@ export async function startTestStorage(): Promise<TestStorage> {
       GARAGE_DEFAULT_BUCKET: TEST_BUCKET,
     })
     .withCommand(["/garage", "server", "--single-node", "--default-bucket"])
-    .withExposedPorts(3900)
+    .withExposedPorts(await testPort(3900))
     .withWaitStrategy(Wait.forLogMessage(/S3 API server listening/))
     .start();
   const port = container.getMappedPort(3900);

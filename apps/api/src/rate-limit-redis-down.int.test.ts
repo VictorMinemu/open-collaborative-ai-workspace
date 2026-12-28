@@ -1,7 +1,8 @@
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import type { StartedRedisContainer } from "@testcontainers/redis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "./testing";
+import { startRedisContainer } from "./testing-redis";
 
 /**
  * 07.6 review A HI-02: every rate-limited route counts in Redis, so losing Redis must not lock people out. With the
@@ -73,7 +74,7 @@ async function signIn(password: string): Promise<{ status: number; ms: number }>
 
 beforeAll(async () => {
   // The API's Redis, reached only through the relay.
-  redis = await new RedisContainer("redis:8").start();
+  redis = await startRedisContainer();
   relay = new Relay(redis.getHost(), redis.getFirstMappedPort());
   await relay.up();
   stack = await startTestStack({

@@ -122,12 +122,12 @@ async function connects(redis: StartedRedisContainer): Promise<boolean> {
 }
 
 async function startWithPorts<T extends { stop(): Promise<unknown> }>(
-  create: () => { withLabels(labels: Record<string, string>): { start(): Promise<T> } },
+  create: () => Promise<{ withLabels(labels: Record<string, string>): { start(): Promise<T> } }>,
   reachable?: (container: T) => Promise<boolean>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const nonce = randomUUID();
-    const candidate = create().withLabels({ [ATTEMPT]: nonce });
+    const candidate = (await create()).withLabels({ [ATTEMPT]: nonce });
     let started: T;
     try {
       started = await candidate.start();

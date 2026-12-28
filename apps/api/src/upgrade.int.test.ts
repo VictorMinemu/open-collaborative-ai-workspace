@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { MUTABLE_NOTICE_KINDS, NoticeKind, WorkSessionDetail } from "@ocw/contracts";
 import { checkSchema, createTenantDb, localMigrations, type TenantDb } from "@ocw/db";
 import { bootstrapRoles, JOB_QUEUE_NAMES, MIGRATIONS_DIR, runMigrations } from "@ocw/db/migrate";
-import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
+import { POSTGRES_TEST_IMAGE, startAllOrNone, testPort } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -843,6 +843,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         .withDatabase("ocw")
         .withUsername("postgres")
         .withPassword("postgres")
+        .withExposedPorts(await testPort(5432))
         .start(),
       startTestRedis(),
     ]);
