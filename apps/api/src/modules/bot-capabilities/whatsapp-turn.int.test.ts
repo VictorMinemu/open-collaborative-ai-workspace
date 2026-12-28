@@ -2,6 +2,8 @@ import { BUILTIN_TOOLS, Message, WHATSAPP_DRAFT_FLAGS, WHATSAPP_READ_FLAGS } fro
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { ok, type Res } from "../../testing-sandbox";
+import { createPermissionService } from "../organization";
+import { whatsappOfferFor } from "./turn-policy";
 
 // Phase 34 (D-03, T-34-12-01): through `turnPolicy` on a real database, the WhatsApp tools reach only the owner's own
 // turns with their personal agent, with the plan-03 flags; another member and a team bot get none.
@@ -85,4 +87,52 @@ it("offers nothing once the organization switch is off", async () => {
       [s.orgA],
     );
   }
+});
+
+// 34-13 hand-off: a run of the owner's `personal_whatsapp` follow-up is offered `new` (beside the run's fan-out
+// `ocw_conversation_open`), and an item it opened may read and draft a reply; any other automation gets nothing.
+async function automation(source: "personal_whatsapp" | null, owner = s.samId) {
+  return (
+    await s.su.query(
+      `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+         time_zone, target_kind, source_kind, next_run_at)
+       values ($1, 'Follow-up', $2, $3, $4, 'schedule', '*/10 * * * *', 'UTC', 'dm', $5, now()) returning id`,
+      [s.orgA, s.botId, owner, owner, source],
+    )
+  ).rows[0].id as string;
+}
+async function offerAs(userId: string, kind: "automation" | "automation_item", ref: string) {
+  const perms = createPermissionService(s.core);
+  return s.core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+    whatsappOfferFor(tx, s.core, perms, {
+      humanUserId: s.samId,
+      personalOwner: true,
+      scopeKind: "dm",
+      ownerMessage: false,
+      unattended: true,
+      origin: { kind, ref },
+    }),
+  );
+}
+
+it("offers `new` on a run of the owner's personal WhatsApp follow-up, and a reply draft on its items", async () => {
+  const followUp = await automation("personal_whatsapp");
+  expect(await offerAs(s.samId, "automation", followUp)).toEqual({
+    tools: [BUILTIN_TOOLS.whatsappRead],
+    readActions: ["new", "read", "search"],
+    draftActions: [],
+    chatNames: false,
+  });
+  expect(await offerAs(s.samId, "automation_item", followUp)).toMatchObject({
+    tools: [BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft],
+    readActions: ["read", "search"],
+    draftActions: ["reply"],
+  });
+  const digest = await automation(null);
+  expect((await offerAs(s.samId, "automation", digest)).tools).toEqual([]);
+  expect((await offerAs(s.samId, "automation_item", digest)).tools).toEqual([]);
+  // Another member's follow-up, or read in a transaction that is not the owner's: nothing.
+  const foreign = await automation("personal_whatsapp", s.victorId);
+  expect((await offerAs(s.samId, "automation", foreign)).tools).toEqual([]);
+  expect((await offerAs(s.alexId, "automation", followUp)).tools).toEqual([]);
 });
