@@ -576,6 +576,7 @@ export async function buildMentionEvents(
         briefOnly: !!caseBrief,
         taintedAtStart: botTainted,
         unattended,
+        ownerRun: mention.trigger === "automation" && mention.ownerRun === true,
         localFolder,
         chain: chain
           ? {
