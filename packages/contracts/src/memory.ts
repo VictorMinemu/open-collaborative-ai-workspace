@@ -683,6 +683,7 @@ export const PROFILE_REFUSAL_CODES = [
   "profile_not_allowed",
   "memory_version_conflict",
   "already_decided",
+  "profile_heading_line",
 ] as const;
 export const ProfileRefusalCode = z.enum(PROFILE_REFUSAL_CODES);
 export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
@@ -695,6 +696,8 @@ export const PROFILE_SENTENCES: Record<ProfileRefusalCode, string> = {
   profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
   memory_version_conflict: "The profile changed since you read it. Read it again first.",
   already_decided: "This profile was already decided.",
+  profile_heading_line:
+    'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
 };
 
 export const AgentChannelProfileProposeResponse = z.union([

@@ -671,6 +671,7 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
       "profile_not_allowed",
       "memory_version_conflict",
       "already_decided",
+      "profile_heading_line",
     ]);
     for (const code of PROFILE_REFUSAL_CODES) {
       expect(PROFILE_SENTENCES[code].length, code).toBeGreaterThan(0);
@@ -679,6 +680,10 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
     expect(Object.keys(PROFILE_SENTENCES).sort()).toEqual([...PROFILE_REFUSAL_CODES].sort());
     expect(PROFILE_SENTENCES.profile_too_large).toBe(
       "The profile is over 6 KB. Shorten the sections and propose it again.",
+    );
+    // WR-08: the API names a heading line inside a section, so an older plugin's model can fix it.
+    expect(PROFILE_SENTENCES.profile_heading_line).toBe(
+      'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
     );
     expect(ProfileSaveRequest.parse({ baseVersion: null })).toEqual({ baseVersion: null });
     expect(ProfileSaveRequest.parse({ content: "## Goals\nX\n", baseVersion: 3 }).baseVersion).toBe(3);

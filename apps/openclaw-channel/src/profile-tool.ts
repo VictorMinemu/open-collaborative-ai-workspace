@@ -75,8 +75,7 @@ export const PROFILE_TOOL_SENTENCES = {
   bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, ${MEMORY_LIMITS.profileBytes / 1024} KB in all, and nothing else.`,
   bad_name: `agentName must be a name of 1 to ${PROFILE_AGENT_NAME_MAX} characters, or left out.`,
   /** WR-08: the contracts refuse a level-two heading line inside a section (`ProfileSectionText`, "heading line"). */
-  heading_line:
-    'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
+  heading_line: PROFILE_SENTENCES.profile_heading_line,
 } as const;
 
 /** The only keys the tool takes (the turn's event is added by the tool). */

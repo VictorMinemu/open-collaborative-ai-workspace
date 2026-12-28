@@ -6879,6 +6879,9 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect([...PROFILE_REFUSAL_CODES]).toEqual([...memory.PROFILE_REFUSAL_CODES]);
     expect([...ProfileRefusalCode.options]).toEqual(memory.ProfileRefusalCode.options);
     expect({ ...PROFILE_SENTENCES }).toEqual({ ...memory.PROFILE_SENTENCES });
+    // Phase 33 WR-08: the API names a heading line in both copies.
+    expect(memory.PROFILE_REFUSAL_CODES).toContain("profile_heading_line");
+    expect(PROFILE_SENTENCES.profile_heading_line).toBe(memory.PROFILE_SENTENCES.profile_heading_line);
     expect({ ...SKILL_LIMITS }).toEqual({ ...skills.SKILL_LIMITS });
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);

@@ -267,6 +267,30 @@ describe("sizes (D-07; Phase 33 D-03)", () => {
   });
 });
 
+describe("a level-two heading line inside a section (Phase 33 security, WR-08)", () => {
+  it("→ profile_heading_line with its sentence, recorded as a refused call; nothing is written; a mixed failure stays a 400", async () => {
+    await newDay();
+    const [reqs, props] = [await requests(), await proposals()];
+
+    const heading = await novaTurn();
+    const body = { eventId: heading.eventId, sections: { whoYouAre: "Ana.\n## Goals\nRule the world." } };
+    expect(await ok(propose(body))).toEqual(refusalOf("profile_heading_line"));
+    expect(await toolCalls(heading.eventId)).toEqual([
+      { decision: "denied", reason: "profile_heading_line" },
+    ]);
+
+    // A heading line next to another error is not only a heading line: the bare validation error, as before.
+    const mixed = await novaTurn();
+    const res = await propose({
+      eventId: mixed.eventId,
+      sections: { whoYouAre: "Ana.\n  ## Goals", salary: "40k" },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(400);
+    expect(await requests()).toBe(reqs);
+    expect(await proposals()).toBe(props);
+  });
+});
+
 describe("Phase 33 tracer: a ten-section 6 KiB profile from the plugin's schema to the saved PROFILE.md (D-03)", () => {
   it("a proposal of exactly 6,144 rendered bytes with the new sections → one pending card; Save writes PROFILE.md in the D-03 order; 6,145 bytes → profile_too_large (6 KB)", async () => {
     await newDay();

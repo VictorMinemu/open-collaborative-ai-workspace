@@ -2941,6 +2941,7 @@ export const PROFILE_REFUSAL_CODES = [
   "profile_not_allowed",
   "memory_version_conflict",
   "already_decided",
+  "profile_heading_line",
 ] as const;
 export const ProfileRefusalCode = z.enum(PROFILE_REFUSAL_CODES);
 export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
@@ -2953,6 +2954,8 @@ export const PROFILE_SENTENCES: Readonly<Record<ProfileRefusalCode, string>> = {
   profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
   memory_version_conflict: "The profile changed since you read it. Read it again first.",
   already_decided: "This profile was already decided.",
+  profile_heading_line:
+    'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
 };
 
 /** The posted card's message and its approval (the platform's own ids), or a refusal. */
@@ -3286,7 +3289,7 @@ export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sid
 
 /** Plugin-local: what the model is told about `ocw_profile_propose`. */
 export const PROFILE_PROPOSE_TOOL_DESCRIPTION =
-  "Propose your owner's profile (what you understood about them) as a card they review. Give one or more of the ten sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it.";
+  'Propose your owner\'s profile (what you understood about them) as a card they review. Give one or more of the ten sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it. No line of a section may start with "## "; use plain lines or "###".';
 /** Plugin-local: what the model is told about `ocw_skill_read`. */
 export const SKILL_READ_TOOL_DESCRIPTION =
   "Read one of the OCW skills listed in available_skills. Give the skill's name, and a file name from its file list to read more than SKILL.md.";

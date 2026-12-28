@@ -206,6 +206,11 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
     expect(calls).toEqual([]);
     const sections = tool().parameters.properties.sections as { description?: string } | undefined;
     expect(String(sections?.description)).toContain('No line may start with "## "');
+    // The rest of WR-08: the tool description says it, and the API's refusal (version skew) reads the same sentence.
+    expect(tool().description).toContain(
+      'No line of a section may start with "## "; use plain lines or "###".',
+    );
+    expect(PROFILE_SENTENCES.profile_heading_line).toBe(PROFILE_TOOL_SENTENCES.heading_line);
   });
 
   it("bad sections and a bad name are refused locally (bad_sections, bad_name); nothing is sent", async () => {
