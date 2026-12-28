@@ -17,7 +17,11 @@ import { language } from "./today/language";
  */
 
 type Perms = { isPending: boolean; isError: boolean; data?: { permissions: string[] } };
-type MutateOptions = { onSuccess: (res: unknown) => Promise<void>; onError: (err: unknown) => void };
+type MutateOptions = {
+  onSuccess: (res: unknown) => Promise<void>;
+  onError: (err: unknown) => void;
+  onSettled?: () => void;
+};
 
 const h = vi.hoisted(() => ({
   today: [] as Array<Record<string, unknown>>,
@@ -166,6 +170,20 @@ describe("noAgent.start", () => {
       expect(h.push).toHaveBeenCalledWith("/agent/agent-1/c/dm-1");
     });
   }
+
+  it("IN-03: one create at a time, from the button or the typed path (a stale start included), until it settles", () => {
+    render();
+    const start = noAgent().start;
+    start(language(false));
+    // The typed path's confirmation holds an older `start`; a second press while the first is in flight sends nothing.
+    start(language(true));
+    noAgent().start(language(false));
+    expect(h.mutate).toHaveBeenCalledTimes(1);
+    const [, options] = h.mutate.mock.calls[0] as [unknown, MutateOptions];
+    options.onSettled?.();
+    start(language(false));
+    expect(h.mutate).toHaveBeenCalledTimes(2);
+  });
 
   it("decides a refused create through createRefusal", () => {
     render();

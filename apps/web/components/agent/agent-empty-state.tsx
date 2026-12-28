@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { BotMessageSquare, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -48,6 +48,9 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const create = useCreatePersonalBot();
   const [refused, setRefused] = useState<CreateRefusal | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // IN-03: one create in flight at a time. A ref, not `create.isPending`: the typed path's confirmation calls a `start`
+  // from an older render, whose mutation state is stale.
+  const inFlight = useRef(false);
 
   if (perms.isPending) return <SectionSkeleton wide={wide} />;
   // A failed permissions fetch counts as allowed (P-08): the create call is decided by the API anyway.
@@ -56,10 +59,15 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const status = createStatus({ pending: create.isPending, error });
 
   const run = (say: Say) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setError(null);
     create.mutate(
       {},
       {
+        onSettled: () => {
+          inFlight.current = false;
+        },
         onSuccess: async (res) => {
           // The section resolves the new agent from the list: refresh it before opening its first chat.
           await Promise.all([

@@ -346,6 +346,7 @@ function Desk({
       }
     } else if (
       noAgent?.case === "create" &&
+      noAgent.status !== "creating" &&
       !prior?.next &&
       (/^(?:(?:quiero )?crea(?:r|me)? (?:mi|un) agente(?: personal)?|activa mi agente|create (?:my|a) (?:personal )?agent|set up my agent|crealo|create it)$/.test(
         plain(requestBody(body)),
