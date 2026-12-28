@@ -23,6 +23,7 @@ import { clearCredentials } from "./credentials";
 import { invalidate } from "./invalidate";
 import { acquireLease, fence, type Link } from "./leases";
 import { type Connections, requireRetention, trustedOrigin } from "./link-lifecycle";
+import { admitPairCode, PAIR_CODE_LIMITS } from "./personal-pair-limits";
 import { loadPersonalLink, personalAccess, personalStatus } from "./personal-state";
 import type { PairingMethod } from "./qr";
 
@@ -82,6 +83,9 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
         throw new HttpError(503, "whatsapp_unavailable", "The WhatsApp Web worker is unavailable.");
       requireRetention(l);
       if (l.keyRevision > 0) throw conflict("Disconnect this WhatsApp before linking again.", "linked");
+      if (l.writer) throw conflict("A connection is still active", "writer_busy");
+      // Last check before anything is sent: the cooldown, the distinct numbers of the day and the organization window.
+      if (how.method === "code") await admitPairCode(core, tenantOf(tx).organizationId, userId, how.phone);
       const lease = await acquireLease(tx, l, "pairing");
       const saved = await changeLink(tx, l, { riskAt: new Date().toISOString(), riskBy: userId });
       await core.audit.record(tx, {
@@ -200,7 +204,17 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
   app.post(
     `${base}/pair-code`,
     {
-      ...auth,
+      // A fresh config and onRequest array for this route: the rate-limit plugin appends its hook to the route's own.
+      config: {
+        authz: "user" as const,
+        rateLimit: {
+          max: PAIR_CODE_LIMITS.perUser,
+          timeWindow: PAIR_CODE_LIMITS.windowSeconds * 1000,
+          hook: "preHandler" as const,
+          keyGenerator: (r: FastifyRequest) => `whatsapp-pair-code:${r.auth?.userId ?? r.ip}`,
+        },
+      },
+      onRequest: [core.identity.requireUser],
       attachValidation: true,
       schema: { body: PersonalPairCodeRequest, response: { 200: PersonalPairChallenge } },
     },

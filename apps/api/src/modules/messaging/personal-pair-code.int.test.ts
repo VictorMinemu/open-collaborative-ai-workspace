@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import { addMember } from "../../testing-hr";
 import { opaque } from "./credentials";
+import { PAIR_CODE_LIMITS, pairLimitKeys } from "./personal-pair-limits";
 import { PairingFrames } from "./qr";
 import { messagingTest, seedBot } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -454,6 +455,102 @@ describe("disconnect and access", () => {
   });
 });
 
+describe("pairing-code limits (a number gets WhatsApp's pairing notification)", () => {
+  const phone = (n: number) => `+34 655 918 ${280 + n}`;
+  type Challenge = { challengeId: string; epoch: number };
+  async function cancel(p: Person, linkId: string, challenge: Challenge) {
+    await peerOf(linkId);
+    const revision = (await view(p.client))?.revision;
+    const r = await call(p.client, "POST", `${me}/pair/cancel`, {
+      expectedRevision: revision,
+      challengeId: challenge.challengeId,
+      epoch: challenge.epoch,
+    });
+    expect(r.status).toBe(200);
+  }
+  const code = async (p: Person, n: number) =>
+    call(p.client, "POST", `${me}/pair-code`, {
+      expectedRevision: (await view(p.client))?.revision,
+      phone: phone(n),
+    });
+  const coolDown = (p: Person) => get().core.bus.pub.del(pairLimitKeys(get().org, p.userId).cooldown);
+
+  it("limits one member to a few requests per 10 minutes, without touching another member", async () => {
+    const p = await person();
+    await linkFor(p);
+    expect((await code(p, 1)).status).toBe(200);
+    // The route limit counts every request, refused or not (here: a pairing is already running).
+    for (let i = 1; i < PAIR_CODE_LIMITS.perUser; i++) expect((await code(p, 1)).status).toBe(409);
+    await coolDown(p);
+    const over = await code(p, 1);
+    expect(over.status).toBe(429);
+    expect(over.body).not.toMatchObject({ error: { code: "pair_cooldown" } });
+    const other = await person();
+    await linkFor(other);
+    expect((await code(other, 2)).status).toBe(200);
+  });
+
+  it("keeps the cooldown across a cancel, so cancel-and-retry cannot reset it", async () => {
+    const p = await person();
+    const link = await linkFor(p);
+    const first = await code(p, 3);
+    expect(first.status).toBe(200);
+    await cancel(p, link.id, first.body as Challenge);
+    const retry = await code(p, 3);
+    expect(retry.status).toBe(429);
+    expect(retry.body).toMatchObject({ error: { code: "pair_cooldown" } });
+    const ttl = await get().core.bus.pub.ttl(pairLimitKeys(get().org, p.userId).cooldown);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(PAIR_CODE_LIMITS.cooldownSeconds);
+    await coolDown(p);
+    expect((await code(p, 3)).status).toBe(200);
+  });
+
+  it("caps the distinct numbers one member can try in a day, counted by a keyed digest", async () => {
+    const s = get();
+    const p = await person();
+    const link = await linkFor(p);
+    for (let n = 4; n < 4 + PAIR_CODE_LIMITS.numbersPerDay; n++) {
+      const r = await code(p, n);
+      expect(r.status).toBe(200);
+      await cancel(p, link.id, r.body as Challenge);
+      await coolDown(p);
+    }
+    const fourth = await code(p, 9);
+    expect(fourth.status).toBe(429);
+    expect(fourth.body).toMatchObject({ error: { code: "pair_numbers_limit" } });
+    // A number already tried today is not a new one.
+    expect((await code(p, 4)).status).toBe(200);
+    const keys = pairLimitKeys(s.org, p.userId);
+    const stored = await s.core.bus.pub.sMembers(keys.numbers);
+    expect(stored).toHaveLength(PAIR_CODE_LIMITS.numbersPerDay);
+    for (const value of stored) expect(value).toMatch(/^[0-9a-f]{64}$/);
+    const ttl = await s.core.bus.pub.ttl(keys.numbers);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(86_400);
+  });
+
+  it("limits the whole organization", async () => {
+    const s = get();
+    const key = pairLimitKeys(s.org, randomUUID()).org;
+    const before = await s.core.bus.pub.get(key);
+    await s.core.bus.pub.set(key, String(PAIR_CODE_LIMITS.perOrg), {
+      expiration: { type: "EX", value: 600 },
+    });
+    try {
+      const p = await person();
+      await linkFor(p);
+      const r = await code(p, 1);
+      expect(r.status).toBe(429);
+      expect(r.body).toMatchObject({ error: { code: "pair_org_limit" } });
+      expect((await view(p.client))?.status).toBe("setup");
+    } finally {
+      if (before === null) await s.core.bus.pub.del(key);
+      else await s.core.bus.pub.set(key, before, { expiration: { type: "EX", value: 600 } });
+    }
+  });
+});
+
 describe("the pairing number is kept nowhere", () => {
   it("appears in no app column, audit row, job payload, log line or response", async () => {
     const s = get();
@@ -479,6 +576,27 @@ describe("the pairing number is kept nowhere", () => {
     expect(lines.length).toBeGreaterThan(10);
     expect(lines.filter((l) => anyRun.test(l))).toEqual([]);
     expect(responses.filter((r) => anyRun.test(JSON.stringify(r)))).toEqual([]);
+    // Nor in Redis, the limits' store included: its keys and every string and set value.
+    const redis = s.core.bus.pub;
+    const found: string[] = [];
+    let limitKeys = 0;
+    for await (const batch of redis.scanIterator({ COUNT: 500 })) {
+      for (const key of batch) {
+        if (key.startsWith("ocw:wa-pair:")) limitKeys++;
+        const type = await redis.type(key);
+        const values =
+          type === "string"
+            ? [(await redis.get(key)) ?? ""]
+            : type === "set"
+              ? await redis.sMembers(key)
+              : type === "hash"
+                ? Object.values(await redis.hGetAll(key))
+                : [];
+        if ([key, ...values].some((v) => anyRun.test(v))) found.push(key);
+      }
+    }
+    expect(limitKeys).toBeGreaterThan(0);
+    expect(found).toEqual([]);
   });
 });
 
