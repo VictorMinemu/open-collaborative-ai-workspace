@@ -98,8 +98,32 @@ function editorBridge() {
   };
 }
 
+/** Windows and Linux: the main window draws its own title bar (window-chrome.ts); macOS keeps the native one. */
+function titleBarBridge() {
+  if (
+    process.isMainFrame !== true ||
+    (process.platform !== "win32" && process.platform !== "linux") ||
+    !process.argv.includes("--ocw-main-window") ||
+    process.argv.includes("--ocw-detached-window")
+  )
+    return {};
+  return {
+    showAppMenu: (at: unknown): Promise<void> => {
+      const { x, y } = (at ?? {}) as { x?: unknown; y?: unknown };
+      return typeof x === "number" && typeof y === "number"
+        ? ipcRenderer.invoke(Channels.showAppMenu, { x: Math.round(x), y: Math.round(y) })
+        : Promise.reject(new TypeError("showAppMenu expects { x, y }"));
+    },
+    setTitleBarTheme: (theme: unknown): Promise<void> =>
+      theme === "light" || theme === "dark"
+        ? ipcRenderer.invoke(Channels.setTitleBarTheme, theme)
+        : Promise.resolve(),
+  };
+}
+
 const api = Object.freeze({
   ...editorBridge(),
+  ...titleBarBridge(),
   ...folderBridge(process.isMainFrame === true, process.argv, (channel, ...args) =>
     ipcRenderer.invoke(channel, ...args),
   ),

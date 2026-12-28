@@ -28,6 +28,7 @@ import { clearHeldPrompts } from "@/lib/work-outbox";
 import { DesktopNavigation, type LoginRouter, useRouter } from "./navigation";
 import { type LocalRoute, localRoute, rememberRoute, useInstalledRouter } from "./router";
 import { InstalledRoutes } from "./routes";
+import { DesktopTitleBar } from "./title-bar";
 
 declare global {
   interface Window {
@@ -139,7 +140,7 @@ function LocalContent({
       id="installed-route"
       tabIndex={-1}
       data-testid="installed-session"
-      className="h-dvh overflow-hidden outline-none"
+      className="h-app overflow-hidden outline-none"
     >
       <div data-testid="workspace-status" data-state={status} className="sr-only" role="status">
         {status === "open" ? "Connected to your workspace." : "Connecting to your workspace."}
@@ -311,6 +312,7 @@ function InstalledScope({ config, workspace, viewer, change, detached }: Scope) 
   return (
     <DesktopNavigation router={router} route={route}>
       <Providers config={{ ...config, workspace: bridge }}>
+        {detached ? null : <DesktopTitleBar />}
         {detached && !viewer ? <DetachedStartup /> : <LocalContent authenticated={!!viewer} route={route} />}
       </Providers>
     </DesktopNavigation>

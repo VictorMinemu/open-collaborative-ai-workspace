@@ -3,7 +3,7 @@ import { Logo, PRODUCT_NAME } from "@/components/brand/logo";
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-background">
+    <div className="relative flex min-h-app flex-col overflow-hidden bg-background">
       {/* Subtle backdrop: dotted grid fading out + accent glow. */}
       <div
         aria-hidden
