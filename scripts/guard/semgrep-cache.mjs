@@ -1,5 +1,6 @@
 // Fail-closed per-file Semgrep cache for `scripts/guard/run.mjs`.
 // Keyed by Semgrep version, `.semgrep/rules.yml`, `.semgrepignore`, file path and file content SHA-256.
+// One cache serves every worktree (`../shared-cache.mjs`), a file per rule set; each path keeps its last clean contents.
 // Any unreadable state, symlink, non-prefix ignore pattern or git failure falls back to a full scan.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -7,18 +8,24 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { sharedCacheDir } from "../shared-cache.mjs";
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
+const MAX_HASHES_PER_FILE = 16;
+const MAX_RULE_SETS = 6;
 const MAX_INCREMENTAL_FILES = 400;
 const MAX_ARG_BYTES = 200_000;
 
-export const semgrepCachePath = (root) => join(root, ".cache", "ocw-guard", "semgrep-v1.json");
+export const semgrepCachePath = (root, headerHash) =>
+  join(sharedCacheDir(root, "ocw-guard"), `semgrep-v${CACHE_VERSION}-${headerHash.slice(0, 16)}.json`);
 
 const sha256Bytes = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -86,8 +93,9 @@ export function enumerateCandidateFiles(root, targets, ignorePrefixes) {
   return files;
 }
 
+/** Path → the contents (SHA-256, oldest first) that passed with these rules. */
 export function loadSemgrepCache(root, headerHash) {
-  const file = semgrepCachePath(root);
+  const file = semgrepCachePath(root, headerHash);
   if (!existsSync(file)) return new Map();
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -99,18 +107,34 @@ export function loadSemgrepCache(root, headerHash) {
   }
 }
 
+/** Drops the caches of rule sets nobody has used lately. */
+function pruneRuleSets(dir) {
+  const files = readdirSync(dir)
+    .filter((name) => /^semgrep-v\d+-[0-9a-f]+\.json$/.test(name))
+    .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at);
+  for (const { path } of files.slice(MAX_RULE_SETS)) unlinkSync(path);
+}
+
+/** Adds the contents in `passedMap` (path → SHA-256). Two saves at once lose at most one of them: a later rescan. */
 export function saveSemgrepCache(root, headerHash, passedMap) {
-  const file = semgrepCachePath(root);
+  const passed = loadSemgrepCache(root, headerHash);
+  for (const [rel, hash] of passedMap) {
+    const others = (passed.get(rel) ?? []).filter((h) => h !== hash);
+    passed.set(rel, [...others, hash].slice(-MAX_HASHES_PER_FILE));
+  }
+  const file = semgrepCachePath(root, headerHash);
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const payload = JSON.stringify({
     version: CACHE_VERSION,
     headerHash,
-    passed: Object.fromEntries(passedMap),
+    passed: Object.fromEntries(passed),
   });
   try {
     writeFileSync(tmp, payload);
     renameSync(tmp, file);
+    pruneRuleSets(dirname(file));
   } catch {
     try {
       unlinkSync(tmp);
@@ -139,7 +163,7 @@ export function planSemgrepScan({ root, targets, version, rulesPath, noCache }) 
   const dirty = [];
   let reusedCount = 0;
   for (const [rel, hash] of files) {
-    if (cached.get(rel) === hash) reusedCount += 1;
+    if (cached.get(rel)?.includes(hash)) reusedCount += 1;
     else dirty.push(rel);
   }
 
