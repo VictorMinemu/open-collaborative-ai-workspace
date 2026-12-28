@@ -675,6 +675,16 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     }
   });
 
+  it("33 WR-03: during the interview, what the person says goes into the profile card, never silently into memory", async () => {
+    const onboarding = await text("onboarding/SKILL.md");
+    const goal = section(onboarding, "Goal");
+    for (const word of ["During the interview", "`ocw_memory_save`", "`ocw_memory_write`", "profile card"]) {
+      expect(goal, word).toContain(word);
+    }
+    // The ocw-memory rule still holds outside the interview, and after Save.
+    expect(goal).toContain("After Save");
+  });
+
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {
     const about = await text("about-ocw/SKILL.md");
     const skills = section(about, "Skills");

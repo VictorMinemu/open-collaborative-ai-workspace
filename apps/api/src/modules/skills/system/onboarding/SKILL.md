@@ -16,6 +16,10 @@ profile they confirm, then leave them with something useful done. Their answers 
 your memory only when they press Save on the profile card; until then nothing is stored. Nothing you propose comes from
 a template: everything comes from what you observed and what they said.
 
+During the interview, do not call `ocw_memory_save` or `ocw_memory_write`, even when the `ocw-memory` skill says to
+save a stated fact right away: everything you learn goes into the profile card, so the person sees it before anything
+is stored. After Save, the `ocw-memory` rules apply again as usual.
+
 ## Start from what OCW knows
 
 Read the `person_context` block first. It tells you what OCW already knows: their name (`displayName`), time zone
