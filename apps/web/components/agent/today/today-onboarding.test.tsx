@@ -152,7 +152,7 @@ describe("Today with no personal agent", () => {
 
 describe("Today with an agent", () => {
   it("renders as before: no fog, no panel, avatar and greeting, opaque composer bar", () => {
-    const html = render({ agent: { id: "agent-1", name: "Nova", avatarUrl: null, status: "active" } });
+    const html = render({ agent: { id: "agent-1", name: "Nova", avatarUrl: null, status: "ready" } });
     expect(html).not.toContain("onboarding-hero");
     expect(html).not.toContain("fog-background");
     expect(composerBar(html)).toContain("bg-background");
