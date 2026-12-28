@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   connectLanguage,
   Id,
@@ -27,6 +28,7 @@ import { conflict, notFound } from "../../lib/errors";
 import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
 import { actionHash } from "../approval";
 import { type Deps, userRoute } from "./access";
+import { opaque, openRecord } from "./credentials";
 import type { Lease } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
 import { PERSONAL_CHAT_LABELS } from "./personal-read";
@@ -608,4 +610,159 @@ export function registerPersonalSend(app: App, d: Deps, _c: Connections, approva
       });
     },
   );
+}
+
+// ------------------------------------------------------------------------------------------------- the send job
+
+type SendJob = { organizationId: string; userId: string; draftId: string };
+type Outcome = "submitted" | "unknown" | "refused";
+
+/**
+ * `messaging.personal.send`: one attempt for one approved draft, never resent. In the owner's transaction the draft
+ * moves from queued to attempting with a fresh attempt id (any other state: nothing to do, so a retried or duplicated
+ * job sends nothing). Then a drained worker (`ready`, up to 60 s), a one-use worker slot (`prepare`), a personal permit
+ * issued after re-checking every live condition (3 s expiry, opaque provider id), one `personal_send`, and the outcome
+ * recorded once: submitted, unknown or refused, each final, each erasing the text.
+ */
+export async function runPersonalSend(d: Deps, ports: SendPorts, job: SendJob) {
+  const { core } = d;
+  const owner = { organizationId: job.organizationId, userId: job.userId };
+  const attemptId = randomUUID();
+  const started = await core.db.withTenant(owner, async (tx) => {
+    const draft = await draftOf(tx, job.draftId, true);
+    if (!draft || draft.ownerUserId !== job.userId || draft.state !== "queued") return null;
+    const [moved] = await tx
+      .update(messagingPersonalDrafts)
+      .set({ state: "attempting", attemptId, attemptedAt: sql`clock_timestamp()`, updatedAt: sql`now()` })
+      .where(and(eq(messagingPersonalDrafts.id, draft.id), eq(messagingPersonalDrafts.state, "queued")))
+      .returning();
+    return moved ?? null;
+  });
+  if (!started) return;
+  const finish = (outcome: Outcome, reason?: "unavailable" | "blocked" | "expired") =>
+    recordOutcome(d, owner, started, attemptId, outcome, reason);
+  if (!started.body) return finish("refused", "expired");
+  const ref = { organizationId: job.organizationId, linkId: started.linkId };
+  try {
+    if (!ports.ready || !ports.transport) throw new Error("WhatsApp is unavailable");
+    await ports.ready(ref, READY_MS);
+  } catch {
+    return finish("refused", "unavailable");
+  }
+  const lease = await core.db.withTenant(owner, async (tx) => {
+    const l = await loadPersonalLink(tx, job.userId);
+    return l?.id === started.linkId && l.writer
+      ? { organizationId: l.organizationId, linkId: l.id, writer: l.writer, epoch: l.epoch }
+      : null;
+  });
+  const slot = lease ? await ports.transport.prepare(lease, started.id).catch(() => null) : null;
+  if (!lease || !slot) return finish("refused", "unavailable");
+  // No network I/O inside the permit transaction.
+  const permit = await core.db.withTenant(owner, (tx) => issuePermit(d, tx, started.id, attemptId, lease));
+  if (!permit) return finish("refused", "blocked");
+  let outcome: Outcome;
+  try {
+    outcome = Date.now() < permit.expiresAt ? await slot.submit(permit) : "refused";
+  } catch {
+    outcome = "unknown";
+  }
+  return finish(outcome);
+}
+
+/** Re-checks the attempt and every live condition, opens the sealed chat address and builds the one-use permit. */
+async function issuePermit(
+  d: Deps,
+  tx: Tx,
+  draftId: string,
+  attemptId: string,
+  lease: Lease,
+): Promise<PersonalPermit | null> {
+  const { core } = d;
+  const draft = await draftOf(tx, draftId, true);
+  if (!draft?.body || draft.state !== "attempting" || draft.attemptId !== attemptId) return null;
+  if (await sendBlock(d, tx, draft)) return null;
+  const l = await loadPersonalLink(tx, draft.ownerUserId, true);
+  if (!l || l.id !== lease.linkId || l.writer !== lease.writer || l.epoch !== lease.epoch) return null;
+  const [chat] = await tx
+    .select({ handle: messagingPersonalChats.handle, addressId: messagingPersonalChats.addressId })
+    .from(messagingPersonalChats)
+    .where(eq(messagingPersonalChats.id, draft.chatId));
+  if (!chat?.addressId) return null;
+  // The same binding as the ingest's seal (personal-ingest.ts addressBinding).
+  const peer = await openRecord(
+    tx,
+    core,
+    {
+      organizationId: l.organizationId,
+      linkId: l.id,
+      provider: l.provider,
+      generation: 0,
+      kind: "address",
+      handle: chat.handle,
+    },
+    chat.addressId,
+  ).catch(() => null);
+  if (!peer) return null;
+  const expiresAt = Math.min(Date.now() + 3000, Date.parse(l.leaseUntil ?? ""));
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+  const providerId = opaque(core, "outbound-id", l.id, draft.chatId, draft.id).slice(0, 32).toUpperCase();
+  await tx
+    .update(messagingPersonalDrafts)
+    .set({ providerId, updatedAt: sql`now()` })
+    .where(eq(messagingPersonalDrafts.id, draft.id));
+  return {
+    outboxId: draft.id,
+    attemptId,
+    linkId: l.id,
+    epoch: l.epoch,
+    expiresAt,
+    digest: draft.digest,
+    peer,
+    providerId,
+    text: draft.body,
+  } as PersonalPermit;
+}
+
+/** Records the one outcome of an attempt (only the attempt that moved the draft), erasing the text, audited by id. */
+async function recordOutcome(
+  d: Deps,
+  owner: { organizationId: string; userId: string },
+  draft: DraftRow,
+  attemptId: string,
+  outcome: Outcome,
+  reason?: string,
+) {
+  const { core } = d;
+  await core.db.withTenant(owner, async (tx) => {
+    const [done] = await tx
+      .update(messagingPersonalDrafts)
+      .set({ state: outcome, body: null, updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(messagingPersonalDrafts.id, draft.id),
+          eq(messagingPersonalDrafts.state, "attempting"),
+          eq(messagingPersonalDrafts.attemptId, attemptId),
+        ),
+      )
+      .returning({ id: messagingPersonalDrafts.id });
+    if (!done) return;
+    const approval = await latestRequest(tx, draft.id);
+    await core.audit.record(tx, {
+      action: "messaging.personal_sent",
+      resourceType: RESOURCE,
+      resourceId: draft.id,
+      actorKind: "user",
+      actorId: owner.userId,
+      agentId: draft.agentId,
+      userId: owner.userId,
+      result: outcome === "submitted" ? "success" : outcome === "unknown" ? "error" : "denied",
+      metadata: {
+        draftId: draft.id,
+        approvalId: approval?.id ?? null,
+        attemptId,
+        outcome,
+        ...(reason ? { reason } : {}),
+      },
+    });
+  });
 }

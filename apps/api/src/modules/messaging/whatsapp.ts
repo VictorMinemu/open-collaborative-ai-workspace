@@ -12,6 +12,7 @@ import { readKeys, writeKeys } from "./key-store";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
 import { requireRetention } from "./link-lifecycle";
 import { historyDone, ingestChats, ingestPersonal, loadPersonalScope } from "./personal-ingest";
+import type { PersonalTransport } from "./personal-send";
 import { personalLinkAllowed } from "./personal-state";
 import { PersonalWindows, type WindowOptions } from "./personal-window";
 import type { PairingFrames } from "./qr";
@@ -67,6 +68,41 @@ export function whatsappTransport(find: (id: string) => Session | undefined): Tr
           if (result.kind !== "result") return { kind: "unknown" };
           if (result.outcome === "submitted") return { kind: "submitted", providerId: permit.providerId };
           return { kind: result.outcome };
+        },
+      };
+    },
+  };
+}
+/**
+ * Phase 34-16: the same one-use prepare → submit as `whatsappTransport`, for one approved message of a member's own
+ * WhatsApp (`personal_send`, groups included). Only a verified personal session gets a slot; the slot submits once,
+ * only its own draft, only before the permit expires.
+ */
+export function personalTransport(find: (id: string) => Session | undefined): PersonalTransport {
+  return {
+    async prepare(lease, draftId) {
+      const session = find(lease.linkId);
+      if (!session || !same(lease, session.lease) || !session.port.wire.live()) return null;
+      const { wire } = session.port;
+      const prepared = await wire.request({ kind: "prepare", outboxId: draftId }, 6000).catch(() => null);
+      if (prepared?.kind !== "prepared" || !prepared.ticket) return null;
+      const ticket = prepared.ticket;
+      let used = false;
+      return {
+        async submit(permit) {
+          if (
+            used ||
+            !wire.live() ||
+            find(lease.linkId)?.port.wire !== wire ||
+            permit.outboxId !== draftId ||
+            Date.now() >= permit.expiresAt
+          )
+            return "refused";
+          used = true;
+          const result = await wire
+            .request({ kind: "personal_send", permit, ticket }, 12000)
+            .catch(() => null);
+          return result?.kind === "result" ? result.outcome : "unknown";
         },
       };
     },
@@ -390,6 +426,10 @@ export function createWhatsAppController(
     transport: whatsappTransport((id) => {
       const s = sessions.get(id);
       return s?.partial ? undefined : s;
+    }),
+    personalTransport: personalTransport((id) => {
+      const s = sessions.get(id);
+      return s?.personal && s.verified && s.ready && !s.partial ? s : undefined;
     }),
     async close() {
       closing = true;

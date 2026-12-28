@@ -17,7 +17,12 @@ import { registerHandoff } from "./handoff";
 import { registerInboxRoutes } from "./inbox";
 import { type Connections, registerLinkLifecycle } from "./link-lifecycle";
 import { registerPersonalRoutes } from "./personal-routes";
-import { createPersonalSend, registerPersonalSend } from "./personal-send";
+import {
+  createPersonalSend,
+  PERSONAL_SEND_JOB,
+  registerPersonalSend,
+  runPersonalSend,
+} from "./personal-send";
 import { registerPersonalSettings } from "./personal-settings";
 import { PERSONAL_SYNC_JOB } from "./personal-state";
 import { registerProfileRoutes } from "./profiles";
@@ -116,6 +121,15 @@ export function createMessagingModule(
         },
         { localConcurrency: 4 },
       );
+      // Phase 34-16: one attempt per approved draft (no retries; a duplicate finds it past queued and sends nothing).
+      if (approvals)
+        core.jobs.work(PERSONAL_SEND_JOB, (data) =>
+          runPersonalSend(
+            d,
+            { ready: connections.ready, transport: whatsapp?.personalTransport ?? null },
+            data,
+          ),
+        );
       core.jobs.work("messaging.deliver", (data) =>
         deliverOutbox(core, data, (provider) =>
           provider === "telegram" ? telegram.transport : (whatsapp?.transport ?? null),
