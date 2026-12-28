@@ -16,6 +16,7 @@
     "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
     "test": "vitest run",
     "test:unit": "vitest run --project unit --project unit-isolated",
+    "test:clean": "node scripts/test-containers.mjs",
     "test:integration": "vitest run --project integration",
     "guard": "node scripts/guard/run.mjs",
     "verify": "node scripts/verify.mjs",

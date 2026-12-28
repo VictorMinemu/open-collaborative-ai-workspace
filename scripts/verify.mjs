@@ -3,25 +3,33 @@
 //   1. lint (seconds)   2. guard and typecheck at the same time, both reported   3. tests (fail-closed cache)
 //   node scripts/verify.mjs --no-cache                 # run every check and every test without reusing cached passes
 //   node scripts/verify.mjs --changed [ref]            # only the tests that reach a file changed since `ref`
-//                                                      # (default: uncommitted changes). For iterating; never a full verify.
+//                                                      # (default: uncommitted changes) and have not passed yet. For
+//                                                      # iterating; never a full verify.
 //   node scripts/verify.mjs --warm [N] [--project P]   # fill up to N uncached test files into the cache in one bounded batch
-// Runs at a lower priority, so a long run never slows the person's other apps.
-import { spawn } from "node:child_process";
+// Made for several agents in several worktrees of one machine: they share what already passed (`shared-cache.mjs`),
+// long test runs take turns (`verify-queue.mjs`), passes are kept every two minutes, and containers of killed runs are
+// removed (`test-containers.mjs`). Runs at a lower priority, so it never slows the person's other apps.
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { setPriority, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { acquireLock } from "./gate/lib.mjs";
+import { reapQuietly } from "./test-containers.mjs";
 import {
+  computeTestFingerprints,
   loadVerifyCacheState,
   planCachedTests,
-  recordPassedFromVitestReport,
+  readVitestReport,
+  recordResults,
   saveVerifyCache,
   verifyCacheDir,
 } from "./verify-cache.mjs";
+import { laneBusy, laneFor, takeTurn } from "./verify-queue.mjs";
 
 const MAX_TEST_ARG_BYTES = 250_000;
+const KEEP_PASSES_EVERY_MS = 120_000;
 const USAGE =
   "usage: verify.mjs [--no-cache] [--changed [ref]] [--warm [limit] [--project unit|web|integration]]";
 
@@ -76,17 +84,13 @@ export function stages(args = []) {
     return [[{ name: "test", command: ["pnpm", "test"], cached: true, noCache: false, warmLimit, project }]];
   }
   const guardArgs = noCache ? ["pnpm", "guard", "--no-cache"] : ["pnpm", "guard"];
-  // --passWithNoTests: a change no test reaches (a document) is not a failure of the quick run.
-  const testCommand = changed
-    ? ["pnpm", "test", "--changed", ...(ref ? [ref] : []), "--passWithNoTests"]
-    : ["pnpm", "test"];
   return [
     [{ name: "lint", command: ["pnpm", "lint"] }],
     [
       { name: "guard", command: guardArgs },
       { name: "typecheck", command: ["pnpm", "typecheck"] },
     ],
-    [{ name: "test", command: testCommand, cached: !changed, noCache }],
+    [{ name: "test", command: ["pnpm", "test"], cached: true, noCache, changed, ref }],
   ];
 }
 
@@ -125,7 +129,7 @@ function matchesBaseProject(projectName, base) {
 async function withResultsLock(root, write) {
   const dir = verifyCacheDir(root);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const release = await acquireLock(join(dir, "results.lock"), { pollMs: 25, timeoutMs: 5000 });
+  const release = await acquireLock(join(dir, "results.lock"), { pollMs: 25, timeoutMs: 30_000 });
   try {
     return write();
   } finally {
@@ -143,63 +147,139 @@ export async function planTestBatch(root, options) {
   return planCachedTests(root, options);
 }
 
+/** The files a run has to execute, given what is cached (`plan`) and what the step asks for. */
+export function selectTests(plan, { affected, warmLimit, project }) {
+  if (affected)
+    return [...affected].filter((file) => plan.toRun.includes(file) || !plan.entries.has(file)).sort();
+  if (!warmLimit) return plan.toRun;
+  // Only warm cacheable files (never waste a batch slot on uncacheable files), fast suites first.
+  const late = (file) => (plan.entries.get(file)?.project === "integration" ? 1 : 0);
+  return plan.toRun
+    .filter((file) => {
+      const info = plan.entries.get(file);
+      return info?.key && matchesBaseProject(info.project, project);
+    })
+    .sort((a, b) => late(a) - late(b) || (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, warmLimit);
+}
+
+/** The test files that reach a file changed since `ref` (or uncommitted), as Vitest resolves them; null if it fails. */
+async function affectedTests(root, ref) {
+  const out = join(tmpdir(), `ocw-verify-changed-${process.pid}-${Date.now()}.json`);
+  const args = ["exec", "vitest", "list", "--filesOnly", `--json=${out}`, "--changed", ...(ref ? [ref] : [])];
+  try {
+    const ok = await new Promise((resolve) => {
+      const child = spawn("pnpm", args, {
+        cwd: root,
+        stdio: ["ignore", "ignore", "inherit"],
+        env: { ...process.env, OCW_VITEST_SPLIT: "1" },
+      });
+      child.on("error", () => resolve(false));
+      child.on("close", (code) => resolve(code === 0));
+    });
+    if (!ok) return null;
+    return new Set(
+      JSON.parse(readFileSync(out, "utf8")).map((t) => relative(root, t.file).replaceAll("\\", "/")),
+    );
+  } catch {
+    return null;
+  } finally {
+    rmSync(out, { force: true });
+  }
+}
+
+/** What `pass-log.mjs` has written so far; a line still being written is left for the next read. */
+export function readPassLog(file) {
+  let lines = [];
+  try {
+    lines = readFileSync(file, "utf8").split("\n").slice(0, -1);
+  } catch {}
+  const entries = lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+  return {
+    results: entries.filter((e) => e.name),
+    servers: new Set(entries.flatMap((e) => e.servers ?? [])),
+  };
+}
+
 /** Runs the test stage with fail-closed per-file pass caching (or full uncached run with `--no-cache`). */
 export async function runCachedTestStep(step, { root = process.cwd(), live = true } = {}) {
   const started = Date.now();
-  const plan = await planTestBatch(root, { noCache: Boolean(step.noCache) });
-  const total = plan.entries.size;
-  const reusedCount = plan.reused.length;
-
-  let selected = plan.toRun;
-  let warmBatch = false;
-  if (step.warmLimit) {
-    warmBatch = true;
-    // Only warm cacheable files (never waste a batch slot on uncacheable files).
-    const candidates = plan.toRun.filter((f) => {
-      const info = plan.entries.get(f);
-      return info?.key && matchesBaseProject(info.project, step.project);
-    });
-    // Order unit/web ahead of integration so fast suites fill first.
-    candidates.sort((a, b) => {
-      const pa = plan.entries.get(a)?.project === "integration" ? 1 : 0;
-      const pb = plan.entries.get(b)?.project === "integration" ? 1 : 0;
-      return pa - pb || (a < b ? -1 : a > b ? 1 : 0);
-    });
-    selected = candidates.slice(0, step.warmLimit);
+  const seconds = () => ((Date.now() - started) / 1000).toFixed(1);
+  let affected;
+  if (step.changed) {
+    affected = await affectedTests(root, step.ref);
+    if (!affected) {
+      console.log(`verify ${step.name}: failed, Vitest could not list the changed tests (${seconds()} s)`);
+      return false;
+    }
   }
+  const planRun = async () => {
+    const plan = await planTestBatch(root, { noCache: Boolean(step.noCache) });
+    return { plan, selected: selectTests(plan, { ...step, affected }) };
+  };
+  const nothingToRun = ({ plan }) => {
+    const reused = affected ? affected.size : plan.reused.length;
+    console.log(`verify ${step.name}: ok (0 ran, ${reused} reused) (${seconds()} s)`);
+    return true;
+  };
 
+  let run = await planRun();
+  if (run.selected.length === 0) return nothingToRun(run);
+  const lane = laneFor(run.selected.length);
+  const askedAt = Date.now();
+  const endTurn = await takeTurn(lane);
+  try {
+    // Whoever was ahead may have passed these very files.
+    if (Date.now() - askedAt > 1000) run = await planRun();
+    if (run.selected.length === 0) return nothingToRun(run);
+    reapQuietly();
+    return await runSelected(step, run, { root, live, started, affected, lane });
+  } finally {
+    endTurn();
+  }
+}
+
+async function runSelected(step, { plan, selected }, { root, live, started, affected, lane }) {
+  const total = affected ? affected.size : plan.entries.size;
+  const reusedCount = affected ? total - selected.length : plan.reused.length;
   const ranCount = selected.length;
-  const summary = warmBatch
+  const summary = step.warmLimit
     ? `(${ranCount} warmed, ${reusedCount} already cached)`
     : `(${ranCount} ran, ${reusedCount} reused)`;
 
-  if (ranCount === 0) {
-    console.log(`verify ${step.name}: ok ${summary} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
-    return true;
-  }
-
-  const uncacheableCount = plan.uncacheable.length;
-  const dirtyCacheable = plan.toRun.length - uncacheableCount;
+  const uncacheableCount = selected.filter((file) => !plan.entries.get(file)?.key).length;
   const whyParts = [...plan.reasons];
-  if (whyParts.length === 0 && dirtyCacheable > 0) {
-    whyParts.push(`${dirtyCacheable} changed/uncached`);
+  if (whyParts.length === 0 && ranCount > uncacheableCount) {
+    whyParts.push(`${ranCount - uncacheableCount} changed/uncached`);
   }
   const whySuffix = whyParts.length > 0 ? ` — ${whyParts.join("; ")}` : "";
   console.log(
     `verify ${step.name}: running ${ranCount}/${total} files (${reusedCount} reused${uncacheableCount ? `, ${uncacheableCount} uncacheable` : ""})${whySuffix}`,
   );
 
-  const reportPath = join(tmpdir(), `ocw-verify-report-${process.pid}-${Date.now()}.json`);
+  const reportPath = join(tmpdir(), `ocw-verify-report-${process.pid}-${started}.json`);
+  const passLog = join(tmpdir(), `ocw-verify-passes-${process.pid}-${started}.jsonl`);
   const argBytes = selected.reduce((sum, p) => sum + p.length + 1, 0);
-  const narrow = (warmBatch || reusedCount > 0) && argBytes <= MAX_TEST_ARG_BYTES;
+  const partial = Boolean(affected || step.warmLimit);
+  if (partial && argBytes > MAX_TEST_ARG_BYTES) throw new Error("too many test files for one command line");
+  const narrow = (partial || reusedCount > 0) && argBytes <= MAX_TEST_ARG_BYTES;
   const projectArgs = [];
-  const childEnv = { ...process.env, OCW_VITEST_SPLIT: "1" };
+  const childEnv = { ...process.env, OCW_VITEST_SPLIT: "1", OCW_VERIFY_PASS_LOG: passLog };
   if (narrow) {
     const projects = [...new Set(selected.map((f) => plan.entries.get(f)?.project).filter(Boolean))];
-    for (const p of projects) projectArgs.push("--project", p);
+    // A file the plan does not know could be in any project: do not narrow them then.
+    if (selected.every((f) => plan.entries.has(f)))
+      for (const p of projects) projectArgs.push("--project", p);
     const intDirty = selected.filter((f) => plan.entries.get(f)?.project === "integration").length;
     if (intDirty > 0 && !childEnv.OCW_INTEGRATION_WORKERS) {
-      const cap = warmBatch ? 6 : 8;
+      // Beside a long run, a short one takes half the workers.
+      const cap = lane === "short" && laneBusy("long") ? 4 : step.warmLimit ? 6 : 8;
       childEnv.OCW_INTEGRATION_WORKERS = String(Math.min(cap, Math.max(1, intDirty)));
     }
   }
@@ -210,26 +290,45 @@ export async function runCachedTestStep(step, { root = process.cwd(), live = tru
     "run",
     "--reporter=default",
     "--reporter=json",
-    `--outputFile=${reportPath}`,
+    "--reporter=./scripts/vitest/pass-log.mjs",
+    `--outputFile.json=${reportPath}`,
     ...projectArgs,
     ...(narrow ? selected : []),
   ];
 
+  // A file edited during the run is not stored: the test may have read either version.
+  const keep = async (results, forced = false) => {
+    if (results.length === 0 && !forced) return;
+    const current = computeTestFingerprints(root, undefined, plan.meta.envSalt).entries;
+    await withResultsLock(root, () =>
+      recordResults(root, results, plan.entries, plan.meta, { forced, current }),
+    );
+  };
+  let kept = 0;
+  let keeping = Promise.resolve();
+  const timer = setInterval(() => {
+    const results = readPassLog(passLog).results;
+    if (results.length === kept) return;
+    const fresh = results.slice(kept);
+    kept = results.length;
+    keeping = keeping.then(() => keep(fresh)).catch(() => {}); // the end of the run stores them all again
+  }, KEEP_PASSES_EVERY_MS);
+  timer.unref();
+
   const actualSummary = narrow ? summary : `(${total} ran, 0 reused)`;
   try {
     const ok = await runCommandStep({ name: step.name, command, env: childEnv }, live, actualSummary);
-    await withResultsLock(root, () => {
-      recordPassedFromVitestReport(
-        root,
-        reportPath,
-        plan.entries,
-        step.noCache ? null : plan.cached,
-        plan.meta,
-      );
-    });
+    clearInterval(timer);
+    await keeping;
+    const report = readVitestReport(reportPath);
+    // No report: the run was cut short. What it had finished still counts.
+    await keep(report ?? readPassLog(passLog).results, Boolean(step.noCache && report));
     return ok;
   } finally {
+    clearInterval(timer);
+    reapQuietly(readPassLog(passLog).servers);
     rmSync(reportPath, { force: true });
+    rmSync(passLog, { force: true });
   }
 }
 
@@ -247,11 +346,36 @@ export async function verify(plan, opts = {}) {
   return true;
 }
 
+/** Signals every process this one started, at any depth (pnpm does not pass signals on to Vitest's workers). */
+function signalDescendants(signal) {
+  const res = spawnSync("ps", ["-Ao", "pid=,ppid="], { encoding: "utf8" });
+  const pairs = (res.stdout ?? "").split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const found = [process.pid];
+  for (const parent of found)
+    for (const [pid, ppid] of pairs) if (ppid === parent && pid !== res.pid) found.push(pid);
+  for (const pid of found.slice(1)) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // It ended by itself.
+    }
+  }
+  return found.length - 1;
+}
+
+/** A stopped verify takes its tests with it, then ends as usual: keep the passes, clean up, give up the turn. */
+function stopCleanly(signal) {
+  console.log(`verify: ${signal}, stopping`);
+  if (signalDescendants("SIGTERM") === 0) process.exit(1);
+  setTimeout(() => signalDescendants("SIGKILL"), 10_000).unref();
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     setPriority(10);
   } catch {
     // Not allowed here: the same checks at normal priority.
   }
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, stopCleanly);
   process.exitCode = (await verify(stages(process.argv.slice(2)))) ? 0 : 1;
 }
