@@ -80,6 +80,7 @@ type RenderInput = {
   case?: AgentEmptyCase;
   status?: HeroStatus;
   start?: (say: Say) => void;
+  refused?: boolean;
   collapsed?: boolean;
   hasRequest?: boolean;
   onLater?: () => void;
@@ -97,6 +98,7 @@ function render(input: RenderInput = {}) {
         case: input.case ?? "create",
         status: input.status ?? "idle",
         start: input.start ?? vi.fn(),
+        ...(input.refused ? { refused: true } : {}),
       }}
       collapsed={input.collapsed ?? false}
       hasRequest={input.hasRequest ?? false}
@@ -326,6 +328,21 @@ describe("OnboardingPanel: cap, denied and off", () => {
       }
     });
   }
+
+  it("WR-07: after a refused create, the sentence is announced and the heading takes the focus", () => {
+    for (const which of ["cap", "denied"] as const) {
+      const html = render({ case: which, refused: true });
+      const alert = html.slice(html.lastIndexOf("<p", html.indexOf('role="alert"')));
+      expect(textOf(alert.slice(0, alert.indexOf("</p>")))).toBe(SENTENCES[which][1]);
+      // The heading can take the focus the unmounted button had (moved there in an effect).
+      expect(tagWith(html, "<h2")).toContain('tabindex="-1"');
+      expect(tagWith(html, "<h2")).toContain('data-testid="onboarding-heading"');
+    }
+    // Known on load (not a refused press): no alert, and the heading is not focusable.
+    const quiet = render({ case: "cap" });
+    expect(quiet).not.toContain('role="alert"');
+    expect(tagWith(quiet, "<h2")).not.toContain("tabindex");
+  });
 
   it("never carries the old no-agent sentences", () => {
     const all = [

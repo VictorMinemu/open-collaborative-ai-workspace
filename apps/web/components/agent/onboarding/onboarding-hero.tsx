@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
 import type { AgentEmptyCase } from "@/components/agent/model";
 import type { Say } from "@/components/agent/today/language";
 import { Button } from "@/components/ui/button";
@@ -17,8 +17,17 @@ import { Spinner } from "@/components/ui/spinner";
 /** Where the create stands: idle, the call in flight, a refused-for-now failure, or no network. */
 export type HeroStatus = "idle" | "creating" | "failed" | "offline";
 
-/** AgentHome → Today (plan 07): the case, the create's status and the one `start`, which speaks the person's language. */
-export type NoAgent = { case: AgentEmptyCase; status: HeroStatus; start: (say: Say) => void };
+/**
+ * AgentHome → Today (plan 07): the case, the create's status and the one `start`, which speaks the person's language.
+ * `refused`: the case comes from a create the API just refused (WR-07), so the sentence is announced and the heading
+ * takes the focus the unmounted button had.
+ */
+export type NoAgent = {
+  case: AgentEmptyCase;
+  status: HeroStatus;
+  start: (say: Say) => void;
+  refused?: boolean;
+};
 
 /** The 44 px static mark that stands where the agent avatar sits once an agent exists. Decorative, never animated. */
 export function FogOrb() {
@@ -109,6 +118,12 @@ export function OnboardingPanel({
   children,
 }: OnboardingPanelProps) {
   const which = noAgent.case;
+  const refused = which !== "create" && !!noAgent.refused;
+  const heading = useRef<HTMLHeadingElement>(null);
+  // WR-07: the pressed button unmounts when the create is refused; the focus lands on the heading, not on <body>.
+  useEffect(() => {
+    if (refused) heading.current?.focus();
+  }, [refused]);
   const name = first.trim();
   const creating = noAgent.status === "creating";
   const start = () => noAgent.start(say);
@@ -161,7 +176,12 @@ export function OnboardingPanel({
           <div className="flex min-w-0 flex-col items-start gap-4">
             {which !== "off" && !compact && <FogOrb />}
             <div className="min-w-0 space-y-3">
-              <h2 className={GREETING}>
+              <h2
+                ref={heading}
+                data-testid="onboarding-heading"
+                {...(refused ? { tabIndex: -1 } : {})}
+                className={`${GREETING} outline-none`}
+              >
                 {name ? say(`Hola, ${name}`, `Hello, ${name}`) : say("Hola", "Hello")}
               </h2>
               {compact ? null : which === "create" ? (
@@ -180,7 +200,10 @@ export function OnboardingPanel({
                   </p>
                 </div>
               ) : (
-                <p className="max-w-prose text-base leading-relaxed text-muted-foreground">
+                <p
+                  {...(refused ? { role: "alert" } : {})}
+                  className="max-w-prose text-base leading-relaxed text-muted-foreground"
+                >
                   {blockedSentence(say, which)}
                 </p>
               )}
