@@ -223,6 +223,58 @@ describe("the fog block's motion contract (UI-SPEC § 2.3, § 2.4)", () => {
   });
 });
 
+/** [ids, classes + attributes + pseudo-classes, types] of one selector (no commas); the block uses no type names. */
+function specificity(selector: string): [number, number, number] {
+  const ids = selector.match(/#[\w-]+/g)?.length ?? 0;
+  const classes =
+    (selector.match(/\.[\w-]+/g)?.length ?? 0) +
+    (selector.match(/\[[^\]]*\]/g)?.length ?? 0) +
+    (selector.match(/(?<!:):[\w-]+/g)?.length ?? 0);
+  return [ids, classes, 0];
+}
+const atLeast = (a: [number, number, number], b: [number, number, number]) =>
+  a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] >= b[2];
+const selectorsOf = (node: CssNode) => (node.kind === "rule" ? splitTop(node.selector, ",") : []);
+
+describe("the cloud rules stay inside the fog (IN-05)", () => {
+  const nodes = parse(fogBlock());
+
+  it("scopes every [data-cloud] selector under the .ocw-fog box, never a global attribute rule", () => {
+    const cloud = [...walk(nodes)].flatMap(selectorsOf).filter((s) => s.includes("[data-cloud"));
+    expect(cloud.length).toBeGreaterThanOrEqual(10);
+    expect(cloud.filter((s) => !/^\.ocw-fog(\[[^\]]*\])*\s/.test(s))).toEqual([]);
+    // Nothing outside the marked block names a cloud.
+    const outside =
+      css.slice(0, css.indexOf("/* ocw-fog:start */")) + css.slice(css.indexOf("/* ocw-fog:end */"));
+    expect(outside.replace(/\/\*[\s\S]*?\*\//g, "")).not.toContain("[data-cloud");
+  });
+
+  it("keeps the reduced-motion stop at least as specific as every cloud animation, so it still wins", () => {
+    const reduced = nodes.find(
+      (n) => n.kind === "at" && n.prelude === "@media (prefers-reduced-motion: reduce)",
+    );
+    if (reduced?.kind !== "at") throw new Error("no reduced-motion block");
+    const stops = reduced.children
+      .filter((n) => n.kind === "rule" && n.decls.some((d) => d.prop === "animation" && d.value === "none"))
+      .flatMap(selectorsOf)
+      .filter((s) => /(\.ocw-fog__layer|\[data-cloud[^\]]*\])$/.test(s));
+    expect(stops.length).toBeGreaterThan(0);
+    const animated = nodes
+      .filter(
+        (n) =>
+          n.kind === "rule" &&
+          n.decls.some((d) => d.prop === "animation" && CLOUD_KEYFRAMES.some((k) => d.value.includes(k))),
+      )
+      .flatMap(selectorsOf);
+    expect(animated.length).toBe(4);
+    for (const s of animated)
+      expect(
+        stops.some((stop) => atLeast(specificity(stop), specificity(s))),
+        `${s} vs ${stops.join(", ")}`,
+      ).toBe(true);
+  });
+});
+
 describe("the checker itself (controls, so the proof cannot pass vacuously)", () => {
   it("reports a keyframe that animates a layout property", () => {
     expect(violations("@keyframes ocw-fog-x { to { left: 10%; } }")).toEqual([

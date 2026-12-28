@@ -353,7 +353,6 @@
 }
 
 /* ocw-fog:start */
-/* Phase 33 D-01, UI-SPEC § 2. */
 .ocw-fog {
   position: absolute;
   inset: 0;
@@ -374,28 +373,28 @@
     transparent
   );
 }
-[data-cloud="indigo"] {
+.ocw-fog [data-cloud="indigo"] {
   --c: var(--fog-indigo);
   top: -20%;
   left: -15%;
   width: max(60%, 28rem);
   animation: ocw-fog-a 32s ease-in-out -8s infinite alternate;
 }
-[data-cloud="violet"] {
+.ocw-fog [data-cloud="violet"] {
   --c: var(--fog-violet);
   top: -10%;
   right: -20%;
   width: max(55%, 26rem);
   animation: ocw-fog-b 38s ease-in-out -15s infinite alternate;
 }
-[data-cloud="blue"] {
+.ocw-fog [data-cloud="blue"] {
   --c: var(--fog-blue);
   bottom: -25%;
   left: 5%;
   width: max(55%, 26rem);
   animation: ocw-fog-c 26s ease-in-out -4s infinite alternate;
 }
-[data-cloud="warm"] {
+.ocw-fog [data-cloud="warm"] {
   --c: var(--fog-warm);
   bottom: -15%;
   right: -10%;
@@ -493,7 +492,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ocw-fog,
-  .ocw-fog__layer {
+  .ocw-fog [data-cloud] {
     animation: none;
   }
 }
