@@ -1,10 +1,13 @@
 import {
   BUILTIN_TOOLS,
   capabilityKindOf,
+  WHATSAPP_DRAFT_FLAGS,
   WHATSAPP_LIMITS,
   WHATSAPP_READ_FLAGS,
   WHATSAPP_SENTENCES,
   type WhatsAppChatView,
+  WhatsAppDraftRequest,
+  WhatsAppDraftResponse,
   type WhatsAppMessageView,
   WhatsAppReadRequest,
   WhatsAppReadResponse,
@@ -18,9 +21,11 @@ import {
   conversationMembers,
   conversations,
   messagingPersonal,
+  messagingPersonalChats,
+  messagingPersonalMessages,
   type Tx,
 } from "@ocw/db";
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { notFound } from "../../lib/errors";
 import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
@@ -35,6 +40,7 @@ import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messag
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+import { lockWhatsAppCards, openWhatsAppCard, postWhatsAppCard, updateWhatsAppCard } from "./whatsapp-card";
 
 /**
  * Phase 34 (D-03, PWA-06): `POST /agent-channel/v1/whatsapp/read` (and, below, `/whatsapp/draft`). Shaped like
@@ -46,11 +52,14 @@ import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, live
  */
 
 const READ = BUILTIN_TOOLS.whatsappRead;
+const DRAFT = BUILTIN_TOOLS.whatsappDraft;
 /** Room for the answer's envelope (action, flags, sizes) inside the 32 KiB limit. */
 const ENVELOPE_BYTES = 2_048;
 const ANSWER_BUDGET = WHATSAPP_LIMITS.answerBytes - ENVELOPE_BYTES;
 /** A link last synced longer ago than this gets a sync window requested on a read. */
 const STALE_MS = 2 * 60_000;
+/** Link states of a link that works: offering it again answers `already_linked`. */
+const WORKING = new Set<string>(["syncing", "connected", "paused"]);
 /** Link states whose synced rows can be read (`attention` keeps what was synced until it is fixed or disconnected). */
 const READABLE = new Set<string>(["syncing", "connected", "paused", "attention"]);
 
@@ -333,6 +342,160 @@ async function read(
   return { ok: true, action: p.action, ...answer, bytes, untrusted: true };
 }
 
+const POSTED_SENTENCE = "The WhatsApp card is in this chat for your owner to decide. Nothing was sent.";
+
+/** Whether `chatRef` is a chat of the link the agent may read now (scope `all`, or `chosen` and chosen). */
+async function allowedChat(tx: Tx, linkId: string, chatRef: string) {
+  const [row] = await tx
+    .select({ id: messagingPersonalChats.id })
+    .from(messagingPersonalChats)
+    .innerJoin(
+      messagingPersonal,
+      and(
+        eq(messagingPersonal.linkId, messagingPersonalChats.linkId),
+        eq(messagingPersonal.ownerUserId, messagingPersonalChats.ownerUserId),
+      ),
+    )
+    .where(
+      and(
+        eq(messagingPersonalChats.linkId, linkId),
+        eq(messagingPersonalChats.id, chatRef),
+        or(
+          eq(messagingPersonal.scope, "all"),
+          and(eq(messagingPersonal.scope, "chosen"), eq(messagingPersonalChats.allowed, true)),
+        ),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}
+
+/** A visible message of that chat (the quoted message of a reply). */
+async function visibleMessageOf(tx: Tx, linkId: string, chatRef: string, messageRef: string) {
+  const [row] = await tx
+    .select({ id: messagingPersonalMessages.id })
+    .from(messagingPersonalMessages)
+    .where(
+      and(
+        eq(messagingPersonalMessages.linkId, linkId),
+        eq(messagingPersonalMessages.chatId, chatRef),
+        eq(messagingPersonalMessages.id, messageRef),
+        gt(messagingPersonalMessages.expiresAt, sql`now()`),
+        isNull(messagingPersonalMessages.revokedAt),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}
+
+async function draftCall(
+  tx: Tx,
+  d: Deps,
+  cell: CellPrincipal,
+  p: WhatsAppDraftRequest,
+): Promise<WhatsAppDraftResponse | null> {
+  const { core } = d;
+  const turn = await lockedTurn(tx, core, cell, p, DRAFT);
+  if (!turn) return null;
+  const claim = (reason: WhatsAppRefusal | null) =>
+    claimToolCall(tx, core, {
+      cell,
+      turn,
+      tool: DRAFT,
+      flags: WHATSAPP_DRAFT_FLAGS,
+      web: false,
+      sourceKind: "builtin",
+      sourceId: null,
+      target: null,
+      reason,
+      metadata: { action: p.action },
+      // D-03: drafting follows a read, so a tainted turn may still draft (the owner sees every word; nothing is sent),
+      // exactly like `ocw_profile_propose`.
+      ...(turn.tainted ? { outsideContent: true } : {}),
+    });
+  const refuse = async (code: WhatsAppRefusal) => {
+    await claim(code);
+    return refusal(code);
+  };
+  if (!turn.tools.includes(DRAFT)) return refuse("not_owner_turn");
+  const state = await whatsappTurnState(tx, d, turn);
+  if (!state.ok) return refuse(state.code);
+  const { offer, link } = state;
+  const readable = !!link && READABLE.has(link.status);
+  if (p.action === "offer_link") {
+    if (!offer.draftActions.includes("offer_link")) return refuse("not_owner_turn");
+    if (link && WORKING.has(link.status)) return refuse("already_linked");
+  } else {
+    if (!readable) return refuse("not_linked");
+    if (!offer.draftActions.includes(p.action)) return refuse("not_owner_turn");
+  }
+  if (!link && p.action !== "offer_link") return refuse("not_linked");
+
+  if (p.action === "reply") {
+    if (!link || !(await allowedChat(tx, link.id, p.chatRef))) return refuse("chat_not_allowed");
+    if (p.replyTo && !(await visibleMessageOf(tx, link.id, p.chatRef, p.replyTo))) return refuse("expired");
+    const claimed = await claim(null);
+    if (!claimed.allowed) throw unknown();
+    await auditDraft(tx, core, cell, turn, { action: "reply", chats: 1, chars: [...p.text].length });
+    // Plan 34-16 adds the approval card for sending after approval on, here. Until then nothing is ever posted or sent:
+    // the agent shows the draft in chat and the owner sends it themselves.
+    return { ok: true, status: "draft_only", text: p.text, sentence: WHATSAPP_SENTENCES.send_disabled };
+  }
+
+  if (p.action === "propose_chats") {
+    if (!link) return refuse("not_linked");
+    const [owned] = await tx
+      .select({ n: count() })
+      .from(messagingPersonalChats)
+      .where(and(eq(messagingPersonalChats.linkId, link.id), inArray(messagingPersonalChats.id, p.chatRefs)));
+    if (Number(owned?.n ?? 0) !== p.chatRefs.length) return refuse("chat_not_allowed");
+    const claimed = await claim(null);
+    if (!claimed.allowed) throw unknown();
+    // Suggestions only: nothing becomes readable until the member saves their choice (plan 15).
+    await tx
+      .update(messagingPersonal)
+      .set({ suggested: p.chatRefs, updatedAt: sql`now()` })
+      .where(eq(messagingPersonal.linkId, link.id));
+    await lockWhatsAppCards(tx, turn.conversationId);
+    const open = await openWhatsAppCard(tx, turn.conversationId, turn.userId);
+    let messageId: string | null = open?.messageId ?? null;
+    if (open) await updateWhatsAppCard(tx, core, { messageId: open.messageId, state: "choosing" });
+    else messageId = await postWhatsAppCard(tx, core, turn, "choosing");
+    if (!messageId) throw unknown();
+    await auditDraft(tx, core, cell, turn, { action: "propose_chats", chats: p.chatRefs.length });
+    return { ok: true, status: "card_posted", messageId, sentence: POSTED_SENTENCE };
+  }
+
+  const claimed = await claim(null);
+  if (!claimed.allowed) throw unknown();
+  const messageId = await postWhatsAppCard(tx, core, turn, "offer");
+  if (!messageId) throw unknown();
+  await auditDraft(tx, core, cell, turn, { action: "offer_link", chats: 0 });
+  return { ok: true, status: "card_posted", messageId, sentence: POSTED_SENTENCE };
+}
+
+/** One `messaging.personal_draft` audit: the action and counts only, never the text or a chat. */
+async function auditDraft(
+  tx: Tx,
+  core: Core,
+  cell: CellPrincipal,
+  turn: AgentTurnRow,
+  m: { action: "reply" | "propose_chats" | "offer_link"; chats: number; chars?: number },
+) {
+  await core.audit.record(tx, {
+    ...cellAuditBase(cell),
+    action: "messaging.personal_draft",
+    actorKind: "agent",
+    actorId: turn.agentId,
+    agentId: turn.agentId,
+    userId: turn.userId,
+    resourceType: "agent_turn",
+    resourceId: turn.eventId,
+    result: "success",
+    metadata: { turnEventId: turn.eventId, ...m },
+  });
+}
+
 export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
   const { core } = d;
   app.post(
@@ -352,6 +515,28 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
       if (!userId) throw unknown();
       const result = await core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
         read(tx, d, cell, req.body),
+      );
+      if (!result) throw unknown();
+      return result;
+    },
+  );
+  app.post(
+    "/whatsapp/draft",
+    {
+      config: { authz: "cell" },
+      schema: {
+        tags: ["agent-channel"],
+        security: [{ cellToken: [] }],
+        body: WhatsAppDraftRequest,
+        response: { 200: WhatsAppDraftResponse },
+      },
+    },
+    async (req) => {
+      const cell = cellOf(req);
+      const userId = await turnHuman(core, cell, req.body, DRAFT);
+      if (!userId) throw unknown();
+      const result = await core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
+        draftCall(tx, d, cell, req.body),
       );
       if (!result) throw unknown();
       return result;

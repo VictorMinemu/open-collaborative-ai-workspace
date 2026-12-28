@@ -1,5 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { type AgentMentionEvent, BUILTIN_TOOLS, WHATSAPP_LIMITS, WhatsAppReadResponse } from "@ocw/contracts";
+import {
+  type AgentMentionEvent,
+  BUILTIN_TOOLS,
+  WHATSAPP_LIMITS,
+  WhatsAppDraftResponse,
+  WhatsAppReadResponse,
+} from "@ocw/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { ok, type Res } from "../../testing-sandbox";
@@ -345,5 +351,196 @@ describe("refusals", () => {
     expect(answer).toMatchObject({ ok: false });
     expect(JSON.stringify(answer)).not.toContain("canary");
     await s.done(theirs);
+  });
+});
+
+// ---------------------------------------------------------------- drafts and the whatsapp card (Task 3)
+
+const draftOf = (event: AgentMentionEvent, body: Record<string, unknown>) =>
+  s.cell("/whatsapp/draft", { eventId: event.eventId, agentId: event.agent.id, ...body });
+async function draft(event: AgentMentionEvent, body: Record<string, unknown>) {
+  return WhatsAppDraftResponse.parse(await ok(draftOf(event, body)));
+}
+async function cardRows(conversationId: string) {
+  return (
+    await s.su.query(
+      "select message_id, fields, status, platform_owned from app.message_cards where conversation_id = $1 and kind = 'whatsapp'",
+      [conversationId],
+    )
+  ).rows as Array<{ message_id: string; fields: unknown; status: string; platform_owned: boolean }>;
+}
+async function cardView(client: BotChatStack["sam"], conversationId: string, messageId: string) {
+  const page = await ok(client.request("GET", `${s.path(conversationId)}/messages`) as Promise<Res>);
+  const message = (page.messages as Array<{ id: string; card?: { whatsapp?: unknown; kind?: string } }>).find(
+    (m) => m.id === messageId,
+  );
+  return message?.card ?? null;
+}
+const ADDRESS = /\d{7,}|@(s\.whatsapp\.net|lid|g\.us)|data:image|qr/i;
+/** Serialized rows with their uuids taken out (a uuid may hold a long digit run). */
+const withoutIds = (v: unknown) =>
+  JSON.stringify(v).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<id>");
+
+describe("the whatsapp card and drafts", () => {
+  let alexDm = "";
+  it("offers the link once per chat to a member without a link, readable only by that member", async () => {
+    const personal = await ok(s.alex.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
+    alexDm = String(personal.dmId);
+    const message = await ok(
+      s.alex.request("POST", `${s.path(alexDm)}/messages`, { body: "Connect my WhatsApp" }) as Promise<Res>,
+    );
+    const event = await s.mention(String(message.id));
+    expect(event.turn?.tools).toContain(BUILTIN_TOOLS.whatsappDraft);
+    const posted = await draft(event, { action: "offer_link" });
+    expect(posted).toMatchObject({ ok: true, status: "card_posted" });
+    if (!posted.ok || posted.status !== "card_posted") throw new Error("not posted");
+    expect(await draft(event, { action: "offer_link" })).toMatchObject({ messageId: posted.messageId });
+    const rows = await cardRows(alexDm);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ message_id: posted.messageId, platform_owned: true, status: "pending" });
+    expect(withoutIds(rows)).not.toMatch(ADDRESS);
+    expect(await cardView(s.alex, alexDm, posted.messageId)).toMatchObject({
+      kind: "whatsapp",
+      whatsapp: { state: "offer" },
+    });
+    for (const other of [s.sam, s.victor])
+      expect((await other.request("GET", `${s.path(alexDm)}/messages`)).status).toBe(404);
+    const summary = (await s.su.query("select body from app.messages where id = $1", [posted.messageId]))
+      .rows[0];
+    expect(["Connect WhatsApp", "Conectar WhatsApp"]).toContain(summary?.body);
+    const audit = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'messaging.personal_card_posted' and resource_id = $1",
+        [posted.messageId],
+      )
+    ).rows;
+    expect(audit).toHaveLength(1);
+    expect(withoutIds(audit)).not.toMatch(ADDRESS);
+
+    // "Ahora no": only the member declines, through the card's decision route.
+    const path = `/api/v1/cards/${posted.messageId}/whatsapp`;
+    expect((await s.sam.request("POST", path, { action: "decline" })).status).toBe(404);
+    const declined = await s.alex.request("POST", path, { action: "decline" });
+    expect(declined.status).toBe(200);
+    expect(await cardView(s.alex, alexDm, posted.messageId)).toMatchObject({
+      status: "cancelled",
+      whatsapp: { state: "declined" },
+    });
+    expect((await s.alex.request("POST", path, { action: "decline" })).status).toBe(409);
+    expect(withoutIds(await cardRows(alexDm))).not.toMatch(ADDRESS);
+    await s.done(event);
+  });
+
+  it("answers already_linked to a link offer from a member whose WhatsApp works", async () => {
+    const { event } = await s.open("Connect WhatsApp please");
+    expect(await draft(event, { action: "offer_link" })).toMatchObject({ ok: false, code: "already_linked" });
+    expect(await cardRows(event.conversation.id)).toHaveLength(0);
+    await s.done(event);
+  });
+
+  it("stores proposed work chats as suggestions on one card, refusing chats that are not the owner's", async () => {
+    const { event } = await s.open("Which of my chats are work?");
+    const proposed = await draft(event, { action: "propose_chats", chatRefs: [chats.Equipo, chats.Private] });
+    expect(proposed).toMatchObject({ ok: true, status: "card_posted" });
+    if (!proposed.ok || proposed.status !== "card_posted") throw new Error("not posted");
+    const suggested = (
+      await s.su.query("select suggested from app.messaging_personal where link_id = $1", [link])
+    ).rows[0]?.suggested as string[];
+    expect([...suggested].sort()).toEqual([chats.Equipo, chats.Private].sort());
+    const view = await cardView(s.sam, event.conversation.id, proposed.messageId);
+    expect(view).toMatchObject({ whatsapp: { state: "choosing" } });
+    expect([...((view?.whatsapp as { suggested?: string[] } | undefined)?.suggested ?? [])].sort()).toEqual(
+      [chats.Equipo, chats.Private].sort(),
+    );
+    // Nothing is allowed until the member saves (plan 15).
+    const allowed = await s.su.query("select allowed from app.messaging_personal_chats where id = $1", [
+      chats.Private,
+    ]);
+    expect(allowed.rows[0]?.allowed).toBe(false);
+
+    const again = await draft(event, { action: "propose_chats", chatRefs: [chats.Ana] });
+    expect(again).toMatchObject({ ok: true, messageId: proposed.messageId });
+    expect(await cardRows(event.conversation.id)).toHaveLength(1);
+
+    const foreign = (
+      await s.su.query(
+        `insert into app.messaging_links(organization_id,created_by,owner_user_id,provider,mode,label,retention_days,retention_by,
+          retention_revision,retention_at,risk_by,risk_at,status)
+         values ($1,$2,$2,'whatsapp','personal','WhatsApp',14,$2,1,now(),$2,now(),'connected') returning id`,
+        [s.orgA, s.alexId],
+      )
+    ).rows[0].id as string;
+    const theirChat = (
+      await s.su.query(
+        `insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,is_group,name,allowed,allowed_at)
+         values ($1,$2,$3,$4,false,'Theirs',true,now()) returning id`,
+        [s.orgA, foreign, s.alexId, randomBytes(32).toString("hex")],
+      )
+    ).rows[0].id as string;
+    expect(await draft(event, { action: "propose_chats", chatRefs: [chats.Ana, theirChat] })).toMatchObject({
+      ok: false,
+      code: "chat_not_allowed",
+    });
+    expect(await draft(event, { action: "propose_chats", chatRefs: [randomUUID()] })).toMatchObject({
+      ok: false,
+      code: "chat_not_allowed",
+    });
+    await s.done(event);
+  });
+
+  it("returns a reply drafted after a read as text only while sending after approval is off", async () => {
+    const { event } = await s.open("Draft an answer to Ana");
+    const before = (
+      await s.su.query("select count(*)::int n from app.message_cards where conversation_id = $1", [
+        event.conversation.id,
+      ])
+    ).rows[0]?.n;
+    expect((await read(event, { action: "read", chatRef: chats.Ana })).ok).toBe(true);
+    expect(await tainted(event)).toBe(true);
+    const reply = await draft(event, { action: "reply", chatRef: chats.Ana, text: "Sure, see you at one." });
+    expect(reply).toMatchObject({ ok: true, status: "draft_only", text: "Sure, see you at one." });
+    const after = (
+      await s.su.query("select count(*)::int n from app.message_cards where conversation_id = $1", [
+        event.conversation.id,
+      ])
+    ).rows[0]?.n;
+    expect(after).toBe(before);
+    const approvals = await s.su.query(
+      "select 1 from app.approval_requests where organization_id = $1 and kind = 'whatsapp.send'",
+      [s.orgA],
+    );
+    expect(approvals.rowCount).toBe(0);
+    const claim = await s.su.query(
+      "select decision from app.agent_tool_calls where event_id = $1 and tool = $2",
+      [event.eventId, BUILTIN_TOOLS.whatsappDraft],
+    );
+    expect(claim.rows.map((r) => r.decision)).toEqual(["allowed"]);
+    expect(await draft(event, { action: "reply", chatRef: chats.Private, text: "no" })).toMatchObject({
+      ok: false,
+      code: "chat_not_allowed",
+    });
+    await s.done(event);
+  });
+
+  it("refuses an agent posting a whatsapp card through the generic card route (platform-owned)", async () => {
+    const { event } = await s.open("Post a card");
+    const res = await s.cell("/cards", {
+      agentId: event.agent.id,
+      conversationId: event.conversation.id,
+      threadRootId: null,
+      idempotencyKey: `card-${randomUUID()}`,
+      eventId: event.eventId,
+      card: {
+        kind: "whatsapp",
+        title: "Connect WhatsApp",
+        fields: [],
+        status: "pending",
+        actions: [],
+        summary: "Connect WhatsApp",
+      },
+    });
+    expect(res.status).toBe(400);
+    expect(await cardRows(event.conversation.id)).toHaveLength(0);
+    await s.done(event);
   });
 });

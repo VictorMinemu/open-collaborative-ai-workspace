@@ -442,6 +442,8 @@ export const CARD_VIEW_FIELDS = {
   connect: "connect",
   // Phase 07.45 (D-25): the skill suggestion card, each item's live state composed for its reader.
   skill_suggestion: "skillSuggestion",
+  // Phase 34 (D-03, D-05): the whatsapp card, viewed only by its owner.
+  whatsapp: "whatsapp",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];
