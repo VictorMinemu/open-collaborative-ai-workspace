@@ -53,7 +53,7 @@ metrics:
 actuals:
   tokens: 19800
   tasks: 3
-  commits: 4
+  commits: 5
 ---
 
 # Phase 34 Plan 12: Personal WhatsApp tool offer, read and draft routes, and the whatsapp card Summary
@@ -133,6 +133,15 @@ The owner's own personal agent can now read the owner's allowed WhatsApp chats a
 - **34-18 (card UI):** "Ahora no" is `POST /api/v1/cards/:messageId/whatsapp` with `{ "action": "decline" }`, answering `{ state: "declined" }`. The view is `card.whatsapp` (`WhatsAppCardView`), shown to the owner only.
 - **34-13:** item turns get `read`/`search`/`reply` only when the item's origin ref is the owner's `personal_whatsapp` automation.
 
+### 34-13 hand-off (answered)
+
+- **The `new` action on follow-up runs** was already part of the offer in my files. A run turn of a `source_kind = 'personal_whatsapp'` automation, created by and run as the owner, gets `ocw_whatsapp_read` with `new`, `read` and `search`. Its `ocw_conversation_open` still comes from the run delivery's fan-out offer.
+  - Commit 3bd4a3082 adds a real-database case through `whatsappOfferFor`: the run gets `new`, the item gets `read`/`search` plus `reply`, and another automation, another member's follow-up or a non-owner transaction gets nothing.
+  - The route side (`new` once per message through the cursors, refused outside such a run) was already covered in `personal-whatsapp.int.test.ts`.
+- **Telling the model to pass the message ref as `externalKey`** does not belong in my files. The turn context has no free-text field for it, and `TurnToolFlags` is closed. It belongs in `WHATSAPP_READ_TOOL_DESCRIPTION` in `packages/contracts/src/bot-capabilities.ts`, for example: "In a follow-up run, call new, then ocw_conversation_open with one item per matching message and its messageRef as externalKey". That description is mirrored in `apps/openclaw-channel/src/agent-channel-protocol.ts`, and its parity is checked in `apps/openclaw-channel/src/plugin-contract.test.ts`, so both must change together.
+  - The alternative is the run's body sentence (`runSentence` in `apps/api/src/modules/agent-channel/automation-runs.ts`) for `personal_whatsapp` runs.
+  - I recommend the tool description, because it travels with the tool on exactly the turns that are offered `new`.
+
 ## Known Stubs
 
 None. `reply` returning `draft_only` is the planned default (sending after approval is off); plan 16 adds the other branch.
@@ -148,4 +157,4 @@ T-34-12-01 to 07 are mitigated and tested: the offer matrix and its integration 
 ## Self-Check: PASSED
 
 - FOUND: whatsapp-offer.ts, whatsapp-offer.test.ts, whatsapp-turn.int.test.ts, personal-whatsapp.ts, personal-whatsapp.int.test.ts, whatsapp-card.ts
-- FOUND commits: bb70bc76a, d8f4f2c1f, e18fda00f, 54876838d
+- FOUND commits: bb70bc76a, d8f4f2c1f, e18fda00f, 54876838d, 3bd4a3082
