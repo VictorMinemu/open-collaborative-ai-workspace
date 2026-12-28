@@ -361,7 +361,11 @@ export async function deliverAutomationItem(
   // D-34: an agent chat takes only a board-date item of this bot for this person, checked before anything is read.
   const ownerChat = conv.kind === OWNER_CHAT_KIND;
   if (ownerChat) {
-    const chat = a.scheduleKind === "board_date" ? await agentChatOf(tx, conv.id) : null;
+    // Phase 34 (D-04): a WhatsApp follow-up's item lives in its own new chat with the member, as a board-date one.
+    const chat =
+      a.scheduleKind === "board_date" || a.sourceKind === "personal_whatsapp"
+        ? await agentChatOf(tx, conv.id)
+        : null;
     if (!chat || chat.agentId !== bot.id || chat.ownerUserId !== a.runAsUserId)
       return skip("target_not_postable");
   }

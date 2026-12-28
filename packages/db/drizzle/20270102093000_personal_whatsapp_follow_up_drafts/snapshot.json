@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "48a72254-076b-40f8-9f7c-e956ed5d31f4",
+  "id": "c8493998-e3e4-44a2-b643-b39fa153eb08",
   "prevIds": [
     "c7978b5b-fefc-47cf-8e73-8af89088b8a8"
   ],
@@ -117585,7 +117585,7 @@
       "table": "automation_drafts"
     },
     {
-      "value": "(\"source_kind\" is null and \"source_language\" is null)\n          or (\"source_kind\" = 'personal_whatsapp' and \"target_kind\" = 'dm' and \"action_kind\" = 'agent_turn'\n            and \"schedule_kind\" = 'cron' and \"source_language\" in ('es','en'))",
+      "value": "(\"source_kind\" is null and \"source_language\" is null)\n          or coalesce(\"source_kind\" = 'personal_whatsapp' and \"target_kind\" = 'dm' and \"action_kind\" = 'agent_turn'\n            and \"schedule_kind\" = 'cron' and \"source_language\" in ('es','en'), false)",
       "name": "automation_drafts_source_ck",
       "entityType": "checks",
       "schema": "app",
@@ -117879,7 +117879,7 @@
       "table": "automations"
     },
     {
-      "value": "not \"fan_out_enabled\" or (\"action_kind\" = 'agent_turn' and \"trigger_kind\" = 'schedule'\n          and (\"target_kind\" in ('channel','board')\n            or (\"source_kind\" = 'personal_whatsapp' and \"target_kind\" = 'dm')))",
+      "value": "not \"fan_out_enabled\" or (\"action_kind\" = 'agent_turn' and \"trigger_kind\" = 'schedule'\n          and (\"target_kind\" in ('channel','board')\n            or (coalesce(\"source_kind\" = 'personal_whatsapp', false) and \"target_kind\" = 'dm')))",
       "name": "automations_fan_out_check",
       "entityType": "checks",
       "schema": "app",

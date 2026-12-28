@@ -7260,12 +7260,13 @@ export const automations = appSchema.table(
           and ${t.modelProvider} is null and ${t.modelId} is null)`,
     ),
     check("automations_max_runs_per_day_check", sql`${t.maxRunsPerDay} between 1 and 288`),
-    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger.
+    // Phase 07.17 (D-02, D-16, PD-05): fan-out only where no outside content arrives with the trigger. 34-13: the
+    // follow-up branch is coalesced, so a null source makes the check false (a NULL check passes).
     check(
       "automations_fan_out_check",
       sql`not ${t.fanOutEnabled} or (${t.actionKind} = 'agent_turn' and ${t.triggerKind} = 'schedule'
           and (${t.targetKind} in ('channel','board')
-            or (${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm')))`,
+            or (coalesce(${t.sourceKind} = 'personal_whatsapp', false) and ${t.targetKind} = 'dm')))`,
     ),
     // Phase 34 (D-04): a follow-up reads new messages of its owner's allowed personal WhatsApp chats.
     check(
@@ -7754,8 +7755,8 @@ export const automationDrafts = appSchema.table(
     check(
       "automation_drafts_source_ck",
       sql`(${t.sourceKind} is null and ${t.sourceLanguage} is null)
-          or (${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm' and ${t.actionKind} = 'agent_turn'
-            and ${t.scheduleKind} = 'cron' and ${t.sourceLanguage} in ('es','en'))`,
+          or coalesce(${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm' and ${t.actionKind} = 'agent_turn'
+            and ${t.scheduleKind} = 'cron' and ${t.sourceLanguage} in ('es','en'), false)`,
     ),
     foreignKey({
       name: "automation_drafts_growth_fk",

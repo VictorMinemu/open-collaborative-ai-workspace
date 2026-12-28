@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { itemEventId } from "./fan-out";
 
 /**
  * Phase 34 (D-04, PWA-08): WhatsApp follow-ups ("seguimientos") on the existing automations. The member's own personal
@@ -17,6 +18,7 @@ let victorDm: string;
 let linkId: string;
 let allowedChat: string;
 let otherChat: string;
+let delivered: { runId: string; eventId: string };
 const core = () => s.stack.built.core;
 const drain = () => core().jobs.drain("automation.fire", { max: 50 });
 const hex = () => randomBytes(32).toString("hex");
@@ -322,6 +324,136 @@ describe("a follow-up is proposed by the member's own personal agent and confirm
       ).rows as [Json];
       expect(turn).toEqual({ user_id: s.victorId, agent_id: personalId });
       expect(await turnCount()).toBe(turns + 1);
+      delivered = { runId, eventId: run.agent_event_id as string };
+    });
+  });
+
+  describe("one new agent chat per matching message, through the fan-out path", () => {
+    const open = (eventId: string, items: Json[]) =>
+      s.cell("/conversations/open", { eventId, agentId: personalId, items });
+    const item = (ref: string) => ({
+      externalKey: `wa:${ref}`,
+      title: "CSV export",
+      body: "Could you add CSV?",
+    });
+    const itemRows = async () =>
+      (
+        await s.su.query(
+          "select * from app.automation_conversations where automation_id = $1 order by created_at",
+          [automationId],
+        )
+      ).rows as Json[];
+    const itemChats = async () =>
+      (
+        await s.su.query(
+          "select * from app.agent_chats where origin_ref = $1 and open_key like 'followup:%' order by created_at",
+          [automationId],
+        )
+      ).rows as Json[];
+    /** A new incoming message, then a run that becomes its turn: the run and its event. */
+    const nextRun = async () => {
+      await seedMessage(allowedChat, "Another feature, please");
+      const runId = await runNow(automationId);
+      expect(await drain()).toBe(1);
+      const run = await runRow(runId);
+      expect(run.status).toBe("delivered");
+      return { runId, eventId: run.agent_event_id as string };
+    };
+
+    it("opens one chat with the member, the item first with origin automation, and a tainted item turn", async () => {
+      const res = await open(delivered.eventId, [item("m1")]);
+      expect(res.body, JSON.stringify(res.body)).toMatchObject({ ok: true });
+      const [result] = (res.body?.results ?? []) as [Json];
+      expect(result).toMatchObject({ externalKey: "wa:m1", opened: true, refused: null });
+      const chatId = result.conversationId as string;
+      const [chat] = (await itemChats()) as [Json];
+      expect(chat).toMatchObject({
+        conversation_id: chatId,
+        agent_id: personalId,
+        owner_user_id: s.victorId,
+        origin_kind: "automation",
+        origin_ref: automationId,
+        tainted: true,
+        title: "CSV export",
+      });
+      expect(chat.open_key).not.toContain("m1");
+      const [first] = (
+        await s.su.query(
+          "select id, origin_kind, origin_ref, author_kind from app.messages where conversation_id = $1 order by seq limit 1",
+          [chatId],
+        )
+      ).rows as [Json];
+      expect(first).toEqual({
+        id: result.threadRootMessageId,
+        origin_kind: "automation",
+        origin_ref: automationId,
+        author_kind: "agent",
+      });
+      // The run's log records the opened chat by id.
+      const [row] = (await itemRows()) as [Json];
+      expect(row).toMatchObject({
+        run_id: delivered.runId,
+        conversation_id: chatId,
+        root_message_id: first.id,
+      });
+      expect(row.external_key_hash).toMatch(/^[0-9a-f]{64}$/);
+
+      expect(await core().jobs.drain("automation.item", { max: 10 })).toBe(1);
+      const [turn] = (
+        await s.su.query(
+          "select user_id, agent_id, conversation_id, tainted, origin_kind from app.agent_turns where event_id = $1",
+          [itemEventId(row.id as string)],
+        )
+      ).rows as [Json];
+      expect(turn).toEqual({
+        user_id: s.victorId,
+        agent_id: personalId,
+        conversation_id: chatId,
+        tainted: true,
+        origin_kind: "automation_item",
+      });
+    });
+
+    it("the same message in the next run opens nothing; every run of the follow-up shares one log chat", async () => {
+      const next = await nextRun();
+      const again = await open(next.eventId, [item("m1")]);
+      const [result] = (again.body?.results ?? []) as [Json];
+      expect(result).toMatchObject({ opened: false, refused: null });
+      expect(result.conversationId).toBe((await itemChats())[0]?.conversation_id);
+      expect(await itemChats()).toHaveLength(1);
+      expect(await itemRows()).toHaveLength(1);
+      const anchors = (
+        await s.su.query(
+          "select distinct conversation_id from app.messages where client_message_id in ($1, $2, $3, $4)",
+          [
+            `run:${delivered.runId}`,
+            `run:${next.runId}`,
+            `card:run:${delivered.runId}`,
+            `card:run:${next.runId}`,
+          ],
+        )
+      ).rows as Json[];
+      expect(anchors).toHaveLength(1);
+    });
+
+    it("the per-run and per-day caps apply", async () => {
+      await s.su.query("update app.automations set fan_out_per_run = 1, fan_out_per_day = 3 where id = $1", [
+        automationId,
+      ]);
+      const run = await nextRun();
+      const capped = await open(run.eventId, [item("m2"), item("m3")]);
+      expect(((capped.body?.results ?? []) as Json[]).map((r) => [r.opened, r.refused])).toEqual([
+        [true, null],
+        [false, "run_cap"],
+      ]);
+      const later = await nextRun();
+      // One opened today before this run (m1), one in the last run (m2): the day's third, then the daily cap.
+      const day = await open(later.eventId, [item("m4"), item("m5")]);
+      expect(((day.body?.results ?? []) as Json[]).map((r) => [r.opened, r.refused])).toEqual([
+        [true, null],
+        [false, "day_cap"],
+      ]);
+      expect(await itemChats()).toHaveLength(3);
     });
   });
 });

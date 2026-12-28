@@ -5,6 +5,7 @@ import {
   type AgentChannelConversationOpenResponse,
   type ConversationOpenItemResult,
   fanOutLabel,
+  ORIGIN_DEFAULT_EMOJI,
 } from "@ocw/contracts";
 import {
   automationConversations,
@@ -26,7 +27,7 @@ import {
   skipAutomationItem,
   updatePlatformCardNotified,
 } from "../agent-channel";
-import { createBoardCard } from "../chat";
+import { createAgentChat, createBoardCard } from "../chat";
 import type { PermissionService } from "../organization";
 import type { AutomationSeamDeps } from "./actions";
 import { localDayStart } from "./budget";
@@ -54,6 +55,13 @@ import { isRefusal, refusalReason } from "./targets";
  * (a keyed HMAC-SHA256, hex: code review WR-06) and never stored in clear, logged, audited or put in a job; titles and
  * bodies live only in the posts.
  * The route takes the target, the column, the run and the person from the stored turn and automation (P6).
+ *
+ * Phase 34 (D-04): a WhatsApp follow-up (`dm` target, source `personal_whatsapp`; no other `dm` automation fans out)
+ * opens each item as a new agent chat of the run-as member with the automation's personal agent (`createAgentChat`,
+ * the new-chat delivery's own function: it refuses any owner but the transaction's person and any agent but their
+ * live personal one), titled after the item, opened by the automation (origin `automation`), tainted from the start
+ * (the item is other people's text), its open key derived from the item's hashed key (a raced or retried open finds the
+ * same chat). The item is that chat's first message, posted by the bot for the member with origin `automation`.
  */
 
 export interface FanOutOpenInput {
@@ -155,7 +163,9 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
     async open(tx, p) {
       await lockRunAndAutomation(tx, p.run.id);
       const [a] = await tx.select().from(automations).where(eq(automations.id, p.run.automationId)).limit(1);
-      if (!a?.conversationId) throw new Error("fan-out: the automation or its target is gone");
+      if (!a) throw new Error("fan-out: the automation is gone");
+      const followUp = a.targetKind === "dm" && a.sourceKind === "personal_whatsapp";
+      if (!followUp && !a.conversationId) throw new Error("fan-out: the automation or its target is gone");
       const conversationId = a.conversationId;
 
       const since = localDayStart(new Date(), a.timeZone ?? "UTC").toISOString();
@@ -173,12 +183,48 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
       let runCount = Number(ofRun?.n ?? 0);
 
       const [conv] =
-        a.targetKind === "board"
+        a.targetKind === "board" && conversationId
           ? await tx.select().from(conversations).where(eq(conversations.id, conversationId)).limit(1)
           : [];
 
-      /** Posts the root of item `itemId` where the automation delivers; returns its message id. */
-      const post = async (itemId: string, item: AgentChannelConversationOpenItem): Promise<string> => {
+      /** A follow-up item's own new agent chat (module doc); the same chat again for the same hashed key. */
+      const followUpChat = async (hash: string, item: AgentChannelConversationOpenItem): Promise<string> => {
+        const chat = await createAgentChat(
+          tx,
+          { audit: core.audit, realtime: core.realtime },
+          {
+            agentId: a.agentId,
+            ownerUserId: a.runAsUserId,
+            title: defuseMentions(oneLine(item.title)).slice(0, AGENT_CARD_TITLE_MAX),
+            titleSource: "agent",
+            emoji: ORIGIN_DEFAULT_EMOJI.automation,
+            originKind: "automation",
+            originRef: a.id,
+            openKey: `followup:${hash}`,
+            tainted: true,
+          },
+        );
+        return chat.conversationId;
+      };
+
+      /** Posts the root of item `itemId` where the automation delivers (`chatId`: a follow-up's chat); its message id. */
+      const post = async (
+        itemId: string,
+        item: AgentChannelConversationOpenItem,
+        chatId: string,
+      ): Promise<string> => {
+        if (followUp) {
+          const posted = await core.chatAgent.postAgentMessageIn(tx, {
+            agentId: a.agentId,
+            conversationId: chatId,
+            threadRootId: null,
+            body: channelItemBody(item),
+            idempotencyKey: `item:${itemId}`,
+            onBehalfOfUserId: a.runAsUserId,
+            origin: { kind: "automation", refId: a.id, turnEventId: null },
+          });
+          return posted.messageId;
+        }
         if (a.targetKind === "board") {
           if (!conv) throw new Error("fan-out: the board conversation is gone");
           const made = await createBoardCard(tx, core, {
@@ -197,7 +243,7 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
           if (made.created) {
             // Observers (notifications) as for any agent post; never `@channel`, never a bot wake.
             await core.chatEvents.messagePosted(tx, {
-              conv: { id: conversationId, kind: "channel", organizationId: a.organizationId },
+              conv: { id: conv.id, kind: "channel", organizationId: a.organizationId },
               message: made.result.message,
               author: { kind: "agent", id: a.agentId },
               mentions: made.result.row.mentions,
@@ -207,7 +253,9 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
           }
           return made.result.row.id;
         }
-        if (a.targetKind !== "channel") throw new Error("fan-out: only channel and board targets open items");
+        if (a.targetKind !== "channel" || !conversationId) {
+          throw new Error("fan-out: only channel and board targets (and follow-ups) open items");
+        }
         const posted = await core.chatAgent.postAgentMessageIn(tx, {
           agentId: a.agentId,
           conversationId,
@@ -253,6 +301,8 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
           });
           continue;
         }
+        // A follow-up's item lives in its own new chat (found again by its key); every other in the target.
+        const itemConversationId = followUp ? await followUpChat(hash, item) : (conversationId as string);
         // Insert first: the unique key decides, even against a writer this lock did not order.
         const [row] = await tx
           .insert(automationConversations)
@@ -261,7 +311,7 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
             automationId: a.id,
             runId: p.run.id,
             externalKeyHash: hash,
-            conversationId,
+            conversationId: itemConversationId,
           })
           .onConflictDoNothing({
             target: [automationConversations.automationId, automationConversations.externalKeyHash],
@@ -273,13 +323,13 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
           results.push({
             externalKey: item.externalKey,
             opened: false,
-            conversationId: raced?.conversationId ?? conversationId,
+            conversationId: raced?.conversationId ?? itemConversationId,
             threadRootMessageId: await liveRoot(tx, raced?.rootMessageId ?? null),
             refused: null,
           });
           continue;
         }
-        const rootMessageId = await post(row.id, item);
+        const rootMessageId = await post(row.id, item, itemConversationId);
         await tx
           .update(automationConversations)
           .set({ rootMessageId })
@@ -292,7 +342,7 @@ export function createAutomationFanOut(core: Core, deps: { perms: PermissionServ
         results.push({
           externalKey: item.externalKey,
           opened: true,
-          conversationId,
+          conversationId: itemConversationId,
           threadRootMessageId: rootMessageId,
           refused: null,
         });
