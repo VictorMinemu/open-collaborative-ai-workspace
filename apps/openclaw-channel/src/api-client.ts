@@ -1444,8 +1444,8 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return DelegateResult.parse(raw);
     },
     /**
-     * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the seven sections; the API
-     * takes the owner from the stored turn, decides (personal agents, owner turns, 5 a day, 4 KiB, no secrets), creates
+     * `ocw_profile_propose` (07.26 D-06, D-07): the turn's event, an optional agent name and the ten sections; the API
+     * takes the owner from the stored turn, decides (personal agents, owner turns, 5 a day, 6 KiB, no secrets), creates
      * the `memory.profile` approval the owner decides and posts the profile card. One attempt (a second call would post
      * a second card). Refusals are a 200 `{ok: false, code, sentence}` (a 4xx carrying that body rides on the error); an
      * ended turn throws (404 `unknown_turn`). Never logs a section or the name.

@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import {
   AgentChannelProfilePropose,
   type AgentChannelProfileProposeResponse,
+  MEMORY_LIMITS,
   PROFILE_AGENT_NAME_MAX,
   PROFILE_PROPOSE_TOOL_DESCRIPTION,
   PROFILE_SECTION_MAX,
@@ -20,7 +21,7 @@ import { approvalLabel, type ToolGuard } from "./tool-guard.js";
 import { PROFILE_TOOL_NAME } from "./turn-scoped-tools.js";
 
 /**
- * `ocw_profile_propose` (07.26 D-06, D-07, D-09, D-36): a personal agent proposes its owner's profile (the seven fixed
+ * `ocw_profile_propose` (07.26 D-06, D-07, D-09, D-36): a personal agent proposes its owner's profile (the ten fixed
  * sections and, optionally, a name for itself) as a platform `profile` card the owner saves, edits or declines. Like
  * `ocw_notice` (notice-tool.ts) it is a thin, credential-free caller of the Agent Channel API that never decides
  * (principle 9):
@@ -28,7 +29,7 @@ import { PROFILE_TOOL_NAME } from "./turn-scoped-tools.js";
  *     does not offer the tool (the API offers it only on a personal agent's turns run for its owner),
  *   - it posts (`POST /agent-channel/v1/profile/propose`) only the turn's event and the model's `agentName` and
  *     `sections`. The bot never names the owner, an agent, a file or a version: the API takes the owner and the agent
- *     from the stored turn. The schema is closed: any other key, an empty or too long section, or a profile over 4 KiB
+ *     from the stored turn. The schema is closed: any other key, an empty or too long section, or a profile over 6 KiB
  *     is refused here and nothing is sent,
  *   - the route decides everything else: the personal agent, the owner turn, 5 a day, the size and the secret check,
  *     the `memory.profile` approval (one-use, hash-bound, never auto-approved), taint (D-06: allowed after outside
@@ -71,7 +72,7 @@ export const PROFILE_TOOL_SENTENCES = {
   unreadable:
     "The workspace answered in a form I can't read, so I can't tell whether the profile was posted.",
   extra_keys: "That tool only takes agentName and sections. The profile always goes to your owner.",
-  bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, 4 KB in all, and nothing else.`,
+  bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, ${MEMORY_LIMITS.profileBytes / 1024} KB in all, and nothing else.`,
   bad_name: `agentName must be a name of 1 to ${PROFILE_AGENT_NAME_MAX} characters, or left out.`,
 } as const;
 

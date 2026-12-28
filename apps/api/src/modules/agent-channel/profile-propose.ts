@@ -28,7 +28,7 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  *   `unknown_turn`, recorded by `auditUnknownTurn`).
  * - tx1, AS the turn's human: the live turn → the tool on the turn, a personal agent, a turn run for its owner and an
  *   agent not turned off (else `profile_not_allowed`, a denied claim) → the full body (`AgentChannelProfilePropose`): a
- *   section over 1,500 characters or a rendered profile over 4 KiB is `profile_too_large`, anything else (a `tainted`
+ *   section over 1,500 characters or a rendered profile over 6 KiB is `profile_too_large`, anything else (a `tainted`
  *   key included: the flag is the server's) a 400 → the agent's advisory lock and its proposals since the start of the
  *   day (`profile_daily_limit` at `ONBOARDING_LIMITS.profileProposalsPerDay`) → the turn's taint under its row lock →
  *   the claim (`PROFILE_PROPOSE_FLAGS`; after outside content with `outsideContent`, D-06: the person reads every line
