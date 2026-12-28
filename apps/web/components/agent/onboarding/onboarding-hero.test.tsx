@@ -85,7 +85,11 @@ function render(input: RenderInput = {}) {
     <OnboardingPanel
       say={say}
       first={input.first ?? "Ana"}
-      noAgent={{ case: input.case ?? "create", status: input.status ?? "idle", start: input.start ?? vi.fn() }}
+      noAgent={{
+        case: input.case ?? "create",
+        status: input.status ?? "idle",
+        start: input.start ?? vi.fn(),
+      }}
       collapsed={input.collapsed ?? false}
       hasRequest={input.hasRequest ?? false}
       onLater={input.onLater ?? vi.fn()}
@@ -117,10 +121,23 @@ describe("OnboardingPanel: the create case", () => {
     expect(section).toContain('aria-label="Set up your Alter"');
 
     const panel = tagOf(html, "onboarding-panel");
-    for (const cls of ["rounded-3xl", "bg-(--fog-panel)", "p-4", "sm:p-6", "lg:p-8", "shadow-(--shadow-raised)"])
+    for (const cls of [
+      "rounded-3xl",
+      "bg-(--fog-panel)",
+      "p-4",
+      "sm:p-6",
+      "lg:p-8",
+      "shadow-(--shadow-raised)",
+    ])
       expect(panel).toContain(cls);
     expect(panel).not.toMatch(/backdrop/);
-    for (const cls of ["animate-in", "fade-in-0", "slide-in-from-bottom-2", "duration-500", "motion-reduce:animate-none"])
+    for (const cls of [
+      "animate-in",
+      "fade-in-0",
+      "slide-in-from-bottom-2",
+      "duration-500",
+      "motion-reduce:animate-none",
+    ])
       expect(panel).toContain(cls);
 
     const orb = tagWith(html, "ocw-fog-orb");
@@ -128,23 +145,34 @@ describe("OnboardingPanel: the create case", () => {
     expect(orb).toContain("size-11");
 
     expect(html).toContain(">Hello, Ana</h2>");
-    const heading = html.slice(html.lastIndexOf("<h2", html.indexOf("Hello, Ana")), html.indexOf("Hello, Ana"));
+    const heading = html.slice(
+      html.lastIndexOf("<h2", html.indexOf("Hello, Ana")),
+      html.indexOf("Hello, Ana"),
+    );
     expect(heading).toContain("wrap-anywhere");
     expect(heading).toContain("text-balance");
 
     const [one, two] = PROMISE_EN as [string, string];
     expect(textOf(html)).toContain(one);
     expect(textOf(html)).toContain(two);
-    const lineOne = html.slice(html.lastIndexOf("<p", html.indexOf("Your Alter learns")), html.indexOf("Your Alter"));
+    const lineOne = html.slice(
+      html.lastIndexOf("<p", html.indexOf("Your Alter learns")),
+      html.indexOf("Your Alter"),
+    );
     expect(lineOne).toContain("text-foreground");
-    const lineTwo = html.slice(html.lastIndexOf("<p", html.indexOf("It takes about")), html.indexOf("It takes about"));
+    const lineTwo = html.slice(
+      html.lastIndexOf("<p", html.indexOf("It takes about")),
+      html.indexOf("It takes about"),
+    );
     expect(lineTwo).toContain("text-muted-foreground");
 
     const cta = elementOf(html, "onboarding-start");
     expect(textOf(cta)).toBe("Set up my Alter");
     expect(cta).toContain("glass-primary");
-    expect(cta).toMatch(/<svg[^>]*aria-hidden="true"[^>]*lucide-arrow-right/);
-    expect(cta).not.toContain("disabled");
+    const arrow = cta.slice(cta.indexOf("<svg"), cta.indexOf(">", cta.indexOf("<svg")) + 1);
+    expect(arrow).toContain("lucide-arrow-right");
+    expect(arrow).toContain('aria-hidden="true"');
+    expect(tagOf(html, "onboarding-start")).not.toMatch(/ disabled=""|aria-disabled="true"|data-disabled=""/);
 
     const later = elementOf(html, "onboarding-later");
     expect(textOf(later)).toBe("Not now");
@@ -173,11 +201,13 @@ describe("OnboardingPanel: the create case", () => {
   it("lays the actions out for touch and for the desk", () => {
     const html = render();
     const cta = tagOf(html, "onboarding-start");
-    for (const cls of ["w-full", "h-12", "sm:w-auto", "sm:h-11", "whitespace-nowrap"]) expect(cta).toContain(cls);
+    for (const cls of ["w-full", "h-12", "sm:w-auto", "sm:h-11", "whitespace-nowrap"])
+      expect(cta).toContain(cls);
     const later = tagOf(html, "onboarding-later");
     for (const cls of ["w-full", "sm:w-auto", "max-lg:h-11", "lg:h-9"]) expect(later).toContain(cls);
     const row = tagWith(html, 'data-testid="onboarding-actions"');
-    for (const cls of ["flex-col", "sm:flex-row", "sm:flex-wrap", "gap-2", "sm:gap-3"]) expect(row).toContain(cls);
+    for (const cls of ["flex-col", "sm:flex-row", "sm:flex-wrap", "gap-2", "sm:gap-3"])
+      expect(row).toContain(cls);
     expect(row).not.toContain("aria-busy");
   });
 
@@ -213,7 +243,7 @@ describe("OnboardingPanel: creating, failed and offline", () => {
       h.controls.clear();
       const html = render({ say, status: "creating" });
       const cta = elementOf(html, "onboarding-start");
-      expect(tagOf(html, "onboarding-start")).toMatch(/disabled|aria-disabled="true"/);
+      expect(tagOf(html, "onboarding-start")).toMatch(/ disabled=""|aria-disabled="true"/);
       expect(cta).toContain("animate-spin");
       expect(textOf(cta)).toBe(label);
       expect(control("onboarding-start").disabled).toBe(true);
@@ -289,7 +319,12 @@ describe("OnboardingPanel: cap, denied and off", () => {
   }
 
   it("never carries the old no-agent sentences", () => {
-    const all = [render(), render({ say: ES }), render({ case: "cap" }), render({ say: ES, case: "off" })].join("");
+    const all = [
+      render(),
+      render({ say: ES }),
+      render({ case: "cap" }),
+      render({ say: ES, case: "off" }),
+    ].join("");
     for (const old of [
       "Todavía no tienes agente personal",
       "You don’t have a personal agent yet",
