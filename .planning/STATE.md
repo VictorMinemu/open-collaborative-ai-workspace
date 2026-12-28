@@ -195,6 +195,7 @@ Recent decisions affecting current work:
 | 261226-pcs | The device owner's own Claude Code setup (skills, agents, plugins, hooks, MCP) in the turns they write, saved approvals off (ADR-0135) | 2026-12-26 | PR to staging | [261226-pcs-personal-claude-setup](./quick/261226-pcs-personal-claude-setup/) |
 | 261226-wzp | On a phone the Work Zone conversation owns the screen: one bar on top, one row to write in, the rest in two sheets | 2026-12-26 | PR to staging | [261226-wzp-work-zone-phone](./quick/261226-wzp-work-zone-phone/) |
 | 261227-sq1 | Guard staging promotion and preserve production data through migration | 2026-12-27 | (local) | [261227-sq1-safe-staging-promotion](./quick/261227-sq1-safe-staging-promotion/) |
+| 261228-fcf | Move Composio advanced connections to Settings › MCP servers as a prominent card; drop the incident sentence | 2026-12-28 | 6117cae1a | [261228-fcf-move-composio-advanced-connections-setup](./quick/261228-fcf-move-composio-advanced-connections-setup/) |
 
 ### Roadmap Evolution
 
