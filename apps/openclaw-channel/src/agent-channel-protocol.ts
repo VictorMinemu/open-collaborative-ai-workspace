@@ -225,8 +225,8 @@ export const MEMORY_LIMITS = {
   depth: 8,
   turnFileBytes: 8_192,
   reasonChars: 280,
-  /** 07.26 (D-07): the root `PROFILE.md` of a personal scope. */
-  profileBytes: 4_096,
+  /** 07.26 (D-07), 6 KiB since Phase 33 (D-03): the root `PROFILE.md` of a personal scope. */
+  profileBytes: 6_144,
 } as const;
 
 export const MEMORY_SCOPE_KINDS = ["personal", "agent", "unit", "org"] as const;
@@ -2577,15 +2577,18 @@ export type AgentChannelFileSendResponse = z.infer<typeof AgentChannelFileSendRe
  * instead of refusing them, so a field a newer API adds never makes an answer unreadable and never reaches the model.
  */
 
-/** Contracts `PROFILE_SECTIONS` (memory.ts, D-07): the seven sections, in order, with their headings. */
+/** Contracts `PROFILE_SECTIONS` (memory.ts, D-07, Phase 33 D-03): the ten sections, in order, with their headings. */
 export const PROFILE_SECTIONS = [
   { key: "whoYouAre", heading: "Who you are" },
   { key: "whatYouDo", heading: "What you do" },
+  { key: "people", heading: "People you work with" },
   { key: "toolsYouUse", heading: "Tools you use" },
+  { key: "goals", heading: "Goals" },
   { key: "howToTalkToYou", heading: "How to talk to you" },
+  { key: "howYouWrite", heading: "How you write" },
   { key: "onMyOwn", heading: "What I may do on my own" },
   { key: "alwaysAskFirst", heading: "What I always ask first" },
-  { key: "goals", heading: "Goals" },
+  { key: "whenToReachYou", heading: "When I reach out" },
 ] as const;
 export type ProfileSectionKey = (typeof PROFILE_SECTIONS)[number]["key"];
 
@@ -2594,7 +2597,7 @@ export const PROFILE_SECTION_MAX = 1_500;
 /** Contracts `AgentChannelProfilePropose.agentName`'s bound: a suggested agent name, in characters after trimming. */
 export const PROFILE_AGENT_NAME_MAX = 40;
 
-/** Contracts `renderProfileMarkdown`, used only for the 4 KiB bound of `ProfileSections`. */
+/** Contracts `renderProfileMarkdown`, used only for the 6 KiB bound of `ProfileSections`. */
 function profileMarkdown(sections: Partial<Record<ProfileSectionKey, string>>): string {
   const blocks: string[] = [];
   for (const { key, heading } of PROFILE_SECTIONS) {
@@ -2606,16 +2609,19 @@ function profileMarkdown(sections: Partial<Record<ProfileSectionKey, string>>): 
 
 const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
 
-/** Contracts `ProfileSections`: strict, at least one section, the rendered Markdown at most 4 KiB. */
+/** Contracts `ProfileSections`: strict, the ten sections, at least one, the rendered Markdown at most 6 KiB. */
 export const ProfileSections = z
   .strictObject({
     whoYouAre: ProfileSectionText,
     whatYouDo: ProfileSectionText,
+    people: ProfileSectionText,
     toolsYouUse: ProfileSectionText,
+    goals: ProfileSectionText,
     howToTalkToYou: ProfileSectionText,
+    howYouWrite: ProfileSectionText,
     onMyOwn: ProfileSectionText,
     alwaysAskFirst: ProfileSectionText,
-    goals: ProfileSectionText,
+    whenToReachYou: ProfileSectionText,
   })
   .superRefine((value, ctx) => {
     if (!PROFILE_SECTIONS.some((s) => value[s.key] !== undefined)) {
@@ -2650,7 +2656,7 @@ export type ProfileRefusalCode = z.infer<typeof ProfileRefusalCode>;
 
 /** The contracts' one fixed sentence per refusal; the tool shows these, never the API's own text, for a known code. */
 export const PROFILE_SENTENCES: Readonly<Record<ProfileRefusalCode, string>> = {
-  profile_too_large: "The profile is over 4 KB. Shorten the sections and propose it again.",
+  profile_too_large: "The profile is over 6 KB. Shorten the sections and propose it again.",
   secret_detected: "The profile looks like it contains a password or key. Remove it and propose again.",
   profile_daily_limit: "You already proposed a profile 5 times today. Try again tomorrow.",
   profile_not_allowed: "Only a personal agent can propose its owner's profile, in a turn its owner started.",
@@ -2989,7 +2995,7 @@ export const CONNECTOR_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sid
 
 /** Plugin-local: what the model is told about `ocw_profile_propose`. */
 export const PROFILE_PROPOSE_TOOL_DESCRIPTION =
-  "Propose your owner's profile (what you understood about them) as a card they review. Give one or more of the seven sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it.";
+  "Propose your owner's profile (what you understood about them) as a card they review. Give one or more of the ten sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it.";
 /** Plugin-local: what the model is told about `ocw_skill_read`. */
 export const SKILL_READ_TOOL_DESCRIPTION =
   "Read one of the OCW skills listed in available_skills. Give the skill's name, and a file name from its file list to read more than SKILL.md.";

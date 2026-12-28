@@ -80,6 +80,7 @@ import {
   FILE_SEND_SENTENCES,
   FILE_SEND_TOOL,
   FileSendRefusal,
+  MEMORY_LIMITS,
   MentionModel,
   NOTICE_DAILY_CAP,
   NOTICE_FLAGS,
@@ -6799,6 +6800,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
   const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const load = async () => ({
     memory: (await import(contracts("memory.ts"))) as {
+      MEMORY_LIMITS: Record<string, number>;
       PROFILE_SECTIONS: ReadonlyArray<{ key: string; heading: string }>;
       PROFILE_SECTION_MAX: number;
       ProfileSections: Schema;
@@ -6861,6 +6863,8 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect({ ...CONNECTOR_FIND_FLAGS }).toEqual(caps.CONNECTOR_FIND_FLAGS);
     expect(PROFILE_SECTIONS.map((s) => ({ ...s }))).toEqual(memory.PROFILE_SECTIONS.map((s) => ({ ...s })));
     expect(PROFILE_SECTION_MAX).toBe(memory.PROFILE_SECTION_MAX);
+    // Phase 33 (D-03): the 6 KiB profile bound is the contracts'.
+    expect(MEMORY_LIMITS.profileBytes).toBe(memory.MEMORY_LIMITS.profileBytes);
     expect([...PROFILE_REFUSAL_CODES]).toEqual([...memory.PROFILE_REFUSAL_CODES]);
     expect([...ProfileRefusalCode.options]).toEqual(memory.ProfileRefusalCode.options);
     expect({ ...PROFILE_SENTENCES }).toEqual({ ...memory.PROFILE_SENTENCES });

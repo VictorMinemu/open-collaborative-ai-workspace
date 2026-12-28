@@ -478,21 +478,68 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
     goals: "Close the Q4 deals.",
   };
 
-  it("names PROFILE.md, its 4 KiB cap and the seven sections in their fixed order", () => {
+  it("names PROFILE.md, its 6 KiB cap and the ten sections in their D-03 order (Phase 33)", () => {
     expect(PROFILE_FILE_NAME).toBe("PROFILE.md");
-    expect(MEMORY_LIMITS.profileBytes).toBe(4_096);
+    expect(MEMORY_LIMITS.profileBytes).toBe(6_144);
     expect(PROFILE_SECTIONS.map((s) => [s.key, s.heading])).toEqual([
       ["whoYouAre", "Who you are"],
       ["whatYouDo", "What you do"],
+      ["people", "People you work with"],
       ["toolsYouUse", "Tools you use"],
+      ["goals", "Goals"],
       ["howToTalkToYou", "How to talk to you"],
+      ["howYouWrite", "How you write"],
       ["onMyOwn", "What I may do on my own"],
       ["alwaysAskFirst", "What I always ask first"],
-      ["goals", "Goals"],
+      ["whenToReachYou", "When I reach out"],
     ]);
   });
 
-  it("renderProfileMarkdown writes the seven sections in the fixed order and omits empty ones; parseProfileMarkdown round-trips it", () => {
+  it("an old seven-section PROFILE.md (goals last) parses to the same sections; nothing is migrated (Phase 33 D-03)", () => {
+    const old = [
+      "## Who you are\nAna.\n",
+      "## What you do\nSales.\n",
+      "## Tools you use\nHolded.\n",
+      "## How to talk to you\nShort.\n",
+      "## What I may do on my own\nDrafts.\n",
+      "## What I always ask first\nSending.\n",
+      "## Goals\nClose Q4.\n",
+    ].join("\n");
+    expect(parseProfileMarkdown(old)).toEqual({
+      sections: {
+        whoYouAre: "Ana.",
+        whatYouDo: "Sales.",
+        toolsYouUse: "Holded.",
+        howToTalkToYou: "Short.",
+        onMyOwn: "Drafts.",
+        alwaysAskFirst: "Sending.",
+        goals: "Close Q4.",
+      },
+      other: "",
+    });
+    // Rendering with the new keys: People after What you do, Goals after Tools you use, When I reach out last.
+    const md = renderProfileMarkdown({
+      whenToReachYou: "Digest at 9.",
+      goals: "Close Q4.",
+      people: "Luis, my manager.",
+      whatYouDo: "Sales.",
+      toolsYouUse: "Holded.",
+      howYouWrite: "Warm with clients.",
+      alwaysAskFirst: "Sending.",
+    });
+    const order = [...md.matchAll(/^## (.+)$/gmu)].map((m) => m[1]);
+    expect(order).toEqual([
+      "What you do",
+      "People you work with",
+      "Tools you use",
+      "Goals",
+      "How you write",
+      "What I always ask first",
+      "When I reach out",
+    ]);
+  });
+
+  it("renderProfileMarkdown writes the sections in the fixed order and omits empty ones; parseProfileMarkdown round-trips it", () => {
     const md = renderProfileMarkdown(ana);
     expect(md).toBe(
       "## Who you are\nAna Pérez, sales lead in Madrid.\n\n## Tools you use\n- Holded\n- Linear\n\n## Goals\nClose the Q4 deals.\n",
@@ -516,10 +563,15 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
     expect(parseProfileMarkdown("")).toEqual({ sections: {}, other: "" });
   });
 
-  it("a rendered profile over MEMORY_LIMITS.profileBytes (4096) is refused by ProfileSections.superRefine", () => {
-    const seven = Object.fromEntries(PROFILE_SECTIONS.map((s) => [s.key, "x".repeat(600)]));
-    expect(new TextEncoder().encode(renderProfileMarkdown(seven)).length).toBeGreaterThan(4_096);
-    expect(ProfileSections.safeParse(seven).success).toBe(false);
+  it("a rendered profile over MEMORY_LIMITS.profileBytes (6144) is refused by ProfileSections.superRefine", () => {
+    const ten = Object.fromEntries(PROFILE_SECTIONS.map((s) => [s.key, "x".repeat(700)]));
+    expect(new TextEncoder().encode(renderProfileMarkdown(ten)).length).toBeGreaterThan(6_144);
+    expect(ProfileSections.safeParse(ten).success).toBe(false);
+    for (const key of ["people", "howYouWrite", "whenToReachYou"]) {
+      expect(ProfileSections.safeParse({ [key]: "x" }).success, key).toBe(true);
+      expect(ProfileSections.safeParse({ [key]: "x".repeat(1_500) }).success, key).toBe(true);
+      expect(ProfileSections.safeParse({ [key]: "x".repeat(1_501) }).success, key).toBe(false);
+    }
     expect(ProfileSections.safeParse({ whoYouAre: "x".repeat(1_500) }).success).toBe(true);
     expect(ProfileSections.safeParse({ whoYouAre: "x".repeat(1_501) }).success).toBe(false);
     expect(ProfileSections.safeParse({}).success).toBe(false);
@@ -590,15 +642,18 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
       expect(PROFILE_SENTENCES[code], code).not.toMatch(/[{}]/);
     }
     expect(Object.keys(PROFILE_SENTENCES).sort()).toEqual([...PROFILE_REFUSAL_CODES].sort());
+    expect(PROFILE_SENTENCES.profile_too_large).toBe(
+      "The profile is over 6 KB. Shorten the sections and propose it again.",
+    );
     expect(ProfileSaveRequest.parse({ baseVersion: null })).toEqual({ baseVersion: null });
     expect(ProfileSaveRequest.parse({ content: "## Goals\nX\n", baseVersion: 3 }).baseVersion).toBe(3);
-    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(4_096), baseVersion: null }).success).toBe(
+    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(6_144), baseVersion: null }).success).toBe(
       true,
     );
-    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(4_097), baseVersion: null }).success).toBe(
+    expect(ProfileSaveRequest.safeParse({ content: "x".repeat(6_145), baseVersion: null }).success).toBe(
       false,
     );
-    expect(ProfileSaveRequest.safeParse({ content: "é".repeat(2_049), baseVersion: null }).success).toBe(
+    expect(ProfileSaveRequest.safeParse({ content: "é".repeat(3_073), baseVersion: null }).success).toBe(
       false,
     );
     expect(ProfileSaveRequest.safeParse({ baseVersion: 0 }).success).toBe(false);
