@@ -292,8 +292,6 @@ describe("lease-bound session inventory", () => {
     const listed = await search("notes");
     expect(listed.ok && listed.files.map((f) => f.path)).toEqual(["notes.txt"]);
     writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
-    mkdirSync(join(root, ".git", "objects"));
-    mkdirSync(join(root, ".git", "refs"));
     const withheld = await search("notes");
     expect(withheld.ok && withheld.files).toEqual([]);
   });

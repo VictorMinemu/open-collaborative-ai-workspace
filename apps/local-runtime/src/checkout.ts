@@ -379,10 +379,10 @@ async function marker(dir: string): Promise<boolean> {
   }
 }
 
-/** Whether `dir/.git` makes `dir` a repository, by Git's own rule (`is_git_directory`): a gitfile, or a directory
- * holding HEAD, objects and refs. Claude Code's sandbox leaves empty placeholders such as `.git/hooks` and
- * `.git/config` in a folder that never had Git; Git does not see a repository there, and neither do we.
- * Anything else that is neither a file nor a directory fails closed. */
+/** Whether `dir/.git` makes `dir` a repository. Claude Code's sandbox leaves empty placeholders such as `.git/hooks`
+ * and `.git/config` in a folder that never had Git. Git requires HEAD in every Git directory (`is_git_directory`), so
+ * only a `.git` directory without HEAD is a plain folder. Everything else counts as a repository and lets Git decide,
+ * so a broken, symlinked or `commondir` layout fails closed instead of admitting a second writer. */
 export async function isGitMarker(dir: string): Promise<boolean> {
   const path = join(dir, ".git");
   let entry: Awaited<ReturnType<typeof lstat>>;
@@ -392,20 +392,15 @@ export async function isGitMarker(dir: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  // A gitfile always counts: Git refuses an invalid one, and so do we (fail closed).
   if (entry.isFile()) return true;
   if (!entry.isDirectory()) throw new Error("git marker is neither a file nor a directory");
-  const kind = async (name: string) => {
-    try {
-      const found = await lstat(join(path, name));
-      return found.isDirectory() ? "dir" : found.isFile() || found.isSymbolicLink() ? "file" : "other";
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
-      throw error;
-    }
-  };
-  const [head, objects, refs] = await Promise.all([kind("HEAD"), kind("objects"), kind("refs")]);
-  return head === "file" && objects === "dir" && refs === "dir";
+  try {
+    await lstat(join(path, "HEAD"));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 // A worktree has its own root even when it shares Git metadata with another tree.

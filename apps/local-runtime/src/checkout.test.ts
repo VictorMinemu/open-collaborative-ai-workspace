@@ -243,6 +243,9 @@ it("admits a plain folder whose .git holds only a sandbox's placeholders as a fo
     await first.release();
     await second.release();
   }
+  // With HEAD it is Git's to judge: a repository whose objects and refs are not where we look still fails closed.
+  writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await expect(reserveCheckout(project)).rejects.toThrow(/^checkout_unavailable$/);
 });
 
 it("pins the original revision on admission, including separate unborn and plain states", async () => {
