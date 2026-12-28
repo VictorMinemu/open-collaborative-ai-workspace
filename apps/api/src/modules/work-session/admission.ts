@@ -566,6 +566,42 @@ export async function requestReattachment(
     });
 }
 
+/** ADR-0140. A teammate's session older than its device's first signed identity predates ADR-0085, so it is
+ * admitted once with no owner request. Today's checks must still let its creator launch it: otherwise nothing is
+ * written, nobody is asked, and a later hello or prompt decides again. One audit event per admission, ids only.
+ * "uncovered": the rule does not apply and ADR-0085 decides as before. */
+export async function grandfatherSession(
+  tx: Tx,
+  deps: { audit: Core["audit"]; perms: PermissionService },
+  s: typeof workSessions.$inferSelect,
+  trigger: "hello" | "prompt",
+): Promise<"admitted" | "refused" | "uncovered"> {
+  return withSavepoint(
+    tx,
+    async (sp) => {
+      const {
+        rows: [row],
+      } = await sp.execute<{ id: string }>(sql`select id from app.grandfather_work_session(${s.id}::uuid)`);
+      if (!row) return "uncovered";
+      if ((await sessionAdmission(sp, deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed")
+        return "refused";
+      await deps.audit.record(sp, {
+        action: "work_admission.grandfathered",
+        actorKind: "system",
+        actorId: null,
+        userId: s.createdBy,
+        resourceType: "work_admission",
+        resourceId: row.id,
+        sessionId: s.id,
+        deviceId: s.deviceId,
+        metadata: { requesterId: s.createdBy, trigger },
+      });
+      return "admitted";
+    },
+    (outcome) => outcome === "admitted",
+  );
+}
+
 /** Private evidence attached to one prepared command. Never placed in a command payload. */
 export type CommandAdmission = {
   id: string | null;

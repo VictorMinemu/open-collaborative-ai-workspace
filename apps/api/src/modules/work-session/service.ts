@@ -154,6 +154,7 @@ import {
   type CommandAdmission,
   commandAdmission,
   commandAdmissionCurrent,
+  grandfatherSession,
   requestReattachment,
   sessionAdmission,
 } from "./admission";
@@ -2452,6 +2453,19 @@ export class WorkSessionService implements DeviceSessionHandler {
     return !!row;
   }
 
+  /** A session launched before checkouts were recorded (0.6.8: no start ever named a checkout project) can never
+   * prove its thread, so parking it waits forever. Drop the thread so it starts fresh on the same project and keeps
+   * its history. A 0.7 launch keeps its thread parked until the proof comes back: false, nothing changed. */
+  private async forgetUnprovableThread(tx: Tx, s: SessionRow): Promise<boolean> {
+    if (s.checkoutAdmission !== null || (await this.launchedWithCheckout(tx, s))) return false;
+    await tx
+      .update(workSessions)
+      .set({ runtimeSessionId: null })
+      .where(and(eq(workSessions.organizationId, s.organizationId), eq(workSessions.id, s.id)));
+    s.runtimeSessionId = null;
+    return true;
+  }
+
   /** A provider thread is only meaningful on its admitted project and adapter.
    * The device and session are locked, and the caller also rechecks live admission.
    * A legacy session without a recorded checkout cannot supply this evidence. */
@@ -2584,7 +2598,15 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       )
       .limit(1);
-    if (!pending && (!s.runtimeSessionId || (await this.canResumeThread(tx, s)))) await this.restart(tx, s);
+    if (pending) return;
+    // The owner's approval is the same chance as a reconnect: a 0.6.8 thread starts fresh now.
+    if (
+      s.runtimeSessionId &&
+      !(await this.canResumeThread(tx, s)) &&
+      !(await this.forgetUnprovableThread(tx, s))
+    )
+      return;
+    await this.restart(tx, s);
   }
 
   /** Actor and sponsor decisions always resolve against separate live resources. */
@@ -3905,11 +3927,18 @@ export class WorkSessionService implements DeviceSessionHandler {
         // Resume receipts even when execution is parked. Never synthesize a result
         // or requeue an uncertain turn to manufacture a new launch.
         const consent = await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true);
-        if (consent !== "allowed") {
+        // ADR-0140: the device's signed hello admits a session older than its first signed identity, unasked.
+        const grandfathered =
+          consent !== "allowed" && device.binding
+            ? await grandfatherSession(tx, this.deps, s, "hello")
+            : "uncovered";
+        if (consent !== "allowed" && grandfathered !== "admitted") {
           if (hello.resume && hello.eventReceipts)
             cursors.push({ sessionId: s.id, localSeq: s.lastLocalSeq });
           if (consent === "legacy") {
-            await requestReattachment(tx, this.deps, s, alive?.has(s.id) === false);
+            // A session the rule covers is never put to its owner, even while its creator is refused today.
+            if (grandfathered === "uncovered")
+              await requestReattachment(tx, this.deps, s, alive?.has(s.id) === false);
             if (alive?.has(s.id) && s.status === "host_offline" && !s.checkoutConflict) {
               const status = (await this.hasPendingApprovals(tx, s.id))
                 ? "waiting_approval"
@@ -4022,19 +4051,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         }
         await this.requeueUnstarted(tx, s);
         await this.failInFlight(tx, s, "The device restarted");
-        if (s.runtimeSessionId && !(await this.canResumeThread(tx, s))) {
-          // A session launched before checkouts were recorded (0.6.8: no start ever named a checkout project) can
-          // never prove its thread, so parking it waits forever. Start it fresh on the same project and keep its
-          // history. A 0.7 launch keeps its thread parked until the proof comes back.
-          if (s.checkoutAdmission !== null || (await this.launchedWithCheckout(tx, s))) {
-            await this.setStatus(tx, s, "host_offline");
-            continue;
-          }
-          await tx
-            .update(workSessions)
-            .set({ runtimeSessionId: null })
-            .where(and(eq(workSessions.organizationId, s.organizationId), eq(workSessions.id, s.id)));
-          s.runtimeSessionId = null;
+        if (
+          s.runtimeSessionId &&
+          !(await this.canResumeThread(tx, s)) &&
+          !(await this.forgetUnprovableThread(tx, s))
+        ) {
+          await this.setStatus(tx, s, "host_offline");
+          continue;
         }
         await this.restart(tx, s);
       }

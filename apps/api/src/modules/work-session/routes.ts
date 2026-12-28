@@ -95,6 +95,7 @@ import {
   acceptAdmission,
   admissionStatus,
   endAdmission,
+  grandfatherSession,
   hostGrants,
   hostRequests,
   issueHostGrant,
@@ -1415,13 +1416,17 @@ export function registerWorkSessionRoutes(
         }
         // A completed historical session has no reconnect to request an owner
         // decision. Persist just the request, never this attempted instruction.
-        if (
-          s.createdBy === authOf(req).userId &&
-          s.status !== "archived" &&
-          (await sessionAdmission(tx, perms, s)) === "legacy"
-        ) {
-          await requestReattachment(tx, core, s);
-          return null;
+        // ADR-0140: one older than its device's first signed identity is admitted instead, unasked.
+        if (s.createdBy === authOf(req).userId && s.status !== "archived") {
+          const consent = await sessionAdmission(tx, perms, s);
+          if (
+            consent !== "allowed" &&
+            (await grandfatherSession(tx, { audit: core.audit, perms }, s, "prompt")) === "uncovered" &&
+            consent === "legacy"
+          ) {
+            await requestReattachment(tx, core, s);
+            return null;
+          }
         }
         return submitPrompt(
           req,
