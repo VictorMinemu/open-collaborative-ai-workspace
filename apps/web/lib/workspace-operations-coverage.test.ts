@@ -36,6 +36,11 @@ const UNRESOLVED: Record<string, string[]> = {
   ],
   "components/local-folders/folder-stop.tsx :: url": [`POST /api/v1/local-folders/sessions/${ID}/close`],
   "components/local-folders/review-api.ts :: url": [`POST /api/v1/local-folders/results/${ID}/discard`],
+  // The shared QR poll (Phase 34 plan 04): the org pairing dialog's account path and the personal link's path.
+  "components/messaging/pair-qr.tsx :: `${basePath}/qr`": [
+    `POST /api/v1/messaging/accounts/${ID}/qr`,
+    "POST /api/v1/me/whatsapp/qr",
+  ],
   "components/messaging/private.tsx :: path": [
     "GET /api/v1/messaging/accounts",
     `GET /api/v1/messaging/accounts/${ID}/routing`,
