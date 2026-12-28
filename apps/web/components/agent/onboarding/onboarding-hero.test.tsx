@@ -1,9 +1,16 @@
-import type { ReactNode } from "react";
+import { createRef, type ReactNode, type Ref } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEmptyCase } from "@/components/agent/model";
 import { language, type Say } from "@/components/agent/today/language";
-import { type HeroStatus, OnboardingPanel } from "./onboarding-hero";
+import {
+  HERO_LATER_DAYS,
+  type HeroStatus,
+  heroLaterKey,
+  OnboardingPanel,
+  readHeroLater,
+  writeHeroLater,
+} from "./onboarding-hero";
 
 /**
  * Phase 33 (D-01, UI-SPEC § 1): the onboarding hero rendered to static markup in node, in both languages. Buttons are
@@ -76,6 +83,7 @@ type RenderInput = {
   collapsed?: boolean;
   hasRequest?: boolean;
   onLater?: () => void;
+  compactRef?: Ref<HTMLButtonElement>;
   children?: ReactNode;
 };
 
@@ -93,6 +101,7 @@ function render(input: RenderInput = {}) {
       collapsed={input.collapsed ?? false}
       hasRequest={input.hasRequest ?? false}
       onLater={input.onLater ?? vi.fn()}
+      {...(input.compactRef ? { compactRef: input.compactRef } : {})}
     >
       {input.children}
     </OnboardingPanel>,
@@ -333,5 +342,181 @@ describe("OnboardingPanel: cap, denied and off", () => {
       "Creating your agent",
     ])
       expect(all).not.toContain(old);
+  });
+});
+
+describe("OnboardingPanel: the compact forms", () => {
+  const COMPACT = {
+    later: [
+      "Cuando quieras, preparo tu Alter en unos 10 minutos.",
+      "Whenever you like, I'll set up your Alter in about 10 minutes.",
+    ],
+    request: [
+      "También puedo preparar tu Alter, en unos 10 minutos.",
+      "I can also set up your Alter, in about 10 minutes.",
+    ],
+  } as const;
+
+  it("collapsed: greeting, one line and the link, then the children; no orb, promise or Not now", () => {
+    for (const [say, line, link, greeting] of [
+      [EN, COMPACT.later[1], "Set up my Alter", "Hello, Ana"],
+      [ES, COMPACT.later[0], "Preparar mi Alter", "Hola, Ana"],
+    ] as const) {
+      h.controls.clear();
+      const html = render({ say, collapsed: true, children: <p data-testid="today-block">inbox</p> });
+      expect(tagOf(html, "onboarding-hero")).toContain('data-case="create"');
+      expect(html).toContain(`>${greeting}</h2>`);
+      expect(textOf(html)).toContain(line);
+      const compact = elementOf(html, "onboarding-start-compact");
+      expect(textOf(compact)).toBe(link);
+      expect(tagOf(html, "onboarding-start-compact")).toContain("max-lg:h-11");
+      expect(control("onboarding-start-compact").variant).toBe("link");
+      expect(html).not.toContain("ocw-fog-orb");
+      expect(html).not.toContain('data-testid="onboarding-start"');
+      expect(html).not.toContain("onboarding-later");
+      expect(textOf(html)).not.toContain(say(PROMISE_ES[0] as string, PROMISE_EN[0] as string));
+      const greetingAt = html.indexOf(greeting);
+      const lineAt = textOf(html).indexOf(line);
+      expect(lineAt).toBeGreaterThan(textOf(html).indexOf(greeting));
+      expect(html.indexOf('data-testid="today-block"')).toBeGreaterThan(
+        html.indexOf('data-testid="onboarding-start-compact"'),
+      );
+      expect(greetingAt).toBeGreaterThan(0);
+    }
+  });
+
+  it("collapsed: the link calls start once with say", () => {
+    const start = vi.fn();
+    render({ say: ES, collapsed: true, start });
+    press("onboarding-start-compact");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(ES);
+  });
+
+  it("with an open request: the request first, then the request line and the link", () => {
+    for (const [say, line] of [
+      [EN, COMPACT.request[1]],
+      [ES, COMPACT.request[0]],
+    ] as const) {
+      const html = render({ say, hasRequest: true, children: <p data-testid="request-detail">request</p> });
+      const requestAt = html.indexOf('data-testid="request-detail"');
+      const text = textOf(html);
+      expect(text).toContain(line);
+      expect(text.indexOf(line)).toBeGreaterThan(text.indexOf("request"));
+      expect(html.indexOf('data-testid="onboarding-start-compact"')).toBeGreaterThan(requestAt);
+      expect(requestAt).toBeGreaterThan(html.indexOf("</h2>"));
+      expect(html).not.toContain("ocw-fog-orb");
+      expect(html).not.toContain("onboarding-later");
+      expect(text).not.toContain(say(COMPACT.later[0], COMPACT.later[1]));
+    }
+  });
+
+  it("creating from the compact link: the link is disabled and the status line follows it", () => {
+    for (const hasRequest of [false, true]) {
+      h.controls.clear();
+      const html = render({ collapsed: !hasRequest, hasRequest, status: "creating" });
+      expect(control("onboarding-start-compact").disabled).toBe(true);
+      expect(tagOf(html, "onboarding-start-compact")).toMatch(/ disabled=""|aria-disabled="true"/);
+      const statusAt = html.indexOf('role="status"');
+      expect(statusAt).toBeGreaterThan(html.indexOf('data-testid="onboarding-start-compact"'));
+      expect(html.match(/role="status"/g) ?? []).toHaveLength(1);
+    }
+  });
+
+  it("a failure from the compact link shows the alert after it", () => {
+    const html = render({ collapsed: true, status: "offline" });
+    expect(html.indexOf('role="alert"')).toBeGreaterThan(
+      html.indexOf('data-testid="onboarding-start-compact"'),
+    );
+    expect(control("onboarding-start-compact").disabled).toBe(false);
+  });
+
+  it("attaches compactRef to the compact link", () => {
+    const ref = createRef<HTMLButtonElement>();
+    render({ collapsed: true, compactRef: ref });
+    expect(control("onboarding-start-compact").ref).toBe(ref);
+  });
+
+  it("cap, denied and off ignore collapsed and hasRequest", () => {
+    const html = render({ case: "cap", collapsed: true, hasRequest: true });
+    expect(html).not.toContain("onboarding-start-compact");
+    expect(html).not.toContain("<button");
+    expect(textOf(html)).toContain("Your organization has reached its limit of personal agents.");
+  });
+});
+
+describe("The 7-day 'Ahora no' memory", () => {
+  const SCOPE = "org-1/user-1";
+  const DAY = 86_400_000;
+  const T0 = Date.parse("2026-12-28T10:00:00.000Z");
+
+  function memoryStore() {
+    const values = new Map<string, string>();
+    return {
+      values,
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    };
+  }
+  const throwing = {
+    getItem: () => {
+      throw new Error("SecurityError");
+    },
+    setItem: () => {
+      throw new Error("QuotaExceededError");
+    },
+  };
+
+  it("keys the memory per organization and person", () => {
+    expect(heroLaterKey("org/user")).toBe("ocw.onboardingHero.later/org/user");
+    expect(HERO_LATER_DAYS).toBe(7);
+  });
+
+  it("writes now as an ISO time under the key", () => {
+    const store = memoryStore();
+    writeHeroLater(store, SCOPE, new Date(T0));
+    expect(store.values.get(heroLaterKey(SCOPE))).toBe("2026-12-28T10:00:00.000Z");
+  });
+
+  it("reads true from that time until exactly 7 days later", () => {
+    const store = memoryStore();
+    writeHeroLater(store, SCOPE, new Date(T0));
+    expect(readHeroLater(store, SCOPE, new Date(T0))).toBe(true);
+    expect(readHeroLater(store, SCOPE, new Date(T0 + 3 * DAY))).toBe(true);
+    expect(readHeroLater(store, SCOPE, new Date(T0 + 7 * DAY))).toBe(true);
+  });
+
+  it("reads false at 7 days plus 1 ms", () => {
+    const store = memoryStore();
+    writeHeroLater(store, SCOPE, new Date(T0));
+    expect(readHeroLater(store, SCOPE, new Date(T0 + 7 * DAY + 1))).toBe(false);
+  });
+
+  it("reads false for another person or organization", () => {
+    const store = memoryStore();
+    writeHeroLater(store, SCOPE, new Date(T0));
+    expect(readHeroLater(store, "org-1/user-2", new Date(T0))).toBe(false);
+    expect(readHeroLater(store, "org-2/user-1", new Date(T0))).toBe(false);
+  });
+
+  it("reads false for a missing, malformed or future-dated value", () => {
+    const store = memoryStore();
+    expect(readHeroLater(store, SCOPE, new Date(T0))).toBe(false);
+    for (const bad of ["", "yes", "1", "2026-12-28", "NaN", "2026-13-45T99:00:00.000Z"]) {
+      store.values.set(heroLaterKey(SCOPE), bad);
+      expect(readHeroLater(store, SCOPE, new Date(T0))).toBe(false);
+    }
+    store.values.set(heroLaterKey(SCOPE), new Date(T0 + 1).toISOString());
+    expect(readHeroLater(store, SCOPE, new Date(T0))).toBe(false);
+  });
+
+  it("never throws when the store throws or is missing", () => {
+    expect(() => writeHeroLater(throwing, SCOPE, new Date(T0))).not.toThrow();
+    expect(readHeroLater(throwing, SCOPE, new Date(T0))).toBe(false);
+    expect(() => writeHeroLater(undefined, SCOPE, new Date(T0))).not.toThrow();
+    expect(readHeroLater(undefined, SCOPE, new Date(T0))).toBe(false);
+    expect(() => writeHeroLater(memoryStore(), SCOPE, new Date(Number.NaN))).not.toThrow();
   });
 });
