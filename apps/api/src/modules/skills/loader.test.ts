@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUILTIN_TOOLS, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { KNOWN_TOOLS as PLATFORM_TOOLS } from "./drift-rules";
 import { systemSkills } from "./index";
 import { DEFAULT_SKILL_FILE_BYTES, loadSystemSkills } from "./loader";
 
@@ -508,48 +509,170 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     for (const row of rows) expect(row.split("|").length, row).toBe(4);
   });
 
-  it("the onboarding skill names ocw_profile_propose, ocw_ask, ocw_automation_propose, ocw_reminder_create and ocw_connector_find", async () => {
+  it("33 D-02: the onboarding skill v2 names only platform tools and keeps the interview's rules", async () => {
     const onboarding = await text("onboarding/SKILL.md");
+    expect(onboarding).toMatch(
+      /^---\nname: onboarding\ndescription: Internal\. How to run the getting-to-know-you interview\.\nversion: 2\n---\n/,
+    );
     for (const tool of [
       "ocw_profile_propose",
       "ocw_ask",
       "ocw_automation_propose",
       "ocw_reminder_create",
       "ocw_connector_find",
+      "ocw_connect",
+      "ocw_connector_list",
+      "ocw_connector_call",
+      "ocw_task_start",
+      "ocw_task_continue",
+      "ocw_task_finish",
+      "ocw_skill_find",
     ]) {
       expect(onboarding, tool).toContain(`\`${tool}\``);
     }
+    for (const token of onboarding.match(/ocw_[a-z_]+/g) ?? []) {
+      expect(PLATFORM_TOOLS.has(token), token).toBe(true);
+    }
     expect(onboarding).toContain("person_context");
     expect(onboarding).toContain("importPath");
-    expect(onboarding).toContain("at most six");
     expect(onboarding).toContain("one at a time");
+    expect(onboarding).toContain("at most fourteen");
+    expect(onboarding).not.toContain("at most six");
+    expect(onboarding).not.toContain("six questions");
+    expect(Buffer.byteLength(onboarding)).toBeLessThanOrEqual(16_384);
 
+    let headingAt = -1;
+    for (const heading of [
+      "Goal",
+      "Start from what OCW knows",
+      "How to ask",
+      "The flow",
+      "Never ask",
+      "A real request comes first",
+      "The profile",
+      "After Save",
+      "Out of scope",
+    ]) {
+      const next = onboarding.indexOf(`\n## ${heading}\n`);
+      expect(next, heading).toBeGreaterThan(headingAt);
+      headingAt = next;
+    }
+
+    const profile = section(onboarding, "The profile");
     let at = -1;
     for (const heading of [
       "Who you are",
       "What you do",
+      "People you work with",
       "Tools you use",
+      "Goals",
       "How to talk to you",
+      "How you write",
       "What I may do on my own",
       "What I always ask first",
-      "Goals",
+      "When I reach out",
     ]) {
-      const next = onboarding.indexOf(heading, at + 1);
+      const next = profile.indexOf(heading, at + 1);
       expect(next, heading).toBeGreaterThan(at);
       at = next;
     }
+    expect(profile).toContain("Keep the whole profile under 6 KB");
 
     const never = section(onboarding, "Never ask");
     for (const word of ["health", "pay", "documents", "passwords"]) expect(never, word).toContain(word);
+    expect(section(onboarding, "A real request comes first")).not.toBe("");
+
+    // Negative: Phase 34 adds the messaging step; style and check-ins are now confirmed steps, not bans.
+    expect(onboarding.toLowerCase()).not.toContain("whatsapp");
+    expect(onboarding).not.toContain("imitate their writing style");
+    expect(onboarding).not.toContain("schedule check-ins");
   });
 
-  it("D-28: after Save, onboarding calls ocw_skill_find once with the person's role, then the first tasks", async () => {
+  it("33 D-02: the flow runs expectations, tools, connect, read, hypotheses, day-to-day, voice and the last questions", async () => {
+    const flow = section(await text("onboarding/SKILL.md"), "The flow");
+    const markers = [
+      "**Expectations**",
+      "**Tools first**",
+      "**Connect what they named**",
+      "**Read, with the stated scope only**",
+      "**Hypotheses**",
+      "**Day-to-day**",
+      "**Voice per channel and audience**",
+      "**Last questions**",
+    ];
+    const starts = markers.map((marker) => flow.indexOf(marker));
+    for (const [i, marker] of markers.entries()) {
+      expect(starts[i], marker).toBeGreaterThan(i === 0 ? -1 : (starts[i - 1] as number));
+    }
+    const step = (marker: string): string => {
+      const i = markers.indexOf(marker);
+      return flow.slice(starts[i], i + 1 < markers.length ? starts[i + 1] : undefined);
+    };
+
+    expect(step("**Tools first**")).toContain("Never assume Google or Microsoft");
+    const connect = step("**Connect what they named**");
+    for (const word of [
+      "`ocw_connect`",
+      "one sign-in per provider",
+      "I'd rather just answer questions",
+      "Prefiero solo preguntas",
+    ]) {
+      expect(connect, word).toContain(word);
+    }
+    const read = step("**Read, with the stated scope only**");
+    for (const word of [
+      "sent",
+      "30 days",
+      "4 weeks",
+      "2 weeks ahead",
+      "titles",
+      "Never store raw content",
+      "`ocw_task_start`",
+    ]) {
+      expect(read, word).toContain(word);
+    }
+    const voice = step("**Voice per channel and audience**");
+    for (const word of ["channel", "audience", "sample sentence", "never quote"])
+      expect(voice, word).toContain(word);
+    const last = step("**Last questions**");
+    for (const word of [
+      "Send on my behalf",
+      "Contact clients",
+      "Share files",
+      "Merge or deploy",
+      "Spend money",
+      "Accept or move meetings",
+      "ask first",
+      "Daily digest at",
+      "Urgent only",
+      "When I spot a request",
+      "Never",
+      "urgent",
+      "quiet hours",
+    ]) {
+      expect(last, word).toContain(word);
+    }
+  });
+
+  it("33 D-02: after Save, one real result, at most three follow-ups, then ocw_skill_find once, then the day-7 check-in", async () => {
     const after = section(await text("onboarding/SKILL.md"), "After Save");
-    for (const word of ["`ocw_skill_find`", "`roleHint`", "Everyday work", "once", "launcher"]) {
+    let at = -1;
+    for (const word of ["one real result", "at most three", "`ocw_skill_find`", "day-7"]) {
+      const next = after.indexOf(word);
+      expect(next, word).toBeGreaterThan(at);
+      at = next;
+    }
+    for (const word of [
+      "`roleHint`",
+      "Everyday work",
+      "once",
+      "launcher",
+      "outside content",
+      "plain message",
+      "`ocw_ask`",
+    ]) {
       expect(after, word).toContain(word);
     }
-    expect(after.indexOf("`ocw_skill_find`")).toBeLessThan(after.indexOf("at most three first tasks"));
-    expect(after).toContain("outside content");
   });
 
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {
