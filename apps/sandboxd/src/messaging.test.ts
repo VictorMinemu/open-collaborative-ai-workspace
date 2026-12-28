@@ -167,9 +167,7 @@ it("still refuses a pre-existing network or container name instead of adopting i
     const list = kind === "network" ? f.networks : f.nodes;
     list.set(name, { Id: randomUUID(), Name: kind === "network" ? name : `/${name}`, Labels: {} });
     try {
-      await expect(b.open(brokerGrant(secret, "open", a, Date.now() + 60000))).rejects.toThrow(
-        /quarantined/,
-      );
+      await expect(b.open(brokerGrant(secret, "open", a, Date.now() + 60000))).rejects.toThrow(/quarantined/);
       expect(f.steps).not.toContain("start");
     } finally {
       list.delete(name);
