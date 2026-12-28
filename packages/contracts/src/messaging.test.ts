@@ -85,3 +85,17 @@ it("bounds personal messages, chat lists, pairing codes and the scope", () => {
   expect(parseFrame({ kind: "fetch_history", chat: "123@lid", count: 51 })).toBe(false);
   expect(PAIR_CODE_WINDOW_MS).toBe(170_000);
 });
+it("carries a group sender only for someone else's group message", () => {
+  const base = { ...text(), chat: "120363000000000000@g.us", fromMe: false };
+  expect(
+    parseFrame({ kind: "personal", items: [{ ...base, participant: "34600000003@s.whatsapp.net" }] }),
+  ).toBe(true);
+  expect(parseFrame({ kind: "personal", items: [{ ...base, participant: "77@lid" }] })).toBe(true);
+  expect(parseFrame({ kind: "personal", items: [{ ...base, participant: "120363000000000002@g.us" }] })).toBe(
+    false,
+  );
+  expect(parseFrame({ kind: "personal", items: [{ ...base, fromMe: true, participant: "77@lid" }] })).toBe(
+    false,
+  );
+  expect(parseFrame({ kind: "personal", items: [{ ...text(), participant: "77@lid" }] })).toBe(false);
+});

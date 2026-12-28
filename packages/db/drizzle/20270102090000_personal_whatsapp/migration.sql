@@ -95,18 +95,22 @@ CREATE TABLE "app"."messaging_personal_messages" (
 	"provider_key" text NOT NULL,
 	"from_me" boolean NOT NULL,
 	"sender_name" text,
+	"sender_handle" text,
 	"kind" text NOT NULL,
 	"body" text,
 	"sent_at" timestamp with time zone NOT NULL,
 	"source" text NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"edited_at" timestamp with time zone,
+	"revoked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "messaging_personal_message_once" UNIQUE("organization_id","chat_id","provider_key"),
 	CONSTRAINT "messaging_personal_message_check" CHECK ("provider_key" ~ '^[0-9a-f]{64}$' and "kind" in ('text','photo','video','file')
         and "source" in ('live','offline','history')
         and ("body" is null or char_length("body") <= 4096)
-        and ("sender_name" is null or char_length("sender_name") between 1 and 80))
+        and ("sender_name" is null or char_length("sender_name") between 1 and 80)
+        and ("sender_handle" is null or "sender_handle" ~ '^[0-9a-f]{64}$')
+        and ("revoked_at" is null or ("body" is null and "sender_name" is null)))
 );
 --> statement-breakpoint
 ALTER TABLE "app"."automations" ADD COLUMN "source_kind" text;--> statement-breakpoint

@@ -4322,13 +4322,15 @@ BEGIN
       'AND owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
       tbl || '_owner_only', tbl);
     EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_restrict', tbl);
-    -- Expired text is unreadable before the purge runs (D-06), as in ADR-0070's inbox.
+    -- Expired text is unreadable before the purge runs (D-06), as in ADR-0070's inbox. A tombstone (a message its
+    -- sender deleted for everyone) is never readable: it only keeps a later copy of that message out.
     EXECUTE format(
       'CREATE POLICY %I ON app.%I AS RESTRICTIVE FOR ALL '
       'USING (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid%s) '
       'WITH CHECK (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
       tbl || '_owner_restrict', tbl,
-      CASE WHEN tbl = 'messaging_personal_messages' THEN ' AND expires_at > statement_timestamp()' ELSE '' END);
+      CASE WHEN tbl = 'messaging_personal_messages'
+        THEN ' AND expires_at > statement_timestamp() AND revoked_at IS NULL' ELSE '' END);
   END LOOP;
 END
 $personal$;

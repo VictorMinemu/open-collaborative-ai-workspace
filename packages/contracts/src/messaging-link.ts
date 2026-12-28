@@ -50,26 +50,34 @@ const PersonalBody = z
   .max(4096)
   .refine((s) => !s.includes("\0") && s.isWellFormed());
 /** One personal message. `edit` replaces the stored text, `revoke` deletes it (a sender's delete for everyone). */
-export const PersonalText = z.strictObject({
-  op: z.enum(["add", "edit", "revoke"]),
-  id: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[\x21-\x7e]+$/),
-  chat: PersonalJid,
-  fromMe: z.boolean(),
-  senderName: z
-    .string()
-    .min(1)
-    .max(80)
-    .refine((s) => !s.includes("\0") && s.isWellFormed())
-    .optional(),
-  kind: z.enum(["text", "photo", "video", "file"]),
-  text: PersonalBody,
-  at: z.int().min(1).max(8640000000000000),
-  source: z.enum(["live", "offline", "history"]),
-});
+export const PersonalText = z
+  .strictObject({
+    op: z.enum(["add", "edit", "revoke"]),
+    id: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[\x21-\x7e]+$/),
+    chat: PersonalJid,
+    fromMe: z.boolean(),
+    senderName: z
+      .string()
+      .min(1)
+      .max(80)
+      .refine((s) => !s.includes("\0") && s.isWellFormed())
+      .optional(),
+    kind: z.enum(["text", "photo", "video", "file"]),
+    text: PersonalBody,
+    at: z.int().min(1).max(8640000000000000),
+    source: z.enum(["live", "offline", "history"]),
+    /**
+     * Who wrote someone else's group message (the envelope's participant; for an edit or a delete, the participant of
+     * that event, never of the embedded target key). The API keeps only its HMAC and requires it to match on edit and
+     * delete. Absent for the member's own messages and for one-to-one chats.
+     */
+    participant: MessagingJid.optional(),
+  })
+  .refine((m) => m.participant === undefined || (!m.fromMe && m.chat.endsWith("@g.us")));
 export type PersonalText = z.infer<typeof PersonalText>;
 /** A chat name for the picker: never message text. */
 export const PersonalChat = z.strictObject({

@@ -38851,6 +38851,19 @@
     {
       "type": "text",
       "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sender_handle",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
       "default": null,
@@ -38922,6 +38935,19 @@
       "generated": null,
       "identity": null,
       "name": "edited_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoked_at",
       "entityType": "columns",
       "schema": "app",
       "table": "messaging_personal_messages"
@@ -121103,7 +121129,7 @@
       "table": "messaging_personal_drafts"
     },
     {
-      "value": "\"provider_key\" ~ '^[0-9a-f]{64}$' and \"kind\" in ('text','photo','video','file')\n        and \"source\" in ('live','offline','history')\n        and (\"body\" is null or char_length(\"body\") <= 4096)\n        and (\"sender_name\" is null or char_length(\"sender_name\") between 1 and 80)",
+      "value": "\"provider_key\" ~ '^[0-9a-f]{64}$' and \"kind\" in ('text','photo','video','file')\n        and \"source\" in ('live','offline','history')\n        and (\"body\" is null or char_length(\"body\") <= 4096)\n        and (\"sender_name\" is null or char_length(\"sender_name\") between 1 and 80)\n        and (\"sender_handle\" is null or \"sender_handle\" ~ '^[0-9a-f]{64}$')\n        and (\"revoked_at\" is null or (\"body\" is null and \"sender_name\" is null))",
       "name": "messaging_personal_message_check",
       "entityType": "checks",
       "schema": "app",

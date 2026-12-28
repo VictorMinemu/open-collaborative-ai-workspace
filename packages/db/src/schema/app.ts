@@ -13565,12 +13565,16 @@ export const messagingPersonalMessages = appSchema.table(
     providerKey: text("provider_key").notNull(),
     fromMe: boolean("from_me").notNull(),
     senderName: text("sender_name"),
+    /** HMAC of a group sender's id (never the id or a number): edits and deletes must come from the same author. */
+    senderHandle: text("sender_handle"),
     kind: text("kind", { enum: ["text", "photo", "video", "file"] }).notNull(),
     body: text("body"),
     sentAt: ts("sent_at").notNull(),
     source: text("source", { enum: ["live", "offline", "history"] }).notNull(),
     expiresAt: ts("expires_at").notNull(),
     editedAt: ts("edited_at"),
+    /** A tombstone: the sender deleted it for everyone. Hidden from every reader; a later copy cannot restore it. */
+    revokedAt: ts("revoked_at"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -13592,7 +13596,9 @@ export const messagingPersonalMessages = appSchema.table(
       sql`${t.providerKey} ~ '^[0-9a-f]{64}$' and ${t.kind} in ('text','photo','video','file')
         and ${t.source} in ('live','offline','history')
         and (${t.body} is null or char_length(${t.body}) <= 4096)
-        and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)`,
+        and (${t.senderName} is null or char_length(${t.senderName}) between 1 and 80)
+        and (${t.senderHandle} is null or ${t.senderHandle} ~ '^[0-9a-f]{64}$')
+        and (${t.revokedAt} is null or (${t.body} is null and ${t.senderName} is null))`,
     ),
   ],
 );

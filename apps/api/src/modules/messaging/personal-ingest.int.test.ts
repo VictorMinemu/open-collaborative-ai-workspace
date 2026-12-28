@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PersonalText } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { addMember } from "../../testing-hr";
 import { eventually } from "./testing-telegram";
 import { personalFixture } from "./testing-whatsapp";
@@ -250,4 +250,117 @@ it("refuses to start or renew a personal link once messaging.personal is denied 
   const refused = await f.link(denied);
   await expect(f.connect(refused, nextIdentity())).rejects.toThrow("No synthetic worker");
   expect(await status(refused.linkId)).toBe("attention");
+});
+
+describe("hardening", () => {
+  async function allowedChats(owner: string, retentionDays = 14) {
+    const link = await f.link(owner, "chosen", retentionDays);
+    const peer = await f.connect(link, nextIdentity());
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: work, group: false, name: "Work", lastAt: null },
+        { jid: group, group: true, name: "Team", lastAt: null },
+      ],
+    });
+    await f.allow(link.linkId, work);
+    await f.allow(link.linkId, group);
+    const s = f.get();
+    const read = () =>
+      s.core.db.withTenant({ organizationId: s.org, userId: owner }, async (tx) =>
+        (
+          await tx.execute<{ body: string | null }>(
+            sql`select body from app.messaging_personal_messages where link_id = ${link.linkId} order by seq`,
+          )
+        ).rows.map((r) => r.body),
+      );
+    return { link, peer, read };
+  }
+  const nacho = "34600000003@s.whatsapp.net",
+    ana = "34600000004@s.whatsapp.net";
+
+  it("binds edits and deletes to the message's own author", async () => {
+    const s = f.get();
+    const { link, peer, read } = await allowedChats(
+      (await addMember(s.stack, s.admin.client, "Author Owner")).userId,
+    );
+    const theirs = item(group, {
+      fromMe: false,
+      participant: nacho,
+      senderName: "Nacho",
+      text: "Nacho wrote",
+    });
+    const mine = item(work, { text: "I wrote" });
+    await peer.emit({ kind: "personal", items: [theirs, mine] });
+    // Someone else in the group, or the member, cannot rewrite or delete Nacho's message; nor Nacho the member's.
+    await peer.emit({
+      kind: "personal",
+      items: [
+        { ...theirs, op: "edit", participant: ana, text: "Forged" },
+        { ...theirs, op: "revoke", participant: ana, text: "" },
+        { ...theirs, op: "revoke", fromMe: true, participant: undefined, text: "" },
+        { ...mine, op: "edit", fromMe: false, text: "Forged" },
+        { ...mine, op: "revoke", fromMe: false, text: "" },
+      ],
+    });
+    expect(await read()).toEqual(["Nacho wrote", "I wrote"]);
+    // A group message from someone else without its sender is not kept.
+    await peer.emit({ kind: "personal", items: [item(group, { fromMe: false, text: "Anonymous" })] });
+    expect(await read()).toHaveLength(2);
+    await peer.emit({ kind: "personal", items: [{ ...theirs, op: "edit", text: "Nacho edited" }] });
+    await peer.emit({ kind: "personal", items: [{ ...mine, op: "revoke", text: "" }] });
+    expect(await read()).toEqual(["Nacho edited"]);
+    const stored = await s.su.query(
+      "select to_jsonb(m) as row from app.messaging_personal_messages m where link_id = $1",
+      [link.linkId],
+    );
+    for (const r of stored.rows) expect(JSON.stringify(r.row)).not.toContain("600000003");
+  });
+
+  it("clamps future timestamps so retention still holds", async () => {
+    const s = f.get();
+    const owner = (await addMember(s.stack, s.admin.client, "Clock Owner")).userId;
+    const { link, peer } = await allowedChats(owner, 3);
+    const future = Date.now() + 60 * 86_400_000;
+    await peer.emit({ kind: "chats", items: [{ jid: work, group: false, name: "Work", lastAt: future }] });
+    await peer.emit({ kind: "personal", items: [item(work, { at: future, text: "From the future" })] });
+    const [row] = (
+      await s.su.query(
+        `select extract(epoch from m.sent_at) * 1000 as sent, extract(epoch from m.expires_at) * 1000 as expires,
+          extract(epoch from c.last_at) * 1000 as last
+         from app.messaging_personal_messages m join app.messaging_personal_chats c on c.id = m.chat_id
+         where m.link_id = $1`,
+        [link.linkId],
+      )
+    ).rows;
+    const now = Date.now();
+    expect(Number(row.sent)).toBeLessThanOrEqual(now);
+    expect(Number(row.last)).toBeLessThanOrEqual(now);
+    expect(Number(row.expires)).toBeLessThanOrEqual(now + 3 * 86_400_000);
+  });
+
+  it("never brings a deleted message back from a later copy", async () => {
+    const s = f.get();
+    const { link, peer, read } = await allowedChats(
+      (await addMember(s.stack, s.admin.client, "Tomb Owner")).userId,
+    );
+    const gone = item(work, { text: "Deleted for everyone" });
+    await peer.emit({ kind: "personal", items: [gone] });
+    await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", text: "" }] });
+    await peer.emit({ kind: "personal", items: [{ ...gone, source: "history" }] });
+    await peer.emit({ kind: "personal", items: [{ ...gone, op: "edit", text: "Edited after delete" }] });
+    // A delete that arrives before its message also wins.
+    const early = item(work, { text: "Deleted before it arrived" });
+    await peer.emit({ kind: "personal", items: [{ ...early, op: "revoke", text: "" }] });
+    await peer.emit({ kind: "personal", items: [early] });
+    expect(await read()).toEqual([]);
+    const tombs = await s.su.query(
+      "select body, sender_name, revoked_at is not null as revoked from app.messaging_personal_messages where link_id = $1",
+      [link.linkId],
+    );
+    expect(tombs.rows).toEqual([
+      { body: null, sender_name: null, revoked: true },
+      { body: null, sender_name: null, revoked: true },
+    ]);
+  });
 });
