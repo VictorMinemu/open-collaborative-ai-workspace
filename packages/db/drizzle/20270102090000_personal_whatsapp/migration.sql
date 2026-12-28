@@ -104,7 +104,7 @@ CREATE TABLE "app"."messaging_personal_messages" (
 	"edited_at" timestamp with time zone,
 	"revoked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "messaging_personal_message_once" UNIQUE("organization_id","chat_id","provider_key"),
+	CONSTRAINT "messaging_personal_message_once" UNIQUE NULLS NOT DISTINCT("organization_id","chat_id","provider_key","from_me","sender_handle"),
 	CONSTRAINT "messaging_personal_message_check" CHECK ("provider_key" ~ '^[0-9a-f]{64}$' and "kind" in ('text','photo','video','file')
         and "source" in ('live','offline','history')
         and ("body" is null or char_length("body") <= 4096)

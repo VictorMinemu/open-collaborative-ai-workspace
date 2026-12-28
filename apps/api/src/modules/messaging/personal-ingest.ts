@@ -228,12 +228,27 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
         chats.set(handle, chat);
       }
       const providerKey = opaque(core, "personal-message", l.id, handle, m.id);
-      const senderHandle = m.participant ? opaque(core, "personal-sender", l.id, m.participant) : null;
+      // One author, one handle: the lid when the worker knows it, else the phone id. Edits and deletes match either
+      // known id of that author; rows stored under the phone id move to the lid once the mapping is known.
+      const sender = (jid: string) => opaque(core, "personal-sender", l.id, jid);
+      const ids = [m.participant, m.participantAlias].filter((j): j is string => !!j);
+      const canonical = ids.find((j) => j.endsWith("@lid")) ?? m.participant;
+      const senderHandle = canonical ? sender(canonical) : null;
+      const known = ids.map(sender);
+      if (senderHandle && known.length > 1) {
+        const old = known.filter((h) => h !== senderHandle);
+        await tx.execute(sql`update app.messaging_personal_messages m set sender_handle = ${senderHandle}
+          where m.link_id = ${l.id} and m.sender_handle in ${old} and not exists (
+            select 1 from app.messaging_personal_messages x where x.chat_id = m.chat_id
+              and x.provider_key = m.provider_key and x.from_me = m.from_me and x.sender_handle = ${senderHandle})`);
+      }
       const where = and(
         eq(messagingPersonalMessages.chatId, chat.id),
         eq(messagingPersonalMessages.providerKey, providerKey),
         eq(messagingPersonalMessages.fromMe, m.fromMe),
-        sql`${messagingPersonalMessages.senderHandle} is not distinct from ${senderHandle}`,
+        known.length
+          ? inArray(messagingPersonalMessages.senderHandle, known)
+          : isNull(messagingPersonalMessages.senderHandle),
       );
       const at = Math.min(now, m.at);
       const expiresAt = at + p.retentionDays * DAY;

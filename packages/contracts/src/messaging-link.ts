@@ -76,8 +76,18 @@ export const PersonalText = z
      * delete. Absent for the member's own messages and for one-to-one chats.
      */
     participant: MessagingJid.optional(),
+    /**
+     * The same sender's other id when the worker knows the pn/lid mapping (a phone id for a lid, or a lid for a
+     * phone id). The API then keys the author by the lid, and reconciles rows it stored under the phone id.
+     */
+    participantAlias: MessagingJid.optional(),
   })
-  .refine((m) => m.participant === undefined || (!m.fromMe && m.chat.endsWith("@g.us")));
+  .refine((m) => m.participant === undefined || (!m.fromMe && m.chat.endsWith("@g.us")))
+  .refine(
+    (m) =>
+      m.participantAlias === undefined ||
+      (m.participant !== undefined && m.participant.endsWith("@lid") !== m.participantAlias.endsWith("@lid")),
+  );
 export type PersonalText = z.infer<typeof PersonalText>;
 /** A chat name for the picker: never message text. */
 export const PersonalChat = z.strictObject({

@@ -13588,7 +13588,11 @@ export const messagingPersonalMessages = appSchema.table(
         messagingPersonalChats.ownerUserId,
       ],
     }).onDelete("cascade"),
-    unique("messaging_personal_message_once").on(t.organizationId, t.chatId, t.providerKey),
+    // A message is its provider id AND its author (WhatsApp ids are per sender): a tombstone or a copy from another
+    // author never collides with the real message. NULLS NOT DISTINCT: one-to-one chats have no sender handle.
+    unique("messaging_personal_message_once")
+      .on(t.organizationId, t.chatId, t.providerKey, t.fromMe, t.senderHandle)
+      .nullsNotDistinct(),
     index("messaging_personal_messages_read_idx").on(t.organizationId, t.ownerUserId, t.chatId, t.seq),
     index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
     check(

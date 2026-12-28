@@ -4338,7 +4338,8 @@ REVOKE TRUNCATE ON app.messaging_org_settings, app.messaging_personal, app.messa
   app.messaging_personal_messages, app.messaging_personal_cursors, app.messaging_personal_drafts FROM ocw_app;
 -- Stored text changes only by an edit of its sender, a shorter retention or the purge.
 REVOKE UPDATE ON app.messaging_personal_messages FROM ocw_app;
-GRANT UPDATE (body, expires_at, edited_at) ON app.messaging_personal_messages TO ocw_app;
+-- sender_handle moves only from a sender's phone id to their lid, once the worker reports the mapping.
+GRANT UPDATE (body, expires_at, edited_at, sender_handle) ON app.messaging_personal_messages TO ocw_app;
 
 -- ADR-0071. Restrictive policies also exclude a tenant worker, a deactivated principal
 -- and an administrator acting without a personal right. They supplement tenant_isolation.

@@ -113306,9 +113306,11 @@
       "columns": [
         "organization_id",
         "chat_id",
-        "provider_key"
+        "provider_key",
+        "from_me",
+        "sender_handle"
       ],
-      "nullsNotDistinct": false,
+      "nullsNotDistinct": true,
       "name": "messaging_personal_message_once",
       "entityType": "uniques",
       "schema": "app",

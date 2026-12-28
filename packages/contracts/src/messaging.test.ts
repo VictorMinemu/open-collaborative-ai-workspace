@@ -99,3 +99,12 @@ it("carries a group sender only for someone else's group message", () => {
   );
   expect(parseFrame({ kind: "personal", items: [{ ...text(), participant: "77@lid" }] })).toBe(false);
 });
+it("pairs a group sender with its other id only as one phone id and one lid", () => {
+  const base = { ...text(), chat: "120363000000000000@g.us", fromMe: false };
+  const ok = (participant: string, participantAlias?: string) =>
+    parseFrame({ kind: "personal", items: [{ ...base, participant, participantAlias }] });
+  expect(ok("77@lid", "34600000003@s.whatsapp.net")).toBe(true);
+  expect(ok("34600000003@s.whatsapp.net", "77@lid")).toBe(true);
+  expect(ok("77@lid", "78@lid")).toBe(false);
+  expect(parseFrame({ kind: "personal", items: [{ ...base, participantAlias: "77@lid" }] })).toBe(false);
+});

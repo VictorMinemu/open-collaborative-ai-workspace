@@ -339,6 +339,47 @@ describe("hardening", () => {
     expect(Number(row.expires)).toBeLessThanOrEqual(now + 3 * 86_400_000);
   });
 
+  it("lets a delete from someone else block nothing but its own author's copy", async () => {
+    const s = f.get();
+    const { peer, read } = await allowedChats(
+      (await addMember(s.stack, s.admin.client, "Forged Owner")).userId,
+    );
+    const real = item(group, { fromMe: false, participant: nacho, text: "Real message" });
+    // Ana forges Nacho's message id and deletes it before it arrives.
+    await peer.emit({ kind: "personal", items: [{ ...real, op: "revoke", participant: ana, text: "" }] });
+    await peer.emit({ kind: "personal", items: [real] });
+    expect(await read()).toEqual(["Real message"]);
+  });
+
+  it("treats a sender's phone id and lid as one author", async () => {
+    const s = f.get();
+    const { peer, read } = await allowedChats(
+      (await addMember(s.stack, s.admin.client, "Alias Owner")).userId,
+    );
+    const lid = "88001@lid",
+      lid2 = "88002@lid",
+      ana2 = "34600000005@s.whatsapp.net";
+    const byPhone = item(group, { fromMe: false, participant: nacho, text: "Sent with a phone id" });
+    await peer.emit({ kind: "personal", items: [byPhone] });
+    // The delete names the lid and the phone id it maps to.
+    await peer.emit({
+      kind: "personal",
+      items: [{ ...byPhone, op: "revoke", participant: lid, participantAlias: nacho, text: "" }],
+    });
+    expect(await read()).toEqual([]);
+    // A mapping learned later reconciles stored rows, so a delete with the lid alone still counts.
+    const early = item(group, { fromMe: false, participant: ana2, text: "Before the mapping" });
+    await peer.emit({ kind: "personal", items: [early] });
+    await peer.emit({
+      kind: "personal",
+      items: [
+        item(group, { fromMe: false, participant: lid2, participantAlias: ana2, text: "After the mapping" }),
+      ],
+    });
+    await peer.emit({ kind: "personal", items: [{ ...early, op: "revoke", participant: lid2, text: "" }] });
+    expect(await read()).toEqual(["After the mapping"]);
+  });
+
   it("never brings a deleted message back from a later copy", async () => {
     const s = f.get();
     const { link, peer, read } = await allowedChats(
