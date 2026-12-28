@@ -131,3 +131,41 @@ None. `fetch_history`, `scope`, `code` and `personal_send` are contract-only in 
 ## Self-Check: PASSED
 
 - All five key files exist; commits d46f9f116, 8cfb44d73, a82bc5d9a, d39b23839 and 69d150919 are in `git log`.
+
+## Security follow-up: alias reconciliation could bring a deleted message back (MEDIUM)
+
+**Finding.** The ingest moved a group sender's rows from the phone id handle to the lid handle with an UPDATE ... NOT EXISTS under RLS. The owner's RESTRICTIVE policy hides tombstones, so tombstones never moved and the NOT EXISTS check never saw them. A message revoked under one id could come back readable under the other. This also closes the "Remaining gap" in the worker hand-off above.
+
+**Fix** (04f9080a3):
+
+- **`app.personal_sender(p_link, p_phone, p_lid, p_chat, p_provider_key, p_from_me)`**: a SECURITY DEFINER function in the guarded Phase 34 block at the end of `post-migrate.sql`. It sets `search_path`, accepts only the link's owner (an active member) in `app.current_org` and only on a chat of that link (`personal_sender_denied` otherwise), checks that every handle is hex64 (`personal_sender_invalid`), and grants EXECUTE to `ocw_app` only. For one link it:
+  - stores the phone → lid pair. The newest lid wins, and a phone id alone resolves through the stored pair;
+  - keeps one row per message (chat, provider key, from_me) across the author's known handles. A tombstone wins over a readable copy, then the lid's own row wins, and the other rows are deleted;
+  - moves the remaining rows, tombstones included, to the lid;
+  - returns the canonical handle and whether the message is a tombstone for that author. Ingest then skips the add, edit or second revoke.
+- **Migration `20270102092000_personal_whatsapp_sender_aliases`** (chained on `9cf986ad-…`, snapshot id `c7978b5b-fefc-47cf-8e73-8af89088b8a8`): `messaging_personal_aliases (organization_id, link_id, owner_user_id, alias_handle, canonical_handle)`. It stores HMAC handles only, has a PK on (org, link, alias), FKs to the personal link and to the member (cascade) and a hex64 check, plus the partial index `messaging_personal_messages_sender_idx (org, link_id, sender_handle)`. `drizzle-kit generate` reports no drift afterwards.
+- **Grants and policies:**
+  - The alias table gets the same owner pair as the other personal tables: PERMISSIVE tenant AND owner, plus RESTRICTIVE owner.
+  - `ocw_app` loses INSERT, UPDATE and TRUNCATE on aliases, so the mapping is written only through the function.
+  - `sender_handle` is no longer in the column UPDATE grant on messages.
+  - `purge_personal_whatsapp_of` also deletes the member's aliases.
+  - The block's guard now also requires the alias table.
+- **`personal-ingest.ts`**: `resolveSender` sends only the two handles to the function. The edit and revoke WHERE clause matches the canonical handle, and an item that is already revoked is skipped.
+
+**TDD:**
+
+| Case | RED | GREEN |
+|---|---|---|
+| Ingest: revoked under the phone id, then the lid is learned (add→revoke, and revoke→add) | 2 failed (the copy came back) | 04f9080a3 |
+| Ingest: revoked under the lid blocks a later phone-only copy (revoke→add, and add→revoke) | 2 failed | 04f9080a3 |
+| Ingest: lid-only copy + phone-only delete are reconciled once the mapping arrives; the mapping stores no raw id | 1 failed | 04f9080a3 |
+| Schema: `personal_sender` refused for another member, an admin, user-less, another tenant and another member's chat; bad handles refused; no direct alias writes; tombstone-first reconcile; phone-only resolves to the lid | written before the migration (relation missing) | 04f9080a3 |
+
+**Verification (focused, local):**
+
+- `personal-ingest.int.test.ts`: 15/15 (5 new).
+- `personal-whatsapp-schema.int.test.ts`: 9/9. This includes the new function test, and the alias table is now in the owner-only matrix and the member purge.
+- `rls-isolation.int.test.ts`: 63/63. The alias table is in `PERSONAL_WHATSAPP_TABLES`, is seeded, and is in `noDirectInsert`.
+- `upgrade.int.test.ts`: 56/56. The new migration is in `HEAD_ONLY` and in the migration-list assertion.
+- The `@ocw/db` typecheck is clean, and `@ocw/api` has no errors in the touched files. The only error is in `personal-pair-code.int.test.ts`, which belongs to the parallel 34-06 work.
+- All of these ran in the shared main checkout. `pnpm verify` was not run.
