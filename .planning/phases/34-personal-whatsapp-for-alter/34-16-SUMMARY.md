@@ -53,7 +53,7 @@ metrics:
 actuals:
   tokens: 19700
   tasks: 2
-  commits: 9
+  commits: 11
 ---
 
 # Phase 34 Plan 16: whatsapp.send approval and send job Summary
@@ -131,6 +131,18 @@ Each RED test was run and failed before its GREEN commit.
    - every other format (Cf) character.
    ZWJ is allowed only between visible characters, and the variation selectors are allowed, so 👩‍💻 and ❤️ pass. The code is checked at propose, at edit (400) and on every decision and job attempt through `sendBlock`. The text is never stripped and never echoed. The closed code `hidden_characters` and its sentence are added to `WHATSAPP_REFUSALS` and mirrored in the plugin protocol, and the parity test passes. Commits 3f32c0f9b, dc3a1c9d7.
 
+9. **Hidden characters outside Cf (coordinator follow-up).** The first check was a denylist and missed invisible characters that are not Cf. `hasHiddenCharacters` now checks each code point in this order:
+   1. A control other than `\n` and `\t` is refused.
+   2. FE0E or FE0F is allowed only right after an emoji base that is not itself a selector, so a repeated FE0F is refused.
+   3. ZWJ is allowed only between an emoji (pictographic, skin tone or FE0F) and a following pictographic emoji, so `a\u200Db` is refused.
+   4. Every default-ignorable, Cf, Cs, line or paragraph separator is refused, and so are U+2800 and the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0.
+
+   This refuses U+FE00–FE0D, U+E0100–E01EF, U+034F, U+2028 and U+2029. 👩‍💻, ❤️, 👍🏽, 👨‍👩‍👧 and Spanish text with accents and ñ still pass.
+
+   **Accepted trade-off:** emoji tag sequences such as the England flag are refused, because tag characters are always refused. A code comment says so.
+
+   The plugin has no copy of the helper; it mirrors only the `hidden_characters` code, which is unchanged. Commits 6757e3766 (RED, 16 failing cases) and 17885f55b (GREEN).
+
 ## Hand-offs
 
 - **Web send card (34-18 done, so these are follow-ups for 34-20 if not rendered already):**
@@ -165,4 +177,5 @@ None.
 
 - FOUND: apps/api/src/modules/messaging/personal-send.ts
 - FOUND: apps/api/src/modules/messaging/personal-send.int.test.ts
-- FOUND commits: b6e466430, d7795481e, 1ea6204b1, 11e459274, d90deee29, 51ac1cd6d, 3f32c0f9b, dc3a1c9d7
+- FOUND commits: b6e466430, d7795481e, 1ea6204b1, 11e459274, d90deee29, 51ac1cd6d, 3f32c0f9b, dc3a1c9d7, 6757e3766, 17885f55b
+- Follow-up run: contracts `personal-whatsapp.test` and `agent-channel.test` 91 pass; plugin `plugin-contract.test` and `whatsapp-tools.test` 190 pass; `personal-send.int` 14/14; typecheck of contracts, api and openclaw-channel exits 0; biome clean on the changed files.
