@@ -31,8 +31,17 @@ describe("CONNECT_COPY (D-05, R-07)", () => {
           "advanced_off_note",
           "advanced_setup",
           "advanced_settings_disclosure",
+          "advanced_settings_lead",
         ].sort(),
       );
+    }
+  });
+  it("keeps the advanced settings copy free of the Composio incident and ends the IT hint as a sentence", () => {
+    for (const lang of ["en", "es"] as const) {
+      const copy = CONNECT_COPY[lang];
+      expect(copy.advanced_settings_disclosure).not.toMatch(/2026|incident/i);
+      expect(copy.advanced_settings_it.endsWith(".")).toBe(true);
+      expect(copy.advanced_settings_lead.trim().length).toBeGreaterThan(0);
     }
   });
   it("both languages have exactly the same keys", () => {
