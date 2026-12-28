@@ -265,6 +265,12 @@ async function cloneTestDatabase(lease: Lease): Promise<TestDatabase> {
   return cloneFromTemplate(lease, TEMPLATE_DB);
 }
 
+/** `pnpm verify` only: tells its recorder which code a shared fixture rests on (scripts/vitest/used-code-recorder.mjs). */
+interface UsedCodeRecorder {
+  seed<M>(key: string, run: () => Promise<M>): Promise<M>;
+  cloned(key: string): void;
+}
+
 /**
  * Seeds a named fixture template database once per shared PostgreSQL worker slot (on first use) and returns
  * a fresh isolated clone of it along with the JSON-serializable metadata `seed()` returned.
@@ -284,6 +290,7 @@ export async function startFixtureTemplateDatabase<M>(
   if (!lease) return undefined;
   const safeKey = templateKey.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const tplDb = `ocw_tpl_${safeKey}`;
+  const usedCode = (globalThis as { __ocwUsedCode?: UsedCodeRecorder }).__ocwUsedCode;
   const metaFile = join(lease.leasesDir, `tpl-${lease.index}-${safeKey}.json`);
   const { host, port } = lease.server;
   const url = (user: string, pw: string, db: string) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
@@ -318,7 +325,7 @@ export async function startFixtureTemplateDatabase<M>(
         stop: async () => {},
       };
       try {
-        meta = await seed(tplHandle);
+        meta = await (usedCode ? usedCode.seed(safeKey, () => seed(tplHandle)) : seed(tplHandle));
       } catch (err) {
         await admin(`drop database if exists ${tplDb} with (force)`).catch(() => {});
         throw err;
@@ -339,6 +346,7 @@ export async function startFixtureTemplateDatabase<M>(
     throw err;
   }
 
+  usedCode?.cloned(safeKey);
   const db = await cloneFromTemplate(lease, tplDb);
   return { db, meta };
 }

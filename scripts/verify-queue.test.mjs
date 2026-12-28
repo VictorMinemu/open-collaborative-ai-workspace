@@ -1,7 +1,7 @@
 // node --test scripts/verify-queue.test.mjs
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -87,4 +87,19 @@ test("the turn ends with the process that held it", (t) => {
     await takeTurn("long", { dir: ${JSON.stringify(dir)}, settleMs: 1 }); process.exit(0);`;
   assert.equal(spawnSync(process.execPath, ["--input-type=module", "-e", code]).status, 0);
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test("a queue folder others can write to, or a link, is not used", async (t) => {
+  const dir = folder(t);
+  chmodSync(dir, 0o777);
+  (await takeTurn("long", quick(dir)))();
+  assert.deepEqual(readdirSync(dir), []);
+  const link = join(folder(t), "link");
+  const target = folder(t);
+  symlinkSync(target, link);
+  const said = [];
+  const release = await takeTurn("long", quick(link, { say: (line) => said.push(line) }));
+  assert.deepEqual(readdirSync(target), []);
+  assert.match(said[0], /not a private folder/);
+  release();
 });

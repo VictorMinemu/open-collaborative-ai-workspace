@@ -17,9 +17,11 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { acquireLock } from "./gate/lib.mjs";
 import { reapQuietly } from "./test-containers.mjs";
+import { forgetRuns, storeRuns, testsStillPassing } from "./used-code-store.mjs";
 import {
   computeTestFingerprints,
   loadVerifyCacheState,
+  passedFiles,
   planCachedTests,
   readVitestReport,
   recordResults,
@@ -30,6 +32,11 @@ import { laneBusy, laneFor, takeTurn } from "./verify-queue.mjs";
 
 const MAX_TEST_ARG_BYTES = 250_000;
 const KEEP_PASSES_EVERY_MS = 120_000;
+const RECORD_USED_CODE = [
+  "--coverage.enabled",
+  "--coverage.provider=custom",
+  "--coverage.customProviderModule=./scripts/vitest/used-code-recorder.mjs",
+];
 const USAGE =
   "usage: verify.mjs [--no-cache] [--changed [ref]] [--warm [limit] [--project unit|web|integration]]";
 
@@ -144,7 +151,36 @@ export async function planTestBatch(root, options) {
       saveVerifyCache(root, new Map(), { envSalt: randomBytes(32).toString("base64url") });
     }
   });
-  return planCachedTests(root, options);
+  const plan = planCachedTests(root, options);
+  return options?.noCache ? plan : addUsedCodePasses(root, plan);
+}
+
+/** Test file → base, for the tests whose used code can be recorded. */
+const basesOf = (entries, files) =>
+  new Map([...files].map((file) => [file, entries.get(file)?.base]).filter(([, base]) => base));
+
+/** Also reuses tests that ran nothing of what changed, and keeps them as passes of this tree. */
+async function addUsedCodePasses(root, plan) {
+  let passing;
+  try {
+    passing = await testsStillPassing(verifyCacheDir(root), basesOf(plan.entries, plan.toRun), plan.tree);
+  } catch (error) {
+    console.log(`verify: recorded runs not used (${error.message})`);
+    return plan;
+  }
+  if (passing.size === 0) return plan;
+  const results = [...passing].map((file) => ({
+    name: join(root, file),
+    status: "passed",
+    assertionResults: [{ status: "passed" }],
+  }));
+  await withResultsLock(root, () => recordResults(root, results, plan.entries, plan.meta));
+  return {
+    ...plan,
+    toRun: plan.toRun.filter((file) => !passing.has(file)),
+    reused: [...plan.reused, ...passing],
+    usedCode: passing,
+  };
 }
 
 /** The files a run has to execute, given what is cached (`plan`) and what the step asks for. */
@@ -255,6 +291,7 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
 
   const uncacheableCount = selected.filter((file) => !plan.entries.get(file)?.key).length;
   const whyParts = [...plan.reasons];
+  if (plan.usedCode) whyParts.push(`${plan.usedCode.size} tests never ran the changed code`);
   if (whyParts.length === 0 && ranCount > uncacheableCount) {
     whyParts.push(`${ranCount - uncacheableCount} changed/uncached`);
   }
@@ -271,6 +308,12 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
   const narrow = (partial || reusedCount > 0) && argBytes <= MAX_TEST_ARG_BYTES;
   const projectArgs = [];
   const childEnv = { ...process.env, OCW_VITEST_SPLIT: "1", OCW_VERIFY_PASS_LOG: passLog };
+  const usedDir = join(tmpdir(), `ocw-verify-used-${process.pid}-${started}`);
+  const recorded = basesOf(plan.entries, selected);
+  if (recorded.size > 0) {
+    mkdirSync(usedDir, { mode: 0o700 });
+    childEnv.OCW_VERIFY_USED_DIR = usedDir;
+  }
   if (narrow) {
     const projects = [...new Set(selected.map((f) => plan.entries.get(f)?.project).filter(Boolean))];
     // A file the plan does not know could be in any project: do not narrow them then.
@@ -292,6 +335,7 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
     "--reporter=json",
     "--reporter=./scripts/vitest/pass-log.mjs",
     `--outputFile.json=${reportPath}`,
+    ...(recorded.size > 0 ? RECORD_USED_CODE : []),
     ...projectArgs,
     ...(narrow ? selected : []),
   ];
@@ -299,11 +343,30 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
   // A file edited during the run is not stored: the test may have read either version.
   const keep = async (results, forced = false) => {
     if (results.length === 0 && !forced) return;
-    const current = computeTestFingerprints(root, undefined, plan.meta.envSalt).entries;
+    const { entries: current, tree } = computeTestFingerprints(root, undefined, plan.meta.envSalt);
     await withResultsLock(root, () =>
       recordResults(root, results, plan.entries, plan.meta, { forced, current }),
     );
+    try {
+      const passed = passedFiles(root, results, plan.entries, current);
+      const wanted = [...passed].filter((file) => recorded.has(file));
+      const stored = await storeRuns(
+        verifyCacheDir(root),
+        usedDir,
+        basesOf(current, wanted),
+        tree,
+        usedMemory,
+      );
+      for (const file of stored) recorded.delete(file); // not again at the end of the run
+      const failed = results
+        .filter((r) => r.status !== "passed")
+        .map((r) => relative(root, r.name).replaceAll("\\", "/"));
+      await forgetRuns(verifyCacheDir(root), basesOf(current, failed), tree);
+    } catch (error) {
+      console.log(`verify: the code these tests used was not recorded (${error.message})`);
+    }
   };
+  const usedMemory = new Map();
   let kept = 0;
   let keeping = Promise.resolve();
   const timer = setInterval(() => {
@@ -329,6 +392,7 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
     reapQuietly(readPassLog(passLog).servers);
     rmSync(reportPath, { force: true });
     rmSync(passLog, { force: true });
+    rmSync(usedDir, { recursive: true, force: true });
   }
 }
 
