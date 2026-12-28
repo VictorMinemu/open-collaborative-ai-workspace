@@ -52,6 +52,12 @@ export function sendLanguageOf(summary: string): ConnectLanguage {
   return summary.trim() === PERSONAL_WA_COPY.es["send.summary"] ? "es" : "en";
 }
 
+/** A press the server did not take (nothing was sent; the draft stays as it was). Same voice as the copy table. */
+const ACTION_FAILED: Record<ConnectLanguage, string> = {
+  es: "No se ha podido completar. Inténtalo de nuevo.",
+  en: "Couldn't do that. Try again.",
+};
+
 const CLAMP_LINES = 12;
 const CHARS_PER_LINE = 80;
 /** Whether the plate starts clamped (12 lines): by line breaks and length, so the server render and the first paint agree. */
@@ -387,7 +393,7 @@ export function WhatsAppSendView({
   useEffect(() => {
     if (state !== "pending" && state !== "sending") resultRef.current?.focus();
   }, [state]);
-  const failed = () => toast.error(PERSONAL_WA_COPY[language]["flow.failed"]);
+  const failed = () => toast.error(ACTION_FAILED[language]);
   const send = async () => {
     if (local === "sending") return;
     setLocal("sending");

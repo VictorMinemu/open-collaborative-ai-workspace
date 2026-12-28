@@ -68,6 +68,12 @@ const Declined: Schema<WhatsAppCardState> = {
   },
 };
 
+/** A decline the server did not take (the card rereads either way). Same voice as the copy table. */
+const DECLINE_FAILED: Record<ConnectLanguage, string> = {
+  es: "No se ha podido completar. Inténtalo de nuevo.",
+  en: "Couldn't do that. Try again.",
+};
+
 /** "Ahora no": the card's own route (34-12), owner only, `offer` → `declined`. */
 export function declineWhatsAppCard(messageId: string, signal?: AbortSignal): Promise<WhatsAppCardState> {
   return api.post(`/api/v1/cards/${encodeURIComponent(messageId)}/whatsapp`, {
@@ -481,7 +487,7 @@ export function WhatsAppLinkCard({
     try {
       await declineWhatsAppCard(messageId);
     } catch {
-      toast.error(PERSONAL_WA_COPY[language]["flow.failed"]);
+      toast.error(DECLINE_FAILED[language]);
     } finally {
       setDeclining(false);
       refresh();
