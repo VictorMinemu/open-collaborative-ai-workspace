@@ -180,36 +180,48 @@ export const PersonalSettingsPatch = MessagingVersion.extend({
 export type PersonalSettingsPatch = z.infer<typeof PersonalSettingsPatch>;
 
 /**
- * 34-16: characters a person cannot see (or that reorder what they see) in a message they approve: C0/C1 controls
- * other than line feed and tab, DEL, the bidi controls, zero-width and invisible operators, BOM, soft hyphen, the tag
- * block, lone surrogates and every other format (Cf) character. Variation selectors (FE0E/FE0F) are not Cf and stay.
+ * 34-16: characters a person cannot see (or that reorder what they see) in a message they approve. Checked per code
+ * point, in this order:
+ * 1. a control (Cc = C0, DEL and C1) other than line feed and tab;
+ * 2. a text or emoji variation selector (FE0E/FE0F) not right after an emoji base that is itself no selector, so a
+ *    repeated FE0F is refused;
+ * 3. a ZWJ not between an emoji (pictographic, skin tone or FE0F) and a following pictographic emoji;
+ * 4. every default-ignorable, format (Cf), surrogate (Cs), line or paragraph separator, plus the blank-looking
+ *    braille blank and Hangul fillers (kept explicit even where they are default-ignorable).
+ * Accepted trade-off: emoji tag sequences (the England, Scotland and Wales flags) are refused, because tag characters
+ * (U+E0000–E007F) are always refused.
  */
-/** Controls (Cc = C0, DEL and C1) are checked apart: line feed and tab stay allowed. */
 const CONTROL = /\p{Cc}/u;
-const HIDDEN_ALWAYS =
-  /[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}\p{Cs}]/u;
-const FORMAT = /\p{Cf}/u;
-const SPACE = /\s/u;
+const VS_TEXT_EMOJI = /[\uFE0E\uFE0F]/u;
+const EMOJI_BASE = /\p{Emoji}/u;
 const ZWJ = "\u200D";
+const ZWJ_BEFORE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\uFE0F)$/u;
+const ZWJ_AFTER = /\p{Extended_Pictographic}/u;
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u2800\u115F\u1160\u3164\uFFA0]/u;
 
 /**
- * True when `text` carries a hidden character (above). ZWJ is allowed only between two visible, non-space characters
- * (emoji sequences such as 👩‍💻). The text is never stripped: a caller refuses it, so a digest covers exactly what a
- * person reads.
+ * True when `text` carries a hidden character (above). The text is never stripped: a caller refuses it, so a digest
+ * covers exactly what a person reads.
  */
 export function hasHiddenCharacters(text: string): boolean {
   const chars = [...text];
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i] ?? "";
-    if ((CONTROL.test(ch) && ch !== "\n" && ch !== "\t") || HIDDEN_ALWAYS.test(ch)) return true;
-    if (ch === ZWJ) {
-      const prev = chars[i - 1];
-      const next = chars[i + 1];
-      if (!prev || !next || SPACE.test(prev) || SPACE.test(next) || FORMAT.test(prev) || FORMAT.test(next))
-        return true;
+    const prev = chars[i - 1];
+    if (CONTROL.test(ch)) {
+      if (ch === "\n" || ch === "\t") continue;
+      return true;
+    }
+    if (VS_TEXT_EMOJI.test(ch)) {
+      if (!prev || VS_TEXT_EMOJI.test(prev) || !EMOJI_BASE.test(prev)) return true;
       continue;
     }
-    if (FORMAT.test(ch)) return true;
+    if (ch === ZWJ) {
+      const next = chars[i + 1];
+      if (!prev || !next || !ZWJ_BEFORE.test(prev) || !ZWJ_AFTER.test(next)) return true;
+      continue;
+    }
+    if (HIDDEN.test(ch)) return true;
   }
   return false;
 }
