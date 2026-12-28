@@ -489,7 +489,7 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
   }
 });
 
-test("no agent yet: Create your agent opens its first chat; at the cap the section says why", async ({
+test("no agent yet: the hero offers Set up my Alter, the typed path still asks first; at the cap the section says why", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -499,13 +499,15 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
   try {
     const { page } = sam;
 
-    // ---- Create your agent: the toast names it and its first chat opens
+    // ---- Phase 33 (D-01): with no agent the section is the onboarding hero over the hero fog. The one-tap start is
+    // proven in proactive-onboarding.spec.ts; here the typed path keeps its own confirmation.
     await page.goto(`${BASE_URL}/agent`);
     const empty = page.getByTestId("agent-empty");
     await expect(empty).toHaveAttribute("data-case", "create");
-    await expect(empty).toContainText(
-      /Would you like me to set one up|I can also set up your personal agent/,
-    );
+    const hero = empty.getByTestId("onboarding-hero");
+    await expect(hero).toHaveAttribute("data-case", "create");
+    await expect(hero.getByTestId("onboarding-start")).toHaveText(/Set up my Alter/);
+    await expect(empty.locator('[data-testid="fog-background"][data-variant="hero"]')).toHaveCount(1);
     await reviewScreen(page, "0723-agent-empty");
     const composer = page.getByTestId("composer");
     // Scroll a long conversation on the narrowest supported layout before the first agent exists.
@@ -540,7 +542,7 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     await expect(empty).toContainText("Shall I create it?");
     await page.getByTestId("composer").fill("Yes");
     await page.getByTestId("composer").press("Enter");
-    await expect(page.getByText(/ is ready$/)).toBeVisible();
+    await expect(page.getByText(/ is ready\. Let's start in the chat\.$/)).toBeVisible();
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
 
@@ -579,7 +581,7 @@ test("no agent yet: Create your agent opens its first chat; at the cap the secti
     await expect(empty).toContainText(
       "Your organization has reached its limit of personal agents. Ask an admin to raise it.",
     );
-    await expect(page.getByTestId("agent-create")).toHaveCount(0);
+    await expect(page.getByTestId("onboarding-start")).toHaveCount(0);
     await reviewScreen(page, "0723-agent-cap");
   } finally {
     await sam.context.close();

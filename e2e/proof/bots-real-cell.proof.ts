@@ -292,7 +292,7 @@ test("b. Sam creates his personal bot and it turns Ready through the real cell",
   const sam = await openAs(browser, SAM, PROJECT);
   // 07.23: a personal agent is created and lives in the Agent section; its first chat is the private DM.
   await sam.page.getByTestId("nav-agent").click();
-  await sam.page.getByTestId("agent-create").click();
+  await sam.page.getByTestId("onboarding-start").click();
   await expect(sam.page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 30_000 });
   state.dmId = sam.page.url().match(/\/c\/([0-9a-f-]{36})$/)?.[1] ?? "";
   await expect(sam.page.getByTestId("agent-chat-header")).toBeVisible();

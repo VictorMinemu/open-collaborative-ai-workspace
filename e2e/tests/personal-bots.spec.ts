@@ -87,7 +87,7 @@ test("personal bot: one click in Agent → its first chat → answers without @m
     await page.getByTestId("nav-agent").filter({ visible: true }).first().click();
     await expect(page).toHaveURL(`${BASE_URL}/agent`);
     await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
-    const create = page.getByTestId("agent-create");
+    const create = page.getByTestId("onboarding-start");
     await expect(create).toBeVisible();
     await shot(page, `personal-bot-sidebar-empty-${tag}`);
     await create.click();

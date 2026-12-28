@@ -23,7 +23,7 @@ export function setupScenarios() {
           const empty = page.getByTestId("agent-empty");
           await expect(empty).toHaveAttribute("data-case", "create");
           await applyProfile(page, profile);
-          const create = empty.getByTestId("agent-create");
+          const create = empty.getByTestId("onboarding-start");
           await create.focus();
           await keyboardRoundTrip(page, create);
           await expectAgentFit(page, empty);

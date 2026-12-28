@@ -7,6 +7,7 @@ import {
   test,
 } from "@playwright/test";
 import {
+  MEMORY_LIMITS,
   PROFILE_FILE_NAME,
   PROFILE_SECTIONS,
   type ProfileSectionsValue,
@@ -42,8 +43,10 @@ import { ADMIN } from "./env";
  * tap and renames Nova, and the next turn lists PROFILE.md first with role `profile`; first tasks are only proposed
  * (nothing exists until Ana confirms). An agent from before the interview gets the one-time offer (Not now, then
  * Start); the slash menu lists both commands, `/perfil` restarts the interview and Skip interview ends it. Mia never
- * reaches Nova's interview, and the team bot Finanzas ignores `/perfil`. The profile card's blocked (secret, 4 KB),
- * stale and Edit states are reached against the real API, and only the card ever writes PROFILE.md.
+ * reaches Nova's interview, and the team bot Finanzas ignores `/perfil`. The profile card's blocked (secret, over
+ * `MEMORY_LIMITS.profileBytes`: 6 KB since Phase 33 D-03), stale and Edit states are reached against the real API, and
+ * only the card ever writes PROFILE.md. Nova proposes the ten D-03 sections. Phase 33 (D-01): the subtle fog sits in
+ * the interview chat's tray only while the interview runs.
  *
  * Interview turns are answered by the plan-17 persona (`answerInterview`): a step is a question card, a profile
  * proposal or tool calls, and a spoken step (`{ say }`, spec-local) answers in plain words. The cell runs with bare
@@ -75,7 +78,10 @@ const A1 = "I chase unpaid invoices in the morning and close the books in the af
 const A2 = "Invoices, late payments and the monthly close.";
 const A3 = "Holded and Google Sheets.";
 
-/** The seven sections of Nova's proposal; "What you do" runs past four lines, so it clamps with Show more. */
+/** The profile limit in KB, as every sentence states it (Phase 33 D-03): never a literal number. */
+const PROFILE_KB = MEMORY_LIMITS.profileBytes / 1024;
+
+/** The ten sections of Nova's proposal; "What you do" runs past four lines, so it clamps with Show more. */
 const SECTIONS: ProfileSectionsValue = {
   whoYouAre: "Ana Ruiz, accounts lead for the Iberia office. Based in Madrid.",
   whatYouDo: [
@@ -90,6 +96,10 @@ const SECTIONS: ProfileSectionsValue = {
   onMyOwn: "Draft replies, summarise threads and read invoices.",
   alwaysAskFirst: "Anything sent to a client and any payment.",
   goals: "Close every month by the 5th and halve late payments this quarter.",
+  people:
+    "Reports to Luis (finance director). Works daily with Marta in collections and the Holded support team.",
+  howYouWrite: "Short paragraphs, no greetings in chat, numbers in tables. Signs emails «Ana».",
+  whenToReachYou: "Mornings before 10 for anything urgent; otherwise a daily summary at 17:00.",
 };
 
 /** An Anthropic-style key, assembled at run time so no scanner flags this file (never a real key). */
@@ -366,7 +376,7 @@ test.describe("the interview", () => {
       await expect(q4.getByTestId("question-answer-text")).toHaveText(OTHER_ANSWER, WAIT);
       await expect(userMessage(page, OTHER_ANSWER)).toBeVisible(WAIT);
 
-      // ---- (c) The answer's turn proposes the profile: a pending card with the name row and the seven sections
+      // ---- (c) The answer's turn proposes the profile: a pending card with the name row and the ten sections
       const answerTurn = await turnFor(cell, nova.dmId, OTHER_ANSWER);
       expect(answerTurn.turn?.onboarding?.skill.name).toBe("onboarding");
       const proposed = await proposalAnswer(cell, nova.id);
@@ -842,20 +852,23 @@ test.describe("profile card states", () => {
     }
   });
 
-  test("an oversize profile is refused to Nova; a save over 4 KB blocks the card with the size sentence", async ({
+  test(`an oversize profile is refused to Nova; a save over ${PROFILE_KB} KB blocks the card with the size sentence`, async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
     const { admin, ana, anaId } = await anaSetup();
     const nova = await freshNova(ana, anaId);
-    // Seven sections of 1,000 characters each: every section fits, the rendered profile is over 4,096 bytes.
+    // Ten sections of 1,000 characters each: every section fits, the rendered profile is over the profile limit.
     const big = Object.fromEntries(
       PROFILE_SECTIONS.map(({ key }, i) => [
         key,
         `${"Invoice follow-up notes ".repeat(41)}${i}`.slice(0, 1_000),
       ]),
     ) as ProfileSectionsValue;
-    expect(renderProfileMarkdown(big).length).toBeGreaterThan(4_096);
+    expect(PROFILE_SECTIONS).toHaveLength(10);
+    expect(new TextEncoder().encode(renderProfileMarkdown(big)).length).toBeGreaterThan(
+      MEMORY_LIMITS.profileBytes,
+    );
     // The start turn is held: the fake cell checks the strict contract body before sending, so the oversize proposal goes
     // straight to the route, as a model's arguments would through the real plugin, and the API's own refusal answers.
     const held = new Set<string>([nova.id]);
@@ -863,14 +876,14 @@ test.describe("profile card states", () => {
     let context: BrowserContext | null = null;
     try {
       const start = await startTurn(cell, nova.dmId, "Nova");
-      // The over-4 KB proposal never becomes a card: Nova reads the size sentence.
+      // The oversize proposal never becomes a card: Nova reads the size sentence.
       const refused = await cell.request<Record<string, unknown>>("POST", "/profile/propose", {
         eventId: start.eventId,
         sections: big,
       });
       expect(refused.status, JSON.stringify(refused.body)).toBe(200);
       expect(refused.body).toMatchObject({ ok: false, code: "profile_too_large" });
-      expect(String(refused.body.sentence)).toContain("4 KB");
+      expect(String(refused.body.sentence)).toContain(`${PROFILE_KB} KB`);
       await cell.reply(start, "That was too long. Let me try a shorter one.");
       await cell.turnDone(start, "replied");
       held.delete(nova.id);
@@ -885,9 +898,10 @@ test.describe("profile card states", () => {
       await expect(profileCards(page)).toHaveCount(1, WAIT);
       const body = profileCards(page).last().getByTestId("profile-card");
       await expect(body).toHaveAttribute("data-state", "pending", WAIT);
-      // A save whose text is over 4 KB (the card's text plus a long tail, sent to the real route): the API refuses it
-      // with 422 `profile_too_large { bytes }` and the card shows the size sentence with that size.
-      const tail = `\n## Goals\n${"Halve late payments this quarter. ".repeat(140)}`;
+      // A save whose text is over the limit (the card's text plus a tail as long as the limit itself, sent to the real
+      // route): the API refuses it with 422 `profile_too_large { bytes }` and the card shows the size sentence.
+      const filler = "Halve late payments this quarter. ";
+      const tail = `\n## Goals\n${filler.repeat(Math.ceil(MEMORY_LIMITS.profileBytes / filler.length))}`;
       await page.route("**/api/v1/memory/profile-proposals/*/save", async (route) => {
         const sent = JSON.parse(route.request().postData() ?? "{}") as { baseVersion: number | null };
         await route.continue({
@@ -908,7 +922,9 @@ test.describe("profile card states", () => {
       const size = body.getByTestId("profile-card-size");
       await expect(size).toHaveAttribute("role", "alert", WAIT);
       await expect(size).toContainText(
-        /^This profile is [\d.]+ KB, over the 4 KB limit\. Shorten it with Edit, then save\.$/,
+        new RegExp(
+          `^This profile is [\\d.]+ KB, over the ${PROFILE_KB} KB limit\\. Shorten it with Edit, then save\\.$`,
+        ),
       );
       await expect(
         profileCards(page).last().locator('[data-testid="profile-card"][data-state="blocked"]'),
@@ -1023,7 +1039,7 @@ test.describe("profile card states", () => {
       // The editor holds the current profile (version 2, this card's text kept above), not the older card's.
       await expect(editor).toContainText("## Who you are");
       await appendLine(editor, page, "Prefers calls before 10.");
-      // At the end of the document the last section's lines are rendered: the current profile's goals, then hers.
+      // At the end of the document the current profile's lines are rendered (its goals among them), then hers.
       await expect(editor).toContainText("Close every month by the 3rd.");
       await expect(editor).toContainText("Prefers calls before 10.");
       await dialog.getByTestId("profile-edit-save").click();
@@ -1043,7 +1059,7 @@ test.describe("profile card states", () => {
     }
   });
 
-  test("Edit shows the name, the editor and the size; over 4 KB it refuses and saves nothing; Not now closes the card", async ({
+  test(`Edit shows the name, the editor and the size; over ${PROFILE_KB} KB it refuses and saves nothing; Not now closes the card`, async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -1073,23 +1089,26 @@ test.describe("profile card states", () => {
       const editor = dialog.getByRole("textbox", { name: "Your profile, Markdown" });
       await expect(editor).toBeVisible(WAIT);
       await expect(editor).toContainText("## Who you are");
-      await expect(dialog).toContainText(/[\d.]+ KB of 4 KB/);
+      await expect(dialog).toContainText(new RegExp(`[\\d.]+ KB of ${PROFILE_KB} KB`));
       await expectNothingCutSideways(dialog);
       await reviewScreen(page, "0726-profile-edit", {
         root: '[data-testid="profile-edit-dialog"]',
         touch: '[data-testid="profile-edit-dialog"]',
       });
 
-      // ---- Past 4 KB: the editor refuses before any request, the draft stays, nothing is written
+      // ---- Past the limit: the editor refuses before any request, the draft stays, nothing is written
       let saves = 0;
       page.on("request", (r) => {
         if (r.url().includes("/profile-proposals/") && r.method() === "POST") saves++;
       });
-      await appendLine(editor, page, "Halve late payments this quarter. ".repeat(110), { paste: true });
+      const filler = "Halve late payments this quarter. ";
+      await appendLine(editor, page, filler.repeat(Math.ceil(MEMORY_LIMITS.profileBytes / filler.length)), {
+        paste: true,
+      });
       await dialog.getByTestId("profile-edit-save").click();
-      await expect(dialog.getByText("Profiles can be up to 4 KB. Shorten it and save again.")).toBeVisible(
-        WAIT,
-      );
+      await expect(
+        dialog.getByText(`Profiles can be up to ${PROFILE_KB} KB. Shorten it and save again.`),
+      ).toBeVisible(WAIT);
       await expect(dialog).toBeVisible();
       expect(saves).toBe(0);
       expect(await profileFile(ana, await personalScopeId(ana, nova.id))).toBeNull();
