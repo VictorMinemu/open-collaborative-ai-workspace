@@ -1,0 +1,308 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { type AgentMentionEvent, BUILTIN_TOOLS, WHATSAPP_LIMITS, WhatsAppReadResponse } from "@ocw/contracts";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
+import { ok, type Res } from "../../testing-sandbox";
+
+// Phase 34 (D-03, PWA-06): the agent's reads of its owner's WhatsApp. Decided in the API on every call: the owner's own
+// personal agent, only the turns the offer allows, only allowed chats; every read taints the turn, is bounded and is
+// audited with ids and counts only. Nothing of the owner's reaches another member's turn or another organization.
+let s: BotChatStack;
+let link: string;
+type ChatName = "Equipo" | "Ana" | "Private" | "Big";
+const chats = {} as Record<ChatName, string>;
+const handles: string[] = [];
+const hex = () => {
+  const h = randomBytes(32).toString("hex");
+  handles.push(h);
+  return h;
+};
+
+async function seedChat(name: ChatName, allowed: boolean, group = false) {
+  const id = (
+    await s.su.query(
+      `insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,is_group,name,allowed,allowed_at,last_at)
+       values ($1,$2,$3,$4,$5,$6,$7,case when $7 then now() end,now()) returning id`,
+      [s.orgA, link, s.samId, hex(), group, name, allowed],
+    )
+  ).rows[0].id as string;
+  chats[name] = id;
+  return id;
+}
+async function seedMessage(chat: string, body: string, at = Date.now() - 60_000, fromMe = false) {
+  return (
+    await s.su.query(
+      `insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,
+         sender_name,kind,body,sent_at,source,expires_at)
+       values ($1,$2,$3,$4,$5,$6,'Ana','text',$7,$8,'live',$9) returning id`,
+      [
+        s.orgA,
+        link,
+        chat,
+        s.samId,
+        hex(),
+        fromMe,
+        body,
+        new Date(at).toISOString(),
+        new Date(at + 14 * 86_400_000).toISOString(),
+      ],
+    )
+  ).rows[0].id as string;
+}
+async function markSynced(agoMs: number | null) {
+  await s.su.query("update app.messaging_personal set last_sync_at = $2 where link_id = $1", [
+    link,
+    agoMs === null ? null : new Date(Date.now() - agoMs).toISOString(),
+  ]);
+}
+async function syncJobs() {
+  return (
+    await s.su.query(
+      "select data from pgboss.job where name = 'messaging.personal.sync' and data->>'linkId' = $1 and data->>'reason' = 'read'",
+      [link],
+    )
+  ).rows;
+}
+
+beforeAll(async () => {
+  s = await startBotChatStack();
+  await s.su.query(
+    `insert into app.messaging_org_settings(organization_id, personal_whatsapp) values ($1, true)
+     on conflict (organization_id) do update set personal_whatsapp = true`,
+    [s.orgA],
+  );
+  link = (
+    await s.su.query(
+      `insert into app.messaging_links(organization_id,created_by,owner_user_id,provider,mode,label,retention_days,retention_by,
+        retention_revision,retention_at,risk_by,risk_at,status)
+       values ($1,$2,$2,'whatsapp','personal','WhatsApp',14,$2,1,now(),$2,now(),'connected') returning id`,
+      [s.orgA, s.samId],
+    )
+  ).rows[0].id as string;
+  await s.su.query(
+    "insert into app.messaging_personal(organization_id,link_id,owner_user_id,scope,retention_days,last_sync_at) values ($1,$2,$3,'chosen',14,now())",
+    [s.orgA, link, s.samId],
+  );
+  const team = await seedChat("Equipo", true, true);
+  const ana = await seedChat("Ana", true);
+  const hidden = await seedChat("Private", false);
+  await seedMessage(team, "canary-wa-team deploy at five");
+  await seedMessage(ana, "canary-wa-ana lunch tomorrow?");
+  await seedMessage(hidden, "canary-wa-hidden secret");
+}, 180_000);
+afterAll(async () => s?.stop());
+
+const readOf = (event: AgentMentionEvent, body: Record<string, unknown>) =>
+  s.cell("/whatsapp/read", { eventId: event.eventId, agentId: event.agent.id, ...body });
+async function read(event: AgentMentionEvent, body: Record<string, unknown>) {
+  return WhatsAppReadResponse.parse(await ok(readOf(event, body)));
+}
+async function tainted(event: AgentMentionEvent) {
+  return (await s.su.query("select tainted from app.agent_turns where event_id = $1", [event.eventId]))
+    .rows[0]?.tainted as boolean;
+}
+async function audits(event: AgentMentionEvent) {
+  return (
+    await s.su.query(
+      "select metadata from app.audit_events where action = 'messaging.personal_read' and resource_id = $1 order by occurred_at",
+      [event.eventId],
+    )
+  ).rows.map((r) => r.metadata as Record<string, unknown>);
+}
+/** A stored turn of the owner's personal agent in their DM, as a run or item delivery would write it. */
+async function storedTurn(originKind: string, originRef: string | null, tools: string[]) {
+  const eventId = randomUUID();
+  await s.su.query(
+    `insert into app.agent_turns(event_id,organization_id,agent_id,user_id,conversation_id,conversation_kind,message_id,
+       tools,tool_flags,origin_kind,origin_ref)
+     values ($1,$2,$3,$4,$5,'dm',$6,$7,'{}'::jsonb,$8,$9)`,
+    [eventId, s.orgA, s.botId, s.samId, s.personalDm, randomUUID(), tools, originKind, originRef],
+  );
+  return { eventId, agent: { id: s.botId } } as AgentMentionEvent;
+}
+async function followUp() {
+  return (
+    await s.su.query(
+      `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+         time_zone, target_kind, source_kind, next_run_at)
+       values ($1, 'Follow-up', $2, $3, $3, 'schedule', '*/10 * * * *', 'UTC', 'dm', 'personal_whatsapp', now()) returning id, created_at`,
+      [s.orgA, s.botId, s.samId],
+    )
+  ).rows[0] as { id: string; created_at: string };
+}
+
+describe("reads in the owner's own turn", () => {
+  it("lists, reads and searches allowed chats, tainting the turn and auditing counts only", async () => {
+    const { event } = await s.open("What is new on my WhatsApp?");
+    expect(event.turn?.tools).toContain(BUILTIN_TOOLS.whatsappRead);
+    expect(await tainted(event)).toBe(false);
+
+    const listed = await read(event, { action: "chats", scope: "allowed" });
+    expect(listed).toMatchObject({ ok: true, action: "chats", untrusted: true });
+    if (!listed.ok) throw new Error("refused");
+    expect(listed.chats.map((c) => c.name).sort()).toEqual(["Ana", "Equipo"]);
+    expect(await tainted(event)).toBe(true);
+
+    const names = await read(event, { action: "chats", scope: "names" });
+    if (!names.ok) throw new Error("refused");
+    expect(names.chats.map((c) => c.name).sort()).toEqual(["Ana", "Equipo", "Private"]);
+    expect(names.chats.find((c) => c.name === "Private")?.allowed).toBe(false);
+
+    const thread = await read(event, { action: "read", chatRef: chats.Ana });
+    if (!thread.ok) throw new Error("refused");
+    expect(thread.messages).toHaveLength(1);
+    expect(thread.messages[0]).toMatchObject({ chatRef: chats.Ana, text: "canary-wa-ana lunch tomorrow?" });
+
+    const found = await read(event, { action: "search", query: "deploy" });
+    if (!found.ok) throw new Error("refused");
+    expect(found.messages.map((m) => m.chatRef)).toEqual([chats.Equipo]);
+    expect(JSON.stringify([listed, names, thread, found])).not.toContain("canary-wa-hidden");
+    for (const h of handles) expect(JSON.stringify([listed, names, thread, found])).not.toContain(h);
+
+    const rows = await audits(event);
+    expect(rows).toHaveLength(4);
+    for (const metadata of rows) {
+      expect(Object.keys(metadata).sort()).toEqual(["action", "bytes", "chats", "messages", "turnEventId"]);
+      expect(metadata.turnEventId).toBe(event.eventId);
+    }
+    expect(rows.map((r) => r.action)).toEqual(["chats", "chats", "read", "search"]);
+    expect(rows[2]).toMatchObject({ chats: 1, messages: 1 });
+    expect(JSON.stringify(rows)).not.toMatch(/canary|deploy|Ana|Equipo/);
+
+    // The eleventh read of one turn is refused.
+    for (let i = 0; i < WHATSAPP_LIMITS.readsPerTurn - 4; i++)
+      expect((await read(event, { action: "read", chatRef: chats.Equipo })).ok).toBe(true);
+    expect(await read(event, { action: "read", chatRef: chats.Equipo })).toMatchObject({
+      ok: false,
+      code: "read_limit",
+    });
+    expect(await audits(event)).toHaveLength(WHATSAPP_LIMITS.readsPerTurn);
+    await s.done(event);
+  });
+
+  it("cuts a long answer to whole messages under 32 KiB, and refuses a chat that is not allowed", async () => {
+    const big = await seedChat("Big", true);
+    for (let i = 0; i < 20; i++)
+      await seedMessage(big, `${"x".repeat(3_000)} ${i}`, Date.now() - 120_000 + i);
+    const { event } = await s.open("Read the big chat");
+    const answer = await read(event, { action: "read", chatRef: big, limit: 50 });
+    if (!answer.ok) throw new Error("refused");
+    expect(answer.more).toBe(true);
+    expect(answer.messages.length).toBeGreaterThan(0);
+    expect(answer.messages.length).toBeLessThan(20);
+    expect(answer.bytes).toBeLessThanOrEqual(WHATSAPP_LIMITS.answerBytes);
+    expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThanOrEqual(WHATSAPP_LIMITS.answerBytes);
+    for (const m of answer.messages) expect(m.text.startsWith("x".repeat(3_000))).toBe(true);
+
+    expect(await read(event, { action: "read", chatRef: chats.Private })).toMatchObject({
+      ok: false,
+      code: "chat_not_allowed",
+    });
+    expect(await read(event, { action: "search", query: "secret", chatRef: chats.Private })).toMatchObject({
+      ok: false,
+      code: "chat_not_allowed",
+    });
+    expect(await read(event, { action: "new" })).toMatchObject({ ok: false, code: "not_owner_turn" });
+    await s.done(event);
+  });
+
+  it("asks for a sync window when the link is stale, and still answers from what is stored", async () => {
+    await markSynced(5 * 60_000);
+    const before = (await syncJobs()).length;
+    const { event } = await s.open("Anything new?");
+    const answer = await read(event, { action: "read", chatRef: chats.Ana });
+    expect(answer.ok).toBe(true);
+    expect((await syncJobs()).length).toBe(before + 1);
+    await markSynced(0);
+    await read(event, { action: "read", chatRef: chats.Ana });
+    expect((await syncJobs()).length).toBe(before + 1);
+    await s.done(event);
+  });
+});
+
+describe("follow-up runs", () => {
+  it("returns new incoming messages since the cursors once, and only newer ones in the next run", async () => {
+    const auto = await followUp();
+    const created = new Date(auto.created_at).getTime();
+    await seedMessage(chats.Ana, "canary-new-1", created + 1_000);
+    await seedMessage(chats.Equipo, "canary-new-2", created + 2_000);
+    await seedMessage(chats.Private, "canary-new-hidden", created + 3_000);
+    await seedMessage(chats.Ana, "canary-new-mine", created + 4_000, true);
+
+    const run = await storedTurn("automation", auto.id, [BUILTIN_TOOLS.whatsappRead]);
+    const first = await read(run, { action: "new" });
+    if (!first.ok) throw new Error("refused");
+    expect(first.messages.map((m) => m.text)).toEqual(["canary-new-1", "canary-new-2"]);
+    expect(await read(run, { action: "new" })).toMatchObject({ ok: true, messages: [] });
+    expect(await read(run, { action: "chats", scope: "names" })).toMatchObject({
+      ok: false,
+      code: "not_owner_turn",
+    });
+    expect((await read(run, { action: "chats", scope: "allowed" })).ok).toBe(false);
+
+    await seedMessage(chats.Ana, "canary-new-3", Date.now());
+    const next = await storedTurn("automation", auto.id, [BUILTIN_TOOLS.whatsappRead]);
+    const second = await read(next, { action: "new" });
+    if (!second.ok) throw new Error("refused");
+    expect(second.messages.map((m) => m.text)).toEqual(["canary-new-3"]);
+    expect(await tainted(next)).toBe(true);
+  });
+
+  it("refuses `new` in a run of an automation that is not a personal WhatsApp follow-up of the owner", async () => {
+    const other = (
+      await s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+           time_zone, target_kind, next_run_at)
+         values ($1, 'Digest', $2, $3, $3, 'schedule', '0 9 * * *', 'UTC', 'dm', now()) returning id`,
+        [s.orgA, s.botId, s.samId],
+      )
+    ).rows[0].id as string;
+    const run = await storedTurn("automation", other, [BUILTIN_TOOLS.whatsappRead]);
+    expect(await read(run, { action: "new" })).toMatchObject({ ok: false, code: "not_owner_turn" });
+  });
+});
+
+describe("refusals", () => {
+  it("refuses a turn that was not offered the read tool, like context read", async () => {
+    const message = await ok(
+      s.sam.request("POST", `${s.path(s.samDm)}/messages`, { body: "hi scout" }) as Promise<Res>,
+    );
+    const event = await s.mention(String(message.id));
+    expect(event.turn?.tools).not.toContain(BUILTIN_TOOLS.whatsappRead);
+    expect(await read(event, { action: "chats", scope: "allowed" })).toMatchObject({
+      ok: false,
+      code: "not_owner_turn",
+    });
+    expect(await tainted(event)).toBe(false);
+    await s.done(event);
+  });
+
+  it("reads nothing with another organization's cell token, and nothing of the owner in another member's turn", async () => {
+    const { event } = await s.open("Check my chats");
+    expect(
+      (await s.otherCell("/whatsapp/read", { eventId: event.eventId, agentId: s.botId, action: "new" }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await readOf(
+          { ...event, agent: { ...event.agent, id: s.scoutId } },
+          { action: "chats", scope: "allowed" },
+        )
+      ).status,
+    ).toBe(404);
+    await s.done(event);
+
+    const personal = await ok(s.alex.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
+    const message = await ok(
+      s.alex.request("POST", `${s.path(String(personal.dmId))}/messages`, {
+        body: "my chats?",
+      }) as Promise<Res>,
+    );
+    const theirs = await s.mention(String(message.id));
+    const answer = await ok(readOf(theirs, { action: "read", chatRef: chats.Ana }));
+    expect(answer).toMatchObject({ ok: false });
+    expect(JSON.stringify(answer)).not.toContain("canary");
+    await s.done(theirs);
+  });
+});

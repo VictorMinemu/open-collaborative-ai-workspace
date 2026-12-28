@@ -121,6 +121,7 @@ import { registerMiniAppToolRoutes } from "./mini-apps";
 import { registerMissionTools } from "./mission-tools";
 import { registerNoticeRoutes } from "./notices";
 import { registerOnboardingTurns } from "./onboarding-turns";
+import { registerPersonalWhatsAppRoutes } from "./personal-whatsapp";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { registerPrivateRoutes } from "./private-routes";
@@ -992,6 +993,9 @@ export function createAgentChannelModule(
           // The turn-done signal (07.7-06, P-09): the hop a turn answers closes, and the answer returns to the asker as
           // a new turn for the same human (`agent.consult_reply.v1`).
           registerContextReadRoutes(scope, core);
+          // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
+          // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
+          registerPersonalWhatsAppRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);
           registerChainCellRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // Watched-record writes (07.6-14, D-04, D-07): compare-and-set on the watched record of the turn's card thread,

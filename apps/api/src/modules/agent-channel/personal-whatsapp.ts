@@ -1,0 +1,340 @@
+import {
+  BUILTIN_TOOLS,
+  capabilityKindOf,
+  WHATSAPP_LIMITS,
+  WHATSAPP_READ_FLAGS,
+  WHATSAPP_SENTENCES,
+  type WhatsAppChatView,
+  type WhatsAppMessageView,
+  WhatsAppReadRequest,
+  WhatsAppReadResponse,
+  type WhatsAppRefusal,
+} from "@ocw/contracts";
+import {
+  agents,
+  agentToolCalls,
+  agentTurns,
+  automations,
+  conversationMembers,
+  conversations,
+  messagingPersonal,
+  type Tx,
+} from "@ocw/db";
+import { and, count, eq, isNull } from "drizzle-orm";
+import type { App, Core } from "../../core";
+import { notFound } from "../../lib/errors";
+import { personalFollowUpOf, type WhatsAppOffer, whatsappOffer } from "../bot-capabilities/whatsapp-offer";
+import {
+  listAllowedChats,
+  listChatNames,
+  readMessages,
+  readNew,
+  searchMessages,
+} from "../messaging/personal-read";
+import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messaging/personal-state";
+import type { PermissionService } from "../organization";
+import { type CellPrincipal, cellOf } from "./auth";
+import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, liveTurn } from "./claim";
+
+/**
+ * Phase 34 (D-03, PWA-06): `POST /agent-channel/v1/whatsapp/read` (and, below, `/whatsapp/draft`). Shaped like
+ * context read: the turn's human is resolved user-less, then every step runs in that human's own tenant transaction, so
+ * the owner-only policies of the personal tables apply. Each call re-decides the offer from the stored turn
+ * (`whatsappOffer`), the access and the link; reads are claimed with untrusted output (the server taints the turn), at
+ * most 10 per turn and 32 KiB per answer, and audited with ids and counts only: never a chat name, a query, a JID, a
+ * number or message text.
+ */
+
+const READ = BUILTIN_TOOLS.whatsappRead;
+/** Room for the answer's envelope (action, flags, sizes) inside the 32 KiB limit. */
+const ENVELOPE_BYTES = 2_048;
+const ANSWER_BUDGET = WHATSAPP_LIMITS.answerBytes - ENVELOPE_BYTES;
+/** A link last synced longer ago than this gets a sync window requested on a read. */
+const STALE_MS = 2 * 60_000;
+/** Link states whose synced rows can be read (`attention` keeps what was synced until it is fixed or disconnected). */
+const READABLE = new Set<string>(["syncing", "connected", "paused", "attention"]);
+
+type Deps = { core: Core; perms: PermissionService };
+const unknown = () => notFound("Turn not found", "unknown_turn");
+const refusal = (code: WhatsAppRefusal) => ({ ok: false as const, code, sentence: WHATSAPP_SENTENCES[code] });
+
+/** The turn's human, read user-less (the turn row is the organization's); null = unknown turn (audited). */
+async function turnHuman(
+  core: Core,
+  cell: CellPrincipal,
+  p: { eventId: string; agentId: string },
+  tool: string,
+) {
+  return core.db.withTenant({ organizationId: cell.organizationId, userId: null }, async (tx) => {
+    const [owner] = await tx
+      .select({ userId: agentTurns.userId })
+      .from(agentTurns)
+      .where(and(eq(agentTurns.eventId, p.eventId), eq(agentTurns.agentId, p.agentId)));
+    if (!owner) await auditUnknownTurn(tx, core, { cell, tool, reason: "unknown_turn", metadata: { ...p } });
+    return owner?.userId ?? null;
+  });
+}
+
+/** The live turn under its row lock (Stop, completion and concurrent reads have one order), or null (audited). */
+export async function lockedTurn(
+  tx: Tx,
+  core: Core,
+  cell: CellPrincipal,
+  p: { eventId: string; agentId: string },
+  tool: string,
+): Promise<AgentTurnRow | null> {
+  const [locked] = await tx
+    .select({ id: agentTurns.eventId })
+    .from(agentTurns)
+    .where(
+      and(eq(agentTurns.eventId, p.eventId), eq(agentTurns.agentId, p.agentId), isNull(agentTurns.stoppedAt)),
+    )
+    .for("update");
+  const turn = locked ? await liveTurn(tx, core, p) : null;
+  if (!turn) await auditUnknownTurn(tx, core, { cell, tool, reason: "unknown_turn", metadata: { ...p } });
+  return turn;
+}
+
+/** `dm` when the turn's conversation is a private chat with exactly one human (the DM or an agent chat). */
+async function scopeKindOf(tx: Tx, conversationId: string): Promise<string> {
+  const [conv] = await tx
+    .select({ kind: conversations.kind })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!conv || capabilityKindOf(conv.kind) !== "dm") return conv?.kind ?? "unknown";
+  const [row] = await tx
+    .select({ humans: count() })
+    .from(conversationMembers)
+    .where(
+      and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.memberKind, "user")),
+    );
+  return Number(row?.humans ?? 0) === 1 ? "dm" : "dm_shared";
+}
+
+/**
+ * Where a call stands, decided again from the stored turn: the refusal for the access or the link, or the offer and the
+ * link. In the turn's human's transaction (`tx`), which is what makes the link and its rows the owner's.
+ */
+export async function whatsappTurnState(
+  tx: Tx,
+  d: Deps,
+  turn: AgentTurnRow,
+): Promise<
+  | { ok: false; code: WhatsAppRefusal }
+  | { ok: true; offer: WhatsAppOffer; link: NonNullable<Awaited<ReturnType<typeof loadPersonalLink>>> | null }
+> {
+  const [agent] = await tx
+    .select({ scope: agents.scope, ownerUserId: agents.ownerUserId })
+    .from(agents)
+    .where(and(eq(agents.id, turn.agentId), isNull(agents.deletedAt)))
+    .limit(1);
+  const access = await personalAccess(d, tx, turn.userId);
+  if (!access.ok) return { ok: false, code: "not_enabled" };
+  const link = await loadPersonalLink(tx, turn.userId);
+  const ownerMessage =
+    turn.originKind === "question_answer"
+      ? !!turn.originRef
+      : (turn.originKind === "mention" || turn.originKind === "reply_mode") && !turn.originRef;
+  const run = turn.originKind === "automation" && turn.originRef ? turn.originRef : null;
+  const item = turn.originKind === "automation_item" && turn.originRef ? turn.originRef : null;
+  const source = run ?? item;
+  const followUp = source
+    ? await personalFollowUpOf(tx, { automationId: source, humanUserId: turn.userId })
+    : null;
+  const offer = whatsappOffer({
+    personalOwner: agent?.scope === "personal" && agent.ownerUserId === turn.userId,
+    humanIsOwner: true,
+    scopeKind: await scopeKindOf(tx, turn.conversationId),
+    ownerMessage,
+    unattended: !ownerMessage,
+    chain: !!(turn.chainId || turn.answeringHopId || turn.returningHopId || turn.chainDepth > 0),
+    invoked: false,
+    importReview: false,
+    automationSource: run ? followUp : null,
+    itemOfPersonalAutomation: !!item && followUp === "personal_whatsapp",
+    access: "ok",
+    link: link ? { status: link.status } : null,
+  });
+  return { ok: true, offer, link };
+}
+
+const sizeOf = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+
+/** Whole messages, in order, while the serialized answer stays inside the budget. */
+function fit(messages: WhatsAppMessageView[], budget = ANSWER_BUDGET) {
+  const kept: WhatsAppMessageView[] = [];
+  let bytes = 2;
+  for (const m of messages) {
+    const size = sizeOf(m) + 1;
+    if (bytes + size > budget) break;
+    bytes += size;
+    kept.push(m);
+  }
+  return { kept, cut: kept.length < messages.length };
+}
+
+type ReadAnswer = {
+  chats: WhatsAppChatView[];
+  messages: WhatsAppMessageView[];
+  more: boolean;
+  nextCursor: number | null;
+};
+
+async function read(
+  tx: Tx,
+  d: Deps,
+  cell: CellPrincipal,
+  p: WhatsAppReadRequest,
+): Promise<WhatsAppReadResponse> {
+  const { core } = d;
+  const { eventId, agentId } = p;
+  const turn = await lockedTurn(tx, core, cell, p, READ);
+  if (!turn) throw unknown();
+  const claim = (reason: WhatsAppRefusal | null) =>
+    claimToolCall(tx, core, {
+      cell,
+      turn,
+      tool: READ,
+      flags: WHATSAPP_READ_FLAGS,
+      web: false,
+      sourceKind: "builtin",
+      sourceId: null,
+      target: null,
+      reason,
+      metadata: { action: p.action },
+      // Counted on its own budget below (10 per turn), never against the turn's cap of 8.
+      uncapped: true,
+    });
+  const refuse = async (code: WhatsAppRefusal) => {
+    await claim(code);
+    return refusal(code);
+  };
+  if (!turn.tools.includes(READ)) return refuse("not_owner_turn");
+  const state = await whatsappTurnState(tx, d, turn);
+  if (!state.ok) return refuse(state.code);
+  const { offer, link } = state;
+  if (!link || !READABLE.has(link.status)) return refuse("not_linked");
+  if (!offer.readActions.includes(p.action)) return refuse("not_owner_turn");
+  if (p.action === "chats" && p.scope === "names" && !offer.chatNames) return refuse("not_owner_turn");
+  const [reads] = await tx
+    .select({ n: count() })
+    .from(agentToolCalls)
+    .where(
+      and(
+        eq(agentToolCalls.eventId, eventId),
+        eq(agentToolCalls.tool, READ),
+        eq(agentToolCalls.decision, "allowed"),
+      ),
+    );
+  if (Number(reads?.n ?? 0) >= WHATSAPP_LIMITS.readsPerTurn) return refuse("read_limit");
+
+  let answer: ReadAnswer;
+  if (p.action === "chats") {
+    if (p.scope === "allowed") {
+      const page = await listAllowedChats(tx, { linkId: link.id, cursor: p.cursor });
+      answer = { chats: page.chats, messages: [], more: page.more, nextCursor: page.nextCursor };
+    } else {
+      const page = await listChatNames(tx, { linkId: link.id, filter: "all", cursor: p.cursor });
+      // `WhatsAppChatView` is strict: the picker's own fields stay with the picker.
+      const views = page.chats.map(({ chatRef, name, group, allowed, lastAt }) => ({
+        chatRef,
+        name,
+        group,
+        allowed,
+        lastAt,
+      }));
+      answer = { chats: views, messages: [], more: page.nextCursor !== null, nextCursor: page.nextCursor };
+    }
+  } else if (p.action === "new") {
+    const [auto] = turn.originRef
+      ? await tx
+          .select({ createdAt: automations.createdAt })
+          .from(automations)
+          .where(eq(automations.id, turn.originRef))
+          .limit(1)
+      : [];
+    if (!auto || !turn.originRef) return refuse("not_owner_turn");
+    const page = await readNew(tx, {
+      automationId: turn.originRef,
+      linkId: link.id,
+      createdAt: auto.createdAt,
+      limit: p.limit,
+      maxBytes: ANSWER_BUDGET,
+    });
+    answer = { chats: [], messages: page.messages, more: page.more, nextCursor: null };
+  } else {
+    const page =
+      p.action === "read"
+        ? await readMessages(tx, { linkId: link.id, chatRef: p.chatRef, before: p.before, limit: p.limit })
+        : await searchMessages(tx, { linkId: link.id, query: p.query, chatRef: p.chatRef, limit: p.limit });
+    if (!page.ok) return refuse(page.code);
+    const { kept, cut } = fit(page.messages);
+    answer = { chats: [], messages: kept, more: page.more || cut, nextCursor: null };
+  }
+
+  const claimed = await claim(null);
+  // A turn stopped between the lock and the claim: roll everything back (a follow-up's cursors included).
+  if (!claimed.allowed) throw unknown();
+  const bytes = Math.min(
+    sizeOf({ chats: answer.chats, messages: answer.messages }),
+    WHATSAPP_LIMITS.answerBytes,
+  );
+  const [personal] = await tx
+    .select({ lastSyncAt: messagingPersonal.lastSyncAt })
+    .from(messagingPersonal)
+    .where(eq(messagingPersonal.linkId, link.id))
+    .limit(1);
+  const synced = personal?.lastSyncAt ? new Date(personal.lastSyncAt).getTime() : 0;
+  if (Date.now() - synced > STALE_MS)
+    await requestPersonalSync(d, tx, {
+      organizationId: cell.organizationId,
+      linkId: link.id,
+      reason: "read",
+    });
+  const chatCount =
+    p.action === "chats" ? answer.chats.length : new Set(answer.messages.map((m) => m.chatRef)).size;
+  await core.audit.record(tx, {
+    ...cellAuditBase(cell),
+    action: "messaging.personal_read",
+    actorKind: "agent",
+    actorId: agentId,
+    agentId,
+    userId: turn.userId,
+    resourceType: "agent_turn",
+    resourceId: eventId,
+    result: "success",
+    metadata: {
+      turnEventId: eventId,
+      action: p.action,
+      chats: chatCount,
+      messages: answer.messages.length,
+      bytes,
+    },
+  });
+  return { ok: true, action: p.action, ...answer, bytes, untrusted: true };
+}
+
+export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
+  const { core } = d;
+  app.post(
+    "/whatsapp/read",
+    {
+      config: { authz: "cell" },
+      schema: {
+        tags: ["agent-channel"],
+        security: [{ cellToken: [] }],
+        body: WhatsAppReadRequest,
+        response: { 200: WhatsAppReadResponse },
+      },
+    },
+    async (req) => {
+      const cell = cellOf(req);
+      const userId = await turnHuman(core, cell, req.body, READ);
+      if (!userId) throw unknown();
+      return core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
+        read(tx, d, cell, req.body),
+      );
+    },
+  );
+}

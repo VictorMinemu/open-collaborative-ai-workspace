@@ -115,7 +115,8 @@ export async function personalStatus(
 
 /** The job that opens a sync window for one personal link (its worker is registered by the controller, plan 10). */
 export const PERSONAL_SYNC_JOB = "messaging.personal.sync" as const;
-export type PersonalSyncReason = "linked" | "history" | "scope" | "follow_up";
+/** Phase 34-12: `read` = an agent read the link while its last sync was older than two minutes. */
+export type PersonalSyncReason = "linked" | "history" | "scope" | "follow_up" | "read";
 
 /** Enqueues a sync of one personal link in `tx` (ids and a reason only; nothing about chats or text). */
 export async function requestPersonalSync(
