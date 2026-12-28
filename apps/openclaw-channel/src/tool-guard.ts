@@ -392,6 +392,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
+  // ADR-0141: sharing a sandbox file lands in the turn's own reply too (the route claims it with `outsideContent`); the
+  // route still refuses it after a Work Zone session read.
+  "ocw_sandbox_share",
   // 07.26 (D-08, D-25): the profile route posts a card only the turn's own person saves (a proposal, never a write),
   // claimed with `outsideContent` so the card says what the turn read; the find is read-only and posts only platform
   // cards (the install card the admin decides). Neither target is named by the model, so the routes decide taint.
