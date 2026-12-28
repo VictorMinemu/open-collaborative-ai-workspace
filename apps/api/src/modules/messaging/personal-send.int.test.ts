@@ -626,3 +626,94 @@ describe("the send job", () => {
     expect(await sentAudits(attempting.draft.id)).toHaveLength(0);
   });
 });
+
+describe("hidden characters", () => {
+  // One sample per class (34-16 security fix): what the owner reads on the card must be every character sent.
+  const hidden = [
+    "\u0007",
+    "\r",
+    "\u007F",
+    "\u0085",
+    "\u061C",
+    "\u200E",
+    "\u200F",
+    "\u202A",
+    "\u202E",
+    "\u2066",
+    "\u2069",
+    "\u200B",
+    "\u2060",
+    "\u2064",
+    "\uFEFF",
+    "\u00AD",
+    "\u{E0041}",
+    "\u{E007F}",
+    "\u0600",
+    " \u200D",
+  ];
+  const ports = () =>
+    ({
+      ready: (ref: { organizationId: string; linkId: string }, ms: number) =>
+        controller.windows.ready(ref, ms),
+      transport: controller.personalTransport,
+    }) as personalSend.SendPorts;
+
+  it("refuses them at propose with a closed code that echoes nothing, and accepts emoji sequences", async () => {
+    const { event } = await s.open("Draft with hidden characters");
+    for (const ch of hidden) {
+      const text = `canary-hidden pay${ch}now`;
+      const answer = await draftOf(event, chats.ana, text);
+      expect(answer).toMatchObject({ ok: false, code: "hidden_characters" });
+      expect(JSON.stringify(answer)).not.toContain("canary-hidden");
+      expect(await draftRow(event.eventId, text)).toBeUndefined();
+    }
+    for (const text of ["canary-emoji 👩\u200D💻 en camino", "canary-emoji ❤️ gracias"]) {
+      expect(await draftOf(event, chats.ana, text)).toMatchObject({ ok: true, status: "card_posted" });
+      expect((await draftRow(event.eventId, text))?.body).toBe(text);
+    }
+    await s.done(event);
+  });
+
+  it("refuses them in an edit, and blocks a stored text that carries them at approval and at send", async () => {
+    const { draft, approval } = await proposed("canary-clean text", chats.ana);
+    const url = `/api/v1/me/whatsapp/drafts/${draft.id}`;
+    for (const ch of hidden) {
+      const res = await s.sam.request("PATCH", url, {
+        body: `canary-edit${ch}x`,
+        expectedDigest: sha256Hex("canary-clean text"),
+      });
+      expect(res.status, JSON.stringify(ch)).toBe(400);
+      expect(codeOf(res)).toBe("hidden_characters");
+      expect(JSON.stringify(res.body)).not.toContain("canary-edit");
+    }
+    expect(await draftById(draft.id)).toMatchObject({ body: "canary-clean text", edited: false });
+    // A row written before the check (or by anything else): blocked, never approved, never sent.
+    for (const ch of hidden) {
+      const body = `canary-stored${ch}x`;
+      await s.su.query("update app.messaging_personal_drafts set body = $2, digest = $3 where id = $1", [
+        draft.id,
+        body,
+        sha256Hex(body),
+      ]);
+      const { view, actionHash } = await sendView(approval.id);
+      expect(view).toMatchObject({ state: "blocked", reason: "hidden_characters" });
+      expect((await decide(approval.id, actionHash)).status).toBe(409);
+    }
+    expect((await draftById(draft.id)).state).toBe("pending");
+
+    const queued = await proposed("canary-queued clean", chats.ana);
+    expect((await decide(queued.approval.id, queued.approval.action_hash)).status).toBe(200);
+    await s.su.query("update app.messaging_personal_drafts set body = $2 where id = $1", [
+      queued.draft.id,
+      "canary-queued\u202Eclean",
+    ]);
+    const [job] = await sendJobs(queued.draft.id);
+    await personalSend.runPersonalSend(
+      { core: s.core, perms: createPermissionService(s.core) },
+      ports(),
+      job as { organizationId: string; userId: string; draftId: string },
+    );
+    expect(await draftById(queued.draft.id)).toMatchObject({ state: "refused", body: null });
+    expect(worker.sends.filter((f) => f.permit.outboxId === queued.draft.id)).toHaveLength(0);
+  });
+});

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  hasHiddenCharacters,
   PersonalChatsPage,
   PersonalChatsQuery,
   PersonalCodeFrame,
@@ -234,5 +235,52 @@ describe("personal WhatsApp DTOs (D-01, D-02, D-06)", () => {
       PersonalOrgSettings,
     ])
       expect(JSON.stringify(z.toJSONSchema(schema, { io: "output" }))).not.toMatch(/phone|jid/i);
+  });
+});
+
+describe("hasHiddenCharacters (34-16: what the owner approves is exactly what is sent)", () => {
+  const refused: Array<[string, string]> = [
+    ["C0 control", "a\u0007b"],
+    ["carriage return", "a\rb"],
+    ["DEL", "a\u007Fb"],
+    ["C1 control", "a\u0085b"],
+    ["arabic letter mark", "a\u061Cb"],
+    ["LRM", "a\u200Eb"],
+    ["RLM", "a\u200Fb"],
+    ["LRE", "a\u202Ab"],
+    ["RLO", "a\u202Eb"],
+    ["LRI", "a\u2066b"],
+    ["PDI", "a\u2069b"],
+    ["zero-width space", "a\u200Bb"],
+    ["word joiner", "a\u2060b"],
+    ["invisible plus", "a\u2064b"],
+    ["BOM", "a\uFEFFb"],
+    ["soft hyphen", "a\u00ADb"],
+    ["tag A", "a\u{E0041}b"],
+    ["cancel tag", "a\u{E007F}b"],
+    ["other Cf (arabic number sign)", "a\u0600b"],
+    ["other Cf (musical begin beam)", "a\u{1D173}b"],
+    ["lone surrogate", "a\uD800b"],
+    ["leading ZWJ", "\u200Dhi"],
+    ["trailing ZWJ", "hi\u200D"],
+    ["ZWJ before a space", "a\u200D b"],
+    ["ZWJ after a space", "a \u200Db"],
+    ["double ZWJ", "a\u200D\u200Db"],
+  ];
+  it.each(refused)("refuses %s", (_name, text) => {
+    expect(hasHiddenCharacters(text)).toBe(true);
+  });
+  it("accepts plain text, new lines, tabs, emoji ZWJ sequences and variation selectors", () => {
+    for (const text of [
+      "Hola equipo, salgo ya",
+      "line one\nline two\tend",
+      "👩\u200D💻 en camino",
+      "❤️ gracias",
+      "✔\uFE0E ok",
+      "👨\u200D👩\u200D👧",
+      "مرحبا",
+      "Ünïcödé ñ",
+    ])
+      expect(hasHiddenCharacters(text), JSON.stringify(text)).toBe(false);
   });
 });

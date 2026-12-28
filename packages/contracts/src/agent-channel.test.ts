@@ -825,6 +825,7 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
       "send_disabled",
       "too_many_pending",
       "already_linked",
+      "hidden_characters",
     ]);
     expect(WhatsAppRefusal.options).toEqual([...WHATSAPP_REFUSALS]);
     expect(Object.keys(WHATSAPP_SENTENCES).sort()).toEqual([...WHATSAPP_REFUSALS].sort());
@@ -837,6 +838,8 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
     }
     expect(WHATSAPP_SENTENCES.send_disabled).toMatch(/sending after approval is off/i);
     expect(WHATSAPP_SENTENCES.send_disabled).toMatch(/chat/i);
+    // 34-16: a closed sentence that never echoes the text it refused.
+    expect(WHATSAPP_SENTENCES.hidden_characters).toMatch(/invisible|hidden/i);
   });
 
   it("a read answer carries refs, display names and text only, untrusted; never a JID or a number", () => {
