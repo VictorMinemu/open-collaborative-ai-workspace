@@ -17,6 +17,7 @@ import { registerInboxRoutes } from "./inbox";
 import { type Connections, registerLinkLifecycle } from "./link-lifecycle";
 import { registerPersonalRoutes } from "./personal-routes";
 import { registerPersonalSettings } from "./personal-settings";
+import { PERSONAL_SYNC_JOB } from "./personal-state";
 import { registerProfileRoutes } from "./profiles";
 import { PairingFrames } from "./qr";
 import { registerReplies } from "./replies";
@@ -49,13 +50,25 @@ export function createMessagingModule(
   const connect =
     core.env.NODE_ENV === "test" && testWorker ? testWorker : broker ? workerConnector(broker) : null;
   const whatsapp = connect ? createWhatsAppController(d, frames, connect) : null;
-  const connections: Connections = {
+  const offline = () => new Error("The WhatsApp Web worker is unavailable.");
+  const connections: Required<Connections> = {
     frames,
     whatsapp,
     telegram: telegram.start,
     stop: async (id, revoke) => {
       await telegram.stop(id);
       return whatsapp ? whatsapp.stop(id, revoke) : false;
+    },
+    // Phase 34: personal sync windows, under OCW_MESSAGING_PERSONAL_MAX_LIVE (the controller reads the env).
+    syncPersonal: async (link, reason) => (whatsapp ? whatsapp.windows.sync(link, reason) : "skipped"),
+    pushScope: async (link) => {
+      await whatsapp?.windows.pushScope(link);
+    },
+    fetchHistory: async (link, chatIds) =>
+      whatsapp ? whatsapp.windows.fetchHistory(link, chatIds) : "unavailable",
+    ready: async (link, timeoutMs) => {
+      if (!whatsapp) throw offline();
+      await whatsapp.windows.ready(link, timeoutMs);
     },
   };
   return {
@@ -84,6 +97,18 @@ export function createMessagingModule(
       registerHandoff(app, d);
       registerReplies(app, d);
       registerMaintenance(d, connections);
+      // Phase 34: one sync window per job (ids and a reason only). At the cap the handler throws `PersonalBusy` and
+      // pg-boss retries the job with backoff, so a window beyond the cap waits and nothing is lost.
+      core.jobs.work(
+        PERSONAL_SYNC_JOB,
+        async (data) => {
+          await connections.syncPersonal(
+            { organizationId: data.organizationId, linkId: data.linkId },
+            data.reason,
+          );
+        },
+        { localConcurrency: 4 },
+      );
       core.jobs.work("messaging.deliver", (data) =>
         deliverOutbox(core, data, (provider) =>
           provider === "telegram" ? telegram.transport : (whatsapp?.transport ?? null),

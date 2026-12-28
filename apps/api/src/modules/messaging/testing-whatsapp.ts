@@ -155,17 +155,20 @@ export function personalWorker() {
       return w;
     })();
     const emit = async (frame: MessagingFrame) => (await link).request(frame);
+    const started = link
+      .then((w) => w.request({ kind: "ready", available: true }))
+      .then((frame) => {
+        starts.push(frame);
+        return frame;
+      });
+    // A window the controller ends before its worker started leaves this rejected; a test that needs it awaits it.
+    started.catch(() => {});
     return {
       received,
       times,
       drained: () => emit({ kind: "drained" }),
       historyDone: (chats = 0, messages = 0) => emit({ kind: "history_done", chats, messages }),
-      started: link
-        .then((w) => w.request({ kind: "ready", available: true }))
-        .then((frame) => {
-          starts.push(frame);
-          return frame;
-        }),
+      started,
       emit,
       close: () => void link.then((w) => w.close()).catch(() => {}),
     };
@@ -288,7 +291,7 @@ export function personalFixture(opts: { windows?: Partial<WindowOptions>; module
         const reply = await peer.emit(frame);
         if (reply.kind !== "ack") throw new Error(`Handshake refused at ${frame.kind}`);
       }
-      return { started, emit: peer.emit, received: peer.received };
+      return { started, emit: peer.emit, received: peer.received, times: peer.times };
     },
     async close() {
       await controller?.close();

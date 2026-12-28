@@ -275,7 +275,7 @@ export const JOB_QUEUES = {
   "messaging.personal.sync": z.strictObject({
     organizationId: Id,
     linkId: Id,
-    reason: z.enum(["linked", "history", "scope", "follow_up"]),
+    reason: z.enum(["linked", "history", "scope", "follow_up", "read"]),
   }),
   // Phase 34: the minute purge of personal WhatsApp text past its retention and the follow-up sync sweep.
   "messaging.personal.tick": Empty,
@@ -335,6 +335,8 @@ const QUEUE_RETRY: Partial<
   "background.reconcile": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
   "background.source": { retryLimit: 3, retryDelay: 10, retryBackoff: true },
   "bot_task.continue": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
+  // Phase 34: a personal sync window beyond the running-worker cap waits (about 10 s, 20 s, 40 s ... up to ~10 min).
+  "messaging.personal.sync": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
 };
 export type JobData<Q extends QueueName> = z.infer<(typeof JOB_QUEUES)[Q]>;
 

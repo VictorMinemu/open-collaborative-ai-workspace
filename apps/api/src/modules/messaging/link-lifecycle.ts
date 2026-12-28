@@ -19,6 +19,8 @@ import { accountView, changeLink } from "./accounts";
 import { clearCredentials } from "./credentials";
 import { invalidate } from "./invalidate";
 import { acquireLease, fence, type Lease, type Link } from "./leases";
+import type { PersonalSyncReason } from "./personal-state";
+import type { PersonalHistoryResult, PersonalRef, PersonalSyncResult } from "./personal-window";
 import type { PairingFrames } from "./qr";
 
 export interface Connections {
@@ -26,6 +28,17 @@ export interface Connections {
   whatsapp: { start(lease: Lease, revision: number): Promise<void> } | null;
   telegram(lease: Lease): void;
   stop(id: string, revoke: boolean): Promise<boolean>;
+  /**
+   * Phase 34 sync windows (personal-window.ts), wired by the module (optional so test doubles can omit them). Opens or extends a personal link's window; access is re-checked and a
+   * denied link's window ends. Throws `PersonalBusy` at the running-worker cap (the sync job then retries).
+   */
+  syncPersonal?(link: PersonalRef, reason: PersonalSyncReason): Promise<PersonalSyncResult>;
+  /** Sends the stored scope to the running worker, or opens a window whose `start` carries it. */
+  pushScope?(link: PersonalRef): Promise<void>;
+  /** Paced on-demand history of newly allowed chats (`messaging_personal_chats.id`), within `history_days`. */
+  fetchHistory?(link: PersonalRef, chatIds: string[]): Promise<PersonalHistoryResult>;
+  /** Resolves once a window's worker has drained (opening one if needed); rejects after `timeoutMs`. */
+  ready?(link: PersonalRef, timeoutMs: number): Promise<void>;
 }
 export function trustedOrigin(d: Deps, req: FastifyRequest) {
   const { OCW_PUBLIC_WEB_URL: web, OCW_PUBLIC_API_URL: api } = d.core.env;

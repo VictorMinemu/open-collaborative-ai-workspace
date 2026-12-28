@@ -69,7 +69,7 @@ async function windowAudits(linkId: string) {
   const { rows } = await f
     .get()
     .su.query(
-      "select metadata from app.audit_events where action = 'messaging.personal_window' and resource_id = $1 order by created_at",
+      "select metadata from app.audit_events where action = 'messaging.personal_window' and resource_id = $1 order by occurred_at",
       [linkId],
     );
   return rows.map((r) => r.metadata as Record<string, unknown>);

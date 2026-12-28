@@ -13,6 +13,7 @@ import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./
 import { requireRetention } from "./link-lifecycle";
 import { historyDone, ingestChats, ingestPersonal, loadPersonalScope } from "./personal-ingest";
 import { personalLinkAllowed } from "./personal-state";
+import { PersonalWindows, type WindowOptions } from "./personal-window";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -77,10 +78,27 @@ export function createWhatsAppController(
   connect: ConnectWorker,
   // Tests shorten the lease renewal (each renewal re-runs `validate`); production keeps 20 s.
   renewMs = 20000,
+  // Phase 34: personal workers run in sync windows (personal-window.ts); tests shorten the timings and the cap.
+  windowOptions: Partial<WindowOptions> = {},
 ) {
   const { core } = d;
   const sessions = new Map<string, Current>();
   let closing = false;
+  const windows = new PersonalWindows(
+    d,
+    {
+      start: (lease, revision) => start(lease, revision),
+      stop: (id) => stop(id, false),
+      running: (id) => sessions.has(id),
+      personalIds: () => [...sessions.values()].filter((s) => s.personal).map((s) => s.lease.linkId),
+      async request(id, frame, ms) {
+        const s = sessions.get(id);
+        if (!s?.personal || !s.ready || !s.port.wire.live()) return null;
+        return s.port.wire.request(frame, ms);
+      },
+    },
+    windowOptions,
+  );
   async function validate(tx: Tx, l: Link, checkPairing: boolean) {
     requireRetention(l);
     if (l.provider !== "whatsapp" || !l.riskBy || !l.riskAt) throw refused();
@@ -172,6 +190,13 @@ export function createWhatsAppController(
     }
   }
   async function receive(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
+    const reply = await accept(s, f);
+    // A personal worker's accepted frames drive its window (counts, drain, history pages, idle stop).
+    if (s.personal && f.kind !== "ready" && sessions.get(s.lease.linkId) === s)
+      windows.frame(s.lease.linkId, f);
+    return reply;
+  }
+  async function accept(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
     const { lease } = s;
     if (closing || sessions.get(lease.linkId) !== s || (!s.ready && f.kind !== "ready")) throw refused();
     if (s.partial && (f.kind === "drained" || f.kind === "syncing" || f.kind === "identity")) throw refused();
@@ -293,7 +318,8 @@ export function createWhatsAppController(
         break;
       case "history_done":
         if (!s.verified || !s.personal) throw refused();
-        await historyDone(core, lease, f);
+        // While the window fetches history on demand, it alone sets `history_state` (a chunk is not the end).
+        if (!windows.fetching(lease.linkId)) await historyDone(core, lease, f);
         break;
       case "close":
         s.reason = f.reason;
@@ -309,6 +335,8 @@ export function createWhatsAppController(
     if (!s) return false;
     sessions.delete(id);
     clearInterval(s.timer);
+    // A stop (a window's end, a disconnect, the switch-off pause) is normal: `ended()` never runs for it.
+    windows.detach(id, s.lease);
     const result = await s.port.wire.request({ kind: "stop", revoke }, 4000).catch(() => null);
     s.port.wire.close();
     return result?.kind === "stopped" && result.revoked;
@@ -341,12 +369,14 @@ export function createWhatsAppController(
         personal: link.mode === "personal",
       };
       sessions.set(link.id, s);
+      if (s.personal) windows.attach(lease);
       port.wire.handle((f) => receive(s, f));
       s.timer = setInterval(() => void renew(s), renewMs).unref();
       void port.wire.closed.then(async () => {
         clearInterval(s.timer);
         if (sessions.get(link.id) !== s) return;
         sessions.delete(link.id);
+        windows.detach(link.id, lease);
         await ended(lease, s.reason);
       });
     } catch {
@@ -356,6 +386,7 @@ export function createWhatsAppController(
   return {
     start,
     stop,
+    windows,
     transport: whatsappTransport((id) => {
       const s = sessions.get(id);
       return s?.partial ? undefined : s;
