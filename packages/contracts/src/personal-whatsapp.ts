@@ -179,6 +179,41 @@ export const PersonalSettingsPatch = MessagingVersion.extend({
   );
 export type PersonalSettingsPatch = z.infer<typeof PersonalSettingsPatch>;
 
+/**
+ * 34-16: characters a person cannot see (or that reorder what they see) in a message they approve: C0/C1 controls
+ * other than line feed and tab, DEL, the bidi controls, zero-width and invisible operators, BOM, soft hyphen, the tag
+ * block, lone surrogates and every other format (Cf) character. Variation selectors (FE0E/FE0F) are not Cf and stay.
+ */
+/** Controls (Cc = C0, DEL and C1) are checked apart: line feed and tab stay allowed. */
+const CONTROL = /\p{Cc}/u;
+const HIDDEN_ALWAYS =
+  /[\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}\p{Cs}]/u;
+const FORMAT = /\p{Cf}/u;
+const SPACE = /\s/u;
+const ZWJ = "\u200D";
+
+/**
+ * True when `text` carries a hidden character (above). ZWJ is allowed only between two visible, non-space characters
+ * (emoji sequences such as 👩‍💻). The text is never stripped: a caller refuses it, so a digest covers exactly what a
+ * person reads.
+ */
+export function hasHiddenCharacters(text: string): boolean {
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i] ?? "";
+    if ((CONTROL.test(ch) && ch !== "\n" && ch !== "\t") || HIDDEN_ALWAYS.test(ch)) return true;
+    if (ch === ZWJ) {
+      const prev = chars[i - 1];
+      const next = chars[i + 1];
+      if (!prev || !next || SPACE.test(prev) || SPACE.test(next) || FORMAT.test(prev) || FORMAT.test(next))
+        return true;
+      continue;
+    }
+    if (FORMAT.test(ch)) return true;
+  }
+  return false;
+}
+
 const DraftBody = z
   .string()
   .min(1)

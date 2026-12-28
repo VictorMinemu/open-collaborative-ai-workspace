@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   connectLanguage,
+  hasHiddenCharacters,
   Id,
   PersonalDraftEdit,
   type PersonalPermit,
@@ -24,7 +25,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
-import { conflict, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
 import { actionHash } from "../approval";
 import { type Deps, userRoute } from "./access";
@@ -74,7 +75,13 @@ const COPY = {
 } as const satisfies Record<Lang, Record<string, string>>;
 
 /** Why a pending draft can no longer be sent (the web words each one; UI-SPEC §6 blocked reasons). */
-export type SendBlock = "org_off" | "disconnected" | "sending_off" | "chat" | "recipient_unknown";
+export type SendBlock =
+  | "org_off"
+  | "disconnected"
+  | "sending_off"
+  | "chat"
+  | "recipient_unknown"
+  | "hidden_characters";
 type DraftRow = typeof messagingPersonalDrafts.$inferSelect;
 type SendState = PersonalSendView["state"];
 
@@ -154,9 +161,12 @@ async function hashTuple(tx: Tx, d: DraftRow) {
 /**
  * Why a draft can no longer be sent, decided live in the owner's transaction: the organization switch or the grain
  * (`org_off`), a link that is not working (`disconnected`), the setting (`sending_off`), the chat's place in the scope
- * (`chat`), a recipient the owner cannot identify (`recipient_unknown`). Null = it can be sent.
+ * (`chat`), a recipient the owner cannot identify (`recipient_unknown`), a stored text with hidden characters
+ * (`hidden_characters`). Null = it can be sent.
  */
 export async function sendBlock(d: Deps, tx: Tx, draft: DraftRow): Promise<SendBlock | null> {
+  // Defence in depth: a stored text the owner could not fully read on the card (rows from before the check too).
+  if (draft.body && hasHiddenCharacters(draft.body)) return "hidden_characters";
   if (!(await personalAccess(d, tx, draft.ownerUserId)).ok) return "org_off";
   const l = await loadPersonalLink(tx, draft.ownerUserId);
   if (!l || l.id !== draft.linkId || !SENDABLE.has(l.status)) return "disconnected";
@@ -418,7 +428,7 @@ export type ProposeInput = {
 };
 export type ProposeResult =
   | { ok: true; approvalId: string; messageId: string }
-  | { ok: false; code: "too_many_pending" };
+  | { ok: false; code: "too_many_pending" | "hidden_characters" };
 
 /**
  * The draft route's send branch (sending after approval on; the caller checked the chat). Under one advisory lock per
@@ -433,6 +443,8 @@ export async function proposePersonalSend(
 ): Promise<ProposeResult | null> {
   const approvals = services.get(core);
   if (!approvals) return null;
+  // Refused, never stripped: the digest covers exactly the text the owner reads (and nothing is echoed back).
+  if (hasHiddenCharacters(input.text)) return { ok: false, code: "hidden_characters" };
   const { turn } = input;
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`whatsapp:send:${turn.agentId}:${turn.userId}`}, 0))`,
@@ -555,6 +567,11 @@ export function registerPersonalSend(app: App, d: Deps, _c: Connections, approva
         const { userId } = authOf(req);
         const draft = await draftOf(tx, req.params.id, true);
         if (!draft || draft.ownerUserId !== userId) throw notFound();
+        if (hasHiddenCharacters(req.body.body))
+          throw badRequest(
+            "The text contains invisible or direction-changing characters.",
+            "hidden_characters",
+          );
         const current = await latestRequest(tx, draft.id);
         if (!current || current.status !== "pending" || Date.parse(current.expiresAt) <= Date.now())
           throw conflict("This draft can no longer be changed.", "approval_expired");

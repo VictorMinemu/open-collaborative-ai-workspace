@@ -463,6 +463,8 @@ export const WHATSAPP_REFUSALS = [
   "send_disabled",
   "too_many_pending",
   "already_linked",
+  // 34-16: a send whose text hides characters the owner could not read on the card.
+  "hidden_characters",
 ] as const;
 export const WhatsAppRefusal = z.enum(WHATSAPP_REFUSALS);
 export type WhatsAppRefusal = z.infer<typeof WhatsAppRefusal>;
@@ -482,6 +484,8 @@ export const WHATSAPP_SENTENCES: Readonly<Record<WhatsAppRefusal, string>> = {
   too_many_pending:
     "Your owner already has the most WhatsApp drafts waiting for a decision. Wait until they decide on some.",
   already_linked: "Your owner's WhatsApp is already linked, so there is nothing to offer.",
+  hidden_characters:
+    "That draft contains invisible or direction-changing characters, so it cannot be sent. Write it again in plain text.",
 };
 
 const whatsAppRefused = z.strictObject({
