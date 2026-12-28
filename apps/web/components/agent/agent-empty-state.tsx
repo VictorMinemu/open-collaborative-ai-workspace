@@ -11,44 +11,35 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { agentKeys } from "@/lib/agent-queries";
+import { ApiRequestError } from "@/lib/api";
 import { useCreatePersonalBot } from "@/lib/bots-queries";
 import { usePermissions } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { AgentListHeader } from "./agent-list-header";
-
-import {
-  type AgentEmptyCase,
-  agentChatPath,
-  agentEmptyCase,
-  type CreateRefusal,
-  createRefusal,
-} from "./model";
+import { agentChatPath, agentEmptyCase, type CreateRefusal, createRefusal } from "./model";
+import { FogBackground } from "./onboarding/fog-background";
+import type { HeroStatus } from "./onboarding/onboarding-hero";
+import type { Say } from "./today/language";
 import { Today } from "./today/today";
 
-const COPY: Record<AgentEmptyCase, { title: string; body: string }> = {
-  create: {
-    title: "Create your agent",
-    body: "Your Alter is a personal assistant. Give it a name, start a private chat or schedule recurring work.",
-  },
-  cap: {
-    title: "No agent yet",
-    body: "Your organization has reached its limit of personal agents. Ask an admin to raise it.",
-  },
-  denied: {
-    title: "No agent yet",
-    body: "Personal agents are turned off for you. Ask an admin if you need one.",
-  },
-  off: {
-    title: "Personal agents are off",
-    body: "Your organization doesn't use personal agents.",
-  },
-};
+/**
+ * Where the create call stands, as the hero shows it: in flight, unreachable (no network), any other failure, or idle.
+ * A refused create (the cap, a 403) is not a status: it switches the case instead (`createRefusal`).
+ */
+export function createStatus({ pending, error }: { pending: boolean; error: unknown }): HeroStatus {
+  if (pending) return "creating";
+  if (!error) return "idle";
+  return error instanceof ApiRequestError && error.isNetwork ? "offline" : "failed";
+}
 
 /**
- * The section with no personal agent (UI-SPEC § 2.1, D-01): Create your agent (the existing `createPersonalBot`, cap
- * and permission enforced by the API), or the sentence that says why there is none. The case comes from the
- * organization's cap, the resolver's `bot.create_personal` and the create call's answer; the API decides again.
+ * The section with no personal agent (D-01, UI-SPEC § 1.1, § 1.4): the Agent pane becomes a fog stage, with the hero
+ * fog drifting behind Today, and Today renders the onboarding hero from the data it gets here (the case, the create's
+ * status and one `start`), every word in the person's own language. One tap creates the agent with the existing
+ * `createPersonalBot` and opens its chat, where the interview starts. The case comes from the organization's cap, the
+ * resolver's `bot.create_personal` and the create call's answer; the API decides and audits every create again. The fog
+ * stops on its current frame for the cap, denied and off cases.
  */
 export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const qc = useQueryClient();
@@ -56,17 +47,16 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
   const perms = usePermissions();
   const create = useCreatePersonalBot();
   const [refused, setRefused] = useState<CreateRefusal | null>(null);
-
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   if (perms.isPending) return <SectionSkeleton wide={wide} />;
   // A failed permissions fetch counts as allowed (P-08): the create call is decided by the API anyway.
   const permitted = perms.isError || (perms.data?.permissions.includes("bot.create_personal") ?? false);
   const which = agentEmptyCase({ max, permitted, refused });
-  const copy = COPY[which];
+  const status = createStatus({ pending: create.isPending, error });
 
-  const run = () => {
-    setFailed(false);
+  const run = (say: Say) => {
+    setError(null);
     create.mutate(
       {},
       {
@@ -76,32 +66,37 @@ export function AgentHome({ max, wide }: { max: number; wide: boolean }) {
             qc.refetchQueries({ queryKey: agentKeys.personal }),
             qc.invalidateQueries({ queryKey: queryKeys.me }),
           ]);
-          toast.success(`${res.agent.name} is ready`);
+          toast.success(
+            say(
+              `${res.agent.name} está listo. Empezamos en el chat.`,
+              `${res.agent.name} is ready. Let's start in the chat.`,
+            ),
+          );
           router.push(agentChatPath(res.agent.id, res.dmId));
         },
         onError: (err) => {
           const why = createRefusal(err);
           if (why) setRefused(why);
-          else setFailed(true);
+          else setError(err);
         },
       },
     );
   };
 
   return (
-    <div data-testid="agent-empty" data-case={which} className="flex min-w-0 flex-1 flex-col">
+    <div
+      data-testid="agent-empty"
+      data-case={which}
+      data-fog-stage=""
+      className="relative isolate flex min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      <FogBackground
+        variant="hero"
+        motion={which === "create" ? "on" : "off"}
+        className="absolute inset-0 -z-10"
+      />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <Today {...(which === "create" ? { createPersonal: run } : { unavailable: copy.body })} />
-        {create.isPending && (
-          <p role="status" className="px-4 pb-3 text-center text-sm">
-            Creating your agent…
-          </p>
-        )}
-        {failed && (
-          <p role="alert" className="px-4 pb-3 text-center text-sm text-destructive">
-            Couldn't create your agent. Try again.
-          </p>
-        )}
+        <Today noAgent={{ case: which, status, start: run }} />
       </div>
     </div>
   );

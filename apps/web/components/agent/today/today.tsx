@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { NoAgent } from "@/components/agent/onboarding/onboarding-hero";
 import { Composer } from "@/components/chat/composer";
 import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { useCreateAgentChat } from "@/lib/agent-queries";
@@ -42,8 +43,7 @@ type Props = {
   embedded?: boolean;
   tail?: readonly SuggestionTurn[];
   conversationId?: string;
-  createPersonal?: () => void;
-  unavailable?: string;
+  noAgent?: NoAgent;
   agent?: Pick<PersonalAgent, "name" | "id" | "avatarUrl" | "status">;
   handle?: Ref<DeskHandle>;
   onBusy?: (busy: boolean) => void;
@@ -78,8 +78,7 @@ function Desk({
   embedded,
   tail,
   conversationId,
-  createPersonal,
-  unavailable,
+  noAgent,
   agent,
   handle,
   scope,
@@ -147,6 +146,8 @@ function Desk({
   const open = all.filter((c) => !finished(c)).sort((a, b) => priority(a) - priority(b));
   const firstItem = requested ? unique.get(requested) : embedded ? undefined : open[0];
   const say = language(spanish);
+  const createPersonal = noAgent?.case === "create" ? () => noAgent.start(say) : undefined;
+  const unavailable: string | undefined = undefined;
   const { assistance, panel, enableAgentBriefs, agentBriefsActive } = useAssistance(
     scope,
     viewer,

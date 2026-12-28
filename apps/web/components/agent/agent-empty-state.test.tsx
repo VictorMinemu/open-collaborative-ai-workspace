@@ -51,7 +51,11 @@ vi.mock("./model", async (importOriginal) => {
   };
 });
 
-const granted = (): Perms => ({ isPending: false, isError: false, data: { permissions: ["bot.create_personal"] } });
+const granted = (): Perms => ({
+  isPending: false,
+  isError: false,
+  data: { permissions: ["bot.create_personal"] },
+});
 
 function client() {
   return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -182,8 +186,12 @@ describe("createStatus", () => {
     expect(createStatus({ pending: false, error: null })).toBe("idle");
     expect(createStatus({ pending: true, error: null })).toBe("creating");
     expect(createStatus({ pending: true, error: new Error("x") })).toBe("creating");
-    expect(createStatus({ pending: false, error: new ApiRequestError(0, "network", "down") })).toBe("offline");
-    expect(createStatus({ pending: false, error: new ApiRequestError(500, "internal", "boom") })).toBe("failed");
+    expect(createStatus({ pending: false, error: new ApiRequestError(0, "network", "down") })).toBe(
+      "offline",
+    );
+    expect(createStatus({ pending: false, error: new ApiRequestError(500, "internal", "boom") })).toBe(
+      "failed",
+    );
     expect(createStatus({ pending: false, error: new Error("x") })).toBe("failed");
   });
 });
