@@ -327,16 +327,43 @@ export const WHATSAPP_LIMITS = {
 
 /** The stored text of one message, at most 4,096 characters (the personal messages table's limit). */
 const WHATSAPP_TEXT_MAX = 4_096;
-/** A display name of only digits and phone punctuation, with 7 digits or more, is a number: never sent to the model. */
-const PHONE_LIKE = /^[+\d\s().-]+$/u;
+/** A WhatsApp address suffix (person, linked id, group, legacy person, status or broadcast list). */
+const WHATSAPP_JID = /@(s\.whatsapp\.net|lid|g\.us|c\.us|broadcast)\b/iu;
+/** Seven or more digits separated only by spaces or `+().-`: a phone number anywhere in the string. */
+const PHONE_RUN = /\d(?:[\s+().-]*\d){6,}/u;
+const DECIMAL_DIGIT = /\p{Nd}/u;
+
+/** A decimal digit's value: Unicode keeps every `Nd` digit in a contiguous run from 0 to 9. */
+function digitValue(ch: string): string {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp >= 0x30 && cp <= 0x39) return ch;
+  let start = cp;
+  while (start > 0 && cp - start < 64 && DECIMAL_DIGIT.test(String.fromCodePoint(start - 1))) start--;
+  return String((cp - start) % 10);
+}
+
+/**
+ * Phase 34 (D-03, T-34-03-03): whether a display name carries a WhatsApp address (a JID) or a phone number anywhere.
+ * Normalized first (NFKC, format characters such as bidi controls and zero-width joiners removed, every decimal digit
+ * mapped to ASCII) so wrapped, spaced or non-ASCII numbers are caught. Such a name never reaches the model: the API
+ * substitutes a neutral label before answering. One helper for every name field; mirrored in the plugin.
+ */
+export function isWhatsAppAddressLike(name: string): boolean {
+  const n = name
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/\p{Nd}/gu, digitValue);
+  return WHATSAPP_JID.test(n) || PHONE_RUN.test(n);
+}
+
 const whatsAppName = (max: number) =>
   z
     .string()
     .trim()
     .min(1)
     .max(max)
-    .refine((v) => !(PHONE_LIKE.test(v) && v.replace(/\D/gu, "").length >= 7), {
-      message: "A display name may not be a phone number",
+    .refine((v) => !isWhatsAppAddressLike(v), {
+      message: "A display name may not carry a WhatsApp address or a phone number",
     });
 
 /** A chat's opaque ref (its row id): a uuid, so a JID or a number is refused by shape. */

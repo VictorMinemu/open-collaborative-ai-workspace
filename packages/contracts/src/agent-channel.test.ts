@@ -25,6 +25,7 @@ import {
   CellAuthProfileReport,
   CellOAuthHealth,
   CellOAuthRefreshCode,
+  isWhatsAppAddressLike,
   MemoryToolRefusal,
   MentionModel,
   POOL_LIMITS,
@@ -33,11 +34,13 @@ import {
   WHATSAPP_LIMITS,
   WHATSAPP_REFUSALS,
   WHATSAPP_SENTENCES,
+  WhatsAppChatName,
   WhatsAppDraftRequest,
   WhatsAppDraftResponse,
   WhatsAppReadRequest,
   WhatsAppReadResponse,
   WhatsAppRefusal,
+  WhatsAppSenderName,
   WorkSessionTransition,
 } from "./index";
 
@@ -932,5 +935,68 @@ describe("personal WhatsApp tools (Phase 34, D-03)", () => {
         sentence: WHATSAPP_SENTENCES.too_many_pending,
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("personal WhatsApp display names are never an address (Phase 34, D-03, T-34-03-03)", () => {
+  const BYPASSES = [
+    "34600111222",
+    "+34 600 111 222",
+    "34600111222@s.whatsapp.net",
+    "120363025246125486@g.us",
+    "Lucía 34600111222@s.whatsapp.net",
+    "x@lid",
+    "status@broadcast",
+    "346001112@c.us",
+    "~+34 600 11 22 33",
+    "Lucía (+34) 600-11-22-33",
+    "\u202A+34 600 111 222\u202C",
+    "\u2067+34600111222\u2069",
+    "346\u200B001\u200D11222",
+    "\u0663\u0664\u0666\u0660\u0660\u0661\u0661\u0661\u0662\u0662\u0662",
+    "\u0969\u096a\u096c\u0966\u0966\u0967\u0967\u0967\u0968\u0968\u0968",
+    "\uff13\uff14\uff16\uff10\uff10\uff11\uff11\uff11\uff12\uff12\uff12",
+    "\u{1D7D1}\u{1D7D2}\u{1D7D4}\u{1D7CE}\u{1D7CE}\u{1D7CF}\u{1D7CF}\u{1D7CF}",
+  ];
+  const NAMES = [
+    "Nacho",
+    "Equipo 2024",
+    "Q3 plan",
+    "Lucía",
+    "Familia 🏡",
+    "Proyecto 12 x 3",
+    "Mamá",
+    "Ventas Q4 2026",
+  ];
+
+  it("the helper flags every bypass shape and leaves ordinary names alone", () => {
+    for (const v of BYPASSES) expect(isWhatsAppAddressLike(v), JSON.stringify(v)).toBe(true);
+    for (const v of NAMES) expect(isWhatsAppAddressLike(v), v).toBe(false);
+  });
+
+  it("chat names, sender names and chat view names refuse every bypass and accept ordinary names", () => {
+    for (const schema of [WhatsAppChatName, WhatsAppSenderName]) {
+      for (const v of BYPASSES) expect(schema.safeParse(v).success, JSON.stringify(v)).toBe(false);
+      for (const v of NAMES) expect(schema.safeParse(v).success, v).toBe(true);
+    }
+    const chat = {
+      chatRef: "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60",
+      group: false,
+      allowed: true,
+      lastAt: null,
+    };
+    const page = (name: string) => ({
+      ok: true,
+      action: "chats",
+      chats: [{ ...chat, name }],
+      messages: [],
+      more: false,
+      nextCursor: null,
+      bytes: 10,
+      untrusted: true,
+    });
+    for (const v of BYPASSES)
+      expect(WhatsAppReadResponse.safeParse(page(v)).success, JSON.stringify(v)).toBe(false);
+    expect(WhatsAppReadResponse.safeParse(page("Equipo 2024")).success).toBe(true);
   });
 });
