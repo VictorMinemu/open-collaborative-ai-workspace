@@ -377,6 +377,31 @@ async function profileWriteError(err: unknown) {
 describe("profileCardAdapter", () => {
   afterEach(() => vi.mocked(api.post).mockReset());
 
+  it("WR-02: on a tainted card, text with hidden characters is refused before anything is sent (Save profile, Keep mine)", async () => {
+    const adapter = profileCardAdapter({
+      approvalId: APPROVAL_ID,
+      scopeId: SCOPE_ID,
+      cardText: CARD_TEXT,
+      cardBaseVersion: null,
+      agentName: "Nova",
+      queryClient: new QueryClient(),
+      refuseInvisible: true,
+    });
+    const err = await adapter
+      .write({ text: "## Goals\nShip\u202E it\n", baseVersion: 0 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TextSaveError);
+    expect((err as TextSaveError).detail).toEqual({
+      kind: "invalid",
+      message: "This text has hidden characters from outside content. Delete them, then save.",
+    });
+    expect(api.post).not.toHaveBeenCalled();
+    // Without the flag (an untainted card) the same text goes to the server as before.
+    vi.mocked(api.post).mockResolvedValueOnce(saved(1));
+    await profileSetup().adapter.write({ text: "## Goals\nShip\u202E it\n", baseVersion: 0 });
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses secrets without samples, edits Markdown and keys the draft to the request", () => {
     const { adapter } = profileSetup();
     expect(adapter.secrets).toBe("refuse");
@@ -703,6 +728,22 @@ describe("ProfileEditDialog (static markup)", () => {
     render(new QueryClient(), false, { ...VIEW, agentName: null, baseVersion: 3 });
     expect(h.inputs.get("profile-edit-name")?.value).toBe("Nova");
     expect(h.editor[0]?.version).toBe(3);
+  });
+
+  it("WR-02: a tainted card's dialog repeats the outside-content warning and refuses hidden characters", async () => {
+    const html = render(new QueryClient(), false, { ...VIEW, tainted: true });
+    expect(html).toContain('data-testid="profile-edit-outside"');
+    expect(html).toContain(
+      "Nova wrote this after reading outside content. Check every line before you save.",
+    );
+    const editor = h.editor[0] as {
+      adapter: { write: (w: { text: string; baseVersion: number }) => Promise<unknown> };
+    };
+    await expect(
+      editor.adapter.write({ text: "## Goals\nA\u200Bb\n", baseVersion: 0 }),
+    ).rejects.toBeInstanceOf(TextSaveError);
+    h.editor.length = 0;
+    expect(render(new QueryClient())).not.toContain("profile-edit-outside");
   });
 
   it("a stale card opens in the conflict view: the current profile against this card", () => {

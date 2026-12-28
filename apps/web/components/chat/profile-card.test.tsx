@@ -330,38 +330,83 @@ describe("ProfileCard: pending, for the owner", () => {
     expect(renderCard(profile()).html).not.toContain("profile-card-outside");
   });
 
-  it("Tainted (WR-02): every line shows unclamped, and Save waits until the end of the profile was seen", () => {
-    const long = Array.from({ length: 9 }, (_, i) => `Line ${i + 1} of what I read.`).join("\n");
-    const tainted = profile({ tainted: true, sections: { ...TEN, onMyOwn: long } });
+  it("Tainted (WR-02): a tall card shows every line unclamped, and Save and Edit wait for the explicit read-all box", () => {
+    const tall = (key: string) =>
+      Array.from({ length: 12 }, (_, i) => `${key} line ${i + 1} of what I read.`).join("\n");
+    const sections = Object.fromEntries(Object.keys(TEN).map((key) => [key, tall(key)]));
+    const tainted = profile({ tainted: true, sections: sections as typeof TEN });
     const before = pure({ view: tainted });
     expect(before).not.toContain("line-clamp");
-    expect(textOf(before)).toContain("Line 9 of what I read.");
+    expect(textOf(before)).toContain("onMyOwn line 12 of what I read.");
     expect(textOf(before)).not.toContain("Show more");
-    expect(before).toContain('data-testid="profile-card-end"');
     expect(control("profile-card-save").disabled).toBe(true);
-    const hint = elementOf(before, "profile-card-read-all", "</p>");
-    expect(textOf(hint)).toBe("Read the whole profile, down to here, to save it.");
-    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(hint)?.[1]);
+    expect(control("profile-card-edit").disabled).toBe(true);
+    // The box and the outside-content warning sit next to Save.
+    const gate = elementOf(before, "profile-card-read-gate", "</div>");
+    expect(textOf(gate)).toContain("Nova wrote this after reading outside content.");
+    expect(textOf(gate)).toContain("I've read every line of this profile");
+    expect(gate).toContain('type="checkbox"');
+    expect(gate).not.toContain("checked");
+    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(gate)?.[1]);
 
     h.controls.clear();
-    const after = pure({ view: tainted, seenAll: true });
+    const after = pure({ view: tainted, readAll: true });
     expect(control("profile-card-save").disabled).toBe(false);
-    expect(after).not.toContain("profile-card-read-all");
+    expect(control("profile-card-edit").disabled).toBe(false);
+    expect(elementOf(after, "profile-card-read-gate", "</div>")).toContain("checked");
   });
 
-  it("Untainted (WR-02): sections keep the 4-line clamp and Save is one tap", () => {
+  it("Tainted (WR-02): hidden characters are revealed in the sections and the name, and block one-tap Save", () => {
+    const tainted = profile({
+      tainted: true,
+      agentName: "Lúa\u200B",
+      sections: { ...TEN, onMyOwn: "Send mail\u202E for me." },
+    });
+    const html = pure({ view: tainted, readAll: true });
+    expect(html).not.toContain("\u202E");
+    expect(html).not.toContain("\u200B");
+    expect(html).toContain("U+202E");
+    expect(html).toContain("U+200B");
+    expect(control("profile-card-save").disabled).toBe(true);
+    const strip = elementOf(html, "profile-card-invisible", "</div>");
+    expect(strip).toContain('role="alert"');
+    expect(textOf(strip)).toContain("hidden characters");
+    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(strip)?.[1]);
+    // Edit stays the way out once the box is ticked.
+    expect(control("profile-card-edit").disabled).toBe(false);
+  });
+
+  it("Untainted (WR-02): sections keep the 4-line clamp, no read-all box, Save is one tap", () => {
     const html = pure({ view: profile() });
     expect(html).toContain("line-clamp");
-    expect(html).not.toContain("profile-card-read-all");
+    expect(html).not.toContain("profile-card-read-gate");
     expect(control("profile-card-save").disabled).toBe(false);
+    expect(control("profile-card-edit").disabled).toBe(false);
   });
 
-  it("the wired card starts a tainted proposal with Save disabled (the end is not seen yet)", () => {
+  it("the wired card starts a tainted proposal with Save disabled and hands the dialog the taint", () => {
     renderCard(profile({ tainted: true }));
     expect(control("profile-card-save").disabled).toBe(true);
+    expect((h.dialog.at(-1)?.view as AgentCardProfileView | undefined)?.tainted).toBe(true);
     h.controls.clear();
     renderCard(profile());
     expect(control("profile-card-save").disabled).toBe(false);
+    expect((h.dialog.at(-1)?.view as AgentCardProfileView | undefined)?.tainted).toBe(false);
+  });
+});
+
+describe("ProfileCard: a name with hidden characters (WR-02)", () => {
+  it("a name saved from Edit with hidden characters is never applied; the profile still saved", async () => {
+    vi.mocked(api.get).mockResolvedValue(card(profile({ state: "saved" })));
+    renderCard(profile({ tainted: true }));
+    const onSaved = h.dialog.at(-1)?.onSaved as (saved: unknown) => void;
+    onSaved({ result: { scopeId: SCOPE_ID, path: "PROFILE.md", version: 1 }, name: "Lúa\u202E" });
+    await vi.waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "Profile saved. The name had hidden characters, so I kept mine.",
+      ),
+    );
+    expect(api.patch).not.toHaveBeenCalled();
   });
 });
 

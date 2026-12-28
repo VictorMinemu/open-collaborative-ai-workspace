@@ -1,4 +1,5 @@
 import {
+  hasInvisible,
   MEMORY_LIMITS,
   type MemoryFile,
   MemoryFile as MemoryFileSchema,
@@ -742,6 +743,7 @@ export function profileCardAdapter({
   agentName,
   queryClient,
   styleOnly = false,
+  refuseInvisible = false,
 }: {
   approvalId: string;
   /** The owner's personal scope with the agent; null when it is not known yet (nothing saved there). */
@@ -754,6 +756,11 @@ export function profileCardAdapter({
   styleOnly?: boolean;
   agentName: string;
   queryClient: QueryClient;
+  /**
+   * WR-02: the card was written after outside content, so text with hidden characters (`hasInvisible`) is refused here,
+   * before anything is sent, on every path that saves it (Save profile and Keep mine).
+   */
+  refuseInvisible?: boolean;
 }): TextFileAdapter<ProfileSaveResponse> {
   return {
     key: refKey({ root: "profile", ref: approvalId }),
@@ -779,6 +786,12 @@ export function profileCardAdapter({
     async write({ text, baseVersion }) {
       if (utf8Bytes(text) > MEMORY_LIMITS.profileBytes) {
         throw new TextSaveError({ kind: "too_large", message: PROFILE_TOO_LARGE });
+      }
+      if (refuseInvisible && hasInvisible(text)) {
+        throw new TextSaveError({
+          kind: "invalid",
+          message: "This text has hidden characters from outside content. Delete them, then save.",
+        });
       }
       const repeated = repeatedProfileHeading(text);
       if (repeated !== null) {

@@ -7,7 +7,7 @@ import {
   renderProfileMarkdown,
 } from "@ocw/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, TriangleAlert } from "lucide-react";
 import dynamic from "next/dynamic";
 import { type ComponentProps, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -126,8 +126,9 @@ export function ProfileEditDialog({
         styleOnly,
         agentName: agent.name,
         queryClient: qc,
+        refuseInvisible: view.tainted,
       }),
-    [approvalId, scopeId, cardText, view.baseVersion, styleOnly, agent.name, qc],
+    [approvalId, scopeId, cardText, view.baseVersion, styleOnly, agent.name, qc, view.tainted],
   );
   const words = wordsOf(adapter);
 
@@ -235,6 +236,18 @@ export function ProfileEditDialog({
         {/* The body reaches the dialog's edges (its padding moves inside), so the full-width editor or conflict area
             below bleeds inside the body's scroll box instead of being cut by it on both sides. */}
         <DialogBody className="-mx-5 flex flex-col gap-4 px-5 sm:-mx-6 sm:px-6">
+          {view.tainted ? (
+            <p
+              role="note"
+              data-testid="profile-edit-outside"
+              className="flex min-w-0 items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900 text-xs leading-4 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-200"
+            >
+              <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">
+                {agent.name} wrote this after reading outside content. Check every line before you save.
+              </span>
+            </p>
+          ) : null}
           {!styleOnly && (
             <FormField id={nameId} label="Name for me" hint="Leave it as it is to keep the name.">
               <Input
