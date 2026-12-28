@@ -700,6 +700,17 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     expect(boundaries).toContain("for example");
   });
 
+  it("33 WR-05: the read scope is the agent's own guidance; the skill does not claim the platform narrows it", async () => {
+    const flow = section(await text("onboarding/SKILL.md"), "The flow");
+    const read = flow.slice(
+      flow.indexOf("**Read, with the stated scope only**"),
+      flow.indexOf("**Hypotheses**"),
+    );
+    for (const word of ["the connector tools do not narrow", "received mail", "your own care"]) {
+      expect(read, word).toContain(word);
+    }
+  });
+
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {
     const about = await text("about-ocw/SKILL.md");
     const skills = section(about, "Skills");

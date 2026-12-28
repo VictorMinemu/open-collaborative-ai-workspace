@@ -15,3 +15,13 @@ on 2026-12-24 (f528500d3, 83b35b611). Out of scope for phase 33, so the 07.39 ev
 The protected reporter prints no assertion text, so the last three causes come from the failing line, not from a trace.
 The phase-33 scenario in this suite (`chmu-agent-setup.ts`: create from the hero, skip the interview, empty chat) passes
 on both projects after the 33-11 toast-clearance fix.
+
+## Server-side read scope for the interview (code review WR-05)
+
+ADR-0142 Decision 3 states the interview reads only the scope stated per source (sent mail, not received; calendar a
+few weeks around today; messages the person wrote; titles of edited documents; their own tasks). Today that is
+guidance in the `onboarding` skill only: `ocw_connector_call` returns whatever the connector exposes, received mail and
+third-party calendar descriptions included. The skill and `docs/STATUS.md` now say so plainly (the accepted ADR is not
+edited). Deferred: tag interview-turn connector calls on the server and, where a connector supports it, pin the query
+(for example Gmail `in:sent`, Outlook `SentItems`, a calendar window) in the connector proxy, with the residual risk
+recorded in a superseding ADR note. Owner: a later phase that touches `agent-channel/connectors.ts`.
