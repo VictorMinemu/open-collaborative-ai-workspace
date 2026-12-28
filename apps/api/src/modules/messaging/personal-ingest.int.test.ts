@@ -3,6 +3,7 @@ import type { PersonalText } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, expect, it } from "vitest";
 import { addMember } from "../../testing-hr";
+import { eventually } from "./testing-telegram";
 import { personalFixture } from "./testing-whatsapp";
 
 // Phase 34 tracer (D-01, D-02, D-06): one allowed personal message travels from the synthetic WhatsApp worker through
@@ -227,4 +228,26 @@ it("refuses personal frames from an org link", async () => {
   expect(
     (await s.su.query("select 1 from app.messaging_personal_chats where link_id=$1", [row.id])).rowCount,
   ).toBe(0);
+});
+
+it("refuses to start or renew a personal link once messaging.personal is denied to its owner", async () => {
+  const s = f.get();
+  const status = async (linkId: string) =>
+    (await s.su.query("select status from app.messaging_links where id=$1", [linkId])).rows[0]?.status;
+  const live = (await addMember(s.stack, s.admin.client, "Renewed Owner")).userId;
+  const link = await f.link(live);
+  const peer = await f.connect(link, nextIdentity());
+  expect(await status(link.linkId)).toBe("connected");
+  await s.grant(live, ["personal"], "deny");
+  // The next lease renewal re-decides the owner's right and closes the worker.
+  await eventually(async () => (await status(link.linkId)) === "attention");
+  await expect(
+    peer.emit({ kind: "chats", items: [{ jid: work, group: false, name: "Late", lastAt: null }] }),
+  ).rejects.toThrow();
+
+  const denied = (await addMember(s.stack, s.admin.client, "Denied Owner")).userId;
+  await s.grant(denied, ["personal"], "deny");
+  const refused = await f.link(denied);
+  await expect(f.connect(refused, nextIdentity())).rejects.toThrow("No synthetic worker");
+  expect(await status(refused.linkId)).toBe("attention");
 });

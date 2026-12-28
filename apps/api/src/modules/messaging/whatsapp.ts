@@ -75,7 +75,13 @@ export function whatsappTransport(find: (id: string) => Session | undefined): Tr
     },
   };
 }
-export function createWhatsAppController(d: Deps, frames: PairingFrames, connect: ConnectWorker) {
+export function createWhatsAppController(
+  d: Deps,
+  frames: PairingFrames,
+  connect: ConnectWorker,
+  // Tests shorten the lease renewal (each renewal re-runs `validate`); production keeps 20 s.
+  renewMs = 20000,
+) {
   const { core } = d;
   const sessions = new Map<string, Current>();
   let closing = false;
@@ -86,7 +92,7 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
     // never to the org inbox's operator ACL.
     if (
       l.mode === "personal"
-        ? !(await personalAllowed(tx, l))
+        ? !(await personalAllowed(tx, d.perms, l))
         : !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
     )
       throw refused();
@@ -304,7 +310,7 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
       };
       sessions.set(link.id, s);
       port.wire.handle((f) => receive(s, f));
-      s.timer = setInterval(() => void renew(s), 20000).unref();
+      s.timer = setInterval(() => void renew(s), renewMs).unref();
       void port.wire.closed.then(async () => {
         clearInterval(s.timer);
         if (sessions.get(link.id) !== s) return;

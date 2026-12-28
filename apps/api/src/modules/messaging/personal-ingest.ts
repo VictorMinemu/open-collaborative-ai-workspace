@@ -15,6 +15,7 @@ import {
 } from "@ocw/db";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import type { PermissionService } from "../organization";
 import { opaque, openRecord, putRecord } from "./credentials";
 import { type Lease, type Link, lockLease } from "./leases";
 
@@ -49,9 +50,10 @@ function addressBinding(l: Link, handle: string) {
 
 /**
  * The personal-mode preconditions the controller checks with every lease decision: the owner is still an active
- * member, the organization switch is on and the owner is the one who accepted the risk. Read user-less (tenant only).
+ * member, the owner may still use `messaging.personal` (a module-access deny or the Bots switch takes it away), the
+ * organization switch is on and the owner is the one who accepted the risk. Read user-less (tenant only).
  */
-export async function personalAllowed(tx: Tx, l: Link) {
+export async function personalAllowed(tx: Tx, perms: PermissionService, l: Link) {
   if (l.mode !== "personal" || !l.ownerUserId || l.riskBy !== l.ownerUserId || l.provider !== "whatsapp")
     return false;
   const [member] = await tx
@@ -59,6 +61,8 @@ export async function personalAllowed(tx: Tx, l: Link) {
     .from(orgMembers)
     .where(and(eq(orgMembers.userId, l.ownerUserId), isNull(orgMembers.deactivatedAt)));
   if (!member) return false;
+  if (!(await perms.decide(tx, { kind: "user", userId: l.ownerUserId }, "messaging.personal")).allowed)
+    return false;
   const [settings] = await tx
     .select({ on: messagingOrgSettings.personalWhatsapp })
     .from(messagingOrgSettings)

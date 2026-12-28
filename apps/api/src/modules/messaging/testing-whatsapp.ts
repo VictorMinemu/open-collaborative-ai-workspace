@@ -192,6 +192,7 @@ export function personalFixture() {
       { core: s.core, perms: createPermissionService(s.core) },
       new PairingFrames(),
       worker.connect,
+      250,
     );
     return controller;
   }
