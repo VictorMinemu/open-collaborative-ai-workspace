@@ -46,8 +46,7 @@ const EN = {
   advanced_open: "Open",
   advanced_open_settings: "Open Settings",
   advanced_web: "Turn this on in Settings on the web.",
-  advanced_settings_disclosure:
-    "Accounts connected through Composio are kept by Composio, not here. They can't be exported: if you stop using Composio, people sign in again.",
+  advanced_settings_disclosure: "They can't be exported: if you stop using Composio, people sign in again.",
   advanced_settings_lead:
     "Let people connect services that need a registered app, with one Composio account for the whole company.",
   advanced_settings_on: "On",
@@ -400,8 +399,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   advanced_open: "Abrir",
   advanced_open_settings: "Abrir Ajustes",
   advanced_web: "Actívalo en Ajustes en la web.",
-  advanced_settings_disclosure:
-    "Las cuentas conectadas con Composio las guarda Composio, no este espacio. No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión.",
+  advanced_settings_disclosure: "No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión.",
   advanced_settings_lead:
     "Permite conectar servicios que necesitan una aplicación registrada, con una cuenta de Composio para toda la empresa.",
   advanced_settings_on: "Activadas",

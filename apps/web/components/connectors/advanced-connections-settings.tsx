@@ -88,8 +88,9 @@ function AdminSettings() {
           ) : null}
         </div>
         <div className="grid gap-2 rounded-lg border bg-muted/40 p-4 text-muted-foreground text-sm">
-          <p>{copyNodes(language, "advanced_settings_disclosure")}</p>
-          <p>{copyNodes(language, "advanced_disclosure")}</p>
+          <p>
+            {copyNodes(language, "advanced_disclosure")} {copyNodes(language, "advanced_settings_disclosure")}
+          </p>
         </div>
         {status.isError ? <p role="alert">{copyNodes(language, "advanced_error")}</p> : null}
         {data && data.state !== "unavailable" ? (
