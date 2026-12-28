@@ -49,14 +49,14 @@ type FileOps = ReturnType<typeof createFileOps>;
 
 /**
  * Phase 07.26 (D-06, D-07, D-08, D-47, D-53, D-54, D-56; AGS4-01): a person's profile with their personal agent, the
- * `PROFILE.md` file of their private memory scope with it (fixed sections, 4 KiB, a 409 on a stale version), written
+ * `PROFILE.md` file of their private memory scope with it (ten fixed sections, 6 KiB, a 409 on a stale version), written
  * only by the platform-owned `profile` card the person saves (`memory.profile` approval kind) and read by every turn.
  *
  * - `registerProfile`: at memory service creation, next to the `memory.write` kind: registers `memory.profile`, the
  *   `profile` card's per-viewer view, and returns `MemoryService.profile` (`proposeProfile`, `save`).
  * - `registerProfileRoutes`: `POST /memory/profile-proposals/:id/save`, the card's Save.
  *
- * 07.26-23: the save re-checks what it writes (`checkProfileText`: 4 KiB, then secrets over the whole text), a one-tap
+ * 07.26-23: the save re-checks what it writes (`checkProfileText`: 6 KiB, then secrets over the whole text), a one-tap
  * Save writes only the hashed proposal over its own base, an edit only over the live version; the card view says
  * `stale` and `blocked` (with the refusal) besides `pending`, `saved`, `not_saved` and `expired`.
  */
@@ -131,7 +131,7 @@ export type ProfileTextCheck =
 
 /**
  * What a profile save may write (D-07): at most `MEMORY_LIMITS.profileBytes` UTF-8 bytes, then no `block` finding of the
- * detector over the whole text. A secret answers the section of its first line (null outside the seven), the blocked
+ * detector over the whole text. A secret answers the section of its first line (null outside the ten), the blocked
  * line numbers (at most 50) and the finding kinds, never a sample or a value: the card says what to remove.
  */
 export function checkProfileText(content: string): ProfileTextCheck {
@@ -154,9 +154,14 @@ export function checkProfileText(content: string): ProfileTextCheck {
 /** The 422 a refused profile text answers (ids, numbers and kinds only). */
 function refusedText(check: Exclude<ProfileTextCheck, { ok: true }>): HttpError {
   return check.code === "profile_too_large"
-    ? new HttpError(422, "profile_too_large", "Profiles can be up to 4 KB. Shorten it and save again.", {
-        bytes: check.bytes,
-      })
+    ? new HttpError(
+        422,
+        "profile_too_large",
+        `Profiles can be up to ${MEMORY_LIMITS.profileBytes / 1024} KB. Shorten it and save again.`,
+        {
+          bytes: check.bytes,
+        },
+      )
     : new HttpError(422, "secret_detected", "This looks like a secret. Secrets can't be stored in memory.", {
         section: check.section,
         lines: check.lines,
@@ -511,7 +516,7 @@ export type ProfileService = ReturnType<typeof registerProfile>;
 const SaveParams = z.object({ id: z.uuid() });
 
 /**
- * The save body, parsed in the handler (the route's schema checks only `:id`) so an edit over 4 KiB answers 422
+ * The save body, parsed in the handler (the route's schema checks only `:id`) so an edit over 6 KiB answers 422
  * `profile_too_large { bytes }` like every other size refusal; any other failure (a field it does not know, such as
  * `agentName`, D-09) stays 400. Paths and codes only in the details, never the text.
  */

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MEMORY_LIMITS } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import pg from "pg";
@@ -10,7 +11,7 @@ import type { MemoryActor } from "./access";
  * 07.26-24 (AGS4-01, AGS4-02; D-07, D-17, D-49, D-54, D-56, D-57): the memory-file rules behind the profile and the
  * import, on a real PostgreSQL + Redis. Imported text keeps its outside-content flag through every change by every
  * actor until the person alone marks it reviewed; it never becomes a root file the turn loader injects; the root
- * PROFILE.md of a personal scope is at most 4 KiB with no secret whoever writes it, and only the person writes it.
+ * PROFILE.md of a personal scope is at most 6 KiB with no secret whoever writes it, and only the person writes it.
  *
  * Cast: Sam (the setup admin); Ana (standard) with her personal agent Nova; Mia (standard); Leo, organization B's
  * admin. Fixture: Ana's file under `imported/chatgpt/2026-12-01/`, flagged by the superuser on the file and its
@@ -41,11 +42,22 @@ async function ok(res: Promise<Res>, status = 200): Promise<Json> {
   return r.body as Json;
 }
 
-async function fails(res: Promise<Res>, status: number): Promise<{ code: string; details?: Json }> {
+async function fails(
+  res: Promise<Res>,
+  status: number,
+): Promise<{ code: string; message?: string; details?: Json }> {
   const r = await res;
   if (r.status !== status) throw new Error(`expected ${status}, got ${r.status}: ${JSON.stringify(r.body)}`);
-  return (r.body as Json).error as { code: string; details?: Json };
+  return (r.body as Json).error as { code: string; message?: string; details?: Json };
 }
+
+/** Phase 33 (D-03): the personal-root PROFILE.md bound, one byte over it, and the refusal both carry. */
+const PROFILE_LIMIT = MEMORY_LIMITS.profileBytes;
+const PROFILE_OVER = PROFILE_LIMIT + 1;
+const PROFILE_TOO_LARGE = {
+  code: "profile_too_large",
+  details: { bytes: PROFILE_OVER, limit: PROFILE_LIMIT },
+};
 
 async function joinAs(email: string, name: string, role: "standard" | "admin") {
   const inv = await ok(sam.request("POST", "/api/v1/invitations", { email, role }));
@@ -304,12 +316,12 @@ describe("a flagged file never becomes a root file (D-49)", () => {
     expect(renamed).toMatchObject({ path: "PROFILE.md", version: 2, outsideContent: false });
     const err = await fails(
       ana.request("PUT", `/api/v1/memory/files/${fileId}`, {
-        content: "a".repeat(4_097),
+        content: "a".repeat(PROFILE_OVER),
         expectedVersion: 2,
       }),
       422,
     );
-    expect(err).toMatchObject({ code: "profile_too_large", details: { bytes: 4_097, limit: 4_096 } });
+    expect(err).toMatchObject(PROFILE_TOO_LARGE);
     expect((await fileRow(fileId)).version).toBe(2);
   });
 
@@ -318,7 +330,7 @@ describe("a flagged file never becomes a root file (D-49)", () => {
       await ok(
         ana.request("POST", `/api/v1/memory/scopes/${scopeId}/files`, {
           path: "drafts/long.md",
-          content: "b".repeat(5_000),
+          content: "b".repeat(PROFILE_OVER),
         }),
       )
     ).id as string;
@@ -343,15 +355,18 @@ describe("the profile rule holds for every actor (D-54)", () => {
   let profileId: string;
   const clean = "## Who you are\nAna, in sales.\n\n## Goals\nClose Q1.\n";
 
-  it("Ana's PROFILE.md over 4 KiB → 422 profile_too_large; a secret anywhere in the text → secret_detected", async () => {
+  it("Ana's PROFILE.md over 6 KiB → 422 profile_too_large; a secret anywhere in the text → secret_detected", async () => {
     const big = await fails(
       ana.request("POST", `/api/v1/memory/scopes/${scopeId}/files`, {
         path: "PROFILE.md",
-        content: "c".repeat(4_097),
+        content: "c".repeat(PROFILE_OVER),
       }),
       422,
     );
-    expect(big).toMatchObject({ code: "profile_too_large", details: { bytes: 4_097, limit: 4_096 } });
+    expect(PROFILE_TOO_LARGE.details).toEqual({ bytes: 6_145, limit: 6_144 });
+    expect(big).toMatchObject(PROFILE_TOO_LARGE);
+    expect(big.message).toBe(`The profile is over ${PROFILE_LIMIT / 1024} KB`);
+    expect(big.message).toBe("The profile is over 6 KB");
     const created = await ok(
       ana.request("POST", `/api/v1/memory/scopes/${scopeId}/files`, { path: "PROFILE.md", content: clean }),
     );
@@ -360,12 +375,12 @@ describe("the profile rule holds for every actor (D-54)", () => {
 
     const tooLarge = await fails(
       ana.request("PUT", `/api/v1/memory/files/${profileId}`, {
-        content: "c".repeat(4_097),
+        content: "c".repeat(PROFILE_OVER),
         expectedVersion: 1,
       }),
       422,
     );
-    expect(tooLarge).toMatchObject({ code: "profile_too_large", details: { bytes: 4_097, limit: 4_096 } });
+    expect(tooLarge).toMatchObject(PROFILE_TOO_LARGE);
 
     // A secret on a line already there (planted below the API) still refuses Ana's edit of another line: the whole
     // text is checked, not the added lines only.
@@ -389,9 +404,12 @@ describe("the profile rule holds for every actor (D-54)", () => {
 
   it("the approved and agent actors through the service: profile_too_large for the large text, profile_card_only for a clean one; nothing written", async () => {
     for (const actor of [await approvedActor(), novaActor()]) {
-      expect(await thrownCode(update(actor, profileId, "d".repeat(4_097), 1)), actor.kind).toMatchObject({
+      expect(
+        await thrownCode(update(actor, profileId, "d".repeat(PROFILE_OVER), 1)),
+        actor.kind,
+      ).toMatchObject({
         statusCode: 422,
-        code: "profile_too_large",
+        ...PROFILE_TOO_LARGE,
       });
       expect(await thrownCode(update(actor, profileId, `${clean}- more\n`, 1)), actor.kind).toMatchObject({
         statusCode: 409,
