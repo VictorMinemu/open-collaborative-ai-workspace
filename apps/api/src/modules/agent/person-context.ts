@@ -218,7 +218,8 @@ export async function buildPersonContext(
     currentProfile: profile ? cutBytes(profile.content, MEMORY_LIMITS.profileBytes) : null,
     importPath: `/agent/${p.agentId}/import`,
   };
-  // The 12 KiB cap (`TURN_PERSON_CONTEXT_BYTES`): drop from the end, least useful first; the profile stays.
+  // The 12 KiB cap (`TURN_PERSON_CONTEXT_BYTES`): drop from the end, least useful first; the profile stays unless its
+  // escaped JSON alone is over the cap (below).
   const lists = [
     context.connectorsAvailable,
     context.workZoneProjects,
@@ -227,6 +228,14 @@ export async function buildPersonContext(
   ] as unknown[][];
   for (const list of lists) {
     while (list.length > 0 && utf8(JSON.stringify(context)) > TURN_PERSON_CONTEXT_BYTES) list.pop();
+  }
+  // IN-02: a profile whose JSON escapes alone pass the cap (quotes, backslashes, control characters) is cut from the
+  // end until the context fits, never a thrown turn. Each removed byte removes at least one escaped byte.
+  for (;;) {
+    const over = utf8(JSON.stringify(context)) - TURN_PERSON_CONTEXT_BYTES;
+    if (over <= 0 || context.currentProfile === null) break;
+    const keep = utf8(context.currentProfile) - over;
+    context.currentProfile = keep > 0 ? cutBytes(context.currentProfile, keep) : null;
   }
   return TurnPersonContext.parse(context);
 }

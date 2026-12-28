@@ -300,6 +300,25 @@ describe("person_context for Ana (D-04)", () => {
     expect(JSON.stringify(big).match(UUID)).toEqual([novaId]);
   });
 
+  it("IN-02: a profile whose JSON escapes alone pass 12 KiB is cut to fit, never a thrown turn", async () => {
+    // Quotes and backslashes take two bytes each once escaped: a 6 KiB profile of them is about 12 KiB of JSON.
+    const escaped = `## Who you are\n${'"\\'.repeat(Math.floor((MEMORY_LIMITS.profileBytes - 20) / 2))}\n`;
+    expect(Buffer.byteLength(escaped, "utf8")).toBeLessThanOrEqual(MEMORY_LIMITS.profileBytes);
+    const [file] = await q(
+      "select id, version from app.memory_files where scope_id = $1 and path = 'PROFILE.md' and deleted_at is null",
+      [novaScope],
+    );
+    await s.su.query("update app.memory_files set content = $2 where id = $1", [file!.id, escaped]);
+    const ctx = await contextAs(s.orgA, s.samId, novaId);
+    expect(ctx).not.toBeNull();
+    expect(TurnPersonContext.safeParse(ctx).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(ctx), "utf8")).toBeLessThanOrEqual(TURN_PERSON_CONTEXT_BYTES);
+    // Cut from the end, never rewritten: what is left is the profile's own start.
+    expect(ctx!.currentProfile).not.toBeNull();
+    expect(escaped.startsWith(ctx!.currentProfile as string)).toBe(true);
+    expect((ctx!.currentProfile as string).length).toBeGreaterThan(1_000);
+  });
+
   it("built for anyone but Ana it is null: Mia, the admin, and Leo in organization B", async () => {
     expect(await contextAs(s.orgA, s.alexId, novaId)).toBeNull();
     expect(await contextAs(s.orgA, s.victorId, novaId)).toBeNull();
