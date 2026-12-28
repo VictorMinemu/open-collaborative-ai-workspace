@@ -109,6 +109,8 @@ export const JOB_QUEUE_NAMES = [
   "messaging.tick",
   "messaging.maintain",
   "messaging.deliver",
+  // Phase 34: one personal WhatsApp sync window (ids and a reason only).
+  "messaging.personal.sync",
   // ADR-0074. Discovery ticks carry no identity. Per-resource jobs carry only a stable generation.
   "personal_export.build",
   "personal_export.sweep",

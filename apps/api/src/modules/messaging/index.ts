@@ -15,6 +15,8 @@ import { runExternalGeneration } from "./generation";
 import { registerHandoff } from "./handoff";
 import { registerInboxRoutes } from "./inbox";
 import { type Connections, registerLinkLifecycle } from "./link-lifecycle";
+import { registerPersonalRoutes } from "./personal-routes";
+import { registerPersonalSettings } from "./personal-settings";
 import { registerProfileRoutes } from "./profiles";
 import { PairingFrames } from "./qr";
 import { registerReplies } from "./replies";
@@ -72,6 +74,9 @@ export function createMessagingModule(
       });
       registerAccountRoutes(app, d, connections);
       registerLinkLifecycle(app, d, connections);
+      // Phase 34: the member's own WhatsApp (`/me/whatsapp`) and the organization switch.
+      registerPersonalRoutes(app, d, connections);
+      registerPersonalSettings(app, d, connections);
       connectTelegram(app, d, connections);
       registerProfileRoutes(app, d);
       registerRoutingRoutes(app, d);

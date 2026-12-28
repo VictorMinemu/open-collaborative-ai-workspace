@@ -107,6 +107,7 @@ export * from "./organization";
 export * from "./permissions";
 export * from "./personal-export";
 export * from "./personal-usage";
+export * from "./personal-whatsapp";
 export * from "./portable-manifest";
 export * from "./preparation";
 export * from "./private-action";

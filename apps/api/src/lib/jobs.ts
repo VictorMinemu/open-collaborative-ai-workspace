@@ -271,6 +271,12 @@ export const JOB_QUEUES = {
   "messaging.tick": Empty,
   "messaging.maintain": z.strictObject({ organizationId: Id, linkId: Id }),
   "messaging.deliver": z.strictObject({ organizationId: Id, outboxId: Id }),
+  // Phase 34: a personal link's sync window; never a chat, a number or text.
+  "messaging.personal.sync": z.strictObject({
+    organizationId: Id,
+    linkId: Id,
+    reason: z.enum(["linked", "history", "scope", "follow_up"]),
+  }),
   "personal_export.build": z.strictObject({ organizationId: Id, exportId: Id, generationId: Id }),
   "personal_export.sweep": Empty,
   "file_share.index": z.strictObject({
