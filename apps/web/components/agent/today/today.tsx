@@ -625,7 +625,11 @@ function Desk({
           ref={inputBar}
           className={cn(
             "sticky bottom-0 mx-auto w-full max-w-3xl",
-            noAgent ? "bg-transparent" : "bg-background",
+            // IN-06: never transparent over the fog, so scrolled panel text never meets the composer on the fog; the
+            // panel surface fades in over the bar's top padding and the fog still shows above it.
+            noAgent
+              ? "bg-(--fog-panel) [mask-image:linear-gradient(to_bottom,transparent,black_1rem)]"
+              : "bg-background",
             "p-4",
           )}
         >

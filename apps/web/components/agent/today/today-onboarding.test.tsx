@@ -138,7 +138,10 @@ describe("Today with no personal agent", () => {
     expect(hero).toContain('role="log"');
     expect(html).toContain("Hello, Ana");
     for (const old of OLD_PROMPTS) expect(html).not.toContain(old);
-    expect(composerBar(html)).toContain("bg-transparent");
+    // IN-06: the bar is never transparent over the fog: the panel surface, faded in over its top padding.
+    expect(composerBar(html)).not.toContain("bg-transparent");
+    expect(composerBar(html)).toContain("bg-(--fog-panel)");
+    expect(composerBar(html)).toContain("[mask-image:linear-gradient(to_bottom,transparent,black_1rem)]");
     expect(composerBar(html)).not.toContain("bg-background");
     expect(tagOf(html, "agent-today")).toMatch(/class="[^"]*px-4 py-8 sm:px-7 sm:py-10[^"]*"/);
   });
