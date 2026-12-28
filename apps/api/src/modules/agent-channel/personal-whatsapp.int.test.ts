@@ -277,6 +277,47 @@ describe("refusals", () => {
     await s.done(event);
   });
 
+  it("refuses a read once the turn is done", async () => {
+    const { event } = await s.open("Read after done");
+    await s.done(event);
+    expect((await readOf(event, { action: "read", chatRef: chats.Ana })).status).toBe(404);
+    expect(await audits(event)).toHaveLength(0);
+  });
+
+  it("audits an unknown turn with ids only, never the call's query", async () => {
+    const eventId = randomUUID();
+    const res = await s.cell("/whatsapp/read", {
+      eventId,
+      agentId: s.botId,
+      action: "search",
+      query: "canary-audit-query",
+    });
+    expect(res.status).toBe(404);
+    const rows = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'bot.tool_call' and metadata->>'eventId' = $1",
+        [eventId],
+      )
+    ).rows.map((r) => r.metadata as Record<string, unknown>);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const m of rows) expect(Object.keys(m).sort()).toEqual(["agentId", "eventId", "reason", "tool"]);
+    expect(JSON.stringify(rows)).not.toContain("canary-audit-query");
+
+    // A real turn with a stopped row reaches the locking select: its audit carries ids only too.
+    const { event } = await s.open("Stopped turn");
+    await s.su.query("update app.agent_turns set stopped_at = now() where event_id = $1", [event.eventId]);
+    expect((await readOf(event, { action: "search", query: "canary-audit-query-2" })).status).toBe(404);
+    const locked = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'bot.tool_call' and metadata->>'eventId' = $1",
+        [event.eventId],
+      )
+    ).rows.map((r) => r.metadata as Record<string, unknown>);
+    expect(locked.length).toBeGreaterThan(0);
+    for (const m of locked) expect(Object.keys(m).sort()).toEqual(["agentId", "eventId", "reason", "tool"]);
+    expect(JSON.stringify(locked)).not.toContain("canary-audit-query");
+  });
+
   it("reads nothing with another organization's cell token, and nothing of the owner in another member's turn", async () => {
     const { event } = await s.open("Check my chats");
     expect(

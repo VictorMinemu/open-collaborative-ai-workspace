@@ -70,7 +70,13 @@ async function turnHuman(
       .select({ userId: agentTurns.userId })
       .from(agentTurns)
       .where(and(eq(agentTurns.eventId, p.eventId), eq(agentTurns.agentId, p.agentId)));
-    if (!owner) await auditUnknownTurn(tx, core, { cell, tool, reason: "unknown_turn", metadata: { ...p } });
+    if (!owner)
+      await auditUnknownTurn(tx, core, {
+        cell,
+        tool,
+        reason: "unknown_turn",
+        metadata: { eventId: p.eventId, agentId: p.agentId },
+      });
     return owner?.userId ?? null;
   });
 }
@@ -87,11 +93,22 @@ export async function lockedTurn(
     .select({ id: agentTurns.eventId })
     .from(agentTurns)
     .where(
-      and(eq(agentTurns.eventId, p.eventId), eq(agentTurns.agentId, p.agentId), isNull(agentTurns.stoppedAt)),
+      and(
+        eq(agentTurns.eventId, p.eventId),
+        eq(agentTurns.agentId, p.agentId),
+        isNull(agentTurns.stoppedAt),
+        isNull(agentTurns.doneAt),
+      ),
     )
     .for("update");
   const turn = locked ? await liveTurn(tx, core, p) : null;
-  if (!turn) await auditUnknownTurn(tx, core, { cell, tool, reason: "unknown_turn", metadata: { ...p } });
+  if (!turn)
+    await auditUnknownTurn(tx, core, {
+      cell,
+      tool,
+      reason: "unknown_turn",
+      metadata: { eventId: p.eventId, agentId: p.agentId },
+    });
   return turn;
 }
 
@@ -186,11 +203,12 @@ async function read(
   d: Deps,
   cell: CellPrincipal,
   p: WhatsAppReadRequest,
-): Promise<WhatsAppReadResponse> {
+): Promise<WhatsAppReadResponse | null> {
   const { core } = d;
   const { eventId, agentId } = p;
   const turn = await lockedTurn(tx, core, cell, p, READ);
-  if (!turn) throw unknown();
+  // Answered 404 outside the transaction, so the unknown-turn audit is kept.
+  if (!turn) return null;
   const claim = (reason: WhatsAppRefusal | null) =>
     claimToolCall(tx, core, {
       cell,
@@ -332,9 +350,11 @@ export function registerPersonalWhatsAppRoutes(app: App, d: Deps) {
       const cell = cellOf(req);
       const userId = await turnHuman(core, cell, req.body, READ);
       if (!userId) throw unknown();
-      return core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
+      const result = await core.db.withTenant({ organizationId: cell.organizationId, userId }, (tx) =>
         read(tx, d, cell, req.body),
       );
+      if (!result) throw unknown();
+      return result;
     },
   );
 }
