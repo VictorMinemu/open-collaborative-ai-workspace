@@ -88,6 +88,9 @@ export const AgentCardKind = z.enum([
   // Phase 07.45 (D-25): the platform-owned skill suggestion card (`ocw_skill_find`): at most three catalog skills or
   // packs the asker may install or put aside; agents never post it.
   "skill_suggestion",
+  // Phase 34 (D-03, D-05): the platform-owned personal WhatsApp card (offer, link and chat choice), posted only by the
+  // API for the owner; agents never post it.
+  "whatsapp",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -496,6 +499,37 @@ export const SkillSuggestionActionResponse = z.strictObject({
 });
 export type SkillSuggestionActionResponse = z.infer<typeof SkillSuggestionActionResponse>;
 
+/** Phase 34 (D-05): the live states of the `whatsapp` card, in the order the member meets them. */
+export const WHATSAPP_CARD_STATES = [
+  "offer",
+  "linking",
+  "choosing",
+  "syncing",
+  "done",
+  "declined",
+  "failed",
+  "off",
+] as const;
+export type WhatsAppCardState = (typeof WHATSAPP_CARD_STATES)[number];
+
+/**
+ * Phase 34 (D-03, D-05): the `whatsapp` card as its owner sees it, composed by the API (the 07.26 card view registry),
+ * never by an agent: the state, the chats the agent suggested (opaque refs, at most 500 = `WHATSAPP_LIMITS.scopeChatsMax`)
+ * and the history summary in counts. Strict: never a QR, a JID, a phone number or message text.
+ */
+export const WhatsAppCardView = z.strictObject({
+  state: z.enum(WHATSAPP_CARD_STATES),
+  suggested: z.array(z.uuid()).max(500).optional(),
+  history: z
+    .strictObject({
+      chats: z.number().int().nonnegative(),
+      messages: z.number().int().nonnegative(),
+      days: z.number().int().min(0).max(30),
+    })
+    .optional(),
+});
+export type WhatsAppCardView = z.infer<typeof WhatsAppCardView>;
+
 /** These references only come from GET /cards/:id. A changed release requires
  * a deliberate inspection before the viewer can open its replacement. */
 export const MiniAppDraftCardView = z.strictObject({ appId: Id, versionId: Id });
@@ -608,6 +642,11 @@ const CardShape = z.object({
    */
   skillSuggestion: AgentCardSkillSuggestion.nullable().optional(),
   /**
+   * Phase 34 (D-03, D-05): the `whatsapp` card's view, composed for its owner by the API (the 07.26 card view
+   * registry), never by an agent; absent on every other card.
+   */
+  whatsapp: WhatsAppCardView.nullable().optional(),
+  /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.
    */
@@ -656,6 +695,8 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "connect",
   // 07.45 (D-25): the skill suggestion card.
   "skill_suggestion",
+  // Phase 34 (D-03, D-05): the personal WhatsApp card.
+  "whatsapp",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = CardShape.pick({

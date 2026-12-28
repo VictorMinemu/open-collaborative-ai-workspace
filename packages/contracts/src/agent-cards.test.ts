@@ -13,8 +13,11 @@ import {
   PLATFORM_OWNED_CARD_KINDS,
   PROFILE_CARD_STATES,
   QuestionCardPayload,
+  WHATSAPP_CARD_STATES,
+  WhatsAppCardView,
   WorkCardInvalidation,
 } from "./agent-cards";
+import { WHATSAPP_LIMITS } from "./agent-channel";
 
 const QUESTION = "8f14e45f-ceea-4e67-a0b2-1c2d3e4f5a6b";
 
@@ -71,6 +74,8 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "connect",
     // 07.45 (D-25): the skill suggestion card joins after it.
     "skill_suggestion",
+    // Phase 34 (D-03, D-05): the personal WhatsApp card joins last.
+    "whatsapp",
   ];
   const POSTABLE = [
     "work_zone",
@@ -133,10 +138,11 @@ describe("07.26 platform cards (D-34, D-55)", () => {
   });
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
-    // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect, 07.45 skill_suggestion after it.
-    expect(AgentCardKind.options.slice(-10, -7)).toEqual(["profile", "connector_offer", "connector_setup"]);
-    expect(AgentCardKind.options.slice(-2)).toEqual(["connect", "skill_suggestion"]);
-    expect(PLATFORM_OWNED_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
+    // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect, 07.45 skill_suggestion after it,
+    // and Phase 34 whatsapp last.
+    expect(AgentCardKind.options.slice(-11, -8)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.slice(-3)).toEqual(["connect", "skill_suggestion", "whatsapp"]);
+    expect(PLATFORM_OWNED_CARD_KINDS.slice(-3)).toEqual(["connect", "skill_suggestion", "whatsapp"]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -294,10 +300,11 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    // 07.41 appended connect after it and 07.45 skill_suggestion, so skill_draft is seventh from the end.
-    expect(AgentCardKind.options.at(-7)).toBe("skill_draft");
+    // 07.41 appended connect after it, 07.45 skill_suggestion and Phase 34 whatsapp, so skill_draft is eighth from
+    // the end.
+    expect(AgentCardKind.options.at(-8)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-7)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-8)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
@@ -444,8 +451,8 @@ describe("07.45 skill suggestion card (D-25)", () => {
     platformOwned: true,
   };
 
-  it("is platform-owned and last: an agent can never post it", () => {
-    expect(AgentCardKind.options.at(-1)).toBe("skill_suggestion");
+  it("is platform-owned and last before Phase 34's whatsapp: an agent can never post it", () => {
+    expect(AgentCardKind.options.at(-2)).toBe("skill_suggestion");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_suggestion");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_suggestion" }).success).toBe(false);
   });
@@ -486,5 +493,76 @@ describe("07.45 skill suggestion card (D-25)", () => {
     expect(AgentCard.parse({ ...card, skillSuggestion: view }).skillSuggestion).toEqual(view);
     expect(AgentCard.parse({ ...card, skillSuggestion: null }).skillSuggestion).toBeNull();
     expect(AgentCardInput.parse({ ...input, skillSuggestion: view })).not.toHaveProperty("skillSuggestion");
+  });
+});
+
+describe("Phase 34 whatsapp card (D-03, D-05)", () => {
+  const AT = "2026-12-28T10:00:00.000Z";
+  const REF = (n: number) => `0199a1b2-c3d4-7e5f-8a9b-${String(n).padStart(12, "0")}`;
+  const card = {
+    kind: "whatsapp",
+    title: "Connect WhatsApp",
+    fields: [],
+    status: "info",
+    actions: [],
+    version: 1,
+    decision: null,
+    updatedAt: AT,
+    platformOwned: true,
+  };
+
+  it("is a platform-owned kind, last: an agent can never post or forge it", () => {
+    expect(AgentCardKind.options).toContain("whatsapp");
+    expect(AgentCardKind.options.at(-1)).toBe("whatsapp");
+    expect(PLATFORM_OWNED_CARD_KINDS).toContain("whatsapp");
+    expect(AgentCardInput.safeParse({ ...input, kind: "whatsapp" }).success).toBe(false);
+  });
+
+  it("the view accepts the eight states, suggested refs and a history summary of counts", () => {
+    expect([...WHATSAPP_CARD_STATES]).toEqual([
+      "offer",
+      "linking",
+      "choosing",
+      "syncing",
+      "done",
+      "declined",
+      "failed",
+      "off",
+    ]);
+    for (const state of WHATSAPP_CARD_STATES) {
+      expect(WhatsAppCardView.safeParse({ state }).success, state).toBe(true);
+    }
+    const full = {
+      state: "done",
+      suggested: [REF(1), REF(2)],
+      history: { chats: 3, messages: 120, days: 14 },
+    };
+    expect(WhatsAppCardView.parse(full)).toEqual(full);
+    const max = Array.from({ length: WHATSAPP_LIMITS.scopeChatsMax }, (_, i) => REF(i));
+    expect(WhatsAppCardView.safeParse({ state: "choosing", suggested: max }).success).toBe(true);
+  });
+
+  it("refuses an unknown state, more than 500 suggestions, non-ref suggestions and any extra key (never a QR, JID or number)", () => {
+    const max = Array.from({ length: WHATSAPP_LIMITS.scopeChatsMax + 1 }, (_, i) => REF(i));
+    for (const bad of [
+      { state: "connected" },
+      { state: "choosing", suggested: max },
+      { state: "choosing", suggested: ["34600111222@s.whatsapp.net"] },
+      { state: "linking", qr: "2@abcdef" },
+      { state: "done", phone: "+34600111222" },
+      { state: "done", jid: "34600111222@s.whatsapp.net" },
+      { state: "done", history: { chats: 1, messages: 2, days: 14, text: "hola" } },
+      { state: "done", history: { chats: -1, messages: 2, days: 14 } },
+      { state: "done", history: { chats: 1, messages: 2, days: 31 } },
+    ]) {
+      expect(WhatsAppCardView.safeParse(bad).success, JSON.stringify(bad).slice(0, 80)).toBe(false);
+    }
+  });
+
+  it("carries the view only on AgentCard, never on the agent's input", () => {
+    const view = { state: "offer" };
+    expect(AgentCard.parse({ ...card, whatsapp: view }).whatsapp).toEqual(view);
+    expect(AgentCard.parse({ ...card, whatsapp: null }).whatsapp).toBeNull();
+    expect(AgentCardInput.parse({ ...input, whatsapp: view })).not.toHaveProperty("whatsapp");
   });
 });

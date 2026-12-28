@@ -30,6 +30,14 @@ import {
   POOL_LIMITS,
   poolProfileId,
   SANDBOX_LIMITS,
+  WHATSAPP_LIMITS,
+  WHATSAPP_REFUSALS,
+  WHATSAPP_SENTENCES,
+  WhatsAppDraftRequest,
+  WhatsAppDraftResponse,
+  WhatsAppReadRequest,
+  WhatsAppReadResponse,
+  WhatsAppRefusal,
   WorkSessionTransition,
 } from "./index";
 
@@ -717,4 +725,212 @@ it("uses a separate strict external envelope without contact, author, model or r
     for (const key of ["text", "recipient", "userId", "model", "tool", "prompt"])
       expect(schema.safeParse({ ...data, [key]: id }).success).toBe(false);
   }
+});
+
+describe("personal WhatsApp tools (Phase 34, D-03)", () => {
+  const CHAT = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a60";
+  const MSG = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61";
+  const turn = { eventId: EVENT, agentId: AGENT };
+  const ok = (v: unknown) => WhatsAppReadRequest.safeParse(v).success;
+  const okDraft = (v: unknown) => WhatsAppDraftRequest.safeParse(v).success;
+
+  it("the limits are the decided ones", () => {
+    expect(WHATSAPP_LIMITS).toEqual({
+      readsPerTurn: 10,
+      answerBytes: 32_768,
+      messagesPerRead: 50,
+      newPerRun: 100,
+      searchQueryMax: 200,
+      draftMax: 4_096,
+      pendingSends: 10,
+      chatsPerPage: 50,
+      scopeChatsMax: 500,
+    });
+  });
+
+  it("read requests parse for each action within their bounds", () => {
+    expect(ok({ ...turn, action: "chats", scope: "allowed" })).toBe(true);
+    expect(ok({ ...turn, action: "chats", scope: "names", cursor: 50 })).toBe(true);
+    expect(ok({ ...turn, action: "read", chatRef: CHAT })).toBe(true);
+    expect(ok({ ...turn, action: "read", chatRef: CHAT, limit: 50, before: MSG })).toBe(true);
+    expect(ok({ ...turn, action: "search", query: "factura" })).toBe(true);
+    expect(ok({ ...turn, action: "search", query: "q".repeat(200), chatRef: CHAT })).toBe(true);
+    expect(ok({ ...turn, action: "new" })).toBe(true);
+    expect(ok({ ...turn, action: "new", limit: 100 })).toBe(true);
+  });
+
+  it("read requests refuse unknown keys, JID-shaped refs, out-of-bound limits and bad queries", () => {
+    expect(ok({ ...turn, action: "chats", scope: "allowed", userId: AGENT })).toBe(false);
+    expect(ok({ ...turn, action: "chats", scope: "everything" })).toBe(false);
+    expect(ok({ ...turn, action: "chats" })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: "34600111222@s.whatsapp.net" })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: "120363025246125486@g.us" })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: "+34600111222" })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: CHAT, limit: 51 })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: CHAT, limit: 0 })).toBe(false);
+    expect(ok({ ...turn, action: "read", chatRef: CHAT, before: "3EB0C767D26A1B2C" })).toBe(false);
+    expect(ok({ ...turn, action: "search", query: "" })).toBe(false);
+    expect(ok({ ...turn, action: "search", query: "   " })).toBe(false);
+    expect(ok({ ...turn, action: "search", query: "q".repeat(201) })).toBe(false);
+    expect(ok({ ...turn, action: "search", query: "x", chatRef: "34600111222@s.whatsapp.net" })).toBe(false);
+    expect(ok({ ...turn, action: "new", limit: 101 })).toBe(false);
+    expect(ok({ ...turn, action: "new", jid: "34600111222@s.whatsapp.net" })).toBe(false);
+    expect(ok({ ...turn, action: "send", chatRef: CHAT })).toBe(false);
+    expect(ok({ action: "new" })).toBe(false);
+  });
+
+  it("draft requests parse for reply, propose_chats and offer_link; a reply over 4,096 characters is refused", () => {
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "Mañana te lo paso." })).toBe(true);
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "x".repeat(4_096), replyTo: MSG })).toBe(
+      true,
+    );
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "x".repeat(4_097) })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "" })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "  " })).toBe(false);
+    expect(okDraft({ ...turn, action: "reply", chatRef: "34600111222@s.whatsapp.net", text: "hi" })).toBe(
+      false,
+    );
+    expect(okDraft({ ...turn, action: "reply", chatRef: CHAT, text: "hi", to: "+34600111222" })).toBe(false);
+    expect(okDraft({ ...turn, action: "propose_chats", chatRefs: [CHAT] })).toBe(true);
+    const many = Array.from(
+      { length: 500 },
+      (_, i) => `0199a1b2-c3d4-7e5f-8a9b-${String(i).padStart(12, "0")}`,
+    );
+    expect(okDraft({ ...turn, action: "propose_chats", chatRefs: many })).toBe(true);
+    expect(
+      okDraft({
+        ...turn,
+        action: "propose_chats",
+        chatRefs: [...many, "0199a1b2-c3d4-7e5f-8a9b-999999999999"],
+      }),
+    ).toBe(false);
+    expect(okDraft({ ...turn, action: "propose_chats", chatRefs: [] })).toBe(false);
+    expect(okDraft({ ...turn, action: "propose_chats", chatRefs: [CHAT, CHAT] })).toBe(false);
+    expect(okDraft({ ...turn, action: "offer_link" })).toBe(true);
+    expect(okDraft({ ...turn, action: "offer_link", qr: "2@abc" })).toBe(false);
+    expect(okDraft({ ...turn, action: "send", chatRef: CHAT, text: "hi" })).toBe(false);
+  });
+
+  it("every refusal code has one plain sentence, and no sentence carries a phone-like digit run", () => {
+    expect([...WHATSAPP_REFUSALS]).toEqual([
+      "not_enabled",
+      "not_linked",
+      "not_owner_turn",
+      "chat_not_allowed",
+      "expired",
+      "read_limit",
+      "send_disabled",
+      "too_many_pending",
+      "already_linked",
+    ]);
+    expect(WhatsAppRefusal.options).toEqual([...WHATSAPP_REFUSALS]);
+    expect(Object.keys(WHATSAPP_SENTENCES).sort()).toEqual([...WHATSAPP_REFUSALS].sort());
+    for (const code of WHATSAPP_REFUSALS) {
+      const sentence = WHATSAPP_SENTENCES[code];
+      expect(sentence.length, code).toBeGreaterThan(0);
+      expect(sentence.length, code).toBeLessThanOrEqual(300);
+      expect(sentence, code).not.toMatch(/\d{4,}|\+\d|\d[\d\s-]{6,}\d/);
+      expect(sentence, code).not.toMatch(/[{}<>]/);
+    }
+    expect(WHATSAPP_SENTENCES.send_disabled).toMatch(/sending after approval is off/i);
+    expect(WHATSAPP_SENTENCES.send_disabled).toMatch(/chat/i);
+  });
+
+  it("a read answer carries refs, display names and text only, untrusted; never a JID or a number", () => {
+    const message = {
+      messageRef: MSG,
+      chatRef: CHAT,
+      chatName: "Equipo producto",
+      sender: "Lucía",
+      fromMe: false,
+      at: "2026-12-28T10:00:00.000Z",
+      kind: "text",
+      text: "¿Puedes revisar la propuesta?",
+      edited: false,
+    };
+    const answer = {
+      ok: true,
+      action: "read",
+      chats: [],
+      messages: [message],
+      more: false,
+      nextCursor: null,
+      bytes: 120,
+      untrusted: true,
+    };
+    expect(WhatsAppReadResponse.safeParse(answer).success).toBe(true);
+    expect(
+      WhatsAppReadResponse.safeParse({ ...answer, messages: [{ ...message, sender: null, fromMe: true }] })
+        .success,
+    ).toBe(true);
+    const chats = {
+      ...answer,
+      action: "chats",
+      messages: [],
+      chats: [{ chatRef: CHAT, name: "Equipo producto", group: true, allowed: true, lastAt: null }],
+      nextCursor: 50,
+    };
+    expect(WhatsAppReadResponse.safeParse(chats).success).toBe(true);
+    // Never a JID, a number or an extra key.
+    expect(
+      WhatsAppReadResponse.safeParse({ ...answer, messages: [{ ...message, jid: "x@s.whatsapp.net" }] })
+        .success,
+    ).toBe(false);
+    expect(
+      WhatsAppReadResponse.safeParse({
+        ...answer,
+        messages: [{ ...message, chatRef: "34600111222@s.whatsapp.net" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      WhatsAppReadResponse.safeParse({ ...answer, messages: [{ ...message, sender: "+34 600 111 222" }] })
+        .success,
+    ).toBe(false);
+    expect(
+      WhatsAppReadResponse.safeParse({ ...chats, chats: [{ ...chats.chats[0], name: "34600111222" }] })
+        .success,
+    ).toBe(false);
+    expect(WhatsAppReadResponse.safeParse({ ...answer, untrusted: false }).success).toBe(false);
+    expect(
+      WhatsAppReadResponse.safeParse({ ...answer, bytes: WHATSAPP_LIMITS.answerBytes + 1 }).success,
+    ).toBe(false);
+    expect(
+      WhatsAppReadResponse.safeParse({ ...answer, messages: Array.from({ length: 101 }, () => message) })
+        .success,
+    ).toBe(false);
+    for (const code of WHATSAPP_REFUSALS) {
+      expect(
+        WhatsAppReadResponse.safeParse({ ok: false, code, sentence: WHATSAPP_SENTENCES[code] }).success,
+      ).toBe(true);
+    }
+    expect(WhatsAppReadResponse.safeParse({ ok: false, code: "nope", sentence: "x" }).success).toBe(false);
+  });
+
+  it("a draft answer is card_posted with the card's message id or draft_only with the text", () => {
+    const posted = {
+      ok: true,
+      status: "card_posted",
+      messageId: MSG,
+      sentence: "A card is waiting for your owner.",
+    };
+    expect(WhatsAppDraftResponse.safeParse(posted).success).toBe(true);
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, text: "hi" }).success).toBe(false);
+    const draft = {
+      ok: true,
+      status: "draft_only",
+      text: "Mañana te lo paso.",
+      sentence: WHATSAPP_SENTENCES.send_disabled,
+    };
+    expect(WhatsAppDraftResponse.safeParse(draft).success).toBe(true);
+    expect(WhatsAppDraftResponse.safeParse({ ...draft, text: "x".repeat(4_097) }).success).toBe(false);
+    expect(WhatsAppDraftResponse.safeParse({ ...draft, messageId: MSG }).success).toBe(false);
+    expect(WhatsAppDraftResponse.safeParse({ ...posted, status: "sent" }).success).toBe(false);
+    expect(
+      WhatsAppDraftResponse.safeParse({
+        ok: false,
+        code: "too_many_pending",
+        sentence: WHATSAPP_SENTENCES.too_many_pending,
+      }).success,
+    ).toBe(true);
+  });
 });

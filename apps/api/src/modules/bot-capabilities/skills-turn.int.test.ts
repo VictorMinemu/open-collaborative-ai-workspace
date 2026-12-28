@@ -379,10 +379,11 @@ describe("ocw_skill_find only on a personal agent's private turns for its owner 
 describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-0726-27-D)", () => {
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
   // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. The four personal
-  // work tools keep their own slots. 07.45 (D-23, D-36) reserves `ocw_skill_find`.
-  it("the reserve is 69 and the catalog ceiling 59 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(69);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(59);
+  // work tools keep their own slots. 07.45 (D-23, D-36) reserves `ocw_skill_find`; Phase 34 (D-03) the two personal
+  // WhatsApp tools.
+  it("the reserve is 71 and the catalog ceiling 57 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(71);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(57);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 

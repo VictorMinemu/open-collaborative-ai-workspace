@@ -264,6 +264,9 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.localFolder,
   BUILTIN_TOOLS.delegateBot,
+  // Phase 34 (D-03): the personal WhatsApp tools keep their reserved slots; plan 12 decides when they are offered.
+  BUILTIN_TOOLS.whatsappRead,
+  BUILTIN_TOOLS.whatsappDraft,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
 ]);

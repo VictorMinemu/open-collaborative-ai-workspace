@@ -45,6 +45,7 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircle,
   MessageCircleQuestionMark,
   Package,
   PencilLine,
@@ -201,6 +202,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   connect: { label: "Connection", icon: Plug },
   // Phase 07.45 (D-25): the platform-owned skill suggestion card (body: `SkillSuggestionBody`, 07.45-16).
   skill_suggestion: { label: "Skills", icon: Puzzle },
+  // Phase 34 (D-05): the platform-owned personal WhatsApp card (body: plan 34-18).
+  whatsapp: { label: "WhatsApp", icon: MessageCircle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */

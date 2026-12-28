@@ -82,6 +82,10 @@ import {
   TurnSkillSummary,
   UpdateBotCapabilitiesRequest,
   UpdateBotPolicyRequest,
+  WHATSAPP_DRAFT_FLAGS,
+  WHATSAPP_DRAFT_TOOL_DESCRIPTION,
+  WHATSAPP_READ_FLAGS,
+  WHATSAPP_READ_TOOL_DESCRIPTION,
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_FILE_TOOL_FLAGS,
   WORK_SESSION_FILE_TOOL_NAMES,
@@ -123,6 +127,9 @@ const expectedReserve = new Set([
   BUILTIN_TOOLS.react,
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.delegateBot,
+  // Phase 34 (D-03): the two personal WhatsApp tools.
+  BUILTIN_TOOLS.whatsappRead,
+  BUILTIN_TOOLS.whatsappDraft,
 ]).size;
 it("reserves private work tools without making changes eligible for reusable approvals", () => {
   expect(PERSONAL_WORK_TOOL_NAMES).toEqual([
@@ -562,7 +569,8 @@ describe("agent channel additions are backward compatible", () => {
         BOOTSTRAP_TOOL_NAMES.length +
         SEARCH_TOOL_NAMES.length +
         RESEARCH_TOOL_NAMES.length +
-        1, // ocw_context_read
+        1 + // ocw_context_read
+        2, // Phase 34 (D-03): ocw_whatsapp_read and ocw_whatsapp_draft
     );
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
@@ -1258,11 +1266,12 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
     // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more. The four personal work
-    // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more: 69, so the catalog maximum is 59.
+    // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more: 69. Phase 34 (D-03) the two personal
+    // WhatsApp tools take two more: 71, so the catalog maximum is 57.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(69);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(59);
+    expect(TURN_PLATFORM_RESERVE).toBe(71);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(57);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1836,9 +1845,9 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     ]);
     expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(8);
     // 61 before 07.41, plus two for connect, one for API drafting, one for the 07.45 skill find (D-36) and the personal
-    // work tools.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 69);
+    // work tools, then Phase 34's two personal WhatsApp tools (D-03).
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length + 2);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 71);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
@@ -1880,5 +1889,61 @@ describe("07.45 ocw_skill_find in the bootstrap reserve (D-23, D-35, D-36)", () 
     expect(TurnContext.parse({ ...turn, skillCatalogHint: true }).skillCatalogHint).toBe(true);
     expect(TurnContext.safeParse({ ...turn, skillCatalogHint: false }).success).toBe(false);
     expect(TurnContext.safeParse({ ...turn, skillCatalogHint: "yes" }).success).toBe(false);
+  });
+});
+
+describe("Phase 34 personal WhatsApp tools (D-03)", () => {
+  it("are two builtins, never dangerous and never approvable, with no messaging word in their names", () => {
+    expect(BUILTIN_TOOLS.whatsappRead).toBe("ocw_whatsapp_read");
+    expect(BUILTIN_TOOLS.whatsappDraft).toBe("ocw_whatsapp_draft");
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    for (const name of [BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft]) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+      // The prohibition: no tool name carries send, message(s), messaging, sms or sessions.
+      expect(name.split("_")).not.toEqual(
+        expect.arrayContaining([expect.stringMatching(/^(send|messages?|messaging|sms|sessions)$/)]),
+      );
+    }
+  });
+
+  it("reads are untrusted output (they taint the turn); drafting is side-effecting and never reads", () => {
+    expect(WHATSAPP_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
+    expect(WHATSAPP_DRAFT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
+
+  it("the descriptions say reads are outside content and drafting never sends", () => {
+    expect(WHATSAPP_READ_TOOL_DESCRIPTION).toMatch(/outside content/i);
+    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(/never sends/i);
+    for (const d of [WHATSAPP_READ_TOOL_DESCRIPTION, WHATSAPP_DRAFT_TOOL_DESCRIPTION]) {
+      expect(d).not.toMatch(/[{}]/);
+      expect(d.length).toBeLessThanOrEqual(600);
+    }
+  });
+
+  it("the reserve grew by exactly the two names and the whole budget still fits TURN_TOOLS_MAX", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
+    expect(TURN_PLATFORM_RESERVE).toBe(71);
+    expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
+    expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
+  });
+
+  it("a turn can offer both with their flags", () => {
+    const offered = {
+      ...turn,
+      tools: [...turn.tools, BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft],
+      toolFlags: {
+        ...turn.toolFlags,
+        [BUILTIN_TOOLS.whatsappRead]: WHATSAPP_READ_FLAGS,
+        [BUILTIN_TOOLS.whatsappDraft]: WHATSAPP_DRAFT_FLAGS,
+      },
+    };
+    expect(TurnContext.parse(offered)).toEqual(offered);
   });
 });
