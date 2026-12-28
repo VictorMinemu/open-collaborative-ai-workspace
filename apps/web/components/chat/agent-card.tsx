@@ -161,6 +161,7 @@ import {
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
 import { SkillSuggestionCard, skillSuggestionPillOf } from "./skill-suggestion-body";
 import { isActiveTask, TaskCard } from "./task-card";
+import { sendLanguageOf, sendPillOf, WhatsAppSendView } from "./whatsapp-send-view";
 import {
   WorkCardNotice,
   WorkSessionCard,
@@ -2498,8 +2499,10 @@ function OrdinaryAgentCard({
     );
   // Phase 34 (D-05, UI-SPEC § 1): the platform `whatsapp` card (no approval link) renders the link card in its own
   // frame: its pill follows the live state the body derives, and the stored header is never shown as a field.
-  if (platform && card.kind === "whatsapp" && !link) {
-    const waLanguage = cardLanguageOf(card.title);
+  const whatsappLink = platform && card.kind === "whatsapp" && !link;
+  const whatsappSend = platform && link?.kind === "whatsapp.send";
+  if (whatsappLink || whatsappSend) {
+    const waLanguage = whatsappSend ? sendLanguageOf(card.title) : cardLanguageOf(card.title);
     const waHeader = (pill: { status: AgentCardStatus; label: string | undefined }) => (
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-1.5">
         <span className="flex min-w-0 flex-wrap items-center gap-1.5 gap-y-1 font-medium text-muted-foreground text-xs">
@@ -2531,7 +2534,19 @@ function OrdinaryAgentCard({
         <h3 id={`${summaryId}-title`} className="sr-only">
           {card.title}
         </h3>
-        {card.whatsapp ? (
+        {whatsappSend && link && card.whatsappSend ? (
+          // Phase 34 (D-03, UI-SPEC § 6): one press on the shown hash sends; the owner alone gets the view.
+          <WhatsAppSendView
+            view={card.whatsappSend}
+            language={waLanguage}
+            actionHash={link.actionHash}
+            canDecide={link.status === "pending" && can.includes("decide")}
+            decide={(d) => decideCard(qc, messageId, d)}
+            refresh={() => void refreshCard(qc, messageId)}
+            sentAt={card.updatedAt}
+            header={(state) => waHeader(sendPillOf(state, waLanguage))}
+          />
+        ) : whatsappLink && card.whatsapp ? (
           <WhatsAppLinkCard
             messageId={messageId}
             view={card.whatsapp}

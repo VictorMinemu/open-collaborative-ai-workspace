@@ -176,7 +176,7 @@ export function AgentChatRow({
 }
 
 /** Keep server-provided tool names, arguments and questions out of compact list labels. */
-function pendingAction(item: InboxItem | undefined, count: number) {
+export function pendingAction(item: InboxItem | undefined, count: number) {
   if (count > 1) return `${count} pending`;
   if (item?.type === "question") return "Answer question";
   if (item?.type === "connection_request") return "Review connection";
@@ -199,6 +199,9 @@ function pendingAction(item: InboxItem | undefined, count: number) {
     case "work_project.create":
     case "work_project.update":
       return "Review project";
+    // Phase 34 (D-03): a WhatsApp draft waiting for its owner's Send.
+    case "whatsapp.send":
+      return "Review message";
     case "tool.call":
     case "work_connector.call": {
       // The inbox summary carries a display title, not the underlying arguments. Only use the

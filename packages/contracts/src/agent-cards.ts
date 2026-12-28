@@ -7,6 +7,7 @@ import {
   ApprovalKindId,
   ApprovalNote,
   ApprovalRequestStatus,
+  WhatsAppSendCardView,
 } from "./approvals";
 import { AutomationDraftView } from "./automations";
 import {
@@ -646,6 +647,11 @@ const CardShape = z.object({
    * registry), never by an agent; absent on every other card.
    */
   whatsapp: WhatsAppCardView.nullable().optional(),
+  /**
+   * Phase 34 (D-03, UI-SPEC § 6): the `whatsapp.send` card's draft, composed for its owner by the API (the card view
+   * registry), never by an agent; absent on every other card and for every other reader.
+   */
+  whatsappSend: WhatsAppSendCardView.nullable().optional(),
   /**
    * Phase 07.6 (R1, P-12): the pill's word instead of the generic status label, and up to three notices. Honoured by the
    * API only for platform-owned cards (set through `updatePlatformCard`); absent on older cards, which render as before.

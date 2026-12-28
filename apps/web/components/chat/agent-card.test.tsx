@@ -2465,3 +2465,64 @@ describe("AgentCardView: the personal WhatsApp card (34-18, D-05, UI-SPEC § 1)"
     expect(html).not.toContain('data-testid="whatsapp-link-card"');
   });
 });
+
+describe("AgentCardView: the whatsapp.send card (34-18, D-03, UI-SPEC § 6)", () => {
+  const OWNER = "01a11635-d6e7-7c87-9f17-b6b1dc048e01";
+  const sendLink = (over: Partial<AgentCardApprovalLink> = {}): AgentCardApprovalLink => ({
+    id: "01a11635-d6e7-7c87-9f17-b6b1dc048e02",
+    actionHash: "c".repeat(64),
+    status: "pending",
+    requestedForUserId: OWNER,
+    warnings: [],
+    kind: "whatsapp.send",
+    ...over,
+  });
+  const sendCard = (over: Partial<AgentCard> = {}): AgentCard => ({
+    kind: "whatsapp",
+    title: "Borrador de WhatsApp para revisar",
+    fields: [],
+    status: "pending",
+    actions: [{ kind: "approve", label: "Enviar mensaje" }],
+    version: 1,
+    decision: null,
+    updatedAt: "2026-12-28T09:00:00.000Z",
+    following: false,
+    viewerCan: ["decide"],
+    platformOwned: true,
+    approval: sendLink(),
+    whatsappSend: {
+      draftId: "01a11635-d6e7-7c87-9f17-b6b1dc048e03",
+      chatName: "Equipo producto",
+      group: true,
+      body: "Vale, lo miro mañana.",
+      digest: "a".repeat(64),
+      tainted: true,
+      edited: false,
+      state: "pending",
+      reason: null,
+    },
+    ...over,
+  });
+
+  it("renders the send view under the WhatsApp kind row with its own pill and no approve dialog", () => {
+    const html = render(sendCard(), "Borrador de WhatsApp para revisar", { me: OWNER });
+    expect(textOf(html, "agent-card-kind")).toBe("WhatsApp");
+    expect(html).toContain('data-testid="whatsapp-send-card"');
+    expect(html).toContain('aria-label="Status: Pendiente"');
+    expect(html).toContain("Redactado después de leer mensajes de WhatsApp");
+    expect(buttons(html)).toEqual(["Descartar borrador", "Editar mensaje", "Enviar mensaje"]);
+    expect(html).not.toContain("agent-card-approve");
+  });
+
+  it("a reader without the view gets the summary only, never the text", () => {
+    const html = render(
+      sendCard({ whatsappSend: undefined, viewerCan: [] }),
+      "Borrador de WhatsApp para revisar",
+      {
+        me: "someone-else",
+      },
+    );
+    expect(html).not.toContain('data-testid="whatsapp-send-card"');
+    expect(html).not.toContain("Vale, lo miro");
+  });
+});

@@ -12,6 +12,7 @@ import {
   inboxItemId,
   MINI_APP_APPROVAL_KINDS,
   type ToolCallApprovalView,
+  type WhatsAppSendCardView,
   type WorkZoneProposalView as WorkZoneProposal,
 } from "@ocw/contracts";
 import {
@@ -43,6 +44,7 @@ import {
 } from "@/components/approvals/approval-duration";
 import { FieldsView } from "@/components/approvals/fields-view";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
+import { sendLanguageOf, WhatsAppSendView } from "@/components/chat/whatsapp-send-view";
 import { EmptyState } from "@/components/common/empty-state";
 import { useFolderReview } from "@/components/local-folders/folder-write-review";
 import { MiniAppApprovalView } from "@/components/mini-apps/mini-app-approval";
@@ -478,6 +480,17 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       />
     );
   }
+  // Phase 34 (D-03, UI-SPEC § 6): a WhatsApp draft, read and sent here exactly as on its card.
+  if (detail.kind === "whatsapp.send" && detail.view.type === "fields" && detail.view.whatsappSend)
+    return (
+      <WhatsAppSendReview
+        key={detail.id + detail.actionHash}
+        detail={detail}
+        send={detail.view.whatsappSend}
+        back={back}
+        refetch={q.refetch}
+      />
+    );
   if (detail.view.type === "fields" && detail.view.call)
     return <ConnectorCallReview detail={detail} call={detail.view.call} back={back} />;
   if (
@@ -521,6 +534,47 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       footer={null}
     >
       {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
+    </ReviewFrame>
+  );
+}
+
+/**
+ * Phase 34 (D-03, UI-SPEC § 6): the owner's `whatsapp.send` review. One press approves exactly the shown hash on the
+ * review's own route; the body, its states and its rules are the card's (`WhatsAppSendView`).
+ */
+export function WhatsAppSendReview({
+  detail,
+  send,
+  back,
+  refetch,
+}: {
+  detail: ApprovalDetail;
+  send: WhatsAppSendCardView;
+  back: ReactNode;
+  refetch: () => unknown;
+}) {
+  const decide = useDecideApproval();
+  const title = detail.view.type === "fields" ? detail.view.title : "";
+  return (
+    <ReviewFrame
+      detail={detail}
+      title={title}
+      back={back}
+      testId="approval-review"
+      meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
+      footer={null}
+    >
+      <div className="overflow-hidden rounded-xl border bg-card">
+        <WhatsAppSendView
+          view={send}
+          language={sendLanguageOf(title)}
+          actionHash={detail.actionHash}
+          canDecide={detail.status === "pending" && detail.viewerCan.includes("decide")}
+          decide={(d) => decide.mutateAsync({ id: detail.id, ...d })}
+          refresh={() => void refetch()}
+          sentAt={detail.decidedAt}
+        />
+      </div>
     </ReviewFrame>
   );
 }

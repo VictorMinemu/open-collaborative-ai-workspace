@@ -1,0 +1,448 @@
+"use client";
+import type { AgentCardStatus, ConnectLanguage, WhatsAppSendCardView } from "@ocw/contracts";
+import { Info, Pencil, Send, User, Users, X } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { toast } from "sonner";
+import { untrustedNodes } from "@/components/approvals/untrusted-text";
+import { ACTION, BODY, FOOTER, FOOTER_ROW, HINT } from "@/components/chat/connect-parts";
+import { useEditDraft } from "@/components/messaging/personal/api";
+import { PERSONAL_WA_COPY, type PersonalWaCopyKey } from "@/components/messaging/personal-copy";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import { isApiError } from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+/**
+ * Phase 34 (D-03, UI-SPEC § 6, W2, W5): the body of the `whatsapp.send` approval, on the owner's card and on the review
+ * page. A message leaves only through the owner's one press on the hash it was shown, and only once the whole text was
+ * on screen. An unconfirmed send offers nothing at all: the UI never resends (the server never does either). Chat
+ * names and draft text are other people's words and Alter's draft: text nodes only, never a link or Markdown.
+ */
+
+export type SendShownState = WhatsAppSendCardView["state"] | "changed";
+/** What this tab did: pressed Send (waiting for the answer), or met a draft that changed under it (409). */
+export type SendLocal = "idle" | "sending" | "changed";
+export type Decide = (d: { outcome: "approved" | "denied"; actionHash: string }) => Promise<unknown>;
+
+/** The server's state, then this tab's press or conflict, which only ever applies to a pending draft. */
+export function shownSendState(view: WhatsAppSendCardView, local: SendLocal): SendShownState {
+  if (view.state !== "pending") return view.state;
+  return local === "idle" ? "pending" : local;
+}
+
+const PILL: Record<SendShownState, { status: AgentCardStatus; key: PersonalWaCopyKey }> = {
+  pending: { status: "pending", key: "send.pill.pending" },
+  sending: { status: "running", key: "send.pill.sending" },
+  sent: { status: "succeeded", key: "send.pill.sent" },
+  unconfirmed: { status: "pending", key: "send.pill.unconfirmed" },
+  refused: { status: "failed", key: "send.pill.refused" },
+  discarded: { status: "cancelled", key: "send.pill.discarded" },
+  expired: { status: "cancelled", key: "send.pill.expired" },
+  blocked: { status: "failed", key: "send.pill.refused" },
+  changed: { status: "pending", key: "send.pill.pending" },
+};
+export function sendPillOf(state: SendShownState, language: ConnectLanguage) {
+  const p = PILL[state];
+  return { status: p.status, label: PERSONAL_WA_COPY[language][p.key] };
+}
+
+/** The API writes the stored summary in the card's language ("Borrador de WhatsApp para revisar"); English otherwise. */
+export function sendLanguageOf(summary: string): ConnectLanguage {
+  return summary.trim() === PERSONAL_WA_COPY.es["send.summary"] ? "es" : "en";
+}
+
+const CLAMP_LINES = 12;
+const CHARS_PER_LINE = 80;
+/** Whether the plate starts clamped (12 lines): by line breaks and length, so the server render and the first paint agree. */
+export function isClamped(text: string): boolean {
+  return text.split("\n").length > CLAMP_LINES || text.length > CLAMP_LINES * CHARS_PER_LINE;
+}
+
+/** Send only on a pending draft, out of edit, with the whole text on screen (W2, T-34-18-01). */
+export function canSend({
+  state,
+  clamped,
+  expanded,
+  editing,
+}: {
+  state: SendShownState;
+  clamped: boolean;
+  expanded: boolean;
+  editing: boolean;
+}) {
+  return (state === "pending" || state === "changed") && !editing && (!clamped || expanded);
+}
+
+export function editIssue(text: string): "empty" | null {
+  return text.trim().length === 0 ? "empty" : null;
+}
+
+const CONFLICT = 409;
+/** One press: the approval of exactly the shown hash. A changed draft (409) is reread, never retried. */
+export async function sendDraft(decide: Decide, actionHash: string): Promise<"sent" | "changed" | "failed"> {
+  try {
+    await decide({ outcome: "approved", actionHash });
+    return "sent";
+  } catch (err) {
+    return isApiError(err, CONFLICT) ? "changed" : "failed";
+  }
+}
+/** Discard: one tap, no confirm (W3), the approval denied and the draft erased by the server. */
+export async function discardDraft(
+  decide: Decide,
+  actionHash: string,
+): Promise<"discarded" | "changed" | "failed"> {
+  try {
+    await decide({ outcome: "denied", actionHash });
+    return "discarded";
+  } catch (err) {
+    return isApiError(err, CONFLICT) ? "changed" : "failed";
+  }
+}
+/** Save an edit against the digest the member saw; the server re-issues the approval for the new text. */
+export async function saveDraftEdit(
+  run: (v: {
+    id: string;
+    body: string;
+    expectedDigest: string;
+  }) => Promise<{ ok: true; data: unknown } | { ok: false; error: unknown } | null>,
+  view: WhatsAppSendCardView,
+  text: string,
+): Promise<"saved" | "empty" | "changed" | "failed"> {
+  if (editIssue(text)) return "empty";
+  const outcome = await run({ id: view.draftId, body: text, expectedDigest: view.digest });
+  if (outcome?.ok) return "saved";
+  return outcome && isApiError(outcome.error, CONFLICT) ? "changed" : "failed";
+}
+
+const BLOCKED: Record<string, PersonalWaCopyKey> = {
+  chat_not_allowed: "send.blockedChat",
+  chat: "send.blockedChat",
+  disconnected: "send.blockedDisconnected",
+  not_connected: "send.blockedDisconnected",
+  send_off: "send.blockedSendingOff",
+  send_disabled: "send.blockedSendingOff",
+  org_off: "send.blockedOrgOff",
+  not_enabled: "send.blockedOrgOff",
+};
+const blockedKey = (reason: string | null): PersonalWaCopyKey =>
+  (reason && BLOCKED[reason]) || "send.blockedDisconnected";
+
+function sentTime(iso: string | null, language: ConnectLanguage) {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  return at.toLocaleTimeString(language === "es" ? "es-ES" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+export type SendBodyProps = {
+  state: SendShownState;
+  view: WhatsAppSendCardView;
+  language: ConnectLanguage;
+  canDecide: boolean;
+  expanded: boolean;
+  editing: boolean;
+  text: string;
+  editError: "empty" | null;
+  sentAt: string | null;
+  onExpand: () => void;
+  onSend: () => void;
+  onEdit: () => void;
+  onDiscard: () => void;
+  onText: (text: string) => void;
+  onSave: () => void;
+  onCancelEdit: () => void;
+  /** The frame's kind row with this state's pill (the card passes it; the review page has its own). */
+  header?: ReactNode;
+  saving?: boolean;
+  /** Focus lands on the result line after a press (UI-SPEC accessibility). */
+  resultRef?: React.Ref<HTMLParagraphElement>;
+};
+
+/** The body in one state, static: every state renders from its props. */
+export function WhatsAppSendBody({
+  state,
+  view,
+  language,
+  canDecide,
+  expanded,
+  editing,
+  text,
+  editError,
+  sentAt,
+  onExpand,
+  onSend,
+  onEdit,
+  onDiscard,
+  onText,
+  onSave,
+  onCancelEdit,
+  header,
+  saving = false,
+  resultRef,
+}: SendBodyProps) {
+  const c = PERSONAL_WA_COPY[language];
+  const ids = useId();
+  const open = state === "pending" || state === "changed" || state === "sending";
+  const plate = view.body !== null && (open || state === "sent" || state === "unconfirmed");
+  const clamped = view.body !== null && isClamped(view.body);
+  const sendable = canSend({ state, clamped, expanded, editing });
+  const sending = state === "sending";
+  const ChatIcon = view.group ? Users : User;
+  const [before, after] = c["send.to"].split("{chat}");
+  const hintId = `${ids}-read-first`;
+  const textId = `${ids}-text`;
+  const line =
+    state === "sent"
+      ? c["send.sent"].replace("{time}", sentTime(sentAt, language)).replace(" .", ".")
+      : state === "unconfirmed"
+        ? c["send.unconfirmed"]
+        : state === "refused"
+          ? c["send.refused"]
+          : state === "expired"
+            ? c["send.expired"]
+            : state === "blocked"
+              ? c["send.blocked"].replace("{reason}", c[blockedKey(view.reason)])
+              : state === "changed"
+                ? c["send.changed"]
+                : null;
+  return (
+    <div data-testid="whatsapp-send-card" data-state={state} className="grid">
+      <div className="grid gap-3 px-3.5 pt-3 pb-3.5">
+        {header}
+        <p className={cn(BODY, "flex min-w-0 items-center gap-1.5")}>
+          <span className="text-muted-foreground">{before?.trim()}</span>
+          <ChatIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate font-semibold">
+            {untrustedNodes(view.chatName ?? "WhatsApp")}
+          </span>
+          {after?.trim() ? <span>{after.trim()}</span> : null}
+        </p>
+        {plate && editing ? (
+          <div className="grid gap-1.5">
+            <label htmlFor={textId} className={cn(HINT, "font-medium text-foreground")}>
+              {c["send.editLabel"]}
+            </label>
+            <Textarea
+              id={textId}
+              value={text}
+              maxLength={4096}
+              disabled={saving}
+              aria-invalid={editError ? true : undefined}
+              aria-describedby={`${textId}-count${editError ? ` ${textId}-error` : ""}`}
+              onChange={(e) => onText(e.target.value)}
+              className={cn(BODY, "min-h-32")}
+            />
+            <div className="flex items-start justify-between gap-2">
+              {editError ? (
+                <p id={`${textId}-error`} role="alert" className={cn(HINT, "text-destructive-text")}>
+                  {c["send.emptyEdit"]}
+                </p>
+              ) : (
+                <span />
+              )}
+              <p id={`${textId}-count`} aria-live="polite" className={cn(HINT, "shrink-0 tabular-nums")}>
+                {c["send.counter"].replace("{n}", String(text.length))}
+              </p>
+            </div>
+          </div>
+        ) : plate && view.body !== null ? (
+          <div className="rounded-lg bg-muted/60 px-3 py-3">
+            <p
+              id={`${ids}-plate`}
+              className={cn(
+                BODY,
+                "whitespace-pre-wrap [overflow-wrap:anywhere]",
+                clamped && !expanded && "line-clamp-12",
+              )}
+            >
+              {untrustedNodes(view.body)}
+            </p>
+            {clamped && !expanded ? (
+              <Button
+                variant="link"
+                size="sm"
+                className="mt-1 h-auto px-0 max-lg:min-h-11"
+                aria-controls={`${ids}-plate`}
+                onClick={onExpand}
+              >
+                {c["send.showAll"]}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {open && (view.tainted || view.edited) ? (
+          <div className="grid gap-1">
+            {view.tainted ? (
+              <p className={cn(HINT, "flex items-start gap-1.5")}>
+                <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                {c["send.tainted"]}
+              </p>
+            ) : null}
+            {view.edited ? (
+              <p className={cn(HINT, "flex items-start gap-1.5")}>
+                <Pencil aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+                {c["send.edited"]}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {line ? (
+          <p
+            ref={resultRef}
+            tabIndex={-1}
+            role={state === "changed" ? "alert" : "status"}
+            className={cn(BODY, "text-muted-foreground outline-none")}
+          >
+            {line}
+          </p>
+        ) : null}
+        {open && canDecide && clamped && !expanded && !editing ? (
+          <p id={hintId} className={HINT}>
+            {c["send.readFirst"]}
+          </p>
+        ) : null}
+      </div>
+      {open && canDecide ? (
+        <div className={FOOTER}>
+          <div className={FOOTER_ROW}>
+            {editing ? (
+              <>
+                <Button variant="ghost" size="sm" className={ACTION} disabled={saving} onClick={onCancelEdit}>
+                  {c["send.discardEdit"]}
+                </Button>
+                <Button size="sm" className={ACTION} disabled={saving} onClick={onSave}>
+                  {saving ? <Spinner /> : null}
+                  {c["send.saveEdit"]}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" size="sm" className={ACTION} disabled={sending} onClick={onDiscard}>
+                  <X />
+                  {c["send.discard"]}
+                </Button>
+                <Button variant="outline" size="sm" className={ACTION} disabled={sending} onClick={onEdit}>
+                  <Pencil />
+                  {c["send.edit"]}
+                </Button>
+                <Button
+                  size="sm"
+                  className={ACTION}
+                  disabled={sending || !sendable}
+                  aria-describedby={clamped && !expanded ? hintId : undefined}
+                  aria-busy={sending || undefined}
+                  onClick={onSend}
+                >
+                  {sending ? <Spinner /> : <Send />}
+                  {sending ? c["send.sending"] : c["send.send"]}
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The wired body: `decide` is the owner's decision on the shown hash (the card's or the review's route), `refresh`
+ * rereads the server's view after any answer. A failed press keeps the draft pending and says so; it never retries.
+ */
+export function WhatsAppSendView({
+  view,
+  language,
+  actionHash,
+  canDecide,
+  decide,
+  refresh,
+  sentAt,
+  header,
+}: {
+  view: WhatsAppSendCardView;
+  language: ConnectLanguage;
+  actionHash: string;
+  canDecide: boolean;
+  decide: Decide;
+  refresh: () => void;
+  sentAt: string | null;
+  header?: (state: SendShownState) => ReactNode;
+}) {
+  const [local, setLocal] = useState<SendLocal>("idle");
+  const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [editError, setEditError] = useState<"empty" | null>(null);
+  const edit = useEditDraft();
+  const resultRef = useRef<HTMLParagraphElement>(null);
+  const state = shownSendState(view, local);
+  // A new digest (an edit, a re-issued approval) is a new draft on screen: it must be read again before Send.
+  useEffect(() => {
+    void view.digest;
+    setLocal("idle");
+    setExpanded(false);
+  }, [view.digest]);
+  useEffect(() => {
+    if (state !== "pending" && state !== "sending") resultRef.current?.focus();
+  }, [state]);
+  const failed = () => toast.error(PERSONAL_WA_COPY[language]["flow.failed"]);
+  const send = async () => {
+    if (local === "sending") return;
+    setLocal("sending");
+    const result = await sendDraft(decide, actionHash);
+    setLocal(result === "changed" ? "changed" : "idle");
+    if (result === "failed") failed();
+    refresh();
+  };
+  const discard = async () => {
+    const result = await discardDraft(decide, actionHash);
+    if (result === "changed") setLocal("changed");
+    if (result === "failed") failed();
+    refresh();
+  };
+  const save = async () => {
+    const result = await saveDraftEdit(edit.run, view, text);
+    if (result === "empty") return setEditError("empty");
+    setEditError(null);
+    if (result === "failed") return failed();
+    setEditing(false);
+    if (result === "changed") setLocal("changed");
+    refresh();
+  };
+  return (
+    <WhatsAppSendBody
+      state={state}
+      view={view}
+      language={language}
+      canDecide={canDecide}
+      expanded={expanded}
+      editing={editing}
+      text={text}
+      editError={editError}
+      sentAt={sentAt}
+      saving={edit.busy}
+      resultRef={resultRef}
+      header={header?.(state)}
+      onExpand={() => setExpanded(true)}
+      onSend={() => void send()}
+      onDiscard={() => void discard()}
+      onEdit={() => {
+        setText(view.body ?? "");
+        setEditError(null);
+        setEditing(true);
+      }}
+      onText={(next) => {
+        setText(next);
+        if (editError && !editIssue(next)) setEditError(null);
+      }}
+      onSave={() => void save()}
+      onCancelEdit={() => {
+        setEditing(false);
+        setEditError(null);
+        setText("");
+      }}
+    />
+  );
+}
