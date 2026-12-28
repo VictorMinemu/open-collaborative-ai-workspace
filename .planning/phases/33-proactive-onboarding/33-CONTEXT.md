@@ -103,7 +103,7 @@ test or text that asserts "six questions" follows.
 
 ### D-05 ADR
 
-`docs/adr/0141-proactive-onboarding.md`: supersedes the numbers and the out-of-scope lines of ADR-0062 § 1 and § 2 that
+`docs/adr/0142-proactive-onboarding.md` (renumbered from 0141 at planning: 0141 is taken on a parallel branch; plan 05 re-checks the next free number): supersedes the numbers and the out-of-scope lines of ADR-0062 § 1 and § 2 that
 this phase changes (question cap, turns, sections, size, style, check-in offer); records the entry screen and the
 consented read. Never edit ADR-0062. Update the AGENTS.md row of "Agent section and agent chats" only if a rule there
 changes (the `PROFILE.md` 4 KiB mention → 6 KiB).

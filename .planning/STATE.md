@@ -198,6 +198,9 @@ Recent decisions affecting current work:
 
 ### Roadmap Evolution
 
+- Phase 33 added: Proactive onboarding (2026-12-28, research in research/AGENT-ONBOARDING-IDEAL.md)
+- Phase 34 added: Personal WhatsApp for Alter (2026-12-28)
+
 - Phase 3.1 inserted after Phase 3: Personal (owner-only) bots with an automatic private chat, and per-bot capability toggles (internet, memory, reply mode, time context, usage limit) capped by org policy — requested by the owner 2026-10-04 (URGENT)
 - Phase 03.2 inserted after Phase 03.1: Work Zone session controls
 - Phase 07.10 inserted after Phase 07.9: Work Zone sidebar by team like chat channels (owner request 2026-10-27)
