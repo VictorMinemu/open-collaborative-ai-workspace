@@ -13,6 +13,7 @@ import { agentOnboarding, agents, conversationMembers, conversations, type Tx, t
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { ensureDm } from "../chat";
+import { personalAccess } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { systemSkills } from "../skills";
 import { buildPersonContext } from "./person-context";
@@ -439,8 +440,8 @@ export async function onboardingBlocksFor(
     messageBody: string;
     /** The turn answers the person's own message (trigger `mention` or `reply_mode`). */
     personMessage: boolean;
-    perms: Pick<PermissionService, "decide">;
-    core: Pick<Core, "audit" | "realtime">;
+    perms: PermissionService;
+    core: Core;
   },
 ): Promise<TurnOnboardingBlock | null> {
   const [agent] = await tx
@@ -467,7 +468,7 @@ export async function onboardingBlocksFor(
     }
     return null;
   }
-  const skill = (await systemSkills()).internal("onboarding");
+  const skill = await interviewSkill(tx, p);
   if (!skill) return null;
   const personContext = await buildPersonContext(tx, {
     userId: p.ownerId,
@@ -480,7 +481,32 @@ export async function onboardingBlocksFor(
     .update(agentOnboarding)
     .set({ turns: sql`${agentOnboarding.turns} + 1`, lastTurnAt: sql`now()`, updatedAt: sql`now()` })
     .where(eq(agentOnboarding.id, row.id));
-  return { skill: { name: skill.name, version: skill.version, text: skill.text }, personContext };
+  return { skill, personContext };
+}
+
+/** Phase 34 (D-05): the onboarding folder's step 8, spliced in only when the owner may use personal WhatsApp. */
+const WHATSAPP_STEP_FILE = "whatsapp-step.md";
+/** The line step 8 goes before; it becomes step 9 once WhatsApp is offered. */
+const LAST_QUESTIONS = "\n8. **Last questions**";
+
+/**
+ * The onboarding skill as `ownerId` gets it (Phase 34 D-05, T-34-19-02): `SKILL.md` unchanged, unless `personalAccess`
+ * passes (the organization switch on and the resolver allowing `messaging.personal`), in the caller's transaction. Then
+ * the folder's `whatsapp-step.md` goes right after step 7's paragraph and "Last questions" becomes step 9. The version is
+ * the skill's own (the hash covers every file of the folder), so it names the folder either way. A text without the
+ * marker line is left as it is: the step is never appended somewhere else.
+ */
+async function interviewSkill(
+  tx: Tx,
+  p: { ownerId: string; perms: PermissionService; core: Core },
+): Promise<TurnOnboardingBlock["skill"] | null> {
+  const skill = (await systemSkills()).internal("onboarding");
+  if (!skill) return null;
+  const plain = { name: skill.name, version: skill.version, text: skill.text };
+  const step = skill.files.find((f) => f.name === WHATSAPP_STEP_FILE)?.text;
+  if (!step || skill.text.split(LAST_QUESTIONS).length !== 2) return plain;
+  if (!(await personalAccess({ core: p.core, perms: p.perms }, tx, p.ownerId)).ok) return plain;
+  return { ...plain, text: skill.text.replace(LAST_QUESTIONS, () => `\n${step}9. **Last questions**`) };
 }
 
 /**
@@ -501,7 +527,7 @@ export const ONBOARDING_AFTER_SAVE_NOTE =
  */
 async function afterSaveBlock(
   tx: Tx,
-  p: { agentId: string; ownerId: string; perms: Pick<PermissionService, "decide"> },
+  p: { agentId: string; ownerId: string; perms: PermissionService; core: Core },
   row: OnboardingRow,
 ): Promise<TurnOnboardingBlock | null> {
   const { afterSaveTurns, afterSaveHours } = ONBOARDING_LIMITS;
@@ -519,7 +545,8 @@ async function afterSaveBlock(
     )
     .returning({ id: agentOnboarding.id });
   if (counted.length === 0) return null;
-  const skill = (await systemSkills()).internal("onboarding");
+  // The same composed skill as the interview's turns, so the window reads one text.
+  const skill = await interviewSkill(tx, p);
   if (!skill) return null;
   const personContext = await buildPersonContext(tx, {
     userId: p.ownerId,
@@ -529,11 +556,7 @@ async function afterSaveBlock(
   });
   if (!personContext) return null;
   return {
-    skill: {
-      name: skill.name,
-      version: skill.version,
-      text: `${ONBOARDING_AFTER_SAVE_NOTE}\n\n${skill.text}`,
-    },
+    skill: { ...skill, text: `${ONBOARDING_AFTER_SAVE_NOTE}\n\n${skill.text}` },
     personContext,
   };
 }
