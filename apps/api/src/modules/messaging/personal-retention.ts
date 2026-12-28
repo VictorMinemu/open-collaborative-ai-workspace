@@ -7,6 +7,7 @@ import { invalidate } from "./invalidate";
 import { fence, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { requestPersonalSync } from "./personal-state";
+import { expirePersonalLease } from "./personal-window";
 
 // Phase 34 (D-02, D-04, D-06): personal WhatsApp maintenance. Nothing is kept longer than the member's retention, even
 // when nobody reads; drafts nobody sent lose their text; a follow-up gets a fresh sync window just before it runs. The
@@ -76,6 +77,19 @@ export async function runPersonalTick(d: Deps) {
     }
   }
   return { messages, drafts, synced };
+}
+
+/**
+ * Phase 34-15 (34-10 hand-off): fences one personal link whose lease expired with no worker renewing it (the API
+ * restarted mid-pairing or mid-window), so a pairing never stays busy. Run user-less in the link's tenant; the org
+ * tick's discovery (`app.messaging_due`, every link every 30 s) calls it for personal links. True when it fenced.
+ */
+export async function expireStalePersonalLease(d: Deps, tx: Tx, linkId: string) {
+  const l = await lockLink(tx, linkId);
+  if (l.mode !== "personal" || !l.writer || !l.leaseUntil || Date.parse(l.leaseUntil) > Date.now())
+    return false;
+  await expirePersonalLease(d, tx, l);
+  return true;
 }
 
 /**

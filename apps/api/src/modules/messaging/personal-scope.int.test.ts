@@ -363,7 +363,10 @@ describe("the scope", () => {
         user_id: owner.userId,
         metadata: { mode: "chosen", chats: 1, removed: 1 },
       });
-      expect(JSON.stringify(audit)).not.toMatch(/whatsapp\.net|g\.us|Nacho|Mamá|export feature|\d{7}/);
+      // Only the metadata: a random user id can hold seven digits in a row.
+      expect(JSON.stringify(audit.map((a) => a.metadata))).not.toMatch(
+        /whatsapp\.net|g\.us|Nacho|Mamá|export feature|\d{7}/,
+      );
 
       // A stale revision, too many chats and chats that are not the owner's are refused.
       expect((await save(owner.client, { expectedRevision: 3, mode: "chosen", chats: [] })).status).toBe(409);
@@ -595,6 +598,89 @@ describe("history, retention and sending", () => {
       expect(
         (await save(owner.client, { expectedRevision: (rev ?? 0) + 1, mode: "none", chats: [] })).status,
       ).toBe(200);
+    } finally {
+      await s.su.query(
+        "update app.messaging_org_settings set personal_whatsapp = true where organization_id = $1",
+        [s.org],
+      );
+    }
+  });
+});
+
+describe("hand-offs from the sync windows (34-10)", () => {
+  async function linkRow(linkId: string) {
+    const { rows } = await f
+      .get()
+      .su.query("select status, reason, writer, lease_until from app.messaging_links where id = $1", [
+        linkId,
+      ]);
+    return rows[0] as {
+      status: string;
+      reason: string | null;
+      writer: string | null;
+      lease_until: Date | null;
+    };
+  }
+
+  it("the minute tick fences a personal pairing whose lease expired, and leaves a live one alone", async () => {
+    const s = f.get();
+    const [a, b] = [await person(), await person()];
+    const stale = await f.link(a.userId);
+    const live = await f.link(b.userId);
+    await s.su.query(
+      "update app.messaging_links set status = 'pairing', lease_until = now() - interval '1 minute', checked_at = null where id = $1",
+      [stale.linkId],
+    );
+    await s.su.query("update app.messaging_links set status = 'pairing', checked_at = null where id = $1", [
+      live.linkId,
+    ]);
+    await s.core.db.withTenant({ organizationId: s.org, userId: null }, (tx) =>
+      s.core.jobs.sendInTx(tx, "messaging.tick", {}),
+    );
+    await s.core.jobs.drain("messaging.tick");
+    await eventually(async () => (await linkRow(stale.linkId)).writer === null);
+    expect(await linkRow(stale.linkId)).toMatchObject({
+      status: "attention",
+      reason: "lost",
+      lease_until: null,
+    });
+    expect(await audits("messaging.lease_expired", stale.linkId)).toHaveLength(1);
+    expect(await linkRow(live.linkId)).toMatchObject({ status: "pairing", writer: live.writer });
+    expect(await audits("messaging.lease_expired", live.linkId)).toHaveLength(0);
+  });
+
+  it("disconnect between windows opens one to log the phone out, and answers unconfirmed when none can open", async () => {
+    const s = f.get();
+    const owner = await person();
+    const link = await idleLink(owner.userId);
+    const revision = async (c: TestClient) =>
+      ((await c.request("GET", me)).body as { link: { revision: number } }).link.revision;
+    const pending = owner.client.request("POST", `${me}/disconnect`, {
+      expectedRevision: await revision(owner.client),
+    });
+    const { peer } = await f.handshake(link.linkId, link.identity);
+    const done = await pending;
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ remote: "revoked", status: { link: { status: "disconnected" } } });
+    expect(peer.received).toContainEqual({ kind: "stop", revoke: true });
+    expect((await linkRow(link.linkId)).writer).toBeNull();
+
+    // The switch off: no window may open, so the answer comes at once as unconfirmed and no worker started.
+    const other = await person();
+    const off = await idleLink(other.userId);
+    await s.su.query(
+      "update app.messaging_org_settings set personal_whatsapp = false where organization_id = $1",
+      [s.org],
+    );
+    try {
+      const before = f.worker.connects(off.linkId);
+      const started = Date.now();
+      const r = await other.client.request("POST", `${me}/disconnect`, {
+        expectedRevision: await revision(other.client),
+      });
+      expect(r.body).toMatchObject({ remote: "unconfirmed", status: { link: { status: "disconnected" } } });
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(f.worker.connects(off.linkId)).toBe(before);
     } finally {
       await s.su.query(
         "update app.messaging_org_settings set personal_whatsapp = true where organization_id = $1",

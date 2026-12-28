@@ -20,7 +20,7 @@ import { acquireLease, fence, type Link, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { notifyAssignment } from "./notices";
 import { enqueueDelivery } from "./outbox";
-import { registerPersonalMaintenance } from "./personal-retention";
+import { expireStalePersonalLease, registerPersonalMaintenance } from "./personal-retention";
 import type { Thread } from "./routing";
 import { reconcile } from "./settlement";
 
@@ -226,7 +226,12 @@ export function registerMaintenance(d: Deps, c: Connections) {
     for (const { organization_id: organizationId, link_id: linkId } of due.rows) {
       await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
         const [link] = await tx.select({ mode: links.mode }).from(links).where(eq(links.id, linkId));
-        if (!link || link.mode === "personal") return;
+        if (!link) return;
+        // Personal links get only their lease expiry here (34-10 hand-off); their windows and purge run elsewhere.
+        if (link.mode === "personal") {
+          await expireStalePersonalLease(d, tx, linkId);
+          return;
+        }
         await core.jobs.sendInTx(tx, "messaging.maintain", { organizationId, linkId });
       });
     }

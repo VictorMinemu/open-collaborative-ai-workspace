@@ -37,6 +37,12 @@ import type { PairingMethod } from "./qr";
 // signed-in member only (never a link id or a user id from the client) and runs as that member, so the owner-only
 // policies apply; nobody else, an admin included, reaches it. Every POST is CSRF-checked like the org routes.
 
+/** How long a disconnect waits for a sync window, so the phone can be told to drop the device. */
+const DISCONNECT_READY_MS = 15_000;
+/** A verified link a sync window can reopen (not a pairing in progress). */
+const syncable = (l: Link) =>
+  ["connected", "syncing", "paused"].includes(l.status) && !!l.verifiedAt && l.keyRevision > 0 && l.claimed;
+
 const REFUSALS: Record<PersonalAccessReason, string> = {
   not_enabled: "Your organization has not turned on personal WhatsApp.",
   not_allowed: "You are not allowed to link your WhatsApp.",
@@ -355,6 +361,11 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
     async (req) => {
       trustedOrigin(d, req);
       const { organizationId } = authOf(req);
+      // 34-10 hand-off: between windows no worker runs, so nothing could log the device out on the phone. A synced link
+      // first gets a window (bounded wait); only when none opens (switch off, cap, worker down) is the answer unconfirmed.
+      const current = await ownerTx(req, req.body.expectedRevision, async (_tx, l) => l, false);
+      if (syncable(current))
+        await c.ready?.({ organizationId, linkId: current.id }, DISCONNECT_READY_MS).catch(() => {});
       const result = await ownerTx(req, req.body.expectedRevision, async (tx, l, userId) => {
         await changeLink(tx, l, {
           ...fence(l),
