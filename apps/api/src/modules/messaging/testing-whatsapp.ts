@@ -7,6 +7,7 @@ import { runWorker } from "../../../../messaging-whatsapp/src/worker";
 import { createPermissionService } from "../organization";
 import { opaque } from "./credentials";
 import type { Lease } from "./leases";
+import type { WindowOptions } from "./personal-window";
 import { PairingFrames } from "./qr";
 import { type MessagingFixture, messagingTest } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -100,20 +101,34 @@ export function whatsappFixture() {
 export type SyntheticPeer = {
   started: Promise<MessagingFrame>;
   received: MessagingFrame[];
+  /** When each `received` frame arrived (Date.now()), same order: the pacing tests read the gaps. */
+  times: number[];
   emit(frame: MessagingFrame): Promise<MessagingFrame>;
+  /** Phase 34 windows: the worker caught up (`drained`) or finished a history chunk (`history_done`), on demand. */
+  drained(): Promise<MessagingFrame>;
+  historyDone(chats?: number, messages?: number): Promise<MessagingFrame>;
   close(): void;
 };
+type FetchFrame = Extract<MessagingFrame, { kind: "fetch_history" }>;
+/** A test's answer to one `fetch_history`: the reply, then frames the worker pushes afterwards (results). */
+export type FetchAnswer = { reply: MessagingFrame; then?: MessagingFrame[] };
 export function personalWorker() {
   const byId = new Map<string, SyntheticPeer>();
   /** Every `start` frame the controller answered, across links and sessions (the pairing number tests count them). */
   const starts: MessagingFrame[] = [];
-  function syntheticPeer(io: Duplex): SyntheticPeer {
+  /** How many worker connections the controller opened, per link (a window reuses a running worker). */
+  const connects = new Map<string, number>();
+  /** Optional per-test answer to `fetch_history` (default: ack, and no results). */
+  let onFetch: ((linkId: string, frame: FetchFrame) => FetchAnswer) | undefined;
+  function syntheticPeer(io: Duplex, linkId: string): SyntheticPeer {
     const received: MessagingFrame[] = [];
+    const times: number[] = [];
     const link = (async () => {
       const boot = await readBootstrap(io);
       const w = wire(io, boot, "worker");
       w.handle(async (frame) => {
         received.push(frame);
+        times.push(Date.now());
         switch (frame.kind) {
           case "renew":
             w.renew(frame.until);
@@ -122,23 +137,36 @@ export function personalWorker() {
             setImmediate(() => w.close());
             return { kind: "stopped", revoked: frame.revoke };
           case "scope":
-          case "fetch_history":
             return { kind: "ack" };
+          case "fetch_history": {
+            const answer = onFetch?.(linkId, frame) ?? { reply: { kind: "ack" } };
+            if (answer.then?.length)
+              setImmediate(() => {
+                void (async () => {
+                  for (const next of answer.then ?? []) await w.request(next);
+                })().catch(() => {});
+              });
+            return answer.reply;
+          }
           default:
             return null;
         }
       });
       return w;
     })();
+    const emit = async (frame: MessagingFrame) => (await link).request(frame);
     return {
       received,
+      times,
+      drained: () => emit({ kind: "drained" }),
+      historyDone: (chats = 0, messages = 0) => emit({ kind: "history_done", chats, messages }),
       started: link
         .then((w) => w.request({ kind: "ready", available: true }))
         .then((frame) => {
           starts.push(frame);
           return frame;
         }),
-      emit: async (frame) => (await link).request(frame),
+      emit,
       close: () => void link.then((w) => w.close()).catch(() => {}),
     };
   }
@@ -148,7 +176,8 @@ export function personalWorker() {
     const { boot } = answerGrant(token, brokerGrant(token, "open", lease, until), "http://172.22.4.2:3128");
     const controller = wire(server, boot, "controller");
     byId.get(lease.linkId)?.close();
-    byId.set(lease.linkId, syntheticPeer(client));
+    byId.set(lease.linkId, syntheticPeer(client, lease.linkId));
+    connects.set(lease.linkId, (connects.get(lease.linkId) ?? 0) + 1);
     setImmediate(() => void sendBootstrap(server, boot).catch(controller.close));
     return { wire: controller, renew: async (next: number) => controller.renew(next) };
   };
@@ -157,7 +186,15 @@ export function personalWorker() {
     if (!current) throw new Error("No synthetic worker");
     return current;
   }
-  return { connect, peer, starts };
+  return {
+    connect,
+    peer,
+    starts,
+    connects: (linkId: string) => connects.get(linkId) ?? 0,
+    answerFetch(fn?: (linkId: string, frame: FetchFrame) => FetchAnswer) {
+      onFetch = fn;
+    },
+  };
 }
 
 /** A personal link of `owner` (connected once `connect` runs) with the organization switch on. */
@@ -188,10 +225,14 @@ export async function seedPersonalLink(
   return { organizationId: s.org, linkId: row.id, epoch: 1, writer: row.writer, revision: row.revision };
 }
 
-/** A real controller wired to the synthetic personal worker, plus seeding helpers for the personal tables. */
-export function personalFixture() {
+/**
+ * A real controller wired to the synthetic personal worker, plus seeding helpers for the personal tables. Its sync
+ * windows idle out after 10 minutes unless `windows` shortens them (so suites that do not test windows keep a worker).
+ * `module` also wires the API module's own controller to the synthetic worker (the sync job's path).
+ */
+export function personalFixture(opts: { windows?: Partial<WindowOptions>; module?: boolean } = {}) {
   const worker = personalWorker();
-  const get = messagingTest();
+  const get = messagingTest(opts.module ? { messagingWorker: worker.connect } : {});
   let controller: ReturnType<typeof createWhatsAppController> | undefined;
   function current() {
     const s = get();
@@ -200,12 +241,32 @@ export function personalFixture() {
       new PairingFrames(),
       worker.connect,
       250,
+      { idleMs: 600_000, ...opts.windows },
     );
     return controller;
   }
   return {
     get,
     worker,
+    controller: current,
+    /** Waits for the window's worker, then completes the verified, drained handshake (a reopened link). */
+    async handshake(linkId: string, identity: string) {
+      await eventually(async () => {
+        try {
+          worker.peer(linkId);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      const peer = worker.peer(linkId);
+      const started = await peer.started;
+      for (const frame of [{ kind: "identity", identity }, { kind: "drained" }] as const) {
+        const reply = await peer.emit(frame);
+        if (reply.kind !== "ack") throw new Error(`Handshake refused at ${frame.kind}`);
+      }
+      return { started, peer };
+    },
     link: (owner: string, scope?: "all" | "chosen" | "none", retentionDays?: number) =>
       seedPersonalLink(get(), owner, scope, retentionDays),
     /** Marks one chat (by its id in clear, hashed here as the API does) as allowed. */
