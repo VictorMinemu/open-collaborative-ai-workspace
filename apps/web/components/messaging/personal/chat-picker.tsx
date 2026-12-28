@@ -1,5 +1,5 @@
 "use client";
-import type { ConnectLanguage, PersonalScopeRequest } from "@ocw/contracts";
+import { type ConnectLanguage, PersonalChatsPage, type PersonalScopeRequest } from "@ocw/contracts";
 import { AlertCircle, RefreshCw, Search, User, Users } from "lucide-react";
 import {
   type ComponentType,
@@ -20,14 +20,15 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsDesktop } from "@/hooks/use-media-query";
-import { isApiError } from "@/lib/api";
+import { api, isApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { fill, PERSONAL_WA_COPY } from "../personal-copy";
 import {
   type CallOutcome,
   type ChatRow,
   type ChatsFilter,
-  readAllChats,
+  chatsUrl,
+  readPersonalStatus,
   useChats,
   usePersonalStatus,
   useSaveScope,
@@ -64,12 +65,58 @@ export function debounced<T>(fn: (value: T) => void, ms: number) {
 }
 
 /** The saved chats (`allowed`) and the starting choice: those, plus every suggestion, within the cap. */
+/**
+ * The saved chats (`allowed`) and the starting choice: those, plus every suggestion, within the cap. A suggested id is
+ * ticked only when the server returned its row in `rows`: an id the member cannot see is never granted (D-02).
+ */
 export function initialChosen(rows: readonly ChatRow[], suggested: readonly string[]) {
   const baseline = new Set(rows.filter((r) => r.allowed).map((r) => r.id));
   const chosen = new Set(baseline);
+  const seen = new Set(rows.map((r) => r.id));
   for (const id of [...rows.filter((r) => r.suggested).map((r) => r.id), ...suggested])
-    if (chosen.size < PICK_LIMIT) chosen.add(id);
+    if (seen.has(id) && chosen.size < PICK_LIMIT) chosen.add(id);
   return { baseline, chosen };
+}
+
+/** The live scope revision moved past the one the baseline was read at: Save waits for a review. */
+export const scopeStale = (live: number | null, base: number) => live !== null && live !== base;
+
+type Page = { chats: ChatRow[]; nextCursor: string | null; total: number };
+/**
+ * Reads the scope revision first, then every saved chat (`filter=chosen`) at it, then resolves Alter's suggested ids
+ * to rows the server returns (`filter=all`, page by page until all are found, at most `maxPages`). A suggestion the
+ * server never returns is dropped. The save later sends `revision`, never a later poll's.
+ */
+export async function loadBaseline(
+  suggested: readonly string[],
+  deps: {
+    readRevision: () => Promise<number>;
+    readPage: (filter: ChatsFilter, cursor: string | null) => Promise<Page>;
+  },
+  maxPages = 10,
+) {
+  const revision = await deps.readRevision();
+  const read = async (filter: ChatsFilter, until: (rows: ChatRow[]) => boolean) => {
+    const rows: ChatRow[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const next: Page = await deps.readPage(filter, cursor);
+      rows.push(...next.chats);
+      cursor = next.nextCursor;
+      if (!cursor || until(rows)) break;
+    }
+    return rows;
+  };
+  const saved = await read("chosen", () => false);
+  const have = new Set(saved.map((r) => r.id));
+  const missing = new Set(suggested.filter((id) => !have.has(id)));
+  const found = missing.size
+    ? (await read("all", (rows) => [...missing].every((id) => rows.some((r) => r.id === id)))).filter((r) =>
+        missing.has(r.id),
+      )
+    : [];
+  const rows = [...saved, ...found];
+  return { revision, rows, ...initialChosen(rows, suggested) };
 }
 
 /** Ticks or unticks one chat; a new tick past the cap changes nothing. */
@@ -146,12 +193,14 @@ export async function saveScope(
   send: (body: PersonalScopeRequest) => Promise<CallOutcome<unknown> | null>,
   confirm: (count: number) => Promise<boolean>,
 ): Promise<SaveResult> {
-  const { added, removed } = diffScope(input.baseline, input.chosen);
+  // Only chats whose rows the member has on screen are ever sent (no hidden grant).
+  const visible = new Set([...input.chosen].filter((id) => input.known.has(id)));
+  const { added, removed } = diffScope(input.baseline, visible);
   if (!added.length && !removed.length) return "unchanged";
   const body: PersonalScopeRequest = {
     expectedRevision: input.revision,
     mode: "chosen",
-    chats: [...input.chosen],
+    chats: [...visible],
   };
   const failure = (e: unknown): SaveResult => (isApiError(e, 409) ? "changed" : "failed");
   if (removed.some((id) => input.known.get(id)?.hasMessages)) {
@@ -465,7 +514,12 @@ export function ChatPickerView({
           <Button variant="ghost" className={ACTION} onClick={onDiscard}>
             {c["picker.discard"]}
           </Button>
-          <Button className={ACTION} disabled={!changed || saving} aria-busy={saving} onClick={onSave}>
+          <Button
+            className={ACTION}
+            disabled={!changed || saving || conflict}
+            aria-busy={saving}
+            onClick={onSave}
+          >
             {fill(c["picker.save"], { n: n(chosen.size) })}
           </Button>
         </div>
@@ -500,7 +554,8 @@ export function ChatPicker({
   const search = useMemo(() => debounced(setQ, 250), []);
   useEffect(() => () => search.cancel(), [search]);
   const server = useChats({ q, filter, enabled: filter !== "chosen" });
-  const [base, setBase] = useState<{ baseline: Set<string>; rows: ChatRow[] } | null>(null);
+  // The baseline and the scope revision it was read at, captured together (a save sends this revision only).
+  const [base, setBase] = useState<{ baseline: Set<string>; rows: ChatRow[]; revision: number } | null>(null);
   const [baseFailed, setBaseFailed] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(() => new Set());
   const [known, setKnown] = useState<Map<string, ChatRow>>(() => new Map());
@@ -524,20 +579,18 @@ export function ChatPicker({
     async (review?: { baseline: Set<string>; chosen: Set<string>; existing: Set<string> }) => {
       setBaseFailed(false);
       try {
-        const { rows } = await readAllChats("chosen");
-        remember(rows);
-        const init = initialChosen(rows, review ? [] : (suggested ?? []));
-        setBase({ baseline: init.baseline, rows });
-        setChosen(
-          review
-            ? afterConflict(
-                review.baseline,
-                review.chosen,
-                init.baseline,
-                new Set([...review.existing, ...rows.map((r) => r.id)]),
-              )
-            : init.chosen,
-        );
+        const next = await loadBaseline(review ? [] : (suggested ?? []), {
+          readRevision: async () => {
+            const revision = (await readPersonalStatus()).link?.settingsRevision;
+            if (revision === undefined) throw new Error("No WhatsApp link");
+            return revision;
+          },
+          readPage: (f, cursor) => api.get(chatsUrl({ filter: f, cursor }), { schema: PersonalChatsPage }),
+        });
+        remember(next.rows);
+        setBase({ baseline: next.baseline, rows: next.rows, revision: next.revision });
+        const seen = new Set([...(review?.existing ?? []), ...next.rows.map((r) => r.id)]);
+        setChosen(review ? afterConflict(review.baseline, review.chosen, next.baseline, seen) : next.chosen);
       } catch {
         setBaseFailed(true);
       }
@@ -551,18 +604,21 @@ export function ChatPicker({
   const baseline = base?.baseline ?? new Set<string>();
   const diff = diffScope(baseline, chosen);
   const changed = !!base && (diff.added.length > 0 || diff.removed.length > 0);
+  // Changed elsewhere since the baseline was read: show the conflict and require a review before Save.
+  const stale = !!base && scopeStale(revision, base.revision);
   const rows = visibleRows(filter, query, server.rows, known, chosen);
 
   const onSave = async () => {
-    if (!base || revision === null) return;
+    if (!base || stale || conflict) return;
     const out = await saveScope(
-      { baseline: base.baseline, chosen, known, revision },
+      { baseline: base.baseline, chosen, known, revision: base.revision },
       save.run,
       (count) => new Promise<boolean>((resolve) => setPurge({ count, resolve })),
     );
     if (out === "saved") {
       toast.success(fill(c["picker.savedToast"], { n: chosen.size.toLocaleString(language) }));
       onSaved(chosen.size);
+      void loadBase();
     } else if (out === "changed") setConflict(true);
     else if (out === "failed") toast.error(c["picker.saveError"]);
   };
@@ -591,7 +647,7 @@ export function ChatPicker({
       failed={baseFailed || (filter !== "chosen" && server.failed)}
       hasMore={filter !== "chosen" && server.hasMore}
       changed={changed}
-      conflict={conflict}
+      conflict={conflict || stale}
       saving={save.busy}
       now={now}
       onQuery={(v) => {

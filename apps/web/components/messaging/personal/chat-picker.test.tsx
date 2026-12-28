@@ -13,9 +13,11 @@ import {
   debounced,
   diffScope,
   initialChosen,
+  loadBaseline,
   PICK_LIMIT,
   PurgeConfirmBody,
   saveScope,
+  scopeStale,
   toggleChat,
   visibleRows,
 } from "./chat-picker";
@@ -127,7 +129,7 @@ describe("listing", () => {
 
 describe("suggestions and saving", () => {
   it("preselects suggested chats with the chip; Save is disabled until something changed", () => {
-    const base = [row(1, { allowed: true }), row(2, { suggested: true })];
+    const base = [row(1, { allowed: true }), row(2, { suggested: true }), row(3)];
     const { baseline, chosen } = initialChosen(base, [id(3)]);
     expect([...baseline]).toEqual([id(1)]);
     expect(new Set(chosen)).toEqual(new Set([id(1), id(2), id(3)]));
@@ -275,5 +277,76 @@ describe("names", () => {
     expect(html).toContain("min-w-0");
     expect(html).toContain("min-h-11");
     expect(html).toContain("Grupo · hace 2 h");
+  });
+});
+
+describe("security: stale scope and hidden grants", () => {
+  it("captures the revision before the baseline and saves at that revision, never a later poll's", async () => {
+    const order: string[] = [];
+    const base = await loadBaseline([], {
+      readRevision: async () => {
+        order.push("status");
+        return 7;
+      },
+      readPage: async (filter) => {
+        order.push(filter);
+        return { chats: [row(1, { allowed: true })], nextCursor: null, total: 1 };
+      },
+    });
+    expect(order).toEqual(["status", "chosen"]);
+    expect(base.revision).toBe(7);
+    expect([...base.baseline]).toEqual([id(1)]);
+    // A live revision that moved past the baseline's is a conflict: Save waits for a review.
+    expect(scopeStale(8, base.revision)).toBe(true);
+    expect(scopeStale(7, base.revision)).toBe(false);
+    expect(scopeStale(null, base.revision)).toBe(false);
+    expect(view({ changed: true, conflict: true, chosen: new Set([id(1)]) })).toMatch(
+      /<button[^>]* disabled=""[^>]*>Guardar/,
+    );
+  });
+
+  it("never ticks or saves a suggested id the server never returns", async () => {
+    const ghost = id(999);
+    const pages: Record<string, ChatRow[]> = { chosen: [row(1, { allowed: true })], all: [row(2), row(3)] };
+    const base = await loadBaseline([ghost, id(3)], {
+      readRevision: async () => 4,
+      readPage: async (filter) => ({ chats: pages[filter] ?? [], nextCursor: null, total: 0 }),
+    });
+    expect(base.chosen.has(ghost)).toBe(false);
+    expect(base.chosen.has(id(3))).toBe(true);
+    expect(base.rows.map((r) => r.id)).toContain(id(3));
+    expect(base.rows.map((r) => r.id)).not.toContain(ghost);
+    expect(initialChosen([row(1)], [ghost]).chosen.has(ghost)).toBe(false);
+    // Even an id that reached the selection some other way is not sent unless the member can see its row.
+    const put = vi.mocked(api.put);
+    put.mockResolvedValueOnce(null);
+    const known = new Map(base.rows.map((r) => [r.id, r]));
+    const send = (body: unknown) =>
+      api.put("/api/v1/me/whatsapp/scope", { body }).then(
+        (data) => ({ ok: true as const, data }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+    const chosen = new Set([...base.chosen, ghost]);
+    expect(
+      await saveScope(
+        { baseline: base.baseline, chosen, known, revision: base.revision },
+        send,
+        async () => true,
+      ),
+    ).toBe("saved");
+    const body = put.mock.calls.at(-1)?.[1]?.body as { chats: string[]; expectedRevision: number };
+    expect(body.chats).not.toContain(ghost);
+    expect(body.chats.sort()).toEqual([id(1), id(3)].sort());
+    expect(body.expectedRevision).toBe(4);
+    // Only the ghost differs: nothing visible changed, so nothing is sent.
+    put.mockClear();
+    expect(
+      await saveScope(
+        { baseline: base.baseline, chosen: new Set([id(1), ghost]), known, revision: 4 },
+        send,
+        async () => true,
+      ),
+    ).toBe("unchanged");
+    expect(put).not.toHaveBeenCalled();
   });
 });
