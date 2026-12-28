@@ -1,8 +1,8 @@
-import type { MessagingCloseReason, MessagingFrame } from "@ocw/contracts";
+import { composeNoticeTitle, type MessagingCloseReason, type MessagingFrame } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { type Deps, mayManageLink } from "./access";
 import { changeLink } from "./accounts";
-import { clearCredentials } from "./credentials";
+import { clearCredentials, opaque } from "./credentials";
 import { recordDelivery } from "./delivery-status";
 import type { Transport } from "./dispatch";
 import { bindIdentity } from "./fingerprint";
@@ -11,13 +11,8 @@ import { invalidate } from "./invalidate";
 import { readKeys, writeKeys } from "./key-store";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
 import { requireRetention } from "./link-lifecycle";
-import {
-  historyDone,
-  ingestChats,
-  ingestPersonal,
-  loadPersonalScope,
-  personalAllowed,
-} from "./personal-ingest";
+import { historyDone, ingestChats, ingestPersonal, loadPersonalScope } from "./personal-ingest";
+import { personalLinkAllowed } from "./personal-state";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -31,7 +26,8 @@ type Current = Session & {
   personal: boolean;
   pending?: boolean;
   partial?: PartialBatch;
-  reason?: MessagingCloseReason | "different_account";
+  /** Phase 34: `already_linked` (the number is another account's) and `no_device_slot` are personal only. */
+  reason?: MessagingCloseReason | "different_account" | "already_linked";
 };
 function same(a: Lease, b: Lease) {
   return (
@@ -88,11 +84,11 @@ export function createWhatsAppController(
   async function validate(tx: Tx, l: Link, checkPairing: boolean) {
     requireRetention(l);
     if (l.provider !== "whatsapp" || !l.riskBy || !l.riskAt) throw refused();
-    // A personal link answers to its owner (active member, organization switch on, the owner's own risk decision),
-    // never to the org inbox's operator ACL.
+    // A personal link answers to its owner (personalAccess: active member, organization switch on, the resolver's
+    // messaging.personal; and the owner's own risk decision), never to the org inbox's operator ACL.
     if (
       l.mode === "personal"
-        ? !(await personalAllowed(tx, d.perms, l))
+        ? !(await personalLinkAllowed(d, tx, l))
         : !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
     )
       throw refused();
@@ -116,15 +112,24 @@ export function createWhatsAppController(
         if (l.epoch !== lease.epoch || l.writer !== lease.writer) return;
         frames.cancel(l.id);
         await invalidate(tx, core, l.id);
+        const personal = l.mode === "personal" && !!l.ownerUserId;
+        // Phase 34: WhatsApp logging a personal companion out before it was ever verified is a refused device (the
+        // phone has no free linked-device slot), not a logout of a working link.
+        const why =
+          personal && reason === "logout" && l.status === "pairing" ? "no_device_slot" : (reason ?? "lost");
         const erase =
-          reason === "logout" || reason === "different_account" || (l.status === "pairing" && !l.claimed);
+          why === "logout" ||
+          why === "different_account" ||
+          why === "already_linked" ||
+          why === "no_device_slot" ||
+          (l.status === "pairing" && !l.claimed);
         if (erase) await clearCredentials(tx, core, l.id);
         await changeLink(tx, l, {
           ...fence(l),
           automatic: false,
           revision: l.revision + 1,
           status: "attention",
-          reason: reason ?? "lost",
+          reason: why,
           ...(erase ? { generation: l.generation + 1, keyRevision: 0, claimed: false } : {}),
         });
         await core.audit.record(tx, {
@@ -132,8 +137,17 @@ export function createWhatsAppController(
           resourceType: "messaging_link",
           resourceId: l.id,
           result: "denied",
-          metadata: { reason: reason ?? "lost" },
+          metadata: { reason: why },
         });
+        // The owner, and only the owner, hears that their WhatsApp dropped the device (no number, no chat).
+        if (personal && why === "logout" && l.ownerUserId && core.notices)
+          await core.notices.write(tx, {
+            userId: l.ownerUserId,
+            kind: "agent.notice",
+            title: composeNoticeTitle("agent.notice", {}),
+            body: "Your WhatsApp was unlinked on your phone. Link it again from the WhatsApp page.",
+            dedupeKey: `whatsapp-logout:${l.id}:${l.generation}`,
+          });
       })
       .catch(() => {});
   }
@@ -177,7 +191,14 @@ export function createWhatsAppController(
           });
           const start = { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
           if (!s.personal) return start;
-          return { ...start, mode: "personal" as const, scope: await loadPersonalScope(core, l) };
+          // The pairing number crosses here, once: the pending pairing gives it up and keeps no copy.
+          const phone = s.pairing ? frames.takePhone(l.id) : undefined;
+          return {
+            ...start,
+            mode: "personal" as const,
+            scope: await loadPersonalScope(core, l),
+            ...(phone ? { phone } : {}),
+          };
         }
       case "read":
         return { kind: "values", values: await readKeys(core, lease, f.keys) };
@@ -188,21 +209,32 @@ export function createWhatsAppController(
         await core.db.withTenant(lease, async (tx) => validate(tx, await lockLease(tx, lease), true));
         frames.publish(lease, f.value);
         break;
+      case "code":
+        if (s.verified || !s.pairing || !s.personal) throw refused();
+        await core.db.withTenant(lease, async (tx) => validate(tx, await lockLease(tx, lease), true));
+        frames.publishCode(lease, f.value);
+        break;
       case "identity": {
-        const accepted = await core.db.withTenant(lease, async (tx) => {
+        const refusal = await core.db.withTenant(lease, async (tx) => {
           const l = await lockLease(tx, lease);
           await validate(tx, l, s.pairing);
-          if (!l.keyRevision || !(await bindIdentity(tx, core, l, f.identity))) return false;
+          if (!l.keyRevision || !(await bindIdentity(tx, core, l, f.identity))) {
+            // A personal number already bound to another account (an org inbox or another member) is
+            // `already_linked`; the member is never told where.
+            const other =
+              !!l.fingerprint && l.fingerprint !== opaque(core, "identity", l.provider, f.identity);
+            return s.personal && l.keyRevision && !other ? "already_linked" : "different_account";
+          }
           await changeLink(tx, l, { enabled: true, drained: false, status: "syncing", reason: null });
           await core.audit.record(tx, {
             action: "messaging.whatsapp_verified",
             resourceType: "messaging_link",
             resourceId: l.id,
           });
-          return true;
+          return null;
         });
-        if (!accepted) {
-          s.reason = "different_account";
+        if (refusal) {
+          s.reason = refusal;
           throw refused();
         }
         s.verified = true;

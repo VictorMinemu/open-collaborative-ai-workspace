@@ -1,18 +1,30 @@
 import {
+  MessagingQrFrame,
   PERSONAL_DEFAULT_DAYS,
   type PersonalAccessReason,
+  PersonalCodeFrame,
+  PersonalCodeRead,
+  PersonalDisconnected,
   PersonalLinkRequest,
+  PersonalPairChallenge,
+  PersonalPairCodeRequest,
+  PersonalPairRequest,
+  PersonalQrRead,
   PersonalWhatsAppStatus,
 } from "@ocw/contracts";
-import { messagingLinks, messagingPersonal, type Tx } from "@ocw/db";
+import { messagingLinks, messagingPersonal, type Tx, tenantOf } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
-import { conflict, HttpError } from "../../lib/errors";
+import { badRequest, conflict, HttpError, notFound } from "../../lib/errors";
 import { type Deps, userRoute } from "./access";
 import { changeLink } from "./accounts";
-import { type Connections, trustedOrigin } from "./link-lifecycle";
+import { clearCredentials } from "./credentials";
+import { invalidate } from "./invalidate";
+import { acquireLease, fence, type Link } from "./leases";
+import { type Connections, requireRetention, trustedOrigin } from "./link-lifecycle";
 import { loadPersonalLink, personalAccess, personalStatus } from "./personal-state";
+import type { PairingMethod } from "./qr";
 
 // Phase 34 (D-01, D-02, D-06, PWA-01, PWA-02): the member's own WhatsApp. Every route resolves the link from the
 // signed-in member only (never a link id or a user id from the client) and runs as that member, so the owner-only
@@ -45,6 +57,49 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
     auth = userRoute(d),
     base = "/me/whatsapp";
   const status = (tx: Tx, userId: string) => personalStatus(d, tx, userId, !!c.whatsapp);
+  /** The signed-in member's own link, locked, at the revision they saw. Nobody else has one to name. */
+  const ownerTx = <T>(
+    req: FastifyRequest,
+    revision: number | undefined,
+    fn: (tx: Tx, l: Link, userId: string) => Promise<T>,
+  ) =>
+    core.db.withTenant(tenant(req), async (tx) => {
+      await d.perms.assertCan(req, tx, "org.read");
+      const { userId } = authOf(req);
+      const l = await loadPersonalLink(tx, userId, true);
+      if (!l) throw notFound();
+      if (revision !== undefined && revision !== l.revision)
+        throw conflict("Your WhatsApp link changed. Reload and try again.", "changed");
+      return fn(tx, l, userId);
+    });
+  /** QR or code: the org lifecycle's lease, frames and worker start, for the owner's own link only. */
+  const pair = (req: FastifyRequest, revision: number, how: PairingMethod) =>
+    ownerTx(req, revision, async (tx, l, userId) => {
+      const access = await personalAccess(d, tx, userId);
+      if (!access.ok) throw personalRefusal(access.reason);
+      const worker = c.whatsapp;
+      if (!worker)
+        throw new HttpError(503, "whatsapp_unavailable", "The WhatsApp Web worker is unavailable.");
+      requireRetention(l);
+      if (l.keyRevision > 0) throw conflict("Disconnect this WhatsApp before linking again.", "linked");
+      const lease = await acquireLease(tx, l, "pairing");
+      const saved = await changeLink(tx, l, { riskAt: new Date().toISOString(), riskBy: userId });
+      await core.audit.record(tx, {
+        action: "messaging.personal_pair",
+        resourceType: "messaging_link",
+        resourceId: l.id,
+        metadata: { method: how.method },
+      });
+      const challenge = c.frames.begin(saved, authOf(req), how);
+      tenantOf(tx).afterCommit(async () => {
+        try {
+          await worker.start(lease, l.revision);
+        } catch {
+          c.frames.cancel(l.id);
+        }
+      });
+      return { ...challenge, method: how.method };
+    });
 
   app.get(base, { ...auth, schema: { response: { 200: PersonalWhatsAppStatus } } }, async (req) =>
     core.db.withTenant(tenant(req), async (tx) => {
@@ -127,6 +182,136 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
           return status(tx, userId);
         }),
       );
+    },
+  );
+
+  app.post(
+    `${base}/pair`,
+    { ...auth, schema: { body: PersonalPairRequest, response: { 200: PersonalPairChallenge } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      return pair(req, req.body.expectedRevision, { method: "qr" });
+    },
+  );
+
+  // The number is used for this one pairing request: kept only in the in-memory pending pairing until the worker's
+  // `ready` takes it. It is never in a URL, a log field, an error message, a response or a row. An invalid one gets a
+  // fixed sentence, never the schema's issues.
+  app.post(
+    `${base}/pair-code`,
+    {
+      ...auth,
+      attachValidation: true,
+      schema: { body: PersonalPairCodeRequest, response: { 200: PersonalPairChallenge } },
+    },
+    async (req) => {
+      if (req.validationError) throw badRequest("Enter the number with its country code.", "invalid_phone");
+      trustedOrigin(d, req);
+      return pair(req, req.body.expectedRevision, { method: "code", phone: req.body.phone });
+    },
+  );
+
+  app.post(
+    `${base}/qr`,
+    { ...auth, schema: { body: PersonalQrRead, response: { 200: MessagingQrFrame.nullable() } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      return ownerTx(req, req.body.expectedRevision, async (tx, l) => {
+        if (l.status !== "pairing") return null;
+        const frame = c.frames.consume(l, authOf(req), req.body);
+        if (frame)
+          await core.audit.record(tx, {
+            action: "messaging.qr_consumed",
+            resourceType: "messaging_link",
+            resourceId: l.id,
+          });
+        return frame;
+      });
+    },
+  );
+
+  app.post(
+    `${base}/code`,
+    { ...auth, schema: { body: PersonalCodeRead, response: { 200: PersonalCodeFrame.nullable() } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      return ownerTx(req, req.body.expectedRevision, async (_tx, l) =>
+        l.status === "pairing" ? c.frames.consumeCode(l, authOf(req), req.body) : null,
+      );
+    },
+  );
+
+  app.post(
+    `${base}/pair/cancel`,
+    { ...auth, schema: { body: PersonalQrRead, response: { 200: PersonalWhatsAppStatus } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      return ownerTx(req, req.body.expectedRevision, async (tx, l, userId) => {
+        if (!c.frames.canCancel(l, authOf(req), req.body))
+          throw conflict("This code is no longer available.");
+        await clearCredentials(tx, core, l.id);
+        await changeLink(tx, l, {
+          ...fence(l),
+          keyRevision: 0,
+          generation: l.generation + 1,
+          automatic: false,
+          claimed: false,
+          revision: l.revision + 1,
+          status: "disconnected",
+          reason: null,
+        });
+        await core.audit.record(tx, {
+          action: "messaging.personal_pair_cancelled",
+          resourceType: "messaging_link",
+          resourceId: l.id,
+        });
+        tenantOf(tx).afterCommit(async () => {
+          c.frames.cancel(l.id);
+          await c.stop(l.id, false);
+        });
+        return status(tx, userId);
+      });
+    },
+  );
+
+  // Disconnect is complete (D-02): the device is logged out, the sealed credentials go (as the owner), every personal
+  // chat, message, cursor and draft of the member is purged and the number is released, so the same row can link
+  // another number later. It works whatever the switch or the grain say: a member can always withdraw.
+  app.post(
+    `${base}/disconnect`,
+    { ...auth, schema: { body: PersonalPairRequest, response: { 200: PersonalDisconnected } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      const { organizationId } = authOf(req);
+      const result = await ownerTx(req, req.body.expectedRevision, async (tx, l, userId) => {
+        await changeLink(tx, l, {
+          ...fence(l),
+          revision: l.revision + 1,
+          status: "disconnected",
+          reason: null,
+          automatic: false,
+          generation: l.generation + 1,
+          keyRevision: 0,
+          claimed: false,
+          fingerprint: null,
+          masked: null,
+          verifiedAt: null,
+        });
+        await invalidate(tx, core, l.id);
+        await clearCredentials(tx, core, l.id);
+        await tx.execute(
+          sql`select link_id from app.purge_personal_whatsapp_of(${organizationId}::uuid, ${userId}::uuid)`,
+        );
+        await core.audit.record(tx, {
+          action: "messaging.personal_disconnected",
+          resourceType: "messaging_link",
+          resourceId: l.id,
+        });
+        return { id: l.id, status: await status(tx, userId) };
+      });
+      c.frames.cancel(result.id);
+      const confirmed = await c.stop(result.id, true).catch(() => false);
+      return { status: result.status, remote: confirmed ? ("revoked" as const) : ("unconfirmed" as const) };
     },
   );
 }

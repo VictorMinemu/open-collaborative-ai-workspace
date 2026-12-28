@@ -5,7 +5,7 @@ import { TestClient } from "../../testing";
 import { addMember } from "../../testing-hr";
 import { opaque } from "./credentials";
 import { PairingFrames } from "./qr";
-import { messagingTest, seedBot, seedLink } from "./testing";
+import { messagingTest, seedBot } from "./testing";
 import { eventually } from "./testing-telegram";
 import { personalWorker } from "./testing-whatsapp";
 
@@ -175,7 +175,7 @@ describe("pairing by code", () => {
       ...camel(l),
       writer: randomUUID(),
       leaseUntil: new Date(Date.now() + 60_000).toISOString(),
-    };
+    } as never;
     frames.begin(
       fake,
       { userId: p.userId, sessionId: randomUUID() },
@@ -195,12 +195,13 @@ describe("pairing by code", () => {
 
   it("puts the link in attention when the number is already an organization inbox or WhatsApp has no device slot", async () => {
     const s = get();
-    const inbox = await seedLink(s);
+    // An organization inbox already holds this number (the claim spans tenants; the member is never told where).
     const claimedNumber = "34655000111";
-    await s.su.query("update app.messaging_links set fingerprint = $2 where id = $1", [
-      inbox.linkId,
-      opaque(s.core, "identity", "whatsapp", claimedNumber),
-    ]);
+    await s.su.query(
+      `insert into app.messaging_links(organization_id,created_by,provider,mode,label,status,claimed,fingerprint)
+       values ($1,$2,'whatsapp','shared','Inbox','disconnected',true,$3)`,
+      [s.org, s.admin.userId, opaque(s.core, "identity", "whatsapp", claimedNumber)],
+    );
     const p = await person();
     const link = await linkFor(p);
     await call(p.client, "POST", `${me}/pair`, { expectedRevision: link.revision });
@@ -500,5 +501,5 @@ function camel(row: Record<string, unknown>) {
       k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()),
       v instanceof Date ? v.toISOString() : v,
     ]),
-  ) as never;
+  );
 }
