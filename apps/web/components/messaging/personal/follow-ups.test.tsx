@@ -103,18 +103,24 @@ describe("the rules", () => {
   });
 
   it("adds the last match once a run opened a chat", () => {
-    const meta = followUpMeta(rule(1, { lastRun: { status: "delivered", reason: null, at: "2026-12-28T10:00:00.000Z" } }), {
-      language: "es",
-      disconnected: false,
-      now: NOW,
-    });
-    expect(meta).toMatch(/^Cada 10 min · Activo · Último: /);
-    expect(
-      followUpMeta(rule(1, { lastRun: { status: "skipped", reason: null, at: "2026-12-28T10:00:00.000Z" } }), {
+    const meta = followUpMeta(
+      rule(1, { lastRun: { status: "delivered", reason: null, at: "2026-12-28T10:00:00.000Z" } }),
+      {
         language: "es",
         disconnected: false,
         now: NOW,
-      }),
+      },
+    );
+    expect(meta).toMatch(/^Cada 10 min · Activo · Último: /);
+    expect(
+      followUpMeta(
+        rule(1, { lastRun: { status: "skipped", reason: null, at: "2026-12-28T10:00:00.000Z" } }),
+        {
+          language: "es",
+          disconnected: false,
+          now: NOW,
+        },
+      ),
     ).toBe("Cada 10 min · Activo");
   });
 

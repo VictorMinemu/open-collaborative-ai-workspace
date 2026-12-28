@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dialog";
 import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { takeHandoff, useHandoffCount } from "@/lib/composer-handoff";
+import { takePrefill, useComposerPrefill, withPrefill } from "@/lib/composer-prefill";
 import { discardRevision, useEmailRevision } from "@/lib/email-revision";
 import type { FeedbackChoice } from "@/lib/growth-input";
 import {
@@ -831,6 +832,24 @@ export function Composer({
   );
   const handoffs = useHandoffCount(conversationId);
   const addReady = queue.addReady;
+  // Phase 34 (W2): text another page left for this viewer's composer here ("Create with Alter"). It goes into the box
+  // with the caret at the end and is never sent; the person presses Send.
+  const prefill = useComposerPrefill(({ pending }) =>
+    pending && senderId && pending.viewer === senderId && pending.conversationId === conversationId
+      ? pending
+      : null,
+  );
+  useEffect(() => {
+    if (!prefill) return;
+    takePrefill(prefill);
+    setValue((draft) => withPrefill(draft, prefill.text));
+    requestAnimationFrame(() => {
+      const el = ref.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, [prefill]);
   useEffect(() => {
     if (!canAttach || !conversationId || handoffs === 0 || !addReady) return;
     const taken = takeHandoff(conversationId);

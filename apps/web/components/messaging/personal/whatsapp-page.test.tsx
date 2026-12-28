@@ -169,7 +169,10 @@ describe("linked", () => {
     expect(pagePill("syncing", "es")).toEqual({ status: "running", label: "Sincronizando" });
     expect(pagePill("linking", "es")).toEqual({ status: "running", label: "Vinculando" });
     expect(pagePill("attention", "es")).toEqual({ status: "failed", label: "Revisa la conexión" });
-    expect(pagePill("orgOff", "en")).toEqual({ status: "cancelled", label: "Turned off by your organization" });
+    expect(pagePill("orgOff", "en")).toEqual({
+      status: "cancelled",
+      label: "Turned off by your organization",
+    });
     expect(pagePill("notLinked", "es")).toEqual({ status: "cancelled", label: "No vinculado" });
   });
 });
@@ -182,9 +185,9 @@ describe("attention and the switch off", () => {
     expect(out).toContain(es["page.linkAgain"]);
     expect(defaults(out)).toHaveLength(1);
     expect(defaults(out)[0]).toContain('data-testid="whatsapp-relink"');
-    expect(view({ status: status({ link: link({ status: "attention", attention: "replaced" }) }) })).toContain(
-      es["page.attentionReplaced"],
-    );
+    expect(
+      view({ status: status({ link: link({ status: "attention", attention: "replaced" }) }) }),
+    ).toContain(es["page.attentionReplaced"]);
     expect(view({ status: status({ link: link({ status: "attention", attention: "auth" }) }) })).toContain(
       es["page.attentionOther"],
     );
@@ -236,8 +239,18 @@ describe("what Alter reads (W3)", () => {
   });
   it("saves the mode with the settings revision, the chosen chats only for chosen", () => {
     const ids = ["20000000-0000-4000-8000-000000000001"];
-    expect(scopeRequest("work", ids, 5)).toEqual({ expectedRevision: 5, mode: "chosen", suggest: true, chats: ids });
-    expect(scopeRequest("chosen", ids, 5)).toEqual({ expectedRevision: 5, mode: "chosen", suggest: false, chats: ids });
+    expect(scopeRequest("work", ids, 5)).toEqual({
+      expectedRevision: 5,
+      mode: "chosen",
+      suggest: true,
+      chats: ids,
+    });
+    expect(scopeRequest("chosen", ids, 5)).toEqual({
+      expectedRevision: 5,
+      mode: "chosen",
+      suggest: false,
+      chats: ids,
+    });
     expect(scopeRequest("all", ids, 5)).toEqual({ expectedRevision: 5, mode: "all", chats: [] });
     expect(scopeRequest("none", ids, 5)).toEqual({ expectedRevision: 5, mode: "none", chats: [] });
   });
@@ -277,7 +290,9 @@ describe("history and retention", () => {
       patch: { expectedRevision: 5, historyDays: 7 },
       shorten: null,
     });
-    expect(historyPlan(link({ retentionDays: 7, historyDays: 7 }), { historyDays: 7, retentionDays: 30 })).toEqual({
+    expect(
+      historyPlan(link({ retentionDays: 7, historyDays: 7 }), { historyDays: 7, retentionDays: 30 }),
+    ).toEqual({
       patch: { expectedRevision: 5, retentionDays: 30 },
       shorten: null,
     });
@@ -293,14 +308,16 @@ describe("history and retention", () => {
       />,
     );
     expect(out).toContain("¿Acortar a 3 días?");
-    expect(buttons(out)[0]).toContain("Mantener 14 días");
+    expect(buttons(out)[0]).toContain('data-initial-focus="true"');
+    expect(out).toMatch(/data-initial-focus="true"[^>]*>Mantener 14 días<\/button>/);
   });
 });
 
 describe("sending (D-03)", () => {
   it("the switch is off by default, labelled and described", () => {
     const out = view();
-    const sw = buttons(out).find((b) => b.includes('role="switch"')) ?? out.match(/<[^>]*role="switch"[^>]*>/)?.[0];
+    const sw =
+      buttons(out).find((b) => b.includes('role="switch"')) ?? out.match(/<[^>]*role="switch"[^>]*>/)?.[0];
     expect(sw).toBeDefined();
     expect(sw).toContain('aria-checked="false"');
     expect(out).toContain(es["page.sendSwitch"]);
