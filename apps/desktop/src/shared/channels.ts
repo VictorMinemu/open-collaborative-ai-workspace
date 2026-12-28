@@ -55,6 +55,9 @@ export const Channels = {
    * focuses) one window per file.
    */
   openFileWindow: "ocw:open-file-window",
+  /** Windows and Linux: the drawn title bar opens the application menu and recolours the native window buttons. */
+  showAppMenu: "ocw:show-app-menu",
+  setTitleBarTheme: "ocw:set-title-bar-theme",
   // window.ocwOnboarding (bundled local page)
   onboardingDefaults: "ocw-onboarding:defaults",
   onboardingStatus: "ocw-onboarding:status",
