@@ -268,6 +268,10 @@ describe("OnboardingPanel: creating, failed and offline", () => {
       const status = html.slice(html.lastIndexOf("<p", html.indexOf('role="status"')));
       expect(textOf(status.slice(0, status.indexOf("</p>")))).toBe(label);
       expect(html).not.toContain('role="alert"');
+      // IN-07: the focused button keeps its name, so the status line is the one announcement of "creating".
+      expect(tagOf(html, "onboarding-start")).toContain(
+        `aria-label="${say === ES ? "Preparar mi Alter" : "Set up my Alter"}"`,
+      );
     }
   });
 

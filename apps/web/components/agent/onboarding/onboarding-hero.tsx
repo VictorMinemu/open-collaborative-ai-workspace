@@ -227,6 +227,8 @@ export function OnboardingPanel({
                   disabled={creating}
                   focusableWhenDisabled
                   onClick={start}
+                  // IN-07: a stable name; "Setting up your Alter…" is announced once, by the status line below.
+                  aria-label={say("Preparar mi Alter", "Set up my Alter")}
                   data-testid="onboarding-start"
                   className="glass-primary h-12 w-full whitespace-nowrap text-primary-foreground hover:bg-primary active:scale-[0.98] motion-reduce:active:scale-100 sm:h-11 sm:w-auto"
                 >
