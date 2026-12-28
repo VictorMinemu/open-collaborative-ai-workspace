@@ -3,7 +3,14 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ASK_LIMITS, BUILTIN_TOOLS, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
+import {
+  ASK_LIMITS,
+  BUILTIN_TOOLS,
+  SKILL_LIMITS,
+  SkillFileName,
+  SkillName,
+  scanSkillVersion,
+} from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { KNOWN_TOOLS as PLATFORM_TOOLS } from "./drift-rules";
 import { systemSkills } from "./index";
@@ -251,6 +258,26 @@ describe("loadSystemSkills: versions", () => {
     expect(skills.internal("onboarding")?.text).toBe(skillMd("onboarding", "Internal."));
     expect(skills.read("onboarding")).toEqual({ ok: false, code: "skill_not_found" });
   });
+
+  it("34-19: internal() also returns every file of the folder, sorted, so the API can splice a step file", async () => {
+    const files = {
+      "step.md": "8. **Step**.\n",
+      "SKILL.md": skillMd("onboarding", "Internal."),
+      "a-note.md": "note\n",
+    };
+    const skills = await load(await skillsDir({ onboarding: files }));
+    const skill = skills.internal("onboarding");
+    expect(skill?.text).toBe(files["SKILL.md"]);
+    expect(skill?.version).toBe(expectedVersion(files));
+    expect(skill?.files).toEqual([
+      { name: "SKILL.md", text: files["SKILL.md"] },
+      { name: "a-note.md", text: "note\n" },
+      { name: "step.md", text: "8. **Step**.\n" },
+    ]);
+    expect(Object.isFrozen(skill?.files)).toBe(true);
+    // The folder's other files stay unreadable through read(): only internal() reaches them.
+    expect(skills.read("onboarding", "step.md")).toEqual({ ok: false, code: "skill_not_found" });
+  });
 });
 
 describe("loadSystemSkills: pinned to the contracts (07.26-12, D-21, D-22)", () => {
@@ -410,6 +437,7 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
       "about-ocw/where-to-find.md",
       "ocw-memory/SKILL.md",
       "onboarding/SKILL.md",
+      "onboarding/whatsapp-step.md",
     ]);
     for (const [key, value] of files) {
       expect(Buffer.byteLength(value), key).toBeLessThanOrEqual(DEFAULT_SKILL_FILE_BYTES);
@@ -724,6 +752,52 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
       expect(tools, word).toContain(word);
     }
     expect(tools).toContain("Never build that link yourself");
+  });
+
+  it("34-19 D-05: whatsapp-step.md is one step 8 item the scan accepts, with the risk, the card and no quoting", async () => {
+    const step = await text("onboarding/whatsapp-step.md");
+    expect(step.startsWith("8. **WhatsApp**.")).toBe(true);
+    expect(step.endsWith("\n")).toBe(true);
+    // One list item: every later line is a continuation (indented) of it.
+    for (const line of step.split("\n").slice(1, -1)) expect(line, line).toMatch(/^ {3}\S/);
+    expect(
+      scanSkillVersion([{ path: "whatsapp-step.md", kind: "text", text: step }], {
+        knownOcwTools: [...PLATFORM_TOOLS],
+      }),
+    ).toEqual([]);
+    for (const word of [
+      "`ocw_whatsapp_draft`",
+      "`offer_link`",
+      "already linked",
+      "`ocw_whatsapp_read`",
+      "`chats`",
+      "`names`",
+      "`propose_chats`",
+      "chats they pick",
+      "recommended",
+      "all chats",
+      "none for now",
+      "WhatsApp Web",
+      "may restrict the number",
+      "reading only is lower risk than sending",
+      "never ask for their phone number",
+      "their own sent messages",
+      "same way as step 7",
+      "never quote a message",
+      "plain message",
+      "new turn and before reading anything else",
+      "`ocw_automation_propose`",
+      '`source: "personal_whatsapp"`',
+      "every 10 minutes",
+      "WhatsApp page",
+      "Raw messages never go into memory",
+    ]) {
+      expect(step, word).toContain(word);
+    }
+    for (const token of step.match(/ocw_[a-z_]+/g) ?? []) expect(PLATFORM_TOOLS.has(token), token).toBe(true);
+    // Spliced into the interview, the skill text stays within the onboarding skill's cap.
+    const onboarding = await text("onboarding/SKILL.md");
+    expect(Buffer.byteLength(onboarding) + Buffer.byteLength(step)).toBeLessThanOrEqual(16_384);
   });
 
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {

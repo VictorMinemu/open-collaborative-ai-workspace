@@ -68,8 +68,11 @@ export interface SystemSkills {
   listed(): { name: string; description: string; version: string }[];
   /** A listed skill's file (`SKILL.md` by default); an unknown or internal name, or a file not in its list, is refused. */
   read(name: string, file?: string): SkillRead;
-  /** An internal skill's `SKILL.md`, else null. */
-  internal(name: string): { name: string; version: string; text: string } | null;
+  /**
+   * An internal skill's `SKILL.md` (`text`) and every file of its folder (`files`, sorted by name, `SKILL.md` among
+   * them; 34-19: the API splices a step file into the interview), else null. The version covers every file.
+   */
+  internal(name: string): { name: string; version: string; text: string; files: readonly SkillFile[] } | null;
 }
 
 export interface LoadSystemSkillsOptions {
@@ -264,7 +267,7 @@ export async function loadSystemSkills(options: LoadSystemSkillsOptions): Promis
       const skill = skills.get(name);
       if (!skill?.internal) return null;
       const main = skill.files.find((f) => f.name === SKILL_ENTRY) as SkillFile;
-      return { name: skill.name, version: skill.version, text: main.text };
+      return { name: skill.name, version: skill.version, text: main.text, files: skill.files };
     },
   });
 }
