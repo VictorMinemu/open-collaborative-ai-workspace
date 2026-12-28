@@ -44,7 +44,7 @@ import {
 } from "@/components/approvals/approval-duration";
 import { FieldsView } from "@/components/approvals/fields-view";
 import { PrincipalAvatar } from "@/components/chat/principal-avatar";
-import { sendLanguageOf, WhatsAppSendView } from "@/components/chat/whatsapp-send-view";
+import { sendLanguageOf, WhatsAppSendCard, WhatsAppSendView } from "@/components/chat/whatsapp-send-view";
 import { EmptyState } from "@/components/common/empty-state";
 import { useFolderReview } from "@/components/local-folders/folder-write-review";
 import { MiniAppApprovalView } from "@/components/mini-apps/mini-app-approval";
@@ -481,12 +481,12 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
     );
   }
   // Phase 34 (D-03, UI-SPEC § 6): a WhatsApp draft, read and sent here exactly as on its card.
-  if (detail.kind === "whatsapp.send" && detail.view.type === "fields" && detail.view.whatsappSend)
+  if (detail.kind === "whatsapp.send" && detail.view.type === "fields")
     return (
       <WhatsAppSendReview
         key={detail.id + detail.actionHash}
         detail={detail}
-        send={detail.view.whatsappSend}
+        send={detail.view.whatsappSend ?? null}
         back={back}
         refetch={q.refetch}
       />
@@ -549,7 +549,8 @@ export function WhatsAppSendReview({
   refetch,
 }: {
   detail: ApprovalDetail;
-  send: WhatsAppSendCardView;
+  /** The composed view when the server sent one; else the owner's `GET /me/whatsapp/sends/:id` (34-16, 34-20). */
+  send: WhatsAppSendCardView | null;
   back: ReactNode;
   refetch: () => unknown;
 }) {
@@ -565,15 +566,25 @@ export function WhatsAppSendReview({
       footer={null}
     >
       <div className="overflow-hidden rounded-xl border bg-card">
-        <WhatsAppSendView
-          view={send}
-          language={sendLanguageOf(title)}
-          actionHash={detail.actionHash}
-          canDecide={detail.status === "pending" && detail.viewerCan.includes("decide")}
-          decide={(d) => decide.mutateAsync({ id: detail.id, ...d })}
-          refresh={() => void refetch()}
-          sentAt={detail.decidedAt}
-        />
+        {send ? (
+          <WhatsAppSendView
+            view={send}
+            language={sendLanguageOf(title)}
+            actionHash={detail.actionHash}
+            canDecide={detail.status === "pending" && detail.viewerCan.includes("decide")}
+            decide={(d) => decide.mutateAsync({ id: detail.id, ...d })}
+            refresh={() => void refetch()}
+            sentAt={detail.decidedAt}
+          />
+        ) : (
+          <WhatsAppSendCard
+            approvalId={detail.id}
+            language={sendLanguageOf(title)}
+            sentAt={detail.decidedAt}
+            onChange={() => void refetch()}
+            fallback={<p className="px-3.5 py-3 text-muted-foreground text-sm">{title}</p>}
+          />
+        )}
       </div>
     </ReviewFrame>
   );

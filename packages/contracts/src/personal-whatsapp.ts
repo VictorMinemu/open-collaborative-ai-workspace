@@ -246,6 +246,18 @@ export const PersonalSendView = z.strictObject({
   reason: z.string().max(48).nullable(),
 });
 export type PersonalSendView = z.infer<typeof PersonalSendView>;
+/**
+ * What `GET /me/whatsapp/sends/:approvalId` and `PATCH /me/whatsapp/drafts/:id` answer (owner only, 34-16; promoted by
+ * 34-20 so the web reads the same schema). `replacedBy` is set once an edit re-issued the draft under a newer request.
+ */
+export const PersonalSendDetail = z.strictObject({
+  approvalId: Id,
+  draftId: Id,
+  actionHash: Digest,
+  replacedBy: Id.nullable(),
+  view: PersonalSendView,
+});
+export type PersonalSendDetail = z.infer<typeof PersonalSendDetail>;
 /** `PATCH /me/whatsapp/drafts/:id`. */
 export const PersonalDraftEdit = z.strictObject({ body: DraftBody, expectedDigest: Digest });
 

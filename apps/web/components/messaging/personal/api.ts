@@ -9,7 +9,7 @@ import {
   PersonalOrgSettings,
   PersonalPairChallenge,
   type PersonalScopeRequest,
-  PersonalSendView,
+  PersonalSendDetail,
   type PersonalSettingsPatch,
   PersonalWhatsAppStatus,
 } from "@ocw/contracts";
@@ -40,6 +40,7 @@ export const PERSONAL_ROUTES = {
   scope: "/me/whatsapp/scope",
   settings: "/me/whatsapp/settings",
   drafts: "/me/whatsapp/drafts",
+  sends: "/me/whatsapp/sends",
   adminSettings: "/messaging/personal-settings",
 } as const;
 const url = (route: string) => `${V1}${route}`;
@@ -361,11 +362,22 @@ export const useSaveSettings = () =>
     api.patch(url(PERSONAL_ROUTES.settings), { schema: Ignored, body, signal }),
   );
 
-/** `PATCH /me/whatsapp/drafts/:id` (plan 16): the edited text against the digest the member saw. */
+/**
+ * `GET /me/whatsapp/sends/:approvalId` (plan 16): the owner's live view of one send request (the card stores no name
+ * or text). Private, never cached; `null` reads nothing.
+ */
+export function usePersonalSend(approvalId: string | null) {
+  return usePrivateQuery(
+    approvalId ? `${url(PERSONAL_ROUTES.sends)}/${encodeURIComponent(approvalId)}` : null,
+    PersonalSendDetail,
+  );
+}
+
+/** `PATCH /me/whatsapp/drafts/:id` (plan 16): the edited text against the digest the member saw; the re-issued detail. */
 export const useEditDraft = () =>
   useCall((v: { id: string; body: string; expectedDigest: string }, signal) =>
     api.patch(`${url(PERSONAL_ROUTES.drafts)}/${encodeURIComponent(v.id)}`, {
-      schema: PersonalSendView,
+      schema: PersonalSendDetail,
       body: { body: v.body, expectedDigest: v.expectedDigest },
       signal,
     }),

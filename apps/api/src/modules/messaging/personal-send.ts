@@ -5,7 +5,8 @@ import {
   Id,
   PersonalDraftEdit,
   type PersonalPermit,
-  PersonalSendView,
+  PersonalSendDetail,
+  type PersonalSendView,
   WHATSAPP_LIMITS,
   WhatsAppChatName,
 } from "@ocw/contracts";
@@ -84,17 +85,6 @@ export type SendBlock =
   | "hidden_characters";
 type DraftRow = typeof messagingPersonalDrafts.$inferSelect;
 type SendState = PersonalSendView["state"];
-
-/** What `GET /me/whatsapp/sends/:approvalId` and the draft edit answer (owner only). */
-export const PersonalSendDetail = z.strictObject({
-  approvalId: Id,
-  draftId: Id,
-  actionHash: z.string().regex(/^[0-9a-f]{64}$/),
-  /** Set when an edit re-issued this draft under a newer request: the card should follow it. */
-  replacedBy: Id.nullable(),
-  view: PersonalSendView,
-});
-export type PersonalSendDetail = z.infer<typeof PersonalSendDetail>;
 
 /** One prepared, one-use worker slot for one approved message (whatsapp.ts `personalTransport`). */
 export type PersonalTransport = {

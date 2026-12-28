@@ -161,7 +161,7 @@ import {
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
 import { SkillSuggestionCard, skillSuggestionPillOf } from "./skill-suggestion-body";
 import { isActiveTask, TaskCard } from "./task-card";
-import { sendLanguageOf, sendPillOf, WhatsAppSendView } from "./whatsapp-send-view";
+import { sendLanguageOf, sendPillOf, WhatsAppSendCard, WhatsAppSendView } from "./whatsapp-send-view";
 import {
   WorkCardNotice,
   WorkSessionCard,
@@ -2545,6 +2545,23 @@ function OrdinaryAgentCard({
             refresh={() => void refreshCard(qc, messageId)}
             sentAt={card.updatedAt}
             header={(state) => waHeader(sendPillOf(state, waLanguage))}
+          />
+        ) : whatsappSend && link ? (
+          // 34-16/34-20: the card stores no name or text; the owner's view comes from `GET /me/whatsapp/sends/:id`.
+          <WhatsAppSendCard
+            approvalId={link.id}
+            language={waLanguage}
+            sentAt={card.updatedAt}
+            header={(state) => waHeader(sendPillOf(state, waLanguage))}
+            onChange={() => void refreshCard(qc, messageId)}
+            fallback={
+              <div className="grid gap-2.5 px-3.5 pt-3 pb-3.5">
+                {waHeader({ status: card.status, label: card.statusLabel })}
+                <p aria-hidden className="break-words font-semibold text-[15px] leading-snug">
+                  {card.title}
+                </p>
+              </div>
+            }
           />
         ) : whatsappLink && card.whatsapp ? (
           <WhatsAppLinkCard

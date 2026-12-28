@@ -1,16 +1,22 @@
 "use client";
-import type { AgentCardStatus, ConnectLanguage, WhatsAppSendCardView } from "@ocw/contracts";
+import type {
+  AgentCardStatus,
+  ConnectLanguage,
+  PersonalSendDetail,
+  WhatsAppSendCardView,
+} from "@ocw/contracts";
 import { Info, Pencil, Send, TriangleAlert, User, Users, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
 import { ACTION, BODY, FOOTER, FOOTER_ROW, HINT } from "@/components/chat/connect-parts";
-import { useEditDraft } from "@/components/messaging/personal/api";
+import { useEditDraft, usePersonalSend } from "@/components/messaging/personal/api";
 import { PERSONAL_WA_COPY, type PersonalWaCopyKey } from "@/components/messaging/personal-copy";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
+import { useDecideApproval } from "@/lib/approval-queries";
 import { cn } from "@/lib/utils";
 
 /**
@@ -127,13 +133,17 @@ export async function saveDraftEdit(
   return outcome && isApiError(outcome.error, CONFLICT) ? "changed" : "failed";
 }
 
+/** The server's block codes (34-16 `SendBlock`) and their older aliases, each in the copy's words. */
 const BLOCKED: Record<string, PersonalWaCopyKey> = {
   chat_not_allowed: "send.blockedChat",
   chat: "send.blockedChat",
   disconnected: "send.blockedDisconnected",
   not_connected: "send.blockedDisconnected",
+  sending_off: "send.blockedSendingOff",
   send_off: "send.blockedSendingOff",
   send_disabled: "send.blockedSendingOff",
+  recipient_unknown: "send.blockedRecipient",
+  hidden_characters: "send.blockedHidden",
   org_off: "send.blockedOrgOff",
   not_enabled: "send.blockedOrgOff",
 };
@@ -469,6 +479,62 @@ export function WhatsAppSendView({
         setEditError(null);
         setText("");
       }}
+    />
+  );
+}
+
+/** The card view from the owner's `GET /me/whatsapp/sends/:approvalId` answer (34-16: the card stores no name or text). */
+export function sendViewOf(detail: PersonalSendDetail): WhatsAppSendCardView {
+  return { ...detail.view, draftId: detail.draftId };
+}
+
+/** The request to show: the newer one an edit re-issued (`replacedBy`), else the current one. */
+export function followApproval(current: string, detail: PersonalSendDetail | undefined): string {
+  return detail?.replacedBy ?? current;
+}
+
+/**
+ * The send card and review page as the owner reads them: the live view from `GET /me/whatsapp/sends/:approvalId`,
+ * following an edit's newer request in place (UI-SPEC § 6: "the card updates in place"). Decisions name the shown
+ * request and hash on the approvals route; a reader who is not the owner gets 404 and sees `fallback`.
+ */
+export function WhatsAppSendCard({
+  approvalId,
+  language,
+  sentAt,
+  header,
+  fallback,
+  onChange,
+}: {
+  approvalId: string;
+  language: ConnectLanguage;
+  sentAt: string | null;
+  header?: (state: SendShownState) => ReactNode;
+  fallback: ReactNode;
+  onChange?: () => void;
+}) {
+  const [current, setCurrent] = useState(approvalId);
+  const q = usePersonalSend(current);
+  const decide = useDecideApproval();
+  const next = followApproval(current, q.data);
+  useEffect(() => {
+    if (next !== current) setCurrent(next);
+  }, [next, current]);
+  const detail = q.data?.approvalId === current ? q.data : undefined;
+  if (!detail) return <>{fallback}</>;
+  return (
+    <WhatsAppSendView
+      view={sendViewOf(detail)}
+      language={language}
+      actionHash={detail.actionHash}
+      canDecide={detail.view.state === "pending"}
+      decide={(d) => decide.mutateAsync({ id: detail.approvalId, ...d })}
+      refresh={() => {
+        q.reload();
+        onChange?.();
+      }}
+      sentAt={sentAt}
+      header={header}
     />
   );
 }

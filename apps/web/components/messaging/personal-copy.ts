@@ -250,6 +250,8 @@ const EN = {
   "send.blockedDisconnected": "WhatsApp is disconnected",
   "send.blockedSendingOff": "sending is turned off",
   "send.blockedOrgOff": "your organization turned off personal WhatsApp",
+  "send.blockedRecipient": "this chat has no name you can recognise",
+  "send.blockedHidden": "the text has invisible characters",
   "send.summary": "WhatsApp draft to review",
 
   // Admin switch (§ 7).
@@ -514,6 +516,8 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "send.blockedDisconnected": "WhatsApp está desconectado",
   "send.blockedSendingOff": "el envío está desactivado",
   "send.blockedOrgOff": "tu organización desactivó WhatsApp personal",
+  "send.blockedRecipient": "este chat no tiene un nombre que puedas reconocer",
+  "send.blockedHidden": "el texto tiene caracteres invisibles",
   "send.summary": "Borrador de WhatsApp para revisar",
 
   "admin.heading": "WhatsApp personal para agentes",

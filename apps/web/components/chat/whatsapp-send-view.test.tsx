@@ -322,7 +322,13 @@ describe("34-20: the card reads the owner's server view and follows an edit (34-
   const A1 = "10000000-0000-4000-8000-000000000051",
     A2 = "10000000-0000-4000-8000-000000000052";
   const { draftId, ...rest } = view();
-  const detail = PersonalSendDetail.parse({ approvalId: A1, draftId, actionHash: HASH, replacedBy: null, view: rest });
+  const detail = PersonalSendDetail.parse({
+    approvalId: A1,
+    draftId,
+    actionHash: HASH,
+    replacedBy: null,
+    view: rest,
+  });
 
   it("composes the card view from GET /me/whatsapp/sends/:approvalId", () => {
     expect(sendViewOf(detail)).toEqual(view());
