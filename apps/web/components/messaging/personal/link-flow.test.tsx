@@ -295,7 +295,7 @@ describe("states", () => {
     const html = render(
       <IssueBlock language="es" issue="unavailable" method="qr" locked onAction={() => {}} />,
     );
-    expect(html).toMatch(/<button[^>]*disabled/);
+    expect(html).toMatch(/<button[^>]* disabled=""/);
   });
 
   it("closes on linked with the toast and onLinked, and a lost link becomes its issue", () => {

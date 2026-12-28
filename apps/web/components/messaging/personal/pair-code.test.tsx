@@ -110,7 +110,7 @@ describe("the number form", () => {
       />,
     );
     expect(html).toContain("readOnly");
-    expect(html).toMatch(/<button[^>]*disabled/);
+    expect(html).toMatch(/<button[^>]* disabled=""/);
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain(es["flow.getting"]);
     expect(html).not.toContain('aria-invalid="true"');

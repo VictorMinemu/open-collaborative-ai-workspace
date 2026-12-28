@@ -138,6 +138,8 @@ const EN = {
   "picker.noneLine": "Linked, but Alter reads nothing.",
   "picker.changed": "Your chats changed somewhere else. Review them before saving.",
   "picker.review": "Review changes",
+  "picker.retry": "Try again",
+  "picker.saveError": "Couldn't save your chats. Try again.",
 
   // WhatsApp page (§ 4) and the Connections row.
   "page.title": "WhatsApp",
@@ -399,6 +401,8 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "picker.noneLine": "Vinculado, pero Alter no lee nada.",
   "picker.changed": "Tus chats han cambiado en otro sitio. Revísalos antes de guardar.",
   "picker.review": "Revisar cambios",
+  "picker.retry": "Reintentar",
+  "picker.saveError": "No se han podido guardar tus chats. Inténtalo de nuevo.",
 
   "page.title": "WhatsApp",
   "page.connectionsLine": "Tu WhatsApp para tu agente personal.",
