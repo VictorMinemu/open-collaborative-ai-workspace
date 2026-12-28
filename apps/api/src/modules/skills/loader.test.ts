@@ -748,7 +748,15 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
   it("33 WR-09: the interview always asks about another assistant and offers the Import page (the 07.26 step)", async () => {
     const flow = section(await text("onboarding/SKILL.md"), "The flow");
     const tools = flow.slice(flow.indexOf("**Tools first**"), flow.indexOf("**Connect what they named**"));
-    for (const word of ["another assistant", "`ocw_ask`", "IDEM", "ChatGPT", "Claude", "No", "`importPath`"]) {
+    for (const word of [
+      "another assistant",
+      "`ocw_ask`",
+      "IDEM",
+      "ChatGPT",
+      "Claude",
+      "No",
+      "`importPath`",
+    ]) {
       expect(tools, word).toContain(word);
     }
     expect(tools).toContain("Never build that link yourself");
