@@ -329,6 +329,40 @@ describe("ProfileCard: pending, for the owner", () => {
     );
     expect(renderCard(profile()).html).not.toContain("profile-card-outside");
   });
+
+  it("Tainted (WR-02): every line shows unclamped, and Save waits until the end of the profile was seen", () => {
+    const long = Array.from({ length: 9 }, (_, i) => `Line ${i + 1} of what I read.`).join("\n");
+    const tainted = profile({ tainted: true, sections: { ...TEN, onMyOwn: long } });
+    const before = pure({ view: tainted });
+    expect(before).not.toContain("line-clamp");
+    expect(textOf(before)).toContain("Line 9 of what I read.");
+    expect(textOf(before)).not.toContain("Show more");
+    expect(before).toContain('data-testid="profile-card-end"');
+    expect(control("profile-card-save").disabled).toBe(true);
+    const hint = elementOf(before, "profile-card-read-all", "</p>");
+    expect(textOf(hint)).toBe("Read the whole profile, down to here, to save it.");
+    expect(control("profile-card-save")["aria-describedby"]).toBe(/id="([^"]+)"/u.exec(hint)?.[1]);
+
+    h.controls.clear();
+    const after = pure({ view: tainted, seenAll: true });
+    expect(control("profile-card-save").disabled).toBe(false);
+    expect(after).not.toContain("profile-card-read-all");
+  });
+
+  it("Untainted (WR-02): sections keep the 4-line clamp and Save is one tap", () => {
+    const html = pure({ view: profile() });
+    expect(html).toContain("line-clamp");
+    expect(html).not.toContain("profile-card-read-all");
+    expect(control("profile-card-save").disabled).toBe(false);
+  });
+
+  it("the wired card starts a tainted proposal with Save disabled (the end is not seen yet)", () => {
+    renderCard(profile({ tainted: true }));
+    expect(control("profile-card-save").disabled).toBe(true);
+    h.controls.clear();
+    renderCard(profile());
+    expect(control("profile-card-save").disabled).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------- Save, rename, Not now (§ 2.2)

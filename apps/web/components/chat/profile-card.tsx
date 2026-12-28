@@ -12,7 +12,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, CircleCheck, FolderOpen, Hourglass, KeyRound, Pencil, TriangleAlert } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
@@ -155,6 +155,12 @@ export interface ProfileCardViewProps {
   now: number;
   /** Focus lands here after a decision made in this card. */
   decidedRef?: Ref<HTMLDivElement> | undefined;
+  /**
+   * WR-02: a tainted proposal shows every line unclamped, and Save waits until the end of its sections was on screen
+   * (`sectionsEndRef`, watched by `ProfileCard`). Ignored for an untainted proposal.
+   */
+  seenAll?: boolean;
+  sectionsEndRef?: Ref<HTMLDivElement> | undefined;
   onSave: () => void;
   onEdit: () => void;
   onNotNow: () => void;
@@ -167,7 +173,10 @@ export function ProfileCardView(props: ProfileCardViewProps) {
     props;
   const shown = profileShownState(view, now);
   const refusalId = useId();
+  const readAllId = useId();
   const open = shown === "pending" || shown === "blocked" || shown === "stale";
+  // WR-02: outside content may hide in any line, so a tainted proposal is never clamped and is read to the end first.
+  const mustRead = view.tainted && open && isOwner && !props.seenAll;
   const proposedName = view.agentName && view.agentName !== agentName ? view.agentName : null;
   const disabled = busy !== null;
   const Agent = sentenceStart(agentName);
@@ -291,8 +300,8 @@ export function ProfileCardView(props: ProfileCardViewProps) {
           <Button
             size="sm"
             className={cn(ACT, "@[26rem]:order-3")}
-            disabled={disabled || !!view.refusal}
-            aria-describedby={view.refusal ? refusalId : undefined}
+            disabled={disabled || !!view.refusal || mustRead}
+            aria-describedby={view.refusal ? refusalId : mustRead ? readAllId : undefined}
             onClick={props.onSave}
             data-testid="profile-card-save"
           >
@@ -376,11 +385,19 @@ export function ProfileCardView(props: ProfileCardViewProps) {
             <div key={s.key} className="grid min-w-0 gap-0.5">
               <dt className="text-[11.5px] text-muted-foreground">{s.heading}</dt>
               <dd className="min-w-0 text-[13.5px] leading-5">
-                <UntrustedText text={s.text} clampLines={4} />
+                <UntrustedText text={s.text} clampLines={view.tainted ? undefined : 4} />
               </dd>
             </div>
           ))}
         </dl>
+        {view.tainted && open ? (
+          <div ref={props.sectionsEndRef} aria-hidden data-testid="profile-card-end" className="h-px" />
+        ) : null}
+        {mustRead ? (
+          <p id={readAllId} data-testid="profile-card-read-all" className="text-[12px] text-muted-foreground">
+            Read the whole profile, down to here, to save it.
+          </p>
+        ) : null}
 
         {refusal}
 
@@ -492,6 +509,24 @@ export function ProfileCard({
     shownView.state === "pending" || shownView.state === "blocked" || shownView.state === "stale",
   );
   const shown = profileShownState(shownView, now);
+
+  // WR-02: a tainted proposal's Save waits until the end of its sections has been on screen once.
+  const [seenAll, setSeenAll] = useState(false);
+  const watchEnd = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setSeenAll(true);
+      return;
+    }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setSeenAll(true);
+        io.disconnect();
+      }
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   const scopeId = savedScope ?? listedScope;
   const openHref = agent && scopeId ? filesPath(agent.id, "memory", `${scopeId}/PROFILE.md`) : null;
@@ -618,6 +653,8 @@ export function ProfileCard({
         openHref={openHref}
         now={now}
         decidedRef={decidedRef}
+        seenAll={seenAll}
+        sectionsEndRef={watchEnd}
         onSave={() => void onSave()}
         onEdit={() => setEditOpen(true)}
         onNotNow={() => void onNotNow()}
