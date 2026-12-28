@@ -38,6 +38,7 @@ key-files:
     - apps/api/src/modules/messaging/personal-pair-limits.ts
   modified:
     - packages/contracts/src/index.ts
+    - apps/api/src/lib/rate-limit-store.ts
     - apps/api/src/modules/messaging/qr.ts
     - apps/api/src/modules/messaging/whatsapp.ts
     - apps/api/src/modules/messaging/index.ts
@@ -56,9 +57,9 @@ metrics:
   duration: "about 45 minutes"
   completed: 2026-12-28
 actuals:
-  tokens: 22700
+  tokens: 25000
   tasks: 2
-  commits: 5
+  commits: 7
 ---
 
 # Phase 34 Plan 07: The org switch, the member link, QR and code pairing, and disconnect Summary
@@ -115,6 +116,17 @@ A security review flagged that `/me/whatsapp/pair-code` had no rate limit. Each 
 - The never-stored test now also scans every Redis key and its string, set and hash values, and it confirms that the `ocw:wa-pair:` keys exist. It passes: only digests are stored.
 - Verification: `personal-pair-code` (12 tests) and `personal-link` passed 17/17; `qr`, `whatsapp` and `personal-ingest` passed 20/20; the `@ocw/api` typecheck is clean, and Biome reports no issues in the 3 files.
 
+### Follow-up: a bounded Redis wait and caps per number
+
+Fix commit 69766067f, with tests written first. Four new tests failed before the change, and the hang test timed out.
+
+- **Bounded and outside the lock:** `admitPairCode` throws 503 `pairing_unavailable` before it sends anything when the Redis client is not ready. Otherwise it races the script against `answered()` from `lib/rate-limit-store.ts`, now exported, with the shared 250 ms. The route runs the same checks (`messaging.personal` gate, worker, retention, linked, writer) in a read-only pass with no row lock. It then admits in Redis outside any transaction, and only then opens the transaction that locks the link, where it checks everything again. A late refusal in the locked pass keeps the recorded counts, so the limits only get stricter. A script that times out may still run late, which also only makes the limits stricter.
+- **Per number:** at most 3 accepted requests per number per 24 h, across every member and organization. 429 `pair_target_limit`. The key is `ocw:wa-pair:target:<opaque(core, "pair-target", phone)>`, bound to no member, and it holds only a count.
+- **Per member and day:** at most 6 accepted requests in 24 h, 429 `pair_daily_limit`, repeated numbers included. It is 6, not 10, because 3 numbers × 3 requests per number already caps a member at 9, so 10 could never be reached.
+- The single Lua script checks the cooldown, the member's numbers, the target number, the member's day and the organization before it records anything. The organization window is now check-then-record as well, so a refused request leaves every counter untouched.
+- **Tests:** the per-number cap across 4 members, with the 4th refused and nothing recorded for it; the per-member daily cap on a number already tried; 503 when the client is not ready; and 503 within 2 s when Redis hangs, with the link row lockable meanwhile (`for update nowait` succeeds). The Redis scan for the number still passes.
+- **Verification:** `personal-pair-code` (16 tests), `personal-link`, `qr` and `whatsapp` passed 26/26, and `rate-limit-store.int` passed 6/6. Biome is clean on the 4 files. The `@ocw/api` typecheck is clean for these files. The errors it still shows are in files other plans running in this tree are working on (`personal-window`, `personal-retention`, `testing-whatsapp`), which this plan did not touch.
+
 ## Known Stubs
 
 None. `requestPersonalSync` has no caller yet; plans 10 and 11 call it and register its worker.
@@ -128,5 +140,5 @@ None. `requestPersonalSync` has no caller yet; plans 10 and 11 call it and regis
 ## Self-Check: PASSED
 
 - Created files exist: personal-whatsapp.ts and its test, personal-state.ts, personal-routes.ts, personal-settings.ts, personal-link.int.test.ts, personal-pair-code.int.test.ts.
-- Commits are in `git log`: 4015b2655 (test), 1806ce896 (feat), 6b465efae (test), 6abbdc66e (feat), 0100ceeac (fix: pairing-code limits).
+- Commits are in `git log`: 4015b2655 (test), 1806ce896 (feat), 6b465efae (test), 6abbdc66e (feat), 0100ceeac (fix: pairing-code limits), 69766067f (fix: bounded admission, per-number and per-member-day caps).
 - personal-pair-limits.ts exists.
