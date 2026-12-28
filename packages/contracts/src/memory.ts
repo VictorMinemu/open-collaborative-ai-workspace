@@ -621,6 +621,15 @@ export function parseProfileMarkdown(md: string): { sections: ProfileSectionsVal
  * rewritten. `###` and a `##` mid-line stay allowed.
  */
 const PROFILE_SECTION_HEADING_LINE = /^\s*##\s/u;
+/**
+ * Phase 33 IN-02: a C0 control character or DEL other than tab, line feed and carriage return. Such a character is
+ * invisible on the card or rewrites the terminal and log it reaches, and the person never sees what it does. Refused,
+ * never stripped.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+const PROFILE_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+/** True when `text` holds a character `ProfileSectionText` refuses as a control character (IN-02). */
+export const hasProfileControlCharacter = (text: string): boolean => PROFILE_CONTROL_CHARACTER.test(text);
 const ProfileSectionText = z
   .string()
   .trim()
@@ -634,6 +643,7 @@ const ProfileSectionText = z
         .some((line) => PROFILE_SECTION_HEADING_LINE.test(line)),
     { message: "heading line" },
   )
+  .refine((text) => !hasProfileControlCharacter(text), { message: "control character" })
   .optional();
 
 /**

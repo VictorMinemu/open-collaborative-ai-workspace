@@ -15,6 +15,7 @@ import {
   AgentChannelProfilePropose,
   AgentChannelProfileProposeResponse,
   CreateMemoryFileRequest,
+  hasProfileControlCharacter,
   isUnderFolder,
   MEMORY_LIMITS,
   MEMORY_ROOT_FILE,
@@ -44,6 +45,7 @@ import {
   SensitiveSpan,
   UpdateMemoryFileRequest,
 } from "./memory";
+import { GrowthStyle } from "./memory-growth";
 import { CreatePermissionRuleRequest, PermissionRule } from "./organization";
 import { EventTypes } from "./realtime";
 
@@ -612,6 +614,37 @@ describe("07.26 profile (D-06, D-07, D-17, D-56)", () => {
         JSON.stringify(text),
       ).toBe(false);
     }
+  });
+
+  it("a section holding a C0 control character (or DEL) is refused; tab and line breaks stay allowed (IN-02)", () => {
+    for (const text of [
+      "Ana\u0000.",
+      "Ana \u001b[31mred\u001b[0m.",
+      "Ana\u0007 rings.",
+      "Ana\u000bvertical tab.",
+      "Ana\u000cform feed.",
+      "Ana\u001fseparator.",
+      "Ana\u007fdelete.",
+    ]) {
+      expect(ProfileSections.safeParse({ whoYouAre: text }).success, JSON.stringify(text)).toBe(false);
+      const parsed = AgentChannelProfilePropose.safeParse({ eventId: id, sections: { goals: text } });
+      expect(parsed.success, JSON.stringify(text)).toBe(false);
+      expect(parsed.error?.issues.map((i) => i.message)).toEqual(["control character"]);
+    }
+    for (const text of [
+      "Ana\tsales.",
+      "Ana.\nSales.",
+      "Ana.\r\nSales.",
+      "Ana.\rSales.",
+      "Ana (é, ñ, 漢字).",
+    ]) {
+      expect(ProfileSections.safeParse({ whoYouAre: text }).success, JSON.stringify(text)).toBe(true);
+    }
+    expect(hasProfileControlCharacter("a\u001bb")).toBe(true);
+    expect(hasProfileControlCharacter("a\tb\r\nc")).toBe(false);
+    // The memory review's style text follows the same rule, so its card always validates as a profile view.
+    expect(GrowthStyle.safeParse({ howToTalkToYou: "Be \u001bbrief.", sources: ["s1"] }).success).toBe(false);
+    expect(GrowthStyle.safeParse({ howToTalkToYou: "Be\tbrief.", sources: ["s1"] }).success).toBe(true);
   });
 
   it("AgentChannelProfilePropose refuses an agentName over 40 chars and a section over 1,500 chars", () => {

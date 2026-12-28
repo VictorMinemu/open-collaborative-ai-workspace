@@ -76,6 +76,9 @@ export const PROFILE_TOOL_SENTENCES = {
   bad_name: `agentName must be a name of 1 to ${PROFILE_AGENT_NAME_MAX} characters, or left out.`,
   /** WR-08: the contracts refuse a level-two heading line inside a section (`ProfileSectionText`, "heading line"). */
   heading_line: PROFILE_SENTENCES.profile_heading_line,
+  /** IN-02: the contracts refuse a C0 control character or DEL inside a section ("control character"). */
+  control_character:
+    "Section text can't contain control characters (such as escape or null). Use plain text and propose again.",
 } as const;
 
 /** The only keys the tool takes (the turn's event is added by the tool). */
@@ -102,9 +105,14 @@ export function profileOf(
     sections: p.sections,
   });
   if (!body.success) {
-    // Only a heading line is wrong: say so plainly, so the model fixes that instead of resending the same text.
-    const headingOnly = body.error.issues.every((i) => i.code === "custom" && i.message === "heading line");
-    if (headingOnly) return { error: PROFILE_TOOL_SENTENCES.heading_line, code: "heading_line" };
+    // Only a heading line, or only a control character, is wrong: say so plainly, so the model fixes that instead of
+    // resending the same text.
+    const only = (message: string) =>
+      body.error.issues.every((i) => i.code === "custom" && i.message === message);
+    if (only("heading line")) return { error: PROFILE_TOOL_SENTENCES.heading_line, code: "heading_line" };
+    if (only("control character")) {
+      return { error: PROFILE_TOOL_SENTENCES.control_character, code: "control_character" };
+    }
     return { error: PROFILE_TOOL_SENTENCES.bad_sections, code: "bad_sections" };
   }
   return { body: body.data };

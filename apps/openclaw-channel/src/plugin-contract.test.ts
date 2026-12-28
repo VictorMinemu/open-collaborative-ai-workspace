@@ -6932,6 +6932,12 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       [{ ...request, sections: { people: "Luis.\r\n  ## Goals\r\nOther." } }, false],
       [{ ...request, sections: { whenToReachYou: "Nine.\r## Hobbies" } }, false],
       [{ ...request, sections: { howYouWrite: "Warm.\n### Detail\n- a ## b" } }, true],
+      // Phase 33 IN-02: a C0 control character or DEL is refused in both copies; tab and line breaks are text.
+      [{ ...request, sections: { whoYouAre: "Ana \u001b[31mred." } }, false],
+      [{ ...request, sections: { goals: "Close\u0000 Q1." } }, false],
+      [{ ...request, sections: { people: "Luis\u007f." } }, false],
+      [{ ...request, sections: { onMyOwn: "Drafts\u000bonly." } }, false],
+      [{ ...request, sections: { howYouWrite: "Warm.\tShort.\r\nNo emoji." } }, true],
       [{ ...request, agentName: "" }, false],
       [{ ...request, agentName: "n".repeat(41) }, false],
       [{ ...request, agentId: U(2) }, false],

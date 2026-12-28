@@ -213,6 +213,23 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
     expect(PROFILE_SENTENCES.profile_heading_line).toBe(PROFILE_TOOL_SENTENCES.heading_line);
   });
 
+  it("IN-02: a section with a control character is refused with its own plain sentence; nothing is sent", async () => {
+    const { calls, begin, tool } = recording();
+    begin();
+    for (const goals of ["Close Q1.\u001b[2J", "Close\u0000 Q1.", "Close\u007f Q1."]) {
+      const r = await tool().execute("call_1", { sections: { whoYouAre: "Ana.", goals } });
+      expect(text(r), JSON.stringify(goals)).toBe(PROFILE_TOOL_SENTENCES.control_character);
+      expect(r.details).toEqual({ ok: false, code: "control_character" });
+    }
+    expect(PROFILE_TOOL_SENTENCES.control_character).toBe(
+      "Section text can't contain control characters (such as escape or null). Use plain text and propose again.",
+    );
+    // A heading line and a control character together are not one fixable thing: the general sentence.
+    const both = await tool().execute("call_1", { sections: { whoYouAre: "## Ana", goals: "Q1\u0000" } });
+    expect(both.details).toEqual({ ok: false, code: "bad_sections" });
+    expect(calls).toEqual([]);
+  });
+
   it("bad sections and a bad name are refused locally (bad_sections, bad_name); nothing is sent", async () => {
     const { calls, begin, tool } = recording();
     begin();

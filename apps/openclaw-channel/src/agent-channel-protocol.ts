@@ -2883,8 +2883,13 @@ function profileMarkdown(sections: Partial<Record<ProfileSectionKey, string>>): 
   return blocks.join("\n");
 }
 
-/** Contracts `ProfileSectionText` (Phase 33 security): a level-two heading line inside a section is refused. */
+/**
+ * Contracts `ProfileSectionText` (Phase 33 security): a level-two heading line inside a section is refused, and (IN-02)
+ * so is a C0 control character or DEL other than tab, line feed and carriage return.
+ */
 const PROFILE_SECTION_HEADING_LINE = /^\s*##\s/u;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+const PROFILE_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 const ProfileSectionText = z
   .string()
   .trim()
@@ -2898,6 +2903,7 @@ const ProfileSectionText = z
         .some((line) => PROFILE_SECTION_HEADING_LINE.test(line)),
     { message: "heading line" },
   )
+  .refine((text) => !PROFILE_CONTROL_CHARACTER.test(text), { message: "control character" })
   .optional();
 
 /** Contracts `ProfileSections`: strict, the ten sections, at least one, the rendered Markdown at most 6 KiB. */
