@@ -370,6 +370,11 @@ describe("OnboardingPanel: the compact forms", () => {
       const compact = elementOf(html, "onboarding-start-compact");
       expect(textOf(compact)).toBe(link);
       expect(tagOf(html, "onboarding-start-compact")).toContain("max-lg:h-11");
+      // The link starts where the sentence starts when it wraps on a phone: no button padding (the size's px-4).
+      const linkClass =
+        / class="([^"]*)"/.exec(tagOf(html, "onboarding-start-compact"))?.[1]?.split(" ") ?? [];
+      expect(linkClass).toContain("px-0");
+      expect(linkClass).not.toContain("px-4");
       expect(control("onboarding-start-compact").variant).toBe("link");
       expect(html).not.toContain("ocw-fog-orb");
       expect(html).not.toContain('data-testid="onboarding-start"');

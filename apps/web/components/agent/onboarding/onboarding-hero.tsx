@@ -137,7 +137,8 @@ export function OnboardingPanel({
           focusableWhenDisabled
           onClick={start}
           data-testid="onboarding-start-compact"
-          className="max-lg:h-11"
+          // px-0: the default size's px-4 would indent the link under the sentence when it wraps (gap-x-3 spaces it).
+          className="px-0 max-lg:h-11"
         >
           {say("Preparar mi Alter", "Set up my Alter")}
         </Button>
