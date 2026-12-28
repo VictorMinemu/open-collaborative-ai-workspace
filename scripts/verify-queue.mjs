@@ -3,7 +3,7 @@
 // first served. Short runs have a lane of their own and never wait for a long one.
 // A ticket is a file named by time and process; the oldest live ticket of a lane has the turn. A ticket whose process
 // has gone is dropped, so a killed run never blocks anyone.
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 
@@ -16,6 +16,14 @@ export const queueDir = () =>
   process.platform === "win32"
     ? join(tmpdir(), "ocw-verify-queue")
     : `/tmp/ocw-verify-queue-${userInfo().uid}`;
+
+/** `/tmp` is open to every user: use the folder only if it is ours alone, never a link or one somebody else prepared. */
+function ownFolder(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  if (process.platform === "win32") return stat.isDirectory();
+  return stat.isDirectory() && stat.uid === userInfo().uid && (stat.mode & 0o077) === 0;
+}
 
 export const laneFor = (files) => (files <= SHORT_RUN_FILES ? "short" : "long");
 
@@ -69,7 +77,10 @@ export async function takeTurn(
     say = console.log,
   } = {},
 ) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!ownFolder(dir)) {
+    say(`verify: ${dir} is not a private folder of this user; going ahead without a turn`);
+    return () => {};
+  }
   const started = Date.now();
   const name = `${lane}.${String(started).padStart(15, "0")}.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
   const file = join(dir, name);

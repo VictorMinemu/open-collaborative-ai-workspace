@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -34,6 +35,26 @@ export interface EmptyTestDatabase {
 }
 
 const PW = { migrator: "migrator-test-pw", app: "app-test-pw", auth: "auth-test-pw" };
+
+/**
+ * Host port for a container's port, for `withExposedPorts`. Left to itself Docker picks from 32768–60999, which overlaps
+ * the ports macOS gives to servers of the tests themselves (49152–65535). There both can hold the same port without an
+ * error, and a test then talks to somebody else's server.
+ */
+export async function testPort(
+  container: number,
+  pick = () => 20_000 + Math.floor(Math.random() * 12_768),
+): Promise<{ container: number; host: number }> {
+  for (;;) {
+    const host = pick();
+    const socket = createConnection({ host: "127.0.0.1", port: host });
+    const taken = await new Promise<boolean>((resolve) => {
+      socket.once("connect", () => resolve(true));
+      socket.once("error", () => resolve(false));
+    }).finally(() => socket.destroy());
+    if (!taken) return { container, host };
+  }
+}
 
 /** Anything a test starts that must be stopped (a started container, a test database, a stack). */
 export interface Stoppable {
@@ -127,6 +148,7 @@ export async function startSharedTestServers(count: number): Promise<SharedSet> 
         .withUsername("postgres")
         .withPassword("postgres")
         .withCommand(["postgres", ...THROWAWAY.flatMap((setting) => ["-c", setting])])
+        .withExposedPorts(await testPort(5432))
         .start();
       try {
         const host = container.getHost();
@@ -265,6 +287,12 @@ async function cloneTestDatabase(lease: Lease): Promise<TestDatabase> {
   return cloneFromTemplate(lease, TEMPLATE_DB);
 }
 
+/** `pnpm verify` only: tells its recorder which code a shared fixture rests on (scripts/vitest/used-code-recorder.mjs). */
+interface UsedCodeRecorder {
+  seed<M>(key: string, run: () => Promise<M>): Promise<M>;
+  cloned(key: string): void;
+}
+
 /**
  * Seeds a named fixture template database once per shared PostgreSQL worker slot (on first use) and returns
  * a fresh isolated clone of it along with the JSON-serializable metadata `seed()` returned.
@@ -284,6 +312,7 @@ export async function startFixtureTemplateDatabase<M>(
   if (!lease) return undefined;
   const safeKey = templateKey.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const tplDb = `ocw_tpl_${safeKey}`;
+  const usedCode = (globalThis as { __ocwUsedCode?: UsedCodeRecorder }).__ocwUsedCode;
   const metaFile = join(lease.leasesDir, `tpl-${lease.index}-${safeKey}.json`);
   const { host, port } = lease.server;
   const url = (user: string, pw: string, db: string) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
@@ -318,7 +347,7 @@ export async function startFixtureTemplateDatabase<M>(
         stop: async () => {},
       };
       try {
-        meta = await seed(tplHandle);
+        meta = await (usedCode ? usedCode.seed(safeKey, () => seed(tplHandle)) : seed(tplHandle));
       } catch (err) {
         await admin(`drop database if exists ${tplDb} with (force)`).catch(() => {});
         throw err;
@@ -339,6 +368,7 @@ export async function startFixtureTemplateDatabase<M>(
     throw err;
   }
 
+  usedCode?.cloned(safeKey);
   const db = await cloneFromTemplate(lease, tplDb);
   return { db, meta };
 }
@@ -349,22 +379,23 @@ export async function startFixtureTemplateDatabase<M>(
  * for a container of its own, e.g. to test container lifecycle.
  */
 export async function startTestDatabase(
-  start?: (create: () => PostgreSqlContainer) => Promise<StartedPostgreSqlContainer>,
+  start?: (create: () => Promise<PostgreSqlContainer>) => Promise<StartedPostgreSqlContainer>,
   { dedicated = false }: { dedicated?: boolean } = {},
 ): Promise<TestDatabase> {
   const lease = dedicated ? undefined : await leaseSharedServer(SHARED_SERVERS_KEY);
   if (lease) return cloneTestDatabase(lease);
-  return startDedicatedDatabase(start ?? ((create) => create().start()));
+  return startDedicatedDatabase(start ?? (async (create) => (await create()).start()));
 }
 
 async function startDedicatedDatabase(
-  start: (create: () => PostgreSqlContainer) => Promise<StartedPostgreSqlContainer>,
+  start: (create: () => Promise<PostgreSqlContainer>) => Promise<StartedPostgreSqlContainer>,
 ): Promise<TestDatabase> {
-  const container = await start(() =>
+  const container = await start(async () =>
     new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
       .withDatabase("ocw")
       .withUsername("postgres")
-      .withPassword("postgres"),
+      .withPassword("postgres")
+      .withExposedPorts(await testPort(5432)),
   );
   const host = container.getHost();
   const port = container.getPort();
@@ -450,6 +481,7 @@ export async function startEmptyTestDatabase(): Promise<EmptyTestDatabase> {
     .withDatabase(database)
     .withUsername("postgres")
     .withPassword("postgres")
+    .withExposedPorts(await testPort(5432))
     .start();
   const host = container.getHost();
   const port = container.getPort();

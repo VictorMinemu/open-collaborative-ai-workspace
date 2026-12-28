@@ -13,6 +13,9 @@
 // directory walk or cross-workspace/source filesystem read outside hashed assets marks that test
 // uncacheable so it always runs. Only a clean pass with >= 1 assertion and 0 failures is ever stored.
 //
+// Integration tests of `apps/api` also get a `base`: the same inputs without the import graph, for passes that rest on the
+// code a test really used (`used-code-store.mjs`).
+//
 // One cache serves every worktree (`shared-cache.mjs`): each test file keeps the keys of its last passing versions, so
 // branches never evict each other. Nothing is stored or reused while node_modules does not match the lockfile.
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -464,7 +467,8 @@ export function dependenciesInstalled(root) {
 /**
  * Computes fail-closed cache keys for every discovered test file under `root`.
  * Uses Tarjan SCC condensation so shared subgraphs (e.g. `apps/api/src/app.ts`) are hashed once.
- * Returns `{ globalHash, meta, entries: Map<relPath, { project, key, uncacheableReason }> }`.
+ * Returns `{ globalHash, meta, tree, entries: Map<relPath, { project, key, base, uncacheableReason }> }`; `tree` reads the
+ * files these keys were made of.
  */
 export function computeTestFingerprints(
   root,
@@ -520,6 +524,13 @@ export function computeTestFingerprints(
     const hash = h.digest("hex");
     workspaceAssetsCache.set(ws, hash);
     return hash;
+  };
+
+  // Migrations run in the process that starts the test servers, where nothing is recorded.
+  let dbSourceHash;
+  const getDbSourceHash = () => {
+    dbSourceHash ??= hashDirectoryTree(root, "packages/db/src", fileHashes, (r) => !r.includes(".test."));
+    return dbSourceHash;
   };
 
   const testFileSet = new Set(testFiles.map((t) => t.file));
@@ -728,21 +739,32 @@ export function computeTestFingerprints(
     if (!uncacheableReason && sum.error) uncacheableReason = sum.error;
 
     if (uncacheableReason) {
-      entries.set(file, { project, key: null, uncacheableReason });
+      entries.set(file, { project, key: null, base: null, uncacheableReason });
       continue;
     }
 
-    const h = createHash("sha256");
-    h.update(`project:${project}\0global:${globalHash}\0graph:${sum.graphHash}\n`);
     const isInt = project === "integration";
-    if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
-    if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
-    if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
-    if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
-    for (const ws of [...sum.workspaces].sort()) {
-      h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
-    }
-    entries.set(file, { project, key: h.digest("hex"), uncacheableReason: null });
+    const keyOf = (...first) => {
+      const h = createHash("sha256");
+      h.update(`project:${project}\0global:${globalHash}\0${first.join("\0")}\n`);
+      if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
+      if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
+      if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
+      if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
+      for (const ws of [...sum.workspaces].sort()) {
+        h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
+      }
+      return h.digest("hex");
+    };
+    const key = keyOf(`graph:${sum.graphHash}`);
+    // The recorder sees neither other processes nor files read by path.
+    const seesAll =
+      isInt &&
+      file.startsWith("apps/api/") &&
+      rootInfo.optionalFileRefs.length === 0 &&
+      !rootInfo.specifiers.some((s) => /^(?:node:)?(?:fs|child_process|worker_threads)(?:\/|$)/.test(s));
+    const base = seesAll ? keyOf("used", `dbSource:${getDbSourceHash()}`) : null;
+    entries.set(file, { project, key, base, uncacheableReason: null });
   }
 
   const meta = {
@@ -756,7 +778,12 @@ export function computeTestFingerprints(
     wsAssets: Object.fromEntries(workspaceAssetsCache),
   };
 
-  return { globalHash, meta, entries };
+  const tree = {
+    read: (rel) => readFileSync(join(root, rel), "utf8"),
+    hash: (rel) => (existsSync(join(root, rel)) ? hashFile(root, rel, fileHashes) : null),
+    resolve: (from, spec) => resolveSpecifier(from, spec).file ?? null,
+  };
+  return { globalHash, meta, tree, entries };
 }
 
 export function loadVerifyCacheState(root) {
@@ -865,7 +892,7 @@ export function planCachedTests(root, { noCache = false } = {}) {
   const state = loadVerifyCacheState(root);
   const envSalt = state.meta?.envSalt ?? randomBytes(32).toString("base64url");
   const testFiles = discoverTestFiles(root);
-  const { entries, meta } = computeTestFingerprints(root, testFiles, envSalt);
+  const { entries, meta, tree } = computeTestFingerprints(root, testFiles, envSalt);
   if (noCache) {
     return {
       toRun: testFiles.map((t) => t.file),
@@ -874,6 +901,7 @@ export function planCachedTests(root, { noCache = false } = {}) {
       entries,
       cached: new Map(),
       meta,
+      tree,
       reasons: ["--no-cache requested"],
     };
   }
@@ -893,12 +921,27 @@ export function planCachedTests(root, { noCache = false } = {}) {
     }
   }
   const reasons = summarizeInvalidationReasons(state, meta);
-  return { toRun, reused, uncacheable, entries, cached, meta, reasons };
+  return { toRun, reused, uncacheable, entries, cached, meta, tree, reasons };
+}
+
+/** Files that ran at least one test and failed none, and whose key is still the one the run started with. */
+export function passedFiles(root, results, entries, current = entries) {
+  const passed = new Set();
+  for (const r of results) {
+    if (typeof r?.name !== "string") continue;
+    const rel = toPosix(relative(root, r.name));
+    const key = entries.get(rel)?.key;
+    if (!key || r.status !== "passed" || current.get(rel)?.key !== key) continue;
+    const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
+    if (!assertions.some((a) => a?.status === "passed")) continue;
+    if (assertions.some((a) => a?.status === "failed")) continue;
+    passed.add(rel);
+  }
+  return passed;
 }
 
 /**
  * Records ONLY cleanly passed test files into the cache and forgets the version of a file that failed.
- * A file is stored iff `status === "passed"`, it ran at least one test, and none failed.
  * `forced` also forgets every version of this tree that `results` does not show passing (`--no-cache`).
  * `current` (the fingerprints now) skips files edited since `entries` was computed: the run may have read either version.
  * Other worktrees' versions always stay. Call it under the results lock. Returns how many passes were stored.
@@ -915,22 +958,17 @@ export function recordResults(root, results, entries, meta, { forced = false, cu
   };
   if (forced) for (const [file, info] of entries) if (info.key) forget(file, info.key);
 
-  let stored = 0;
   for (const r of results) {
     if (typeof r?.name !== "string") continue;
     const rel = toPosix(relative(root, r.name));
     const key = entries.get(rel)?.key;
-    if (!key) continue;
-    forget(rel, key);
-    if (r.status !== "passed" || current.get(rel)?.key !== key) continue;
-    const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
-    if (!assertions.some((a) => a?.status === "passed")) continue;
-    if (assertions.some((a) => a?.status === "failed")) continue;
-    next.set(rel, [...(next.get(rel) ?? []), key].slice(-MAX_KEYS_PER_FILE));
-    stored += 1;
+    if (key) forget(rel, key);
   }
+  const passed = passedFiles(root, results, entries, current);
+  for (const rel of passed)
+    next.set(rel, [...(next.get(rel) ?? []), entries.get(rel).key].slice(-MAX_KEYS_PER_FILE));
   saveVerifyCache(root, next, meta);
-  return stored;
+  return passed.size;
 }
 
 /** The results in a Vitest JSON report, or null when there is no readable one. */

@@ -96,7 +96,7 @@ pnpm dev                # turbo dev for all apps
 pnpm lint               # biome check
 pnpm typecheck          # tsc --noEmit across workspaces
 pnpm test               # vitest
-pnpm verify             # lint, guard (Semgrep, licenses, CODEOWNERS), typecheck, every test; before any commit. Reuses passes whose inputs did not change, from any worktree (`--no-cache` runs everything, about 27 min: only when the user asks); `pnpm verify:changed [ref]` = affected tests that have not passed yet, for iterating; `pnpm test:clean` = remove containers of dead test runs
+pnpm verify             # lint, guard (Semgrep, licenses, CODEOWNERS), typecheck, every test; before any commit. Reuses passes, from any worktree, while the code a test used is unchanged (ADR-0142); a migration reruns every integration test (`--no-cache` runs everything, about 27 min: only when the user asks); `pnpm verify:changed [ref]` = affected tests that have not passed yet, for iterating; `pnpm test:clean` = remove containers of dead test runs
 pnpm ocw setup && docker compose up -d --build --wait   # self-hosted stack (docs/INSTALL.md)
 pnpm gate:compose       # release gate on real images (isolated project, 34xx)
 ```
