@@ -40,4 +40,17 @@ describe("followElement", () => {
     expect(followElement(null, null, start)).toBeNull();
     expect(start).toHaveBeenCalledTimes(1);
   });
+
+  it("IN-08: restarts the watch for the same node when its edge changes, and keeps it while the edge stays", () => {
+    const calls: string[] = [];
+    const start = (edge: string) => (el: { id: string }) => {
+      calls.push(`start ${el.id} ${edge}`);
+      return () => calls.push(`stop ${el.id} ${edge}`);
+    };
+    const bottom = followElement(null, a, start("bottom"), "bottom");
+    expect(followElement(bottom, a, start("bottom"), "bottom")).toBe(bottom);
+    const top = followElement(bottom, a, start("top"), "top");
+    expect(calls).toEqual(["start a bottom", "stop a bottom", "start a top"]);
+    expect(top?.key).toBe("top");
+  });
 });

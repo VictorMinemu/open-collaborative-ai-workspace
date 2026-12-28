@@ -18,21 +18,22 @@ function publishClearance(edge: keyof typeof edges) {
   else style.removeProperty(property);
 }
 
-/** One node being watched and how to stop watching it. */
-export type Followed<T> = { el: T; stop: () => void };
+/** One node being watched, what it is watched for (`key`, the edge) and how to stop watching it. */
+export type Followed<T> = { el: T; key?: string | undefined; stop: () => void };
 
 /**
- * The watch for `el`, given the current one: kept while the node stays, moved (old stopped first) when a parent
- * replaced it, stopped when it is gone.
+ * The watch for `el`, given the current one: kept while the node and its `key` stay, moved (old stopped first) when a
+ * parent replaced the node or the key changed (IN-08: a new edge), stopped when it is gone.
  */
 export function followElement<T>(
   current: Followed<T> | null,
   el: T | null,
   start: (el: T) => () => void,
+  key?: string,
 ): Followed<T> | null {
-  if (current && current.el === el) return current;
+  if (current && current.el === el && current.key === key) return current;
   current?.stop();
-  return el ? { el, stop: start(el) } : null;
+  return el ? { el, key, stop: start(el) } : null;
 }
 
 function watch(el: HTMLElement, edge: keyof typeof edges): () => void {
@@ -66,7 +67,7 @@ export function useToastClearance(
   // Every commit: a parent can replace the node behind `ref` (the Agent section's work dialogue remounts the chat once
   // the interview strip leaves), and the clearance must follow the node on screen, not the detached one.
   useEffect(() => {
-    followed.current = followElement(followed.current, ref.current, (el) => watch(el, edge));
+    followed.current = followElement(followed.current, ref.current, (el) => watch(el, edge), edge);
   });
   useEffect(
     () => () => {
