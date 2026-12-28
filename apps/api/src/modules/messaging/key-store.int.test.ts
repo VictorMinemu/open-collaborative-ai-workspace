@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import { readKeys, writeKeys } from "./key-store";
+import { PERSONAL_RECEIPTS_KEPT, readKeys, writeKeys } from "./key-store";
 import { messagingTest, seedLink } from "./testing";
+import { seedPersonalLink } from "./testing-whatsapp";
 
 const get = messagingTest();
 it("commits an entire initial pre-key batch atomically and handles a lost acknowledgement", async () => {
@@ -63,4 +64,48 @@ it("refuses substitution, corrupt seals and stale writer sessions", async () => 
   );
   await expect(readKeys(s.core, lease, [key])).rejects.toThrow();
   await expect(writeKeys(s.core, lease, op)).rejects.toThrow();
+});
+
+async function counts(s: ReturnType<typeof get>, linkId: string) {
+  const { rows } = await s.su.query(
+    `select (select count(*)::int from app.messaging_key_receipts where link_id=$1::uuid) as receipts,
+            (select count(*)::int from app.audit_events where resource_id=$1::text and action='messaging.keys_committed') as audits`,
+    [linkId],
+  );
+  return rows[0] as { receipts: number; audits: number };
+}
+it("keeps a personal link's receipts bounded and writes no per-batch audit, recognising a replay", async () => {
+  const s = get();
+  const lease = await seedPersonalLink(s, s.admin.userId);
+  expect(PERSONAL_RECEIPTS_KEPT).toBe(64);
+  let last:
+    | { operation: string; revision: number; changes: { kind: string; id: string; value: string }[] }
+    | undefined;
+  for (let revision = 2; revision < 302; revision++) {
+    last = {
+      operation: randomUUID(),
+      revision,
+      changes: [{ kind: "session", id: "peer", value: `v${revision}` }],
+    };
+    expect(await writeKeys(s.core, lease, last)).toBe(revision);
+  }
+  if (!last) throw new Error("No batch");
+  expect(await writeKeys(s.core, lease, last)).toBe(301);
+  expect(await counts(s, lease.linkId)).toEqual({ receipts: PERSONAL_RECEIPTS_KEPT, audits: 0 });
+  expect(await readKeys(s.core, lease, [{ kind: "session", id: "peer" }])).toEqual(["v301"]);
+  const { rows } = await s.su.query("select status, key_revision from app.messaging_links where id=$1", [
+    lease.linkId,
+  ]);
+  expect(rows[0]).toEqual({ status: "syncing", key_revision: 301 });
+}, 60000);
+it("keeps one receipt and one audit row per batch for an org link", async () => {
+  const s = get();
+  const lease = await seedLink(s);
+  for (const revision of [1, 2, 3])
+    await writeKeys(s.core, lease, {
+      operation: randomUUID(),
+      revision,
+      changes: [{ kind: "session", id: "peer", value: `v${revision}` }],
+    });
+  expect(await counts(s, lease.linkId)).toEqual({ receipts: 3, audits: 3 });
 });
