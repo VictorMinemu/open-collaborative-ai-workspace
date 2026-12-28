@@ -89,6 +89,15 @@ const EN = {
   "flow.failed": "Couldn't link. Try again.",
   "flow.retry": "Try linking again",
   "flow.cancel": "Cancel linking",
+  // The pairing-code limits (34-07): one sentence per refusal, calm and actionable.
+  "flow.cooldown": "Wait a minute before asking for another code.",
+  "flow.numbersLimit": "You've tried several numbers today. Use the QR code or try again tomorrow.",
+  "flow.orgLimit": "Many codes were requested in your organization just now. Try again in a few minutes.",
+  "flow.tooMany": "You asked for several codes in a row. Try again in a few minutes.",
+  "flow.codeUnavailable":
+    "Linking with your number isn't available right now. Use the QR code or try again later.",
+  "flow.busy": "An earlier linking attempt is still closing. Wait a moment and try again.",
+  "flow.useQr": "Use the QR code",
 
   // Chat picker (§ 3).
   "picker.title": "Choose the chats Alter can read",
@@ -127,6 +136,8 @@ const EN = {
   "picker.toNoneBody": "Alter stops reading WhatsApp and all stored messages are deleted. It stays linked.",
   "picker.allLine": "Alter reads all your chats, including new ones.",
   "picker.noneLine": "Linked, but Alter reads nothing.",
+  "picker.changed": "Your chats changed somewhere else. Review them before saving.",
+  "picker.review": "Review changes",
 
   // WhatsApp page (§ 4) and the Connections row.
   "page.title": "WhatsApp",
@@ -342,6 +353,13 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "flow.failed": "No se ha podido vincular. Inténtalo de nuevo.",
   "flow.retry": "Volver a intentar vincular",
   "flow.cancel": "Cancelar vinculación",
+  "flow.cooldown": "Espera un minuto antes de pedir otro código.",
+  "flow.numbersLimit": "Hoy ya has probado varios números. Usa el código QR o inténtalo mañana.",
+  "flow.orgLimit": "Se han pedido muchos códigos en tu organización ahora mismo. Inténtalo en unos minutos.",
+  "flow.tooMany": "Has pedido varios códigos seguidos. Inténtalo en unos minutos.",
+  "flow.codeUnavailable": "Ahora no se puede vincular con tu número. Usa el código QR o inténtalo más tarde.",
+  "flow.busy": "Un intento anterior todavía se está cerrando. Espera un momento y vuelve a intentarlo.",
+  "flow.useQr": "Usar el código QR",
 
   "picker.title": "Elige los chats que Alter puede leer",
   "picker.search": "Buscar chats",
@@ -379,6 +397,8 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
     "Alter dejará de leer WhatsApp y se borrarán todos los mensajes guardados. Seguirá vinculado.",
   "picker.allLine": "Alter lee todos tus chats, también los nuevos.",
   "picker.noneLine": "Vinculado, pero Alter no lee nada.",
+  "picker.changed": "Tus chats han cambiado en otro sitio. Revísalos antes de guardar.",
+  "picker.review": "Revisar cambios",
 
   "page.title": "WhatsApp",
   "page.connectionsLine": "Tu WhatsApp para tu agente personal.",

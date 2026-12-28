@@ -65,6 +65,11 @@ export function usePersonalStatus(interval = 0) {
   return q;
 }
 
+/** One fresh `GET /me/whatsapp` (a pairing starts at the link's current revision, never a stale poll's). */
+export function readPersonalStatus(signal?: AbortSignal) {
+  return api.get(url(PERSONAL_ROUTES.status), { schema: PersonalWhatsAppStatus, signal });
+}
+
 export type CallOutcome<R> = { ok: true; data: R } | { ok: false; error: unknown };
 
 /**
@@ -111,11 +116,15 @@ export const usePair = () =>
     post(PERSONAL_ROUTES.pair, PersonalPairChallenge, v, signal),
   );
 
-/** `POST /me/whatsapp/pair-code`: the number goes in this body only, once. */
-export const usePairCode = () =>
-  useCall((v: { expectedRevision: number; phone: string }, signal) =>
-    post(PERSONAL_ROUTES.pairCode, PersonalPairChallenge, v, signal),
-  );
+/** `POST /me/whatsapp/pair-code`: the number goes in this body only, once (never a key, a URL or storage). */
+export function requestPairCode(v: { expectedRevision: number; phone: string }, signal?: AbortSignal) {
+  return api.post(url(PERSONAL_ROUTES.pairCode), {
+    schema: PersonalPairChallenge,
+    body: { expectedRevision: v.expectedRevision, phone: v.phone },
+    signal,
+  });
+}
+export const usePairCode = () => useCall(requestPairCode);
 
 export type PersonalPair = { challengeId: string; epoch: number; expiresAt: string; revision: number };
 
