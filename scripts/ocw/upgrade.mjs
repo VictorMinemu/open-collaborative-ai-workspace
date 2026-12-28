@@ -82,7 +82,7 @@ async function waitForIdle(envFile, projectDir, deps, log) {
   if (waiting) log("Work Zone is idle. Continuing the upgrade.");
 }
 
-function gitRunner(projectDir) {
+export function gitRunner(projectDir) {
   return (args) => {
     const r = spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8" });
     return { status: r.status ?? 1, stdout: (r.stdout ?? "").trim(), stderr: (r.stderr ?? "").trim() };
@@ -224,7 +224,7 @@ export async function main(argv, deps = {}) {
     return 1;
   };
 
-  const checkout = git(["-c", "advice.detachedHead=false", "checkout", "--quiet", target]);
+  const checkout = checkoutRelease(git, `refs/tags/${target}^{commit}`);
   if (checkout.status !== 0) return fail(`git checkout ${target} failed: ${checkout.stderr}`);
   setKeys(envFile, { OCW_IMAGE_TAG: target });
 
@@ -248,10 +248,16 @@ export async function main(argv, deps = {}) {
   return 0;
 }
 
+/** A branch of the same name must never shadow the selected tag or replace private ignored files. */
+export function checkoutRelease(git, revision) {
+  return git(["checkout", "--quiet", "--no-overwrite-ignore", "--detach", revision]);
+}
+
 /** Runs the checked-out release's `scripts/ocw.mjs` (not this process's code, which is the previous release). */
-function runNewOcw(projectDir) {
+export function runNewOcw(projectDir) {
   return (args) => {
     const r = spawnSync(process.execPath, ["--", path.join(projectDir, "scripts", "ocw.mjs"), ...args], {
+      cwd: projectDir,
       stdio: "inherit",
     });
     return r.status ?? 1;

@@ -210,8 +210,7 @@ in [ADR-0100](adr/0100-linux-service-device-provider.md) uses that profile inste
 ### Transition mode
 
 During the 0.7 transition, the server keeps admitting devices paired before signed identity
-([ADR-0104](adr/0104-temporary-legacy-device-admission.md)). `OCW_ACCEPT_LEGACY_DEVICE_TOKEN`
-defaults to `true`. With this setting:
+([ADR-0104](adr/0104-temporary-legacy-device-admission.md)). Transition mode is on by default.
 
 - A 0.6.8 desktop or server keeps connecting with its stored device token after the server
   upgrade.
@@ -223,14 +222,14 @@ defaults to `true`. With this setting:
   After the first signed reconnect, the runtime deletes its `device-token` file. If the
   workspace is older or unreachable, the runtime keeps the token and tries again on its next
   start.
-- Until it upgrades, a legacy device runs owner sessions only. Approvals, steering, artifacts
-  and shared launches need a signed device.
+- A legacy device can answer individual tool approvals in owner sessions
+  ([ADR-0108](adr/0108-legacy-device-approvals.md)). Steering, artifacts and shared launches need a signed device.
 - Every legacy connection and pairing is logged and audited (`device.legacy_token_used`,
   `device.enrolled` with `legacy`). A signed device is never admitted by a token.
 
-Turn it off once **Settings › Devices** shows every device as upgraded. Set
-`OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in `.env` and run `docker compose up -d`. Any device that
-was not upgraded then gets HTTP 401 and must be paired again.
+Once **Settings › Devices** shows every device as upgraded, follow the
+[steps to turn off transition mode](self-hosting/upgrade-0.6.8-to-0.7.md#3-update-the-devices).
+A device still using a token will get HTTP 401 and need owner approval to upgrade.
 
 ### Device upgrades and recovery
 
@@ -251,7 +250,7 @@ token is no longer accepted. In that case, the owner approves the request in Set
 
 On a desktop, choose **Upgrade this device**. Before you switch transition mode off, confirm
 that every device shows as signed in Settings › Devices. If you need to roll back, use only a
-build that understands signed identities. A pre-0.7 runtime cannot use a bound device.
+signed-capable build. A pre-0.7 runtime cannot use a bound device.
 
 | What happened | Owner or operator action |
 | --- | --- |

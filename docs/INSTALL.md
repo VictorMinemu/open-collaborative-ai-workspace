@@ -354,13 +354,9 @@ signed registration. Rehearse owner approval and a signed reconnect on a disposa
 clients and complete the [device upgrade and activation checks](SERVER.md#device-upgrades-and-recovery)
 before retiring older readers. The signed-only release cannot admit a device using its old token.
 
-**Transition mode (0.7).** `OCW_ACCEPT_LEGACY_DEVICE_TOKEN` defaults to `true`. During the 0.7
-transition, devices paired with 0.6.8 keep connecting with their token, and a 0.7 runtime that
-still holds one binds its own key on start (no owner step). Every legacy use is audited. Once
-Settings › Devices shows every device as upgraded, set `OCW_ACCEPT_LEGACY_DEVICE_TOKEN=false` in
-`.env` and run `docker compose up -d`. Details:
-[SERVER.md › Transition mode](SERVER.md#transition-mode) and
-[ADR-0104](adr/0104-temporary-legacy-device-admission.md).
+**Transition mode (0.7).** Devices paired with 0.6.8 keep connecting by default. A 0.7 runtime
+with a valid token binds its own key on start. Rehearse the [0.6.8 upgrade and rollback](self-hosting/upgrade-0.6.8-to-0.7.md)
+on staging first. Follow the [transition checklist](SERVER.md#transition-mode) before disabling token access.
 
 On Ubuntu and Debian the server installer also prepares the Work Zone tools by default. If the runtime
 runs on another machine, prepare that machine separately. On an existing host, use the
@@ -783,7 +779,9 @@ pnpm ocw backup                    # database, objects, cell state (and OpenBao 
 pnpm ocw restore backups/<time> --yes
 ```
 
-Upgrade to the newest release with one command:
+If staging and production share a host, use the [checked promotion](self-hosting/staging.md#promote-a-tested-release)
+to verify the release and keep production writes paused from backup through migration.
+For a standalone installation, upgrade to the newest release with one command:
 
 ```bash
 pnpm ocw upgrade --check           # current and newest release; changes nothing
