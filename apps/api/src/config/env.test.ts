@@ -1346,6 +1346,22 @@ describe("independent messaging broker", () => {
         /OCW_MESSAGING_URL/,
       );
   });
+
+  it("caps the personal WhatsApp workers running at once (Phase 34, default 50, 1-1000)", () => {
+    expect(loadEnv(base).OCW_MESSAGING_PERSONAL_MAX_LIVE).toBe(50);
+    for (const [v, want] of [
+      ["1", 1],
+      ["200", 200],
+      ["1000", 1000],
+    ] as const)
+      expect(loadEnv({ ...base, OCW_MESSAGING_PERSONAL_MAX_LIVE: v }).OCW_MESSAGING_PERSONAL_MAX_LIVE).toBe(
+        want,
+      );
+    for (const v of ["0", "1001", "2.5", "many", "-3"])
+      expect(() => loadEnv({ ...base, OCW_MESSAGING_PERSONAL_MAX_LIVE: v }), v).toThrow(
+        /OCW_MESSAGING_PERSONAL_MAX_LIVE/,
+      );
+  });
 });
 
 describe("mini app deployment", () => {

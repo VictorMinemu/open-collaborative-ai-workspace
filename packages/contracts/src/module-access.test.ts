@@ -137,9 +137,13 @@ describe("module catalog (Phase 07.3, ADR-0024)", () => {
         "automation.webhook",
         // Phase 07.7 (07.7-01, ADR-0027): the Bots switch also stops consults between bots.
         "agent.message",
+        // Phase 34 (34-02, D-01): the Bots switch also stops a member's own WhatsApp for their agent.
+        "messaging.personal",
       ],
     });
-    expect(MODULE_CATALOG.bots.patterns).toHaveLength(13);
+    expect(MODULE_CATALOG.bots.patterns).toHaveLength(14);
+    expect(modulesMatching("messaging.personal")).toEqual(["bots"]);
+    expect(modulesMatching("messaging.manage")).toEqual([]);
     expect(modulesMatching("agent.message")).toEqual(["bots"]);
     expect(modulesMatching("connector.connect")).toEqual(["bots"]);
     expect(modulesMatching("vault.use")).toEqual(["bots"]);
@@ -272,6 +276,8 @@ describe("Sandbox and Browser modules (Phase 07.8, D-09, D-12, P-05)", () => {
       // Phase 07.7 (07.7-01, ADR-0027, D-14): consults join Bots; 07.7-02's data-only backfill adds the 10th deny row to
       // every complete 9-row Bots-off set, so those sets stay "off" instead of turning "custom".
       "agent.message",
+      // Phase 34 (34-02, D-01): a member's own WhatsApp for their agent.
+      "messaging.personal",
     ]);
     expect(MODULE_CATALOG.memory.patterns).toEqual(["memory.*"]);
     for (const m of ["work_zone", "ai_chats", "bots", "memory"] as const) {
@@ -346,5 +352,25 @@ describe("module-access API schemas", () => {
     };
     expect(ModuleAccessView.parse(view)).toEqual(view);
     expect(ModuleAccessView.safeParse({ ...view, unitBotCount: -1 }).success).toBe(false);
+  });
+});
+
+describe("Phase 34 personal WhatsApp under the Bots switch (34-02, D-01)", () => {
+  it("a Bots deny rule at a unit or for a person denies messaging.personal and leaves the org messaging grains alone", () => {
+    // One deny row per catalog pattern is what turns Bots off (ADR-0024): the rows cover messaging.personal.
+    const botsOff = MODULE_CATALOG.bots.patterns;
+    expect(botsOff.some((p) => permissionMatches(p, "messaging.personal"))).toBe(true);
+    for (const grain of [
+      "messaging.manage",
+      "messaging.assign",
+      "messaging.read",
+      "messaging.reply",
+    ] as const)
+      expect(
+        botsOff.some((p) => permissionMatches(p, grain)),
+        grain,
+      ).toBe(false);
+    expect(modulePatternOf("messaging.personal")).toBe("bots");
+    expect(MODULE_EXCLUDED).not.toContain("messaging.personal");
   });
 });

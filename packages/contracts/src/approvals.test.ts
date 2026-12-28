@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AgentCard, AgentCardDecisionRequest, AgentCardRoute, isAgentCardRoute } from "./agent-cards";
 import {
+  ACTION_APPROVAL_KINDS,
   APPROVAL_NOTE_MAX,
   ApprovalDecisionRequest,
   ApprovalDetail,
@@ -143,7 +144,14 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "work_connector.call",
       // ADR-0129.
       "work_zone.change",
+      // Phase 34 (34-02, D-03): a send to the member's own WhatsApp.
+      "whatsapp.send",
     ]);
+    expect(ACTION_APPROVAL_KINDS.at(-1)).toBe("whatsapp.send");
+    // The approvals inbox's "all" filter is the whole action list, so it parses with the new kind in it.
+    expect(
+      ApprovalListQuery.parse({ role: "decider", kinds: ACTION_APPROVAL_KINDS.join(",") }).kinds,
+    ).toEqual([...ACTION_APPROVAL_KINDS]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);
     }
