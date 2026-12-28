@@ -3687,21 +3687,22 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 ‖
 **Goal:** A member without a personal agent sets one up from an animated, responsive onboarding screen in one step, and the agent's first conversation follows the researched flow: the tools the person uses, connecting them, a consented read, hypotheses the person corrects, day-to-day questions, the person's voice per channel and audience, boundaries and the proactivity contract, the confirmed profile, then follow-ups and automations proposed from what it saw ([research](research/AGENT-ONBOARDING-IDEAL.md)).
 **Requirements**: PON-01, PON-02, PON-03, PON-04, PON-05, PON-06, PON-07
 **Depends on:** Phase 07.26 (interview), 07.40–07.44 (connectors)
-**Plans:** 11 plans
+**Plans:** 12 plans
 
 Plans:
 
-- [ ] 33-01-PLAN.md — Tracer: ten-section, 6 KiB profile through contracts, plugin mirror and the memory module (wave 1)
+- [ ] 33-01-PLAN.md — Tracer: ten-section, 6 KiB profile contract and plugin mirror, proven from the propose route to PROFILE.md (wave 1)
 - [ ] 33-02-PLAN.md — Interview limits 14 / 60 and the onboarding skill v2 flow (wave 1)
-- [ ] 33-03-PLAN.md — Fog tokens, CSS and FogBackground with the contrast proof (wave 1)
+- [ ] 33-03-PLAN.md — Fog tokens, CSS and FogBackground with the contrast and motion-property proofs (wave 1)
 - [ ] 33-04-PLAN.md — OnboardingPanel: hero variants, compact form and the "Ahora no" memory (wave 1)
 - [ ] 33-05-PLAN.md — ADR-0142 and the AGENTS.md row (wave 1)
 - [ ] 33-06-PLAN.md — person_context 12 KiB so a full profile rides whole (wave 2)
 - [ ] 33-07-PLAN.md — Hero wired into AgentHome and Today, one-tap setup (wave 2)
 - [ ] 33-08-PLAN.md — Subtle fog in the interview's chat tray (wave 2)
-- [ ] 33-09-PLAN.md — Profile card ten sections and the 6 KB editor (wave 2)
-- [ ] 33-10-PLAN.md — Browser specs: hero, tray fog and updated existing specs (wave 3)
-- [ ] 33-11-PLAN.md — Stack run with screenshots, cached verify and the STATUS entry (wave 4)
+- [ ] 33-12-PLAN.md — Plugin profile tool, API client and the memory module's 6 KiB refusals (wave 2)
+- [ ] 33-09-PLAN.md — Profile card ten sections and the 6 KB editor (wave 3)
+- [ ] 33-10-PLAN.md — Browser specs: hero, tray fog and updated existing specs (wave 4)
+- [ ] 33-11-PLAN.md — Stack run with screenshots, cached verify and the STATUS entry (wave 5)
 
 ### Phase 34: Personal WhatsApp for Alter
 
