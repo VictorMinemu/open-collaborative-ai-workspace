@@ -6,12 +6,14 @@ import type {
   MessagingFrame,
   MessagingLease,
   MessagingPermit,
+  PersonalScope,
 } from "@ocw/contracts";
 import { messagingControl } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
+import { chatFrames, historyFrames, PersonalFilter, personalFrames } from "./personal";
 import { type Candidate, type EventName, makePeer } from "./socket";
 import type { Transport } from "./transport";
 
@@ -26,12 +28,17 @@ interface SessionOptions {
   emit: (frame: MessagingFrame) => Promise<void>;
   close: (reason: MessagingCloseReason) => void;
   pause?: (ms: number) => Promise<void>;
+  /** Phase 34: a member's own number. The org inbox omits it. */
+  personal?: { scope: PersonalScope };
 }
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing);
-  const peer = makePeer(opts.provider, auth.state, opts.network);
+  // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
+  const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
+  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter);
+  const earlyPersonal: MessagingFrame[] = [];
   const aliases = new Map<string, string>(),
     tickets = new Map<string, Ticket>();
   const early: DirectText[] = [];
@@ -74,6 +81,7 @@ export async function startSession(opts: SessionOptions) {
     aliases.clear();
     early.length = 0;
     earlyMappings.length = 0;
+    earlyPersonal.length = 0;
     shutdown = (async () => {
       let revoked = false;
       try {
@@ -177,9 +185,25 @@ export async function startSession(opts: SessionOptions) {
       checkDrain();
     });
   });
+  // Personal mode keeps the pn/lid mappings in memory only: they name every contact of the member, so they never
+  // leave as frames. Items carry the mapping of their own sender (participant and participantAlias).
+  function remember(rows: unknown[]) {
+    const own = self(peer);
+    for (const row of rows.slice(0, 50000)) {
+      const { lid, pn } = fields(row);
+      const a = jid(lid),
+        b = jid(pn);
+      if (!a?.endsWith("@lid") || !b?.endsWith("@s.whatsapp.net") || own.includes(a) || own.includes(b))
+        continue;
+      if (aliases.size >= 65536 && !aliases.has(a)) return;
+      aliases.set(a, b);
+      aliases.set(b, a);
+    }
+  }
   function mappings(rows: unknown[]) {
     if (!rows.length) return;
     revoke();
+    if (filter) return remember(rows);
     if (rows.length > 4096) {
       void stop(false, "sync");
       return;
@@ -212,11 +236,27 @@ export async function startSession(opts: SessionOptions) {
     });
   }
   listen("lid-mapping.update", (data) => mappings([data]));
+  async function emitPersonal(frames: MessagingFrame[]) {
+    if (!verified) {
+      if (earlyPersonal.length + frames.length > 1024) return void (await stop(false, "sync"));
+      earlyPersonal.push(...frames);
+      return;
+    }
+    for (const frame of frames) await opts.emit(frame);
+  }
   listen("messaging-history.set", (data) => {
-    // Ignore every contact, conversation and message in history. Protocol mappings
+    // Org mode ignores every contact, conversation and message in history. Protocol mappings
     // can settle a pending refusal even when no subsequent direct text arrives.
     const pairs = fields(data).lidPnMappings;
     if (Array.isArray(pairs)) mappings(pairs);
+    if (!filter) return;
+    // Mappings first, so every item of this set already carries its sender's other id.
+    const result = filter.history(data, aliases);
+    if (!result) return;
+    const frames = historyFrames(result);
+    queue(async () => {
+      await emitPersonal(frames);
+    });
   });
   async function publish(items: DirectText[]) {
     // Negative controls take precedence across all fragments of the same provider event.
@@ -241,6 +281,16 @@ export async function startSession(opts: SessionOptions) {
     }
     const offline =
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
+    if (filter) {
+      const found = filter.observe(batch, drained && !offline, aliases);
+      const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
+      if (!frames.length) return void checkDrain();
+      queue(async () => {
+        await emitPersonal(frames);
+        checkDrain();
+      });
+      return;
+    }
     const items = observeIncoming(batch, drained && !offline, aliases, self(peer));
     if (!items.length) {
       checkDrain();
@@ -259,6 +309,8 @@ export async function startSession(opts: SessionOptions) {
       checkDrain();
     });
   });
+  // Personal mode reports delivery only for its own approved sends: other receipts name chats outside the scope.
+  const personalSent = new Set<string>();
   function receipts(data: unknown, delivered: (e: Record<string, unknown>) => boolean) {
     if (!Array.isArray(data) || !verified) return;
     for (const row of data) {
@@ -266,6 +318,7 @@ export async function startSession(opts: SessionOptions) {
         k = fields(r.key),
         peer = jid(k.remoteJid),
         id = k.id;
+      if (filter && !(typeof id === "string" && personalSent.has(id))) continue;
       if (k.fromMe === true && peer && typeof id === "string" && /^[A-F0-9]{32}$/.test(id) && delivered(r)) {
         queue(() => opts.emit({ kind: "receipt", peer, providerId: id }));
       }
@@ -342,6 +395,7 @@ export async function startSession(opts: SessionOptions) {
         verified = true;
         if (early.length) await publish(early.splice(0));
         for (const item of earlyMappings.splice(0)) await opts.emit(item);
+        for (const frame of earlyPersonal.splice(0)) await opts.emit(frame);
       }
       if (event.receivedPendingNotifications === true) barrier = true;
       checkDrain();
@@ -351,6 +405,13 @@ export async function startSession(opts: SessionOptions) {
   return {
     flush,
     stop,
+    personal: !!filter,
+    /** A new scope from the API replaces the live filter at once. */
+    setScope(next: PersonalScope) {
+      if (!filter) return false;
+      filter.setScope(next);
+      return true;
+    },
     async prepare(outboxId: string) {
       if (!active()) return null;
       await flush();

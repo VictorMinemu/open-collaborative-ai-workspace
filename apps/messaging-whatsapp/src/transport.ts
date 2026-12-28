@@ -11,23 +11,25 @@ const dataOrigin = "https://mmg.whatsapp.net";
 
 // Only the encrypted application-state path is allowed. Media, history
 // archives and server-selected replacement hosts are outside this boundary.
-export function allowData(url: string) {
+// Phase 34 personal mode adds one path on the same reviewed host: the history
+// archive (`md-msg-hist`, media type 7114). No other host, never media.
+export function allowData(url: string, personal = false) {
   if (url.length > 4096 || !url.startsWith(dataOrigin)) return false;
-  return /^\/mms\/md-app-state\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(
-    url.slice(dataOrigin.length),
-  );
+  const path = url.slice(dataOrigin.length);
+  if (/^\/mms\/md-app-state\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(path)) return true;
+  return personal && /^\/v\/t62\.7114-24\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(path);
 }
 type Endpoint = { hostname: string; port: number; ca?: string };
-export function createTransport(proxy: string) {
+export function createTransport(proxy: string, personal = false) {
   if (!/^http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:3128$/.test(proxy))
     throw refused();
   const u = new URL(proxy);
   if (u.origin !== proxy || net.isIPv4(u.hostname) === false) throw refused();
-  return uplink({ hostname: u.hostname, port: 3128 });
+  return uplink({ hostname: u.hostname, port: 3128 }, personal);
 }
 
 // Only the private bootstrap supplies an endpoint. Tests supply a loopback trust root.
-export function uplink(endpoint: Endpoint) {
+export function uplink(endpoint: Endpoint, personal = false) {
   const { hostname, port, ca } = endpoint;
   if (!net.isIPv4(hostname) || (ca && hostname !== "127.0.0.1")) throw refused();
   const agent = new https.Agent({ keepAlive: false, maxSockets: 1, maxCachedSessions: 0 });
@@ -126,7 +128,7 @@ export function uplink(endpoint: Endpoint) {
       opts.upgrade ||
       !opts.origin ||
       ![dataOrigin, dataOrigin + "/"].includes(String(opts.origin)) ||
-      !allowData(dataOrigin + opts.path)
+      !allowData(dataOrigin + opts.path, personal)
     )
       throw refused();
     const start = handler.onResponseStart;

@@ -43,6 +43,8 @@ export async function runWorker(
         return { kind: "prepared", ticket: await session.prepare(frame.outboxId) };
       case "send":
         return { kind: "result", outcome: await session.send(frame.ticket, frame.permit) };
+      case "scope":
+        return session.setScope(frame.scope) ? { kind: "ack" } : null;
       case "stop": {
         reason = "stopped";
         const revoked = await session.stop(frame.revoke);
@@ -57,13 +59,19 @@ export async function runWorker(
     const started = await controller.request({ kind: "ready", available: !!provider });
     if (!provider) return "unavailable";
     if (started.kind !== "start" || signal?.aborted) throw unavailable();
-    const network = createTransport(boot.proxy);
+    // Phase 34: a personal start builds the member's filter (nothing is read until the API sends a scope).
+    const personal =
+      started.mode === "personal"
+        ? { scope: started.scope ?? { mode: "none" as const, chats: [], since: Date.now() } }
+        : undefined;
+    const network = createTransport(boot.proxy, !!personal);
     try {
       session = await startSession({
         provider,
         network,
         revision: started.revision,
         pairing: started.pairing,
+        ...(personal ? { personal } : {}),
         scope: boot,
         live: controller.live,
         store: {

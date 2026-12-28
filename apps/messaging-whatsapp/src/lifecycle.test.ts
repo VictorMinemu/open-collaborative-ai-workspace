@@ -306,3 +306,129 @@ it("ignores unrelated envelopes and refuses a silent restart past an incomplete 
   expect(close).toHaveBeenCalledWith("sync");
   expect(lib.calls.filter((k) => k === "connect")).toHaveLength(1);
 });
+
+const DAY = 86_400_000;
+async function personalSession(
+  chats: string[] = [],
+  mode: "all" | "chosen" | "none" = "chosen",
+  phone?: string,
+) {
+  const lib = fakePackage();
+  const frames: MessagingFrame[] = [];
+  const network = createTransport("http://172.19.0.2:3128", true);
+  const scope = { organizationId: randomUUID(), linkId: randomUUID(), writer: randomUUID(), epoch: 3 };
+  const close = vi.fn();
+  const worker = await startSession({
+    provider: lib,
+    network,
+    scope,
+    store: testStore(),
+    revision: 0,
+    pairing: true,
+    personal: { scope: { mode, chats, since: Date.now() - 14 * DAY }, ...(phone ? { phone } : {}) },
+    live: () => true,
+    emit: async (e) => {
+      frames.push(e);
+    },
+    close,
+    pause: async () => {},
+  });
+  const open = () =>
+    lib.ev.emit("connection.update", { connection: "open", receivedPendingNotifications: true });
+  return { lib, frames, worker, scope, close, open, network };
+}
+const PA = "34600000001@s.whatsapp.net",
+  PB = "34600000002@s.whatsapp.net",
+  PG = "120363000000000001@g.us";
+
+it("personal mode accepts the bootstrap, recent and on-demand history within the inline bound; org only the bootstrap", async () => {
+  const { lib, worker } = await personalSession();
+  const accept = lib.config()?.shouldSyncHistoryMessage;
+  if (!accept) throw Error("No configuration");
+  const inline = Buffer.of(1);
+  expect(accept({ syncType: 0, initialHistBootstrapInlinePayload: inline })).toBe(true);
+  for (const syncType of [3, 6]) {
+    expect(accept({ syncType })).toBe(true);
+    expect(accept({ syncType, fileLength: 1024 })).toBe(true);
+    expect(accept({ syncType, fileLength: 64 * 1024 * 1024 })).toBe(false);
+    expect(accept({ syncType, initialHistBootstrapInlinePayload: Buffer.alloc(256 * 1024 + 1) })).toBe(false);
+  }
+  for (const syncType of [1, 2, 4, 5, 7]) expect(accept({ syncType })).toBe(false);
+  expect(accept({})).toBe(false);
+  await worker.stop(false);
+  const org = await session();
+  expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 3 })).toBe(false);
+  expect(org.lib.config()?.shouldSyncHistoryMessage({ syncType: 6 })).toBe(false);
+  await org.worker.stop(false);
+});
+
+it("transport allows the history download path on the reviewed media host only in personal mode", async () => {
+  const { allowData } = await import("./transport");
+  const history =
+    "https://mmg.whatsapp.net/v/t62.7114-24/12345_67890_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
+  expect(allowData(history, true)).toBe(true);
+  expect(allowData(history)).toBe(false);
+  expect(allowData("https://mmg.whatsapp.net/mms/md-app-state/x.enc", true)).toBe(true);
+  for (const url of [
+    "https://media-mad1-1.cdn.whatsapp.net/v/t62.7114-24/12345_67890_n.enc",
+    "https://mmg.whatsapp.net/v/t62.7118-24/12345_67890_n.enc",
+    "https://mmg.whatsapp.net/v/t62.7114-24/../x.enc",
+    "https://mmg.whatsapp.net/v/t62.7114-24/%2e%2e/x.enc",
+    "http://mmg.whatsapp.net/v/t62.7114-24/x.enc",
+    "https://mmg.whatsapp.net:8443/v/t62.7114-24/x.enc",
+    "https://mmg.whatsapp.net/mms/image/x.enc",
+  ])
+    expect(allowData(url, true)).toBe(false);
+});
+
+it("personal history waits for the verified identity, then forwards names, allowed recent messages and counts", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA]);
+  const { historySet } = await import("./testing");
+  lib.ev.emit("lid-mapping.update", { lid: "90001@lid", pn: PB });
+  lib.ev.emit("messaging-history.set", historySet([PA, PB, PG], 40));
+  await worker.flush();
+  expect(frames).toEqual([]);
+  open();
+  await worker.flush();
+  const kinds = frames.map((f) => f.kind);
+  expect(kinds.slice(0, 2)).toEqual(["identity", "chats"]);
+  expect(kinds).toContain("history_done");
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.length).toBeGreaterThan(0);
+  expect(personal.every((m) => m.chat === PA && m.source === "history")).toBe(true);
+  expect(kinds).not.toContain("mapping");
+  expect(kinds).not.toContain("direct");
+  await worker.stop(false);
+});
+
+it("personal live traffic goes through the filter: own and group messages in scope, nothing else, no direct frames", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA, PG]);
+  const { personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [
+      personalRow(PA, { text: "Mío", fromMe: true }),
+      personalRow(PG, { text: "Grupo", participant: "90001@lid" }),
+      personalRow(PB, { text: "Fuera" }),
+    ],
+  });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.fromMe, m.text])).toEqual([
+    [PA, true, "Mío"],
+    [PG, false, "Grupo"],
+  ]);
+  expect(frames.map((f) => f.kind)).not.toContain("direct");
+  expect(JSON.stringify(frames)).not.toContain("Fuera");
+  worker.setScope({ mode: "chosen", chats: [PB], since: Date.now() - DAY });
+  lib.ev.emit("messages.upsert", {
+    type: "notify",
+    messages: [personalRow(PA, { text: "Ya no" }), personalRow(PB, { text: "Ahora sí" })],
+  });
+  await worker.flush();
+  const later = frames.flatMap((f) => (f.kind === "personal" ? f.items : [])).slice(2);
+  expect(later.map((m) => m.text)).toEqual(["Ahora sí"]);
+  await worker.stop(false);
+});

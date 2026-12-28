@@ -1,0 +1,281 @@
+import {
+  type MessagingFrame,
+  MessagingJid,
+  PersonalChat,
+  PersonalJid,
+  PersonalScope,
+  PersonalText,
+} from "@ocw/contracts";
+import { fields } from "./incoming";
+
+// Phase 34 (D-01, D-02): a member's own linked WhatsApp. The org inbox drops the member's own messages and groups;
+// personal mode keeps both, but only for chats in the member's scope and newer than its window. Everything else is
+// dropped here, in memory, before any frame leaves the worker. Chat names are the one exception: the picker needs them
+// in every mode, so they leave without any message text.
+
+/** HistorySyncType values of the pinned 7.1.0 protobuf: INITIAL_BOOTSTRAP, RECENT and ON_DEMAND. */
+export const PERSONAL_SYNC_TYPES: readonly number[] = [0, 3, 6];
+export const ON_DEMAND = 6;
+const FRAME = 100,
+  PER_CHAT = 500,
+  PER_SET = 10_000,
+  CHATS = 5_000,
+  ANCHORS = 10_000;
+export type Anchor = { remoteJid: string; id: string; fromMe: boolean; at: number };
+type Source = PersonalText["source"];
+type Item = PersonalText;
+export type HistoryResult = { chats: PersonalChat[]; items: Item[]; syncType: number };
+
+function personalJid(value: unknown) {
+  return typeof value === "string" ? PersonalJid.safeParse(value.replace(/:\d+@/, "@")).data : undefined;
+}
+function contactJid(value: unknown) {
+  return typeof value === "string" ? MessagingJid.safeParse(value.replace(/:\d+@/, "@")).data : undefined;
+}
+function seconds(value: unknown) {
+  if (
+    typeof value !== "number" &&
+    typeof value !== "string" &&
+    typeof value !== "bigint" &&
+    !Object.hasOwn(fields(value), "low")
+  )
+    return 0;
+  const s = String(value);
+  return /^[1-9]\d{8,11}$/.test(s) ? Number(s) * 1000 : 0;
+}
+/** Clip by code points and drop NUL and other C0 controls except tab and newline. */
+function clip(value: unknown, max: number) {
+  if (typeof value !== "string") return undefined;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
+  const clean = value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").toWellFormed();
+  let out = "";
+  for (const ch of clean) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out;
+}
+type Content = { kind: Item["kind"]; text: string };
+function unwrap(message: unknown) {
+  let body = fields(message);
+  for (let i = 0; i < 4; i++) {
+    const next =
+      body.ephemeralMessage ??
+      body.documentWithCaptionMessage ??
+      body.deviceSentMessage ??
+      body.editedMessage;
+    if (!next) break;
+    body = fields(fields(next).message);
+  }
+  return body;
+}
+function content(message: unknown): Content | undefined {
+  const body = unwrap(message);
+  // View-once media stays on the phone by design: never forward even its caption.
+  if (body.viewOnceMessage || body.viewOnceMessageV2 || body.viewOnceMessageV2Extension) return;
+  const text = (value: unknown) => clip(value, 4096) ?? "";
+  if (typeof body.conversation === "string") return { kind: "text", text: text(body.conversation) };
+  const ext = fields(body.extendedTextMessage);
+  // Only the member's or sender's own text: never the nested quote or a link preview.
+  if (typeof ext.text === "string") return { kind: "text", text: text(ext.text) };
+  if (body.imageMessage) return { kind: "photo", text: text(fields(body.imageMessage).caption) };
+  if (body.videoMessage) return { kind: "video", text: text(fields(body.videoMessage).caption) };
+  if (body.documentMessage) return { kind: "file", text: text(fields(body.documentMessage).caption) };
+}
+
+export class PersonalFilter {
+  #scope: PersonalScope;
+  #chats: ReadonlySet<string>;
+  /** In memory only: the newest key and timestamp per chat, the anchor for an on-demand history request. */
+  readonly anchors = new Map<string, Anchor>();
+  #fresh = new Map<string, PersonalChat>();
+  constructor(scope: PersonalScope) {
+    this.#scope = PersonalScope.parse(scope);
+    this.#chats = new Set(this.#scope.chats);
+  }
+  get scope() {
+    return this.#scope;
+  }
+  setScope(scope: PersonalScope) {
+    this.#scope = PersonalScope.parse(scope);
+    this.#chats = new Set(this.#scope.chats);
+  }
+  /** The id under which the scope allows this chat (the chat itself or its other id), else undefined. */
+  allowed(chat: string, alias?: string) {
+    if (this.#scope.mode === "none") return;
+    if (this.#scope.mode === "all") return chat;
+    if (this.#chats.has(chat)) return chat;
+    if (alias && this.#chats.has(alias)) return alias;
+  }
+  accept(item: Item) {
+    return this.allowed(item.chat) === item.chat && item.at >= this.#scope.since;
+  }
+  #anchor(remoteJid: string, alias: string | undefined, a: Anchor) {
+    for (const chat of alias ? [remoteJid, alias] : [remoteJid]) {
+      const known = this.anchors.get(chat);
+      if (known && known.at >= a.at) continue;
+      if (!known && this.anchors.size >= ANCHORS) continue;
+      this.anchors.set(chat, a);
+    }
+  }
+  /**
+   * One decoded message as a personal item, before the scope check. Edits and deletes take `fromMe` and the author
+   * from the event's own envelope, never from the embedded target key. A group sender is reported by its lid when the
+   * pn/lid mapping is known, with the phone id as its alias.
+   */
+  toItem(row: unknown, source: Source, aliases: ReadonlyMap<string, string>): Item | undefined {
+    const m = fields(row),
+      key = fields(m.key);
+    const remote = personalJid(key.remoteJid);
+    if (
+      !remote ||
+      typeof key.id !== "string" ||
+      typeof key.fromMe !== "boolean" ||
+      key.isViewOnce ||
+      key.isBot ||
+      m.isBot ||
+      m.botMessageInvokerJid ||
+      m.broadcast ||
+      m.isStatus ||
+      m.isNewsletter ||
+      m.messageStubType != null
+    )
+      return;
+    const at = seconds(m.messageTimestamp);
+    if (!at) return;
+    const group = remote.endsWith("@g.us");
+    const chatAlias = group ? undefined : contactJid(key.remoteJidAlt ?? aliases.get(remote));
+    const fromMe = key.fromMe;
+    let author: Pick<Item, "participant" | "participantAlias"> = {};
+    if (group && !fromMe) {
+      const raw = contactJid(key.participant ?? m.participant);
+      if (!raw) return;
+      const alt = contactJid(key.participantAlt ?? aliases.get(raw));
+      const paired = alt && alt.endsWith("@lid") !== raw.endsWith("@lid") ? alt : undefined;
+      author = paired
+        ? raw.endsWith("@lid")
+          ? { participant: raw, participantAlias: paired }
+          : { participant: paired, participantAlias: raw }
+        : { participant: raw };
+    }
+    const chat = this.allowed(remote, chatAlias) ?? remote;
+    const base = { chat, fromMe, at, source, ...author };
+    const name = fromMe ? undefined : clip(m.pushName, 80)?.trim();
+    const sender = name ? { senderName: name } : {};
+    const protocol = fields(unwrap(m.message).protocolMessage);
+    let item: unknown;
+    if (Object.keys(protocol).length) {
+      const target = fields(protocol.key).id;
+      if (protocol.type === 0) item = { ...base, op: "revoke", id: target, kind: "text", text: "" };
+      else if (protocol.type === 14) {
+        const edited = content(protocol.editedMessage);
+        if (!edited) return;
+        item = { ...base, op: "edit", id: target, ...edited };
+      } else return;
+    } else {
+      // Any plain message (allowed or not) moves its chat's anchor; protocol events never do. A chat first seen
+      // live is announced by name for the picker (a group's subject is unknown here).
+      if (source !== "history" && !this.anchors.has(remote) && this.#fresh.size < FRAME) {
+        const chat = PersonalChat.safeParse({
+          jid: remote,
+          group,
+          name: group ? null : name || null,
+          lastAt: at,
+        });
+        if (chat.data) this.#fresh.set(remote, chat.data);
+      }
+      this.#anchor(remote, chatAlias, { remoteJid: remote, id: key.id, fromMe, at });
+      const added = content(m.message);
+      if (!added || (added.kind === "text" && !added.text.trim())) return;
+      item = { ...base, ...sender, op: "add", id: key.id, ...added };
+    }
+    return PersonalText.safeParse(item).data;
+  }
+  /** Chats first seen in live traffic since the last call: names only. */
+  takeFresh() {
+    const out = [...this.#fresh.values()];
+    this.#fresh.clear();
+    return out;
+  }
+  /** A `messages.upsert` batch: the items of allowed chats inside the window. */
+  observe(value: unknown, drained: boolean, aliases: ReadonlyMap<string, string>) {
+    const batch = fields(value);
+    if (!Array.isArray(batch.messages) || !(batch.type === "notify" || batch.type === "append")) return [];
+    const source: Source =
+      batch.type === "append" || !drained || batch.requestId != null ? "offline" : "live";
+    const out: Item[] = [];
+    for (const row of batch.messages) {
+      const item = this.toItem(row, source, aliases);
+      if (item && this.accept(item)) out.push(item);
+    }
+    return out;
+  }
+  /** Names, group flag and last activity of every chat in a history set: never message text. */
+  summariseChats(value: unknown): PersonalChat[] {
+    const set = fields(value);
+    const names = new Map<string, string>();
+    for (const c of Array.isArray(set.contacts) ? set.contacts : []) {
+      const id = personalJid(fields(c).id);
+      const name = clip(fields(c).name ?? fields(c).notify, 100)?.trim();
+      if (id && name) names.set(id, name);
+    }
+    const out = new Map<string, PersonalChat>();
+    for (const c of Array.isArray(set.chats) ? set.chats : []) {
+      const row = fields(c);
+      const jid = personalJid(row.id);
+      if (!jid || out.has(jid) || out.size >= CHATS) continue;
+      const name = clip(row.name ?? row.displayName, 100)?.trim() || names.get(jid) || null;
+      const lastAt = seconds(row.conversationTimestamp) || seconds(row.lastMessageRecvTimestamp) || null;
+      const chat = PersonalChat.safeParse({ jid, group: jid.endsWith("@g.us"), name, lastAt }).data;
+      if (chat) out.set(jid, chat);
+    }
+    return [...out.values()];
+  }
+  /**
+   * A `messaging-history.set`: the chat names, and only the messages of allowed chats inside the window (newest
+   * first, at most 500 per chat and 10,000 per set). Every message still moves its chat's anchor.
+   */
+  history(value: unknown, aliases: ReadonlyMap<string, string>): HistoryResult | undefined {
+    const set = fields(value);
+    const syncType = set.syncType === undefined ? 0 : Number(set.syncType);
+    if (!PERSONAL_SYNC_TYPES.includes(syncType)) return;
+    const chats = this.summariseChats(set);
+    const items: Item[] = [];
+    for (const row of Array.isArray(set.messages) ? set.messages : []) {
+      const item = this.toItem(row, "history", aliases);
+      if (item && item.op === "add" && this.accept(item)) items.push(item);
+    }
+    items.sort((a, b) => b.at - a.at);
+    const per = new Map<string, number>();
+    const kept = items.filter((m) => {
+      const n = (per.get(m.chat) ?? 0) + 1;
+      per.set(m.chat, n);
+      return n <= PER_CHAT;
+    });
+    return { chats, items: kept.slice(0, PER_SET), syncType };
+  }
+}
+
+function chunks<T>(items: readonly T[]) {
+  const out: { items: T[]; more?: true }[] = [];
+  for (let i = 0; i < items.length; i += FRAME)
+    out.push({
+      items: items.slice(i, i + FRAME),
+      ...(i + FRAME < items.length ? { more: true as const } : {}),
+    });
+  return out;
+}
+export function personalFrames(items: readonly Item[]) {
+  return chunks(items).map((c) => ({ kind: "personal" as const, ...c }));
+}
+export function chatFrames(chats: readonly PersonalChat[]) {
+  return chunks(chats).map((c) => ({ kind: "chats" as const, ...c }));
+}
+/** Names first, then the allowed messages, then the counts. */
+export function historyFrames(r: HistoryResult): MessagingFrame[] {
+  return [
+    ...chatFrames(r.chats),
+    ...personalFrames(r.items),
+    { kind: "history_done", chats: r.chats.length, messages: r.items.length },
+  ];
+}
