@@ -134,6 +134,15 @@ export const PersonalScopeRequest = MessagingVersion.extend({
   dryRun: z.boolean().optional(),
 });
 export type PersonalScopeRequest = z.infer<typeof PersonalScopeRequest>;
+/**
+ * The scope answer: how many chats no longer allowed hold stored messages (a dry run answers only that and changes
+ * nothing); a save adds the member's status after the change.
+ */
+export const PersonalScopeAnswer = z.strictObject({
+  removedWithMessages: z.int().nonnegative(),
+  status: PersonalWhatsAppStatus.optional(),
+});
+export type PersonalScopeAnswer = z.infer<typeof PersonalScopeAnswer>;
 
 /** `GET /me/whatsapp/chats?q=&filter=&cursor=`. */
 export const PersonalChatsQuery = z.strictObject({

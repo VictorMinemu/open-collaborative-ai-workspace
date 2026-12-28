@@ -225,6 +225,41 @@ export async function updateWhatsAppCard(
   return true;
 }
 
+/**
+ * Phase 34-15: moves every whatsapp card of `ownerId` that is in one of `from` (default: still open) to `state`, in
+ * the caller's transaction (the owner's own: RLS shows only conversations they read, and the header names the owner).
+ * The scope save calls it once the member chose their chats. Returns how many moved.
+ */
+export async function moveOwnerWhatsAppCards(
+  tx: Tx,
+  core: Core,
+  ownerId: string,
+  state: WhatsAppCardState,
+  from: ReadonlySet<WhatsAppCardState> = OPEN,
+): Promise<number> {
+  const rows = await tx
+    .select({ messageId: messageCards.messageId, fields: messageCards.fields })
+    .from(messageCards)
+    .innerJoin(messages, eq(messages.id, messageCards.messageId))
+    .where(
+      and(
+        eq(messageCards.kind, "whatsapp"),
+        eq(messageCards.platformOwned, true),
+        // Open states are pending or running cards (STATUS above): the decided ones are never scanned.
+        inArray(messageCards.status, ["pending", "running"]),
+        isNull(messages.deletedAt),
+      ),
+    )
+    .limit(50);
+  let moved = 0;
+  for (const r of rows) {
+    const h = whatsappCardHeader(r.fields);
+    if (!h || h.ownerId !== ownerId || !from.has(h.state) || h.state === state) continue;
+    if (await updateWhatsAppCard(tx, core, { messageId: r.messageId, state })) moved++;
+  }
+  return moved;
+}
+
 /** The views for `viewerId`: only the card's owner gets one; their suggested chats ride only in `choosing`. */
 async function viewsOf(tx: Tx, messageIds: string[], viewerId: string) {
   const out = new Map<string, WhatsAppCardView>();
