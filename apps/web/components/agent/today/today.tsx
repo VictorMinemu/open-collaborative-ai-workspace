@@ -541,6 +541,30 @@ function Desk({
       <div ref={end} />
     </div>
   );
+  const notes = (
+    <>
+      {hint && !lines.length && (
+        <p
+          className={cn(
+            "text-sm text-muted-foreground leading-relaxed",
+            noAgent && !embedded ? "max-w-prose" : "mx-auto max-w-3xl px-5",
+          )}
+          role="status"
+        >
+          {hint}
+        </p>
+      )}
+      {constraint && (
+        <p
+          role="status"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200"
+        >
+          <strong className="block">{say("Comprueba las fechas", "Check the dates")}</strong>
+          {constraint}
+        </p>
+      )}
+    </>
+  );
   const panelContent = (
     <>
       <div
@@ -555,20 +579,8 @@ function Desk({
         data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
       >
         {showBriefLink}
-        {hint && !lines.length && (
-          <p className="mx-auto max-w-3xl px-5 text-sm text-muted-foreground leading-relaxed" role="status">
-            {hint}
-          </p>
-        )}
-        {constraint && (
-          <p
-            role="status"
-            className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200"
-          >
-            <strong className="block">{say("Comprueba las fechas", "Check the dates")}</strong>
-            {constraint}
-          </p>
-        )}
+        {/* WR-06: with no agent the hint and the date constraint sit on the hero panel, never on the fog (O1). */}
+        {!(!embedded && noAgent) && notes}
         {!embedded && noAgent ? (
           <OnboardingPanel
             say={say}
@@ -579,6 +591,7 @@ function Desk({
             onLater={later}
             compactRef={compactLink}
           >
+            {notes}
             <div className="min-w-0 space-y-3 empty:hidden">{blocks}</div>
             {log}
           </OnboardingPanel>

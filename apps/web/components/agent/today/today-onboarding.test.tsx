@@ -1,9 +1,10 @@
-import type { MeResponse } from "@ocw/contracts";
+import type { CoordinationCase, MeResponse } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoAgent } from "@/components/agent/onboarding/onboarding-hero";
 import { heroLaterKey } from "@/components/agent/onboarding/onboarding-hero";
+import { permissionKeys } from "@/lib/permissions";
 import { queryKeys } from "@/lib/queries";
 import { Today } from "./today";
 
@@ -64,12 +65,37 @@ function seeded() {
   return qc;
 }
 
-const render = (props: Parameters<typeof Today>[0]) =>
+const render = (props: Parameters<typeof Today>[0], qc = seeded()) =>
   renderToStaticMarkup(
-    <QueryClientProvider client={seeded()}>
+    <QueryClientProvider client={qc}>
       <Today {...props} />
     </QueryClientProvider>,
   );
+
+/** A member who reads Today's inbox, with one open team request whose dates clash (Today's date constraint). */
+function withClashingRequest() {
+  const qc = seeded();
+  qc.setQueryData(permissionKeys.mine, { permissions: ["member.read", "channel.read"] });
+  const now = new Date().toISOString();
+  const request: CoordinationCase = {
+    id: "case-1",
+    senderId: "user-2",
+    recipientId: USER,
+    subject: "La entrega es el viernes y el montaje del jueves",
+    kind: "request",
+    state: "requested",
+    version: 1,
+    events: [],
+    createdAt: now,
+    updatedAt: now,
+    dueAt: null,
+  } as unknown as CoordinationCase;
+  qc.setQueryData(["coordination", `${ORG}/${USER}`], {
+    pages: [{ cases: [request], more: false }],
+    pageParams: [0],
+  });
+  return qc;
+}
 
 const noAgent = (over: Partial<NoAgent> = {}): NoAgent => ({
   case: "create",
@@ -134,6 +160,22 @@ describe("Today with no personal agent", () => {
     expect(tagOf(html, "onboarding-hero")).toContain('data-case="cap"');
     expect(html).toContain("Your organization has reached its limit of personal agents.");
     expect(html).not.toContain('data-testid="onboarding-start"');
+  });
+
+  it("WR-06: the date constraint sits on the panel surface, never directly on the fog", () => {
+    const html = render({ noAgent: noAgent() }, withClashingRequest());
+    const constraint = Math.max(html.indexOf("Check the dates"), html.indexOf("Comprueba las fechas"));
+    expect(constraint, "the constraint renders").toBeGreaterThan(-1);
+    expect(constraint).toBeGreaterThan(html.indexOf('data-testid="onboarding-panel"'));
+    expect(constraint).toBeLessThan(html.indexOf("sticky bottom-0"));
+    // With an agent it stays where it was, above the greeting.
+    const withAgent = render(
+      { agent: { id: "agent-1", name: "Nova", avatarUrl: null, status: "ready" } },
+      withClashingRequest(),
+    );
+    const at = Math.max(withAgent.indexOf("Check the dates"), withAgent.indexOf("Comprueba las fechas"));
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(withAgent.indexOf("Hello, Ana"));
   });
 
   it("renders the compact form after a recent 'Not now' for this organization and person", () => {
