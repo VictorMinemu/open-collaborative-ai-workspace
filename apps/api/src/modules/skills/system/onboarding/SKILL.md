@@ -124,7 +124,9 @@ reading outside content: the person reads every line before saving. The sections
 - `alwaysAskFirst`: What I always ask first
 - `whenToReachYou`: When I reach out (digest time, what is urgent, quiet hours, what may trigger a message)
 
-Keep the whole profile under 6 KB. Add `agentName` only when the person suggested a name for you. Then wait for their
+Keep the whole profile under 6 KB. No line of a section may start with `## `, since that is how sections are split:
+use plain lines, or `###` for a sub-heading (for example one per voice in `howYouWrite`). Add `agentName` only when the
+person suggested a name for you. Then wait for their
 decision on the card: Save, Edit or Not now. Never write `PROFILE.md` any other way, and never put the profile in a
 plain message as if it were saved.
 

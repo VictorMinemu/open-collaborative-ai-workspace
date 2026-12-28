@@ -711,6 +711,12 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     }
   });
 
+  it("33 WR-08: the profile section says a section's text has no line starting with ## (use ### or plain lines)", async () => {
+    const profile = section(await text("onboarding/SKILL.md"), "The profile");
+    expect(profile).toContain("No line of a section may start with `## `");
+    expect(profile).toContain("`###`");
+  });
+
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {
     const about = await text("about-ocw/SKILL.md");
     const skills = section(about, "Skills");

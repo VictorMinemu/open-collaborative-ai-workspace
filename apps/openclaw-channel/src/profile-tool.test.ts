@@ -189,6 +189,25 @@ describe("ocw_profile_propose: a thin, closed caller of /profile/propose", () =>
     expect(calls).toEqual([]);
   });
 
+  it("WR-08: a section with a level-two heading line is refused with its own plain sentence; nothing is sent", async () => {
+    const { calls, begin, tool } = recording();
+    begin();
+    for (const howYouWrite of [
+      "## Work mail\nShort and direct.",
+      "Team chat: emoji.\n  ## Clients\nFormal.",
+    ]) {
+      const r = await tool().execute("call_1", { sections: { whoYouAre: "Ana.", howYouWrite } });
+      expect(text(r)).toBe(PROFILE_TOOL_SENTENCES.heading_line);
+      expect(r.details).toEqual({ ok: false, code: "heading_line" });
+    }
+    expect(PROFILE_TOOL_SENTENCES.heading_line).toBe(
+      'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
+    );
+    expect(calls).toEqual([]);
+    const sections = tool().parameters.properties.sections as { description?: string } | undefined;
+    expect(String(sections?.description)).toContain('No line may start with "## "');
+  });
+
   it("bad sections and a bad name are refused locally (bad_sections, bad_name); nothing is sent", async () => {
     const { calls, begin, tool } = recording();
     begin();

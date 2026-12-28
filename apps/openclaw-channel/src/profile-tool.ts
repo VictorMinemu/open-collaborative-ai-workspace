@@ -74,6 +74,9 @@ export const PROFILE_TOOL_SENTENCES = {
   extra_keys: "That tool only takes agentName and sections. The profile always goes to your owner.",
   bad_sections: `sections must hold at least one of ${SECTION_KEYS.join(", ")}, each 1 to ${PROFILE_SECTION_MAX} characters, ${MEMORY_LIMITS.profileBytes / 1024} KB in all, and nothing else.`,
   bad_name: `agentName must be a name of 1 to ${PROFILE_AGENT_NAME_MAX} characters, or left out.`,
+  /** WR-08: the contracts refuse a level-two heading line inside a section (`ProfileSectionText`, "heading line"). */
+  heading_line:
+    'Section text can\'t contain a line starting with "## ". Use plain lines, or "###" for a sub-heading, and propose again.',
 } as const;
 
 /** The only keys the tool takes (the turn's event is added by the tool). */
@@ -99,7 +102,12 @@ export function profileOf(
     ...(p.agentName !== undefined ? { agentName: p.agentName } : {}),
     sections: p.sections,
   });
-  if (!body.success) return { error: PROFILE_TOOL_SENTENCES.bad_sections, code: "bad_sections" };
+  if (!body.success) {
+    // Only a heading line is wrong: say so plainly, so the model fixes that instead of resending the same text.
+    const headingOnly = body.error.issues.every((i) => i.code === "custom" && i.message === "heading line");
+    if (headingOnly) return { error: PROFILE_TOOL_SENTENCES.heading_line, code: "heading_line" };
+    return { error: PROFILE_TOOL_SENTENCES.bad_sections, code: "bad_sections" };
+  }
   return { body: body.data };
 }
 
@@ -161,7 +169,7 @@ const PARAMETERS = {
       additionalProperties: false,
       minProperties: 1,
       description:
-        "What you understood about your owner, in their words where you can. Leave out what you don't know.",
+        'What you understood about your owner, in their words where you can. Leave out what you don\'t know. No line may start with "## ": use plain lines, or "###" for a sub-heading.',
       properties: Object.fromEntries(
         PROFILE_SECTIONS.map(({ key, heading }) => [
           key,
