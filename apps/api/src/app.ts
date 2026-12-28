@@ -827,7 +827,8 @@ export async function buildApp(
     storage: artifactModule.storage,
   });
   core.growthGuard = growth.guard;
-  const messaging = createMessagingModule(core, opts.messagingWorker);
+  // Phase 34-16: the `whatsapp.send` approval (a member's own WhatsApp sends only through it).
+  const messaging = createMessagingModule(core, opts.messagingWorker, { approvals: approvals.service });
   const dictation = createDictationModule(core, { gateway: modelGateway });
   const modules: ApiModule[] = [
     createIdentityModule({

@@ -279,6 +279,8 @@ export const JOB_QUEUES = {
   }),
   // Phase 34: the minute purge of personal WhatsApp text past its retention and the follow-up sync sweep.
   "messaging.personal.tick": Empty,
+  // Phase 34-16: one approved personal draft, sent at most once (the owner's ids and the draft id; never the text).
+  "messaging.personal.send": z.strictObject({ organizationId: Id, userId: Id, draftId: Id }),
   "personal_export.build": z.strictObject({ organizationId: Id, exportId: Id, generationId: Id }),
   "personal_export.sweep": Empty,
   "file_share.index": z.strictObject({
@@ -337,6 +339,8 @@ const QUEUE_RETRY: Partial<
   "bot_task.continue": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
   // Phase 34: a personal sync window beyond the running-worker cap waits (about 10 s, 20 s, 40 s ... up to ~10 min).
   "messaging.personal.sync": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
+  // Phase 34-16: one attempt only. A retry finds the draft past `queued` and sends nothing (never resent, ADR-0070).
+  "messaging.personal.send": { retryLimit: 0, retryDelay: 0, retryBackoff: false },
 };
 export type JobData<Q extends QueueName> = z.infer<(typeof JOB_QUEUES)[Q]>;
 

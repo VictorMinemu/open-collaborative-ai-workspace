@@ -96,10 +96,14 @@ async function draftRow(eventId: string, text?: string) {
   return rows[0] as Record<string, unknown> & { id: string; body: string | null; state: string };
 }
 async function draftById(id: string) {
-  return (await s.su.query("select * from app.messaging_personal_drafts where id = $1", [id])).rows[0] as Record<
-    string,
-    unknown
-  > & { id: string; body: string | null; state: string; edited: boolean; digest: string };
+  return (await s.su.query("select * from app.messaging_personal_drafts where id = $1", [id]))
+    .rows[0] as Record<string, unknown> & {
+    id: string;
+    body: string | null;
+    state: string;
+    edited: boolean;
+    digest: string;
+  };
 }
 async function approvalOf(draftId: string) {
   const { rows } = await s.su.query(
@@ -116,6 +120,7 @@ async function approvalOf(draftId: string) {
     result_code: string | null;
   };
 }
+const codeOf = (res: Res) => (res.body?.error as { code?: string } | undefined)?.code;
 const decide = (
   id: string,
   actionHash: string,
@@ -214,7 +219,7 @@ describe("the whatsapp.send approval", () => {
     }
     // The audit trail names ids and counts only.
     const audit = await s.su.query(
-      "select action, metadata from app.audit_events where resource_id = any($1::uuid[]) or metadata->>'approvalId' = $2",
+      "select action, metadata from app.audit_events where resource_id = any($1::text[]) or metadata->>'approvalId' = $2",
       [[event.eventId, approval.id], approval.id],
     );
     expect(JSON.stringify(audit.rows)).not.toMatch(/canary-send|Equipo|120363|34600/);
@@ -291,13 +296,16 @@ describe("the whatsapp.send approval", () => {
     ]);
     const tampered = await decide(changed.approval.id, changed.approval.action_hash);
     expect(tampered.status).toBe(409);
-    expect(tampered.body?.code).toBe("approval_action_changed");
+    expect(codeOf(tampered)).toBe("approval_action_changed");
     expect((await draftById(changed.draft.id)).state).toBe("pending");
 
     const { draft, approval } = await proposed("canary-before edit");
     const url = `/api/v1/me/whatsapp/drafts/${draft.id}`;
     // A stale digest is refused and changes nothing.
-    const stale = await s.sam.request("PATCH", url, { body: "canary-after edit", expectedDigest: "0".repeat(64) });
+    const stale = await s.sam.request("PATCH", url, {
+      body: "canary-after edit",
+      expectedDigest: "0".repeat(64),
+    });
     expect(stale.status).toBe(409);
     // Another member cannot even see the draft.
     const other = await s.alex.request("PATCH", url, {
@@ -320,10 +328,15 @@ describe("the whatsapp.send approval", () => {
       edited: true,
       state: "pending",
     });
-    expect(await draftById(draft.id)).toMatchObject({ body: "canary-after edit", edited: true, state: "pending" });
+    expect(await draftById(draft.id)).toMatchObject({
+      body: "canary-after edit",
+      edited: true,
+      state: "pending",
+    });
     // The old request closed as changed (its card too), and points at the new one.
-    const old = (await s.su.query("select status, result_code from app.approval_requests where id = $1", [approval.id]))
-      .rows[0];
+    const old = (
+      await s.su.query("select status, result_code from app.approval_requests where id = $1", [approval.id])
+    ).rows[0];
     expect(old).toEqual({ status: "failed", result_code: "draft_changed" });
     expect((await sendView(approval.id)).replacedBy).toBe(next.id);
     expect(next.card_message_id).toBeTruthy();
@@ -331,7 +344,7 @@ describe("the whatsapp.send approval", () => {
     // The old hash no longer approves anything; the new one does.
     const oldHash = await decide(next.id, approval.action_hash);
     expect(oldHash.status).toBe(409);
-    expect(oldHash.body?.code).toBe("approval_action_changed");
+    expect(codeOf(oldHash)).toBe("approval_action_changed");
     expect((await decide(approval.id, approval.action_hash)).status).toBe(409);
     expect((await decide(next.id, next.action_hash)).status).toBe(200);
     expect((await draftById(draft.id)).state).toBe("queued");
@@ -344,9 +357,10 @@ describe("the whatsapp.send approval", () => {
     expect((await sendView(discarded.approval.id)).view).toMatchObject({ state: "discarded", body: null });
 
     const expiring = await proposed("canary-expire me");
-    await s.su.query("update app.approval_requests set expires_at = now() - interval '1 minute' where id = $1", [
-      expiring.approval.id,
-    ]);
+    await s.su.query(
+      "update app.approval_requests set expires_at = now() - interval '1 minute' where id = $1",
+      [expiring.approval.id],
+    );
     await s.su.query(
       "update app.messaging_personal_drafts set created_at = now() - interval '61 minutes' where id = $1",
       [expiring.draft.id],
@@ -357,7 +371,7 @@ describe("the whatsapp.send approval", () => {
     expect((await sendView(expiring.approval.id)).view).toMatchObject({ state: "expired", body: null });
     const late = await decide(expiring.approval.id, expiring.approval.action_hash);
     expect(late.status).toBe(409);
-    expect(late.body?.code).toBe("approval_expired");
+    expect(codeOf(late)).toBe("approval_expired");
   });
 });
 
@@ -406,7 +420,9 @@ describe("live conditions", () => {
   });
 
   it("answers draft_only, with no card and no draft row, while sending after approval is off", async () => {
-    await s.su.query("update app.messaging_personal set allow_send = false where link_id = $1", [link.linkId]);
+    await s.su.query("update app.messaging_personal set allow_send = false where link_id = $1", [
+      link.linkId,
+    ]);
     try {
       const { event } = await s.open("Draft with sending off");
       const answer = await draftOf(event, chats.team, "canary-off");
@@ -414,7 +430,9 @@ describe("live conditions", () => {
       expect(await draftRow(event.eventId)).toBeUndefined();
       await s.done(event);
     } finally {
-      await s.su.query("update app.messaging_personal set allow_send = true where link_id = $1", [link.linkId]);
+      await s.su.query("update app.messaging_personal set allow_send = true where link_id = $1", [
+        link.linkId,
+      ]);
     }
   });
 });

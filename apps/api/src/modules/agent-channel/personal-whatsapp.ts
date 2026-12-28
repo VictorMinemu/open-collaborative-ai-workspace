@@ -36,6 +36,7 @@ import {
   readNew,
   searchMessages,
 } from "../messaging/personal-read";
+import { proposePersonalSend } from "../messaging/personal-send";
 import { loadPersonalLink, personalAccess, requestPersonalSync } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
@@ -343,6 +344,8 @@ async function read(
 }
 
 const POSTED_SENTENCE = "The WhatsApp card is in this chat for your owner to decide. Nothing was sent.";
+const SEND_CARD_SENTENCE =
+  "The draft is in a card in this chat for your owner to review. Nothing is sent unless they approve it there.";
 
 /** Whether `chatRef` is a chat of the link the agent may read now (scope `all`, or `chosen` and chosen). */
 async function allowedChat(tx: Tx, linkId: string, chatRef: string) {
@@ -434,11 +437,39 @@ async function draftCall(
   if (p.action === "reply") {
     if (!link || !(await allowedChat(tx, link.id, p.chatRef))) return refuse("chat_not_allowed");
     if (p.replyTo && !(await visibleMessageOf(tx, link.id, p.chatRef, p.replyTo))) return refuse("expired");
-    const claimed = await claim(null);
-    if (!claimed.allowed) throw unknown();
+    const admit = async () => {
+      const claimed = await claim(null);
+      if (!claimed.allowed) throw unknown();
+    };
+    const [settings] = await tx
+      .select({ allowSend: messagingPersonal.allowSend })
+      .from(messagingPersonal)
+      .where(eq(messagingPersonal.linkId, link.id));
+    // 34-16 (D-03): with "send after my approval" on, the draft becomes one private, hash-bound `whatsapp.send` card
+    // only the owner decides. Nothing is sent by this call.
+    const proposed = settings?.allowSend
+      ? await proposePersonalSend(tx, core, {
+          turn: {
+            eventId: turn.eventId,
+            agentId: turn.agentId,
+            userId: turn.userId,
+            conversationId: turn.conversationId,
+            messageId: turn.messageId,
+            tainted: turn.tainted,
+          },
+          linkId: link.id,
+          chatId: p.chatRef,
+          text: p.text,
+          admit,
+        })
+      : null;
+    if (proposed && !proposed.ok) return refuse(proposed.code);
+    if (!proposed) await admit();
     await auditDraft(tx, core, cell, turn, { action: "reply", chats: 1, chars: [...p.text].length });
-    // Plan 34-16 adds the approval card for sending after approval on, here. Until then nothing is ever posted or sent:
-    // the agent shows the draft in chat and the owner sends it themselves.
+    if (proposed)
+      return { ok: true, status: "card_posted", messageId: proposed.messageId, sentence: SEND_CARD_SENTENCE };
+    // Sending after approval off (the default): nothing is posted or sent; the agent shows the draft in chat and the
+    // owner sends it themselves.
     return { ok: true, status: "draft_only", text: p.text, sentence: WHATSAPP_SENTENCES.send_disabled };
   }
 

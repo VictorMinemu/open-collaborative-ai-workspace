@@ -6,6 +6,7 @@ import {
   MessagingAccessSchema,
 } from "@ocw/contracts";
 import { type ApiModule, type App, type Core, tenant } from "../../core";
+import type { ApprovalService } from "../approval";
 import { createPermissionService } from "../organization";
 import { access } from "./access";
 import { registerAccountRoutes } from "./accounts";
@@ -16,6 +17,7 @@ import { registerHandoff } from "./handoff";
 import { registerInboxRoutes } from "./inbox";
 import { type Connections, registerLinkLifecycle } from "./link-lifecycle";
 import { registerPersonalRoutes } from "./personal-routes";
+import { createPersonalSend, registerPersonalSend } from "./personal-send";
 import { registerPersonalSettings } from "./personal-settings";
 import { PERSONAL_SYNC_JOB } from "./personal-state";
 import { registerProfileRoutes } from "./profiles";
@@ -41,9 +43,13 @@ export { workerConnector } from "./worker-link";
 export function createMessagingModule(
   core: Core,
   testWorker?: ConnectWorker,
+  // Phase 34-16: the `whatsapp.send` kind registers here. Without it no send card is ever posted (drafts only).
+  deps: { approvals?: ApprovalService } = {},
 ): ApiModule & { service: MessagingService } {
   const perms = createPermissionService(core);
   const d = { core, perms };
+  const { approvals } = deps;
+  if (approvals) createPersonalSend(d, approvals);
   const telegram = telegramPool(core);
   const frames = new PairingFrames();
   const broker = resolveBroker(core.env, core.secretStore);
@@ -90,6 +96,7 @@ export function createMessagingModule(
       // Phase 34: the member's own WhatsApp (`/me/whatsapp`) and the organization switch.
       registerPersonalRoutes(app, d, connections);
       registerPersonalSettings(app, d, connections);
+      if (approvals) registerPersonalSend(app, d, connections, approvals);
       connectTelegram(app, d, connections);
       registerProfileRoutes(app, d);
       registerRoutingRoutes(app, d);
