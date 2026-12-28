@@ -29,6 +29,7 @@ import { actionHash } from "../approval";
 import { type Deps, userRoute } from "./access";
 import type { Lease } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
+import { PERSONAL_CHAT_LABELS } from "./personal-read";
 import { loadPersonalLink, personalAccess } from "./personal-state";
 import type { PersonalRef } from "./personal-window";
 
@@ -71,7 +72,7 @@ const COPY = {
 } as const satisfies Record<Lang, Record<string, string>>;
 
 /** Why a pending draft can no longer be sent (the web words each one; UI-SPEC §6 blocked reasons). */
-export type SendBlock = "org_off" | "disconnected" | "sending_off" | "chat";
+export type SendBlock = "org_off" | "disconnected" | "sending_off" | "chat" | "recipient_unknown";
 type DraftRow = typeof messagingPersonalDrafts.$inferSelect;
 type SendState = PersonalSendView["state"];
 
@@ -102,11 +103,26 @@ export type SendPorts = {
 const services = new WeakMap<object, ApprovalService>();
 
 const HIDDEN_CHARS = /[\p{Cc}\p{Cf}]/u;
-/** A chat name the contracts accept (no address, no long digit run, no invisible character), or null. */
-function shownName(name: string | null) {
+const NEUTRAL = new Set(Object.values(PERSONAL_CHAT_LABELS).map((l) => l.toLowerCase()));
+/**
+ * The recipient as the owner sees it: a chat name the read model would show (34-09: no address, no run of digits, no
+ * invisible character) that is not just a neutral label ("Chat", "Grupo"). Null = the owner cannot tell who receives
+ * the message, and a send is refused (`recipient_unknown`). Never a number or masked digits.
+ */
+function recipientLabel(name: string | null) {
   if (!name || HIDDEN_CHARS.test(name)) return null;
   const parsed = WhatsAppChatName.safeParse(name);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success || NEUTRAL.has(parsed.data.trim().toLowerCase())) return null;
+  return parsed.data;
+}
+
+/** The draft chat's recipient label (owner's transaction), or null. */
+async function recipientOf(tx: Tx, chatId: string) {
+  const [chat] = await tx
+    .select({ name: messagingPersonalChats.name })
+    .from(messagingPersonalChats)
+    .where(eq(messagingPersonalChats.id, chatId));
+  return recipientLabel(chat?.name ?? null);
 }
 
 /** The draft an approval names, as the owner reads it (in anyone else's transaction RLS returns nothing). */
@@ -125,14 +141,18 @@ async function languageOf(tx: Tx, agentId: string, ownerId: string): Promise<Lan
   return connectLanguage(row?.locale ?? null);
 }
 
-/** The hash tuple of a stored draft: a changed text (or an erased one) never hashes like the approved one. */
-const hashTuple = (d: DraftRow) =>
-  [d.id, d.ownerUserId, d.chatId, d.tainted, sha256Hex(d.body ?? "")] as const;
+/**
+ * The hash tuple of a stored draft: a changed text (or an erased one) never hashes like the approved one, and neither
+ * does a chat renamed after the owner reviewed it (the recipient label shown is part of the action).
+ */
+async function hashTuple(tx: Tx, d: DraftRow) {
+  return [d.id, d.ownerUserId, d.chatId, d.tainted, sha256Hex(d.body ?? ""), await recipientOf(tx, d.chatId)];
+}
 
 /**
  * Why a draft can no longer be sent, decided live in the owner's transaction: the organization switch or the grain
  * (`org_off`), a link that is not working (`disconnected`), the setting (`sending_off`), the chat's place in the scope
- * (`chat`). Null = it can be sent.
+ * (`chat`), a recipient the owner cannot identify (`recipient_unknown`). Null = it can be sent.
  */
 export async function sendBlock(d: Deps, tx: Tx, draft: DraftRow): Promise<SendBlock | null> {
   if (!(await personalAccess(d, tx, draft.ownerUserId)).ok) return "org_off";
@@ -148,6 +168,7 @@ export async function sendBlock(d: Deps, tx: Tx, draft: DraftRow): Promise<SendB
     .from(messagingPersonalChats)
     .where(and(eq(messagingPersonalChats.id, draft.chatId), eq(messagingPersonalChats.linkId, l.id)));
   if (!chat || p.scope === "none" || (p.scope === "chosen" && !chat.allowed)) return "chat";
+  if (!(await recipientOf(tx, draft.chatId))) return "recipient_unknown";
   return null;
 }
 
@@ -229,7 +250,7 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
     actionHash: approval.actionHash,
     replacedBy,
     view: {
-      chatName: shownName(chat?.name ?? null),
+      chatName: recipientLabel(chat?.name ?? null),
       group: !!chat?.group,
       body: shown ? draft.body : null,
       digest: draft.digest,
@@ -257,7 +278,7 @@ function sendKind(d: Deps): ApprovalKind {
     async hashInput(tx, row) {
       const draft = await load(tx, row);
       if (!draft) throw conflict("This draft is gone", "draft_gone");
-      return hashTuple(draft);
+      return hashTuple(tx, draft);
     },
     async canDecide(tx, userId, row) {
       if (row.requestedForUserId !== userId) return false;
@@ -278,7 +299,7 @@ function sendKind(d: Deps): ApprovalKind {
     async gone(tx, row) {
       const draft = await load(tx, row);
       if (!draft) return "draft_gone";
-      return actionHash(row.kind, hashTuple(draft)) === row.actionHash ? null : "draft_changed";
+      return actionHash(row.kind, await hashTuple(tx, draft)) === row.actionHash ? null : "draft_changed";
     },
     async view(tx, row) {
       const draft = await load(tx, row);
@@ -289,7 +310,7 @@ function sendKind(d: Deps): ApprovalKind {
             .from(messagingPersonalChats)
             .where(eq(messagingPersonalChats.id, draft.chatId))
         : [];
-      const name = shownName(chat?.name ?? null);
+      const name = recipientLabel(chat?.name ?? null);
       return {
         type: "fields",
         title: COPY[lang].summary,
