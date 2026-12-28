@@ -820,6 +820,20 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **PON-06**: ADR-0142 supersedes the relevant parts of ADR-0062 § 1 and § 2 (ADR-0062 untouched); the AGENTS.md row states 6 KiB and ten sections.
 - [ ] **PON-07**: Proof: unit, integration and Playwright specs (desktop and mobile, light and dark, 360 to 1440, reduced motion, cap, offline), review screenshots, the cached `pnpm verify` on the combined tree, and the STATUS entry.
 
+### Personal WhatsApp for Alter (PWA) — added 2026-12-28 by the owner
+
+- [ ] **PWA-01**: An organization switch "personal WhatsApp for agents" (off by default, `messaging.manage`) and a member grain `messaging.personal` decided by the resolver; members opt in, one personal link each, one active identity per number across the installation; organization messaging routes never list, read or change personal links; admins see only a count.
+- [ ] **PWA-02**: Linking by QR or by pairing code (Baileys `requestPairingCode`), first-class on phones; the number is used for that one request only and is never stored, logged, audited, cached or put in a URL (proven by a test that scans every app table, the audit, the job queue and the logs); the QR is never stored or logged; clear error states (expired, already linked, no device slot, unavailable).
+- [ ] **PWA-03**: The 07.34 worker gains a personal mode (own messages and groups kept): scope all, chosen (default) or none, filtered in the worker before anything leaves it; chat names only until the member chooses; history only for allowed chats and at most N days (default 14, max 30), fetched on demand and paced; no new egress host.
+- [ ] **PWA-04**: Personal chats, messages, cursors and drafts live in owner-only tables (PERMISSIVE tenant+owner and RESTRICTIVE owner policies, expiry enforced on read); retention 1-30 days (default 14) purged every minute; removing a chat, disconnecting and deactivating the member purge at once; isolation tests across members, admins and organizations on every table and route.
+- [ ] **PWA-05**: Personal workers run on demand in sync windows under an installation cap (`OCW_MESSAGING_PERSONAL_MAX_LIVE`, default 50), on networks created through `createBotNetwork` (ADR-0136); key receipts stay bounded (64 per link) without per-batch audit; one audit per window with counts.
+- [ ] **PWA-06**: `ocw_whatsapp_read` (chats, read, search, new) and `ocw_whatsapp_draft` (reply, propose_chats, offer_link) are offered only to the member's personal agent in the member's own turns, the follow-up runs they created and those runs' item turns; every read taints the turn, is bounded (10 per turn, 32 KiB) and is audited with ids and counts only; the plugin mirror is proven equal to the contracts; the `whatsapp` card is platform-owned.
+- [ ] **PWA-07**: Sending is off by default; with "send after my approval" on, a reply becomes one owner-only, one-use `whatsapp.send` approval bound to the hash of the exact text; at most 10 pending, 60-minute expiry, edit re-issues, discard erases; one send per approval, never resent on an unknown outcome.
+- [ ] **PWA-08**: Follow-ups are `automation.create` proposals with source `personal_whatsapp` in the member's own words, every 5-15 minutes, to the member's DM with new-chat delivery and fan-out; a database pre-check skips the model when nothing is new (run recorded `skipped` / `nothing_new`, no usage); a cursor per chat; one new agent chat per matching message through `ocw_conversation_open` with a hashed key.
+- [ ] **PWA-09**: Web surfaces in Spanish and English, 360 to 1440 px, light and dark, 44 px targets: the link card (static fog band, scope, D-06 risk box), the link flow (QR and number tabs), the chat picker (paging, suggestions, 500 cap, purge confirm), the WhatsApp page and its Agent section and Connections entries, the follow-ups list, the `whatsapp.send` card and the admin switch.
+- [ ] **PWA-10**: The onboarding skill gains step 8 (WhatsApp) only when the switch is on and the member may use it; otherwise the interview text is unchanged and never mentions WhatsApp.
+- [ ] **PWA-11**: An ADR for personal WhatsApp (ADR-0070 untouched), the AGENTS.md row and a docs/MESSAGING.md section; proof: unit, integration and Playwright specs on an isolated messaging stack (desktop and mobile), review screenshots, a bounded-growth check, the cached `pnpm verify` and the STATUS entry; live pairing on a real phone is a recorded human check.
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1409,6 +1423,17 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | PON-05 | Phase 33 | Pending | ADR-0142 |
 | PON-06 | Phase 33 | Pending | ADR-0142 |
 | PON-07 | Phase 33 | Pending | ADR-0142 |
+| PWA-01 | Phase 34 | Pending | ADR-0143 |
+| PWA-02 | Phase 34 | Pending | ADR-0143 |
+| PWA-03 | Phase 34 | Pending | ADR-0143 |
+| PWA-04 | Phase 34 | Pending | ADR-0143 |
+| PWA-05 | Phase 34 | Pending | ADR-0143 |
+| PWA-06 | Phase 34 | Pending | ADR-0143 |
+| PWA-07 | Phase 34 | Pending | ADR-0143 |
+| PWA-08 | Phase 34 | Pending | ADR-0143 |
+| PWA-09 | Phase 34 | Pending | ADR-0143 |
+| PWA-10 | Phase 34 | Pending | ADR-0143 |
+| PWA-11 | Phase 34 | Pending | ADR-0143 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |

@@ -3707,13 +3707,33 @@ Plans:
 ### Phase 34: Personal WhatsApp for Alter
 
 **Goal:** A member can link their own WhatsApp (WhatsApp Web, linked device) so their personal agent reads only the chats they allow, drafts replies, sends nothing without approval, and can open a follow-up chat when a message matches a rule they agreed (ADR needed; ADR-0070 stays the organization inbox).
-**Requirements**: TBD
+**Requirements**: PWA-01, PWA-02, PWA-03, PWA-04, PWA-05, PWA-06, PWA-07, PWA-08, PWA-09, PWA-10, PWA-11
 **Depends on:** Phase 33, 07.34 (WhatsApp worker)
-**Plans:** 0 plans
+**Plans:** 21 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 34 to break down)
+- [ ] 34-01-PLAN.md — Tracer: personal frames, migration, owner-only ingest (wave 1)
+- [ ] 34-02-PLAN.md — createBotNetwork, messaging.personal grain, whatsapp.send kind, running cap (wave 1)
+- [ ] 34-03-PLAN.md — Tool contracts, platform card kind, plugin relay and mirror (wave 1)
+- [ ] 34-04-PLAN.md — Copy, contrast, band fog, shared PairQr (wave 1)
+- [ ] 34-05-PLAN.md — ADR-0143, AGENTS row, MESSAGING.md section, docs guard (wave 1)
+- [ ] 34-06-PLAN.md — Worker personal mode, pairing code, on-demand history, personal send (wave 2)
+- [ ] 34-07-PLAN.md — Switch, member link, QR and code pairing without keeping the number, disconnect (wave 2)
+- [ ] 34-08-PLAN.md — Organization routes exclude personal links, bounded receipts (wave 2)
+- [ ] 34-09-PLAN.md — Personal read model and follow-up cursors (wave 2)
+- [ ] 34-10-PLAN.md — On-demand sync windows under the running cap (wave 3)
+- [ ] 34-11-PLAN.md — Retention purge, follow-up sync scheduling, deactivation purge (wave 3)
+- [ ] 34-12-PLAN.md — Tool offer, read and draft routes, platform card (wave 3)
+- [ ] 34-13-PLAN.md — Follow-ups through automation.create, pre-check, one chat per message (wave 3)
+- [ ] 34-14-PLAN.md — Web hooks, link flow, pairing code, chat picker (wave 3)
+- [ ] 34-15-PLAN.md — Scope, chats and settings routes (wave 4)
+- [ ] 34-16-PLAN.md — whatsapp.send approval and the send job (wave 4)
+- [ ] 34-17-PLAN.md — WhatsApp page, follow-ups list, entries (wave 4)
+- [ ] 34-18-PLAN.md — Link card, send card, labels, admin switch (wave 4)
+- [ ] 34-19-PLAN.md — Onboarding WhatsApp step when the switch is on (wave 4)
+- [ ] 34-20-PLAN.md — Browser spec and its support helpers (wave 5)
+- [ ] 34-21-PLAN.md — Local proof, flood check, cached verify, STATUS entry (wave 6)
 
 ---
 *Roadmap created: 2026-09-10*
