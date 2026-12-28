@@ -27,7 +27,7 @@ import type { PermissionService } from "../organization";
  * (`turn.onboarding.personContext`). Built server-side AS the person (the caller's transaction: RLS on, the person's own
  * lens), from an allowlist of fields of data they can read: never an email, an id (but the agent's own, inside the
  * Import page path), HR records, pay, documents or another member's private data. The result is the closed
- * `TurnPersonContext` of `@ocw/contracts` (unknown keys refused, at most 8 KiB serialised), parsed before it is
+ * `TurnPersonContext` of `@ocw/contracts` (unknown keys refused, at most 12 KiB serialised), parsed before it is
  * returned. Null unless `agentId` is a live personal agent of `userId` in the transaction's organization.
  *
  * - `units`: the person's departments and teams (name, their role), each with the names of its leads among active
@@ -38,8 +38,9 @@ import type { PermissionService } from "../organization";
  *   still connect (per-member modes when `connector.connect` allows it) or use through the organization's account.
  * - `currentProfile`: the live root `PROFILE.md` of the (agent, person) private scope, unless it holds outside content.
  *
- * Over 8 KiB serialised, entries are dropped from the end: `connectorsAvailable`, then `workZoneProjects`, then
- * `units`, then `connectorsConnected`; the profile is kept.
+ * Over 12 KiB serialised (`TURN_PERSON_CONTEXT_BYTES`, raised by Phase 33 D-03 so a full 6 KiB profile fits), entries
+ * are dropped from the end: `connectorsAvailable`, then `workZoneProjects`, then `units`, then `connectorsConnected`;
+ * the profile is kept.
  */
 
 /** Every string the context carries is cut to this many characters (names, the zone, the agent's name). */
@@ -217,7 +218,7 @@ export async function buildPersonContext(
     currentProfile: profile ? cutBytes(profile.content, MEMORY_LIMITS.profileBytes) : null,
     importPath: `/agent/${p.agentId}/import`,
   };
-  // The 8 KiB cap: drop from the end, least useful first; the profile stays.
+  // The 12 KiB cap (`TURN_PERSON_CONTEXT_BYTES`): drop from the end, least useful first; the profile stays.
   const lists = [
     context.connectorsAvailable,
     context.workZoneProjects,

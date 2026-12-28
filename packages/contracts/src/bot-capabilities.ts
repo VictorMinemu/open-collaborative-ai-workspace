@@ -597,8 +597,11 @@ const utf8Length = (s: string) => new TextEncoder().encode(s).length;
 
 /** 07.26 (D-03, D-22): UTF-8 bytes of one system skill's text a turn carries or `ocw_skill_read` returns. */
 export const TURN_SKILL_TEXT_BYTES = 32_768;
-/** 07.26 (D-04): UTF-8 bytes of the serialized `TurnPersonContext`. */
-export const TURN_PERSON_CONTEXT_BYTES = 8_192;
+/**
+ * 07.26 (D-04): UTF-8 bytes of the serialized `TurnPersonContext`. Raised from 8 KiB by Phase 33 (D-03) so a full 6 KiB
+ * profile keeps the units, projects and connectors beside it.
+ */
+export const TURN_PERSON_CONTEXT_BYTES = 12_288;
 
 /**
  * A system skill name (Agent Skills format: lowercase letters, digits and hyphens). Module-local: plan 02 owns the
@@ -948,7 +951,7 @@ export const BUILTIN_TOOLS = {
   /** Every operation is decided in the Agent Channel against an explicit desktop grant. */
   localFolder: "ocw_local_folder",
   /**
-   * 07.26 D-06: a personal agent proposes its owner's profile (seven fixed sections, at most 4 KiB) as a platform
+   * 07.26 D-06: a personal agent proposes its owner's profile (ten fixed sections, at most 6 KiB) as a platform
    * `profile` card through `POST /profile/propose`, decided by the API (personal agents, owner turns only, the
    * `memory.profile` approval the owner decides). Allowed after outside content: the person decides and sees every
    * word. Turn-scoped, self-validated in the cell, never approvable.

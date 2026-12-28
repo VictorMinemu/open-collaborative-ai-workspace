@@ -124,6 +124,7 @@ import {
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
   TURN_INVOKED_SKILL_BYTES,
+  TURN_PERSON_CONTEXT_BYTES,
   TurnContext,
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
@@ -6838,6 +6839,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       PROFILE_PROPOSE_FLAGS: unknown;
       SKILL_READ_FLAGS: unknown;
       CONNECTOR_FIND_FLAGS: unknown;
+      TURN_PERSON_CONTEXT_BYTES: number;
     },
   });
   /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
@@ -6865,6 +6867,9 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect(PROFILE_SECTION_MAX).toBe(memory.PROFILE_SECTION_MAX);
     // Phase 33 (D-03): the 6 KiB profile bound is the contracts'.
     expect(MEMORY_LIMITS.profileBytes).toBe(memory.MEMORY_LIMITS.profileBytes);
+    // Phase 33 (D-03): the interview's person_context bound (12 KiB, room for a full profile) is the contracts'.
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(caps.TURN_PERSON_CONTEXT_BYTES);
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(12_288);
     expect([...PROFILE_REFUSAL_CODES]).toEqual([...memory.PROFILE_REFUSAL_CODES]);
     expect([...ProfileRefusalCode.options]).toEqual(memory.ProfileRefusalCode.options);
     expect({ ...PROFILE_SENTENCES }).toEqual({ ...memory.PROFILE_SENTENCES });

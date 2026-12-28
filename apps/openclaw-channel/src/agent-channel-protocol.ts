@@ -525,13 +525,16 @@ export type TurnMemoryFile = z.infer<typeof TurnMemoryFile>;
 
 /** Same value as `TURN_SKILL_TEXT_BYTES` in packages/contracts/src/bot-capabilities.ts. */
 export const TURN_SKILL_TEXT_BYTES = 32_768;
-/** Same value as `TURN_PERSON_CONTEXT_BYTES` in packages/contracts/src/bot-capabilities.ts. */
-export const TURN_PERSON_CONTEXT_BYTES = 8_192;
+/**
+ * Same value as `TURN_PERSON_CONTEXT_BYTES` in packages/contracts/src/bot-capabilities.ts (07.26 D-04; raised from
+ * 8 KiB by Phase 33 D-03 so a full 6 KiB profile keeps the lists beside it).
+ */
+export const TURN_PERSON_CONTEXT_BYTES = 12_288;
 
 const TurnSkillName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 
 /**
- * What OCW already knows about the person (07.26 D-04): a closed shape, at most 8 KiB serialized. Same shape as
+ * What OCW already knows about the person (07.26 D-04): a closed shape, at most 12 KiB serialized. Same shape as
  * `TurnPersonContext` in packages/contracts/src/bot-capabilities.ts.
  */
 export const TurnPersonContext = z
