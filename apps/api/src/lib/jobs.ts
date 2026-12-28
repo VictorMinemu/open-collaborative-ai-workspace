@@ -277,6 +277,8 @@ export const JOB_QUEUES = {
     linkId: Id,
     reason: z.enum(["linked", "history", "scope", "follow_up"]),
   }),
+  // Phase 34: the minute purge of personal WhatsApp text past its retention and the follow-up sync sweep.
+  "messaging.personal.tick": Empty,
   "personal_export.build": z.strictObject({ organizationId: Id, exportId: Id, generationId: Id }),
   "personal_export.sweep": Empty,
   "file_share.index": z.strictObject({
@@ -376,6 +378,7 @@ export type TickQueue =
   | "connector_proposal.expire"
   | "advanced_connection.expire"
   | "messaging.tick"
+  | "messaging.personal.tick"
   | "connector_registry.sync";
 
 export interface JobContext {

@@ -14,7 +14,10 @@ async function seedOrg() {
   const org = randomUUID(),
     user = randomUUID();
   await s.su.query("insert into auth.organization(id,name,slug) values ($1,'Other',$2)", [org, `o-${org}`]);
-  await s.su.query("insert into auth.user(id,name,email) values ($1,'Other',$2)", [user, `${user}@example.test`]);
+  await s.su.query("insert into auth.user(id,name,email) values ($1,'Other',$2)", [
+    user,
+    `${user}@example.test`,
+  ]);
   await s.su.query(
     "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'Other','admin')",
     [org, user],
@@ -152,9 +155,10 @@ describe("the personal tick", () => {
       ])
     ).rows[0].id as string;
     const memberAgent = (
-      await s.su.query("select agent_id from app.messaging_personal_drafts where owner_user_id = $1 limit 1", [
-        s.member.userId,
-      ])
+      await s.su.query(
+        "select agent_id from app.messaging_personal_drafts where owner_user_id = $1 limit 1",
+        [s.member.userId],
+      )
     ).rows[0].agent_id as string;
     await followUp(s.org, s.member.userId, memberAgent, 90);
     // The admin's link: the same follow-up, but synced a minute ago.

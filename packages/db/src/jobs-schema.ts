@@ -111,6 +111,8 @@ export const JOB_QUEUE_NAMES = [
   "messaging.deliver",
   // Phase 34: one personal WhatsApp sync window (ids and a reason only).
   "messaging.personal.sync",
+  // Phase 34: the personal retention purge and follow-up sync sweep (no identity, no content).
+  "messaging.personal.tick",
   // ADR-0074. Discovery ticks carry no identity. Per-resource jobs carry only a stable generation.
   "personal_export.build",
   "personal_export.sweep",

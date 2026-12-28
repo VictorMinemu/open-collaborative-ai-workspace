@@ -20,6 +20,7 @@ import { acquireLease, fence, type Link, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { notifyAssignment } from "./notices";
 import { enqueueDelivery } from "./outbox";
+import { registerPersonalMaintenance } from "./personal-retention";
 import type { Thread } from "./routing";
 import { reconcile } from "./settlement";
 
@@ -214,7 +215,8 @@ export async function maintainAccount(core: Core, data: Account, c?: Connections
     await recoverOutbox(tx, d, l);
   });
 }
-export function registerMaintenance({ core }: Deps, c: Connections) {
+export function registerMaintenance(d: Deps, c: Connections) {
+  const { core } = d;
   core.jobs.schedule("messaging.tick", "* * * * *");
   core.jobs.work("messaging.tick", async () => {
     const due = await core.db.pool.query<{ organization_id: string; link_id: string }>(
@@ -230,4 +232,6 @@ export function registerMaintenance({ core }: Deps, c: Connections) {
     }
   });
   core.jobs.work("messaging.maintain", (data) => maintainAccount(core, data, c));
+  // Phase 34: personal links have their own tick (retention purge, follow-up sync windows) and deactivation purge.
+  registerPersonalMaintenance(d, c);
 }
