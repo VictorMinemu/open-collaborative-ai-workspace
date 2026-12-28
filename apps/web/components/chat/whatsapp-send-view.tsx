@@ -488,6 +488,15 @@ export function sendViewOf(detail: PersonalSendDetail): WhatsAppSendCardView {
   return { ...detail.view, draftId: detail.draftId };
 }
 
+/**
+ * How often the card re-reads its server view: only while the worker is sending (an approved request moves to Sent,
+ * Not confirmed or Refused on the worker's answer, which no realtime frame carries to this owner-only view).
+ */
+export const SEND_POLL_MS = 2000;
+export function sendPollMs(detail: PersonalSendDetail | undefined): number {
+  return detail?.view.state === "sending" ? SEND_POLL_MS : 0;
+}
+
 /** The request to show: the newer one an edit re-issued (`replacedBy`), else the current one. */
 export function followApproval(current: string, detail: PersonalSendDetail | undefined): string {
   return detail?.replacedBy ?? current;
@@ -514,13 +523,16 @@ export function WhatsAppSendCard({
   onChange?: () => void;
 }) {
   const [current, setCurrent] = useState(approvalId);
-  const q = usePersonalSend(current);
+  const [poll, setPoll] = useState(0);
+  const q = usePersonalSend(current, poll);
   const decide = useDecideApproval();
   const next = followApproval(current, q.data);
   useEffect(() => {
     if (next !== current) setCurrent(next);
   }, [next, current]);
   const detail = q.data?.approvalId === current ? q.data : undefined;
+  const every = sendPollMs(detail);
+  useEffect(() => setPoll(every), [every]);
   if (!detail) return <>{fallback}</>;
   return (
     <WhatsAppSendView

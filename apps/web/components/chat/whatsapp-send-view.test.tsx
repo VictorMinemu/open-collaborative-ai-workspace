@@ -14,6 +14,7 @@ import {
   sendDraft,
   sendLanguageOf,
   sendPillOf,
+  sendPollMs,
   sendViewOf,
   shownSendState,
   WhatsAppSendBody,
@@ -338,6 +339,21 @@ describe("34-20: the card reads the owner's server view and follows an edit (34-
     expect(followApproval(A1, detail)).toBe(A1);
     expect(followApproval(A1, { ...detail, replacedBy: A2 })).toBe(A2);
     expect(followApproval(A1, undefined)).toBe(A1);
+  });
+
+  it("re-reads the server view only while the worker is sending, so an approved card reaches Sent on its own", () => {
+    expect(sendPollMs(undefined)).toBe(0);
+    expect(sendPollMs({ ...detail, view: { ...detail.view, state: "sending" } })).toBe(2000);
+    for (const state of [
+      "pending",
+      "sent",
+      "unconfirmed",
+      "refused",
+      "discarded",
+      "expired",
+      "blocked",
+    ] as const)
+      expect(sendPollMs({ ...detail, view: { ...detail.view, state } })).toBe(0);
   });
 
   it("words every server block reason, recipient_unknown and hidden_characters included, in both languages", () => {

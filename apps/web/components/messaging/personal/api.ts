@@ -366,10 +366,11 @@ export const useSaveSettings = () =>
  * `GET /me/whatsapp/sends/:approvalId` (plan 16): the owner's live view of one send request (the card stores no name
  * or text). Private, never cached; `null` reads nothing.
  */
-export function usePersonalSend(approvalId: string | null) {
+export function usePersonalSend(approvalId: string | null, interval = 0) {
   return usePrivateQuery(
     approvalId ? `${url(PERSONAL_ROUTES.sends)}/${encodeURIComponent(approvalId)}` : null,
     PersonalSendDetail,
+    interval,
   );
 }
 
