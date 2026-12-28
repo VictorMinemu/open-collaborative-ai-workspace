@@ -144,6 +144,15 @@ export interface Core {
         targetUserId: string,
       ) => Promise<{ count: number; bytes: number; removeObjects(): Promise<void> }>)
     | undefined;
+  /**
+   * Phase 34 (D-06): deactivation deletes the member's personal WhatsApp (chats, messages, cursors, drafts, aliases),
+   * disconnects their link and clears its credentials in the deactivation transaction; `stop` logs their worker out
+   * after commit. Set by the messaging module; optional so a hand-built core (tests) needs none. `linkId` is null when
+   * the member never linked a WhatsApp.
+   */
+  personalWhatsAppPurge?:
+    | ((tx: Tx, targetUserId: string) => Promise<{ linkId: string | null; stop(): Promise<void> }>)
+    | undefined;
 }
 
 export interface ApiModule {

@@ -1,6 +1,10 @@
-import { messagingLinks, messagingPersonal, type Tx } from "@ocw/db";
+import { messagingLinks, messagingPersonal, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Deps } from "./access";
+import { changeLink } from "./accounts";
+import { clearCredentials } from "./credentials";
+import { invalidate } from "./invalidate";
+import { fence, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { requestPersonalSync } from "./personal-state";
 
@@ -74,10 +78,65 @@ export async function runPersonalTick(d: Deps) {
   return { messages, drafts, synced };
 }
 
-/** Registered from `registerMaintenance`: the minute tick of personal WhatsApp. */
-export function registerPersonalMaintenance(d: Deps, _c: Connections) {
+/**
+ * The deactivation purge (D-06), set as `core.personalWhatsAppPurge`. Runs in the deactivation transaction once the
+ * member is marked deactivated: `app.purge_personal_whatsapp_of` deletes every chat, message (tombstones included),
+ * cursor, draft, sender alias and sealed chat address of that member only, in the caller's organization only, and
+ * returns their link. The link is then fenced and disconnected with its number released and its sealed credentials
+ * removed. The departed owner can no longer act and the deciding admin never sees a personal link, so these writes,
+ * scoped to that one link id, run user-less like the controller's. The returned `stop` logs the worker out after
+ * commit. Audit: ids only.
+ */
+export function createPersonalPurge(d: Deps, c: Connections) {
+  const { core } = d;
+  return async (tx: Tx, targetUserId: string) => {
+    const { organizationId } = tenantOf(tx);
+    const res = await tx.execute(
+      sql`select link_id from app.purge_personal_whatsapp_of(${organizationId}::uuid, ${targetUserId}::uuid)`,
+    );
+    const linkId = (res.rows[0] as { link_id: string } | undefined)?.link_id ?? null;
+    if (!linkId) return { linkId: null, async stop() {} };
+    await asUser(tx, "", async () => {
+      const l = await lockLink(tx, linkId);
+      if (l.mode !== "personal" || l.ownerUserId !== targetUserId)
+        throw new Error("Not the member's personal link");
+      await changeLink(tx, l, {
+        ...fence(l),
+        revision: l.revision + 1,
+        status: "disconnected",
+        reason: null,
+        automatic: false,
+        generation: l.generation + 1,
+        keyRevision: 0,
+        claimed: false,
+        fingerprint: null,
+        masked: null,
+        verifiedAt: null,
+      });
+      await invalidate(tx, core, l.id);
+      await clearCredentials(tx, core, l.id);
+    });
+    await core.audit.record(tx, {
+      action: "messaging.personal_purged",
+      resourceType: "messaging_link",
+      resourceId: linkId,
+      metadata: { userId: targetUserId },
+    });
+    return {
+      linkId,
+      async stop() {
+        c.frames.cancel(linkId);
+        await c.stop(linkId, true).catch(() => false);
+      },
+    };
+  };
+}
+
+/** Registered from `registerMaintenance`: the minute tick of personal WhatsApp and the deactivation purge hook. */
+export function registerPersonalMaintenance(d: Deps, c: Connections) {
   d.core.jobs.schedule(PERSONAL_TICK, "* * * * *");
   d.core.jobs.work(PERSONAL_TICK, async () => {
     await runPersonalTick(d);
   });
+  d.core.personalWhatsAppPurge = createPersonalPurge(d, c);
 }
