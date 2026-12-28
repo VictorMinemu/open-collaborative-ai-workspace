@@ -5,6 +5,7 @@ import {
   memoryRootUsage,
   memorySplitPreview,
   PROFILE_FILE_NAME,
+  PROFILE_SECTIONS,
   type ProfileSaveRequest,
   ProfileSaveResponse,
   type SkillFileContentView,
@@ -623,13 +624,14 @@ async function sha256Text(text: string): Promise<string> {
 
 // ---------------------------------------------------------------- the profile card's Edit (07.26-18, D-06, D-07)
 
-/** "2.1 KB" (one decimal): the profile's size against its 4 KB limit (UI-SPEC § 2.3, § 2.4). */
+/** "2.1 KB" (one decimal): the profile's size against its `MEMORY_LIMITS.profileBytes` limit (UI-SPEC § 2.3, § 2.4). */
 export function formatProfileSize(bytes: number): string {
   return `${(Math.max(0, bytes) / 1024).toFixed(1)} KB`;
 }
 
-const PROFILE_LIMIT_KB = MEMORY_LIMITS.profileBytes / 1024;
-export const PROFILE_TOO_LARGE = "Profiles can be up to 4 KB. Shorten it and save again.";
+/** The profile's limit in KB, for every sentence the web shows (Phase 33, D-03): never a literal number. */
+export const PROFILE_LIMIT_KB = MEMORY_LIMITS.profileBytes / 1024;
+export const PROFILE_TOO_LARGE = `Profiles can be up to ${PROFILE_LIMIT_KB} KB. Shorten it and save again.`;
 export const PROFILE_SAVE_FAILED = "Couldn't save your profile. Try again.";
 const PROFILE_OFFLINE = "You're offline. Try again when you're back online.";
 
@@ -649,13 +651,32 @@ function profileWords(agentName: string): Partial<TextEditorWords> {
     useTheirsHint: () => "Keeps your current profile and shows it here to edit.",
     refuseBody: "Secrets can't be stored in memory. Remove it and save again.",
     size: (bytes) => `${formatProfileSize(bytes)} of ${PROFILE_LIMIT_KB} KB`,
-    // Red from 90% of the limit (3.6 KB).
+    // Red above 90% of the limit.
     nearFull: (bytes) => bytes > MEMORY_LIMITS.profileBytes * 0.9,
     saveFailed: () => PROFILE_SAVE_FAILED,
   };
 }
 
 const PROFILE_TEST_IDS: Partial<TextEditorTestIds> = { save: "profile-edit-save" };
+
+const PROFILE_HEADINGS: ReadonlySet<string> = new Set(PROFILE_SECTIONS.map((s) => `## ${s.heading}`));
+
+/**
+ * Phase 33: the first section heading the text holds twice, by `parseProfileMarkdown`'s rule (the trimmed line). The
+ * parser takes the first one as the section and keeps the second one's block as other text, so a heading typed inside
+ * another section would silently take that section's place on the card. Refused before any request; an unknown `## `
+ * heading or a `###` line is the person's own text and saves as written.
+ */
+function repeatedProfileHeading(text: string): string | null {
+  const seen = new Set<string>();
+  for (const raw of text.replace(/\r\n?/gu, "\n").split("\n")) {
+    const line = raw.trim();
+    if (!PROFILE_HEADINGS.has(line)) continue;
+    if (seen.has(line)) return line;
+    seen.add(line);
+  }
+  return null;
+}
 
 /** `error.details[key]` when the API sent an object with it. */
 function detailOf(details: unknown, key: string): unknown {
@@ -706,12 +727,12 @@ function profileSaveError(err: unknown): TextSaveError {
 /**
  * The profile card's Edit on the shared editor (UI-SPEC § 2.4, R6). The file is the owner's `PROFILE.md` at the root of
  * their personal scope with the agent; `read()` returns its current text (none yet: empty, version 0) for the conflict
- * view and never the card's text. `write` refuses over 4 KB before any request, then saves through the profile route
- * (`POST /memory/profile-proposals/:id/save`, `:id` = the `memory.profile` request) with the version the person saw:
- * the card's own text over the version the card was written on is sent as "save as proposed" (no `content`), anything
- * else as the edited text, so Keep mine on a stale card (the card's text over the newer version) is the person's own
- * write over that version, never a one-tap save the server must refuse (07.26-35). The server re-checks the base,
- * secrets and size.
+ * view and never the card's text. `write` refuses over `MEMORY_LIMITS.profileBytes`, and a section heading typed twice,
+ * before any request, then saves through the profile route (`POST /memory/profile-proposals/:id/save`, `:id` = the
+ * `memory.profile` request) with the version the person saw: the card's own text over the version the card was written
+ * on is sent as "save as proposed" (no `content`), anything else as the edited text, so Keep mine on a stale card (the
+ * card's text over the newer version) is the person's own write over that version, never a one-tap save the server
+ * must refuse (07.26-35). The server re-checks the base, secrets and size.
  */
 export function profileCardAdapter({
   approvalId,
@@ -758,6 +779,13 @@ export function profileCardAdapter({
     async write({ text, baseVersion }) {
       if (utf8Bytes(text) > MEMORY_LIMITS.profileBytes) {
         throw new TextSaveError({ kind: "too_large", message: PROFILE_TOO_LARGE });
+      }
+      const repeated = repeatedProfileHeading(text);
+      if (repeated !== null) {
+        throw new TextSaveError({
+          kind: "invalid",
+          message: `“${repeated}” appears more than once. Keep one heading per section and save again.`,
+        });
       }
       const base = Number(baseVersion);
       const over = Number.isInteger(base) && base > 0 ? base : null;

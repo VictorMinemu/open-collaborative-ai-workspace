@@ -85,10 +85,10 @@ function problemText(problem: TextProblem, refuseBody: string): string {
 
 /**
  * 07.26 (D-06, D-07, UI-SPEC § 2.4): the profile card's Edit. The 07.25 `TextFileEditor` on the card's sections as
- * Markdown, saved through `profileCardAdapter` (secrets refused, 4 KB, Save profile), with the "Name for me" field
- * above it. A stale card opens straight in the conflict view (the current profile against the card): Keep mine saves
- * the card over the current version, Use theirs opens the editor on the current text. A conflict while editing uses
- * the editor's own flow. A successful save calls `onSaved`; the card applies the rename and the toast, so this dialog
+ * Markdown, saved through `profileCardAdapter` (secrets refused, `MEMORY_LIMITS.profileBytes`, Save profile), with the
+ * "Name for me" field above it. A stale card opens straight in the conflict view (the current profile against the
+ * card): Keep mine saves the card over the current version, Use theirs opens the editor on the current text. A
+ * conflict while editing uses the editor's own flow. A successful save calls `onSaved`; the card applies the rename and the toast, so this dialog
  * never calls the agent route itself. Closing with unsaved changes asks the editor's discard question.
  */
 export function ProfileEditDialog({
