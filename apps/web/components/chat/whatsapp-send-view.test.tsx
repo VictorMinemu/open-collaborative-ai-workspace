@@ -107,10 +107,41 @@ describe("pending (UI-SPEC § 6)", () => {
     expect(open).not.toContain("line-clamp-12");
     expect(open).not.toContain(es["send.readFirst"]);
     expect(buttons(open).find((b) => b.label === es["send.send"])?.disabled).toBe(false);
-    expect(canSend({ state: "pending", clamped: true, expanded: false, editing: false })).toBe(false);
-    expect(canSend({ state: "pending", clamped: true, expanded: true, editing: false })).toBe(true);
-    expect(canSend({ state: "pending", clamped: false, expanded: false, editing: true })).toBe(false);
-    expect(canSend({ state: "sending", clamped: false, expanded: false, editing: false })).toBe(false);
+    const ok = { recipientKnown: true };
+    expect(canSend({ ...ok, state: "pending", clamped: true, expanded: false, editing: false })).toBe(false);
+    expect(canSend({ ...ok, state: "pending", clamped: true, expanded: true, editing: false })).toBe(true);
+    expect(canSend({ ...ok, state: "pending", clamped: false, expanded: false, editing: true })).toBe(false);
+    expect(canSend({ ...ok, state: "sending", clamped: false, expanded: false, editing: false })).toBe(false);
+  });
+
+  it("an unnamed recipient is never sendable: the warning replaces the name, Edit and Discard still work", () => {
+    expect(
+      canSend({ state: "pending", clamped: false, expanded: false, editing: false, recipientKnown: false }),
+    ).toBe(false);
+    expect(
+      canSend({ state: "pending", clamped: true, expanded: true, editing: false, recipientKnown: false }),
+    ).toBe(false);
+    const html = body("pending", { view: view({ chatName: null }) });
+    expect(html).toContain(es["send.unknownRecipient"]);
+    expect(html).toMatch(/role="alert"[^>]*>[\s\S]*No sé a quién va este mensaje/);
+    // The old fallback named the app, never a recipient: it is gone.
+    expect(html).not.toMatch(/font-semibold">WhatsApp</);
+    const shown = buttons(html);
+    expect(shown.map((b) => b.label)).toEqual([es["send.discard"], es["send.edit"], es["send.send"]]);
+    expect(shown.map((b) => b.disabled)).toEqual([false, false, true]);
+    const send = /<button\b([^>]*)>(?:(?!<\/button>)[\s\S])*Enviar mensaje/.exec(html)?.[1] ?? "";
+    const warningId = /id="([^"]+)"[^>]*role="alert"|role="alert"[^>]*id="([^"]+)"/.exec(html);
+    expect(send).toContain(`aria-describedby="${warningId?.[1] ?? warningId?.[2]}`);
+    const en = body("pending", { view: view({ chatName: null }), language: "en" });
+    expect(en).toContain(
+      "I can&#x27;t tell who this goes to. Name this chat in WhatsApp to send it from Alter.",
+    );
+    expect(PERSONAL_WA_COPY.en["send.unknownRecipient"]).toBe(
+      "I can't tell who this goes to. Name this chat in WhatsApp to send it from Alter.",
+    );
+    expect(es["send.unknownRecipient"]).toBe(
+      "No sé a quién va este mensaje. Ponle nombre a este chat en WhatsApp para poder enviarlo desde Alter.",
+    );
   });
 
   it("offers no action to a reader who may not decide", () => {

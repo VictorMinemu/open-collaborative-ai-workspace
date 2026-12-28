@@ -1,6 +1,6 @@
 "use client";
 import type { AgentCardStatus, ConnectLanguage, WhatsAppSendCardView } from "@ocw/contracts";
-import { Info, Pencil, Send, User, Users, X } from "lucide-react";
+import { Info, Pencil, Send, TriangleAlert, User, Users, X } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
@@ -65,19 +65,24 @@ export function isClamped(text: string): boolean {
   return text.split("\n").length > CLAMP_LINES || text.length > CLAMP_LINES * CHARS_PER_LINE;
 }
 
-/** Send only on a pending draft, out of edit, with the whole text on screen (W2, T-34-18-01). */
+/**
+ * Send only on a pending draft, out of edit, with the whole text on screen (W2, T-34-18-01), and only to a recipient
+ * the owner can name: a chat without a name is never sendable from the card (the server refuses it too, 34-16).
+ */
 export function canSend({
   state,
   clamped,
   expanded,
   editing,
+  recipientKnown,
 }: {
   state: SendShownState;
   clamped: boolean;
   expanded: boolean;
   editing: boolean;
+  recipientKnown: boolean;
 }) {
-  return (state === "pending" || state === "changed") && !editing && (!clamped || expanded);
+  return recipientKnown && (state === "pending" || state === "changed") && !editing && (!clamped || expanded);
 }
 
 export function editIssue(text: string): "empty" | null {
@@ -193,7 +198,9 @@ export function WhatsAppSendBody({
   const open = state === "pending" || state === "changed" || state === "sending";
   const plate = view.body !== null && (open || state === "sent" || state === "unconfirmed");
   const clamped = view.body !== null && isClamped(view.body);
-  const sendable = canSend({ state, clamped, expanded, editing });
+  const recipientKnown = view.chatName !== null;
+  const sendable = canSend({ state, clamped, expanded, editing, recipientKnown });
+  const unknownId = `${ids}-unknown-recipient`;
   const sending = state === "sending";
   const ChatIcon = view.group ? Users : User;
   const [before, after] = c["send.to"].split("{chat}");
@@ -217,14 +224,23 @@ export function WhatsAppSendBody({
     <div data-testid="whatsapp-send-card" data-state={state} className="grid">
       <div className="grid gap-3 px-3.5 pt-3 pb-3.5">
         {header}
-        <p className={cn(BODY, "flex min-w-0 items-center gap-1.5")}>
-          <span className="text-muted-foreground">{before?.trim()}</span>
-          <ChatIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 truncate font-semibold">
-            {untrustedNodes(view.chatName ?? "WhatsApp")}
-          </span>
-          {after?.trim() ? <span>{after.trim()}</span> : null}
-        </p>
+        {recipientKnown ? (
+          <p className={cn(BODY, "flex min-w-0 items-center gap-1.5")}>
+            <span className="text-muted-foreground">{before?.trim()}</span>
+            <ChatIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 truncate font-semibold">{untrustedNodes(view.chatName ?? "")}</span>
+            {after?.trim() ? <span>{after.trim()}</span> : null}
+          </p>
+        ) : (
+          <p
+            id={unknownId}
+            role="alert"
+            className={cn(BODY, "flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2.5")}
+          >
+            <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <span>{c["send.unknownRecipient"]}</span>
+          </p>
+        )}
         {plate && editing ? (
           <div className="grid gap-1.5">
             <label htmlFor={textId} className={cn(HINT, "font-medium text-foreground")}>
@@ -337,7 +353,11 @@ export function WhatsAppSendBody({
                   size="sm"
                   className={ACTION}
                   disabled={sending || !sendable}
-                  aria-describedby={clamped && !expanded ? hintId : undefined}
+                  aria-describedby={
+                    [!recipientKnown ? unknownId : null, clamped && !expanded ? hintId : null]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
                   aria-busy={sending || undefined}
                   onClick={onSend}
                 >

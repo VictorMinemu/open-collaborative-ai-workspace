@@ -231,6 +231,8 @@ const EN = {
   "send.saveEdit": "Save changes",
   "send.discardEdit": "Discard changes",
   "send.emptyEdit": "The message can't be empty.",
+  // 34-18 security fix: a draft whose chat has no name cannot be sent (the owner must know the recipient).
+  "send.unknownRecipient": "I can't tell who this goes to. Name this chat in WhatsApp to send it from Alter.",
   "send.pill.pending": "Pending",
   "send.pill.sending": "Sending",
   "send.pill.sent": "Sent",
@@ -493,6 +495,8 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "send.saveEdit": "Guardar cambios",
   "send.discardEdit": "Descartar cambios",
   "send.emptyEdit": "El mensaje no puede estar vacío.",
+  "send.unknownRecipient":
+    "No sé a quién va este mensaje. Ponle nombre a este chat en WhatsApp para poder enviarlo desde Alter.",
   "send.pill.pending": "Pendiente",
   "send.pill.sending": "Enviando",
   "send.pill.sent": "Enviado",
