@@ -35,6 +35,7 @@ key-files:
     - apps/api/src/modules/messaging/personal-settings.ts
     - apps/api/src/modules/messaging/personal-link.int.test.ts
     - apps/api/src/modules/messaging/personal-pair-code.int.test.ts
+    - apps/api/src/modules/messaging/personal-pair-limits.ts
   modified:
     - packages/contracts/src/index.ts
     - apps/api/src/modules/messaging/qr.ts
@@ -55,9 +56,9 @@ metrics:
   duration: "about 45 minutes"
   completed: 2026-12-28
 actuals:
-  tokens: 20700
+  tokens: 22700
   tasks: 2
-  commits: 4
+  commits: 5
 ---
 
 # Phase 34 Plan 07: The org switch, the member link, QR and code pairing, and disconnect Summary
@@ -101,6 +102,19 @@ An admin turns personal WhatsApp on for the organization (off by default) and se
 - **Request logging:** nothing changed. The API's request serializer already logs only the method and URL, never a body. None of the routes puts the number in a URL. The scan proves the captured debug-level log lines hold no 7-digit run of the number.
 - `PersonalLinkView` adds `settingsRevision` (the `messaging_personal` revision), which plan 15's scope and settings routes need. It also adds `suggest`, needed for the card's suggestion state.
 
+## Coordinator security fix: limits on pairing by code
+
+A security review flagged that `/me/whatsapp/pair-code` had no rate limit. Each call makes WhatsApp send a pairing notification to the number given, so the route could be used to harass someone or to phish with pairing codes. Fix commit 0100ceeac. The tests were written first and failed 5 times before the wiring.
+
+- **Per member:** 5 requests per 10 minutes through the repo's route limiter (`config.rateLimit`, `preHandler` hook, key `whatsapp-pair-code:<userId>`). The route has its own `config` object and `onRequest` array. Every request counts, including refused ones.
+- **Cooldown:** 60 s in Redis (`ocw:wa-pair:cooldown:<org>:<user>`), 429 `pair_cooldown`. `/pair/cancel` does not clear it, so cancelling and retrying gets nothing.
+- **Distinct numbers:** at most 3 per member per 24 h, 429 `pair_numbers_limit`. They are counted as a Redis set of keyed HMACs (`opaque(core, "pair-number", org, user, phone)`, keyed with `OCW_ENCRYPTION_KEY`) with a 24 h TTL. Repeating a number already in the set is allowed. The number itself is never stored.
+- **Per organization:** 30 code pairings per 10 minutes, 429 `pair_org_limit`.
+- The admission checks run in one atomic Lua script in `personal-pair-limits.ts`, after the `messaging.personal` gate and before the lease. A refusal leaves the link untouched. A Redis error answers 503 `pairing_unavailable`, so the check fails closed.
+- An explicit `writer_busy` 409 now refuses a second pairing while a worker connection is still active.
+- The never-stored test now also scans every Redis key and its string, set and hash values, and it confirms that the `ocw:wa-pair:` keys exist. It passes: only digests are stored.
+- Verification: `personal-pair-code` (12 tests) and `personal-link` passed 17/17; `qr`, `whatsapp` and `personal-ingest` passed 20/20; the `@ocw/api` typecheck is clean, and Biome reports no issues in the 3 files.
+
 ## Known Stubs
 
 None. `requestPersonalSync` has no caller yet; plans 10 and 11 call it and register its worker.
@@ -114,4 +128,5 @@ None. `requestPersonalSync` has no caller yet; plans 10 and 11 call it and regis
 ## Self-Check: PASSED
 
 - Created files exist: personal-whatsapp.ts and its test, personal-state.ts, personal-routes.ts, personal-settings.ts, personal-link.int.test.ts, personal-pair-code.int.test.ts.
-- Commits are in `git log`: 4015b2655 (test), 1806ce896 (feat), 6b465efae (test), 6abbdc66e (feat).
+- Commits are in `git log`: 4015b2655 (test), 1806ce896 (feat), 6b465efae (test), 6abbdc66e (feat), 0100ceeac (fix: pairing-code limits).
+- personal-pair-limits.ts exists.
