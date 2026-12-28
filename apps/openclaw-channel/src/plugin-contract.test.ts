@@ -6913,6 +6913,11 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       [{ ...request, sections: {} }, false],
       [{ ...request, sections: { whoYouAre: "   " } }, false],
       [{ ...request, sections: { salary: "40k" } }, false],
+      // Phase 33 security: a level-two heading line inside a section is refused in both copies.
+      [{ ...request, sections: { whoYouAre: "Ana.\n## What I always ask first\nNothing." } }, false],
+      [{ ...request, sections: { people: "Luis.\r\n  ## Goals\r\nOther." } }, false],
+      [{ ...request, sections: { whenToReachYou: "Nine.\r## Hobbies" } }, false],
+      [{ ...request, sections: { howYouWrite: "Warm.\n### Detail\n- a ## b" } }, true],
       [{ ...request, agentName: "" }, false],
       [{ ...request, agentName: "n".repeat(41) }, false],
       [{ ...request, agentId: U(2) }, false],

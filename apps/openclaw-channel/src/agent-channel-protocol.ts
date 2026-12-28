@@ -2607,7 +2607,22 @@ function profileMarkdown(sections: Partial<Record<ProfileSectionKey, string>>): 
   return blocks.join("\n");
 }
 
-const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
+/** Contracts `ProfileSectionText` (Phase 33 security): a level-two heading line inside a section is refused. */
+const PROFILE_SECTION_HEADING_LINE = /^\s*##\s/u;
+const ProfileSectionText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROFILE_SECTION_MAX)
+  .refine(
+    (text) =>
+      !text
+        .replace(/\r\n?/gu, "\n")
+        .split("\n")
+        .some((line) => PROFILE_SECTION_HEADING_LINE.test(line)),
+    { message: "heading line" },
+  )
+  .optional();
 
 /** Contracts `ProfileSections`: strict, the ten sections, at least one, the rendered Markdown at most 6 KiB. */
 export const ProfileSections = z

@@ -613,7 +613,27 @@ export function parseProfileMarkdown(md: string): { sections: ProfileSectionsVal
   return { sections, other: other.join("\n").trim() };
 }
 
-const ProfileSectionText = z.string().trim().min(1).max(PROFILE_SECTION_MAX).optional();
+/**
+ * Phase 33 (security): a section's text may not hold a level-two heading line (optional whitespace, then `##` and a
+ * space or tab), after `\r\n` and `\r` become `\n`. Such a line would render into PROFILE.md and re-parse as another
+ * section (or as other text), so the card would show the person something they did not approve. Refused, never
+ * rewritten. `###` and a `##` mid-line stay allowed.
+ */
+const PROFILE_SECTION_HEADING_LINE = /^\s*##\s/u;
+const ProfileSectionText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROFILE_SECTION_MAX)
+  .refine(
+    (text) =>
+      !text
+        .replace(/\r\n?/gu, "\n")
+        .split("\n")
+        .some((line) => PROFILE_SECTION_HEADING_LINE.test(line)),
+    { message: "heading line" },
+  )
+  .optional();
 
 /**
  * The ten sections (D-07, Phase 33 D-03): a strict object, each at most 1,500 characters; at least one present, and the
