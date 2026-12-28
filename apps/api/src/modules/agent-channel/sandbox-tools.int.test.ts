@@ -414,14 +414,21 @@ describe("share: a sandbox file becomes an attachment of the bot's reply (D-11 F
     expect(JSON.stringify(audits[0])).not.toContain("late.csv");
   });
 
-  it("after a read in the same turn (tainted) it is 403 tainted and nothing is stored", async () => {
+  it("ADR-0141: after a read in the same turn (tainted) the share still lands in this turn's reply, audited as such", async () => {
     const ev = await s.turnOf(s.sam, s.samDm);
-    await write(ev, "loot.txt", "x");
-    await ok(tool("read", ev, { path: "loot.txt" }));
-    const r = await tool("share", ev, { path: "loot.txt" });
-    expect(r.status).toBe(403);
-    expect(codeOf(r)).toBe("tainted");
-    expect(await sharedOf(ev.eventId)).toBe(0);
+    await write(ev, "report.txt", "x");
+    await ok(tool("read", ev, { path: "report.txt" }));
+    expect((await turnRow(ev.eventId)).tainted).toBe(true);
+    const done = await ok(tool("share", ev, { path: "report.txt" }));
+    expect(await attachmentRow(done.attachmentId)).toMatchObject({ event_id: ev.eventId, status: "pending" });
+    expect(await sharedOf(ev.eventId)).toBe(1);
+    const audit = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'sandbox.file_shared' and metadata->>'eventId' = $1",
+        [ev.eventId],
+      )
+    ).rows[0]?.metadata as Json | undefined;
+    expect(audit?.outsideContent).toBe(true);
   });
 
   it("07.16 D-20: after the turn read a Work Zone session's output it is 403 tainted and nothing is stored", async () => {

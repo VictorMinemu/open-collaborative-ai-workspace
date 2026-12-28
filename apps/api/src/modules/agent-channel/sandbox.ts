@@ -174,6 +174,13 @@ const WORKSPACE_MUTATIONS: ReadonlySet<ConfinedToolName> = new Set([
   BUILTIN_TOOLS.sandboxImport,
 ]);
 
+/**
+ * ADR-0141: the side-effecting sandbox tools a turn may still use after it read outside content. Sharing a file of the
+ * bot's own workspace lands only in the turn's own reply, to the readers who already read that reply, like
+ * `ocw_file_send` (ADR-0061 D-06): never a target the model names. The session-output rule (07.16 D-20) still applies.
+ */
+const ALLOWED_AFTER_OUTSIDE_CONTENT: ReadonlySet<ConfinedToolName> = new Set([BUILTIN_TOOLS.sandboxShare]);
+
 const statusOf = (code: SandboxCallRefusal): number =>
   code in SANDBOX_REFUSAL_STATUS ? SANDBOX_REFUSAL_STATUS[code as SandboxRefusal] : 409;
 
@@ -219,6 +226,8 @@ export interface SandboxClaim {
   ensure: boolean;
   /** The approval whose grant this call consumed, if any. */
   approvalId: string | null;
+  /** ADR-0141: the call was allowed on a turn that had already read outside content (its outcome audit says so). */
+  outsideContent?: true;
 }
 
 export type SandboxDecision =
@@ -348,7 +357,11 @@ export async function decideSandboxCall(
 
   // The turn row, locked: the per-turn budget (the claim below re-checks it in its UPDATE) and its member data.
   const [locked] = await tx
-    .select({ sandboxCalls: agentTurns.sandboxCalls, memberData: agentTurns.memberData })
+    .select({
+      sandboxCalls: agentTurns.sandboxCalls,
+      memberData: agentTurns.memberData,
+      tainted: agentTurns.tainted,
+    })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, turn.eventId))
     .for("update");
@@ -400,12 +413,18 @@ export async function decideSandboxCall(
   const reserved = await reserveSandbox(tx, { agentId: turn.agentId }, container);
   if (!reserved.ok) return refuse(reserved.reason);
 
-  // The claim: the budget and the taint in ONE conditional UPDATE (race-free on the row lock).
+  // The claim: the budget and the taint in ONE conditional UPDATE (race-free on the row lock). ADR-0141: a share is
+  // allowed after outside content; the turn's taint, read under the row lock above, is what its audit carries.
+  const afterOutsideContent = ALLOWED_AFTER_OUTSIDE_CONTENT.has(p.tool);
+  const outsideContent = afterOutsideContent && locked.tainted;
+  if (outsideContent) meta.outsideContent = true;
   const conditions: Array<SQL | undefined> = [
     eq(agentTurns.eventId, turn.eventId),
     isNull(agentTurns.stoppedAt),
     lt(agentTurns.sandboxCalls, MAX_SANDBOX_CALLS_PER_TURN),
-    flags.sideEffecting && !verdict.grantApprovalId ? eq(agentTurns.tainted, false) : undefined,
+    flags.sideEffecting && !verdict.grantApprovalId && !afterOutsideContent
+      ? eq(agentTurns.tainted, false)
+      : undefined,
     // 07.16 D-20 (PD-15): after a Work Zone session read no other side effect (the claim's rule; a grant lifts it).
     flags.sideEffecting && !verdict.grantApprovalId ? eq(agentTurns.sessionOutputRead, false) : undefined,
   ];
@@ -428,8 +447,9 @@ export async function decideSandboxCall(
       .select({ tainted: agentTurns.tainted, sessionOutputRead: agentTurns.sessionOutputRead })
       .from(agentTurns)
       .where(eq(agentTurns.eventId, turn.eventId));
+    const taintRefused = after?.tainted === true && !afterOutsideContent;
     return refuse(
-      flags.sideEffecting && (after?.tainted || after?.sessionOutputRead) ? "tainted" : "budget_exhausted",
+      flags.sideEffecting && (taintRefused || after?.sessionOutputRead) ? "tainted" : "budget_exhausted",
     );
   }
   const callId = await recordCall(tx, deps.core, {
@@ -441,7 +461,15 @@ export async function decideSandboxCall(
     metadata: meta,
     target,
   });
-  return { ok: true, claim: { callId, ensure: reserved.ensure, approvalId: verdict.grantApprovalId } };
+  return {
+    ok: true,
+    claim: {
+      callId,
+      ensure: reserved.ensure,
+      approvalId: verdict.grantApprovalId,
+      ...(outsideContent ? { outsideContent: true as const } : {}),
+    },
+  };
 }
 
 /**
@@ -869,11 +897,14 @@ export async function runSandboxCall<Raw, R>(
       status: outcome ? "ok" : "error",
       durationMs,
       container: "sbx",
-      metadata: outcome
-        ? outcome.audit
-        : (spec.failureAudit?.(failure ?? "service_unavailable") ?? {
-            reason: failure ?? "service_unavailable",
-          }),
+      metadata: {
+        ...(outcome
+          ? outcome.audit
+          : (spec.failureAudit?.(failure ?? "service_unavailable") ?? {
+              reason: failure ?? "service_unavailable",
+            })),
+        ...(decision.claim.outsideContent ? { outsideContent: true } : {}),
+      },
     });
     await spec.outcomeAudit?.(
       tx,

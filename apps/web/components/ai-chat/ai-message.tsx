@@ -172,9 +172,17 @@ function NoticeRow({ message, text }: { message: Message; text: string }) {
   );
 }
 
-/** An agent persona's message (06-10, 06-11): avatar, name and Bot badge, the text through the shared renderer. */
+/**
+ * An agent persona's message (06-10, 06-11): avatar, name and Bot badge, the text through the shared renderer, then the
+ * files it attached (ADR-0141: `ocw_file_send`, `ocw_sandbox_share`), several per message. A file opens the shared
+ * viewer from its card (⋯ menu and Download beside it), an image the lightbox. The viewer's Ask posts nowhere here: an
+ * AI chat's prompts go through its own composer.
+ */
 function PersonaTurn({ message, text }: { message: Message; text: string }) {
   const name = message.author?.displayName ?? "Agent";
+  const [lightbox, setLightbox] = useState<number | null>(null);
+  const files = message.deletedAt ? [] : (message.attachments ?? []);
+  const images = files.filter((a) => a.isImage && a.previewUrl);
   return (
     <div
       data-testid="ai-message"
@@ -214,7 +222,17 @@ function PersonaTurn({ message, text }: { message: Message; text: string }) {
         ) : text ? (
           <Markdown text={text} variant="chat" className="min-w-0 break-words" />
         ) : null}
+        {files.length > 0 ? (
+          <MessageAttachments
+            attachments={files}
+            onOpenImage={setLightbox}
+            viewer={{ conversationId: message.conversationId, canPost: false }}
+          />
+        ) : null}
       </div>
+      {lightbox !== null ? (
+        <Lightbox images={images} index={lightbox} onClose={() => setLightbox(null)} />
+      ) : null}
     </div>
   );
 }
