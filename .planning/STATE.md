@@ -198,6 +198,7 @@ Recent decisions affecting current work:
 | 261228-e5o | Agents share files after outside content; persona files in AI chats with preview and download (ADR-0141) | 2026-12-28 | (local) | [261228-e5o-agent-file-sending-preview-on-click-down](./quick/261228-e5o-agent-file-sending-preview-on-click-down/) |
 | 261228-fcf | Move Composio advanced connections to Settings › MCP servers as a prominent card; drop the incident sentence | 2026-12-28 | 6117cae1a | [261228-fcf-move-composio-advanced-connections-setup](./quick/261228-fcf-move-composio-advanced-connections-setup/) |
 | 261228-ibe | Installed workspace hands external links to the system browser again | 2026-12-28 | (local) | [261228-ibe-installed-workspace-hands-external-links](./quick/261228-ibe-installed-workspace-hands-external-links/) |
+| 261228-mva | `pnpm verify` for several agents on one machine: shared cache, turns, kept passes, container cleanup | 2026-12-28 | (local) | [261228-mva-verify-for-many-agents](./quick/261228-mva-verify-for-many-agents/) |
 
 ### Roadmap Evolution
 
