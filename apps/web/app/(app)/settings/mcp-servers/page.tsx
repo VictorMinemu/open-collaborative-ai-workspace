@@ -1,5 +1,6 @@
 import { Plug } from "lucide-react";
 import type { Metadata } from "next";
+import { AdvancedConnectionsSettings } from "@/components/connectors/advanced-connections-settings";
 import { McpServersSettings } from "@/components/mcp/mcp-servers-settings";
 import { ExternalMcpSettings } from "@/components/settings/external-mcp-settings";
 import { PageHeader } from "@/components/shell/page-header";
@@ -17,6 +18,7 @@ export default function SettingsMcpServersPage() {
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <McpServersSettings />
         <ExternalMcpSettings />
+        <AdvancedConnectionsSettings />
       </div>
     </>
   );

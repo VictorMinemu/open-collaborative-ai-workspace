@@ -2,13 +2,20 @@ import { type AdvancedStatusView, CONNECT_COPY } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { useModule } from "@/components/shell/module-gate";
 import { advancedStatusKey } from "@/lib/advanced-queries";
 import { useCan } from "@/lib/permissions";
 import { AdvancedConnectionsSettings } from "./advanced-connections-settings";
 
 vi.mock("@/lib/permissions", () => ({ useCan: vi.fn() }));
-function render(state: AdvancedStatusView["state"], allowed = true) {
+vi.mock("@/components/shell/module-gate", () => ({ useModule: vi.fn() }));
+function render(
+  state: AdvancedStatusView["state"],
+  allowed = true,
+  bots: ReturnType<typeof useModule> = "on",
+) {
   vi.mocked(useCan).mockReturnValue(allowed);
+  vi.mocked(useModule).mockReturnValue(bots);
   const qc = new QueryClient();
   qc.setQueryData(advancedStatusKey, { state, waitingCount: 2, services: ["Gmail"] });
   return renderToStaticMarkup(
@@ -54,4 +61,8 @@ it("requires management access and always discloses storage, export and key repl
       expect(out).toContain("Turn on for the company");
     }
   }
+});
+it.each(["off", "loading"] as const)("stays hidden while the Bots module is %s, even for admins", (bots) => {
+  expect(render("on", true, bots)).toBe("");
+  expect(useModule).toHaveBeenCalledWith("bots");
 });

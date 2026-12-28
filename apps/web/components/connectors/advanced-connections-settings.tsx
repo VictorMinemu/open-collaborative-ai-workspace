@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { AdvancedKeyField } from "@/components/chat/advanced-connections-card";
 import { browserLanguage } from "@/components/chat/connect-card";
 import { copyNodes, HINT, joinNames } from "@/components/chat/connect-parts";
+import { useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,8 +18,11 @@ import {
 import { useAdvancedStatus, useSaveAdvancedKey, useTurnOffAdvanced } from "@/lib/advanced-queries";
 import { useCan } from "@/lib/permissions";
 
+/** Admins only (`mcp.manage`, the API decides); hidden while the Bots module is loading or off. */
 export function AdvancedConnectionsSettings() {
-  return useCan("mcp.manage") ? <AdminSettings /> : null;
+  const allowed = useCan("mcp.manage");
+  const bots = useModule("bots");
+  return allowed && bots === "on" ? <AdminSettings /> : null;
 }
 
 function AdminSettings() {
@@ -29,9 +33,14 @@ function AdminSettings() {
   const [confirm, setConfirm] = useState(false);
   const language = browserLanguage();
   const section = useRef<HTMLElement>(null);
+  const scrolled = useRef(false);
+  const settled = status.isSuccess || status.isError;
+  // The section sits below lists that load on their own, so scroll once its own status has settled.
   useEffect(() => {
-    if (location.hash === "#advanced") section.current?.scrollIntoView({ block: "start" });
-  }, []);
+    if (!settled || scrolled.current || location.hash !== "#advanced") return;
+    scrolled.current = true;
+    section.current?.scrollIntoView({ block: "start" });
+  }, [settled]);
   useEffect(() => {
     if (save.isSuccess) setReplace(false);
   }, [save.isSuccess]);
@@ -41,7 +50,7 @@ function AdminSettings() {
     <section
       id="advanced"
       ref={section}
-      className="mx-auto grid w-full min-w-0 max-w-3xl gap-3 px-4 py-6 sm:px-6 sm:py-8"
+      className="mx-auto grid w-full min-w-0 max-w-4xl scroll-mt-4 gap-3 px-4 py-6 sm:px-6 sm:py-8"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold text-base">{copyNodes(language, "advanced_title")}</h2>
