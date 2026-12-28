@@ -108,10 +108,10 @@ describe("onboarding state and actions (D-01, D-02, D-60)", () => {
     ).toBe(false);
   });
 
-  it("ONBOARDING_LIMITS: 6 questions, 40 turns, 14 idle days, 5 profile proposals a day", () => {
+  it("ONBOARDING_LIMITS: 14 questions, 60 turns, 14 idle days, 5 profile proposals a day", () => {
     expect(ONBOARDING_LIMITS).toEqual({
-      maxQuestions: 6,
-      maxTurns: 40,
+      maxQuestions: 14,
+      maxTurns: 60,
       idleDays: 14,
       startDelaySeconds: 5,
       startRetries: 10,

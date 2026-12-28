@@ -1,3 +1,4 @@
+import { ONBOARDING_LIMITS } from "@ocw/contracts";
 import { agentOnboarding } from "@ocw/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
@@ -86,7 +87,7 @@ describe("onboarding blocks (D-03, Pitfall 14)", () => {
 
 /**
  * 07.26-22 Task 2 (AGS4-01; D-03, D-11, D-13, D-43; T-0726-22-E, -D, -I): `/perfil` and `/profile` restart the
- * interview in the chat where the owner types them, and the interview stops by itself after 40 interview turns or 14
+ * interview in the chat where the owner types them, and the interview stops by itself after 60 interview turns or 14
  * idle days (`onboarding.sweep` → `app.expire_onboarding`, one `onboarding.paused` notice saying how to resume).
  */
 describe("/perfil restarts the interview where it is typed, and the interview stops by itself (07.26-22)", () => {
@@ -222,19 +223,21 @@ describe("/perfil restarts the interview where it is typed, and the interview st
     ).toBe(0);
   });
 
-  it("the 40th interview turn still carries blocks; the 41st carries none and the row becomes skipped, without a notice", async () => {
+  it("the last interview turn still carries blocks; the next carries none", async () => {
+    const { maxTurns } = ONBOARDING_LIMITS;
     await s.su.query(
-      "update app.agent_onboarding set status = 'running', turns = 39, conversation_id = $2, completed_at = null where agent_id = $1",
-      [novaId, novaDm],
+      "update app.agent_onboarding set status = 'running', turns = $3, conversation_id = $2, completed_at = null where agent_id = $1",
+      [novaId, novaDm, maxTurns - 1],
     );
-    const fortieth = await s.turnOf(s.sam, novaDm, novaId);
-    expect(fortieth.turn.onboarding?.skill?.name).toBe("onboarding");
-    expect((await rowOf(novaId)).turns).toBe(40);
+    // The row stops the blocks only once `turns >= ONBOARDING_LIMITS.maxTurns` (Phase 33 D-04: 60 turns).
+    const last = await s.turnOf(s.sam, novaDm, novaId);
+    expect(last.turn.onboarding?.skill?.name).toBe("onboarding");
+    expect((await rowOf(novaId)).turns).toBe(maxTurns);
 
     const updates = await updatesOf(s.samId);
     const next = await s.turnOf(s.sam, novaDm, novaId);
     expect(next.turn.onboarding).toBeUndefined();
-    expect(await rowOf(novaId)).toMatchObject({ status: "skipped", turns: 40 });
+    expect(await rowOf(novaId)).toMatchObject({ status: "skipped", turns: maxTurns });
     const stopped = (await auditsOf("onboarding.skipped", novaId)).filter(
       (a) => (a.metadata as Json).reason === "turn_limit",
     );

@@ -48,10 +48,16 @@ export type OnboardingTrigger = z.infer<typeof OnboardingTrigger>;
 
 /** The interview's fixed numbers, in one place (D-03, D-05, D-44). */
 export const ONBOARDING_LIMITS = {
-  /** At most six questions, one at a time, every one skippable (D-05). */
-  maxQuestions: 6,
-  /** The interview blocks stop after this many interview turns (D-03). */
-  maxTurns: 40,
+  /**
+   * Soft guidance for the skill, not a counter: at most fourteen questions, one at a time, every one skippable, aiming
+   * at 8 to 12 minutes in all (Phase 33 D-04; was six in 07.26 D-05).
+   */
+  maxQuestions: 14,
+  /**
+   * The interview blocks stop after this many interview turns: the row becomes `skipped` with reason `turn_limit`
+   * (Phase 33 D-04, room for the reading turns; was 40 in 07.26 D-03).
+   */
+  maxTurns: 60,
   /** A running interview without a turn for this many days becomes `skipped` (D-03). */
   idleDays: 14,
   /** The start job waits about this long for the agent's cell (D-44). */
