@@ -77,6 +77,8 @@ import {
   type TurnToolFlags,
   type TurnWithheldResource,
   type TurnWorkZone,
+  WHATSAPP_DRAFT_FLAGS,
+  WHATSAPP_READ_FLAGS,
   WORK_PROJECT_TOOL_FLAGS,
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_TOOL_FLAGS,
@@ -109,6 +111,7 @@ import { type AccountOffer, connectorNotesFor } from "../connectors";
 // Types only: the memory service is injected by the caller (a value import would be a module cycle).
 import { type EffectiveVaultItem, effectiveVaultItems, unitAudienceAllows } from "../keychain";
 import type { MemoryAudience, MemoryService } from "../memory";
+import { loadPersonalLink, personalAccess } from "../messaging/personal-state";
 import {
   agentResource,
   audienceCoverFacts,
@@ -153,6 +156,12 @@ import { internetConfigured, loadPolicy, type SearchEnv } from "./policy";
 import { findBot, loadBotFacts } from "./routes";
 import { buildTurnAttachments, withoutReadTool } from "./turn-attachments";
 import { consumeTurn, effectiveDailyLimit, limitNotice } from "./usage";
+import {
+  personalFollowUpOf,
+  type WhatsAppOffer,
+  type WhatsAppOfferInput,
+  whatsappOffer,
+} from "./whatsapp-offer";
 
 /**
  * The per-turn policy (D-07): the API decides, for every delivery, exactly which tools this bot may use for
@@ -1432,6 +1441,65 @@ export type TurnDecision =
  * computes the effective turn, meters it against the bot's daily limit (D-11), records it in `agent_turns`
  * (the ledger the tool gate and memory saves trust) and returns it for `agent.mention.v1.turn`.
  */
+/**
+ * Phase 34 (D-03): the personal WhatsApp offer of a turn (`whatsappOffer`), with its inputs read here. The link and the
+ * access are read only in the turn's human's own transaction (the personal tables are owner-only): in any other
+ * transaction nothing is offered. The cheap structural terms are decided first, so most turns read nothing.
+ */
+export async function whatsappOfferFor(
+  tx: Tx,
+  core: Core,
+  perms: PermissionService,
+  p: {
+    humanUserId: string;
+    personalOwner: boolean;
+    scopeKind: string;
+    ownerMessage: boolean;
+    unattended?: boolean;
+    chain?: {
+      chainId: string | null;
+      depth: number;
+      answeringHopId: string | null;
+      returningHopId: string | null;
+    } | null;
+    invoked?: unknown;
+    importReview?: unknown;
+    origin?: { kind: TurnOriginKind; ref: string | null };
+  },
+): Promise<WhatsAppOffer> {
+  const ref = p.origin?.ref ?? null;
+  const run = p.origin?.kind === "automation" && ref ? ref : null;
+  const item = p.origin?.kind === "automation_item" && ref ? ref : null;
+  const base: WhatsAppOfferInput = {
+    personalOwner: p.personalOwner,
+    humanIsOwner: tenantOf(tx).userId === p.humanUserId,
+    scopeKind: p.scopeKind,
+    ownerMessage: p.ownerMessage,
+    unattended: !!p.unattended,
+    chain: !!(p.chain?.chainId || p.chain?.answeringHopId || p.chain?.returningHopId || p.chain?.depth),
+    invoked: !!p.invoked,
+    importReview: !!p.importReview,
+    automationSource: run ? "personal_whatsapp" : null,
+    itemOfPersonalAutomation: !!item,
+    access: "ok",
+    link: { status: "connected" },
+  };
+  if (whatsappOffer(base).tools.length === 0) return whatsappOffer(base);
+  const source = run ?? item;
+  const followUp = source
+    ? await personalFollowUpOf(tx, { automationId: source, humanUserId: p.humanUserId })
+    : null;
+  const access = await personalAccess({ core, perms }, tx, p.humanUserId);
+  const link = access.ok ? await loadPersonalLink(tx, p.humanUserId) : null;
+  return whatsappOffer({
+    ...base,
+    automationSource: run ? followUp : null,
+    itemOfPersonalAutomation: !!item && followUp === "personal_whatsapp",
+    access: access.ok ? "ok" : access.reason,
+    link: link ? { status: link.status } : null,
+  });
+}
+
 export async function turnPolicy(
   tx: Tx,
   core: Core,
@@ -2071,6 +2139,18 @@ export async function turnPolicy(
           );
       }
     }
+    // Phase 34 (D-03): personal WhatsApp, outside the ADR-0129 block (an untainted start is not required: every read
+    // taints the turn on the server). The routes recompute the same offer from the stored turn on every call.
+    const whatsapp = await whatsappOfferFor(tx, core, perms, {
+      ...p,
+      personalOwner: computed.personalOwner,
+      scopeKind,
+      ownerMessage,
+    });
+    if (whatsapp.tools.includes(BUILTIN_TOOLS.whatsappRead))
+      reserve(BUILTIN_TOOLS.whatsappRead, WHATSAPP_READ_FLAGS);
+    if (whatsapp.tools.includes(BUILTIN_TOOLS.whatsappDraft))
+      reserve(BUILTIN_TOOLS.whatsappDraft, WHATSAPP_DRAFT_FLAGS);
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
