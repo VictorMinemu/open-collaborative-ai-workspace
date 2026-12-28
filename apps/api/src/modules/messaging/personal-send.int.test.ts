@@ -6,6 +6,7 @@ import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { ok, type Res } from "../../testing-sandbox";
 import { createPermissionService } from "../organization";
 import { personalChatHandle } from "./personal-ingest";
+import * as personalSend from "./personal-send";
 import { PairingFrames } from "./qr";
 import type { MessagingFixture } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -426,7 +427,10 @@ describe("live conditions", () => {
     const { draft, approval } = await proposed("canary-nameless hi", chats.nameless);
     // No name, a name that is a phone number, or only a neutral label: blocked, whatever the hash.
     for (const name of [null, "+34 600 11 22 33", "Chat", "Grupo"]) {
-      await s.su.query("update app.messaging_personal_chats set name = $2 where id = $1", [chats.nameless, name]);
+      await s.su.query("update app.messaging_personal_chats set name = $2 where id = $1", [
+        chats.nameless,
+        name,
+      ]);
       const { view, actionHash } = await sendView(approval.id);
       expect(view).toMatchObject({ state: "blocked", reason: "recipient_unknown", chatName: null });
       expect(JSON.stringify(view)).not.toMatch(/600|34600/);
@@ -441,7 +445,9 @@ describe("live conditions", () => {
   it("binds the approval to the recipient shown: a chat renamed after review needs a new decision", async () => {
     const { draft, approval } = await proposed("canary-rename hello", chats.ana);
     expect((await sendView(approval.id)).view.chatName).toBe("Ana");
-    await s.su.query("update app.messaging_personal_chats set name = 'Ana (work)' where id = $1", [chats.ana]);
+    await s.su.query("update app.messaging_personal_chats set name = 'Ana (work)' where id = $1", [
+      chats.ana,
+    ]);
     try {
       const changed = await decide(approval.id, approval.action_hash);
       expect(changed.status).toBe(409);
@@ -469,5 +475,154 @@ describe("live conditions", () => {
         link.linkId,
       ]);
     }
+  });
+});
+
+describe("the send job", () => {
+  const d = () => ({ core: s.core, perms: createPermissionService(s.core) });
+  function ports(over: Partial<personalSend.SendPorts> = {}) {
+    const calls = { ready: 0 };
+    return {
+      calls,
+      ports: {
+        ready: async (ref: { organizationId: string; linkId: string }, ms: number) => {
+          calls.ready++;
+          await controller.windows.ready(ref, ms);
+        },
+        transport: controller.personalTransport,
+        ...over,
+      } as personalSend.SendPorts,
+    };
+  }
+  /** An approved draft and its one queued job's payload. */
+  async function approved(text: string, chatRef: string) {
+    const { draft, approval } = await proposed(text, chatRef);
+    expect((await decide(approval.id, approval.action_hash)).status).toBe(200);
+    const [job] = await sendJobs(draft.id);
+    if (!job) throw new Error("no send job");
+    return { draft, approval, job: job as { organizationId: string; userId: string; draftId: string } };
+  }
+  const sendsOf = (draftId: string) => worker.sends.filter((f) => f.permit.outboxId === draftId);
+  async function sentAudits(draftId: string) {
+    return (
+      await s.su.query(
+        "select metadata, result from app.audit_events where action = 'messaging.personal_sent' and resource_id = $1",
+        [draftId],
+      )
+    ).rows as Array<{ metadata: Record<string, unknown>; result: string }>;
+  }
+
+  it("opens a window, prepares and sends once to a group, then erases the text and audits ids only", async () => {
+    // No worker running: the job's ready() opens a window, whose worker then completes its handshake.
+    await controller.windows.close(link.linkId);
+    await eventually(async () => {
+      const { rows } = await s.su.query("select writer from app.messaging_links where id = $1", [
+        link.linkId,
+      ]);
+      return rows[0]?.writer === null;
+    });
+    worker.answerSend("submitted");
+    const text = "canary-job Hola equipo, salgo ya";
+    const { draft, approval, job } = await approved(text, chats.team);
+    const before = worker.connects(link.linkId);
+    const p = ports();
+    const run = personalSend.runPersonalSend(d(), p.ports, job);
+    await eventually(async () => worker.connects(link.linkId) > before, 10_000);
+    const peer = worker.peer(link.linkId);
+    await peer.started;
+    for (const frame of [{ kind: "identity", identity }, { kind: "drained" }] as const)
+      expect((await peer.emit(frame)).kind).toBe("ack");
+    await run;
+    expect(p.calls.ready).toBe(1);
+    expect(peer.received.some((f) => f.kind === "prepare" && f.outboxId === draft.id)).toBe(true);
+    const sent = sendsOf(draft.id);
+    expect(sent).toHaveLength(1);
+    const permit = sent[0]?.permit;
+    expect(permit).toMatchObject({
+      outboxId: draft.id,
+      linkId: link.linkId,
+      peer: team,
+      text,
+      digest: sha256Hex(text),
+    });
+    expect(permit?.providerId).toMatch(/^[0-9A-F]{32}$/);
+    expect((permit?.expiresAt ?? 0) - Date.now()).toBeLessThanOrEqual(3000);
+    const row = await draftById(draft.id);
+    expect(row).toMatchObject({
+      state: "submitted",
+      body: null,
+      attempt_id: permit?.attemptId,
+      provider_id: permit?.providerId,
+    });
+    expect(row.attempted_at).toBeTruthy();
+    const audits = await sentAudits(draft.id);
+    expect(audits).toHaveLength(1);
+    expect(Object.keys(audits[0]?.metadata ?? {}).sort()).toEqual([
+      "approvalId",
+      "attemptId",
+      "draftId",
+      "outcome",
+    ]);
+    expect(audits[0]?.metadata).toMatchObject({
+      draftId: draft.id,
+      approvalId: approval.id,
+      outcome: "submitted",
+    });
+    expect(JSON.stringify(audits)).not.toMatch(/canary-job|Equipo|120363/);
+    expect((await sendView(approval.id)).view).toMatchObject({ state: "sent", body: null });
+    // A retried job finds the draft submitted and sends nothing.
+    await personalSend.runPersonalSend(d(), p.ports, job);
+    expect(sendsOf(draft.id)).toHaveLength(1);
+  });
+
+  it("never resends after an unknown outcome, and erases the text of a refused one", async () => {
+    worker.answerSend("unknown");
+    const unknown = await approved("canary-unknown are you there", chats.ana);
+    await personalSend.runPersonalSend(d(), ports().ports, unknown.job);
+    expect(await draftById(unknown.draft.id)).toMatchObject({ state: "unknown", body: null });
+    // The job retried (twice): still exactly one personal_send for this draft.
+    await personalSend.runPersonalSend(d(), ports().ports, unknown.job);
+    await personalSend.runPersonalSend(d(), ports().ports, unknown.job);
+    expect(sendsOf(unknown.draft.id)).toHaveLength(1);
+    expect((await sendView(unknown.approval.id)).view.state).toBe("unconfirmed");
+    expect((await sentAudits(unknown.draft.id)).map((a) => a.metadata.outcome)).toEqual(["unknown"]);
+
+    worker.answerSend("refused");
+    const refused = await approved("canary-refused hello", chats.ana);
+    await personalSend.runPersonalSend(d(), ports().ports, refused.job);
+    expect(await draftById(refused.draft.id)).toMatchObject({ state: "refused", body: null });
+    expect(sendsOf(refused.draft.id)).toHaveLength(1);
+    expect((await sendView(refused.approval.id)).view.state).toBe("refused");
+    worker.answerSend("submitted");
+  });
+
+  it("refuses with nothing sent when no worker becomes ready, and ignores a draft past queued", async () => {
+    const late = await approved("canary-no-worker hi", chats.ana);
+    await personalSend.runPersonalSend(
+      d(),
+      ports({
+        ready: async () => {
+          throw new Error("WhatsApp did not catch up in time.");
+        },
+      }).ports,
+      late.job,
+    );
+    expect(await draftById(late.draft.id)).toMatchObject({ state: "refused", body: null });
+    expect(sendsOf(late.draft.id)).toHaveLength(0);
+    expect((await sentAudits(late.draft.id))[0]?.metadata).toMatchObject({
+      outcome: "refused",
+      reason: "unavailable",
+    });
+    expect((await sendView(late.approval.id)).view.state).toBe("refused");
+
+    const attempting = await approved("canary-attempting hi", chats.ana);
+    await s.su.query(
+      "update app.messaging_personal_drafts set state = 'attempting', attempt_id = $2, attempted_at = now() where id = $1",
+      [attempting.draft.id, randomUUID()],
+    );
+    await personalSend.runPersonalSend(d(), ports().ports, attempting.job);
+    expect((await draftById(attempting.draft.id)).state).toBe("attempting");
+    expect(sendsOf(attempting.draft.id)).toHaveLength(0);
+    expect(await sentAudits(attempting.draft.id)).toHaveLength(0);
   });
 });

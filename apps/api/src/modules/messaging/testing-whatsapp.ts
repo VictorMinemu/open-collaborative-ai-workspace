@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { type Duplex, duplexPair } from "node:stream";
 import type { MessagingFrame } from "@ocw/contracts";
 import { answerGrant, brokerGrant, readBootstrap, sendBootstrap, wire } from "@ocw/contracts/messaging-wire";
@@ -96,7 +96,8 @@ export function whatsappFixture() {
 /**
  * Phase 34: a synthetic worker that speaks the link protocol directly, so a test can push the personal frames
  * (`chats`, `personal`, `history_done`) the real worker gains in a later plan. It answers `renew`, `scope`,
- * `fetch_history` and `stop` like the worker, and keeps the controller's `start` answer for assertions.
+ * `fetch_history`, `prepare`, `personal_send` (34-16) and `stop` like the worker, and keeps the controller's `start`
+ * answer for assertions.
  */
 export type SyntheticPeer = {
   started: Promise<MessagingFrame>;
@@ -110,6 +111,7 @@ export type SyntheticPeer = {
   close(): void;
 };
 type FetchFrame = Extract<MessagingFrame, { kind: "fetch_history" }>;
+type SendFrame = Extract<MessagingFrame, { kind: "personal_send" }>;
 /** A test's answer to one `fetch_history`: the reply, then frames the worker pushes afterwards (results). */
 export type FetchAnswer = { reply: MessagingFrame; then?: MessagingFrame[] };
 export function personalWorker() {
@@ -120,6 +122,9 @@ export function personalWorker() {
   const connects = new Map<string, number>();
   /** Optional per-test answer to `fetch_history` (default: ack, and no results). */
   let onFetch: ((linkId: string, frame: FetchFrame) => FetchAnswer) | undefined;
+  /** Phase 34-16: every `personal_send` the worker received, across links and sessions, and how it answers them. */
+  const sends: SendFrame[] = [];
+  let sendOutcome: "submitted" | "unknown" | "refused" = "submitted";
   function syntheticPeer(io: Duplex, linkId: string): SyntheticPeer {
     const received: MessagingFrame[] = [];
     const times: number[] = [];
@@ -138,6 +143,12 @@ export function personalWorker() {
             return { kind: "stopped", revoked: frame.revoke };
           case "scope":
             return { kind: "ack" };
+          // Phase 34-16: one one-use slot per prepare, and the configured outcome for each personal send.
+          case "prepare":
+            return { kind: "prepared", ticket: randomUUID() };
+          case "personal_send":
+            sends.push(frame);
+            return { kind: "result", outcome: sendOutcome };
           case "fetch_history": {
             const answer = onFetch?.(linkId, frame) ?? { reply: { kind: "ack" } };
             if (answer.then?.length)
@@ -196,6 +207,11 @@ export function personalWorker() {
     connects: (linkId: string) => connects.get(linkId) ?? 0,
     answerFetch(fn?: (linkId: string, frame: FetchFrame) => FetchAnswer) {
       onFetch = fn;
+    },
+    sends,
+    /** How the worker answers the next `personal_send` frames (default `submitted`). */
+    answerSend(outcome: "submitted" | "unknown" | "refused") {
+      sendOutcome = outcome;
     },
   };
 }
