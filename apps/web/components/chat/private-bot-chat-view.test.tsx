@@ -3,7 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DM_SCROLL_A11Y, type PrivateBot, privateBotChatParts } from "./private-bot-chat-view";
+import {
+  composerAutoFocus,
+  DM_SCROLL_A11Y,
+  type PrivateBot,
+  privateBotChatParts,
+} from "./private-bot-chat-view";
 
 /**
  * 07.23-23 (UI-SPEC § 1.3, § 5.4): what a private bot chat says around its messages. The DM route (no `chat`) is exactly
@@ -310,5 +315,21 @@ describe("the interview strip in the composer's note slot (07.26-31)", () => {
       fog({ bot: { ...NOVA, status: "disabled" }, chat: chat(), onboarding: onboarding(running(C1)) }),
     ).toBe(false);
     expect(fog({ bot: NOVA, archived: true, onboarding: runningDm })).toBe(false);
+  });
+});
+
+describe("the composer's focus after the strip's act (07.26-31, UI-SPEC § 1.2)", () => {
+  it("a settled act focuses the composer on mount, also where the chat does not autofocus (phones)", () => {
+    // Once the offer leaves, the Agent section's work dialogue wraps the chat and mounts a new composer: focusing the
+    // old one is not enough, so the new one must take the focus on mount.
+    expect(composerAutoFocus(false, true)).toBe(true);
+    expect(composerAutoFocus(undefined, true)).toBe(true);
+    expect(composerAutoFocus(true, true)).toBe(true);
+  });
+
+  it("before any act the chat's own choice stands", () => {
+    expect(composerAutoFocus(false, false)).toBe(false);
+    expect(composerAutoFocus(true, false)).toBe(true);
+    expect(composerAutoFocus(undefined, false)).toBeUndefined();
   });
 });

@@ -1015,6 +1015,16 @@ function AgentChatIntro({
   );
 }
 
+/**
+ * Whether the composer takes the focus when it mounts (07.26-31, UI-SPEC § 1.2). After a successful act of the interview
+ * strip (`settled`) it always does: when the offer leaves, the Agent section's work dialogue wraps the chat and mounts a
+ * new composer, so focusing the old one is lost where the chat does not autofocus (phones). Before any act the chat's own
+ * choice (`autoFocus`) stands.
+ */
+export function composerAutoFocus(autoFocus: boolean | undefined, settled: boolean): boolean | undefined {
+  return settled ? true : autoFocus;
+}
+
 /** The owner's interview with a personal agent, as the chat around the composer needs it (07.26 D-01, D-60). */
 export interface ChatOnboarding {
   /** `GET /agents/:id/onboarding`: null for no row the viewer may see (404), undefined while it loads or failed. */
@@ -1165,6 +1175,7 @@ export function PrivateBotChatView({
   // answers 404 to anyone but the owner, read as no strip.
   const asks = bot.scope === "personal" && bot.status !== "disabled" && !archived;
   const onboardingQ = useOnboarding(bot.id, { enabled: asks });
+  const [settled, setSettled] = useState(false);
   const parts = privateBotChatParts({
     bot,
     chat,
@@ -1173,9 +1184,13 @@ export function PrivateBotChatView({
     onboarding: {
       state: onboardingQ.data,
       conversationId,
-      onSettled: () => composerApi.current?.focus(),
+      onSettled: () => {
+        setSettled(true);
+        composerApi.current?.focus();
+      },
     },
   });
+  const focusOnMount = composerAutoFocus(autoFocus, settled);
   const inSection = !!chat;
   return (
     <DirectChatBody
@@ -1209,7 +1224,7 @@ export function PrivateBotChatView({
       {...(markRead ? { markRead } : {})}
       unavailable={unavailable}
       {...(onLost ? { onLost } : {})}
-      {...(autoFocus !== undefined ? { autoFocus } : {})}
+      {...(focusOnMount !== undefined ? { autoFocus: focusOnMount } : {})}
       {...(rootProps ? { rootProps } : {})}
       stopInHeader={inSection}
     />
