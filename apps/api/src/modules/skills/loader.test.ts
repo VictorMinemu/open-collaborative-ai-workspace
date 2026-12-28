@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILTIN_TOOLS, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
+import { ASK_LIMITS, BUILTIN_TOOLS, SKILL_LIMITS, SkillFileName, SkillName } from "@ocw/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { KNOWN_TOOLS as PLATFORM_TOOLS } from "./drift-rules";
 import { systemSkills } from "./index";
@@ -683,6 +683,21 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     }
     // The ocw-memory rule still holds outside the interview, and after Save.
     expect(goal).toContain("After Save");
+  });
+
+  it("33 WR-04: ocw_ask takes one answer, so the boundaries are an open question; option counts match ASK_LIMITS", async () => {
+    const onboarding = await text("onboarding/SKILL.md");
+    const ask = section(onboarding, "How to ask");
+    expect(ASK_LIMITS.optionsMax).toBe(6);
+    expect(ask).toContain("two to six options");
+    expect(ask).toContain("one answer");
+    expect(onboarding).not.toContain("two to five options");
+    const flow = section(onboarding, "The flow");
+    const last = flow.slice(flow.indexOf("**Last questions**"));
+    const boundaries = last.slice(0, last.indexOf("When you may write to them unprompted"));
+    expect(boundaries).not.toContain("`ocw_ask`");
+    expect(boundaries).toContain("open question");
+    expect(boundaries).toContain("for example");
   });
 
   it("D-27: about-ocw has a Skills section before What you cannot do, naming /skills and ocw_skill_find", async () => {

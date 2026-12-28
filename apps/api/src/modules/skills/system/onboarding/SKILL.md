@@ -37,8 +37,10 @@ and, when this is a re-run, their current profile (`profile`).
 
 - Ask one at a time, and at most fourteen questions in all. Aim at 8 to 12 minutes for the whole interview.
 - Every question can be skipped. A skip is final: do not ask it again in other words.
-- Questions with a few clear answers use `ocw_ask` with two to five options and `allowOther` on, so the person can pick
-  "Other…" and write their own answer. Open questions are plain chat messages.
+- Questions with one answer out of a few clear ones use `ocw_ask` with two to six options and `allowOther` on, so the
+  person can pick "Other…" and write their own answer. `ocw_ask` takes one answer only: a question where several
+  answers apply is an open question, or several `ocw_ask` questions of one answer each. Open questions are plain chat
+  messages.
 - Keep each question short and say why you ask it when that is not obvious.
 - Every two or three answers, recap what you understood in one line.
 - When they say it is enough, stop and go straight to the last questions, then the profile.
@@ -81,8 +83,9 @@ and, when this is a re-run, their current profile (`profile`).
    Each voice is a few descriptors plus one sample sentence you write yourself in that voice; never quote a real
    message. They confirm or correct each voice. If you read nothing, skip this step.
 8. **Last questions**. Two or three, always asked, even when they said it is enough:
-   - What you must never do without asking: `ocw_ask` with multiple choices in their language and `allowOther` on.
-     Choices: Send on my behalf, Contact clients, Share files, Merge or deploy, Spend money, Accept or move meetings
+   - What you must never do without asking: one open question in a plain message, in their language, since several
+     answers usually apply. Give the usual ones as examples they can pick from in their reply, for example:
+     Send on my behalf, Contact clients, Share files, Merge or deploy, Spend money, Accept or move meetings
      (in Spanish: Enviar en mi nombre, Contactar con clientes, Compartir archivos, Hacer merge o desplegar, Gastar
      dinero, Aceptar o mover reuniones). Anything they did not state means ask first. This is preference text for
      the profile only: the platform's approvals still decide every action.
