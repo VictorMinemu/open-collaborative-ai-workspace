@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { MessagingFrame } from "@ocw/contracts";
+import pg from "pg";
 import { beforeAll, describe, expect, it } from "vitest";
 import { TestClient } from "../../testing";
 import { addMember } from "../../testing-hr";
 import { opaque } from "./credentials";
-import { PAIR_CODE_LIMITS, pairLimitKeys } from "./personal-pair-limits";
+import { PAIR_CODE_LIMITS, pairLimitKeys, pairTargetKey } from "./personal-pair-limits";
 import { PairingFrames } from "./qr";
 import { messagingTest, seedBot } from "./testing";
 import { eventually } from "./testing-telegram";
@@ -548,6 +549,116 @@ describe("pairing-code limits (a number gets WhatsApp's pairing notification)", 
       if (before === null) await s.core.bus.pub.del(key);
       else await s.core.bus.pub.set(key, before, { expiration: { type: "EX", value: 600 } });
     }
+  });
+});
+
+describe("pairing-code limits that protect the number's owner", () => {
+  const target = "+34 655 918 300";
+  const code = async (p: Person, phone: string) =>
+    call(p.client, "POST", `${me}/pair-code`, { expectedRevision: (await view(p.client))?.revision, phone });
+
+  it("caps the requests for one number across members, recording nothing for a refused one", async () => {
+    const s = get();
+    for (let i = 0; i < PAIR_CODE_LIMITS.perTargetDay; i++) {
+      const p = await person();
+      await linkFor(p);
+      expect((await code(p, target)).status).toBe(200);
+    }
+    const late = await person();
+    await linkFor(late);
+    const r = await code(late, target);
+    expect(r.status).toBe(429);
+    expect(r.body).toMatchObject({ error: { code: "pair_target_limit" } });
+    expect((await view(late.client))?.status).toBe("setup");
+    const keys = pairLimitKeys(s.org, late.userId);
+    expect(await s.core.bus.pub.exists([keys.cooldown, keys.numbers, keys.daily])).toBe(0);
+    // The target counter is keyed by a digest that no member is bound to; it holds a count, never the number.
+    const key = pairTargetKey(s.core, "34655918300");
+    expect(key).toMatch(/^ocw:wa-pair:target:[0-9a-f]{64}$/);
+    expect(await s.core.bus.pub.get(key)).toBe(String(PAIR_CODE_LIMITS.perTargetDay));
+    const ttl = await s.core.bus.pub.ttl(key);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(86_400);
+  });
+
+  it("caps each member's accepted requests in a day, a number already tried included", async () => {
+    const s = get();
+    const p = await person();
+    const link = await linkFor(p);
+    const first = await code(p, "+34 655 918 301");
+    expect(first.status).toBe(200);
+    await peerOf(link.id);
+    const challenge = first.body as { challengeId: string; epoch: number };
+    const cancelled = await call(p.client, "POST", `${me}/pair/cancel`, {
+      expectedRevision: (await view(p.client))?.revision,
+      challengeId: challenge.challengeId,
+      epoch: challenge.epoch,
+    });
+    expect(cancelled.status).toBe(200);
+    const keys = pairLimitKeys(s.org, p.userId);
+    expect(await s.core.bus.pub.get(keys.daily)).toBe("1");
+    await s.core.bus.pub.del(keys.cooldown);
+    await s.core.bus.pub.set(keys.daily, String(PAIR_CODE_LIMITS.perMemberDay), {
+      expiration: { type: "EX", value: 86_400 },
+    });
+    const again = await code(p, "+34 655 918 301");
+    expect(again.status).toBe(429);
+    expect(again.body).toMatchObject({ error: { code: "pair_daily_limit" } });
+    expect(await s.core.bus.pub.exists(keys.cooldown)).toBe(0);
+    expect(await s.core.bus.pub.get(pairTargetKey(s.core, "34655918301"))).toBe("1");
+  });
+
+  it("answers 503 at once when Redis is not ready", async () => {
+    const s = get();
+    const p = await person();
+    await linkFor(p);
+    const pub = s.core.bus.pub;
+    Object.defineProperty(pub, "isReady", { configurable: true, get: () => false });
+    let r: Awaited<ReturnType<typeof code>>;
+    try {
+      r = await code(p, "+34 655 918 302");
+    } finally {
+      delete (pub as { isReady?: boolean }).isReady;
+    }
+    expect(r.status).toBe(503);
+    expect(r.body).toMatchObject({ error: { code: "pairing_unavailable" } });
+    expect((await view(p.client))?.status).toBe("setup");
+  });
+
+  it("answers 503 promptly when Redis hangs, without holding the link's row lock meanwhile", async () => {
+    const s = get();
+    const p = await person();
+    const link = await linkFor(p);
+    // The test swaps the client's eval for one that never answers (and probes the row lock meanwhile).
+    const pub = s.core.bus.pub as unknown as { eval: unknown };
+    const original = pub.eval;
+    let lockFree: boolean | undefined;
+    pub.eval = async () => {
+      const probe = new pg.Client({ connectionString: s.stack.db.superuserUrl });
+      try {
+        await probe.connect();
+        await probe.query("begin");
+        await probe.query("select 1 from app.messaging_links where id = $1 for update nowait", [link.id]);
+        lockFree = true;
+      } catch {
+        lockFree = false;
+      } finally {
+        await probe.end().catch(() => undefined);
+      }
+      return new Promise(() => undefined);
+    };
+    const started = Date.now();
+    let r: Awaited<ReturnType<typeof code>>;
+    try {
+      r = await code(p, "+34 655 918 303");
+    } finally {
+      pub.eval = original;
+    }
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(r.status).toBe(503);
+    expect(r.body).toMatchObject({ error: { code: "pairing_unavailable" } });
+    expect(lockFree).toBe(true);
+    expect((await view(p.client))?.status).toBe("setup");
   });
 });
 

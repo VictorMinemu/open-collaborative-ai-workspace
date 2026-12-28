@@ -63,29 +63,46 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
     req: FastifyRequest,
     revision: number | undefined,
     fn: (tx: Tx, l: Link, userId: string) => Promise<T>,
+    lock = true,
   ) =>
     core.db.withTenant(tenant(req), async (tx) => {
       await d.perms.assertCan(req, tx, "org.read");
       const { userId } = authOf(req);
-      const l = await loadPersonalLink(tx, userId, true);
+      const l = await loadPersonalLink(tx, userId, lock);
       if (!l) throw notFound();
       if (revision !== undefined && revision !== l.revision)
         throw conflict("Your WhatsApp link changed. Reload and try again.", "changed");
       return fn(tx, l, userId);
     });
+  /** Every refusal a pairing can meet before anything is sent; returns the worker to start. */
+  const pairable = async (tx: Tx, l: Link, userId: string) => {
+    const access = await personalAccess(d, tx, userId);
+    if (!access.ok) throw personalRefusal(access.reason);
+    const worker = c.whatsapp;
+    if (!worker) throw new HttpError(503, "whatsapp_unavailable", "The WhatsApp Web worker is unavailable.");
+    requireRetention(l);
+    if (l.keyRevision > 0) throw conflict("Disconnect this WhatsApp before linking again.", "linked");
+    if (l.writer) throw conflict("A connection is still active", "writer_busy");
+    return worker;
+  };
   /** QR or code: the org lifecycle's lease, frames and worker start, for the owner's own link only. */
-  const pair = (req: FastifyRequest, revision: number, how: PairingMethod) =>
-    ownerTx(req, revision, async (tx, l, userId) => {
-      const access = await personalAccess(d, tx, userId);
-      if (!access.ok) throw personalRefusal(access.reason);
-      const worker = c.whatsapp;
-      if (!worker)
-        throw new HttpError(503, "whatsapp_unavailable", "The WhatsApp Web worker is unavailable.");
-      requireRetention(l);
-      if (l.keyRevision > 0) throw conflict("Disconnect this WhatsApp before linking again.", "linked");
-      if (l.writer) throw conflict("A connection is still active", "writer_busy");
-      // Last check before anything is sent: the cooldown, the distinct numbers of the day and the organization window.
-      if (how.method === "code") await admitPairCode(core, tenantOf(tx).organizationId, userId, how.phone);
+  const pair = async (req: FastifyRequest, revision: number, how: PairingMethod) => {
+    if (how.method === "code") {
+      // The pairing-code limits are admitted in Redis outside any transaction, so a slow Redis never holds the link's
+      // row lock. They run only after the same checks pass in a read-only pass, and the locked pass checks again.
+      const organizationId = await ownerTx(
+        req,
+        revision,
+        async (tx, l, userId) => {
+          await pairable(tx, l, userId);
+          return tenantOf(tx).organizationId;
+        },
+        false,
+      );
+      await admitPairCode(core, organizationId, authOf(req).userId, how.phone);
+    }
+    return ownerTx(req, revision, async (tx, l, userId) => {
+      const worker = await pairable(tx, l, userId);
       const lease = await acquireLease(tx, l, "pairing");
       const saved = await changeLink(tx, l, { riskAt: new Date().toISOString(), riskBy: userId });
       await core.audit.record(tx, {
@@ -104,6 +121,7 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
       });
       return { ...challenge, method: how.method };
     });
+  };
 
   app.get(base, { ...auth, schema: { response: { 200: PersonalWhatsAppStatus } } }, async (req) =>
     core.db.withTenant(tenant(req), async (tx) => {
