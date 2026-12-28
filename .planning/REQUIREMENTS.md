@@ -810,6 +810,16 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **SKP-12**: After the profile is saved, onboarding offers the matching pack(s) and Everyday work through one suggestion; `about-ocw` explains skills and packs; the turn listing carries the catalog hint line.
 - [x] **SKP-13**: Records and proof: ADR-0131 (planned as ADR-0128; 0128 was taken on `staging`), the AGENTS.md row (at most 200 lines), PRD §60, STATUS, and the D-30 tests including the Playwright journey with mobile and desktop screenshots.
 
+### Proactive Onboarding (PON) — added 2026-12-28 by the owner
+
+- [ ] **PON-01**: With no personal agent, `/agent` shows an onboarding hero: greeting, a two-line promise, "Preparar mi Alter" / "Set up my Alter" that creates the agent at once (no second confirmation) and opens its chat, a quiet "Ahora no" remembered 7 days per organization × person; cap, denied and off keep their sentences without actions; the typed "crea mi agente" path and every other Today behaviour stay; responsive from 360 px, 44 px targets, Spanish and English.
+- [ ] **PON-02**: An animated, CSS-only fog in product colours (light and dark, transform-only, static under reduced motion, hidden in forced colours and print) sits behind the hero's translucent panel and, subtly, behind the agent chat's tray only while the interview is `running`; text contrast is proven from the tokens.
+- [ ] **PON-03**: The onboarding skill v2 asks about expectations first, then tools, connects what the person names, reads only with their stated scope, forms and checks hypotheses, covers day-to-day, voice per channel and audience and the last questions, proposes the profile, and after Save offers one real result, at most three first tasks, the skill suggestion and a day-7 check-in; no messaging-channel step.
+- [ ] **PON-04**: The profile has ten sections (adds "People you work with", "How you write", "When I reach out") in the D-03 order, up to 6 KiB in every consumer (contracts, plugin mirror, memory module, web card and editor), with `person_context` raised to 12 KiB so a full profile rides whole; secret refusal and server-side size checks unchanged.
+- [ ] **PON-05**: The interview allows up to 14 questions and 60 turns (`ONBOARDING_LIMITS`).
+- [ ] **PON-06**: ADR-0142 supersedes the relevant parts of ADR-0062 § 1 and § 2 (ADR-0062 untouched); the AGENTS.md row states 6 KiB and ten sections.
+- [ ] **PON-07**: Proof: unit, integration and Playwright specs (desktop and mobile, light and dark, 360 to 1440, reduced motion, cap, offline), review screenshots, the cached `pnpm verify` on the combined tree, and the STATUS entry.
+
 ### Operations backlog (from the 2026-10-08 research, not yet scheduled)
 
 - **OPS-BL-01**: Organization groups — several organizations per user with a switcher, and consolidated aggregate reporting computed per organization under its own tenant context (needs an identity/tenancy ADR)
@@ -1392,6 +1402,13 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKP-11 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-12 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-13 | Phase 07.45 | Complete | ADR-0131 |
+| PON-01 | Phase 33 | Pending | ADR-0142 |
+| PON-02 | Phase 33 | Pending | ADR-0142 |
+| PON-03 | Phase 33 | Pending | ADR-0142 |
+| PON-04 | Phase 33 | Pending | ADR-0142 |
+| PON-05 | Phase 33 | Pending | ADR-0142 |
+| PON-06 | Phase 33 | Pending | ADR-0142 |
+| PON-07 | Phase 33 | Pending | ADR-0142 |
 | ART-01 | Phase 12 | Pending | No artifact pipeline |
 | ART-02 | Phase 12 | Pending | No artifact pipeline |
 | ART-03 | Phase 12 | Pending | No artifact policy |
