@@ -1,0 +1,230 @@
+import { randomUUID } from "node:crypto";
+import type { PersonalText } from "@ocw/contracts";
+import { sql } from "drizzle-orm";
+import { afterAll, expect, it } from "vitest";
+import { addMember } from "../../testing-hr";
+import { personalFixture } from "./testing-whatsapp";
+
+// Phase 34 tracer (D-01, D-02, D-06): one allowed personal message travels from the synthetic WhatsApp worker through
+// the API controller into owner-only storage. Nobody but the owner reads it.
+const f = personalFixture();
+afterAll(async () => f.close());
+
+const work = "34600000001@s.whatsapp.net",
+  family = "34600000002@s.whatsapp.net",
+  group = "120363000000000001@g.us";
+let numbers = 0;
+const nextIdentity = () => `3460000${String(1000 + ++numbers)}`;
+function item(chat: string, more: Partial<PersonalText> = {}): PersonalText {
+  return {
+    op: "add",
+    id: `3EB0${randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase()}`,
+    chat,
+    fromMe: true,
+    kind: "text",
+    text: "Can you add the export feature?",
+    at: Date.now() - 60_000,
+    source: "live",
+    ...more,
+  };
+}
+type Reader = { organizationId: string; userId: string | null };
+async function personalRows(reader: Reader) {
+  return f.get().core.db.withTenant(reader, async (tx) => {
+    const count = async (table: string) =>
+      Number(
+        (await tx.execute<{ n: number }>(sql.raw(`select count(*)::int as n from app.${table}`))).rows[0]
+          ?.n ?? 0,
+      );
+    return {
+      links: Number(
+        (
+          await tx.execute<{ n: number }>(
+            sql`select count(*)::int as n from app.messaging_links where mode = 'personal'`,
+          )
+        ).rows[0]?.n ?? 0,
+      ),
+      personal: await count("messaging_personal"),
+      chats: await count("messaging_personal_chats"),
+      messages: await count("messaging_personal_messages"),
+      drafts: await count("messaging_personal_drafts"),
+      cursors: await count("messaging_personal_cursors"),
+    };
+  });
+}
+
+it("stores one allowed personal message that only its owner can read (tracer)", async () => {
+  const s = f.get();
+  const owner = s.member.userId;
+  const link = await f.link(owner);
+  const peer = await f.connect(link, nextIdentity());
+  expect(peer.started).toMatchObject({
+    kind: "start",
+    mode: "personal",
+    scope: { mode: "chosen", chats: [] },
+  });
+
+  await peer.emit({
+    kind: "chats",
+    items: [
+      { jid: work, group: false, name: "Nacho", lastAt: Date.now() - 120_000 },
+      { jid: family, group: false, name: "Mamá", lastAt: null },
+    ],
+  });
+  await f.allow(link.linkId, work);
+  const message = item(work);
+  await peer.emit({ kind: "personal", items: [message] });
+
+  const mine = await s.core.db.withTenant({ organizationId: s.org, userId: owner }, (tx) =>
+    tx.execute<{ from_me: boolean; body: string; chat: string }>(
+      sql`select m.from_me, m.body, c.name as chat from app.messaging_personal_messages m
+        join app.messaging_personal_chats c on c.id = m.chat_id`,
+    ),
+  );
+  expect(mine.rows).toEqual([{ from_me: true, body: message.text, chat: "Nacho" }]);
+  expect(await personalRows({ organizationId: s.org, userId: owner })).toMatchObject({
+    links: 1,
+    personal: 1,
+    chats: 2,
+    messages: 1,
+  });
+
+  const zero = { links: 0, personal: 0, chats: 0, messages: 0, drafts: 0, cursors: 0 };
+  const other = await addMember(s.stack, s.admin.client, "Other Reader");
+  // The controller's user-less transaction still sees the link row, but none of the personal tables.
+  const userless = await personalRows({ organizationId: s.org, userId: null });
+  expect(userless).toEqual({ ...zero, links: 1 });
+  for (const reader of [
+    { organizationId: s.org, userId: s.admin.userId },
+    { organizationId: s.org, userId: other.userId },
+    { organizationId: randomUUID(), userId: owner },
+  ])
+    expect(await personalRows(reader)).toEqual(zero);
+  // The admin's own account list does not show the member's personal link either.
+  const accounts = await s.admin.client.request("GET", "/api/v1/messaging/accounts");
+  expect(JSON.stringify(accounts.body)).not.toContain(link.linkId);
+});
+
+it("drops messages of chats outside the stored scope, applies edits and deletes, and deduplicates", async () => {
+  const s = f.get();
+  const owner = s.admin.userId;
+  const link = await f.link(owner);
+  const peer = await f.connect(link, nextIdentity());
+  await peer.emit({
+    kind: "chats",
+    items: [
+      { jid: work, group: false, name: "Work", lastAt: null },
+      { jid: family, group: false, name: "Family", lastAt: null },
+    ],
+  });
+  await f.allow(link.linkId, work);
+  const read = () =>
+    s.core.db.withTenant({ organizationId: s.org, userId: owner }, async (tx) => {
+      const rows = await tx.execute<{ body: string | null; edited: boolean; chat: string }>(
+        sql`select m.body, m.edited_at is not null as edited, c.name as chat
+          from app.messaging_personal_messages m join app.messaging_personal_chats c on c.id = m.chat_id
+          where m.link_id = ${link.linkId} order by m.seq`,
+      );
+      return rows.rows;
+    });
+
+  // A worker bug cannot widen the scope: the API re-checks the stored allowlist.
+  await peer.emit({ kind: "personal", items: [item(family, { text: "Private" })] });
+  await peer.emit({ kind: "personal", items: [item(group, { text: "Unknown group" })] });
+  expect(await read()).toEqual([]);
+
+  const first = item(work, { text: "First" });
+  await peer.emit({ kind: "personal", items: [first, { ...first, source: "history" }] });
+  await peer.emit({ kind: "personal", items: [first] });
+  expect(await read()).toEqual([{ body: "First", edited: false, chat: "Work" }]);
+
+  await peer.emit({ kind: "personal", items: [{ ...first, op: "edit", text: "First, edited" }] });
+  expect(await read()).toEqual([{ body: "First, edited", edited: true, chat: "Work" }]);
+
+  const second = item(work, { text: "Delete me", fromMe: false, senderName: "Nacho" });
+  await peer.emit({ kind: "personal", items: [second] });
+  expect(await read()).toHaveLength(2);
+  await peer.emit({ kind: "personal", items: [{ ...second, op: "revoke", text: "" }] });
+  expect(await read()).toEqual([{ body: "First, edited", edited: true, chat: "Work" }]);
+
+  // Under `none` nothing is stored, even for an allowed chat.
+  await s.su.query("update app.messaging_personal set scope = 'none' where link_id = $1", [link.linkId]);
+  await peer.emit({ kind: "personal", items: [item(work, { text: "Not now" })] });
+  expect(await read()).toHaveLength(1);
+
+  await peer.emit({ kind: "history_done", chats: 2, messages: 3 });
+  const [state] = (
+    await s.su.query(
+      "select history_state, last_sync_at is not null as synced from app.messaging_personal where link_id = $1",
+      [link.linkId],
+    )
+  ).rows;
+  expect(state).toEqual({ history_state: "done", synced: true });
+});
+
+it("lists chats by name without marking any allowed and never keeps a chat id in clear", async () => {
+  const s = f.get();
+  const owner = (await addMember(s.stack, s.admin.client, "Chat Lister")).userId;
+  const link = await f.link(owner);
+  const peer = await f.connect(link, nextIdentity());
+  const lastAt = Date.now() - 3_600_000;
+  await peer.emit({
+    kind: "chats",
+    items: [
+      { jid: work, group: false, name: "Work", lastAt },
+      { jid: group, group: true, name: "Equipo", lastAt: null },
+    ],
+  });
+  await peer.emit({
+    kind: "chats",
+    items: [{ jid: work, group: false, name: "Work renamed", lastAt: null }],
+  });
+  const { rows } = await s.su.query(
+    "select to_jsonb(c) as row from app.messaging_personal_chats c where link_id = $1 order by name",
+    [link.linkId],
+  );
+  expect(rows.map((r) => [r.row.name, r.row.is_group, r.row.allowed])).toEqual([
+    ["Equipo", true, false],
+    ["Work renamed", false, false],
+  ]);
+  const work_ = rows.find((r) => r.row.name === "Work renamed")?.row;
+  expect(Date.parse(work_.last_at)).toBe(lastAt);
+  for (const r of rows) {
+    const text = JSON.stringify(r.row);
+    for (const jid of [work, group]) expect(text).not.toContain(jid.split("@")[0]);
+    expect(text).not.toContain("whatsapp.net");
+    expect(text).not.toContain("g.us");
+    expect(r.row.handle).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.row.address_id).toBeTruthy();
+  }
+  const sealed = await s.su.query("select ciphertext from app.secrets where id = any($1::uuid[])", [
+    rows.map((r) => r.row.address_id),
+  ]);
+  expect(sealed.rowCount).toBe(2);
+  for (const r of sealed.rows) expect(String(r.ciphertext)).not.toContain("whatsapp");
+});
+
+it("refuses personal frames from an org link", async () => {
+  const s = f.get();
+  const { rows } = await s.su.query(
+    `insert into app.messaging_links(organization_id,created_by,provider,mode,label,retention_days,retention_by,
+       retention_revision,retention_at,risk_by,risk_at,epoch,writer,lease_until,status,key_revision)
+     values ($1,$2,'whatsapp','shared','Desk',7,$2,1,now(),$2,now(),1,uuidv7(),now()+interval '80 seconds','syncing',1)
+     returning id, writer`,
+    [s.org, s.admin.userId],
+  );
+  const row = rows[0] as { id: string; writer: string };
+  await s.su.query(
+    "insert into app.messaging_acl(organization_id,link_id,user_id,operator,dispatcher,inbox) values ($1,$2,$3,true,true,true)",
+    [s.org, row.id, s.admin.userId],
+  );
+  const lease = { organizationId: s.org, linkId: row.id, epoch: 1, writer: row.writer, revision: 1 };
+  const peer = await f.connect(lease, nextIdentity());
+  expect(peer.started).not.toHaveProperty("mode");
+  await expect(
+    peer.emit({ kind: "chats", items: [{ jid: work, group: false, name: "X", lastAt: null }] }),
+  ).rejects.toThrow();
+  expect(
+    (await s.su.query("select 1 from app.messaging_personal_chats where link_id=$1", [row.id])).rowCount,
+  ).toBe(0);
+});

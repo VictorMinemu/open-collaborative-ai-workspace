@@ -11,6 +11,13 @@ import { invalidate } from "./invalidate";
 import { readKeys, writeKeys } from "./key-store";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
 import { requireRetention } from "./link-lifecycle";
+import {
+  historyDone,
+  ingestChats,
+  ingestPersonal,
+  loadPersonalScope,
+  personalAllowed,
+} from "./personal-ingest";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -20,6 +27,8 @@ type Current = Session & {
   verified: boolean;
   pairing: boolean;
   ready: boolean;
+  /** Phase 34: a member's own number (set once from the link; the mode never changes). */
+  personal: boolean;
   pending?: boolean;
   partial?: PartialBatch;
   reason?: MessagingCloseReason | "different_account";
@@ -72,11 +81,13 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
   let closing = false;
   async function validate(tx: Tx, l: Link, checkPairing: boolean) {
     requireRetention(l);
+    if (l.provider !== "whatsapp" || !l.riskBy || !l.riskAt) throw refused();
+    // A personal link answers to its owner (active member, organization switch on, the owner's own risk decision),
+    // never to the org inbox's operator ACL.
     if (
-      l.provider !== "whatsapp" ||
-      !l.riskBy ||
-      !l.riskAt ||
-      !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
+      l.mode === "personal"
+        ? !(await personalAllowed(tx, l))
+        : !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
     )
       throw refused();
     if (checkPairing) {
@@ -152,11 +163,16 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
           s.reason = "unavailable";
           return { kind: "ack" };
         }
-        return core.db.withTenant(lease, async (tx) => {
-          const l = await lockLease(tx, lease);
-          await validate(tx, l, s.pairing);
-          return { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
-        });
+        {
+          const l = await core.db.withTenant(lease, async (tx) => {
+            const l = await lockLease(tx, lease);
+            await validate(tx, l, s.pairing);
+            return l;
+          });
+          const start = { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
+          if (!s.personal) return start;
+          return { ...start, mode: "personal" as const, scope: await loadPersonalScope(core, l) };
+        }
       case "read":
         return { kind: "values", values: await readKeys(core, lease, f.keys) };
       case "write":
@@ -219,7 +235,7 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         await reconcileMapping(core, lease, f.pn, f.lid);
         break;
       case "direct": {
-        if (!s.verified) throw refused();
+        if (!s.verified || s.personal) throw refused();
         const partial = await acceptDirectBatch(core, lease, f.items, s.partial, f.more);
         if (partial) s.partial = partial;
         else delete s.partial;
@@ -228,6 +244,18 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
       case "receipt":
         if (!s.verified) throw refused();
         await recordDelivery(core, lease, f.peer, f.providerId);
+        break;
+      case "chats":
+        if (!s.verified || !s.personal) throw refused();
+        await ingestChats(core, lease, f.items);
+        break;
+      case "personal":
+        if (!s.verified || !s.personal) throw refused();
+        await ingestPersonal(core, lease, f.items);
+        break;
+      case "history_done":
+        if (!s.verified || !s.personal) throw refused();
+        await historyDone(core, lease, f);
         break;
       case "close":
         s.reason = f.reason;
@@ -266,7 +294,14 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         port.wire.close();
         throw refused();
       }
-      const s: Current = { lease, port, pairing: link.status === "pairing", verified: false, ready: false };
+      const s: Current = {
+        lease,
+        port,
+        pairing: link.status === "pairing",
+        verified: false,
+        ready: false,
+        personal: link.mode === "personal",
+      };
       sessions.set(link.id, s);
       port.wire.handle((f) => receive(s, f));
       s.timer = setInterval(() => void renew(s), 20000).unref();

@@ -4291,6 +4291,53 @@ CREATE TRIGGER erase_messaging_draft AFTER UPDATE OF state ON app.messaging_outb
  FOR EACH ROW WHEN (OLD.state='queued' AND NEW.state='cancelled')
  EXECUTE FUNCTION app.erase_messaging_draft();
 
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Phase 34 (D-01, D-02, D-06). A member's own WhatsApp, for their personal agent only. The tenant loop at the top gave
+-- every new table ENABLE + FORCE RLS and `tenant_isolation`; the personal tables add the `agent_onboarding` owner pair
+-- (PERMISSIVE tenant AND owner, RESTRICTIVE owner): another member, an admin of the same organization and a user-less
+-- transaction read 0 rows and cannot write one. The worker controller reads its link user-less and writes these tables
+-- only in a second transaction as the owner. Sweeps cross owners only through the SECURITY DEFINER functions below.
+--
+-- A personal link row is hidden from every other member (an admin included); org links are unchanged and the
+-- controller's user-less reads still see every link of the tenant.
+DROP POLICY IF EXISTS messaging_personal_link_owner ON app.messaging_links;
+CREATE POLICY messaging_personal_link_owner ON app.messaging_links AS RESTRICTIVE FOR ALL
+  USING (owner_user_id IS NULL OR nullif(current_setting('app.user_id', true), '') IS NULL
+         OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (owner_user_id IS NULL OR nullif(current_setting('app.user_id', true), '') IS NULL
+         OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+DO $personal$
+DECLARE tbl text;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY['messaging_personal','messaging_personal_chats','messaging_personal_messages',
+    'messaging_personal_cursors','messaging_personal_drafts']
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_only', tbl);
+    EXECUTE format(
+      'CREATE POLICY %I ON app.%I AS PERMISSIVE FOR ALL '
+      'USING (organization_id = nullif(current_setting(''app.organization_id'', true), '''')::uuid '
+      'AND owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid) '
+      'WITH CHECK (organization_id = nullif(current_setting(''app.organization_id'', true), '''')::uuid '
+      'AND owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
+      tbl || '_owner_only', tbl);
+    EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_restrict', tbl);
+    -- Expired text is unreadable before the purge runs (D-06), as in ADR-0070's inbox.
+    EXECUTE format(
+      'CREATE POLICY %I ON app.%I AS RESTRICTIVE FOR ALL '
+      'USING (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid%s) '
+      'WITH CHECK (owner_user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)',
+      tbl || '_owner_restrict', tbl,
+      CASE WHEN tbl = 'messaging_personal_messages' THEN ' AND expires_at > statement_timestamp()' ELSE '' END);
+  END LOOP;
+END
+$personal$;
+REVOKE TRUNCATE ON app.messaging_org_settings, app.messaging_personal, app.messaging_personal_chats,
+  app.messaging_personal_messages, app.messaging_personal_cursors, app.messaging_personal_drafts FROM ocw_app;
+-- Stored text changes only by an edit of its sender, a shorter retention or the purge.
+REVOKE UPDATE ON app.messaging_personal_messages FROM ocw_app;
+GRANT UPDATE (body, expires_at, edited_at) ON app.messaging_personal_messages TO ocw_app;
+
 -- ADR-0071. Restrictive policies also exclude a tenant worker, a deactivated principal
 -- and an administrator acting without a personal right. They supplement tenant_isolation.
 CREATE OR REPLACE FUNCTION app.private_actor() RETURNS uuid

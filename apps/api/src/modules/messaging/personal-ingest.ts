@@ -1,0 +1,297 @@
+import {
+  type MessagingFrame,
+  type PersonalChat,
+  PersonalJid,
+  type PersonalScope,
+  type PersonalText,
+} from "@ocw/contracts";
+import {
+  messagingOrgSettings,
+  messagingPersonal,
+  messagingPersonalChats,
+  messagingPersonalMessages,
+  orgMembers,
+  type Tx,
+} from "@ocw/db";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import type { Core } from "../../core";
+import { opaque, openRecord, putRecord } from "./credentials";
+import { type Lease, type Link, lockLease } from "./leases";
+
+// Phase 34 (D-01, D-02, D-06). A member's own WhatsApp reaches the personal tables only here, in a transaction AS THE
+// OWNER (the owner-only policies then apply; the controller's user-less transaction sees none of these rows). The
+// stored allowlist is re-checked on every message: a worker bug cannot widen what is kept. Logs carry counts only.
+
+const DAY = 86_400_000;
+type Owned = Link & { ownerUserId: string };
+function owned(l: Link): Owned {
+  if (l.mode !== "personal" || !l.ownerUserId || l.provider !== "whatsapp")
+    throw new Error("Not a personal link");
+  return l as Owned;
+}
+function asOwner(l: { organizationId: string; ownerUserId: string }) {
+  return { organizationId: l.organizationId, userId: l.ownerUserId };
+}
+export function personalChatHandle(core: Core, linkId: string, jid: string) {
+  return opaque(core, "personal-chat", linkId, jid);
+}
+function addressBinding(l: Link, handle: string) {
+  // Like the org inbox: the address survives a transport key rotation; unlink destroys it separately.
+  return {
+    organizationId: l.organizationId,
+    linkId: l.id,
+    provider: l.provider,
+    generation: 0,
+    kind: "address",
+    handle,
+  };
+}
+
+/**
+ * The personal-mode preconditions the controller checks with every lease decision: the owner is still an active
+ * member, the organization switch is on and the owner is the one who accepted the risk. Read user-less (tenant only).
+ */
+export async function personalAllowed(tx: Tx, l: Link) {
+  if (l.mode !== "personal" || !l.ownerUserId || l.riskBy !== l.ownerUserId || l.provider !== "whatsapp")
+    return false;
+  const [member] = await tx
+    .select({ id: orgMembers.userId })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.userId, l.ownerUserId), isNull(orgMembers.deactivatedAt)));
+  if (!member) return false;
+  const [settings] = await tx
+    .select({ on: messagingOrgSettings.personalWhatsapp })
+    .from(messagingOrgSettings)
+    .where(eq(messagingOrgSettings.organizationId, l.organizationId));
+  return !!settings?.on;
+}
+
+async function settingsOf(tx: Tx, l: Owned) {
+  const [row] = await tx.select().from(messagingPersonal).where(eq(messagingPersonal.linkId, l.id));
+  return row;
+}
+
+/** What the worker may forward: the stored scope, with the allowed chats' ids opened from their seals. */
+export async function loadPersonalScope(core: Core, link: Link): Promise<PersonalScope> {
+  const l = owned(link);
+  return core.db.withTenant(asOwner(l), async (tx) => {
+    const p = await settingsOf(tx, l);
+    if (!p || p.scope === "none") return { mode: "none", chats: [], since: Date.now() };
+    const since = Math.max(0, Date.now() - p.historyDays * DAY);
+    if (p.scope === "all") return { mode: "all", chats: [], since };
+    const rows = await tx
+      .select({ handle: messagingPersonalChats.handle, addressId: messagingPersonalChats.addressId })
+      .from(messagingPersonalChats)
+      .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.allowed, true)))
+      .limit(500);
+    const chats: string[] = [];
+    for (const row of rows) {
+      if (!row.addressId) continue;
+      const jid = PersonalJid.safeParse(
+        await openRecord(tx, core, addressBinding(l, row.handle), row.addressId).catch(() => null),
+      );
+      if (jid.success) chats.push(jid.data);
+    }
+    return { mode: "chosen", chats, since };
+  });
+}
+
+type ChatRow = typeof messagingPersonalChats.$inferSelect;
+async function chatsByHandle(tx: Tx, l: Owned, handles: string[]) {
+  if (!handles.length) return new Map<string, ChatRow>();
+  const rows = await tx
+    .select()
+    .from(messagingPersonalChats)
+    .where(and(eq(messagingPersonalChats.linkId, l.id), inArray(messagingPersonalChats.handle, handles)));
+  return new Map(rows.map((r) => [r.handle, r]));
+}
+async function createChat(
+  tx: Tx,
+  core: Core,
+  l: Owned,
+  handle: string,
+  chat: { jid: string; group: boolean; name: string | null; lastAt: number | null },
+) {
+  const addressId = await putRecord(tx, core, addressBinding(l, handle), chat.jid);
+  const [row] = await tx
+    .insert(messagingPersonalChats)
+    .values({
+      organizationId: l.organizationId,
+      linkId: l.id,
+      ownerUserId: l.ownerUserId,
+      handle,
+      addressId,
+      isGroup: chat.group,
+      name: chat.name,
+      lastAt: chat.lastAt ? new Date(chat.lastAt).toISOString() : null,
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (row) return row;
+  // A concurrent frame created it first: keep that row and drop this seal.
+  await core.secrets.remove(tx, addressId);
+  const [existing] = await tx
+    .select()
+    .from(messagingPersonalChats)
+    .where(and(eq(messagingPersonalChats.linkId, l.id), eq(messagingPersonalChats.handle, handle)));
+  if (!existing) throw new Error("Personal chat unavailable");
+  return existing;
+}
+function later(a: string | null, b: number | null) {
+  if (!b) return a;
+  if (!a) return new Date(b).toISOString();
+  return Date.parse(a) >= b ? a : new Date(b).toISOString();
+}
+
+async function ownerTx<T>(core: Core, lease: Lease, fn: (tx: Tx, l: Owned) => Promise<T>) {
+  const [organizationId, linkId] = [lease.organizationId, lease.linkId];
+  // The owner is read user-less (the link policy admits it), then every write runs as the owner.
+  const owner = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const l = owned(await lockLease(tx, lease));
+    return l.ownerUserId;
+  });
+  return core.db.withTenant({ organizationId, userId: owner }, async (tx) => {
+    const l = owned(await lockLease(tx, lease));
+    if (l.ownerUserId !== owner || l.id !== linkId) throw new Error("Personal link changed");
+    return fn(tx, l);
+  });
+}
+
+/** Chat names for the picker. Upserts names and last activity; never marks a chat as allowed. */
+export async function ingestChats(core: Core, lease: Lease, items: PersonalChat[]) {
+  const counts = await ownerTx(core, lease, async (tx, l) => {
+    const handles = items.map((c) => personalChatHandle(core, l.id, c.jid));
+    const known = await chatsByHandle(tx, l, handles);
+    let created = 0,
+      updated = 0;
+    for (const [i, chat] of items.entries()) {
+      const handle = handles[i] as string;
+      const row = known.get(handle);
+      if (!row) {
+        known.set(handle, await createChat(tx, core, l, handle, chat));
+        created++;
+        continue;
+      }
+      const addressId = row.addressId ?? (await putRecord(tx, core, addressBinding(l, handle), chat.jid));
+      const [saved] = await tx
+        .update(messagingPersonalChats)
+        .set({ name: chat.name ?? row.name, lastAt: later(row.lastAt, chat.lastAt), addressId })
+        .where(eq(messagingPersonalChats.id, row.id))
+        .returning();
+      if (saved) known.set(handle, saved);
+      updated++;
+    }
+    return { created, updated };
+  });
+  core.log.debug({ ...counts }, "messaging.personal_chats");
+  return counts;
+}
+
+/**
+ * Personal messages. Kept only when the stored scope is `all`, or `chosen` and the chat is allowed; dropped under
+ * `none`. `add` stores once per provider id, `edit` replaces the text, `revoke` deletes it (34-RESEARCH Pitfall 8).
+ */
+export async function ingestPersonal(core: Core, lease: Lease, items: PersonalText[]) {
+  const counts = await ownerTx(core, lease, async (tx, l) => {
+    const p = await settingsOf(tx, l);
+    if (!p || p.scope === "none") return { stored: 0, changed: 0, dropped: items.length };
+    const handles = items.map((m) => personalChatHandle(core, l.id, m.chat));
+    const chats = await chatsByHandle(tx, l, handles);
+    const now = Date.now();
+    let stored = 0,
+      changed = 0,
+      dropped = 0;
+    for (const [i, m] of items.entries()) {
+      const handle = handles[i] as string;
+      let chat = chats.get(handle);
+      if (p.scope === "chosen" && !chat?.allowed) {
+        dropped++;
+        continue;
+      }
+      if (!chat) {
+        chat = await createChat(tx, core, l, handle, {
+          jid: m.chat,
+          group: m.chat.endsWith("@g.us"),
+          name: null,
+          lastAt: null,
+        });
+        chats.set(handle, chat);
+      }
+      const providerKey = opaque(core, "personal-message", l.id, handle, m.id);
+      const where = and(
+        eq(messagingPersonalMessages.chatId, chat.id),
+        eq(messagingPersonalMessages.providerKey, providerKey),
+      );
+      if (m.op === "revoke") {
+        const gone = await tx
+          .delete(messagingPersonalMessages)
+          .where(where)
+          .returning({ id: messagingPersonalMessages.id });
+        changed += gone.length;
+        continue;
+      }
+      const expiresAt = m.at + p.retentionDays * DAY;
+      if (expiresAt <= now) {
+        dropped++;
+        continue;
+      }
+      const body = m.text.length ? m.text : null;
+      if (m.op === "edit") {
+        const edited = await tx
+          .update(messagingPersonalMessages)
+          .set({ body, editedAt: sql`now()` })
+          .where(where)
+          .returning({ id: messagingPersonalMessages.id });
+        changed += edited.length;
+        continue;
+      }
+      // No RETURNING: an insert must not need the SELECT policy (which also hides expired text).
+      const inserted = await tx
+        .insert(messagingPersonalMessages)
+        .values({
+          organizationId: l.organizationId,
+          linkId: l.id,
+          chatId: chat.id,
+          ownerUserId: l.ownerUserId,
+          providerKey,
+          fromMe: m.fromMe,
+          senderName: m.senderName ?? null,
+          kind: m.kind,
+          body,
+          sentAt: new Date(m.at).toISOString(),
+          source: m.source,
+          expiresAt: new Date(expiresAt).toISOString(),
+        })
+        .onConflictDoNothing();
+      stored += inserted.rowCount ?? 0;
+      const lastAt = later(chat.lastAt, m.at);
+      if (lastAt !== chat.lastAt) {
+        await tx.update(messagingPersonalChats).set({ lastAt }).where(eq(messagingPersonalChats.id, chat.id));
+        chat = { ...chat, lastAt };
+        chats.set(handle, chat);
+      }
+    }
+    return { stored, changed, dropped };
+  });
+  core.log.debug({ ...counts }, "messaging.personal_messages");
+  return counts;
+}
+
+/** The worker finished the history it was asked for (or could not fetch it). */
+export async function historyDone(
+  core: Core,
+  lease: Lease,
+  f: Extract<MessagingFrame, { kind: "history_done" }>,
+) {
+  await ownerTx(core, lease, async (tx, l) => {
+    await tx
+      .update(messagingPersonal)
+      .set({
+        historyState: f.unavailable ? "unavailable" : "done",
+        lastSyncAt: sql`now()`,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(messagingPersonal.linkId, l.id));
+  });
+  core.log.debug({ chats: f.chats, messages: f.messages }, "messaging.personal_history");
+}
