@@ -104,6 +104,11 @@ import { HostChip } from "@/components/browser/host-chip";
 import type { LiveBot } from "@/components/browser/live-store";
 import { SignInCardBody, SignInPill, signInStatusOf } from "@/components/browser/sign-in-card-body";
 import { CARD_ACTIONS, CARD_STATUS } from "@/components/chat/agent-card-styles";
+import {
+  cardLanguageOf,
+  WhatsAppLinkCard,
+  whatsappCardPill,
+} from "@/components/messaging/personal/link-card";
 import { ResearchQuestion } from "@/components/research/research-body";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -2491,6 +2496,60 @@ function OrdinaryAgentCard({
         platformOwned={!!listed.platformOwned}
       />
     );
+  // Phase 34 (D-05, UI-SPEC § 1): the platform `whatsapp` card (no approval link) renders the link card in its own
+  // frame: its pill follows the live state the body derives, and the stored header is never shown as a field.
+  if (platform && card.kind === "whatsapp" && !link) {
+    const waLanguage = cardLanguageOf(card.title);
+    const waHeader = (pill: { status: AgentCardStatus; label: string | undefined }) => (
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 gap-y-1.5">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5 gap-y-1 font-medium text-muted-foreground text-xs">
+          <KindIcon className="size-3.5 shrink-0" aria-hidden />
+          <span className="shrink-0 truncate" data-testid="agent-card-kind">
+            {kind.label}
+          </span>
+          <WorkspaceBadge id={`${summaryId}-workspace`} compact={!!privateConversationId} />
+        </span>
+        <StatusPill key={`${pill.status}:${pill.label ?? ""}`} status={pill.status} label={pill.label} />
+      </div>
+    );
+    return (
+      <article
+        data-testid="agent-card"
+        data-kind={card.kind}
+        data-version={card.version}
+        aria-labelledby={`${summaryId}-title`}
+        aria-describedby={summaryId}
+        className={
+          privateConversationId
+            ? "@container mt-1 w-full max-w-[36rem] overflow-hidden rounded-2xl border border-foreground/10 bg-card text-card-foreground shadow-(--shadow-raised)"
+            : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
+        }
+      >
+        <p id={summaryId} className="sr-only">
+          {summary}
+        </p>
+        <h3 id={`${summaryId}-title`} className="sr-only">
+          {card.title}
+        </h3>
+        {card.whatsapp ? (
+          <WhatsAppLinkCard
+            messageId={messageId}
+            view={card.whatsapp}
+            language={waLanguage}
+            agentId={author?.id ?? null}
+            header={(state) => waHeader(whatsappCardPill(state, waLanguage))}
+          />
+        ) : (
+          <div className="grid gap-2.5 px-3.5 pt-3 pb-3.5">
+            {waHeader({ status: card.status, label: card.statusLabel })}
+            <p aria-hidden className="break-words font-semibold text-[15px] leading-snug">
+              {card.title}
+            </p>
+          </div>
+        )}
+      </article>
+    );
+  }
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
