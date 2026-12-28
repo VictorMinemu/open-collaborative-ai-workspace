@@ -1,10 +1,11 @@
 ---
 phase: "34"
 slug: "personal-whatsapp-for-alter"
-status: draft
+status: approved
 shadcn_initialized: true
 preset: "base-nova (components.json style, baseColor zinc, cssVariables, lucide)"
 created: "2026-12-28"
+reviewed_at: 2026-12-28
 ---
 
 # Phase 34 — UI Design Contract
@@ -145,8 +146,8 @@ New components (all in `components/messaging/personal/` unless noted):
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Band:** `relative isolate mx-3.5 mt-1 h-16 overflow-hidden rounded-lg` with
-  `<FogBackground variant="band" motion="off" />` and a `FogOrb` at `left-3.5`, vertically centred. The fog is **always
+- **Band:** `relative isolate mx-3 mt-1 h-16 overflow-hidden rounded-lg` (12 px inset) with
+  `<FogBackground variant="band" motion="off" />` and a `FogOrb` at `left-4` (16 px), vertically centred. The fog is **always
   static** in the card. The interview tray's subtle fog (33 § 3) is already moving in this chat during step 8, and two
   animated fogs are never on screen together (33 § 2.4 budget). The band carries no text (O1). It is rendered only in the
   `offer` state. Later states drop it so the card stays compact.
@@ -175,7 +176,7 @@ New components (all in `components/messaging/personal/` unless noted):
 | `syncing` | Sincronizando / Syncing (`running`) | `LoaderCircle` (`motion-safe:animate-spin`) + the history line | none |
 | `done` | Conectado / Connected (`succeeded`) | Receipt: "WhatsApp vinculado · {n} chats · {days} días de historial". The `history_unavailable` line when applicable | `link` "Ajustes de WhatsApp" → page |
 | `declined` | Ahora no / Not now (`cancelled`) | One muted line: the declined sentence with the page link | none |
-| `failed` | No funcionó / Didn't work (`failed`) | The reason line (§ 2.4) | Reintentar |
+| `failed` | No funcionó / Didn't work (`failed`) | The reason line (§ 2.4) | Volver a intentar vincular |
 | `off` | Desactivado / Turned off (`cancelled`) | "Tu organización ha desactivado WhatsApp personal." | none |
 
 The card never stacks a second card. A new offer supersedes the old one, and the old card moves to `declined`. If the
@@ -243,7 +244,7 @@ Step B, the code:
 | linking (phone accepted) | Spinner + "Vinculando…" line, code/QR removed | announced |
 | linked | Flow closes, toast "WhatsApp vinculado.", card → `choosing`/`syncing`, page → status Connected | focus returns to the card's next action or the page's status heading |
 | expired | "Este código ha caducado." + "Pedir otro código" / "Mostrar un código nuevo" | focus to the button |
-| failed (generic) | reason line `role="alert"` + "Reintentar" | focus to Reintentar |
+| failed (generic) | reason line `role="alert"` + "Volver a intentar vincular" | focus to that button |
 | already linked in OCW (`different_account` / identity claim) | the "already linked" sentence; never says where | `role="alert"` |
 | no device slot (WhatsApp refused the companion) | the "4 devices" sentence | `role="alert"` |
 | worker unavailable | the "not available" sentence, no retry for 30 s | `role="alert"` |
@@ -270,7 +271,7 @@ Elegir los 48 visibles · 12 elegidos                 12px row
 [☑] [User]  Nacho                                   Persona · ayer
 … 50 rows, then [Cargar más] · Mostrando 50 de 1.204
 ──────────────────────────────────────────────── sticky footer ───
-                                     [Cancelar]  [Guardar (12)]
+                                     [Descartar cambios]  [Guardar (12)]
 ```
 
 - **Search:** `Input type="search"`, labelled "Buscar chats" (visible placeholder + `aria-label`), `Search` icon
@@ -292,13 +293,13 @@ Elegir los 48 visibles · 12 elegidos                 12px row
 - **Paging:** 50 rows a page, "Cargar más" (`outline`, full width), "Mostrando {shown} de {total}". There is no infinite
   scroll, so keyboard and screen-reader users always reach the footer.
 - **Footer:** sticky, `border-t bg-background/95 px-4 py-3`, `FOOTER_ROW`. "Guardar ({n})" is `default`, disabled
-  while nothing changed. "Cancelar" is `ghost`.
+  while nothing changed. "Descartar cambios" is `ghost` (closes without saving).
 
 ### 3.2 Saving and purging (W3)
 
 - Save sends the full set (`expectedRevision`). If any **removed** chat holds stored messages (the server returns
   `removedWithMessages` on a dry-run flag, or the client knows `hasMessages` per row), a confirm `Dialog` opens with the
-  title "¿Quitar {n} chats?", the purge sentence, and the buttons "Cancelar" (`outline`, initial focus) and "Quitar y
+  title "¿Quitar {n} chats?", the purge sentence, and the buttons "Mantener chats" (`outline`, initial focus) and "Quitar y
   borrar" (`destructive`). If no removed chat holds messages, the save happens without a confirm.
 - Success: the container closes, the toast reads "Alter leerá {n} chats.", and the page/card count updates. Newly
   allowed chats start the history fetch (the card or the page shows `syncing`).
@@ -336,11 +337,16 @@ Elegir los 48 visibles · 12 elegidos                 12px row
   member may use it, or when a personal link exists. In the second case it is the withdrawal view, so the member can
   still Disconnect.
 - **Settings → Connections:** one row at the top of `ConnectionsSettings` that links to the page and does not duplicate it.
-  The row has the title "WhatsApp", the line "Tu WhatsApp para tu agente personal.", the status pill, and "Gestionar" with
+  The row has the title "WhatsApp", the line "Tu WhatsApp para tu agente personal.", the status pill, and "Gestionar WhatsApp" with
   `ChevronRight`, `min-h-11`.
 - The frame is `AgentPagePane` (title "WhatsApp", `MessageCircle`), with content
   `mx-auto grid w-full max-w-[752px] gap-0 px-4 py-6` (the Messaging settings width). The sections use `sectionClass`
   (`border-t py-6 gap-4`), and the first has no top border. `data-testid="whatsapp-page"`.
+
+**Focal point:** the Status block at the top, meaning the status pill and the one action next to it ("Conectar mi
+WhatsApp" when not linked, "Volver a vincular" when it needs attention). It is the first thing in reading order and the
+only `default` (accent) button on the page while it is shown. Once connected, the pill alone is the focal point; every
+other control on the page is `outline`, `ghost` or `link`.
 
 ### 4.2 Sections, top to bottom
 
@@ -357,7 +363,7 @@ Elegir los 48 visibles · 12 elegidos                 12px row
    W3 confirm when the change purges, otherwise immediately, with a toast.
 3. **Historial y retención**: two `select`s (`selectClass`) in a 2-column grid at ≥ 640 and stacked below that.
    "Historial al añadir un chat" offers 1, 3, 7, **14**, 30 days. "Guardar mensajes durante" offers 1, 3, 7, **14**, 30
-   days. A history option above the chosen retention is `disabled` with the hint shown. "Guardar" (`outline`) is enabled
+   days. A history option above the chosen retention is `disabled` with the hint shown. "Guardar historial" (`outline`) is enabled
    only when something changed. Shortening retention opens the W3 confirm "¿Acortar a {n} días?".
 4. **Envío**: a `Switch` row (`min-h-11`, label left, switch right) "Enviar después de mi aprobación", **off by default**
    (D-03), with its two-sentence hint. Turning it on needs no confirm because each send is still approved one by one.
@@ -405,7 +411,7 @@ status query answers, so the page never shows a link CTA to someone already link
 ```
 ┌ [MessageCircle] WhatsApp                                    (pill: Pendiente) ┐
 │ Para  [Users] Equipo producto                (13px, name 600 via untrusted)  │
-│ ┌ draft plate bg-muted/60 rounded-lg px-3 py-2.5, 14px, whitespace-pre-wrap ┐│
+│ ┌ draft plate bg-muted/60 rounded-lg px-3 py-3, 13px, whitespace-pre-wrap ──┐│
 │ │ text… (clamp 12 lines + "Ver todo")                                        ││
 │ └────────────────────────────────────────────────────────────────────────────┘│
 │ [Info] Redactado después de leer mensajes de WhatsApp          (12px muted)  │
@@ -418,8 +424,8 @@ status query answers, so the page never shows a link CTA to someone already link
   poder enviarlo." links to "Ver todo". Once expanded, Enviar is enabled. The plate's text goes through `UntrustedText`.
 - **Enviar:** `default` + `Send` icon. One tap is the approval of the current hash, so it has no second confirm. Busy:
   Spinner + "Enviando…", and every button is disabled.
-- **Editar:** `outline` + `Pencil`. It turns the plate into a `Textarea` (`min-h-32`, `maxLength={4096}`, label
-  "Texto del mensaje", counter "{n} / 4096" 12px `tabular-nums`) with "Cancelar" / "Guardar cambios". Saving re-issues
+- **Editar:** `outline` + `Pencil`. It turns the plate into a `Textarea` (`min-h-32 text-[13px] leading-5`, `maxLength={4096}`, label
+  "Texto del mensaje", counter "{n} / 4096" 12px `tabular-nums`) with "Descartar cambios" / "Guardar cambios". Saving re-issues
   the draft and its approval on the server (new digest). The card updates in place, adds the tag "Editado por ti", and
   the member then presses Enviar. An empty text cannot be saved.
 - **Descartar:** `ghost` + `X`. One tap, no confirm. The approval is denied and the draft body erased.
@@ -449,7 +455,7 @@ status query answers, so the page never shows a link CTA to someone already link
   the card's, with the org wording, `ShieldAlert`), then a `Switch` row with the label "Permitir WhatsApp personal" (off by
   default), then the count line (12px muted).
 - Turning on saves at once (`expectedRevision`), with no confirm because each member still opts in, and a toast.
-- Turning off with `n > 0` opens a confirm `Dialog` ("Cancelar" with initial focus, "Desactivar" as `default`, not
+- Turning off with `n > 0` opens a confirm `Dialog` ("Dejarlo activado" with initial focus, "Desactivar WhatsApp personal" as `default`, not
   destructive: nothing is deleted at once, and turning it back on resumes). With `n = 0` it saves at once.
 - When the server's worker is unavailable (`available.whatsapp === false`), the switch is `disabled` and the unavailable
   line replaces the count.
@@ -470,9 +476,12 @@ Declared values (multiples of 4):
 | 2xl | 48px | Not used |
 | 3xl | 64px | Link card fog band height (`h-16`) |
 
-Exceptions: 12 px (card block gaps, picker row gap `gap-3`, footer `py-3`, code plate `py-3`), 14 px (card padding
-`px-3.5`, inherited from 07.41, not re-specified), 6 px (`fieldClass` label gap, inherited), 44 px (touch targets
-`h-11` / `min-h-11` below 1024), 56 px (follow-up row `min-h-14`), 288 px (QR max size, existing `LocalCode`).
+Exceptions (all on the 4 px grid): 12 px (card block gaps, band inset `mx-3`, picker row gap `gap-3`, footer `py-3`,
+code plate and draft plate `py-3`), 44 px (touch targets `h-11` / `min-h-11` below 1024), 56 px (follow-up row
+`min-h-14`), 288 px (QR max size, existing `LocalCode`). This phase introduces no value off the 4 px grid.
+
+Inherited, not specified by this phase: the agent-card frame padding `px-3.5` (14 px, 07.41) and the `fieldClass` label
+gap `gap-1.5` (6 px, 07.34). New elements inside those containers (band, orb, plates) sit on 12 or 16 px.
 
 ---
 
@@ -480,15 +489,19 @@ Exceptions: 12 px (card block gaps, picker row gap `gap-3`, footer `py-3`, code 
 
 | Role | Size | Weight | Line Height |
 |------|------|--------|-------------|
-| Body (page text, dialogs, picker rows, draft plate, steps) | 14px | 400 | 1.5 (`leading-5` on 14px = 20px) |
+| Body, cards (link card lead and lists, send card "Para" line and draft plate) | 13px | 400 | 1.54 (`BODY`, 20px) |
+| Body, pages and overlays (page text, dialogs, sheets, picker rows, steps) | 14px | 400 | 1.43 (`leading-5`, 20px) |
 | Label (hints, meta, counters, risk box, tags) | 12px | 400 | 1.333 (`leading-4`, the `HINT` constant) |
 | Heading (card title, dialog titles, page section `h2`, admin section) | 16px | 600 | 1.5 |
 | Display (pairing code only, Geist Mono, `tracking-[0.12em] tabular-nums`) | 28px | 600 | 1.25 |
 
 There are two weights for new text, 400 and 600. Button labels keep `font-medium` (500) from `buttonVariants`, and form
-labels keep `fieldClass`'s `font-medium`. Both are inherited and not re-specified. Inherited sizes, also not
-re-specified: card lead and body `BODY` 13px / 20px (07.41), page header title 15px (`AgentPagePane`), `PageHeader` in
-Settings.
+labels keep `fieldClass`'s `font-medium`. Both are inherited and not re-specified.
+
+**Scale per surface, so 12, 13 and 14 never appear together:** cards (link card, send card, the follow-up proposal card)
+use only 12 / 13 / 16 (hint, `BODY`, title); pages, dialogs and sheets (link flow, picker, WhatsApp page, admin switch)
+use only 12 / 14 / 16 (+ 28 for the pairing code). Nothing inside a card is 14 px, and nothing on a page or overlay is
+13 px. Inherited chrome, not re-specified: page header title 15px (`AgentPagePane`), `PageHeader` in Settings.
 
 ---
 
@@ -611,7 +624,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | No device slot | WhatsApp no ha aceptado el dispositivo. Si ya tienes 4 dispositivos vinculados, quita uno en tu móvil y vuelve a intentarlo. | WhatsApp didn't accept the device. If you already have 4 linked devices, remove one on your phone and try again. |
 | Unavailable | WhatsApp no está disponible ahora en este servidor. Inténtalo más tarde. | WhatsApp isn't available on this server right now. Try again later. |
 | Failed | No se ha podido vincular. Inténtalo de nuevo. | Couldn't link. Try again. |
-| Retry / Cancel | Reintentar · Cancelar | Try again · Cancel |
+| Retry / Cancel | Volver a intentar vincular · Cancelar vinculación | Try linking again · Cancel linking |
 
 ### Chat picker (§ 3)
 
@@ -631,14 +644,16 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | No results | Ningún chat coincide con «{q}». | No chat matches “{q}”. |
 | Clear search | Borrar búsqueda | Clear search |
 | Load error | No se han podido cargar tus chats. Inténtalo de nuevo. | Couldn't load your chats. Try again. |
-| Save / Cancel | Guardar ({n}) · Cancelar | Save ({n}) · Cancel |
+| Save / leave | Guardar ({n}) · Descartar cambios | Save ({n}) · Discard changes |
 | Saved toast | Alter leerá {n} chats. | Alter will read {n} chats. |
 | Remove confirm title | ¿Quitar {n} chats? | Remove {n} chats? |
 | Remove confirm body | Alter dejará de leerlos y se borrarán sus mensajes guardados. No se puede deshacer. | Alter stops reading them and their stored messages are deleted. This can't be undone. |
 | Remove confirm action | Quitar y borrar | Remove and delete |
+| Remove confirm safe button | Mantener chats | Keep chats |
 | To chosen title | ¿Quitar los chats no elegidos? | Remove the chats you didn't choose? |
 | To none title | ¿Dejar de leer todos tus chats? | Stop reading all your chats? |
 | To none body | Alter dejará de leer WhatsApp y se borrarán todos los mensajes guardados. Seguirá vinculado. | Alter stops reading WhatsApp and all stored messages are deleted. It stays linked. |
+| To chosen / to none actions | Quitar y borrar · safe: Mantener chats | Remove and delete · safe: Keep chats |
 | All line | Alter lee todos tus chats, también los nuevos. | Alter reads all your chats, including new ones. |
 | None line | Vinculado, pero Alter no lee nada. | Linked, but Alter reads nothing. |
 
@@ -648,7 +663,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 |-----|----|----|
 | Entry / page title | WhatsApp | WhatsApp |
 | Connections row line | Tu WhatsApp para tu agente personal. | Your WhatsApp for your personal agent. |
-| Manage | Gestionar | Manage |
+| Manage | Gestionar WhatsApp | Manage WhatsApp |
 | Status heading | Estado | Status |
 | Status pills | No vinculado · Vinculando · Sincronizando · Conectado · Revisa la conexión · Desactivado por tu organización | Not linked · Linking · Syncing · Connected · Needs attention · Turned off by your organization |
 | Number | Número •••• {last3} | Number •••• {last3} |
@@ -670,8 +685,9 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Retention hint | Pasado este tiempo, el texto se borra. | After this, the text is deleted. |
 | Days option | {n} días (1: 1 día) | {n} days (1: 1 day) |
 | History over retention | No puede superar la retención. | Can't exceed retention. |
-| Save | Guardar | Save |
+| Save | Guardar historial | Save history settings |
 | Shorten confirm | ¿Acortar a {n} días? · Se borrarán ya los mensajes de más de {n} días. · Acortar y borrar | Shorten to {n} days? · Messages older than {n} days are deleted now. · Shorten and delete |
+| Shorten confirm safe button ({n} = current retention) | Mantener {n} días | Keep {n} days |
 | Sending heading | Envío | Sending |
 | Send switch | Enviar después de mi aprobación | Send after my approval |
 | Send hint | Alter prepara el mensaje y tú lo apruebas en una tarjeta, uno a uno. Sin esto, Alter solo te deja borradores en el chat. Enviar tiene más riesgo que solo leer. | Alter prepares the message and you approve each one on a card. Without this, Alter only leaves drafts in the chat. Sending carries more risk than reading only. |
@@ -680,6 +696,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Disconnect title | ¿Desconectar tu WhatsApp? | Disconnect your WhatsApp? |
 | Disconnect body | Alter dejará de leer tus chats. Se borran todos los mensajes guardados, tus chats elegidos y los borradores pendientes. Tus seguimientos quedan en pausa. | Alter stops reading your chats. All stored messages, your chosen chats and pending drafts are deleted. Your follow-ups are paused. |
 | Disconnect action | Desconectar y borrar | Disconnect and delete |
+| Disconnect safe button | Seguir conectado | Stay connected |
 | Disconnected (revoked) | Hecho. WhatsApp ha quitado este dispositivo. | Done. WhatsApp removed this device. |
 | Disconnected (unconfirmed) | Hecho en OCW. Quita también este dispositivo en Dispositivos vinculados de tu móvil. | Done in OCW. Also remove this device under Linked devices on your phone. |
 | Loading | Cargando WhatsApp… | Loading WhatsApp… |
@@ -713,7 +730,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Actions | Enviar · Editar · Descartar | Send · Edit · Discard |
 | Sending | Enviando… | Sending… |
 | Edit label / counter | Texto del mensaje · {n} / 4096 | Message text · {n} / 4096 |
-| Edit actions | Guardar cambios · Cancelar | Save changes · Cancel |
+| Edit actions | Guardar cambios · Descartar cambios | Save changes · Discard changes |
 | Empty edit | El mensaje no puede estar vacío. | The message can't be empty. |
 | Pills | Pendiente · Enviando · Enviado · Sin confirmar · No enviado · Descartado · Caducado | Pending · Sending · Sent · Unconfirmed · Not sent · Discarded · Expired |
 | Sent | Enviado {time}. | Sent {time}. |
@@ -737,7 +754,8 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Unavailable | El trabajador de WhatsApp Web no está disponible en este servidor. | The WhatsApp Web worker isn't available on this server. |
 | Off confirm title | ¿Desactivar WhatsApp personal? | Turn off personal WhatsApp? |
 | Off confirm body | Los agentes dejarán de leer los {n} WhatsApp vinculados y sus seguimientos quedarán en pausa. Lo guardado se sigue borrando según la retención de cada persona. Si lo vuelves a activar, todo se reanuda. | Agents stop reading the {n} linked WhatsApp accounts and their follow-ups are paused. Stored text keeps being deleted on each person's retention. Turning it back on resumes everything. |
-| Off confirm action | Desactivar | Turn off |
+| Off confirm action | Desactivar WhatsApp personal | Turn off personal WhatsApp |
+| Off confirm safe button | Dejarlo activado | Keep it on |
 | Toasts | WhatsApp personal activado. · WhatsApp personal desactivado. | Personal WhatsApp turned on. · Personal WhatsApp turned off. |
 
 ### Template rows
@@ -748,7 +766,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Empty state heading | Aún no hay chats / No chats yet (picker); Aún no tienes seguimientos / No follow-ups yet (rules) |
 | Empty state body | The picker and follow-up empty bodies above, each ending with its next step |
 | Error state | No se ha podido vincular. Inténtalo de nuevo. / Couldn't link. Try again. (plus the specific already-linked, device-slot and unavailable rows); load errors use `Failure` with "Try again" |
-| Destructive confirmation | Remove chats: "¿Quitar {n} chats?" → "Quitar y borrar"; Scope to none: "¿Dejar de leer todos tus chats?"; Shorten retention: "¿Acortar a {n} días?" → "Acortar y borrar"; Disconnect: "¿Desconectar tu WhatsApp?" → "Desconectar y borrar"; Delete rule: existing `DeleteAutomationDialog`; Discard draft: one tap, no confirm (W3) |
+| Destructive confirmation | Remove chats: "¿Quitar {n} chats?" → "Quitar y borrar" / safe "Mantener chats"; Scope to chosen or none: "¿Quitar los chats no elegidos?" / "¿Dejar de leer todos tus chats?" → "Quitar y borrar" / safe "Mantener chats"; Shorten retention: "¿Acortar a {n} días?" → "Acortar y borrar" / safe "Mantener {n} días"; Disconnect: "¿Desconectar tu WhatsApp?" → "Desconectar y borrar" / safe "Seguir conectado"; Admin off: "¿Desactivar WhatsApp personal?" → "Desactivar WhatsApp personal" / safe "Dejarlo activado"; Delete rule: existing `DeleteAutomationDialog`; Discard draft: one tap, no confirm (W3) |
 
 ---
 
@@ -776,7 +794,7 @@ Applicable state considerations resolved: 20 covered, 6 backstop, 0 unresolved.
 |----------|------------|--------|---------------------|
 | empty | Link card (no link yet) | ✅ covered | The `offer` state renders band, title, lead, three "what Alter will see" lines, the scope fieldset, the D-06 risk box and the two actions, in the § 1.2 order |
 | loading | Link flow (QR / code) | ✅ covered | "Preparando un código…" / "Pidiendo código…" with Spinner, field read-only; the busy button cannot be pressed twice |
-| error | Link flow | ✅ covered | Generic, already-linked, no-device-slot and unavailable rows render as `role="alert"` with Reintentar where retry makes sense (§ 2.4) |
+| error | Link flow | ✅ covered | Generic, already-linked, no-device-slot and unavailable rows render as `role="alert"` with "Volver a intentar vincular" where retry makes sense (§ 2.4) |
 | expired | QR and pairing code | ✅ covered | Expired line + "Pedir otro código" / "Mostrar un código nuevo"; the QR is removed on blur, pagehide and visibilitychange; the pairing code is not (W4) |
 | privacy | Phone number | ✅ covered | The number exists only in the mutation body and component state, is cleared when the code arrives or the flow closes, and is never in a query key, URL, `localStorage`, log or audit |
 | populated | Picker with 1,000+ chats | ✅ covered | Server paging 50 a page, "Cargar más" and "Mostrando {shown} de {total}"; no infinite scroll |
@@ -785,7 +803,7 @@ Applicable state considerations resolved: 20 covered, 6 backstop, 0 unresolved.
 | error | Picker load | ✅ covered | The load-error row via `Failure` with Try again |
 | zero-one-many | Chosen count, admin count | ✅ covered | "{n} elegidos" with tabular numbers; admin count has the 0 / 1 / many sentences |
 | overflow | Picker limit | ✅ covered | At 500 chosen, unchecked boxes are disabled and the limit line shows |
-| destructive | Removing chats, scope to chosen/none, shortening retention, Disconnect | ✅ covered | Each opens a W3 confirm naming what is deleted, Cancel has initial focus, the purge button is `destructive` |
+| destructive | Removing chats, scope to chosen/none, shortening retention, Disconnect | ✅ covered | Each opens a W3 confirm naming what is deleted, the named safe button has initial focus, the purge button is `destructive` |
 | partial | History unavailable | ✅ covered | Done receipt plus "WhatsApp no ha enviado el historial. Alter leerá desde ahora." |
 | partial | Work-chat suggestions late or missing | ✅ covered | Waiting line, then after 60 s the fallback line and "Elegir chats" without suggestions |
 | long-text | Chat names, rule text, draft text | ✅ covered | Names `truncate` in rows (full name for assistive tech); rules `clampLines={2}`; drafts clamp at 12 lines with "Ver todo", and Send needs the full text visible |
@@ -814,7 +832,7 @@ Applicable state considerations resolved: 20 covered, 6 backstop, 0 unresolved.
   opener.
 - **Picker:** the search has a label. Filters are `aria-pressed` buttons in a `role="group"` labelled "Filtrar". Each row
   is a native checkbox with its name and kind ("Equipo producto, Grupo"). The count is `aria-live="polite"`. The footer is
-  reachable by Tab without scrolling the list. The confirm dialogs put initial focus on Cancel.
+  reachable by Tab without scrolling the list. The confirm dialogs put initial focus on the named safe button ("Mantener chats", "Mantener {n} días", "Seguir conectado", "Dejarlo activado").
 - **Page:** headings `h2` per section. The switch has a visible label and its hint is linked by `aria-describedby`.
   Disconnect's result is `role="status"`.
 - **Send card:** Enviar disabled with a reason (`aria-describedby` → read-first hint) while the text is clamped. The edit
