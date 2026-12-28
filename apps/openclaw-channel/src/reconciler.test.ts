@@ -558,6 +558,8 @@ describe("capabilities in the cell (D-08 layer 1, D-09)", () => {
         "ocw_notice",
         "ocw_file_send",
         "ocw_context_read",
+        "ocw_whatsapp_read",
+        "ocw_whatsapp_draft",
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",

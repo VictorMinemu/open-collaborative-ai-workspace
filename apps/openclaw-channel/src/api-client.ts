@@ -181,6 +181,10 @@ import {
   SEARCH_ROUTES,
   SearchToolResponse,
   type TurnActivityReport,
+  type WhatsAppDraftRequest,
+  WhatsAppDraftResponse,
+  type WhatsAppReadRequest,
+  WhatsAppReadResponse,
   WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
@@ -1172,6 +1176,18 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<AgentChannelContextReadResponse> {
       return AgentChannelContextReadResponse.parse(
         await request("POST", "/context/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
+      );
+    },
+    /** Phase 34 (D-03): `ocw_whatsapp_read`. The API decides every read; the answer is outside content. */
+    async whatsappRead(body: WhatsAppReadRequest, signal?: AbortSignal): Promise<WhatsAppReadResponse> {
+      return WhatsAppReadResponse.parse(
+        await request("POST", "/whatsapp/read", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
+      );
+    },
+    /** Phase 34 (D-03): `ocw_whatsapp_draft`. Never sends: the API posts a card the owner decides or returns the draft. */
+    async whatsappDraft(body: WhatsAppDraftRequest, signal?: AbortSignal): Promise<WhatsAppDraftResponse> {
+      return WhatsAppDraftResponse.parse(
+        await request("POST", "/whatsapp/draft", body, signal, 1, ATTACHMENT_READ_TIMEOUT_MS),
       );
     },
     async claimUsage(eventId: string, body: AgentUsageClaim, signal?: AbortSignal) {
