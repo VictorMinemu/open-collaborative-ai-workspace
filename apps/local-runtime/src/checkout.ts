@@ -373,13 +373,39 @@ export async function checkoutHelperAvailable(): Promise<boolean> {
 
 async function marker(dir: string): Promise<boolean> {
   try {
-    const entry = await lstat(join(dir, ".git"));
-    if (!entry.isDirectory() && !entry.isFile()) throw unavailable();
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    return await isGitMarker(dir);
+  } catch {
     throw unavailable();
   }
+}
+
+/** Whether `dir/.git` makes `dir` a repository, by Git's own rule (`is_git_directory`): a gitfile, or a directory
+ * holding HEAD, objects and refs. Claude Code's sandbox leaves empty placeholders such as `.git/hooks` and
+ * `.git/config` in a folder that never had Git; Git does not see a repository there, and neither do we.
+ * Anything else that is neither a file nor a directory fails closed. */
+export async function isGitMarker(dir: string): Promise<boolean> {
+  const path = join(dir, ".git");
+  let entry: Awaited<ReturnType<typeof lstat>>;
+  try {
+    entry = await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  // A gitfile always counts: Git refuses an invalid one, and so do we (fail closed).
+  if (entry.isFile()) return true;
+  if (!entry.isDirectory()) throw new Error("git marker is neither a file nor a directory");
+  const kind = async (name: string) => {
+    try {
+      const found = await lstat(join(path, name));
+      return found.isDirectory() ? "dir" : found.isFile() || found.isSymbolicLink() ? "file" : "other";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+      throw error;
+    }
+  };
+  const [head, objects, refs] = await Promise.all([kind("HEAD"), kind("objects"), kind("refs")]);
+  return head === "file" && objects === "dir" && refs === "dir";
 }
 
 // A worktree has its own root even when it shares Git metadata with another tree.
