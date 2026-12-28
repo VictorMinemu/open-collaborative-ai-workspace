@@ -2487,7 +2487,7 @@ export const FILE_SEND_TOOL = "ocw_file_send";
 export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Plugin-local: what the model is told about the tool. */
 export const FILE_SEND_TOOL_DESCRIPTION =
-  "Attach a text file you wrote (Markdown, plain text, CSV, TSV, JSON or HTML, up to 1 MB) to your reply in this conversation. For PDFs, spreadsheets or images, make them in your sandbox and use ocw_sandbox_share.";
+  "Attach a text file you wrote (Markdown, plain text, CSV, TSV, JSON or HTML, up to 1 MB) to your reply in this conversation. Call it once per file: one reply can carry up to 10 files, which people open and download from the chat. For PDFs, spreadsheets or images, make them in your sandbox and use ocw_sandbox_share.";
 
 /** Contracts `MAX_ATTACHMENTS_PER_MESSAGE` (attachments.ts), read only by the sentence below. */
 const FILE_SEND_MESSAGE_ATTACHMENTS_MAX = 10;

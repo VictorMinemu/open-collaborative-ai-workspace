@@ -433,6 +433,15 @@ async function mentionTurn(
 const confined = (family: "sandbox" | "browser", verb: string, ev: Json, body: Json = {}) =>
   s.cell(`/${family}/${verb}`, { eventId: ev.eventId, agentId: ev.agent.id, ...body });
 
+/** ADR-0141: the turn shared a file, and the share's audit says the turn had read outside content. */
+async function sharedAfterOutsideContent(eventId: string): Promise<boolean> {
+  const { rows } = await s.su.query(
+    "select metadata from app.audit_events where action = 'sandbox.file_shared' and metadata->>'eventId' = $1",
+    [eventId],
+  );
+  return rows.length > 0 && rows.every((r) => (r.metadata as Json).outsideContent === true);
+}
+
 /** A message the platform posted for an inbound item (the bot is its author, like 21's inbound post). */
 async function inboundPost(conversationId: string, threadRootId: string | null = null): Promise<string> {
   const posted = await core().chatAgent.postAgentMessage(
@@ -494,7 +503,8 @@ describe("outside content makes a turn read-only from its first call (taint at b
     expect((await runRow(r.runId)).tainted).toBe(true);
     expect((await auditOf("automation.run_delivered", r.runId))[0]?.metadata.tainted).toBe(true);
 
-    // The fake cell's simulated calls: a write and a read run, the side-effecting share is refused `tainted`.
+    // The fake cell's simulated calls: a write and a read run; ADR-0141: the share runs too (it lands only in this
+    // run's own reply), while a memory write stays refused `tainted`.
     const plugin = new FakeCellPlugin({ apiUrl: s.stack.baseUrl, token: SANDBOX_CELL_TOKEN });
     const lines = await plugin.simulateToolCalls(ev as unknown as AutomationRunPayload, [
       { tool: "ocw_sandbox_write", args: { path: "mail/note.txt", content: "seen", mode: "overwrite" } },
@@ -503,10 +513,9 @@ describe("outside content makes a turn read-only from its first call (taint at b
     ]);
     expect(lines[0]).not.toMatch(/refused|denied|not offered/);
     expect(lines[1]).not.toMatch(/refused|denied|not offered/);
-    expect(lines[2]).toMatch(/tainted/);
-    const share = await confined("sandbox", "share", ev, { path: "mail/note.txt" });
-    expect(share.status).toBe(403);
-    expect(codeOf(share)).toBe("tainted");
+    expect(lines[2]).not.toMatch(/tainted|refused|denied/);
+    expect(await sharedAfterOutsideContent(ev.eventId)).toBe(true);
+    expect((await turnRow(ev.eventId)).tainted).toBe(true);
   });
 });
 
@@ -523,14 +532,15 @@ describe("taint propagation: later turns that read outside content start tainted
     }
   });
 
-  it("Sam's @mention in a thread rooted in an inbound item is tainted and refused a side-effecting call", async () => {
+  it("Sam's @mention in a thread rooted in an inbound item is tainted; its share says it followed outside content", async () => {
     const root = await inboundPost(opsId);
     await inboundEvent({ messageId: root });
     const ev = await mentionTurn(s.sam, opsId, root);
     expect((await turnRow(ev.eventId)).tainted).toBe(true);
     await ok(confined("sandbox", "write", ev, { path: "ops/a.txt", content: "a", mode: "overwrite" }));
-    const share = await confined("sandbox", "share", ev, { path: "ops/a.txt" });
-    expect(codeOf(share)).toBe("tainted");
+    // ADR-0141: the share lands only in this turn's reply, so it runs; its audit records the outside content.
+    await ok(confined("sandbox", "share", ev, { path: "ops/a.txt" }));
+    expect(await sharedAfterOutsideContent(ev.eventId)).toBe(true);
   });
 
   it("the same mention in an ordinary thread starts clean", async () => {

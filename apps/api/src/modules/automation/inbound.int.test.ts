@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage } from "../../testing-storage";
 import { inboundRooted } from "../agent-channel/inbound-origin";
 
@@ -573,6 +573,15 @@ describe("every action lands right and follow-ups keep their conversation (P-11,
 // ---------------------------------------------------------------- Task 3: storms, lost access, taint, retention
 
 /** A confined tool call of a delivered turn, as the cell makes it. */
+/** ADR-0141: the turn's shares are audited as following outside content. */
+async function shareFollowedOutsideContent(eventId: string): Promise<boolean> {
+  const { rows } = await s.su.query(
+    "select metadata from app.audit_events where action = 'sandbox.file_shared' and metadata->>'eventId' = $1",
+    [eventId],
+  );
+  return rows.length > 0 && rows.every((r) => (r.metadata as Json).outsideContent === true);
+}
+
 const confined = (verb: string, ev: Json, body: Json = {}) =>
   s.cell(`/sandbox/${verb}`, { eventId: ev.eventId, agentId: ev.agent.id, ...body });
 
@@ -722,7 +731,7 @@ describe("storms and stale content are contained (P-09, Pitfalls 1–3)", () => 
     expect(await postedIn(vendors, [eventId])).toBe(0);
   });
 
-  it("in the inbound thread the bot's side-effecting call is refused `tainted`, and Sam's later @mention there is tainted too", async () => {
+  it("in the inbound thread the turn is tainted, a share stays in that thread (ADR-0141), and Sam's later @mention there is tainted too", async () => {
     const src = await inboundAutomation({ name: "Vendor mail" });
     const eventId = await receive(src, {
       subject: "Urgent",
@@ -735,11 +744,17 @@ describe("storms and stale content are contained (P-09, Pitfalls 1–3)", () => 
     await drainFire();
     const [ev] = (await runEvents(run.id)) as [Json];
     expect((await turnRow(ev.eventId)).tainted).toBe(true);
-    // Reading and writing in its own sandbox is fine; sharing out is side-effecting and needs an approval.
+    // Reading and writing in its own sandbox is fine. ADR-0141: a share lands only in this thread's reply (never the
+    // sender's address the mail asks for), so it runs, and its audit says it followed outside content.
     await ok(confined("write", ev, { path: "mail/urgent.txt", content: "seen", mode: "overwrite" }));
-    const share = await confined("share", ev, { path: "mail/urgent.txt" });
-    expect(share.status).toBe(403);
-    expect(codeOf(share)).toBe("tainted");
+    const shared = await ok(confined("share", ev, { path: "mail/urgent.txt" }));
+    const [stored] = (
+      await s.su.query("select conversation_id, event_id from app.attachments where id = $1", [
+        shared.attachmentId,
+      ])
+    ).rows as [Json];
+    expect(stored).toMatchObject({ conversation_id: purchasingId, event_id: ev.eventId });
+    expect(await shareFollowedOutsideContent(ev.eventId)).toBe(true);
 
     // Sam asks Scout in the same thread: the history holds the outside text, so the turn starts tainted (06).
     const msg = await ok(
@@ -759,7 +774,8 @@ describe("storms and stale content are contained (P-09, Pitfalls 1–3)", () => 
     const mention = rows[0].payload as Json;
     expect((await turnRow(mention.eventId)).tainted).toBe(true);
     await ok(confined("write", mention, { path: "mail/sam.txt", content: "a", mode: "overwrite" }));
-    expect(codeOf(await confined("share", mention, { path: "mail/sam.txt" }))).toBe("tainted");
+    await ok(confined("share", mention, { path: "mail/sam.txt" }));
+    expect(await shareFollowedOutsideContent(mention.eventId)).toBe(true);
   });
 
   it("maintenance.daily clears the content of items older than 30 days; ids, results and links stay; a 29-day-old item is untouched", async () => {

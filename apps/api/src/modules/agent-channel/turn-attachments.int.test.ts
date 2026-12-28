@@ -5,7 +5,7 @@ import { ATTACHMENT_READ_FLAGS, ATTACHMENT_READ_LIMITS, TURN_ATTACHMENT_NOTES } 
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type TestClient, WEB_ORIGIN } from "../../testing";
-import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { codeOf, type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 
 /**
@@ -485,5 +485,69 @@ describe("images a bot shares get renditions like a person's upload (D-36, UI-SP
     expect(download.status).toBe(302);
     const bytes = Buffer.from(await (await fetch(download.headers.get("location") as string)).arrayBuffer());
     expect(bytes.equals(corrupt)).toBe(true);
+  });
+
+  /** A fresh turn in Sam's DM that already read outside content (web, an attachment, a connector). */
+  async function taintedTurn() {
+    const ev = await s.turnOf(s.sam, s.samDm);
+    await s.su.query("update app.agent_turns set tainted = true where event_id = $1", [ev.eventId]);
+    return ev;
+  }
+
+  it("ADR-0141: after outside content a turn shares several files, and its one reply carries them all", async () => {
+    const png = await sharp({ create: { width: 640, height: 480, channels: 3, background: "#3a6" } })
+      .png()
+      .toBuffer();
+    await seed("report/summary.pdf", Buffer.from("%PDF-1.7\n% report\n"));
+    await seed("report/chart.png", png);
+    await seed("report/data.csv", Buffer.from("month,total\nJan,10\n"));
+    const ev = await taintedTurn();
+    const ids: string[] = [];
+    for (const path of ["report/summary.pdf", "report/chart.png", "report/data.csv"]) {
+      const shared = await ok(
+        s.cell("/sandbox/share", { eventId: ev.eventId, agentId: s.scoutId, path }) as Promise<Res>,
+      );
+      ids.push(shared.attachmentId as string);
+    }
+    const posted = await ok(
+      s.cell("/messages", {
+        agentId: s.scoutId,
+        conversationId: s.samDm,
+        threadRootMessageId: null,
+        eventId: ev.eventId,
+        text: "The report, its chart and the data.",
+        idempotencyKey: `reply-${randomUUID()}`,
+      }) as Promise<Res>,
+    );
+    const list = (await ok(s.sam.request("GET", `/api/v1/conversations/${s.samDm}/messages?limit=50`)))
+      .messages as Json[];
+    const files = (list.find((m) => m.id === posted.messageId)?.attachments ?? []) as Json[];
+    expect(files.map((f) => f.id).sort()).toEqual([...ids].sort());
+    expect(files.find((f) => f.filename === "chart.png")).toMatchObject({ isImage: true });
+
+    // The share says it followed outside content, ids and sizes only.
+    const audits = (
+      await s.su.query(
+        "select metadata from app.audit_events where action = 'sandbox.file_shared' and metadata->>'eventId' = $1",
+        [ev.eventId],
+      )
+    ).rows as Array<{ metadata: Json }>;
+    expect(audits).toHaveLength(3);
+    for (const a of audits) expect(a.metadata.outsideContent).toBe(true);
+  });
+
+  it("ADR-0141: a turn that read Work Zone session output still shares nothing (tainted)", async () => {
+    await seed("after-session.md", Buffer.from("# Notes\n"));
+    const ev = await taintedTurn();
+    await s.su.query("update app.agent_turns set session_output_read = true where event_id = $1", [
+      ev.eventId,
+    ]);
+    const res = await s.cell("/sandbox/share", {
+      eventId: ev.eventId,
+      agentId: s.scoutId,
+      path: "after-session.md",
+    });
+    expect(res.status).toBe(403);
+    expect(codeOf(res)).toBe("tainted");
   });
 });
