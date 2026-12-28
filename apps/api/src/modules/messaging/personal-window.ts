@@ -375,7 +375,7 @@ export class PersonalWindows {
    */
   async fetchHistory(ref: PersonalRef, chatIds: string[]): Promise<PersonalHistoryResult> {
     const target = await this.#historyTargets(ref, chatIds);
-    if (!target || !target.chats.length) return "done";
+    if (!target?.chats.length) return "done";
     await this.ready(ref, 60_000);
     const w = this.#wins.get(ref.linkId);
     if (!w || w.closing) throw unavailable();
@@ -424,8 +424,7 @@ export class PersonalWindows {
     try {
       const plan = await this.#d.core.db.withTenant(userless(ref), async (tx) => {
         const found = await lockLink(tx, id).catch(() => null);
-        if (!found || found.mode !== "personal" || found.provider !== "whatsapp")
-          return { kind: "skipped" as const };
+        if (found?.mode !== "personal" || found.provider !== "whatsapp") return { kind: "skipped" as const };
         if (!(await personalLinkAllowed(this.#d, tx, found))) return { kind: "denied" as const };
         if (this.#wins.has(id) || this.#opening.has(id) || this.#hooks.running(id))
           return { kind: "extended" as const };
@@ -479,7 +478,7 @@ export class PersonalWindows {
     const [l] = await this.#d.core.db.withTenant(userless(ref), (tx) =>
       tx.select().from(messagingLinks).where(eq(messagingLinks.id, ref.linkId)),
     );
-    if (!l || l.mode !== "personal" || !l.ownerUserId) return null;
+    if (l?.mode !== "personal" || !l.ownerUserId) return null;
     return { link: l, owner: { organizationId: ref.organizationId, userId: l.ownerUserId } };
   }
 
@@ -501,6 +500,9 @@ export class PersonalWindows {
             inArray(messagingPersonalChats.id, chatIds.slice(0, 500)),
           ),
         );
+      // In the caller's order (the database returns rows in any order): one chat's pages, then the next chat's.
+      const order = new Map(chatIds.map((chatId, i) => [chatId, i]));
+      rows.sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
       const chats: string[] = [];
       for (const row of rows) {
         if ((p.scope === "chosen" && !row.allowed) || !row.addressId) continue;
@@ -586,7 +588,7 @@ export class PersonalWindows {
     if (!found || this.fetching(ref.linkId)) return;
     const ids = await this.#d.core.db.withTenant(found.owner, async (tx) => {
       const [p] = await tx.select().from(messagingPersonal).where(eq(messagingPersonal.linkId, ref.linkId));
-      if (!p || p.historyState !== "pending") return null;
+      if (p?.historyState !== "pending") return null;
       const rows = await tx
         .select({ id: messagingPersonalChats.id })
         .from(messagingPersonalChats)
