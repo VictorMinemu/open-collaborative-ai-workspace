@@ -1029,6 +1029,39 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.messaging_outbox(organization_id,link_id,thread_id,generation_id,message_id,assignment,policy_revision,epoch,digest) values($1,$2,$3,$4,$5,1,1,1,'opaque')",
     [org, linkId, threadId, generationId, externalInput],
   );
+  // Phase 34 (D-01, D-02): the member's own linked WhatsApp with one allowed chat (an HMAC handle, no chat id), one
+  // message, a follow-up cursor of the scheduled automation and a pending draft: owner-only rows. The organization
+  // switch is tenant-only.
+  await q("insert into app.messaging_org_settings(organization_id, personal_whatsapp) values ($1, true)", [
+    org,
+  ]);
+  const personalLinkId = randomUUID(),
+    personalChatId = randomUUID();
+  await q(
+    "insert into app.messaging_links(id,organization_id,provider,mode,label,created_by,owner_user_id) values($1,$2,'whatsapp','personal','WhatsApp',$3,$3)",
+    [personalLinkId, org, user],
+  );
+  await q("insert into app.messaging_personal(organization_id,link_id,owner_user_id) values ($1,$2,$3)", [
+    org,
+    personalLinkId,
+    user,
+  ]);
+  await q(
+    "insert into app.messaging_personal_chats(id,organization_id,link_id,owner_user_id,handle,allowed,allowed_at) values ($1,$2,$3,$4,$5,true,now())",
+    [personalChatId, org, personalLinkId, user, "a".repeat(64)],
+  );
+  await q(
+    "insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,kind,body,sent_at,source,expires_at) values ($1,$2,$3,$4,$5,true,'text','Fixture',now(),'live',now()+interval '14 days')",
+    [org, personalLinkId, personalChatId, user, "b".repeat(64)],
+  );
+  await q(
+    "insert into app.messaging_personal_cursors(organization_id,automation_id,chat_id,owner_user_id,last_seq) values ($1,$2,$3,$4,1)",
+    [org, scheduled, personalChatId, user],
+  );
+  await q(
+    "insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,body,digest) values ($1,$2,$3,$4,$5,$6,'Fixture',$7)",
+    [org, personalLinkId, personalChatId, user, personal, randomUUID(), "c".repeat(64)],
+  );
   // Phase 07.31. These five rows are confidential even from a tenant job with no acting user.
   const approvalChild = randomUUID();
   const scopedTool = "m1234abcd__write_note";
@@ -1901,6 +1934,19 @@ const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation
 const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
 
 /**
+ * Phase 34 (D-01, D-02, D-06): a member's own WhatsApp. The five personal tables carry the owner pair (tenant AND owner,
+ * strict: not even a user-less session reads them); `messaging_org_settings` (the organization switch) is tenant-only.
+ */
+const PERSONAL_WHATSAPP_TABLES: readonly string[] = [
+  "app.messaging_personal",
+  "app.messaging_personal_chats",
+  "app.messaging_personal_messages",
+  "app.messaging_personal_cursors",
+  "app.messaging_personal_drafts",
+];
+const PERSONAL_WHATSAPP_TENANT_TABLES = ["app.messaging_org_settings"] as const;
+
+/**
  * Phase 07.24: a person's notices, preferences and mutes, and the agents' questions (tenant policy from the generic
  * loop; plan 07.24-07's owner and audience policies on top: two policies each).
  */
@@ -2397,6 +2443,7 @@ describe("tenant isolation (RLS)", () => {
                     "app.approval_subagent_turns",
                   ].includes(tbl) ||
                   tbl === "app.connector_member_notes" ||
+                  PERSONAL_WHATSAPP_TABLES.includes(tbl) ||
                   tbl === "app.memory_growth_evidence" ||
                   tbl === "app.memory_growth_runs" ||
                   tbl === "app.memory_growth_settings" ||
@@ -2462,7 +2509,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -3375,7 +3422,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -4046,7 +4093,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -4108,7 +4155,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -4307,7 +4354,7 @@ describe("tenant isolation (RLS)", () => {
       const cols = (
         await migrator.query(
           `select a.attname from pg_attribute a where a.attrelid = $1::regclass and a.attnum > 0
-             and not a.attisdropped and a.attgenerated = '' order by a.attnum`,
+             and not a.attisdropped and a.attgenerated = '' and a.attidentity <> 'a' order by a.attnum`,
           [tbl],
         )
       ).rows.map((r) => `"${r.attname}"`);
@@ -5081,6 +5128,55 @@ describe("tenant isolation (RLS)", () => {
       randomUUID(),
     );
     expect(other.rows[0].n).toBe(0);
+  });
+
+  it("Phase 34: personal WhatsApp tables are org-scoped, forced, seeded, their owner's alone (strict) and never truncated; the switch is tenant-wide", async () => {
+    const scoped = new Map((await orgScopedTables()).map((t) => [t.tbl, t]));
+    const ownerOf = async (org: string) =>
+      (
+        await migrator.query("select owner_user_id from app.messaging_personal where organization_id = $1", [
+          org,
+        ])
+      ).rows[0].owner_user_id as string;
+    const owners = { [A]: await ownerOf(A), [B]: await ownerOf(B) };
+    const count = (org: string, tbl: string, as: string | null, where = "true", values: unknown[] = []) =>
+      inTenant(
+        org,
+        async () =>
+          (await app.query(`select count(*)::int as n from ${tbl} where ${where}`, values)).rows[0]
+            .n as number,
+        as,
+      );
+    for (const tbl of [...PERSONAL_WHATSAPP_TABLES, ...PERSONAL_WHATSAPP_TENANT_TABLES]) {
+      const name = tbl.slice("app.".length);
+      const owned = PERSONAL_WHATSAPP_TABLES.includes(tbl);
+      expect(scoped.get(tbl), tbl).toMatchObject({ rls: true, force: true, policies: owned ? 3 : 1 });
+      const policies = await migrator.query(
+        "select policyname, permissive from pg_policies where schemaname = 'app' and tablename = $1 order by policyname",
+        [name],
+      );
+      expect(policies.rows, `${tbl} policies`).toEqual([
+        ...(owned
+          ? [
+              { policyname: `${name}_owner_only`, permissive: "PERMISSIVE" },
+              { policyname: `${name}_owner_restrict`, permissive: "RESTRICTIVE" },
+            ]
+          : []),
+        { policyname: "tenant_isolation", permissive: "PERMISSIVE" },
+      ]);
+      for (const org of [A, B]) {
+        expect(await count(org, tbl, owners[org] as string), `${tbl} own row in ${org}`).toBe(1);
+        // Strict: another member and a user-less session of the same tenant read nothing; the switch is for everyone.
+        expect(await count(org, tbl, randomUUID()), `${tbl} another member in ${org}`).toBe(owned ? 0 : 1);
+        expect(await count(org, tbl, null), `${tbl} user-less in ${org}`).toBe(owned ? 0 : 1);
+      }
+      for (const as of [null, owners[B] as string, owners[A] as string])
+        expect(await count(B, tbl, as, "organization_id = $1", [A]), `${tbl} cross-tenant as ${as}`).toBe(0);
+      await expect(
+        inTenant(A, () => app.query(`truncate ${tbl}`)),
+        `truncate ${tbl}`,
+      ).rejects.toThrow(/permission denied/);
+    }
   });
 
   it("Phase 07.23: agent chats are org-scoped, forced, seeded, invisible across tenants with or without a user, their owner's alone (row and conversation), and never truncated (D-02)", async () => {
