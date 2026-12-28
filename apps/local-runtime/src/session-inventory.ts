@@ -12,7 +12,7 @@ import {
   SessionFilesQueryFrame,
   type SessionFilesResultFrame,
 } from "@ocw/protocol";
-import type { CheckoutBinding } from "./checkout.js";
+import { type CheckoutBinding, isGitMarker } from "./checkout.js";
 import { resolveSessionPath } from "./session-files.js";
 
 type Query = SessionFilesQueryFrame["query"];
@@ -28,6 +28,14 @@ const FILE_BYTES = limits.maxBytes - 512;
 
 function eligible(path: string): boolean {
   return SessionFileSelection.shape.path.safeParse(path).success;
+}
+
+async function rootIsRepository(directory: string): Promise<boolean> {
+  try {
+    return await isGitMarker(directory);
+  } catch {
+    return true;
+  }
 }
 
 async function exists(path: string) {
@@ -121,7 +129,13 @@ export class SessionInventory {
       if (!stat?.isDirectory() || stat.isSymbolicLink() || (await realpath(directory)) !== directory)
         return false;
       guard.check();
-      if ((part || this.lease.revision.kind === "non_git") && (await exists(join(directory, ".git"))))
+      // A nested `.git` of any kind keeps its own audience. At the root of a folder without Git, only a real
+      // repository does: a sandbox's empty placeholders there must not hide the whole folder.
+      if (
+        part
+          ? await exists(join(directory, ".git"))
+          : this.lease.revision.kind === "non_git" && (await rootIsRepository(directory))
+      )
         return false;
       guard.check();
       const rules = await exists(join(directory, ".gitignore"));

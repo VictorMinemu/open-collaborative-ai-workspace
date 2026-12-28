@@ -228,6 +228,23 @@ it("keeps a partial launch reserved until adapter cleanup has completed", async 
   expect(await dispatch(await start())).toMatchObject({ ok: true });
 });
 
+it("admits a plain folder whose .git holds only a sandbox's placeholders as a folder without Git", async () => {
+  // Claude Code's sandbox mounts empty placeholders over protected Git paths, leaving `.git/hooks` and
+  // `.git/config` behind in a folder that never had a repository. Git itself does not see a repository here.
+  mkdirSync(join(project, ".git", "hooks"), { recursive: true });
+  writeFileSync(join(project, ".git", "config"), "");
+  writeFileSync(join(project, ".git", "config.worktree"), "");
+  const first = await reserveCheckout(project);
+  const second = await reserveCheckout(project);
+  try {
+    expect(first.revision).toEqual({ kind: "non_git" });
+    expect(second.revision).toEqual({ kind: "non_git" });
+  } finally {
+    await first.release();
+    await second.release();
+  }
+});
+
 it("pins the original revision on admission, including separate unborn and plain states", async () => {
   const plain = await reserveCheckout(project);
   expect(plain.revision).toEqual({ kind: "non_git" });

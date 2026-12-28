@@ -285,6 +285,19 @@ describe("lease-bound session inventory", () => {
     expect(assertCurrent).toHaveBeenCalled();
   });
 
+  it("lists a folder without Git whose root holds only a sandbox's .git placeholders, never a real repository", async () => {
+    file("notes.txt");
+    mkdirSync(join(root, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(root, ".git", "config"), "");
+    const listed = await search("notes");
+    expect(listed.ok && listed.files.map((f) => f.path)).toEqual(["notes.txt"]);
+    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(root, ".git", "objects"));
+    mkdirSync(join(root, ".git", "refs"));
+    const withheld = await search("notes");
+    expect(withheld.ok && withheld.files).toEqual([]);
+  });
+
   it("omits hidden, ignored and reserved entries, links, devices, aliases and paths with controls", async () => {
     const secret = file(".env");
     for (const name of [
