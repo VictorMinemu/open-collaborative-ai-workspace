@@ -9,7 +9,7 @@ import { extractPage } from "./extract";
 import { cleanText } from "./sanitize";
 
 export type SpecialRoute =
-  | { kind: "readme" | "issue" | "raw"; path: string }
+  | { kind: "readme" | "issue" | "raw" | "commits"; path: string }
   | { kind: "post"; url: string }
   | { kind: "pdf" };
 
@@ -30,6 +30,12 @@ export function specialRoute(raw: string): SpecialRoute | null {
     if (!kind && !ref && !rest.length) return { kind: "readme", path: `/repos${project}/readme` };
     if ((kind === "issues" || kind === "pull") && ref && /^\d+$/u.test(ref) && !rest.length)
       return { kind: "issue", path: `/repos${project}/issues/${ref}` };
+    // GitHub's robots.txt refuses /commits pages. Its public API is the supported way to read the history.
+    if (kind === "commits" && !rest.length && (!ref || /^[\w.-]+$/u.test(ref)))
+      return {
+        kind: "commits",
+        path: `/repos${project}/commits?${new URLSearchParams({ ...(ref ? { sha: ref } : {}), per_page: "50" })}`,
+      };
     if (kind === "blob" && ref && rest.length && [ref, ...rest].every((s) => /^(?:[\w.~-]|%20)+$/u.test(s))) {
       return { kind: "raw", path: `${project}/${ref}/${rest.join("/")}` };
     }
@@ -50,6 +56,15 @@ export function specialRoute(raw: string): SpecialRoute | null {
 }
 
 const issue = z.object({ title: z.string(), body: z.string().nullable() });
+const commits = z.array(
+  z.object({
+    sha: z.string(),
+    commit: z.object({
+      message: z.string(),
+      author: z.object({ name: z.string(), date: z.string() }).nullable(),
+    }),
+  }),
+);
 const post = z.object({ author_name: z.string(), html: z.string() });
 export interface SpecialPage {
   title: string;
@@ -101,6 +116,22 @@ export async function readSpecial(core: Pick<Core, "env" | "bus">, raw: string):
       return {
         title: cleanText(parsed.data.title),
         text: cleanText(parsed.data.body ?? ""),
+        contentType: "text/markdown",
+      };
+    }
+    if (route.kind === "commits") {
+      const parsed = commits.safeParse(json(response.text));
+      if (!parsed.success) return null;
+      return {
+        title: "Commits",
+        // The API also returns authors' email addresses. Never pass them on.
+        text: parsed.data
+          .map(({ sha, commit }) => {
+            const subject = cleanText(commit.message.split("\n", 1)[0] ?? "");
+            const by = commit.author ? `${commit.author.date} ${cleanText(commit.author.name)}: ` : "";
+            return `- ${sha.slice(0, 10)} ${by}${subject}`;
+          })
+          .join("\n"),
         contentType: "text/markdown",
       };
     }
