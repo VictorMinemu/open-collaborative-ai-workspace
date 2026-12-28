@@ -113,7 +113,17 @@ describe("ocw_automation_propose (07.6 AUTO-03, D-03, C-01): a thin caller of PO
     expect(t.name).toBe("ocw_automation_propose");
     expect(t.parameters.additionalProperties).toBe(false);
     expect(Object.keys(t.parameters.properties).sort()).toEqual(
-      ["cron", "deliverTo", "instructions", "maxRunsPerDay", "name", "timeZone", "routineTemplate"].sort(),
+      [
+        "cron",
+        "deliverTo",
+        "instructions",
+        "maxRunsPerDay",
+        "name",
+        "timeZone",
+        "routineTemplate",
+        "source",
+        "language",
+      ].sort(),
     );
     expect(t.parameters.required?.sort()).toEqual(
       ["cron", "deliverTo", "instructions", "name", "timeZone"].sort(),

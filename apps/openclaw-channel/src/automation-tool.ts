@@ -3,7 +3,11 @@ import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/channel-core";
-import { type AgentChannelAutomationPropose, AUTOMATION_LIMITS } from "./agent-channel-protocol.js";
+import {
+  type AgentChannelAutomationPropose,
+  AUTOMATION_LIMITS,
+  followUpEveryMinutes,
+} from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 // tool-guard.ts imports `automationTaintedSentence` back (its taint block for this tool). Both sides use the other's
 // bindings only when a call runs, never while the modules load, so the cycle is harmless (as with work-zone-tools.ts).
@@ -81,6 +85,8 @@ const KEYS: ReadonlySet<string> = new Set([
   "deliverTo",
   "maxRunsPerDay",
   "routineTemplate",
+  "source",
+  "language",
 ]);
 const TIME_ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/u;
 
@@ -145,6 +151,27 @@ export function automationProposalOf(
       code: "bad_params",
     };
   }
+  const source = p.source;
+  const language = p.language;
+  if (source !== undefined) {
+    if (
+      source !== "personal_whatsapp" ||
+      p.deliverTo !== "dm" ||
+      followUpEveryMinutes(cron) === null ||
+      template
+    ) {
+      return {
+        error:
+          'A WhatsApp follow-up needs source "personal_whatsapp", deliverTo dm and a cron every 5 to 15 minutes, like "*/10 * * * *".',
+        code: "bad_params",
+      };
+    }
+    if (language !== undefined && language !== "es" && language !== "en") {
+      return { error: "language must be es or en.", code: "bad_params" };
+    }
+  } else if (language !== undefined) {
+    return { error: "language goes only with a WhatsApp follow-up.", code: "bad_params" };
+  }
   return {
     body: {
       eventId: t.eventId,
@@ -155,6 +182,8 @@ export function automationProposalOf(
       target: { kind: p.deliverTo },
       ...(template ? { routineTemplate: template } : {}),
       ...(typeof max === "number" ? { maxRunsPerDay: max } : {}),
+      ...(source === "personal_whatsapp" ? { source } : {}),
+      ...(source === "personal_whatsapp" && (language === "es" || language === "en") ? { language } : {}),
     },
   };
 }
@@ -163,7 +192,10 @@ const DESCRIPTION =
   "Propose a scheduled automation for the person you are talking to: a standing order you will carry out on each run, " +
   "a cron schedule in their time zone, and where to deliver it (here, or your direct messages with them). It posts a " +
   "card; nothing runs until that person confirms it, and it always runs as them, with their permissions. Use it only " +
-  "when they ask for something recurring.";
+  "when they ask for something recurring. For a WhatsApp follow-up (a rule in their own words about new messages in " +
+  'their allowed WhatsApp chats), set source "personal_whatsapp", deliverTo dm and a cron every 5 to 15 minutes; ' +
+  "each run reads only the new messages and opens one new chat per matching message with ocw_conversation_open " +
+  "(the message ref as its key). Write the rule as they said it, never a fixed person or chat they did not name.";
 
 function proposeTool(deps: Deps, ctx: AutomationToolContext): OpenClawAgentTool {
   const name = AUTOMATION_PROPOSE_TOOL;
@@ -207,6 +239,17 @@ function proposeTool(deps: Deps, ctx: AutomationToolContext): OpenClawAgentTool 
           type: "string",
           enum: ["morning", "monday", "ideas"],
           description: "For an optional routine only. Requires private delivery and human review.",
+        },
+        source: {
+          type: "string",
+          enum: ["personal_whatsapp"],
+          description:
+            "Only for a WhatsApp follow-up: the runs read new messages of the person's allowed chats.",
+        },
+        language: {
+          type: "string",
+          enum: ["es", "en"],
+          description: "With source only: the language of this conversation, for the card.",
         },
         maxRunsPerDay: {
           type: "integer",

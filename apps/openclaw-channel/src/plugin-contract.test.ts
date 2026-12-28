@@ -80,6 +80,8 @@ import {
   FILE_SEND_SENTENCES,
   FILE_SEND_TOOL,
   FileSendRefusal,
+  FOLLOW_UP_EVERY,
+  followUpEveryMinutes,
   MEMORY_LIMITS,
   MentionModel,
   NOTICE_DAILY_CAP,
@@ -1683,6 +1685,57 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
       const built = automationProposalOf(turnIds, params);
       if ("error" in built) throw new Error(built.error);
       expect(ac.AgentChannelAutomationPropose?.safeParse(built.body).success).toBe(true);
+    }
+    // Phase 34 (D-04): a follow-up's source, its cadence and its language, accepted and refused the same on both sides.
+    const autos = (await import(contracts("automations.ts"))) as {
+      FOLLOW_UP_EVERY: unknown;
+      followUpEveryMinutes: (cron: string) => number | null;
+    };
+    expect(FOLLOW_UP_EVERY).toEqual(autos.FOLLOW_UP_EVERY);
+    for (const cron of [
+      "*/5 * * * *",
+      "*/10 * * * *",
+      "*/15 * * * *",
+      "*/4 * * * *",
+      "*/16 * * * *",
+      "0 * * * *",
+      "*/10 9-18 * * *",
+    ]) {
+      expect(followUpEveryMinutes(cron), cron).toBe(autos.followUpEveryMinutes(cron));
+    }
+    const followUp = {
+      name: "Feature requests",
+      instructions: "When someone asks me for a feature, open a chat with research.",
+      cron: "*/10 * * * *",
+      timeZone: "Europe/Madrid",
+      deliverTo: "dm",
+      source: "personal_whatsapp",
+      language: "es",
+    };
+    for (const [params, ok] of [
+      [followUp, true],
+      [{ ...followUp, language: undefined }, true],
+      [{ ...followUp, cron: "*/4 * * * *" }, false],
+      [{ ...followUp, cron: "*/16 * * * *" }, false],
+      [{ ...followUp, cron: "0 * * * *" }, false],
+      [{ ...followUp, deliverTo: "here" }, false],
+      [{ ...followUp, source: "mail" }, false],
+      [{ ...followUp, source: undefined }, false],
+    ] as const) {
+      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined));
+      const built = automationProposalOf(turnIds, clean);
+      expect("error" in built, JSON.stringify(clean)).toBe(!ok);
+      const body = {
+        ...turnIds,
+        name: clean.name,
+        instructions: clean.instructions,
+        schedule: { cron: clean.cron, timeZone: clean.timeZone },
+        target: { kind: clean.deliverTo },
+        ...(clean.source !== undefined ? { source: clean.source } : {}),
+        ...(clean.language !== undefined ? { language: clean.language } : {}),
+      };
+      expect(ac.AgentChannelAutomationPropose?.safeParse(body).success, JSON.stringify(clean)).toBe(ok);
+      if (!("error" in built)) expect(built.body).toEqual(body);
     }
     const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/f${i}`, i]));
     const twenty = recordUpdateOf(turnIds, { changes: many(RECORD_UPDATE_MAX_CHANGES) });

@@ -24,7 +24,15 @@ import { A2A_MAX_DEPTH, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
 import { APPROVAL_NOTE_MAX, ApprovalNote } from "./approvals";
 import { EscalationTargetView, FAN_OUT_LIMITS } from "./automation-fan-out";
-import { AUTOMATION_LIMITS, AutomationRunTrigger, AutomationSchedule, JsonPointer } from "./automations";
+import {
+  AUTOMATION_LIMITS,
+  AutomationRunTrigger,
+  AutomationSchedule,
+  AutomationSource,
+  FollowUpLanguage,
+  followUpEveryMinutes,
+  JsonPointer,
+} from "./automations";
 import {
   BOARD_CARD_DESCRIPTION_MAX,
   BOARD_MAX_COLUMNS,
@@ -2142,11 +2150,29 @@ export const AgentChannelAutomationPropose = z
       z.strictObject({ kind: z.literal("dm") }),
     ]),
     maxRunsPerDay: z.number().int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling).optional(),
+    /**
+     * Phase 34 (D-04): a follow-up of the person's allowed personal WhatsApp chats: to the DM (one new chat per
+     * matching message), every 5 to 15 minutes. The API decides the rest (the owner's own personal agent, the link).
+     */
+    source: AutomationSource.optional(),
+    /** The conversation's language for the card's follow-up lines; only with `source` (absent = en). */
+    language: FollowUpLanguage.optional(),
   })
   .refine(
     (v) => !v.routineTemplate || (v.target.kind === "dm" && "cron" in v.schedule && !v.schedule.endsOn),
     "Routines use a recurring private schedule.",
-  );
+  )
+  .superRefine((v, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+    if (!v.source) {
+      if (v.language !== undefined) issue("language", "a language only travels with a follow-up");
+      return;
+    }
+    if (v.target.kind !== "dm") issue("target", "a follow-up opens chats with the person");
+    if (!("cron" in v.schedule) || followUpEveryMinutes(v.schedule.cron) === null)
+      issue("schedule", "a follow-up checks every 5 to 15 minutes");
+    if (v.routineTemplate) issue("routineTemplate", "a follow-up is not a routine");
+  });
 export type AgentChannelAutomationPropose = z.infer<typeof AgentChannelAutomationPropose>;
 
 /** The model reads `sentence`; `code` is an `AutomationErrorCode` or a refusal code. */

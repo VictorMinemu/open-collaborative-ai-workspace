@@ -581,6 +581,59 @@ function checkDmDelivery(
   ctx.addIssue({ code: "custom", path: ["dmDelivery"], message: "dmDelivery needs a dm target" });
 }
 
+/**
+ * Phase 34 (D-04): what a run reads before its turn. `personal_whatsapp` = a follow-up ("seguimiento"): the new
+ * messages of the run-as member's allowed personal WhatsApp chats. Proposed only by the member's own personal agent in
+ * their own turn and created only by their confirmation on the `automation.create` card; fixed at creation.
+ */
+export const AutomationSource = z.enum(["personal_whatsapp"]);
+export type AutomationSource = z.infer<typeof AutomationSource>;
+
+/** A follow-up checks every 5 to 15 minutes (D-04, within the 288 runs a day cap). */
+export const FOLLOW_UP_EVERY = { min: 5, max: 15 } as const;
+
+/** The language of a follow-up's card lines (the conversation's, as the agent says it). */
+export const FollowUpLanguage = z.enum(["es", "en"]);
+export type FollowUpLanguage = z.infer<typeof FollowUpLanguage>;
+
+/**
+ * The interval of a follow-up cron, `*\/N * * * *` with N from 5 to 15, or null for any other cron (an hourly one, a
+ * list, a range or a narrowed hour or day included).
+ */
+export function followUpEveryMinutes(cron: string): number | null {
+  const f = cron.trim().split(/\s+/u);
+  if (f.length !== 5 || f.slice(1).some((v) => v !== "*")) return null;
+  const m = /^\*\/([0-9]{1,2})$/u.exec(f[0] ?? "");
+  const n = m ? Number(m[1]) : Number.NaN;
+  return n >= FOLLOW_UP_EVERY.min && n <= FOLLOW_UP_EVERY.max ? n : null;
+}
+
+/** What a follow-up must be, as a create carries it (the API checks the same for a confirmed draft). */
+export interface FollowUpShape {
+  actionKind?: "agent_turn" | "reminder" | "digest" | undefined;
+  trigger?: AutomationTriggerInput | undefined;
+  target?: { kind: string } | undefined;
+  dmDelivery?: AutomationDmDelivery | undefined;
+  fanOut?: { enabled: boolean } | undefined;
+}
+
+/** The fields of a `personal_whatsapp` create that break the follow-up shape (empty = it is one). */
+export function followUpIssues(body: FollowUpShape): Array<{ path: string; message: string }> {
+  const out: Array<{ path: string; message: string }> = [];
+  if (body.actionKind !== undefined && body.actionKind !== "agent_turn")
+    out.push({ path: "actionKind", message: "a follow-up is an agent turn" });
+  const schedule = body.trigger?.kind === "schedule" ? body.trigger.schedule : undefined;
+  if (!schedule || !("cron" in schedule) || followUpEveryMinutes(schedule.cron) === null)
+    out.push({ path: "trigger", message: "a follow-up checks every 5 to 15 minutes" });
+  if (body.target?.kind !== "dm")
+    out.push({ path: "target", message: "a follow-up opens chats with its owner" });
+  if (body.dmDelivery !== "new_chat")
+    out.push({ path: "dmDelivery", message: "a follow-up opens a new chat" });
+  if (body.fanOut?.enabled !== true)
+    out.push({ path: "fanOut", message: "a follow-up opens one chat per message" });
+  return out;
+}
+
 // ---------------------------------------------------------------- inbound (P-11)
 
 export const InboundConfig = z.object({
@@ -818,11 +871,17 @@ export const CreateAutomationRequest = z
     escalation: EscalationTargets.optional(),
     /** 07.23 (D-15): only with a `dm` target; absent = the server decides (`new_chat` for a personal bot). */
     dmDelivery: AutomationDmDelivery.optional(),
+    /** Phase 34 (D-04): a follow-up; only a confirmed `automation.create` proposal creates one (the API checks). */
+    source: AutomationSource.optional(),
   })
   .superRefine((body, ctx) => {
     checkInbound(body.trigger, body.inbound, ctx, true);
     checkDmDelivery(body.target, body.dmDelivery, ctx);
     checkActionFields(body, ctx, true);
+    if (body.source) {
+      for (const i of followUpIssues(body))
+        ctx.addIssue({ code: "custom", path: [i.path], message: i.message });
+    }
   });
 export type CreateAutomationRequest = z.infer<typeof CreateAutomationRequest>;
 
@@ -929,6 +988,8 @@ export const Automation = z.object({
   model: AutomationModel.nullable().optional(),
   /** 07.24 (D-16): a reminder's note; null or absent otherwise. */
   reminderNote: z.string().max(REMINDER_NOTE_MAX).nullable().optional(),
+  /** Phase 34 (D-04): what a run reads before its turn; null or absent = nothing (every other automation). */
+  source: AutomationSource.nullable().optional(),
 });
 export type Automation = z.infer<typeof Automation>;
 

@@ -5502,7 +5502,23 @@ export type AgentChannelAutomationPropose = {
   /** `here`: the turn's conversation (its thread); `dm`: the person's DM with this bot. */
   target: { kind: "here" } | { kind: "dm" };
   maxRunsPerDay?: number;
+  /** Phase 34 (D-04): a follow-up of the person's allowed WhatsApp chats; only to `dm`, every 5 to 15 minutes. */
+  source?: "personal_whatsapp";
+  /** The card's follow-up lines in the conversation's language; only with `source`. */
+  language?: "es" | "en";
 };
+
+/** Contracts `FOLLOW_UP_EVERY`: a follow-up checks every 5 to 15 minutes (parity: plugin-contract.test.ts). */
+export const FOLLOW_UP_EVERY = { min: 5, max: 15 } as const;
+
+/** Contracts `followUpEveryMinutes`: N of a `*\/N * * * *` cron with N from 5 to 15, else null. */
+export function followUpEveryMinutes(cron: string): number | null {
+  const f = cron.trim().split(/\s+/u);
+  if (f.length !== 5 || f.slice(1).some((v) => v !== "*")) return null;
+  const m = /^\*\/([0-9]{1,2})$/u.exec(f[0] ?? "");
+  const n = m ? Number(m[1]) : Number.NaN;
+  return n >= FOLLOW_UP_EVERY.min && n <= FOLLOW_UP_EVERY.max ? n : null;
+}
 
 /** The model reads `sentence` (composed by the API); `code` is the refusal code. */
 export const AgentChannelAutomationProposeResponse = z.discriminatedUnion("ok", [

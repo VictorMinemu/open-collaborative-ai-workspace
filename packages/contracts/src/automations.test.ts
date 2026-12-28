@@ -26,6 +26,7 @@ import {
   AutomationRunUpdatedEvent,
   AutomationSchedule,
   AutomationScheduleKind,
+  AutomationSource,
   AutomationTarget,
   AutomationTargetOptions,
   AutomationUpdatedEvent,
@@ -41,6 +42,9 @@ import {
   DigestTestResponse,
   DigestView,
   digestCron,
+  FAILURE_SENTENCES,
+  FOLLOW_UP_EVERY,
+  followUpEveryMinutes,
   isCronSchedule,
   JsonPointer,
   Mailbox,
@@ -1533,5 +1537,136 @@ describe("reminder tool bodies (07.24 D-18, D-19)", () => {
         sentence: REMINDER_TOOL_SENTENCES.automation_ended,
       }).ok,
     ).toBe(false);
+  });
+});
+
+describe("personal WhatsApp follow-ups (phase 34 D-04)", () => {
+  const followUp = {
+    name: "Feature requests",
+    agentId: ID,
+    instructions: "When someone asks me for a feature, open a chat with research on how to build it.",
+    trigger: { kind: "schedule", schedule: { cron: "*/10 * * * *", timeZone: "Europe/Madrid" } },
+    target: { kind: "dm" },
+    dmDelivery: "new_chat",
+    fanOut: { enabled: true },
+    source: "personal_whatsapp",
+  } as const;
+  const every = (cron: string) => ({
+    ...followUp,
+    trigger: { kind: "schedule", schedule: { cron, timeZone: "Europe/Madrid" } },
+  });
+  const pathOf = (body: unknown) => {
+    const r = CreateAutomationRequest.safeParse(body);
+    return r.success ? null : r.error.issues.map((i) => i.path.join("."));
+  };
+
+  it("parses a follow-up every 5, 10 or 15 minutes into new chats with fan-out", () => {
+    for (const cron of ["*/5 * * * *", "*/10 * * * *", "*/15 * * * *", " */7  * * * * "]) {
+      expect(CreateAutomationRequest.safeParse(every(cron)).success, cron).toBe(true);
+    }
+    expect(CreateAutomationRequest.parse(followUp).source).toBe("personal_whatsapp");
+    expect(AutomationSource.options).toEqual(["personal_whatsapp"]);
+    expect(FOLLOW_UP_EVERY).toEqual({ min: 5, max: 15 });
+  });
+
+  it("reads the interval of a follow-up cron only", () => {
+    expect(followUpEveryMinutes("*/5 * * * *")).toBe(5);
+    expect(followUpEveryMinutes("*/15 * * * *")).toBe(15);
+    for (const cron of [
+      "*/4 * * * *",
+      "*/16 * * * *",
+      "0 * * * *",
+      "*/10 9-18 * * *",
+      "*/10 * * * 1-5",
+      "5 * * * *",
+      "*/05x * * * *",
+    ]) {
+      expect(followUpEveryMinutes(cron), cron).toBeNull();
+    }
+  });
+
+  it("refuses every other shape with a path on the offending field", () => {
+    expect(pathOf(every("*/4 * * * *"))).toContain("trigger");
+    expect(pathOf(every("*/16 * * * *"))).toContain("trigger");
+    expect(pathOf(every("0 * * * *"))).toContain("trigger");
+    expect(
+      pathOf({
+        ...followUp,
+        trigger: {
+          kind: "schedule",
+          schedule: { kind: "once", runAt: "2027-01-10T09:00", timeZone: "Europe/Madrid" },
+        },
+      }),
+    ).toContain("trigger");
+    expect(
+      pathOf({ ...followUp, target: { kind: "channel", conversationId: ID2 }, dmDelivery: undefined }),
+    ).toContain("target");
+    expect(pathOf({ ...followUp, dmDelivery: "same" })).toContain("dmDelivery");
+    expect(pathOf({ ...followUp, dmDelivery: undefined })).toContain("dmDelivery");
+    expect(pathOf({ ...followUp, fanOut: { enabled: false } })).toContain("fanOut");
+    expect(pathOf({ ...followUp, fanOut: undefined })).toContain("fanOut");
+    expect(pathOf({ ...followUp, actionKind: "reminder", instructions: "" })).toContain("actionKind");
+    expect(pathOf({ ...followUp, source: "mail" })).toContain("source");
+  });
+
+  it("the agent's proposal carries the source only to the DM on a follow-up cadence", () => {
+    const propose = {
+      eventId: ID,
+      agentId: ID2,
+      name: "Feature requests",
+      instructions: "When someone asks me for a feature, open a chat with research.",
+      schedule: { cron: "*/10 * * * *", timeZone: "Europe/Madrid" },
+      target: { kind: "dm" },
+      source: "personal_whatsapp",
+      language: "es",
+    };
+    expect(AgentChannelAutomationPropose.safeParse(propose).success).toBe(true);
+    const { language: _l, ...english } = propose;
+    expect(AgentChannelAutomationPropose.safeParse(english).success).toBe(true);
+    const bad = (v: Record<string, unknown>) => AgentChannelAutomationPropose.safeParse({ ...propose, ...v });
+    expect(bad({ target: { kind: "here" } }).error?.issues[0]?.path).toEqual(["target"]);
+    expect(
+      bad({ schedule: { cron: "0 * * * *", timeZone: "Europe/Madrid" } }).error?.issues[0]?.path,
+    ).toEqual(["schedule"]);
+    expect(
+      bad({ schedule: { kind: "once", runAt: "2027-01-10T09:00", timeZone: "Europe/Madrid" } }).success,
+    ).toBe(false);
+    expect(bad({ routineTemplate: "ideas" }).success).toBe(false);
+    // A language only travels with a follow-up.
+    const { source: _s, ...plain } = propose;
+    expect(AgentChannelAutomationPropose.safeParse(plain).success).toBe(false);
+  });
+
+  it("the run reason and the view", () => {
+    expect(AutomationRunReason.options).toContain("source_unavailable");
+    expect(AutomationRunReason.options).toContain("nothing_new");
+    expect(FAILURE_SENTENCES.source_unavailable.length).toBeGreaterThan(0);
+    const view = {
+      id: ID,
+      name: "Feature requests",
+      actionKind: "agent_turn",
+      agent: { id: ID2, displayName: "Alter", personal: true },
+      runAs: { id: ID, displayName: "Víctor Ruiz" },
+      instructions: "x",
+      trigger: { kind: "schedule", schedule: followUp.trigger.schedule, webhook: null, mailbox: null },
+      target: { kind: "dm", label: "Your chats with Alter" },
+      inbound: null,
+      maxRunsPerDay: 144,
+      status: "active",
+      pausedBy: null,
+      pausedAt: null,
+      consecutiveFailures: 0,
+      nextRunAt: null,
+      lastRun: { status: "skipped", reason: "source_unavailable", at: NOW },
+      inboundToday: 0,
+      version: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      viewerCan: ["edit"],
+    };
+    expect(Automation.parse({ ...view, source: "personal_whatsapp" }).source).toBe("personal_whatsapp");
+    expect(Automation.parse({ ...view, source: null }).source).toBeNull();
+    expect(Automation.safeParse(view).success).toBe(true);
+    expect(Automation.safeParse({ ...view, source: "mail" }).success).toBe(false);
   });
 });
