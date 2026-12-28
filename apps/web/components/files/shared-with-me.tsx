@@ -140,7 +140,7 @@ export function SharedWindow({ target }: { target: SharedFileRef }) {
   useLinksOpenInOpener();
   const router = useRouter();
   return (
-    <main className="flex h-dvh min-w-0 flex-col overflow-hidden" aria-label="Shared file">
+    <main className="flex h-app min-w-0 flex-col overflow-hidden" aria-label="Shared file">
       <SharedViewer
         host="window"
         target={target}

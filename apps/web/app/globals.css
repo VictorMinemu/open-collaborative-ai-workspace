@@ -280,6 +280,27 @@
 }
 
 /* A translucent brand surface with a bright upper rim and reflected light at the base. */
+/* The app's full height. The desktop app on Windows and Linux draws a title bar above the page and sets
+   --ocw-app-height (and --ocw-title-bar) on <html>; everywhere else this is the whole viewport. */
+@utility h-app {
+  height: var(--ocw-app-height, 100dvh);
+}
+
+@utility min-h-app {
+  min-height: var(--ocw-app-height, 100dvh);
+}
+
+/* Window dragging in the desktop's drawn title bar. */
+@utility app-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+@utility app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 @utility glass-primary {
   background-color: color-mix(in oklch, var(--primary) 92%, transparent);
   background-image:

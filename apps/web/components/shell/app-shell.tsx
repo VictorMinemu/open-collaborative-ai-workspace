@@ -92,7 +92,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               is positioned against it too. */}
               <div
                 data-testid="app-shell"
-                className="relative flex h-dvh w-full overflow-hidden bg-background"
+                className="relative flex h-app w-full overflow-hidden bg-background"
               >
                 {isDesktop ? <AppRail me={me} /> : null}
                 <div className="flex min-w-0 flex-1 flex-col">

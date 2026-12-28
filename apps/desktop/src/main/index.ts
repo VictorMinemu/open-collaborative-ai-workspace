@@ -53,6 +53,7 @@ import {
   type MenuItemConstructorOptions,
   Notification,
   nativeImage,
+  nativeTheme,
   powerMonitor,
   safeStorage,
   screen,
@@ -91,6 +92,8 @@ import {
   QuickChatSizeArgs,
   SaveRecoveryArgs,
   SetBadgeCountArgs,
+  ShowAppMenuArgs,
+  TitleBarThemeArgs,
   toPublicProject,
   UpdateActionArgs,
 } from "../shared/ipc";
@@ -192,6 +195,7 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
+import { drawsTitleBar, isMainChromeSender, mainWindowChrome, titleBarOverlay } from "./window-chrome";
 import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
 import { createWorkspaceSessionStore, type WorkspaceSessionPersistence } from "./workspace-session-store";
 import type { WorkspacePromptSource } from "./workspace-transport";
@@ -1089,6 +1093,8 @@ function openOnboarding(): void {
     show: false,
     webPreferences: hardenedPreferences(join(DIST, "preload", "onboarding.cjs")),
   });
+  // Windows and Linux: no File / Edit / Runtime bar over the welcome card; the keyboard shortcuts still work.
+  if (process.platform !== "darwin") win.setMenuBarVisibility(false);
   onboardingWindow = win;
   win.webContents.on("did-start-navigation", (event) => {
     if (event.isMainFrame) onboardingNavigation++;
@@ -1154,6 +1160,8 @@ function openMain(target?: string): void {
       minHeight: 600,
       title: "OCW",
       ...windowIcon(),
+      // Windows and Linux: the page draws the title bar; only the native window buttons stay (window-chrome.ts).
+      ...mainWindowChrome(process.platform, nativeTheme.shouldUseDarkColors ? "dark" : "light"),
       backgroundColor: BG,
     },
     live: () =>
@@ -1588,6 +1596,24 @@ function registerIpc(): void {
   // 07.25 (D-24, D-48, T-0725-13-T): the same checks for a file window: trusted web sender only, `{ agentId, root, ref }`
   // only (strict); the URL is built here from the configured origin, never taken from the renderer.
   handle(Channels.openFileWindow, fromWeb, (arg) => fileWindows.open(parseArgs(OpenFileWindowArgs, arg)));
+  // Windows and Linux: the drawn title bar's menu and button colours. The login screen uses them too (pairing lives in
+  // that menu), so the sender is the main window's installed document, signed in or not; neither reaches the workspace.
+  const fromMainChrome = (e: IpcMainInvokeEvent) => {
+    const win = mainWindow;
+    if (!drawsTitleBar(process.platform) || !win || win.isDestroyed()) return null;
+    const live = () => mainWindow === win && !win.isDestroyed() && isMainChromeSender(e, win.webContents);
+    return live() ? live : null;
+  };
+  handle(Channels.showAppMenu, fromMainChrome, (arg) => {
+    const { x, y } = parseArgs(ShowAppMenuArgs, arg);
+    const win = mainWindow;
+    if (win && !win.isDestroyed()) appMenu().popup({ window: win, x, y });
+  });
+  handle(Channels.setTitleBarTheme, fromMainChrome, (arg) => {
+    const theme = parseArgs(TitleBarThemeArgs, arg);
+    const win = mainWindow;
+    if (win && !win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay(theme));
+  });
 
   // window.ocwOnboarding
   handle(Channels.onboardingDefaults, fromOnboarding, (arg) => {
@@ -2083,58 +2109,83 @@ function refreshChrome(): void {
   }
   const isMac = process.platform === "darwin";
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac
-      ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: "about" },
-              { type: "separator" },
-              { label: "Server and pairing…", click: () => openOnboarding() },
-              ...(s.paired ? [{ label: "Unpair this computer…", click: () => void unpair() }] : []),
-              { type: "separator" },
-              { role: "services" },
-              { type: "separator" },
-              { role: "hide" },
-              { role: "hideOthers" },
-              { role: "unhide" },
-              { type: "separator" },
-              { role: "quit" },
-            ] as MenuItemConstructorOptions[],
-          },
-        ]
-      : []),
+    isMac
+      ? {
+          label: app.name,
+          submenu: [
+            { role: "about" },
+            { type: "separator" },
+            ...accountItems(s),
+            { type: "separator" },
+            { role: "services" },
+            { type: "separator" },
+            { role: "hide" },
+            { role: "hideOthers" },
+            { role: "unhide" },
+            { type: "separator" },
+            { role: "quit" },
+          ],
+        }
+      : // Windows and Linux had no place for pairing outside the tray: the same OCW menu, first.
+        {
+          label: "OCW",
+          submenu: [...accountItems(s), { type: "separator" }, { label: "Quit OCW", role: "quit" }],
+        },
     { role: "fileMenu" },
     { role: "editMenu" },
-    {
-      label: "View",
-      submenu: [
-        { role: "reload" },
-        { role: "forceReload" },
-        { role: "toggleDevTools" },
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
-        { role: "togglefullscreen" },
-      ],
-    },
-    {
-      label: "Runtime",
-      submenu: [
-        ...appUpdateItems(),
-        ...runtimeItems(s),
-        { type: "separator" },
-        {
-          label: "Show runtime log",
-          click: () => shell.showItemInFolder(join(app.getPath("userData"), "logs", "daemon.log")),
-        },
-      ],
-    },
+    { label: "View", submenu: viewItems() },
+    { label: "Runtime", submenu: runtimeMenuItems(s) },
     { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/** Pairing and the server, wherever the platform puts the app's own menu. */
+function accountItems(s: DesktopStatus): MenuItemConstructorOptions[] {
+  return [
+    { label: "Server and pairing…", click: () => openOnboarding() },
+    ...(s.paired ? [{ label: "Unpair this computer…", click: () => void unpair() }] : []),
+  ];
+}
+
+function viewItems(): MenuItemConstructorOptions[] {
+  return [
+    { role: "reload" },
+    { role: "forceReload" },
+    { role: "toggleDevTools" },
+    { type: "separator" },
+    { role: "resetZoom" },
+    { role: "zoomIn" },
+    { role: "zoomOut" },
+    { type: "separator" },
+    { role: "togglefullscreen" },
+  ];
+}
+
+function runtimeMenuItems(s: DesktopStatus): MenuItemConstructorOptions[] {
+  return [
+    ...appUpdateItems(),
+    ...runtimeItems(s),
+    { type: "separator" },
+    {
+      label: "Show runtime log",
+      click: () => shell.showItemInFolder(join(app.getPath("userData"), "logs", "daemon.log")),
+    },
+  ];
+}
+
+/** Windows and Linux: what the drawn title bar's OCW button opens, built fresh so it shows the current state. */
+function appMenu(): Menu {
+  const s = status ?? computeStatus();
+  return Menu.buildFromTemplate([
+    ...accountItems(s),
+    { type: "separator" },
+    { label: "Runtime", submenu: runtimeMenuItems(s) },
+    { label: "Edit", role: "editMenu" },
+    { label: "View", submenu: viewItems() },
+    { type: "separator" },
+    { label: "Quit OCW", role: "quit" },
+  ]);
 }
 
 // ---- lifecycle ------------------------------------------------------------------------------

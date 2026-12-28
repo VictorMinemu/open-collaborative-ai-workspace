@@ -73,6 +73,10 @@ export interface OcwDesktopApi {
    * main process checks them and builds the URL. Absent in desktop builds before 07.25.
    */
   openFileWindow?(args: OpenFileWindowArgs): Promise<OpenFileWindowResult>;
+  /** Windows and Linux main window only: opens the application menu below the drawn title bar's button. */
+  showAppMenu?(at: { x: number; y: number }): Promise<void>;
+  /** Windows and Linux main window only: matches the native window buttons to the page's theme. */
+  setTitleBarTheme?(theme: "light" | "dark"): Promise<void>;
 }
 
 /** Only in the quick chat window, on its own sandboxed preload. */

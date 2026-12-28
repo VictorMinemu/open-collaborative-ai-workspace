@@ -107,6 +107,15 @@ export const FinishArgs = z.object({ skipPairing: z.boolean() }).strict();
 /** `setBadgeCount(n)`: the unread mention count for the dock/taskbar badge, a whole number 0–9999 (0 clears). */
 export const SetBadgeCountArgs = z.number().int().min(0).max(9999);
 
+/** `showAppMenu({ x, y })`: where, in the window's CSS pixels, the title bar's menu opens (Windows and Linux). */
+export const ShowAppMenuArgs = z.strictObject({
+  x: z.number().int().min(0).max(16384),
+  y: z.number().int().min(0).max(16384),
+});
+
+/** `setTitleBarTheme(theme)`: recolours the native window buttons to the page's resolved theme. */
+export const TitleBarThemeArgs = z.enum(["light", "dark"]);
+
 /** A ChatGPT loopback flow token: 32 random bytes, base64url (43 characters). */
 export const ChatgptFlowToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 
