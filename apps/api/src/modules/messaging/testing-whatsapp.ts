@@ -105,6 +105,8 @@ export type SyntheticPeer = {
 };
 export function personalWorker() {
   const byId = new Map<string, SyntheticPeer>();
+  /** Every `start` frame the controller answered, across links and sessions (the pairing number tests count them). */
+  const starts: MessagingFrame[] = [];
   function syntheticPeer(io: Duplex): SyntheticPeer {
     const received: MessagingFrame[] = [];
     const link = (async () => {
@@ -130,7 +132,12 @@ export function personalWorker() {
     })();
     return {
       received,
-      started: link.then((w) => w.request({ kind: "ready", available: true })),
+      started: link
+        .then((w) => w.request({ kind: "ready", available: true }))
+        .then((frame) => {
+          starts.push(frame);
+          return frame;
+        }),
       emit: async (frame) => (await link).request(frame),
       close: () => void link.then((w) => w.close()).catch(() => {}),
     };
@@ -150,7 +157,7 @@ export function personalWorker() {
     if (!current) throw new Error("No synthetic worker");
     return current;
   }
-  return { connect, peer };
+  return { connect, peer, starts };
 }
 
 /** A personal link of `owner` (connected once `connect` runs) with the organization switch on. */
