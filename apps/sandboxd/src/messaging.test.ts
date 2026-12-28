@@ -108,3 +108,72 @@ it("uses the dedicated controller proof and actual private HTTP upgrade and rene
     server.close();
   }
 });
+
+/** ADR-0136: Docker's default pools used up, as Engine 29 answers; a subnet of sandboxd's is still free. */
+function exhaustPools(f: ReturnType<typeof brokerFixture>) {
+  const inner = f.config.docker.request;
+  const creates: Array<Record<string, unknown>> = [];
+  f.config.docker.request = async (method, path, body, options) => {
+    if (method === "POST" && path === "/networks/create") {
+      const spec = body as Record<string, unknown> & { IPAM?: { Config: Array<{ Subnet: string }> } };
+      creates.push(spec);
+      if (!spec.IPAM?.Config[0]?.Subnet)
+        return { status: 400, body: { message: "all predefined address pools have been fully subnetted" } };
+    }
+    return inner(method, path, body, options);
+  };
+  return creates;
+}
+
+it("creates the worker network on a sandboxd /28 subnet once Docker's pools run out, isolated as before", async () => {
+  const f = brokerFixture();
+  const creates = exhaustPools(f);
+  const b = createMessagingBroker(f.config);
+  const a = scope();
+  try {
+    await b.open(brokerGrant(secret, "open", a, Date.now() + 60000));
+    expect(f.networks.size).toBe(1);
+    expect(f.nodes.size).toBe(1);
+    expect(f.steps).toContain("start");
+    const net = [...f.networks.values()][0] as unknown as Record<string, unknown>;
+    expect(net).toMatchObject({
+      Internal: true,
+      Driver: "bridge",
+      EnableIPv6: false,
+      Options: { "com.docker.network.bridge.gateway_mode_ipv4": "isolated" },
+      Labels: {
+        "ocw.messaging": "1",
+        "ocw.namespace": "unit-msg",
+        "ocw.kind": "messaging",
+        "ocw.org": a.organizationId,
+        "ocw.link": a.linkId,
+      },
+    });
+    const subnet = (net.IPAM as { Config: Array<{ Subnet: string }> }).Config[0]?.Subnet ?? "";
+    expect(subnet).toMatch(/^198\.(18|19)\.\d+\.\d+\/28$/);
+    expect(creates).toHaveLength(2);
+  } finally {
+    await b.close();
+  }
+  expect(f.nodes.size + f.networks.size).toBe(0);
+});
+
+it("still refuses a pre-existing network or container name instead of adopting it", async () => {
+  for (const kind of ["network", "container"] as const) {
+    const f = brokerFixture(),
+      b = createMessagingBroker(f.config);
+    const a = scope();
+    const name = `ocw-unit-msg-wa-${a.linkId}${kind === "network" ? "-net" : ""}`;
+    const list = kind === "network" ? f.networks : f.nodes;
+    list.set(name, { Id: randomUUID(), Name: kind === "network" ? name : `/${name}`, Labels: {} });
+    try {
+      await expect(b.open(brokerGrant(secret, "open", a, Date.now() + 60000))).rejects.toThrow(
+        /quarantined/,
+      );
+      expect(f.steps).not.toContain("start");
+    } finally {
+      list.delete(name);
+      await b.close();
+    }
+  }
+});
