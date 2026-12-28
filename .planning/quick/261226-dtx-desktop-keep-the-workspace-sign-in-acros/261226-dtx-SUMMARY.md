@@ -3,13 +3,13 @@ phase: quick-261226-dtx
 plan: 01
 subsystem: desktop
 status: complete
-tags: [desktop, electron, safeStorage, session, sign-in, adr-0133]
+tags: [desktop, electron, safeStorage, session, sign-in, adr-0138]
 requires: [ADR-0081 in-memory workspace jars]
 provides:
   - Sealed single-cookie store (workspace-session-store.ts)
   - Restore/save/clear of the installed sign-in in the main workspace transport
   - Packaged relaunch spec (workspace-relaunch.e2e.ts)
-  - ADR-0133
+  - ADR-0138
 affects: [apps/desktop main process, packaged e2e runner, AGENTS.md Clients row]
 tech-stack:
   added: []
@@ -19,7 +19,7 @@ key-files:
     - apps/desktop/src/main/workspace-session-store.ts
     - apps/desktop/src/main/workspace-session-store.test.ts
     - apps/desktop/e2e/workspace-relaunch.e2e.ts
-    - docs/adr/0133-keep-the-installed-workspace-sign-in.md
+    - docs/adr/0138-keep-the-installed-workspace-sign-in.md
   modified:
     - apps/desktop/src/main/config-store.ts
     - apps/desktop/src/main/workspace-transport.ts
@@ -31,7 +31,7 @@ key-files:
     - .github/CODEOWNERS
     - AGENTS.md
 decisions:
-  - "The installed main workspace window alone seals its one session cookie with OS secure storage (ADR-0133, extends ADR-0081)"
+  - "The installed main workspace window alone seals its one session cookie with OS secure storage (ADR-0138, extends ADR-0081)"
   - "The cookie is cleared on sign-out, /me or primary 401, viewer change, sign-in/join, unpair and server change, and never on quit, navigation or close"
   - "The store imports STRONG_LINUX_KEYRINGS from config-store (a value import), so one keyring list decides both stores"
 metrics:
@@ -76,7 +76,7 @@ signed in. Every sign-out-like event deletes the file.
   - `workspace-relaunch.e2e.ts` has one `test()` with three launches of one profile. It runs with a 300 s timeout
     and uses a numbers-only receipt (`[92, stage, …]`).
   - The spec is registered in `ordinaryOnly`.
-  - ADR-0133 was added, and AGENTS.md cites it in the Clients row (still 199 lines).
+  - ADR-0138 was added, and AGENTS.md cites it in the Clients row (still 199 lines).
 
 Extra reset paths (grep of `store.unpair|resetting = true|retireChangedServer|clearStorageData`): only `unpair()`
 and `retireChangedServer()` exist in `index.ts`, and both are wired. `clearStorageData` appears only in the
@@ -85,7 +85,7 @@ transport's `retire()`, which deliberately does not clear the stored file.
 ## Verification
 
 - Unit tests (all passing; every new case failed first): `workspace-session-store.test.ts` 35/35,
-  `workspace-transport.test.ts` 122/122 (18 new ADR-0133 cases, 104 existing unchanged), `workspace-origin.test.ts`
+  `workspace-transport.test.ts` 122/122 (18 new ADR-0138 cases, 104 existing unchanged), `workspace-origin.test.ts`
   7/7, `config-store.test.ts` 18/18. Total 182/182.
 - The restore-removal and the sign-out race fence were mutation-checked. Removing `cookies.remove` and the epoch
   check each makes its test fail.
@@ -148,7 +148,7 @@ None beyond the plan's threat model (T-dtx-01..07). No new endpoint or IPC surfa
 ## Self-Check: PASSED
 
 - FOUND: apps/desktop/src/main/workspace-session-store.ts, apps/desktop/src/main/workspace-session-store.test.ts,
-  apps/desktop/e2e/workspace-relaunch.e2e.ts, docs/adr/0133-keep-the-installed-workspace-sign-in.md
+  apps/desktop/e2e/workspace-relaunch.e2e.ts, docs/adr/0138-keep-the-installed-workspace-sign-in.md
 - FOUND commits: 040010d3e, ee18714ee, 151f3bf4e, 9c4113d61
 
 ## Orchestrator follow-up (security review)
@@ -157,8 +157,12 @@ None beyond the plan's threat model (T-dtx-01..07). No new endpoint or IPC surfa
   requires `options.live()` after its cookie read (a main window is not live while `resetting` or after a server
   change), with a failing-first test ("never saves while the main window is no longer live, as during an unpair").
   Focused tests: 183/183 (store, transport, origin, config-store).
-- ADR-0133 now states that unpair is a device action, not a sign-out, and that the packaged relaunch proof has not
+- ADR-0138 now states that unpair is a device action, not a sign-out, and that the packaged relaunch proof has not
   passed yet.
 - The packaged e2e blocker is confirmed: `@electron/fuses read` on the release `OCW.app` shows
   `EnableNodeCliInspectArguments is Disabled`, so Playwright's `electron.launch` never gets its Node inspector.
   Every packaged spec is affected, and this change did not cause it.
+
+## Renumbered on rebase (2026-12-28)
+
+Rebased onto `origin/staging`, where ADR-0133 to ADR-0137 now exist, so this decision is ADR-0138 (`docs/adr/0138-keep-the-installed-workspace-sign-in.md`). The ledger entry is #338. The plan above keeps its original wording.

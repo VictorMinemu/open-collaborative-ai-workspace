@@ -169,7 +169,7 @@ type WorkspaceWindow = {
       invalidate(): void;
       authenticated(): void;
       promptOrigin?: WorkspacePromptSource;
-      /** ADR-0133: only the main workspace window restores and saves its sealed sign-in. */
+      /** ADR-0138: only the main workspace window restores and saves its sealed sign-in. */
       persist?: WorkspaceSessionPersistence;
     }
   | { role: "quick" | "chat" | "file"; path: string; attachment: WorkspaceAttachment }

@@ -216,7 +216,7 @@ const ocwHome = ocwHomeDir();
 const socketPath = controlSocketPath(ocwHome);
 
 let store: ConfigStore;
-/** ADR-0133: the main workspace window's sealed sign-in, beside (never inside) the device config. */
+/** ADR-0138: the main workspace window's sealed sign-in, beside (never inside) the device config. */
 let workspaceSessions: WorkspaceSessionPersistence | undefined;
 const control = () => store.currentControlAuthority();
 async function controlRequest(...args: Parameters<ReturnType<typeof authenticatedControlRequest>>) {
@@ -1721,7 +1721,7 @@ async function unpair(): Promise<void> {
   });
   if (response !== 0 || resetting) return;
   resetting = true;
-  // ADR-0133: a confirmed unpair drops the stored sign-in even if the unpair itself fails. clear() never rejects.
+  // ADR-0138: a confirmed unpair drops the stored sign-in even if the unpair itself fails. clear() never rejects.
   await workspaceSessions?.clear();
   try {
     enrollment?.handle({ action: "cancel" });

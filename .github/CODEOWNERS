@@ -530,5 +530,5 @@
 /packages/contracts/src/personal-export.ts                  @VictorMinemu
 /packages/contracts/src/portable-manifest.ts                @VictorMinemu
 
-# Quick 261226-dtx (ADR-0133). The sealed installed-workspace sign-in.
+# Quick 261226-dtx (ADR-0138). The sealed installed-workspace sign-in.
 /apps/desktop/src/main/workspace-session-store.ts           @VictorMinemu

@@ -156,7 +156,7 @@ interface WorkspaceOptions {
   approvePreview?(grant: PreviewTokenResponse, valid: () => boolean): Promise<boolean>;
   chooseSave?(name: string): Promise<string | undefined>;
   connect?(url: string, options: Electron.WebSocketOptions): NativeSocket;
-  /** ADR-0133: the main window's sealed sign-in. Ignored whenever `attachment` is set. */
+  /** ADR-0138: the main window's sealed sign-in. Ignored whenever `attachment` is set. */
   persist?: WorkspaceSessionPersistence;
 }
 
@@ -198,7 +198,7 @@ interface Lease {
   launches: Map<string, LaunchBinding>;
   cards: Map<string, CardBinding>;
   implicitOperations: Map<string, { id: string; pending: boolean }>;
-  /** ADR-0133: the stored sign-in restore for a fresh main jar, or null when this jar never tries it. */
+  /** ADR-0138: the stored sign-in restore for a fresh main jar, or null when this jar never tries it. */
   restore: Promise<void> | null;
 }
 
@@ -1508,7 +1508,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
   let closed = false;
   let generation = 0;
   let current: Lease | undefined;
-  // ADR-0133: only the main window keeps its sign-in. `epoch` fences a late restore or save after any forget.
+  // ADR-0138: only the main window keeps its sign-in. `epoch` fences a late restore or save after any forget.
   const persist = attachment ? undefined : options.persist;
   let epoch = 0;
   let savedDigest: string | null = null;

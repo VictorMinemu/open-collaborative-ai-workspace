@@ -188,7 +188,7 @@ export async function workspaceApplication(
   mode: "ordinary" | "proof" = "proof",
   loopback?: string,
   record?: (step: number, counters?: number[]) => void,
-  // ADR-0133 relaunch proof: `keep` leaves the profile on close; `reuse` starts an already onboarded profile again.
+  // ADR-0138 relaunch proof: `keep` leaves the profile on close; `reuse` starts an already onboarded profile again.
   options: { keep?: boolean; reuse?: { base: string; server: string } } = {},
 ) {
   const { reuse } = options;

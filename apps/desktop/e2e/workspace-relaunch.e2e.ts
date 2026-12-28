@@ -12,7 +12,7 @@ import {
   workspaceApplication,
 } from "./support/workspace-application";
 
-// ADR-0133: the installed sign-in survives a quit and relaunch, and a sign-out still ends it.
+// ADR-0138: the installed sign-in survives a quit and relaunch, and a sign-out still ends it.
 // Load the API fixture only inside this protected test. Keep the server's Node-only type graph separate.
 interface LocalFixture {
   startTestStack(opts: {

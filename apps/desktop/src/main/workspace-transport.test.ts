@@ -4662,7 +4662,7 @@ describe("generic member operations (ADR-0116)", () => {
   });
 });
 
-describe("installed sign-in across restarts (ADR-0133)", () => {
+describe("installed sign-in across restarts (ADR-0138)", () => {
   const viewer = {
     sessionId: profile.sessionId,
     userId: profile.user.id,

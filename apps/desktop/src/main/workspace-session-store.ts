@@ -1,4 +1,4 @@
-// ADR-0133: the main process alone seals the installed workspace's one session cookie with OS secure storage, so a
+// ADR-0138: the main process alone seals the installed workspace's one session cookie with OS secure storage, so a
 // quit, relaunch or update keeps the member signed in. In-memory network jars stay as ADR-0081 defines them.
 // This module never logs: the value, the ciphertext and the paths stay out of every log.
 import { randomUUID } from "node:crypto";
