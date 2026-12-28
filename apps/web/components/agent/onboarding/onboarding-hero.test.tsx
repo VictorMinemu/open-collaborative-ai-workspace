@@ -142,14 +142,9 @@ describe("OnboardingPanel: the create case", () => {
     ])
       expect(panel).toContain(cls);
     expect(panel).not.toMatch(/backdrop/);
-    for (const cls of [
-      "animate-in",
-      "fade-in-0",
-      "slide-in-from-bottom-2",
-      "duration-500",
-      "motion-reduce:animate-none",
-    ])
-      expect(panel).toContain(cls);
+    // IN-04: the entrance moves opacity only (tw-animate-css's `enter` also animates `filter: blur`).
+    expect(panel).toContain("motion-safe:animate-[ocw-fog-in_500ms_ease-out_both]");
+    expect(panel).not.toContain("animate-in");
 
     const orb = tagWith(html, "ocw-fog-orb");
     expect(orb).toContain('aria-hidden="true"');
@@ -207,6 +202,15 @@ describe("OnboardingPanel: the create case", () => {
   it("greets without a name when the first name is empty", () => {
     expect(render({ first: "" })).toContain(">Hello</h2>");
     expect(render({ first: "  ", say: ES })).toContain(">Hola</h2>");
+  });
+
+  it("IN-04: nothing on the fog stage animates or applies a filter (no brightness hover, no animate-in)", () => {
+    const html = render();
+    expect(html).not.toMatch(/brightness|blur|animate-in/);
+    expect(tagOf(html, "onboarding-start")).toContain("hover:bg-primary");
+    expect(tagWith(html, 'data-testid="onboarding-actions"')).toContain(
+      "motion-safe:animate-[ocw-fog-in_500ms_ease-out_100ms_both]",
+    );
   });
 
   it("lays the actions out for touch and for the desk", () => {

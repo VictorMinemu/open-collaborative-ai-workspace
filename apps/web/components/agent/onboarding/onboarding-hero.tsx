@@ -41,7 +41,12 @@ export function FogOrb() {
 
 const GREETING =
   "text-[26px] leading-tight font-semibold tracking-tight text-balance wrap-anywhere sm:text-[32px]";
-const ENTER = "animate-in fade-in-0 slide-in-from-bottom-2 duration-500 ease-out motion-reduce:animate-none";
+/**
+ * The entrance: opacity only, on the fog's own `ocw-fog-in` keyframe (IN-04). tw-animate-css's `animate-in` also
+ * animates `filter: blur`, which this surface never uses. Without motion it simply shows.
+ */
+const ENTER = "motion-safe:animate-[ocw-fog-in_500ms_ease-out_both]";
+const ENTER_LATE = "motion-safe:animate-[ocw-fog-in_500ms_ease-out_100ms_both]";
 
 /** The sentence a blocked case shows instead of the action (Copywriting Contract, Hero rows). */
 function blockedSentence(say: Say, which: Exclude<AgentEmptyCase, "create">) {
@@ -215,7 +220,7 @@ export function OnboardingPanel({
               <div
                 data-testid="onboarding-actions"
                 aria-busy={creating || undefined}
-                className={`flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 delay-100 fill-mode-both ${ENTER}`}
+                className={`flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3 ${ENTER_LATE}`}
               >
                 <Button
                   size="lg"
@@ -223,7 +228,7 @@ export function OnboardingPanel({
                   focusableWhenDisabled
                   onClick={start}
                   data-testid="onboarding-start"
-                  className="glass-primary h-12 w-full whitespace-nowrap text-primary-foreground hover:brightness-110 active:scale-[0.98] motion-reduce:active:scale-100 sm:h-11 sm:w-auto"
+                  className="glass-primary h-12 w-full whitespace-nowrap text-primary-foreground hover:bg-primary active:scale-[0.98] motion-reduce:active:scale-100 sm:h-11 sm:w-auto"
                 >
                   {creating ? (
                     <>
