@@ -51,6 +51,15 @@ describe("FogBackground markup (UI-SPEC § 2.2)", () => {
     expect(clouds(html)).toEqual(["indigo", "violet", "blue"]);
   });
 
+  it("renders the band variant (Phase 34 link card) with three clouds, static when motion is off", () => {
+    const html = renderToStaticMarkup(<FogBackground variant="band" motion="off" />);
+    expect(html).toContain('data-variant="band"');
+    expect(html).toContain('data-motion="off"');
+    expect(html).toContain('aria-hidden="true"');
+    expect(clouds(html)).toEqual(["indigo", "violet", "blue"]);
+    expect(html.replace(/<[^>]+>/g, "")).toBe("");
+  });
+
   it("carries motion off, leaving and a merged class name", () => {
     const html = renderToStaticMarkup(
       <FogBackground variant="subtle" motion="off" leaving className="absolute inset-0 -z-10" />,
@@ -103,8 +112,58 @@ describe("the fog tokens and block in globals.css (UI-SPEC § 2.1 – § 2.4)", 
     expect(fog).toMatch(/\[data-fog-stage\] \.glass-primary \{\s*backdrop-filter: none;\s*\}/);
   });
 
-  it("stays within the 3 KB budget", () => {
+  it("stays within the 3 KB budget plus Phase 34's 0.6 KB band", () => {
+    // 33 UI-SPEC § 2.4: 3 KB for the hero, subtle and orb. 34 UI-SPEC § 1.2 / Design System: the band adds ≤ 0.6 KB.
     const bytes = Buffer.byteLength(fogBlock(), "utf8");
-    expect(bytes, `the marked fog block is ${bytes} bytes`).toBeLessThanOrEqual(3072);
+    const band = Buffer.byteLength(bandRules(), "utf8");
+    expect(band, `the band rules are ${band} bytes`).toBeLessThanOrEqual(614);
+    expect(bytes - band, `the fog block without the band is ${bytes - band} bytes`).toBeLessThanOrEqual(3072);
+  });
+});
+
+/** The band variant's rules inside the fog block (every rule whose selector names it, with its body). */
+function bandRules(): string {
+  return [...fogBlock().matchAll(/\.ocw-fog\[data-variant="band"\][^{]*\{[^}]*\}\n?/g)]
+    .map((m) => m[0])
+    .join("");
+}
+
+describe("the band variant (34 UI-SPEC § 1.2)", () => {
+  const rule = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = fogBlock().match(new RegExp(`${escaped} \\{([^}]*)\\}`));
+    if (!m) throw new Error(`no ${selector} rule in the fog block`);
+    return m[1] as string;
+  };
+
+  it("declares --fog-band at 0.55 in light and 0.6 in dark", () => {
+    expect(block(":root")).toMatch(/--fog-band:\s*0\.55;/);
+    expect(block(".dark")).toMatch(/--fog-band:\s*0\.6;/);
+  });
+
+  it("masks the band towards the bottom and fades its clouds by the token", () => {
+    expect(rule('.ocw-fog[data-variant="band"]')).toMatch(
+      /mask-image: linear-gradient\(to bottom, #000 35%, transparent\);/,
+    );
+    expect(rule('.ocw-fog[data-variant="band"] .ocw-fog__layer')).toMatch(/opacity: var\(--fog-band\);/);
+  });
+
+  it("places the three clouds with the UI-SPEC geometry", () => {
+    const indigo = rule('.ocw-fog[data-variant="band"] [data-cloud="indigo"]');
+    expect(indigo).toMatch(/top: -140%;/);
+    expect(indigo).toMatch(/left: -10%;/);
+    expect(indigo).toMatch(/width: max\(45%, 12rem\);/);
+    const violet = rule('.ocw-fog[data-variant="band"] [data-cloud="violet"]');
+    expect(violet).toMatch(/top: -160%;/);
+    expect(violet).toMatch(/right: -8%;/);
+    expect(violet).toMatch(/width: max\(40%, 11rem\);/);
+    const blue = rule('.ocw-fog[data-variant="band"] [data-cloud="blue"]');
+    expect(blue).toMatch(/top: -120%;/);
+    expect(blue).toMatch(/left: 38%;/);
+    expect(blue).toMatch(/width: max\(35%, 10rem\);/);
+  });
+
+  it("is hidden under forced colours by the shared rule", () => {
+    expect(fogBlock()).toMatch(/@media print, \(forced-colors: active\) \{\s*\.ocw-fog \{\s*display: none;/);
   });
 });

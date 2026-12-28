@@ -122,6 +122,8 @@
   --fog-warm: color-mix(in oklch, oklch(0.85 0.08 50) 26%, transparent);
   --fog-panel: color-mix(in oklch, var(--background) 80%, transparent);
   --fog-subtle: 0.2;
+  /* Phase 34: the link card band's cloud opacity (34 UI-SPEC § 1.2); decorative, never under text. */
+  --fog-band: 0.55;
 }
 
 .dark {
@@ -202,6 +204,7 @@
   --fog-warm: color-mix(in oklch, oklch(0.6 0.1 45) 12%, transparent);
   --fog-panel: color-mix(in oklch, var(--background) 80%, transparent);
   --fog-subtle: 0.3;
+  --fog-band: 0.6;
 }
 
 @theme inline {
@@ -420,6 +423,28 @@
   bottom: -80%;
   left: 35%;
   width: max(40%, 14rem);
+}
+.ocw-fog[data-variant="band"] {
+  mask-image: linear-gradient(to bottom, #000 35%, transparent);
+}
+.ocw-fog[data-variant="band"] .ocw-fog__layer {
+  bottom: auto;
+  opacity: var(--fog-band);
+}
+.ocw-fog[data-variant="band"] [data-cloud="indigo"] {
+  top: -140%;
+  left: -10%;
+  width: max(45%, 12rem);
+}
+.ocw-fog[data-variant="band"] [data-cloud="violet"] {
+  top: -160%;
+  right: -8%;
+  width: max(40%, 11rem);
+}
+.ocw-fog[data-variant="band"] [data-cloud="blue"] {
+  top: -120%;
+  left: 38%;
+  width: max(35%, 10rem);
 }
 .ocw-fog[data-motion="off"] {
   animation: none;
