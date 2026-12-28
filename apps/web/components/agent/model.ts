@@ -22,6 +22,7 @@ export type AgentRoute =
   | { kind: "meetings"; occurrenceId: string | null }
   | { kind: "usage" }
   | { kind: "scheduled"; botId: string }
+  | { kind: "whatsapp"; botId: string }
   | { kind: "follow-ups" | "missions"; botId: string; id: string | null }
   | { kind: "import"; botId: string }
   | { kind: "files"; botId: string; root: FileRouteRoot | null; ref: string[] }
@@ -77,6 +78,7 @@ export function resolveAgentRoute(
   if (parts.length === 1) return { kind: "agent", botId };
   if (parts.length === 2 && parts[1] === "new") return { kind: "new", botId };
   if (parts.length === 2 && parts[1] === "scheduled") return { kind: "scheduled", botId };
+  if (parts.length === 2 && parts[1] === "whatsapp") return { kind: "whatsapp", botId };
   if (parts[1] === "follow-ups" || parts[1] === "missions") {
     const id = idOf(parts[2]);
     if (parts.length === 2 || (parts.length === 3 && id)) return { kind: parts[1], botId, id };
@@ -123,6 +125,21 @@ export const followUpsPath = (botId: string, id?: string | null) =>
 export const missionsPath = (botId: string, id?: string | null) =>
   `${agentPath(botId)}/missions${detailSuffix(id)}`;
 export const scheduledPath = (botId: string) => `${agentPath(botId)}/scheduled`;
+/** Phase 34 (D-02, UI-SPEC § 4): the member's own WhatsApp page beside this agent's list. */
+export const whatsappPath = (botId: string) => `${agentPath(botId)}/whatsapp`;
+
+/**
+ * Whether the Agent section and Settings → Connections offer the WhatsApp page (UI-SPEC § 4.1): the switch is on and
+ * the member may use it, or a personal link still exists (the withdrawal view, so Disconnect stays reachable). A link
+ * that never paired or was disconnected holds nothing, so it does not count.
+ */
+export function whatsappEntryVisible(
+  status: { enabled: boolean; allowed: boolean; link: { status: string } | null } | undefined,
+): boolean {
+  if (!status) return false;
+  if (status.enabled && status.allowed) return true;
+  return !!status.link && status.link.status !== "disconnected" && status.link.status !== "setup";
+}
 
 /**
  * The agent's Import page (07.26 D-18, UI-SPEC R1, CD-1): `/agent/<botId>/import`, then `?source=` (the picked source)

@@ -11,6 +11,7 @@ import { EmptyState } from "@/components/common/empty-state";
 import { FilesPage } from "@/components/files/files-page";
 import { SharedWithMe } from "@/components/files/shared-with-me";
 import { OwnerConsents } from "@/components/messaging/owner-consent";
+import { WhatsAppPage } from "@/components/messaging/personal/whatsapp-page";
 import { ModuleOff, useModule } from "@/components/shell/module-gate";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -84,6 +85,7 @@ export function AgentSection({ slug }: { slug: string[] | undefined }) {
     route.kind === "chat" ||
     route.kind === "new" ||
     route.kind === "scheduled" ||
+    route.kind === "whatsapp" ||
     route.kind === "follow-ups" ||
     route.kind === "missions" ||
     route.kind === "import" ||
@@ -185,6 +187,7 @@ export function agentOwnPage(route: AgentRoute, agent: PersonalAgent, isDesktop:
     return <MissionsPage agent={agent} agentId={agent.id} id={route.id} backHref={backHref} />;
   if (route.kind === "follow-ups") return <FollowUpsPage agent={agent} id={route.id} backHref={backHref} />;
   if (route.kind === "scheduled") return <ScheduledPage agent={agent} backHref={backHref} />;
+  if (route.kind === "whatsapp") return <WhatsAppPage agent={agent} backHref={backHref} />;
   if (route.kind === "import") return <ImportPage agent={agent} backHref={backHref} />;
   if (route.kind === "files") return <FilesPage agent={agent} route={route} />;
   return undefined;
