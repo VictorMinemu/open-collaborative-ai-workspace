@@ -46,6 +46,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useIsDesktop } from "@/hooks/use-media-query";
+import { ADVANCED_SETTINGS_HREF } from "@/lib/advanced-queries";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { useApproval } from "@/lib/approval-queries";
 import { cn } from "@/lib/utils";
@@ -353,7 +354,7 @@ export function ApprovalItem({
   if (item.type === "connection_request") {
     decisions = (
       <Link
-        href={pointer?.route ?? "/settings/connections#advanced"}
+        href={pointer?.route ?? ADVANCED_SETTINGS_HREF}
         className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-lg:h-11 max-md:w-full")}
       >
         {connectText(language(), pointer ? "advanced_open" : "advanced_open_settings")}
