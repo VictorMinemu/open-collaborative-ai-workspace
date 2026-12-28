@@ -98,11 +98,53 @@ export type OnboardingPanelProps = {
 };
 
 /** The fog panel with the hero and, after it, Today's existing blocks (UI-SPEC § 1.2-1.4). */
-export function OnboardingPanel({ say, first, noAgent, onLater, children }: OnboardingPanelProps) {
+export function OnboardingPanel({
+  say,
+  first,
+  noAgent,
+  collapsed = false,
+  hasRequest = false,
+  onLater,
+  compactRef,
+  children,
+}: OnboardingPanelProps) {
   const which = noAgent.case;
   const name = first.trim();
   const creating = noAgent.status === "creating";
   const start = () => noAgent.start(say);
+  // An open team request keeps first place; "Ahora no" keeps the hero to one quiet line for a week (§ 1.3).
+  const compact = which === "create" && (hasRequest || collapsed);
+  const full = which === "create" && !compact;
+
+  const compactAction = (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p className="text-sm text-muted-foreground">
+          {hasRequest
+            ? say(
+                "También puedo preparar tu Alter, en unos 10 minutos.",
+                "I can also set up your Alter, in about 10 minutes.",
+              )
+            : say(
+                "Cuando quieras, preparo tu Alter en unos 10 minutos.",
+                "Whenever you like, I'll set up your Alter in about 10 minutes.",
+              )}
+        </p>
+        <Button
+          ref={compactRef}
+          variant="link"
+          disabled={creating}
+          focusableWhenDisabled
+          onClick={start}
+          data-testid="onboarding-start-compact"
+          className="max-lg:h-11"
+        >
+          {say("Preparar mi Alter", "Set up my Alter")}
+        </Button>
+      </div>
+      <StatusLine say={say} status={noAgent.status} />
+    </div>
+  );
 
   return (
     <section
@@ -116,12 +158,12 @@ export function OnboardingPanel({ say, first, noAgent, onLater, children }: Onbo
       >
         <div className="flex flex-col gap-6">
           <div className="flex min-w-0 flex-col items-start gap-4">
-            {which !== "off" && <FogOrb />}
+            {which !== "off" && !compact && <FogOrb />}
             <div className="min-w-0 space-y-3">
               <h2 className={GREETING}>
                 {name ? say(`Hola, ${name}`, `Hello, ${name}`) : say("Hola", "Hello")}
               </h2>
-              {which === "create" ? (
+              {compact ? null : which === "create" ? (
                 <div className="max-w-prose space-y-2 text-base leading-relaxed">
                   <p className="text-foreground">
                     {say(
@@ -143,7 +185,8 @@ export function OnboardingPanel({ say, first, noAgent, onLater, children }: Onbo
               )}
             </div>
           </div>
-          {which === "create" && (
+          {compact && !hasRequest && compactAction}
+          {full && (
             <div className="flex flex-col gap-3">
               <div
                 data-testid="onboarding-actions"
@@ -183,8 +226,46 @@ export function OnboardingPanel({ say, first, noAgent, onLater, children }: Onbo
             </div>
           )}
           {children}
+          {compact && hasRequest && compactAction}
         </div>
       </div>
     </section>
   );
+}
+
+/** How long "Ahora no" keeps the hero compact before the full hero returns once (UI-SPEC § 1.3). */
+export const HERO_LATER_DAYS = 7;
+
+const DAY_MS = 86_400_000;
+
+type KeyValueStore = Pick<Storage, "getItem" | "setItem">;
+
+/** The browser key, per organization × person: `scope` is Today's `${organizationId}/${userId}`. */
+export const heroLaterKey = (scope: string) => `ocw.onboardingHero.later/${scope}`;
+
+/**
+ * Whether "Ahora no" was pressed within the last 7 days (inclusive). A missing, malformed or future-dated value, or a
+ * store that throws, reads as false: the full hero shows, and nothing else depends on this value (T-33-04-02).
+ */
+export function readHeroLater(store: KeyValueStore | undefined, scope: string, now: Date): boolean {
+  try {
+    const value = store?.getItem(heroLaterKey(scope));
+    if (!value) return false;
+    const at = Date.parse(value);
+    // Only the exact ISO form `writeHeroLater` stores counts; anything else is someone else's or a broken value.
+    if (!Number.isFinite(at) || new Date(at).toISOString() !== value) return false;
+    const elapsed = now.getTime() - at;
+    return elapsed >= 0 && elapsed <= HERO_LATER_DAYS * DAY_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** Remembers "Ahora no" at `now`; a blocked or full storage (or an invalid time) is ignored. */
+export function writeHeroLater(store: KeyValueStore | undefined, scope: string, now: Date): void {
+  try {
+    store?.setItem(heroLaterKey(scope), now.toISOString());
+  } catch {
+    // Private mode, a full quota or an invalid time: the full hero simply shows again next time.
+  }
 }
