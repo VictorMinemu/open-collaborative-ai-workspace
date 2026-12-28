@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Channels } from "../shared/channels";
 import { requestDesktopEditor } from "./control-client";
 import { LOCAL_RUNTIME_SENTENCES, LocalRuntimeUnavailable } from "./runtime-unavailable";
+import type { StoredWorkspaceSession, WorkspaceSessionPersistence } from "./workspace-session-store";
 import {
   createWorkspaceTransport,
   GENERIC_TIMEOUT_MS,
@@ -87,6 +88,8 @@ function session() {
     isPersistent: () => false,
     cookies: Object.assign(new EventEmitter(), {
       get: vi.fn(async (_filter: Electron.CookiesGetFilter) => [cookie()]),
+      set: vi.fn(async (_details: Electron.CookiesSetDetails) => {}),
+      remove: vi.fn(async (_url: string, _name: string) => {}),
     }),
     fetch: vi.fn(async (_url: string, _init: RequestInit) => Response.json({})),
     closeAllConnections: vi.fn(async () => {}),
@@ -103,6 +106,7 @@ function session() {
 function fixture(
   chooseSave?: (name: string) => Promise<string | undefined>,
   promptOrigin?: WorkspacePromptSource,
+  extra: { persist?: WorkspaceSessionPersistence } = {},
 ) {
   const renderer = session(),
     ordinary = session();
@@ -133,6 +137,7 @@ function fixture(
       return jar as unknown as Session;
     },
     connect,
+    ...(extra.persist ? { persist: extra.persist } : {}),
   };
   const transport = createWorkspaceTransport(setup);
   const request = (data: unknown, source: unknown = event) =>
@@ -4654,5 +4659,355 @@ describe("generic member operations (ADR-0116)", () => {
     };
     expect((await request(call)).status).toBe(400);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("installed sign-in across restarts (ADR-0138)", () => {
+  const viewer = {
+    sessionId: profile.sessionId,
+    userId: profile.user.id,
+    organizationId: profile.organization.id,
+  };
+  const expires = (Math.floor(Date.now() / 1000) + 7 * 86400) * 1000;
+  const stored: StoredWorkspaceSession = {
+    api: base,
+    name: "ocw.session_token",
+    value: "restored.value-1",
+    expires,
+  };
+  function persistence(saved: StoredWorkspaceSession | null = stored) {
+    return {
+      load: vi.fn(async (_api: string): Promise<StoredWorkspaceSession | null> => saved),
+      save: vi.fn(async (_cookie: StoredWorkspaceSession) => {}),
+      clear: vi.fn(async () => {}),
+    };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const persistent = cookie({ value: "persistent.value-2", expirationDate: expires / 1000 });
+
+  it("restores the stored host-only cookie into a fresh main jar before its first request", async () => {
+    const persist = persistence();
+    const { request, send, jars, transport } = fixture(undefined, undefined, { persist });
+    send.mockImplementation(async () => Response.json(profile));
+    expect((await request(me)).status).toBe(200);
+    expect(persist.load).toHaveBeenCalledExactlyOnceWith(base);
+    const jar = jars[0]!;
+    expect(jar.cookies.set).toHaveBeenCalledExactlyOnceWith({
+      url: base,
+      name: stored.name,
+      value: stored.value,
+      httpOnly: true,
+      secure: false,
+      sameSite: "lax",
+      path: "/",
+      expirationDate: stored.expires / 1000,
+    });
+    expect(jar.cookies.set.mock.calls[0]?.[0]).not.toHaveProperty("domain");
+    expect(jar.cookies.set.mock.invocationCallOrder[0]!).toBeLessThan(send.mock.invocationCallOrder[0]!);
+    expect((await request(me)).status).toBe(200);
+    expect(persist.load).toHaveBeenCalledOnce();
+    transport.close();
+  });
+
+  it("restores the __Secure- cookie with Secure on an HTTPS server", async () => {
+    const server = "https://example.test";
+    const secure: StoredWorkspaceSession = { ...stored, api: server, name: "__Secure-ocw.session_token" };
+    const persist = persistence(secure);
+    const { setup, event, send, jars } = fixture();
+    const transport = createWorkspaceTransport({ ...setup, server, persist });
+    send.mockResolvedValueOnce(Response.json(profile));
+    expect((await transport.request(event as unknown as IpcMainInvokeEvent, me)).status).toBe(200);
+    expect(persist.load).toHaveBeenCalledExactlyOnceWith(server);
+    expect(jars[0]?.cookies.set).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: server, name: "__Secure-ocw.session_token", secure: true }),
+    );
+    transport.close();
+  });
+
+  it("saves a persistent, strictly checked cookie once /me confirms the member", async () => {
+    const persist = persistence(null);
+    const { request, send, readCookie, transport } = fixture(undefined, undefined, { persist });
+    readCookie.mockResolvedValue([persistent]);
+    send.mockImplementation(async () => Response.json(profile));
+    expect((await request(me)).status).toBe(200);
+    await vi.waitFor(() => expect(persist.save).toHaveBeenCalledOnce());
+    expect(persist.save).toHaveBeenCalledWith({
+      api: base,
+      name: persistent.name,
+      value: persistent.value,
+      expires,
+    });
+    expect(readCookie).toHaveBeenCalledWith({
+      url: `${base}/api/v1/me`,
+      name: persistent.name,
+      httpOnly: true,
+    });
+    expect((await request(me)).status).toBe(200);
+    await settle();
+    expect(persist.save).toHaveBeenCalledOnce();
+    transport.close();
+  });
+
+  it("never saves while the main window is no longer live, as during an unpair", async () => {
+    const persist = persistence(null);
+    const { setup, event, send, readCookie } = fixture();
+    let alive = true;
+    const transport = createWorkspaceTransport({ ...setup, persist, live: () => alive });
+    send.mockImplementation(async () => Response.json(profile));
+    readCookie.mockImplementation(async () => {
+      // The reset starts after /me answered and before the cookie read settles.
+      alive = false;
+      return [persistent];
+    });
+    expect((await transport.request(event as unknown as IpcMainInvokeEvent, me)).status).toBe(200);
+    await settle();
+    expect(readCookie).toHaveBeenCalled();
+    expect(persist.save).not.toHaveBeenCalled();
+    transport.close();
+  });
+
+  it.each([
+    ["a session-only cookie", cookie()],
+    ["a cookie that fails the strict checks", cookie({ expirationDate: expires / 1000, hostOnly: false })],
+    ["an unsafe value", cookie({ expirationDate: expires / 1000, value: "a;b" })],
+  ])("never saves %s", async (_label, jarCookie) => {
+    const persist = persistence(null);
+    const { request, send, readCookie, transport } = fixture(undefined, undefined, { persist });
+    readCookie.mockResolvedValue([jarCookie]);
+    send.mockImplementation(async () => Response.json(profile));
+    expect((await request(me)).status).toBe(200);
+    await settle();
+    expect(readCookie).toHaveBeenCalled();
+    expect(persist.save).not.toHaveBeenCalled();
+    transport.close();
+  });
+
+  it("clears the stored sign-in when a sign-out starts, before its fetch", async () => {
+    const persist = persistence();
+    const { request, send, transport } = fixture(undefined, undefined, { persist });
+    send.mockResolvedValueOnce(Response.json(profile)).mockResolvedValueOnce(Response.json({}));
+    expect((await request(me)).status).toBe(200);
+    expect(persist.clear).not.toHaveBeenCalled();
+    expect((await request(signOut)).status).toBe(200);
+    expect(persist.clear).toHaveBeenCalledOnce();
+    expect(persist.clear.mock.invocationCallOrder[0]!).toBeLessThan(send.mock.invocationCallOrder[1]!);
+    transport.close();
+  });
+
+  it("clears on a /me 401 of a restorable jar and on a primary-operation 401", async () => {
+    const persist = persistence();
+    const first = fixture(undefined, undefined, { persist });
+    first.send.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect((await first.request(me)).status).toBe(401);
+    expect(persist.clear).toHaveBeenCalledOnce();
+    first.transport.close();
+
+    const primary = persistence();
+    const second = fixture(undefined, undefined, { persist: primary });
+    second.send
+      .mockResolvedValueOnce(Response.json(profile))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect((await second.request(me)).status).toBe(200);
+    expect(workspaceOperation("GET", "/api/v1/me/exports")?.primary).toBe(true);
+    expect((await second.request({ method: "GET", path: "/api/v1/me/exports", viewer })).status).toBe(401);
+    expect(primary.clear).toHaveBeenCalledOnce();
+    second.transport.close();
+  });
+
+  it("clears when /me reports another member", async () => {
+    const persist = persistence();
+    const { request, send, transport } = fixture(undefined, undefined, { persist });
+    const other = { ...profile, sessionId: randomUUID(), user: { ...profile.user, id: randomUUID() } };
+    send.mockResolvedValueOnce(Response.json(profile)).mockResolvedValueOnce(Response.json(other));
+    expect((await request(me)).status).toBe(200);
+    expect(persist.clear).not.toHaveBeenCalled();
+    expect((await request(me)).status).toBe(200);
+    expect(persist.clear).toHaveBeenCalled();
+    transport.close();
+  });
+
+  it("clears on a sign-in or join attempt and never restores into its fresh jar", async () => {
+    for (const attempt of ["sign-in", "join"]) {
+      const persist = persistence();
+      const { request, send, jars, transport } = fixture(undefined, undefined, { persist });
+      const call =
+        attempt === "sign-in"
+          ? signIn
+          : {
+              method: "POST",
+              path: `/api/v1/invitations/${randomUUID()}/accept`,
+              contentType: "application/json",
+              body: { name: "Workspace member", password: randomUUID() },
+            };
+      send.mockResolvedValueOnce(
+        attempt === "sign-in" ? Response.json({}) : Response.json({ ...profile, token: randomUUID() }),
+      );
+      expect((await request(call)).status).toBe(200);
+      expect(persist.clear).toHaveBeenCalledOnce();
+      expect(persist.load).not.toHaveBeenCalled();
+      if (attempt === "sign-in") {
+        send.mockResolvedValueOnce(Response.json(profile));
+        expect((await request(me)).status).toBe(200);
+        expect(persist.load).not.toHaveBeenCalled();
+      }
+      for (const jar of jars) expect(jar.cookies.set).not.toHaveBeenCalled();
+      transport.close();
+    }
+  });
+
+  it("never restores into an invitation or password-reset jar, and its /me 401 keeps the stored sign-in", async () => {
+    for (const call of [
+      { method: "GET", path: `/api/v1/invitations/${randomUUID()}` },
+      {
+        method: "POST",
+        path: "/api/v1/password-reset/request",
+        contentType: "application/json",
+        body: { email: signIn.body.email },
+      },
+    ]) {
+      const persist = persistence();
+      const { request, send, jars, transport } = fixture(undefined, undefined, { persist });
+      send
+        .mockResolvedValueOnce(
+          call.method === "GET" ? new Response(null, { status: 404 }) : Response.json({ ok: true }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect((await request(call)).status).not.toBe(403);
+      expect((await request(me)).status).toBe(401);
+      expect(persist.load).not.toHaveBeenCalled();
+      expect(persist.clear).not.toHaveBeenCalled();
+      for (const jar of jars) expect(jar.cookies.set).not.toHaveBeenCalled();
+      transport.close();
+    }
+  });
+
+  it("never loads, saves or clears from an attachment, even when persist is configured", async () => {
+    const mainPersist = persistence(null);
+    const main = fixture(undefined, undefined, { persist: mainPersist });
+    main.send.mockResolvedValueOnce(Response.json(profile));
+    expect((await main.request(me)).status).toBe(200);
+    const childPersist = persistence();
+    const child = fixture(undefined, undefined, { persist: childPersist });
+    child.readCookie.mockResolvedValue([persistent]);
+    const detached = createWorkspaceTransport({ ...child.setup, attachment: main.transport.attach()! });
+    const event = child.event as unknown as IpcMainInvokeEvent;
+    main.send.mockResolvedValueOnce(Response.json(profile));
+    expect((await detached.request(event, me)).status).toBe(200);
+    main.send.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await detached.request(event, me);
+    await settle();
+    expect(childPersist.load).not.toHaveBeenCalled();
+    expect(childPersist.save).not.toHaveBeenCalled();
+    expect(childPersist.clear).not.toHaveBeenCalled();
+    detached.close();
+    main.transport.close();
+  });
+
+  it("keeps the stored sign-in across navigation and window close", async () => {
+    const persist = persistence(null);
+    const { request, send, readCookie, transport } = fixture(undefined, undefined, { persist });
+    readCookie.mockResolvedValue([persistent]);
+    send.mockImplementation(async () => Response.json(profile));
+    expect((await request(me)).status).toBe(200);
+    await vi.waitFor(() => expect(persist.save).toHaveBeenCalledOnce());
+    transport.navigate();
+    expect((await request(me)).status).toBe(200);
+    transport.close();
+    await settle();
+    expect(persist.clear).not.toHaveBeenCalled();
+  });
+
+  it("drops a restore that completes after a sign-in retired its jar", async () => {
+    const pending = Promise.withResolvers<StoredWorkspaceSession | null>();
+    const persist = persistence();
+    persist.load.mockReturnValueOnce(pending.promise);
+    const { request, send, jars, transport } = fixture(undefined, undefined, { persist });
+    const first = request(me);
+    await vi.waitFor(() => expect(persist.load).toHaveBeenCalledOnce());
+    const stale = jars[0]!;
+    send.mockResolvedValueOnce(Response.json({}));
+    expect((await request(signIn)).status).toBe(200);
+    const fresh = jars.at(-1)!;
+    expect(fresh).not.toBe(stale);
+    pending.resolve(stored);
+    expect(await first).toEqual({ status: 403, data: null });
+    if (stale.cookies.set.mock.calls.length)
+      expect(stale.cookies.remove).toHaveBeenCalledWith(base, stored.name);
+    expect(fresh.cookies.set).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    transport.close();
+  });
+
+  it("removes a cookie set into a jar that was retired while setting it", async () => {
+    const persist = persistence();
+    const { request, jars, transport } = fixture(undefined, undefined, { persist });
+    const setting = Promise.withResolvers<void>();
+    const first = request(me);
+    expect(jars).toHaveLength(1);
+    const jar = jars[0]!;
+    jar.cookies.set.mockReturnValueOnce(setting.promise);
+    await vi.waitFor(() => expect(jar.cookies.set).toHaveBeenCalledOnce());
+    transport.close();
+    setting.resolve();
+    expect(await first).toEqual({ status: 403, data: null });
+    expect(jar.cookies.remove).toHaveBeenCalledExactlyOnceWith(base, stored.name);
+  });
+
+  it("never saves a cookie read that resolves after a sign-out started", async () => {
+    const persist = persistence(null);
+    const { request, send, readCookie, transport } = fixture(undefined, undefined, { persist });
+    const reading = Promise.withResolvers<Electron.Cookie[]>();
+    const leaving = Promise.withResolvers<Response>();
+    readCookie.mockReturnValueOnce(reading.promise);
+    send.mockResolvedValueOnce(Response.json(profile)).mockReturnValueOnce(leaving.promise);
+    expect((await request(me)).status).toBe(200);
+    await vi.waitFor(() => expect(readCookie).toHaveBeenCalledOnce());
+    const out = request(signOut);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(persist.clear).toHaveBeenCalledOnce();
+    // The jar is still current while the sign-out is in flight; only the forget epoch fences this save.
+    reading.resolve([persistent]);
+    await settle();
+    expect(persist.save).not.toHaveBeenCalled();
+    leaving.resolve(Response.json({}));
+    expect((await out).status).toBe(200);
+    await settle();
+    expect(persist.save).not.toHaveBeenCalled();
+    transport.close();
+  });
+
+  it("still sends /me with an empty jar when the stored sign-in cannot be loaded or set", async () => {
+    for (const failure of ["load", "set"]) {
+      const persist = persistence();
+      if (failure === "load") persist.load.mockRejectedValueOnce(new Error("unavailable"));
+      const { request, send, jars, transport, setup } = fixture(undefined, undefined, { persist });
+      const network = setup.network;
+      setup.network = () => {
+        const jar = network();
+        if (failure === "set")
+          (jar as unknown as ReturnType<typeof session>).cookies.set.mockRejectedValueOnce(
+            new Error("denied"),
+          );
+        return jar;
+      };
+      send.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect((await request(me)).status).toBe(401);
+      expect(send).toHaveBeenCalledOnce();
+      expect(jars).toHaveLength(1);
+      transport.close();
+    }
+  });
+
+  it("restores before the realtime identity check opens a socket", async () => {
+    const persist = persistence();
+    const { transport, event, send, jars, connect, readCookie } = fixture(undefined, undefined, { persist });
+    connect.mockReturnValue({ protocol: "ocw.v1", readyState: 1, send: vi.fn(), close: vi.fn() });
+    readCookie.mockResolvedValue([cookie({ value: stored.value })]);
+    send.mockResolvedValueOnce(Response.json(profile)).mockResolvedValueOnce(Response.json({ token: "x" }));
+    await transport.socket(event as unknown as IpcMainInvokeEvent, { op: "open", id: randomUUID(), viewer });
+    expect(persist.load).toHaveBeenCalledOnce();
+    expect(jars[0]?.cookies.set).toHaveBeenCalledOnce();
+    expect(jars[0]!.cookies.set.mock.invocationCallOrder[0]!).toBeLessThan(send.mock.invocationCallOrder[0]!);
+    transport.close();
   });
 });

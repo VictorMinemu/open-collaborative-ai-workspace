@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { type ElectronApplication, _electron as electron, expect, type Page } from "@playwright/test";
@@ -180,7 +188,11 @@ export async function workspaceApplication(
   mode: "ordinary" | "proof" = "proof",
   loopback?: string,
   record?: (step: number, counters?: number[]) => void,
+  // ADR-0138 relaunch proof: `keep` leaves the profile on close; `reuse` starts an already onboarded profile again.
+  options: { keep?: boolean; reuse?: { base: string; server: string } } = {},
 ) {
+  const { reuse } = options;
+  let keep = options.keep ?? false;
   record?.(401);
   if (
     loopback !== undefined &&
@@ -196,24 +208,31 @@ export async function workspaceApplication(
   const input = { root, source, tools, fixture, mode, platform: process.platform, arch: process.arch };
   const executablePath = verifyWorkspacePackage(input, receipt);
   record?.(402);
+  if (reuse && (!ordinary || realpathSync(reuse.base) !== reuse.base))
+    throw new Error("Expected a kept ordinary profile");
   // A Unix-domain socket must also fit when the build lives in a deep private runner root.
-  const base = mkdtempSync(
-    join(ordinary && process.platform !== "win32" ? realpathSync("/tmp") : build, "ocw-w-"),
-  );
+  const base =
+    reuse?.base ??
+    mkdtempSync(join(ordinary && process.platform !== "win32" ? realpathSync("/tmp") : build, "ocw-w-"));
   const home = join(base, "home"),
     profile = join(base, "profile"),
     runtime = join(base, "runtime");
-  for (const dir of [home, profile, runtime]) mkdirSync(dir, { mode: 0o700 });
-  writeFileSync(
-    join(profile, "update-check.json"),
-    JSON.stringify({ checkedAt: new Date().toISOString(), version: null, url: null }),
-    { mode: 0o600, flag: "wx" },
-  );
-  if (ordinary)
-    writeFileSync(join(profile, "desktop.json"), JSON.stringify({ version: 1, quickChatShortcut: "off" }), {
-      mode: 0o600,
-      flag: "wx",
-    });
+  if (reuse) {
+    for (const dir of [home, profile, runtime])
+      if (!lstatSync(dir).isDirectory()) throw new Error("Expected a kept ordinary profile");
+  } else {
+    for (const dir of [home, profile, runtime]) mkdirSync(dir, { mode: 0o700 });
+    writeFileSync(
+      join(profile, "update-check.json"),
+      JSON.stringify({ checkedAt: new Date().toISOString(), version: null, url: null }),
+      { mode: 0o600, flag: "wx" },
+    );
+    if (ordinary)
+      writeFileSync(join(profile, "desktop.json"), JSON.stringify({ version: 1, quickChatShortcut: "off" }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+  }
   const env: Record<string, string> = {
     HOME: home,
     USERPROFILE: home,
@@ -258,7 +277,7 @@ export async function workspaceApplication(
         await application.close();
       } finally {
         if (web.listening) await new Promise<void>((resolve) => web.close(() => resolve()));
-        if (ordinary && !readPidfile(pidfilePath(runtime)) && realpathSync(base) === base)
+        if (!keep && ordinary && !readPidfile(pidfilePath(runtime)) && realpathSync(base) === base)
           rmSync(base, { recursive: true, force: false, maxRetries: 3 });
       }
     }
@@ -285,8 +304,11 @@ export async function workspaceApplication(
     verified = true;
     record?.(405);
     let page = await application.firstWindow();
-    let server = loopback ?? "https://workspace.invalid";
-    if (ordinary && loopback) {
+    let server = reuse?.server ?? loopback ?? "https://workspace.invalid";
+    if (reuse) {
+      // The kept profile is already onboarded, so startup opens the main workspace window directly.
+      await expect(page).toHaveURL(login, { timeout: 30000 });
+    } else if (ordinary && loopback) {
       web.listen({ host: "127.0.0.1", port: 0, exclusive: true });
       await once(web, "listening");
       const address = web.address();
@@ -335,8 +357,10 @@ export async function workspaceApplication(
       if (!ok) throw new Error("Unexpected workspace window");
     }
     record?.(414);
-    return { application, page, ordinary, close, server };
+    return { application, page, ordinary, close, server, base, profile };
   } catch (error) {
+    // A profile this call created is never kept after a failed start; a reused one belongs to its caller.
+    if (!reuse) keep = false;
     await close().catch(() => {});
     throw error;
   }

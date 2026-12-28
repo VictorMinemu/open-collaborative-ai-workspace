@@ -9,6 +9,7 @@ import { deriveApiUrl, normalizeServerUrl } from "../shared/urls";
 import { connectorLoopbackCommand } from "./connector-loopback";
 import { createInstalledViewers, type InstalledViewers } from "./preview-origin";
 import { guardInstalledFrames, installedActions, installedPreferences } from "./security";
+import type { WorkspaceSessionPersistence } from "./workspace-session-store";
 import {
   createWorkspaceTransport,
   type WorkspaceAttachment,
@@ -163,7 +164,14 @@ type WorkspaceWindow = {
   options: Omit<Electron.BrowserWindowConstructorOptions, "webPreferences" | "show">;
   live(): boolean;
 } & (
-  | { role: "main"; invalidate(): void; authenticated(): void; promptOrigin?: WorkspacePromptSource }
+  | {
+      role: "main";
+      invalidate(): void;
+      authenticated(): void;
+      promptOrigin?: WorkspacePromptSource;
+      /** ADR-0138: only the main workspace window restores and saves its sealed sign-in. */
+      persist?: WorkspaceSessionPersistence;
+    }
   | { role: "quick" | "chat" | "file"; path: string; attachment: WorkspaceAttachment }
   | { role: "login" | "offline" }
 );
@@ -222,6 +230,7 @@ export function createInstalledWindow(input: WorkspaceWindow) {
         defaultSession: session.defaultSession,
         ...(detached ? { attachment: input.attachment } : {}),
         ...(input.role === "main" ? { promptOrigin: input.promptOrigin } : {}),
+        ...(input.role === "main" && input.persist ? { persist: input.persist } : {}),
         live: current,
         invalidate() {
           resetFrames();
