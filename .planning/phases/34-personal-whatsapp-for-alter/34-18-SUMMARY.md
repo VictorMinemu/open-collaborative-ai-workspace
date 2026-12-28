@@ -60,7 +60,7 @@ metrics:
 actuals:
   tokens: 29000
   tasks: 3
-  commits: 4
+  commits: 5
 ---
 
 # Phase 34 Plan 18: Link card, send card, labels and admin switch Summary
@@ -102,6 +102,7 @@ The member links WhatsApp from Alter's card: the card says what Alter will see a
 | 2: send card and labels | contracts: 2 cases failed (no `WhatsAppSendCardView`); 3 wiring cases failed (labels, review, card). For the send-view suite itself, I wrote the module before the first run, so no failing run was observed | ed54fba6d |
 | 3: admin switch | personal-switch suite failed (module missing); settings order case failed | 25b789151 |
 | copy fix | — | 2173c229e |
+| security fix (coordinator) | 1 case failed (no warning, Send enabled for an unnamed chat) | 92e99f304 |
 
 ## Verification
 
@@ -123,6 +124,22 @@ The member links WhatsApp from Alter's card: the card says what Alter will see a
 2. **[Rule 2 - Missing critical] Live updates dropped the card view.** `whatsapp` was not in `PER_VIEWER_CARD_KINDS`, so a realtime update would swap the owner's card back to the bare frame. I added `whatsapp → "whatsapp"` in `lib/card-queries.ts` and updated the pinned list. Commit 702fc5fef.
 3. **[Rule 1 - Bug] Wrong error words.** A failed decline, send or admin save toasted "No se ha podido vincular". Each now says "No se ha podido completar / guardar. Inténtalo de nuevo." in ES and EN. These strings sit locally in their components because `personal-copy.ts` is not in this plan. Commit 2173c229e.
 4. **Export:** `pendingAction` in `agent-chat-row.tsx` is now exported so its label can be tested.
+
+## Coordinator security fix (commit 92e99f304)
+
+The send card used to show "WhatsApp" when the draft had no chat name, so the owner could approve a send without
+knowing who would receive it.
+
+- `canSend` now takes `recipientKnown` (`view.chatName !== null`) and returns false without it.
+- The fallback name is replaced by a `role="alert"` warning, `send.unknownRecipient`, in ES and EN in
+  `personal-copy.ts`:
+  - "No sé a quién va este mensaje. Ponle nombre a este chat en WhatsApp para poder enviarlo desde Alter."
+  - "I can't tell who this goes to. Name this chat in WhatsApp to send it from Alter."
+- Send stays disabled and its `aria-describedby` points to the warning. Edit and Discard still work.
+- 34-16 enforces the same rule on the server and puts the displayed label into the hash.
+
+The case was written first and failed. After the fix: messaging, approvals, agent-card and send-view gave 34 files and
+429 tests passed, and `pnpm --filter @ocw/web typecheck` is clean.
 
 ## Hand-offs
 
@@ -153,4 +170,4 @@ None beyond the plan's register:
 ## Self-Check: PASSED
 
 - FOUND: link-card.tsx, link-card.test.tsx, whatsapp-send-view.tsx, whatsapp-send-view.test.tsx, personal-switch.tsx, personal-switch.test.tsx
-- FOUND commits: 702fc5fef, ed54fba6d, 25b789151, 2173c229e
+- FOUND commits: 702fc5fef, ed54fba6d, 25b789151, 2173c229e, 92e99f304
