@@ -25,8 +25,10 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canStopTurn, importPath } from "@/components/agent/model";
+import { FogBackground } from "@/components/agent/onboarding/fog-background";
 import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
+import { useTrayFog } from "@/components/agent/onboarding/tray-fog";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
 import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
@@ -192,6 +194,11 @@ export interface DirectChatBodyProps {
   /** A line above the composer (an archived agent chat, the interview's strip). */
   composerNote?: ReactNode;
   /**
+   * Phase 33 D-01 (UI-SPEC § 3): the interview's subtle fog behind the tray (strip, notes, composer), only while this
+   * chat's interview runs; it fades out over 600 ms when it stops. Absent everywhere else.
+   */
+  trayFog?: boolean;
+  /**
    * The composer's handle when the surface needs it too (the interview strips focus the composer after their act); the
    * body keeps its own otherwise.
    */
@@ -242,6 +249,7 @@ export function DirectChatBody({
   readOnly,
   inactiveLine,
   composerNote,
+  trayFog,
   composerApiRef,
   commands,
   canAttach,
@@ -272,6 +280,7 @@ export function DirectChatBody({
   const viewport = useComposerViewport();
   const trayRef = useRef<HTMLDivElement>(null);
   useToastClearance(trayRef);
+  const fog = useTrayFog(trayFog === true);
   const ownComposerApi = useRef<ComposerApi | null>(null);
   const composerApi = composerApiRef ?? ownComposerApi;
   const filesConfig = useAttachmentsConfig();
@@ -789,8 +798,18 @@ export function DirectChatBody({
               className={cn(
                 "min-w-0 shrink-0 pb-[max(env(safe-area-inset-bottom),12px)] max-h-[var(--chat-tray,none)] [overflow-y:var(--chat-overflow,visible)]",
                 inset,
+                // The fog's own stacking context keeps it behind the tray's content. z-30 is the level the in-tray
+                // mention and slash menus had (above Jump to latest's z-20); the drop overlay (z-30, later) still wins.
+                fog !== "off" && "relative isolate z-30",
               )}
             >
+              {fog !== "off" ? (
+                <FogBackground
+                  variant="subtle"
+                  leaving={fog === "leaving"}
+                  className="absolute inset-0 -z-10"
+                />
+              ) : null}
               {inactiveLine ? (
                 inactiveLine
               ) : (
@@ -1036,6 +1055,8 @@ export function privateBotChatParts({
   readOnly: boolean;
   inactiveLine: ReactNode;
   composerNote: ReactNode;
+  /** Phase 33 D-01 (UI-SPEC § 3): the subtle fog in the tray, exactly while the running strip shows in this chat. */
+  trayFog: boolean;
   canAttach: boolean;
   commands: boolean;
   botChat: boolean;
@@ -1087,6 +1108,7 @@ export function privateBotChatParts({
       ) : (
         (archivedNote ?? stripNode)
       ),
+    trayFog: strip === "running",
     // Since 07.15 bots read attachments through the Agent Channel API (ADR-0037), with the same limits and upload
     // path as a person DM (CHAT-12, P-10).
     canAttach: !off && !archived,
@@ -1168,6 +1190,7 @@ export function PrivateBotChatView({
       inactiveLine={parts.inactiveLine}
       workDialogue={asks && inSection && !parts.composerNote ? workDialogue : undefined}
       composerNote={parts.composerNote}
+      trayFog={parts.trayFog}
       composerApiRef={composerApi}
       {...(parts.commands || parts.botChat
         ? {

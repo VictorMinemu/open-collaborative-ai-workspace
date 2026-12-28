@@ -274,4 +274,41 @@ describe("the interview strip in the composer's note slot (07.26-31)", () => {
     expect(privateBotChatParts({ bot: { ...NOVA, status: "disabled" }, chat: chat() }).commands).toBe(false);
     expect(privateBotChatParts({ bot: NOVA, archived: true }).commands).toBe(false);
   });
+
+  /** Phase 33 D-01 (UI-SPEC § 3): the subtle fog behind the tray only while this chat's interview runs. */
+  it("trayFog: only while the interview runs in this conversation", () => {
+    const fog = (args: Parameters<typeof privateBotChatParts>[0]) => privateBotChatParts(args).trayFog;
+    const team = { ...NOVA, scope: "team" as const };
+    const runningDm = onboarding(running("dm-1"), "dm-1");
+
+    expect(fog({ bot: NOVA, chat: chat(), onboarding: onboarding(running(C1)) })).toBe(true);
+    expect(fog({ bot: NOVA, chat: chat({ archived: true }), onboarding: onboarding(running(C1)) })).toBe(
+      true,
+    );
+    expect(fog({ bot: NOVA, onboarding: runningDm })).toBe(true);
+
+    // The offer, another chat of the agent, after the interview, while the row loads or failed, or with no onboarding.
+    expect(fog({ bot: NOVA, chat: chat({ isFirstChat: true }), onboarding: onboarding(OFFERED) })).toBe(
+      false,
+    );
+    expect(fog({ bot: NOVA, onboarding: onboarding(OFFERED, "dm-1") })).toBe(false);
+    expect(fog({ bot: NOVA, chat: chat({ id: C2 }), onboarding: onboarding(running(C1), C2) })).toBe(false);
+    for (const status of ["done", "skipped"] as const) {
+      const state: OnboardingState = { offered: false, status, conversationId: C1 };
+      expect(fog({ bot: NOVA, chat: chat(), onboarding: onboarding(state) })).toBe(false);
+    }
+    for (const state of [null, undefined]) {
+      expect(fog({ bot: NOVA, chat: chat(), onboarding: onboarding(state) })).toBe(false);
+    }
+    expect(fog({ bot: NOVA, chat: chat() })).toBe(false);
+    expect(fog({ bot: NOVA })).toBe(false);
+
+    // A team bot, a turned-off agent and a system-archived DM never show it, even with a running row.
+    expect(fog({ bot: team, chat: chat(), onboarding: onboarding(running(C1)) })).toBe(false);
+    expect(fog({ bot: team, onboarding: runningDm })).toBe(false);
+    expect(
+      fog({ bot: { ...NOVA, status: "disabled" }, chat: chat(), onboarding: onboarding(running(C1)) }),
+    ).toBe(false);
+    expect(fog({ bot: NOVA, archived: true, onboarding: runningDm })).toBe(false);
+  });
 });
