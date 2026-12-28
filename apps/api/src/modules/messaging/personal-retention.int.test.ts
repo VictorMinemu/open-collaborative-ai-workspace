@@ -1,12 +1,22 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { addMember } from "../../testing-hr";
 import { createPermissionService } from "../organization";
-import { runPersonalTick } from "./personal-retention";
+import type { Connections } from "./link-lifecycle";
+import { createPersonalPurge, runPersonalTick } from "./personal-retention";
+import { PairingFrames } from "./qr";
 import { messagingTest } from "./testing";
+import { eventually } from "./testing-telegram";
+import { personalWorker, seedPersonalLink } from "./testing-whatsapp";
+import { createWhatsAppController } from "./whatsapp";
 
 // Phase 34 (D-02, D-04, D-06): the minute tick of personal WhatsApp. Text past the member's retention goes, drafts nobody
-// sent lose their text, and follow-ups due within two minutes get one ids-only sync job in their own tenant.
+// sent lose their text, and follow-ups due within two minutes get one ids-only sync job in their own tenant. A member
+// who is deactivated takes their personal WhatsApp with them, and their worker is logged out after the commit.
+const worker = personalWorker();
 const get = messagingTest();
+let controller: ReturnType<typeof createWhatsAppController> | undefined;
+afterAll(async () => controller?.close());
 const hex = () => randomBytes(32).toString("hex");
 
 async function seedOrg() {
@@ -187,5 +197,179 @@ describe("the personal tick", () => {
     );
     for (const row of owners.rows)
       expect(jobs.find((j) => j.linkId === row.id)?.organizationId).toBe(row.organization_id);
+  });
+});
+
+describe("deactivation", () => {
+  const stops: Array<{ id: string; revoke: boolean }> = [];
+  function connections(): Connections {
+    controller ??= createWhatsAppController(deps(), new PairingFrames(), worker.connect, 250);
+    const c = controller;
+    return {
+      frames: new PairingFrames(),
+      whatsapp: c,
+      telegram: () => {},
+      stop: async (id, revoke) => {
+        stops.push({ id, revoke });
+        return c.stop(id, revoke);
+      },
+    };
+  }
+  function usePurge() {
+    const s = get();
+    // The messaging module set the hook at registration; the test swaps in one bound to its own controller.
+    expect(typeof s.core.personalWhatsAppPurge).toBe("function");
+    s.core.personalWhatsAppPurge = createPersonalPurge(deps(), connections());
+  }
+  const personalCounts = async (user: string) =>
+    (
+      await get().su.query(
+        `select (select count(*)::int from app.messaging_personal_chats where owner_user_id = $1) as chats,
+                (select count(*)::int from app.messaging_personal_messages where owner_user_id = $1) as messages,
+                (select count(*)::int from app.messaging_personal_cursors where owner_user_id = $1) as cursors,
+                (select count(*)::int from app.messaging_personal_drafts where owner_user_id = $1) as drafts,
+                (select count(*)::int from app.messaging_personal_aliases where owner_user_id = $1) as aliases`,
+        [user],
+      )
+    ).rows[0];
+
+  it("deletes every personal row of the member in the transaction and logs their worker out after commit", async () => {
+    const s = get();
+    usePurge();
+    const leaver = await addMember(s.stack, s.admin.client, "Leaver Person");
+    await s.grant(leaver.userId, ["personal"]);
+    const lease = await seedPersonalLink(s, leaver.userId);
+    const { revision, ...rest } = lease;
+    await controller?.start(rest, revision);
+    const peer = worker.peer(lease.linkId);
+    await peer.started;
+    for (const frame of [{ kind: "identity", identity: "34600009001" }, { kind: "drained" }] as const)
+      expect((await peer.emit(frame)).kind).toBe("ack");
+    await eventually(async () => {
+      const r = await s.su.query("select status, fingerprint from app.messaging_links where id = $1", [
+        lease.linkId,
+      ]);
+      return r.rows[0]?.status === "connected" && !!r.rows[0]?.fingerprint;
+    });
+    const agent = await agentOf(s.org, leaver.userId);
+    const chat = (
+      await s.su.query(
+        "insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,name,allowed,allowed_at) values ($1,$2,$3,$4,'Work',true,now()) returning id",
+        [s.org, lease.linkId, leaver.userId, hex()],
+      )
+    ).rows[0].id as string;
+    await s.su.query(
+      `insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,kind,body,sent_at,source,expires_at)
+       values ($1,$2,$3,$4,$5,true,'text','Hello',now(),'live',now()+interval '14 days')`,
+      [s.org, lease.linkId, chat, leaver.userId, hex()],
+    );
+    const automation = (
+      await s.su.query(
+        `insert into app.automations (organization_id, name, agent_id, run_as_user_id, created_by, trigger_kind, schedule_cron,
+           time_zone, target_kind, source_kind, next_run_at)
+         values ($1, 'Follow-up', $2, $3, $3, 'schedule', '*/5 * * * *', 'UTC', 'dm', 'personal_whatsapp', now()) returning id`,
+        [s.org, agent, leaver.userId],
+      )
+    ).rows[0].id as string;
+    await s.su.query(
+      "insert into app.messaging_personal_cursors(organization_id,automation_id,chat_id,owner_user_id,last_seq) values ($1,$2,$3,$4,1)",
+      [s.org, automation, chat, leaver.userId],
+    );
+    await s.su.query(
+      "insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,body,digest) values ($1,$2,$3,$4,$5,$6,'Reply',$7)",
+      [s.org, lease.linkId, chat, leaver.userId, agent, randomUUID(), hex()],
+    );
+    await s.su.query(
+      "insert into app.messaging_personal_aliases(organization_id,link_id,owner_user_id,alias_handle,canonical_handle) values ($1,$2,$3,$4,$5)",
+      [s.org, lease.linkId, leaver.userId, hex(), hex()],
+    );
+    const secret = (
+      await s.su.query(
+        "insert into app.secrets(organization_id,name,kind,ciphertext,iv,tag) values ($1,$2,'messaging_credential','x','x','x') returning id",
+        [s.org, randomUUID()],
+      )
+    ).rows[0].id as string;
+    await s.su.query(
+      "insert into app.messaging_credentials(organization_id,link_id,generation,kind,handle,secret_id) values ($1,$2,1,'creds',$3,$4)",
+      [s.org, lease.linkId, hex(), secret],
+    );
+    expect(await personalCounts(leaver.userId)).toEqual({
+      chats: 1,
+      messages: 1,
+      cursors: 1,
+      drafts: 1,
+      aliases: 1,
+    });
+    const others = await personalCounts(s.admin.userId);
+    expect(others.chats).toBeGreaterThan(0);
+
+    const res = await s.admin.client.request("POST", `/api/v1/members/${leaver.userId}/deactivate`);
+    expect(res.status).toBe(200);
+
+    expect(await personalCounts(leaver.userId)).toEqual({
+      chats: 0,
+      messages: 0,
+      cursors: 0,
+      drafts: 0,
+      aliases: 0,
+    });
+    expect(await personalCounts(s.admin.userId)).toEqual(others);
+    const link = (
+      await s.su.query(
+        `select status, fingerprint, masked, claimed, writer, key_revision,
+                (select count(*)::int from app.messaging_credentials c where c.link_id = l.id) as credentials,
+                (select count(*)::int from app.secrets x where x.id = $2) as secrets
+           from app.messaging_links l where id = $1`,
+        [lease.linkId, secret],
+      )
+    ).rows[0];
+    expect(link).toEqual({
+      status: "disconnected",
+      fingerprint: null,
+      masked: null,
+      claimed: false,
+      writer: null,
+      key_revision: 0,
+      credentials: 0,
+      secrets: 0,
+    });
+    await eventually(async () => stops.some((x) => x.id === lease.linkId && x.revoke));
+    await eventually(async () =>
+      peer.received.some((frame) => frame.kind === "stop" && frame.revoke === true),
+    );
+
+    // The deactivation audit row is unchanged; the purge's own row carries ids only.
+    const audit = await s.su.query<{
+      action: string;
+      resource_id: string;
+      metadata: Record<string, unknown>;
+    }>(
+      "select action, resource_id, metadata from app.audit_events where action in ('member.deactivated','messaging.personal_purged') and (resource_id = $1 or resource_id = $2) order by action",
+      [leaver.userId, lease.linkId],
+    );
+    expect(audit.rows).toEqual([
+      { action: "member.deactivated", resource_id: leaver.userId, metadata: { userId: leaver.userId } },
+      {
+        action: "messaging.personal_purged",
+        resource_id: lease.linkId,
+        metadata: { userId: leaver.userId },
+      },
+    ]);
+  });
+
+  it("deactivates a member without a personal link and stops nothing", async () => {
+    const s = get();
+    usePurge();
+    const before = stops.length;
+    const plain = await addMember(s.stack, s.admin.client, "Plain Person");
+    const res = await s.admin.client.request("POST", `/api/v1/members/${plain.userId}/deactivate`);
+    expect(res.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(stops.length).toBe(before);
+    const purged = await s.su.query(
+      "select count(*)::int as n from app.audit_events where action = 'messaging.personal_purged' and metadata->>'userId' = $1",
+      [plain.userId],
+    );
+    expect(purged.rows[0].n).toBe(0);
   });
 });
