@@ -1,4 +1,4 @@
-import type { WhatsAppSendCardView } from "@ocw/contracts";
+import { PersonalSendDetail, type WhatsAppSendCardView } from "@ocw/contracts";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PERSONAL_WA_COPY } from "@/components/messaging/personal-copy";
@@ -7,12 +7,14 @@ import {
   canSend,
   discardDraft,
   editIssue,
+  followApproval,
   isClamped,
   type SendShownState,
   saveDraftEdit,
   sendDraft,
   sendLanguageOf,
   sendPillOf,
+  sendViewOf,
   shownSendState,
   WhatsAppSendBody,
 } from "./whatsapp-send-view";
@@ -313,5 +315,39 @@ describe("the kind labels (approval lists, chat rows, review page)", () => {
     expect(html).toContain('data-kind="whatsapp.send"');
     expect(html).toContain('data-testid="whatsapp-send-card"');
     expect(labels(html)).toEqual([es["send.discard"], es["send.edit"], es["send.send"]]);
+  });
+});
+
+describe("34-20: the card reads the owner's server view and follows an edit (34-16 hand-off)", () => {
+  const A1 = "10000000-0000-4000-8000-000000000051",
+    A2 = "10000000-0000-4000-8000-000000000052";
+  const { draftId, ...rest } = view();
+  const detail = PersonalSendDetail.parse({ approvalId: A1, draftId, actionHash: HASH, replacedBy: null, view: rest });
+
+  it("composes the card view from GET /me/whatsapp/sends/:approvalId", () => {
+    expect(sendViewOf(detail)).toEqual(view());
+  });
+
+  it("follows the newer approval an edit re-issued, and stays on a request nobody replaced", () => {
+    expect(followApproval(A1, detail)).toBe(A1);
+    expect(followApproval(A1, { ...detail, replacedBy: A2 })).toBe(A2);
+    expect(followApproval(A1, undefined)).toBe(A1);
+  });
+
+  it("words every server block reason, recipient_unknown and hidden_characters included, in both languages", () => {
+    const en = PERSONAL_WA_COPY.en;
+    for (const [reason, key] of [
+      ["sending_off", "send.blockedSendingOff"],
+      ["recipient_unknown", "send.blockedRecipient"],
+      ["hidden_characters", "send.blockedHidden"],
+      ["chat", "send.blockedChat"],
+      ["disconnected", "send.blockedDisconnected"],
+      ["org_off", "send.blockedOrgOff"],
+    ] as const) {
+      expect(body("blocked", { view: view({ reason }) }), reason).toContain(es[key]);
+      expect(body("blocked", { view: view({ reason }), language: "en" }), reason).toContain(en[key]);
+    }
+    expect(es["send.blockedRecipient"]).not.toBe(es["send.blockedDisconnected"]);
+    expect(es["send.blockedHidden"]).not.toBe(es["send.blockedDisconnected"]);
   });
 });
