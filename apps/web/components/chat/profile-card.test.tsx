@@ -76,6 +76,14 @@ const SEVEN = {
   goals: "Close Q1 above target.",
 };
 
+/** Phase 33 (D-03): the seven older sections plus the three new ones. */
+const TEN = {
+  ...SEVEN,
+  people: "Mia runs finance; Leo owns the CRM.",
+  howYouWrite: "Short lines, no greetings.",
+  whenToReachYou: "Mornings, never on weekends.",
+};
+
 function profile(over: Partial<AgentCardProfileView> = {}): AgentCardProfileView {
   return {
     sections: SEVEN,
@@ -220,8 +228,8 @@ afterEach(() => {
 // ---------------------------------------------------------------- pending (§ 2.1)
 
 describe("ProfileCard: pending, for the owner", () => {
-  it("pending renders the seven sections in order through UntrustedText, rename row only when agentName differs, Save one tap", () => {
-    const { html } = renderCard(profile());
+  it("pending renders the ten sections in order through UntrustedText, rename row only when agentName differs, Save one tap", () => {
+    const { html } = renderCard(profile({ sections: TEN }));
     const body = html.slice(0, html.indexOf(">"));
     expect(body).toContain('data-testid="profile-card"');
     expect(body).toContain('data-state="pending"');
@@ -230,15 +238,21 @@ describe("ProfileCard: pending, for the owner", () => {
     expect(dts).toEqual([
       "Who you are",
       "What you do",
+      "People you work with",
       "Tools you use",
+      "Goals",
       "How to talk to you",
+      "How you write",
       "What I may do on my own",
       "What I always ask first",
-      "Goals",
+      "When I reach out",
     ]);
     // Every value through UntrustedText (its pre-wrap text span), never Markdown.
-    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(7);
+    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(10);
     expect(sections).toContain("Ana García, sales lead for Iberia.");
+    expect(sections).toContain("Mia runs finance; Leo owns the CRM.");
+    expect(sections).toContain("Short lines, no greetings.");
+    expect(sections).toContain("Mornings, never on weekends.");
     // No rename row while the proposed name is the current one (or none).
     expect(html).not.toContain('data-testid="profile-card-rename"');
     const { html: same } = renderCard(profile({ agentName: "Nova" }));
@@ -260,6 +274,21 @@ describe("ProfileCard: pending, for the owner", () => {
     }
     expect(control("profile-card-save").disabled).toBe(false);
     expect(textOf(elementOf(html, "profile-card-save", "</button>"))).toBe("Save");
+  });
+
+  it("an older seven-section profile renders those seven in the new order and nothing else", () => {
+    const { html } = renderCard(profile());
+    const sections = elementOf(html, "profile-card-sections", "</dl>");
+    expect([...sections.matchAll(/<dt[^>]*>([^<]*)<\/dt>/g)].map((m) => m[1])).toEqual([
+      "Who you are",
+      "What you do",
+      "Tools you use",
+      "Goals",
+      "How to talk to you",
+      "What I may do on my own",
+      "What I always ask first",
+    ]);
+    expect(sections.match(/whitespace-pre-wrap/g)?.length).toBe(7);
   });
 
   it("absent sections are skipped; a section's Markdown and HTML render as literal text", () => {
@@ -452,9 +481,9 @@ describe("ProfileCard: refusals and stale", () => {
     expect(save["aria-describedby"]).toBe(stripId);
     expect(control("profile-card-edit").disabled).toBe(false);
 
-    const { html: big } = renderCard(profile({ state: "blocked", refusal: { kind: "size", bytes: 4_300 } }));
+    const { html: big } = renderCard(profile({ state: "blocked", refusal: { kind: "size", bytes: 6_500 } }));
     expect(textOf(elementOf(big, "profile-card-size", "</div>"))).toContain(
-      "This profile is 4.2 KB, over the 4 KB limit. Shorten it with Edit, then save.",
+      "This profile is 6.3 KB, over the 6 KB limit. Shorten it with Edit, then save.",
     );
     expect(control("profile-card-save").disabled).toBe(true);
   });

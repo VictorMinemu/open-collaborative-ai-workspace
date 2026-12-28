@@ -24,7 +24,7 @@ import { decideCard, refreshCard } from "@/lib/card-queries";
 import { filesPath } from "@/lib/file-refs";
 import { usePersonalScopeId, useProfileSave } from "@/lib/onboarding-queries";
 import { useMe, useMembers } from "@/lib/queries";
-import { formatProfileSize } from "@/lib/text-file-adapter";
+import { formatProfileSize, PROFILE_LIMIT_KB } from "@/lib/text-file-adapter";
 import { cn } from "@/lib/utils";
 import { ProfileEditDialog, type ProfileEditSaved } from "./profile-edit-dialog";
 
@@ -209,8 +209,8 @@ export function ProfileCardView(props: ProfileCardViewProps) {
       >
         <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 break-words">
-          This profile is {formatProfileSize(view.refusal.bytes)}, over the 4 KB limit. Shorten it with Edit,
-          then save.
+          This profile is {formatProfileSize(view.refusal.bytes)}, over the {PROFILE_LIMIT_KB} KB limit.
+          Shorten it with Edit, then save.
         </span>
       </div>
     );
