@@ -64,6 +64,8 @@ export const ACTION_APPROVAL_KINDS = [
   ...MINI_APP_APPROVAL_KINDS,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  // Phase 34 (D-03): a send to the member's own WhatsApp, approved by that member.
+  "whatsapp.send",
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -79,6 +81,7 @@ export const KNOWN_APPROVAL_KINDS = [
   DELEGATE_KIND,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  "whatsapp.send",
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
