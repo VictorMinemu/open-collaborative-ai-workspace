@@ -29,8 +29,8 @@ import { skipInterview } from "./skills";
 
 export const ME = "/api/v1/me/whatsapp";
 export const ADMIN_SWITCH = "/api/v1/messaging/personal-settings";
-/** A reserved, never-assigned test number (Ofcom drama range). Never a real one. */
-export const TEST_NUMBER = "+44 7700 900123";
+/** A reserved, never-assigned test number (Ofcom drama range), unlike the field's placeholder. Never a real one. */
+export const TEST_NUMBER = "+44 7700 900456";
 
 /** The admin's switch on through the API (idempotent): the spec turns it on in the UI first, this is the fallback. */
 export async function enablePersonal(admin: APIRequestContext): Promise<PersonalOrgSettings> {
