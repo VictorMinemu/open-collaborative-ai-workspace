@@ -367,7 +367,7 @@
   background: radial-gradient(
     closest-side,
     var(--c),
-    color-mix(in oklch, var(--c) 65%, transparent) 50%,
+    color-mix(in oklch, var(--c) 80%, transparent) 55%,
     transparent
   );
 }
