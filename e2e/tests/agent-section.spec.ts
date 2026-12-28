@@ -1067,10 +1067,16 @@ test("the first page opens private work, negotiates a deadline and returns the r
     await say("Confirmo", /Enviaste el resultado/);
     await decide("verify", 5);
     await expect(desk).toContainText("Resultado verificado", { timeout: 12000 });
-    await say("Oye, avisa a Nacho de que llega mañana", /A quién te refieres|Avisaré/);
-    await say("Cancela", /No he aplicado/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // An ordinary turn belongs to the agent (.planning/debug/agent-led-conversations.md, c919b17c4): the desk gives no
+    // canned answer and the message opens a private chat with the agent, which drafts any notice for review.
+    const ordinary = "Oye, avisa a Nacho de que llega mañana";
+    await composer.fill(ordinary);
+    await composer.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/agent/${agent.id}/c/[0-9a-f-]{36}$`));
+    await expect(page.getByTestId("agent-chat").getByText(ordinary).first()).toBeVisible();
+    await expect(page.getByText(/A quién te refieres|Avisaré/)).toHaveCount(0);
   } finally {
     await sam.context.close();
     await admin.dispose();
