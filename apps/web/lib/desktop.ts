@@ -127,6 +127,12 @@ export interface OcwDesktopApi {
           ref: string;
         },
   ): Promise<DesktopOpenFileWindowResult>;
+  /**
+   * Windows and Linux main window only: the page draws the title bar. Opens the app menu (pairing, runtime, view) at
+   * a point in the window, and matches the native window buttons to the page's theme.
+   */
+  showAppMenu?(at: { x: number; y: number }): Promise<void>;
+  setTitleBarTheme?(theme: "light" | "dark"): Promise<void>;
 }
 
 /** Mirrors apps/desktop/src/shared/ipc.ts `OpenChatWindowResult`. */
