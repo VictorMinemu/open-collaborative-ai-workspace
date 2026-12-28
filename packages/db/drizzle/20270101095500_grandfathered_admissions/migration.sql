@@ -1,0 +1,4 @@
+ALTER TABLE "app"."work_session_admissions" ADD COLUMN "grandfathered_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "audit_events_consent_marks_idx" ON "app"."audit_events" ("organization_id","action","resource_id") WHERE action in ('device.identity_bound', 'work_session.assigned');--> statement-breakpoint
+ALTER TABLE "app"."work_session_admissions" ADD CONSTRAINT "admission_grandfathered_ck" CHECK (grandfathered_at is null or (state='activated' and revision=4 and grant_id is null
+      and first_prompt_id is null and decided_by=owner_user_id and decided_at=grandfathered_at));

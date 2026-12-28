@@ -257,7 +257,13 @@ export const auditEvents = appSchema.table(
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     traceId: text("trace_id"),
   },
-  (t) => [index("audit_events_org_time_idx").on(t.organizationId, t.occurredAt)],
+  (t) => [
+    index("audit_events_org_time_idx").on(t.organizationId, t.occurredAt),
+    /** ADR-0140: the two append-only marks that decide whether a session predates its device's signed identity. */
+    index("audit_events_consent_marks_idx")
+      .on(t.organizationId, t.action, t.resourceId)
+      .where(sql`action in ('device.identity_bound', 'work_session.assigned')`),
+  ],
 );
 
 // ---------------------------------------------------------------- realtime
@@ -2711,6 +2717,11 @@ export const workSessionAdmissions = appSchema.table(
     decidedBy: uuid("decided_by"),
     decidedAt: ts("decided_at"),
     activatedSessionId: uuid("activated_session_id"),
+    /**
+     * ADR-0140: a teammate's session older than its device's first signed identity, admitted by
+     * `app.grandfather_work_session` on the owner's standing authority and recorded as an acceptance.
+     */
+    grandfatheredAt: ts("grandfathered_at"),
     expiresAt: ts("expires_at").notNull().default(sql`statement_timestamp() + interval '24 hours'`),
     createdAt: ts("created_at").notNull().default(sql`statement_timestamp()`),
     updatedAt: ts("updated_at").notNull().default(sql`statement_timestamp()`),
@@ -2781,6 +2792,11 @@ export const workSessionAdmissions = appSchema.table(
       sql`(state in ('pending','accepted','promoting'))=(intent is not null)
       and (intent is null or (jsonb_typeof(intent)='object' and octet_length(intent::text)<=393216
         and ((intent ? 'prompt')=(first_prompt_id is not null))))`,
+    ),
+    check(
+      "admission_grandfathered_ck",
+      sql`grandfathered_at is null or (state='activated' and revision=4 and grant_id is null
+      and first_prompt_id is null and decided_by=owner_user_id and decided_at=grandfathered_at)`,
     ),
   ],
 );

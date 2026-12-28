@@ -12800,3 +12800,69 @@ BEGIN
     FOR EACH ROW EXECUTE FUNCTION app.skill_versions_catalog_origin();
 END
 $skill_packs$;
+
+-- ADR-0140. A teammate's session older than its device's first signed identity predates ADR-0085: it is admitted
+-- once, with no owner request, recorded exactly as an owner's acceptance (the same owner, key generation, project and
+-- runtime, four revisions) so that every rule deciding on an accepted request decides on it the same way. Only a
+-- session with no request, or whose request expired with nobody acting on it, qualifies. A refusal, a withdrawal, a
+-- late decision, a pending or accepted request, a grant, a launch, a bot's session and a session that ever changed
+-- hands keep ADR-0085. Both marks are append-only audit rows, so an added row can only narrow this set. The caller
+-- rechecks the creator's live access in the same transaction and discards the row when it is refused.
+-- Last, and guarded: some upgrade tests install this file on an earlier schema without the column.
+DO $grandfathered$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.work_session_admissions')
+                   AND attname='grandfathered_at' AND NOT attisdropped) THEN RETURN; END IF;
+
+  CREATE OR REPLACE FUNCTION app.grandfather_work_session(p_session uuid)
+  RETURNS TABLE(id uuid)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS instant)
+    INSERT INTO app.work_session_admissions AS a
+      (organization_id,session_id,requester_id,owner_user_id,device_id,key_generation,project_id,
+       runtime,permission_mode,operation_id,fingerprint,intent,state,revision,decided_by,decided_at,
+       activated_session_id,grandfathered_at,updated_at)
+    SELECT s.organization_id,s.id,s.created_by,d.owner_user_id,d.id,d.key_generation,p.id,s.runtime,
+           s.permission_mode,uuidv7(),encode(sha256(uuid_send(uuidv7())),'hex'),NULL,'activated',4,
+           d.owner_user_id,(SELECT instant FROM decision),s.id,(SELECT instant FROM decision),
+           (SELECT instant FROM decision)
+      FROM app.work_sessions s
+      JOIN app.projects p ON p.organization_id=s.organization_id AND p.id=s.project_id
+        AND p.device_id=s.device_id AND p.kind='folder' AND p.removed_at IS NULL AND p.folder_preparation_id IS NULL
+        AND p.local_id<>'scratch_'||p.id::text
+      JOIN app.devices d ON d.organization_id=s.organization_id AND d.id=s.device_id
+        AND d.owner_user_id<>s.created_by AND d.identity_state='bound' AND d.revoked_at IS NULL
+      JOIN app.org_members me ON me.organization_id=s.organization_id AND me.user_id=s.created_by
+        AND me.deactivated_at IS NULL
+      JOIN app.org_members host ON host.organization_id=s.organization_id AND host.user_id=d.owner_user_id
+        AND host.deactivated_at IS NULL
+     WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+       AND s.folder_preparation_id IS NULL AND s.status<>'archived' AND s.started_by_agent_id IS NULL
+       AND (nullif(current_setting('app.user_id',true),'') IS NULL OR
+            s.created_by=nullif(current_setting('app.user_id',true),'')::uuid)
+       AND s.created_at<(SELECT min(e.occurred_at) FROM app.audit_events e
+             WHERE e.organization_id=s.organization_id AND e.action='device.identity_bound'
+               AND e.resource_id=d.id::text AND e.resource_type='device')
+       AND NOT EXISTS (SELECT FROM app.audit_events e
+             WHERE e.organization_id=s.organization_id AND e.action='work_session.assigned'
+               AND e.resource_id=s.id::text AND e.resource_type='work_session')
+     FOR UPDATE OF s FOR SHARE OF p,d,host,me
+    ON CONFLICT (organization_id,session_id) DO UPDATE
+       SET state='activated', revision=4, decided_by=a.owner_user_id, decided_at=excluded.decided_at,
+           activated_session_id=a.session_id, grandfathered_at=excluded.grandfathered_at,
+           key_generation=excluded.key_generation, permission_mode=excluded.permission_mode,
+           updated_at=excluded.updated_at
+     WHERE a.state='expired' AND a.decided_by IS NULL AND a.grant_id IS NULL AND a.first_prompt_id IS NULL
+       AND a.intent IS NULL AND a.version=1 AND a.revision<4 AND a.grandfathered_at IS NULL
+       AND a.device_id=excluded.device_id AND a.requester_id=excluded.requester_id
+       AND a.owner_user_id=excluded.owner_user_id AND a.project_id=excluded.project_id
+       AND a.runtime=excluded.runtime
+       -- A reattachment request on the existing session, never a launch reservation.
+       AND a.created_at>(SELECT w.created_at FROM app.work_sessions w
+                          WHERE w.organization_id=a.organization_id AND w.id=a.session_id)
+    RETURNING a.id
+  $fn$;
+  REVOKE ALL ON FUNCTION app.grandfather_work_session(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.grandfather_work_session(uuid) TO ocw_app;
+END
+$grandfathered$;
