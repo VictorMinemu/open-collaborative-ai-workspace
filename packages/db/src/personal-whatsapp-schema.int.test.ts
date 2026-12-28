@@ -12,6 +12,7 @@ const PERSONAL = [
   "messaging_personal_messages",
   "messaging_personal_cursors",
   "messaging_personal_drafts",
+  "messaging_personal_aliases",
 ] as const;
 const hex = (c: string) => c.repeat(64);
 
@@ -95,6 +96,11 @@ async function seed(user: string, at = "now()"): Promise<Seed> {
       [org, link, chat, user, agent, randomUUID(), hex("c")],
     )
   ).rows[0].id as string;
+  // A group sender's phone id handle and the lid handle it maps to (opaque HMACs, never ids).
+  await mig.query(
+    "insert into app.messaging_personal_aliases(organization_id,link_id,owner_user_id,alias_handle,canonical_handle) values ($1,$2,$3,$4,$5)",
+    [org, link, user, randomBytes(32).toString("hex"), randomBytes(32).toString("hex")],
+  );
   return { link, chat, message, automation, draft };
 }
 
@@ -363,12 +369,13 @@ describe("personal WhatsApp schema", () => {
           `select (select count(*)::int from app.messaging_personal_chats where owner_user_id = $1) as chats,
             (select count(*)::int from app.messaging_personal_messages where owner_user_id = $1) as messages,
             (select count(*)::int from app.messaging_personal_cursors where owner_user_id = $1) as cursors,
-            (select count(*)::int from app.messaging_personal_drafts where owner_user_id = $1) as drafts`,
+            (select count(*)::int from app.messaging_personal_drafts where owner_user_id = $1) as drafts,
+            (select count(*)::int from app.messaging_personal_aliases where owner_user_id = $1) as aliases`,
           [user],
         )
       ).rows[0];
-    expect(await rest(b)).toEqual({ chats: 0, messages: 0, cursors: 0, drafts: 0 });
-    expect(await rest(a)).toEqual({ chats: 1, messages: 0, cursors: 1, drafts: 1 });
+    expect(await rest(b)).toEqual({ chats: 0, messages: 0, cursors: 0, drafts: 0, aliases: 0 });
+    expect(await rest(a)).toEqual({ chats: 1, messages: 0, cursors: 1, drafts: 1, aliases: 1 });
     expect(
       (
         await mig.query(
@@ -410,6 +417,102 @@ describe("personal WhatsApp schema", () => {
     ).resolves.toMatchObject({
       rows: [{ prune_messaging_key_receipts: 0 }],
     });
+  });
+
+  it("reconciles a sender's phone id and lid, tombstones first, only for the link's owner (security follow-up)", async () => {
+    const extra = randomUUID();
+    await mig.query("insert into auth.user(id,name,email) values ($1,'Test',$2)", [
+      extra,
+      `${extra}@example.test`,
+    ]);
+    await mig.query(
+      "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'M','standard')",
+      [org, extra],
+    );
+    const s = await seed(extra);
+    const [phone, lid, k1, k2] = [hex("1"), hex("2"), hex("3"), hex("4")];
+    const insert = (key: string, sender: string, revoked: boolean) =>
+      mig.query(
+        `insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,
+          sender_handle,kind,body,sent_at,source,expires_at,revoked_at)
+         values ($1,$2,$3,$4,$5,false,$6,'text',$7,now(),'live',now()+interval '14 days',$8)`,
+        [org, s.link, s.chat, extra, key, sender, revoked ? null : "Readable", revoked ? new Date() : null],
+      );
+    // k1: read under the lid, deleted under the phone id (nothing linked them); k2: read under the phone id.
+    await insert(k1, lid, false);
+    await insert(k1, phone, true);
+    await insert(k2, phone, false);
+    const call = (
+      tenant: string,
+      user: string | null,
+      p: string | null,
+      l: string | null,
+      key: string,
+      chat = s.chat,
+    ) =>
+      as<{ sender_handle: string; revoked: boolean }>(
+        tenant,
+        user,
+        "select * from app.personal_sender($1, $2, $3, $4, $5, false)",
+        [s.link, p, l, chat, key],
+      );
+
+    // Refused for anyone but the owner, in the owner's organization, on the owner's own chat.
+    for (const [tenant, user] of [
+      [org, member],
+      [org, admin],
+      [org, null],
+      [other, foreign],
+      [other, extra],
+    ] as const)
+      await expect(call(tenant, user, phone, lid, k1), `${user ?? "user-less"} in ${tenant}`).rejects.toThrow(
+        /personal_sender_denied/,
+      );
+    // Another member's chat (the owner seeded by the first test), even with the caller's own link.
+    const ownerChat = (
+      await mig.query("select id from app.messaging_personal_chats where owner_user_id = $1 limit 1", [owner])
+    ).rows[0].id as string;
+    await expect(call(org, extra, phone, lid, k1, ownerChat)).rejects.toThrow(/personal_sender_denied/);
+    await expect(call(org, extra, "not-a-handle", lid, k1)).rejects.toThrow(/personal_sender_invalid/);
+    await expect(call(org, extra, null, null, k1)).rejects.toThrow(/personal_sender_invalid/);
+    // The mapping is written only through the function.
+    await expect(
+      as(
+        org,
+        extra,
+        "insert into app.messaging_personal_aliases(organization_id,link_id,owner_user_id,alias_handle,canonical_handle) values ($1,$2,$3,$4,$5)",
+        [org, s.link, extra, hex("5"), hex("6")],
+      ),
+    ).rejects.toThrow(/permission/);
+    await expect(
+      as(org, extra, "update app.messaging_personal_aliases set canonical_handle = $1", [hex("6")]),
+    ).rejects.toThrow(/permission/);
+
+    // The owner: the tombstone wins over the readable copy, every row moves to the lid, the mapping is kept.
+    expect((await call(org, extra, phone, lid, k1)).rows).toEqual([{ sender_handle: lid, revoked: true }]);
+    const rows = await mig.query(
+      "select provider_key, sender_handle, revoked_at is not null as revoked, body from app.messaging_personal_messages where link_id = $1 and sender_handle is not null order by provider_key",
+      [s.link],
+    );
+    expect(rows.rows).toEqual([
+      { provider_key: k1, sender_handle: lid, revoked: true, body: null },
+      { provider_key: k2, sender_handle: lid, revoked: false, body: "Readable" },
+    ]);
+    // A later item with the phone id alone resolves to the lid, and sees the tombstone.
+    expect((await call(org, extra, phone, null, k1)).rows).toEqual([{ sender_handle: lid, revoked: true }]);
+    expect((await call(org, extra, phone, null, k2)).rows).toEqual([{ sender_handle: lid, revoked: false }]);
+    expect((await call(org, extra, null, lid, k1)).rows).toEqual([{ sender_handle: lid, revoked: true }]);
+    // An unknown phone id stays its own handle.
+    expect((await call(org, extra, hex("7"), null, k1)).rows).toEqual([
+      { sender_handle: hex("7"), revoked: false },
+    ]);
+    const aliases = await as(
+      org,
+      extra,
+      "select alias_handle, canonical_handle from app.messaging_personal_aliases where link_id = $1 and alias_handle = $2",
+      [s.link, phone],
+    );
+    expect(aliases.rows).toEqual([{ alias_handle: phone, canonical_handle: lid }]);
   });
 
   it("erases a draft's text once it is cancelled or refused", async () => {

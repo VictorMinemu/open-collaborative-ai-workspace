@@ -380,6 +380,109 @@ describe("hardening", () => {
     expect(await read()).toEqual(["After the mapping"]);
   });
 
+  // Security follow-up (34-01): tombstones are invisible to the app role, so the alias reconciliation and the
+  // tombstone check run in `app.personal_sender` (SECURITY DEFINER), and a learned phone id → lid mapping persists.
+  describe("a deleted message stays deleted across a sender's phone id and lid", () => {
+    const groupItem = (participant: string, more: Partial<PersonalText> = {}) =>
+      item(group, { fromMe: false, participant, text: "Deleted for everyone", ...more });
+    async function owner(name: string) {
+      const s = f.get();
+      return allowedChats((await addMember(s.stack, s.admin.client, name)).userId);
+    }
+
+    it("keeps a message revoked under the phone id revoked once the lid is learned (add, then revoke)", async () => {
+      const { peer, read } = await owner("Phone Revoke Owner");
+      const phone = "34600000011@s.whatsapp.net",
+        lid = "88011@lid";
+      const gone = groupItem(phone);
+      await peer.emit({ kind: "personal", items: [gone] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", text: "" }] });
+      expect(await read()).toEqual([]);
+      // History later reports the same message with the lid and the phone id it maps to, then each id alone.
+      await peer.emit({
+        kind: "personal",
+        items: [{ ...gone, participant: lid, participantAlias: phone, source: "history" }],
+      });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: lid, source: "history" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, source: "history" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "edit", participant: lid, text: "Back" }] });
+      expect(await read()).toEqual([]);
+    });
+
+    it("keeps a delete that arrived before its message under the phone id (revoke, then add)", async () => {
+      const { peer, read } = await owner("Phone Early Owner");
+      const phone = "34600000012@s.whatsapp.net",
+        lid = "88012@lid";
+      const gone = groupItem(phone);
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", text: "" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: lid, participantAlias: phone }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: lid }] });
+      expect(await read()).toEqual([]);
+    });
+
+    it("blocks a later phone-only copy of a message revoked under the lid (revoke, then add)", async () => {
+      const { peer, read } = await owner("Lid Early Owner");
+      const phone = "34600000013@s.whatsapp.net",
+        lid = "88013@lid";
+      // Another message teaches the mapping; it stays readable.
+      await peer.emit({
+        kind: "personal",
+        items: [groupItem(lid, { participantAlias: phone, text: "Mapping" })],
+      });
+      const gone = groupItem(lid);
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", text: "" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: phone }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: phone, source: "history" }] });
+      expect(await read()).toEqual(["Mapping"]);
+    });
+
+    it("blocks a later phone-only copy of a message revoked under the lid (add, then revoke)", async () => {
+      const { peer, read } = await owner("Lid Revoke Owner");
+      const phone = "34600000014@s.whatsapp.net",
+        lid = "88014@lid";
+      await peer.emit({
+        kind: "personal",
+        items: [groupItem(lid, { participantAlias: phone, text: "Mapping" })],
+      });
+      const gone = groupItem(phone);
+      await peer.emit({ kind: "personal", items: [gone] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", participant: lid, text: "" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, source: "history" }] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, participant: lid, participantAlias: phone }] });
+      expect(await read()).toEqual(["Mapping"]);
+    });
+
+    it("drops the readable copy kept under the lid once a phone-id delete is linked to it", async () => {
+      const { link, peer, read } = await owner("Split Owner");
+      const s = f.get();
+      const phone = "34600000015@s.whatsapp.net",
+        lid = "88015@lid";
+      const gone = groupItem(lid);
+      // The message arrives with the lid only and its delete with the phone id only: nothing links them yet.
+      await peer.emit({ kind: "personal", items: [gone] });
+      await peer.emit({ kind: "personal", items: [{ ...gone, op: "revoke", participant: phone, text: "" }] });
+      // Any item that reports the mapping reconciles both rows: the tombstone wins.
+      await peer.emit({
+        kind: "personal",
+        items: [groupItem(lid, { participantAlias: phone, text: "Mapping" })],
+      });
+      expect(await read()).toEqual(["Mapping"]);
+      const rows = await s.su.query(
+        "select count(*)::int as n, count(distinct sender_handle)::int as senders from app.messaging_personal_messages where link_id = $1",
+        [link.linkId],
+      );
+      expect(rows.rows).toEqual([{ n: 2, senders: 1 }]);
+      // The mapping is stored as two opaque handles, never an id or a number.
+      const aliases = await s.su.query(
+        "select to_jsonb(a) as row from app.messaging_personal_aliases a where link_id = $1",
+        [link.linkId],
+      );
+      expect(aliases.rowCount).toBe(1);
+      const stored = JSON.stringify(aliases.rows[0].row);
+      for (const raw of ["600000015", "88015"]) expect(stored).not.toContain(raw);
+    });
+  });
+
   it("never brings a deleted message back from a later copy", async () => {
     const s = f.get();
     const { link, peer, read } = await allowedChats(

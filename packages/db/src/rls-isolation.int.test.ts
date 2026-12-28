@@ -1062,6 +1062,11 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,body,digest) values ($1,$2,$3,$4,$5,$6,'Fixture',$7)",
     [org, personalLinkId, personalChatId, user, personal, randomUUID(), "c".repeat(64)],
   );
+  // 34-01 security follow-up: a group sender's phone id handle mapped to its lid handle (opaque HMACs only).
+  await q(
+    "insert into app.messaging_personal_aliases(organization_id,link_id,owner_user_id,alias_handle,canonical_handle) values ($1,$2,$3,$4,$5)",
+    [org, personalLinkId, user, "d".repeat(64), "e".repeat(64)],
+  );
   // Phase 07.31. These five rows are confidential even from a tenant job with no acting user.
   const approvalChild = randomUUID();
   const scopedTool = "m1234abcd__write_note";
@@ -1934,7 +1939,8 @@ const WORK_ZONE_EVERYONE_TABLES = ["app.work_project_creations", "app.invitation
 const AGENT_SECTION_TABLES = ["app.agent_chats"] as const;
 
 /**
- * Phase 34 (D-01, D-02, D-06): a member's own WhatsApp. The five personal tables carry the owner pair (tenant AND owner,
+ * Phase 34 (D-01, D-02, D-06): a member's own WhatsApp. The six personal tables (the sender aliases of the 34-01
+ * security follow-up included) carry the owner pair (tenant AND owner,
  * strict: not even a user-less session reads them); `messaging_org_settings` (the organization switch) is tenant-only.
  */
 const PERSONAL_WHATSAPP_TABLES: readonly string[] = [
@@ -1943,6 +1949,7 @@ const PERSONAL_WHATSAPP_TABLES: readonly string[] = [
   "app.messaging_personal_messages",
   "app.messaging_personal_cursors",
   "app.messaging_personal_drafts",
+  "app.messaging_personal_aliases",
 ];
 const PERSONAL_WHATSAPP_TENANT_TABLES = ["app.messaging_org_settings"] as const;
 
@@ -2240,6 +2247,8 @@ describe("tenant isolation (RLS)", () => {
       "app.mini_app_releases",
       "app.mini_app_heads",
       "app.mini_app_collections",
+      // 34-01 security follow-up: the sender mapping is written only by `app.personal_sender`.
+      "app.messaging_personal_aliases",
       ...PRIVATE_WRITES.map((name) => `app.${name}`),
     ]);
     const left = await seedDelgTenant(migrator);

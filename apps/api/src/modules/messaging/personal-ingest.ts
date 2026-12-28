@@ -195,6 +195,33 @@ export async function ingestChats(core: Core, lease: Lease, items: PersonalChat[
 }
 
 /**
+ * The author's handle for one message, and whether that author already deleted it. A group sender may come with a
+ * phone id, a lid or both; only their HMAC handles reach the database. Messages without a sender (one-to-one chats,
+ * the member's own) keep a NULL handle, where the unique key alone keeps a tombstone in place.
+ */
+async function resolveSender(
+  tx: Tx,
+  core: Core,
+  l: Owned,
+  chatId: string,
+  providerKey: string,
+  m: PersonalText,
+): Promise<{ senderHandle: string | null; revoked: boolean }> {
+  const ids = [m.participant, m.participantAlias].filter((j): j is string => !!j);
+  const lid = ids.find((j) => j.endsWith("@lid"));
+  const phone = ids.find((j) => !j.endsWith("@lid"));
+  if (!lid && !phone) return { senderHandle: null, revoked: false };
+  const sender = (jid: string | undefined) => (jid ? opaque(core, "personal-sender", l.id, jid) : null);
+  const { rows } = await tx.execute<{ sender_handle: string; revoked: boolean }>(
+    sql`select sender_handle, revoked from app.personal_sender(${l.id}::uuid, ${sender(phone)}::text,
+      ${sender(lid)}::text, ${chatId}::uuid, ${providerKey}::text, ${m.fromMe}::boolean)`,
+  );
+  const [row] = rows;
+  if (!row) throw new Error("Personal sender unavailable");
+  return { senderHandle: row.sender_handle, revoked: row.revoked };
+}
+
+/**
  * Personal messages. Kept only when the stored scope is `all`, or `chosen` and the chat is allowed; dropped under
  * `none`. `add` stores once per provider id, `edit` replaces the text, `revoke` deletes it and leaves a tombstone so
  * a later copy (history, a replay) cannot bring it back (34-RESEARCH Pitfall 8). Edits and deletes count only from the
@@ -228,28 +255,21 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
         chats.set(handle, chat);
       }
       const providerKey = opaque(core, "personal-message", l.id, handle, m.id);
-      // One author, one handle: the lid when the worker knows it, else the phone id. Edits and deletes match either
-      // known id of that author; rows stored under the phone id move to the lid once the mapping is known.
-      const sender = (jid: string) => opaque(core, "personal-sender", l.id, jid);
-      const ids = [m.participant, m.participantAlias].filter((j): j is string => !!j);
-      const canonical = ids.find((j) => j.endsWith("@lid")) ?? m.participant;
-      const senderHandle = canonical ? sender(canonical) : null;
-      const known = ids.map(sender);
-      if (senderHandle && known.length > 1) {
-        const old = known.filter((h) => h !== senderHandle);
-        await tx.execute(sql`update app.messaging_personal_messages m set sender_handle = ${senderHandle}
-          where m.link_id = ${l.id} and m.sender_handle in ${old} and not exists (
-            select 1 from app.messaging_personal_messages x where x.chat_id = m.chat_id
-              and x.provider_key = m.provider_key and x.from_me = m.from_me and x.sender_handle = ${senderHandle})`);
-      }
+      // One author, one handle: the lid when the worker knows it, else the phone id (or the lid it was mapped to).
+      // Tombstones are invisible here (RLS), so `app.personal_sender` (SECURITY DEFINER, owner and link checked) keeps
+      // the mapping, moves the author's rows to the lid with tombstones winning, and says whether this message was
+      // deleted under any of the author's ids (34-01 security follow-up).
+      const { senderHandle, revoked } = await resolveSender(tx, core, l, chat.id, providerKey, m);
       const where = and(
         eq(messagingPersonalMessages.chatId, chat.id),
         eq(messagingPersonalMessages.providerKey, providerKey),
         eq(messagingPersonalMessages.fromMe, m.fromMe),
-        known.length
-          ? inArray(messagingPersonalMessages.senderHandle, known)
+        senderHandle
+          ? eq(messagingPersonalMessages.senderHandle, senderHandle)
           : isNull(messagingPersonalMessages.senderHandle),
       );
+      // Already deleted for everyone by this author: no copy, edit or second delete changes anything.
+      if (revoked) continue;
       const at = Math.min(now, m.at);
       const expiresAt = at + p.retentionDays * DAY;
       const row = {

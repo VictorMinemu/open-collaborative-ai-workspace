@@ -12872,7 +12872,8 @@ $grandfathered$;
 -- before a split marker, on an earlier schema without `messaging_links.owner_user_id` or the personal tables. Every
 -- phase 34 change therefore lives here and the ADR-0070 section above keeps its earlier text; on a phase 34 schema
 -- this block replaces that section's `messaging_operators` policy and `messaging_monotone()` with their phase 34
--- forms.
+-- forms. The block needs the whole phase 34 schema: the personal tables and the sender aliases of the 34-01 security
+-- follow-up (migration 20270102092000).
 --
 -- Phase 34 (D-01, D-02, D-06). A member's own WhatsApp, for their personal agent only. The tenant loop at the top gave
 -- every new table ENABLE + FORCE RLS and `tenant_isolation`; the personal tables add the `agent_onboarding` owner pair
@@ -12887,7 +12888,7 @@ DECLARE tbl text;
 BEGIN
   IF to_regclass('app.messaging_personal') IS NULL OR NOT EXISTS (
     SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.messaging_links') AND attname='owner_user_id'
-      AND NOT attisdropped) THEN RETURN; END IF;
+      AND NOT attisdropped) OR to_regclass('app.messaging_personal_aliases') IS NULL THEN RETURN; END IF;
 
   -- ADR-0070's operators, and the owner of a personal link (the disconnect clears its credentials as the owner).
   DROP POLICY IF EXISTS messaging_operators ON app.messaging_credentials;
@@ -12958,7 +12959,7 @@ BEGIN
            OR owner_user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 
   FOREACH tbl IN ARRAY ARRAY['messaging_personal','messaging_personal_chats','messaging_personal_messages',
-    'messaging_personal_cursors','messaging_personal_drafts']
+    'messaging_personal_cursors','messaging_personal_drafts','messaging_personal_aliases']
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON app.%I', tbl || '_owner_only', tbl);
     EXECUTE format(
@@ -12980,11 +12981,15 @@ BEGIN
         THEN ' AND expires_at > statement_timestamp() AND revoked_at IS NULL' ELSE '' END);
   END LOOP;
   REVOKE TRUNCATE ON app.messaging_org_settings, app.messaging_personal, app.messaging_personal_chats,
-    app.messaging_personal_messages, app.messaging_personal_cursors, app.messaging_personal_drafts FROM ocw_app;
+    app.messaging_personal_messages, app.messaging_personal_cursors, app.messaging_personal_drafts,
+    app.messaging_personal_aliases FROM ocw_app;
   -- Stored text changes only by an edit of its sender, a shorter retention or the purge.
   REVOKE UPDATE ON app.messaging_personal_messages FROM ocw_app;
-  -- sender_handle moves only from a sender's phone id to their lid, once the worker reports the mapping.
-  GRANT UPDATE (body, expires_at, edited_at, sender_handle) ON app.messaging_personal_messages TO ocw_app;
+  -- 34-01 security follow-up: sender_handle moves (from a sender's phone id to their lid) only in
+  -- `app.personal_sender` below, which also sees the tombstones the owner's own policies hide.
+  GRANT UPDATE (body, expires_at, edited_at) ON app.messaging_personal_messages TO ocw_app;
+  -- The phone id → lid mapping is written only by `app.personal_sender`; the owner reads it and the purge deletes it.
+  REVOKE INSERT, UPDATE ON app.messaging_personal_aliases FROM ocw_app;
 
   -- A lower retention shortens every stored text at once; a higher one extends nothing already stored (D-06).
   CREATE OR REPLACE FUNCTION app.trim_personal_expiry()
@@ -13086,6 +13091,7 @@ BEGIN
       DELETE FROM app.messaging_personal_chats c WHERE c.organization_id = p_org AND c.owner_user_id = p_user
       RETURNING c.address_id)
     DELETE FROM app.secrets s WHERE s.organization_id = p_org AND s.id IN (SELECT address_id FROM chats);
+    DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
     UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL, updated_at = now()
      WHERE p.organization_id = p_org AND p.link_id = v_link;
     RETURN QUERY SELECT v_link;
@@ -13121,5 +13127,76 @@ BEGIN
   $fn$;
   REVOKE ALL ON FUNCTION app.prune_messaging_key_receipts(uuid, integer) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.prune_messaging_key_receipts(uuid, integer) TO ocw_app;
+  -- 34-01 security follow-up. One group sender, two ids: WhatsApp reports a phone id, a lid, or both. Rows stored under
+  -- the phone id must move to the lid once the mapping is known, tombstones included, and a delete under either id
+  -- must keep every later copy out. The owner's RESTRICTIVE policy hides tombstones from the app role, so an UPDATE or
+  -- NOT EXISTS under RLS never sees them and a message deleted under one id could come back under the other. This
+  -- function, called by the ingest for every item with a sender, does it with the definer's rights for one link only:
+  --   (1) a phone id + lid pair is stored (newest lid wins, opaque handles only); a phone id alone resolves through it;
+  --   (2) among one author's rows of one message (chat, provider key, from_me) under any known handle, a tombstone wins
+  --       over a readable copy, then the canonical handle's row; the others go;
+  --   (3) the rest move to the canonical handle;
+  --   (4) it returns that handle and whether this message is a tombstone for the author, so ingest skips it.
+  -- Only the link's owner (an active member, in the caller's organization) and only on a chat of that link.
+  CREATE OR REPLACE FUNCTION app.personal_sender(p_link uuid, p_phone text, p_lid text, p_chat uuid,
+    p_provider_key text, p_from_me boolean)
+  RETURNS TABLE(sender_handle text, revoked boolean)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+    v_canon text;
+    v_known text[];
+  BEGIN
+    IF v_org IS NULL OR v_user IS NULL OR NOT EXISTS (
+      SELECT 1 FROM app.messaging_links l
+        JOIN app.org_members m ON m.organization_id = l.organization_id AND m.user_id = l.owner_user_id
+        JOIN app.messaging_personal_chats c ON c.organization_id = l.organization_id AND c.link_id = l.id
+          AND c.owner_user_id = l.owner_user_id
+       WHERE l.organization_id = v_org AND l.id = p_link AND l.mode = 'personal' AND l.owner_user_id = v_user
+         AND m.deactivated_at IS NULL AND c.id = p_chat
+    ) THEN
+      RAISE EXCEPTION 'personal_sender_denied' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF (p_phone IS NULL AND p_lid IS NULL) OR p_phone !~ '^[0-9a-f]{64}$' OR p_lid !~ '^[0-9a-f]{64}$'
+       OR p_provider_key IS NULL OR p_provider_key !~ '^[0-9a-f]{64}$' OR p_from_me IS NULL THEN
+      RAISE EXCEPTION 'personal_sender_invalid' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_lid IS NOT NULL THEN
+      v_canon := p_lid;
+      IF p_phone IS NOT NULL AND p_phone <> p_lid THEN
+        INSERT INTO app.messaging_personal_aliases AS a
+               (organization_id, link_id, owner_user_id, alias_handle, canonical_handle)
+        VALUES (v_org, p_link, v_user, p_phone, p_lid)
+        ON CONFLICT (organization_id, link_id, alias_handle) DO UPDATE
+           SET canonical_handle = excluded.canonical_handle, updated_at = now()
+         WHERE a.canonical_handle <> excluded.canonical_handle;
+      END IF;
+    ELSE
+      SELECT a.canonical_handle INTO v_canon FROM app.messaging_personal_aliases a
+       WHERE a.organization_id = v_org AND a.link_id = p_link AND a.alias_handle = p_phone;
+      v_canon := coalesce(v_canon, p_phone);
+    END IF;
+    v_known := array_remove(ARRAY[v_canon, p_phone, p_lid], NULL);
+    IF cardinality(v_known) > 1 THEN
+      DELETE FROM app.messaging_personal_messages m USING (
+        SELECT x.id, row_number() OVER (PARTITION BY x.chat_id, x.provider_key, x.from_me
+                 ORDER BY (x.revoked_at IS NULL), (x.sender_handle <> v_canon), x.id) AS rn
+          FROM app.messaging_personal_messages x
+         WHERE x.organization_id = v_org AND x.link_id = p_link AND x.sender_handle = ANY (v_known)) d
+       WHERE m.id = d.id AND d.rn > 1;
+      UPDATE app.messaging_personal_messages m SET sender_handle = v_canon
+       WHERE m.organization_id = v_org AND m.link_id = p_link AND m.sender_handle = ANY (v_known)
+         AND m.sender_handle <> v_canon;
+    END IF;
+    RETURN QUERY SELECT v_canon, EXISTS (
+      SELECT 1 FROM app.messaging_personal_messages m
+       WHERE m.organization_id = v_org AND m.link_id = p_link AND m.chat_id = p_chat
+         AND m.provider_key = p_provider_key AND m.from_me = p_from_me AND m.sender_handle = v_canon
+         AND m.revoked_at IS NOT NULL);
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) TO ocw_app;
 END
 $personal_whatsapp$;

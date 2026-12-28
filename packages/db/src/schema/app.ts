@@ -13594,6 +13594,10 @@ export const messagingPersonalMessages = appSchema.table(
       .on(t.organizationId, t.chatId, t.providerKey, t.fromMe, t.senderHandle)
       .nullsNotDistinct(),
     index("messaging_personal_messages_read_idx").on(t.organizationId, t.ownerUserId, t.chatId, t.seq),
+    // 34-01 security follow-up: `app.personal_sender` reconciles one author's rows across the link.
+    index("messaging_personal_messages_sender_idx")
+      .on(t.organizationId, t.linkId, t.senderHandle)
+      .where(sql`sender_handle is not null`),
     index("messaging_personal_messages_expiry_idx").on(t.expiresAt).where(sql`body is not null`),
     check(
       "messaging_personal_message_check",
@@ -13686,6 +13690,34 @@ export const messagingPersonalDrafts = appSchema.table(
       sql`${t.state} in ('pending','queued','attempting','submitted','unknown','refused','cancelled')
         and ${t.digest} ~ '^[0-9a-f]{64}$' and (${t.body} is null or char_length(${t.body}) between 1 and 4096)
         and (${t.providerId} is null or ${t.providerId} ~ '^[0-9A-F]{32}$')`,
+    ),
+  ],
+);
+
+/**
+ * 34-01 security follow-up: a group sender's phone id handle and the lid handle it maps to, per link, so an item that
+ * carries only one of the two ids resolves to the same author before an insert, edit or delete. Both columns are
+ * HMACs (`opaque(core, "personal-sender", linkId, jid)`), never an id or a number. Written only by the SECURITY
+ * DEFINER `app.personal_sender`, which also moves the phone id's rows (tombstones included) to the lid.
+ */
+export const messagingPersonalAliases = appSchema.table(
+  "messaging_personal_aliases",
+  {
+    ...messagingChild(),
+    ownerUserId: uuid("owner_user_id").notNull(),
+    aliasHandle: text("alias_handle").notNull(),
+    canonicalHandle: text("canonical_handle").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.linkId, t.aliasHandle] }),
+    personalLink("messaging_personal_aliases_link_fk", t),
+    personalOwner("messaging_personal_aliases_owner_fk", t),
+    check(
+      "messaging_personal_alias_check",
+      sql`${t.aliasHandle} ~ '^[0-9a-f]{64}$' and ${t.canonicalHandle} ~ '^[0-9a-f]{64}$'
+        and ${t.aliasHandle} <> ${t.canonicalHandle}`,
     ),
   ],
 );
