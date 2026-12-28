@@ -7,6 +7,8 @@ the token, and the device keeps its ID, projects and grants (ADR-0110). Servers 
 key in a private file of the runtime account, with the same exposure as the 0.6.8 token file.
 
 **For the operator, the upgrade is: update the server, then update each device's runtime. Nothing else.**
+The device's owner does not approve teammates' existing sessions: a session created before the device's first signed
+identity comes back by itself on its next hello (ADR-0140). Only sessions started on 0.7 ask the owner (ADR-0085).
 
 On 2026-12-20 production went to 0.7 before devices could do this. The team's shared server stayed on its 0.6.8
 identity, its 42 teammate sessions stopped, and production was rolled back to 0.6.8 on 2026-12-21. The release gate
@@ -19,8 +21,9 @@ Run the whole upgrade on staging with a fresh copy of production ([staging](stag
 - [ ] A headless Ubuntu server paired on 0.6.8 becomes a signed device after its runtime updates, with no command
       and no approval. It keeps the same device ID, projects and grants.
 - [ ] On that server, a teammate's **new** session starts after the owner approves it, and a prompt completes.
-- [ ] A teammate's session created on **0.6.8** comes back. It must not stay in "Host offline": a 0.6.8 session has
-      no recorded checkout, so 0.7 cannot resume its thread and must start it fresh, keeping its history.
+- [ ] A teammate's session created on **0.6.8** comes back with no approval from the owner, and nothing about it
+      appears under the device's "Session requests". It must not stay in "Host offline": a 0.6.8 session has no
+      recorded checkout, so 0.7 cannot resume its thread and must start it fresh, keeping its history.
 - [ ] The owner's own sessions from 0.6.8 come back the same way.
 - [ ] Tool approvals, including "Allow for this session", work on the server and on a desktop.
 - [ ] A desktop app on 0.6.8 updates itself to the release, becomes signed by itself, and its sessions continue.
@@ -121,6 +124,7 @@ themselves. To go back, install the 0.6.8 build from the GitHub release.
 | Sessions hung in "running" with nothing to approve | Approvals from 0.6.8-identity devices were dropped | v0.7.4 (ADR-0108) |
 | Teammates' sessions on the shared server stuck in "Host offline" | 0.6.8-identity devices ran only owner sessions, and servers had no way to become signed | ADR-0110 (automatic upgrade, key file) |
 | The owner's 0.6.8 sessions also stuck | 0.6.8 sessions have no recorded checkout | Release gate, third and fourth boxes |
+| On staging, 30 teammates' 0.6.8 sessions stayed in "Host offline" | The first signed hello asked the owner about each one, in Settings › Devices only, and an unanswered request expired for good after 24 hours | ADR-0140: sessions older than the device's signed identity come back without approval |
 | Agents could not run commands or write files ("The sandbox service isn't reachable") | The `sandbox` profile was off, so the upgrade did not rebuild sandboxd | Section 1, step 2 |
 | Web search returned unrelated results | SearXNG was not set up, and DuckDuckGo blocks server addresses | Section 1, step 2 |
 | Sessions in projects under a symbolic link failed with `checkout_unavailable` | 0.7 opens only a project's real path | The runtime now loads its real path (PR #135) |
