@@ -2,31 +2,32 @@ import type { Attachment } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageAttachments } from "./attachment-grid";
+import { installedChatImage } from "./image-src";
 
 /**
  * Chat images in the installed desktop (quick 261228-grd): its document cannot load an API path (`ocw-app://…/api/…`
- * answers 404), so a tile shows the original through the attachment link and the workspace transfer, as an object URL.
- * In a browser the tile keeps the API's webp rendition.
+ * answers 404), so a tile and the lightbox show the original through the attachment link and the workspace transfer,
+ * as an object URL. In a browser they keep the API's webp renditions (the lightbox's browser path: viewer-bodies.test.tsx).
  */
 
-const transfer = vi.hoisted(() => ({
-  installed: false,
-  url: undefined as string | undefined,
-  failed: false,
-}));
-const linked = vi.hoisted(() => ({ calls: [] as Array<{ ref: string | undefined; enabled: boolean }> }));
+const env = vi.hoisted(() => ({ installed: false, calls: [] as string[] }));
 
 vi.mock("@/lib/workspace-transfer", () => ({
-  installedTransfer: () => transfer.installed,
-  useInstalledObjectUrl: (resource?: string) =>
-    transfer.installed
-      ? { url: resource ? transfer.url : undefined, failed: transfer.failed }
-      : { url: resource, failed: false },
+  installedTransfer: () => env.installed,
+  installedObjectUrl: async (resource: string) => {
+    env.calls.push(`object ${resource}`);
+    return { url: "blob:ocw-app://workspace/1", release: () => env.calls.push("release") };
+  },
 }));
-vi.mock("@/lib/files-queries", () => ({
-  useFileLink: (locator: { ref: string } | null, opts: { enabled: boolean }) => {
-    linked.calls.push({ ref: locator?.ref, enabled: opts.enabled });
-    return { data: opts.enabled ? { url: "ocw-transfer://object/1" } : undefined, isError: false };
+vi.mock("@/lib/api", () => ({
+  api: {
+    get: async (path: string) => {
+      env.calls.push(`get ${path}`);
+      return {
+        url: "ocw-transfer://object/00000000-0000-4000-8000-0000000000e1",
+        expiresAt: "2026-12-28T12:00:00Z",
+      };
+    },
   },
 }));
 
@@ -47,37 +48,30 @@ const PNG: Attachment = {
   createdAt: "2026-12-28T11:48:00.000Z",
 };
 
-const render = () => renderToStaticMarkup(<MessageAttachments attachments={[PNG]} onOpenImage={() => {}} />);
+const tile = () => renderToStaticMarkup(<MessageAttachments attachments={[PNG]} onOpenImage={() => {}} />);
 
 beforeEach(() => {
-  transfer.installed = false;
-  transfer.url = undefined;
-  transfer.failed = false;
-  linked.calls = [];
+  env.installed = false;
+  env.calls = [];
 });
 
-describe("chat image tiles", () => {
-  it("a browser loads the API rendition and asks for no link", () => {
-    const html = render();
-    expect(html).toMatch(new RegExp(`src="[^"]*${PNG.previewUrl}"`));
-    expect(linked.calls.every((c) => !c.enabled)).toBe(true);
+describe("chat images", () => {
+  it("a browser loads the API rendition", () => {
+    expect(tile()).toMatch(new RegExp(`src="[^"]*${PNG.previewUrl}"`));
   });
 
-  it("the installed desktop shows the transferred original, never an API path", () => {
-    transfer.installed = true;
-    transfer.url = "blob:ocw-app://workspace/1";
-    const html = render();
-    expect(html).toContain('src="blob:ocw-app://workspace/1"');
-    expect(html).not.toContain("/preview");
-    expect(linked.calls).toContainEqual({ ref: PNG.id, enabled: true });
+  it("the installed desktop never points an image at an API path", () => {
+    env.installed = true;
+    expect(tile()).not.toContain("/api/v1/attachments");
   });
 
-  it("the installed desktop keeps the tile empty while loading and shows the fallback when the transfer fails", () => {
-    transfer.installed = true;
-    expect(render()).not.toContain("<img");
-    transfer.failed = true;
-    const html = render();
-    expect(html).not.toContain("<img");
-    expect(html).toContain("image.png");
+  it("the installed copy is the member's link redeemed through the workspace transfer", async () => {
+    env.installed = true;
+    const object = await installedChatImage(PNG.id, new AbortController().signal);
+    expect(object.url).toBe("blob:ocw-app://workspace/1");
+    expect(env.calls).toEqual([
+      `get /api/v1/attachments/${PNG.id}/link`,
+      "object ocw-transfer://object/00000000-0000-4000-8000-0000000000e1",
+    ]);
   });
 });
