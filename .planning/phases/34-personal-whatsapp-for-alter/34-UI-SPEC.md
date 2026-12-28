@@ -424,7 +424,7 @@ status query answers, so the page never shows a link CTA to someone already link
   poder enviarlo." links to "Ver todo". Once expanded, Enviar is enabled. The plate's text goes through `UntrustedText`.
 - **Enviar:** `default` + `Send` icon. One tap is the approval of the current hash, so it has no second confirm. Busy:
   Spinner + "Enviando…", and every button is disabled.
-- **Editar:** `outline` + `Pencil`. It turns the plate into a `Textarea` (`min-h-32 text-[13px] leading-5`, `maxLength={4096}`, label
+- **Editar:** `outline` + `Pencil`. It turns the plate into a `Textarea` (`min-h-32` plus the inherited `BODY` class, `maxLength={4096}`, label
   "Texto del mensaje", counter "{n} / 4096" 12px `tabular-nums`) with "Descartar cambios" / "Guardar cambios". Saving re-issues
   the draft and its approval on the server (new digest). The card updates in place, adds the tag "Editado por ti", and
   the member then presses Enviar. An empty text cannot be saved.
@@ -489,7 +489,6 @@ gap `gap-1.5` (6 px, 07.34). New elements inside those containers (band, orb, pl
 
 | Role | Size | Weight | Line Height |
 |------|------|--------|-------------|
-| Body, cards (link card lead and lists, send card "Para" line and draft plate) | 13px | 400 | 1.54 (`BODY`, 20px) |
 | Body, pages and overlays (page text, dialogs, sheets, picker rows, steps) | 14px | 400 | 1.43 (`leading-5`, 20px) |
 | Label (hints, meta, counters, risk box, tags) | 12px | 400 | 1.333 (`leading-4`, the `HINT` constant) |
 | Heading (card title, dialog titles, page section `h2`, admin section) | 16px | 600 | 1.5 |
@@ -501,7 +500,7 @@ labels keep `fieldClass`'s `font-medium`. Both are inherited and not re-specifie
 **Scale per surface, so 12, 13 and 14 never appear together:** cards (link card, send card, the follow-up proposal card)
 use only 12 / 13 / 16 (hint, `BODY`, title); pages, dialogs and sheets (link flow, picker, WhatsApp page, admin switch)
 use only 12 / 14 / 16 (+ 28 for the pairing code). Nothing inside a card is 14 px, and nothing on a page or overlay is
-13 px. Inherited chrome, not re-specified: page header title 15px (`AgentPagePane`), `PageHeader` in Settings.
+13 px. Inherited chrome, not re-specified: page header title 15px (`AgentPagePane`), `PageHeader` in Settings, and the card body 13px (the 07.41 `BODY` constant, line height 20px), which every card text uses unchanged (link card lead and lists, send card "Para" line, draft plate and its edit `Textarea`). This phase declares four sizes: 12, 14, 16 and 28.
 
 ---
 
@@ -692,7 +691,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Send switch | Enviar después de mi aprobación | Send after my approval |
 | Send hint | Alter prepara el mensaje y tú lo apruebas en una tarjeta, uno a uno. Sin esto, Alter solo te deja borradores en el chat. Enviar tiene más riesgo que solo leer. | Alter prepares the message and you approve each one on a card. Without this, Alter only leaves drafts in the chat. Sending carries more risk than reading only. |
 | Saved toast | Cambios guardados. | Changes saved. |
-| Disconnect | Desconectar | Disconnect |
+| Disconnect | Desconectar WhatsApp | Disconnect WhatsApp |
 | Disconnect title | ¿Desconectar tu WhatsApp? | Disconnect your WhatsApp? |
 | Disconnect body | Alter dejará de leer tus chats. Se borran todos los mensajes guardados, tus chats elegidos y los borradores pendientes. Tus seguimientos quedan en pausa. | Alter stops reading your chats. All stored messages, your chosen chats and pending drafts are deleted. Your follow-ups are paused. |
 | Disconnect action | Desconectar y borrar | Disconnect and delete |
@@ -727,7 +726,7 @@ used in 33. Placeholders in `{}` are filled through `copyNodes` (untrusted value
 | Edited tag | Editado por ti | Edited by you |
 | Show all | Ver todo | Show all |
 | Read-first hint | Abre el texto completo para poder enviarlo. | Open the full text to send it. |
-| Actions | Enviar · Editar · Descartar | Send · Edit · Discard |
+| Actions | Enviar mensaje · Editar mensaje · Descartar borrador | Send message · Edit message · Discard draft |
 | Sending | Enviando… | Sending… |
 | Edit label / counter | Texto del mensaje · {n} / 4096 | Message text · {n} / 4096 |
 | Edit actions | Guardar cambios · Descartar cambios | Save changes · Discard changes |
@@ -859,12 +858,12 @@ No third-party registry, no new block, no new package.
 
 ## Checker Sign-Off
 
-- [ ] Dimension 1 Copywriting: PASS
-- [ ] Dimension 2 Visuals: PASS
-- [ ] Dimension 3 Color: PASS
-- [ ] Dimension 4 Typography: PASS
-- [ ] Dimension 5 Spacing: PASS
-- [ ] Dimension 6 Registry Safety: PASS
-- [ ] Dimension 7 Inventory Provenance: PASS
+- [x] Dimension 1 Copywriting: PASS
+- [x] Dimension 2 Visuals: PASS
+- [x] Dimension 3 Color: PASS
+- [x] Dimension 4 Typography: PASS
+- [x] Dimension 5 Spacing: PASS
+- [x] Dimension 6 Registry Safety: PASS
+- [x] Dimension 7 Inventory Provenance: PASS
 
-**Approval:** pending
+**Approval:** approved 2026-12-28 (re-check: copywriting and spacing blocks fixed; typography reduced to four declared sizes, 13 px card body inherited from 07.41 `BODY`)
