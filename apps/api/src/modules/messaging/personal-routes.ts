@@ -14,6 +14,7 @@ import {
   PersonalQrRead,
   PersonalScopeAnswer,
   PersonalScopeRequest,
+  PersonalSettingsPatch,
   PersonalWhatsAppStatus,
 } from "@ocw/contracts";
 import { messagingLinks, messagingPersonal, type Tx, tenantOf } from "@ocw/db";
@@ -28,7 +29,7 @@ import { invalidate } from "./invalidate";
 import { acquireLease, fence, type Link } from "./leases";
 import { type Connections, requireRetention, trustedOrigin } from "./link-lifecycle";
 import { admitPairCode, PAIR_CODE_LIMITS } from "./personal-pair-limits";
-import { listChats, saveScope } from "./personal-scope";
+import { listChats, saveScope, saveSettings } from "./personal-scope";
 import { loadPersonalLink, personalAccess, personalStatus } from "./personal-state";
 import type { PairingMethod } from "./qr";
 
@@ -333,6 +334,15 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
         (tx, l, userId) => saveScope(d, c, tx, l, userId, req.body, status),
         !req.body.dryRun,
       );
+    },
+  );
+
+  app.patch(
+    `${base}/settings`,
+    { ...auth, schema: { body: PersonalSettingsPatch, response: { 200: PersonalWhatsAppStatus } } },
+    async (req) => {
+      trustedOrigin(d, req);
+      return ownerTx(req, undefined, (tx, l, userId) => saveSettings(d, tx, l, userId, req.body, status));
     },
   );
 

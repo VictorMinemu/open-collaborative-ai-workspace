@@ -461,3 +461,145 @@ describe("the scope", () => {
     }
   });
 });
+
+describe("history, retention and sending", () => {
+  const patch = (c: TestClient, body: Record<string, unknown>) => c.request("PATCH", `${me}/settings`, body);
+  const DAY = 86_400_000;
+
+  it("keeps history within retention, and a shorter retention shortens every stored expiry at once", async () => {
+    const s = f.get();
+    const owner = await person();
+    const link = await idleLink(owner.userId);
+    const chat = (
+      await s.su.query(
+        `insert into app.messaging_personal_chats(organization_id,link_id,owner_user_id,handle,name,allowed,allowed_at)
+         values ($1,$2,$3,$4,'Nacho',true,now()) returning id`,
+        [s.org, link.linkId, owner.userId, hex()],
+      )
+    ).rows[0].id as string;
+    for (const age of [1, 5, 10])
+      await s.su.query(
+        `insert into app.messaging_personal_messages(organization_id,link_id,chat_id,owner_user_id,provider_key,from_me,kind,body,
+           sent_at,source,expires_at) values ($1,$2,$3,$4,$5,true,'text','Hola',$6,'live',$7)`,
+        [
+          s.org,
+          link.linkId,
+          chat,
+          owner.userId,
+          hex(),
+          new Date(Date.now() - age * DAY).toISOString(),
+          new Date(Date.now() + (14 - age) * DAY).toISOString(),
+        ],
+      );
+    const rev = await settingsRevision(owner.client);
+    expect((await patch(owner.client, { expectedRevision: rev, historyDays: 30 })).status).toBe(400);
+    expect(
+      (await patch(owner.client, { expectedRevision: rev, historyDays: 7, retentionDays: 3 })).status,
+    ).toBe(400);
+    expect((await patch(owner.client, { expectedRevision: rev })).status).toBe(400);
+    expect((await personalRow(link.linkId)).revision).toBe(rev);
+
+    const shorter = await patch(owner.client, { expectedRevision: rev, retentionDays: 3 });
+    expect(shorter.status).toBe(200);
+    // History follows retention down when the request does not name it.
+    expect(shorter.body).toMatchObject({
+      link: { retentionDays: 3, historyDays: 3, settingsRevision: rev + 1 },
+    });
+    const late = await s.su.query(
+      "select count(*)::int as n from app.messaging_personal_messages where chat_id = $1 and expires_at > sent_at + interval '3 days'",
+      [chat],
+    );
+    expect(late.rows[0].n).toBe(0);
+    const visibleNow = (await owner.client.request("GET", `${me}/chats?filter=chosen`)).body as {
+      chats: { hasMessages: boolean }[];
+    };
+    expect(visibleNow.chats[0]?.hasMessages).toBe(true);
+    const expiries = async () =>
+      (
+        await s.su.query(
+          "select expires_at from app.messaging_personal_messages where chat_id = $1 order by sent_at",
+          [chat],
+        )
+      ).rows.map((r) => (r.expires_at as Date).getTime());
+    const trimmed = await expiries();
+    // A longer retention extends nothing already stored.
+    const longer = await patch(owner.client, {
+      expectedRevision: rev + 1,
+      retentionDays: 14,
+      historyDays: 7,
+    });
+    expect(longer.status).toBe(200);
+    expect(longer.body).toMatchObject({ link: { retentionDays: 14, historyDays: 7 } });
+    expect(await expiries()).toEqual(trimmed);
+    expect((await patch(owner.client, { expectedRevision: rev + 1, historyDays: 1 })).status).toBe(409);
+
+    const audit = await audits("messaging.personal_settings_changed", link.linkId);
+    expect(audit.map((a) => a.metadata)).toEqual([
+      { fields: ["historyDays", "retentionDays"], historyDays: 3, retentionDays: 3 },
+      { fields: ["historyDays", "retentionDays"], historyDays: 7, retentionDays: 14 },
+    ]);
+    expect(audit.every((a) => a.user_id === owner.userId)).toBe(true);
+  });
+
+  it("sending after approval is off by default; only the owner turns it on, and never without access", async () => {
+    const s = f.get();
+    const owner = await person();
+    const link = await idleLink(owner.userId);
+    const view = async (c: TestClient) =>
+      ((await c.request("GET", me)).body as { link: { allowSend: boolean; settingsRevision: number } | null })
+        .link;
+    expect((await view(owner.client))?.allowSend).toBe(false);
+    const on = await patch(owner.client, {
+      expectedRevision: (await view(owner.client))?.settingsRevision,
+      allowSend: true,
+    });
+    expect(on.status).toBe(200);
+    expect(on.body).toMatchObject({ link: { allowSend: true } });
+    const off = await patch(owner.client, {
+      expectedRevision: (await view(owner.client))?.settingsRevision,
+      allowSend: false,
+    });
+    expect(off.body).toMatchObject({ link: { allowSend: false } });
+    expect((await audits("messaging.personal_settings_changed", link.linkId)).map((a) => a.metadata)).toEqual(
+      [
+        { fields: ["allowSend"], allowSend: true },
+        { fields: ["allowSend"], allowSend: false },
+      ],
+    );
+
+    // Another member without a link, and an admin, reach nothing; a member with a link changes only their own.
+    const stranger = await person();
+    expect((await patch(stranger.client, { expectedRevision: 1, allowSend: true })).status).toBe(404);
+    expect((await patch(s.admin.client, { expectedRevision: 1, allowSend: true })).status).toBe(404);
+    const other = await person();
+    const theirs = await idleLink(other.userId);
+    expect((await patch(other.client, { expectedRevision: 1, allowSend: true })).status).toBe(200);
+    expect((await personalRow(theirs.linkId)).allow_send).toBe(true);
+    expect((await personalRow(link.linkId)).allow_send).toBe(false);
+
+    // With the organization switch off, only narrowing changes pass: a member can always keep less.
+    await s.su.query(
+      "update app.messaging_org_settings set personal_whatsapp = false where organization_id = $1",
+      [s.org],
+    );
+    try {
+      const rev = (await view(owner.client))?.settingsRevision;
+      expect((await patch(owner.client, { expectedRevision: rev, allowSend: true })).status).toBe(403);
+      expect((await patch(owner.client, { expectedRevision: rev, retentionDays: 7 })).status).toBe(200);
+      const chosenNone = await save(owner.client, {
+        expectedRevision: (rev ?? 0) + 1,
+        mode: "all",
+        chats: [],
+      });
+      expect(chosenNone.status).toBe(403);
+      expect(
+        (await save(owner.client, { expectedRevision: (rev ?? 0) + 1, mode: "none", chats: [] })).status,
+      ).toBe(200);
+    } finally {
+      await s.su.query(
+        "update app.messaging_org_settings set personal_whatsapp = true where organization_id = $1",
+        [s.org],
+      );
+    }
+  });
+});

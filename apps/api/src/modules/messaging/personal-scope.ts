@@ -3,6 +3,7 @@ import type {
   PersonalScopeAnswer,
   PersonalScopeMode,
   PersonalScopeRequest,
+  PersonalSettingsPatch,
   PersonalWhatsAppStatus,
 } from "@ocw/contracts";
 import {
@@ -211,4 +212,49 @@ export async function saveScope(
     );
   });
   return { removedWithMessages, status: await statusOf(tx, userId) };
+}
+
+/**
+ * `PATCH /me/whatsapp/settings`: history, retention and sending after approval (D-02, D-03), at the revision the member
+ * saw. History never exceeds retention: a history above the resulting retention is refused, and a retention lowered
+ * without a history follows it down. A shorter retention moves every stored expiry in the same statement (the
+ * `trim_personal` trigger); a longer one extends nothing. Turning sending off deletes nothing: pending send cards read
+ * blocked by derivation. Widening (longer history or retention, sending on) needs `personalAccess`; narrowing never.
+ * One audit with the changed field names and their new numbers or booleans.
+ */
+export async function saveSettings(
+  d: Deps,
+  tx: Tx,
+  l: Link,
+  userId: string,
+  body: PersonalSettingsPatch,
+  statusOf: PersonalStatusOf,
+): Promise<PersonalWhatsAppStatus> {
+  const p = await lockedSettings(tx, l, body.expectedRevision);
+  const retentionDays = body.retentionDays ?? p.retentionDays;
+  if (body.historyDays !== undefined && body.historyDays > retentionDays)
+    throw badRequest("History cannot be longer than retention.", "history_over_retention");
+  const historyDays = body.historyDays ?? Math.min(p.historyDays, retentionDays);
+  const allowSend = body.allowSend ?? p.allowSend;
+  const next = { historyDays, retentionDays, allowSend };
+  const fields = (["historyDays", "retentionDays", "allowSend"] as const).filter((k) => next[k] !== p[k]);
+  if (!fields.length) return statusOf(tx, userId);
+  const widening =
+    historyDays > p.historyDays || retentionDays > p.retentionDays || (allowSend && !p.allowSend);
+  if (widening) {
+    const access = await personalAccess(d, tx, userId);
+    if (!access.ok)
+      throw new HttpError(403, access.reason, "Personal WhatsApp is not available to you right now.");
+  }
+  await tx
+    .update(messagingPersonal)
+    .set({ ...next, revision: sql`${messagingPersonal.revision} + 1`, updatedAt: sql`now()` })
+    .where(eq(messagingPersonal.linkId, l.id));
+  await d.core.audit.record(tx, {
+    action: "messaging.personal_settings_changed",
+    resourceType: "messaging_link",
+    resourceId: l.id,
+    metadata: { fields, ...Object.fromEntries(fields.map((k) => [k, next[k]])) },
+  });
+  return statusOf(tx, userId);
 }
