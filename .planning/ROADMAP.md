@@ -3732,7 +3732,7 @@ Plans:
 - [ ] 34-17-PLAN.md — WhatsApp page, follow-ups list, entries (wave 4)
 - [ ] 34-18-PLAN.md — Link card, send card, labels, admin switch (wave 4)
 - [ ] 34-19-PLAN.md — Onboarding WhatsApp step when the switch is on (wave 4)
-- [ ] 34-20-PLAN.md — Browser spec and its support helpers (wave 5)
+- [ ] 34-20-PLAN.md — Browser spec, its support helpers and the personal-route isolation matrix (wave 5)
 - [ ] 34-21-PLAN.md — Local proof, flood check, cached verify, STATUS entry (wave 6)
 
 ---
