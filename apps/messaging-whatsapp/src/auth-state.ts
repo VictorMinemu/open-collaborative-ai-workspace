@@ -30,6 +30,15 @@ export async function createAuthState(
   pairing: boolean,
 ) {
   const encode = (v: unknown) => JSON.stringify(v, provider.BufferJSON.replacer);
+  // Phase 34: requestPairingCode puts the code and a placeholder identity (the member's number) in the creds. Neither
+  // is persisted: the code never, the identity only once the phone registered this device (or a pairing bound an
+  // account). Without a requested code the creds persist exactly as before.
+  const persisted = (c: Record<string, unknown>) => {
+    if (!Object.hasOwn(c, "pairingCode")) return c;
+    const { pairingCode: _code, ...rest } = c;
+    if (rest.registered !== true && rest.account == null) delete rest.me;
+    return rest;
+  };
   const decode = (v: string): unknown => JSON.parse(v, provider.BufferJSON.reviver);
   let failed = false,
     queue = Promise.resolve();
@@ -117,7 +126,7 @@ export async function createAuthState(
       Object.assign(creds, delta);
       let value: string;
       try {
-        value = encode(creds);
+        value = encode(persisted(creds));
       } catch {
         failed = true;
         return Promise.reject(unavailable());

@@ -32,6 +32,17 @@ export interface Peer {
   disconnect(): Promise<void>;
   destroy(): Promise<void>;
   logout(): Promise<void>;
+  /**
+   * Phase 34: link by an 8-character code typed on the member's phone. Baileys stores the code and a placeholder
+   * identity in the mutable creds; auth-state never persists either before registration.
+   */
+  requestPairingCode(phone: string, code?: string): Promise<string>;
+  /** Phase 34: ask the phone for up to 50 messages older than the given one (results arrive as ON_DEMAND history). */
+  fetchMessageHistory(
+    count: number,
+    key: { remoteJid: string; fromMe: boolean; id: string },
+    timestampMs: number,
+  ): Promise<string>;
   sendMessage(
     jid: string,
     content: { text: string; linkPreview: null },

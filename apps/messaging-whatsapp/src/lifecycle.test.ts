@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate as turn } from "node:timers/promises";
-import type { MessagingFrame } from "@ocw/contracts";
+import { type MessagingFrame, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { expect, it, vi } from "vitest";
 import { startSession } from "./lifecycle";
 import { fakePackage, testStore, upsert } from "./testing";
@@ -431,4 +431,122 @@ it("personal live traffic goes through the filter: own and group messages in sco
   const later = frames.flatMap((f) => (f.kind === "personal" ? f.items : [])).slice(2);
   expect(later.map((m) => m.text)).toEqual(["Ahora sí"]);
   await worker.stop(false);
+});
+
+it("pairs by code: one request with the number once the socket asks for a QR, one code frame, no QR and no number kept", async () => {
+  const phone = "34600111222";
+  const writes: string[] = [];
+  const capture = (chunk: unknown) => {
+    writes.push(String(chunk));
+    return true;
+  };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture);
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture);
+  const logs = (["log", "info", "warn", "error", "debug"] as const).map((k) =>
+    vi.spyOn(console, k).mockImplementation((...a) => void writes.push(a.map(String).join(" "))),
+  );
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const { lib, frames, worker } = await personalSession([], "chosen", phone);
+    const request = vi.spyOn(lib.peer, "requestPairingCode");
+    lib.ev.emit("connection.update", { qr: "synthetic-1" });
+    await worker.flush();
+    lib.ev.emit("connection.update", { qr: "synthetic-2" });
+    await worker.flush();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0]).toBe(phone);
+    const codes = frames.filter((f) => f.kind === "code");
+    expect(codes).toHaveLength(1);
+    expect(codes[0]).toEqual({ kind: "code", value: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{8}$/) });
+    expect(frames.map((f) => f.kind)).not.toContain("qr");
+    expect(timers.mock.calls.some((c) => c[1] === PAIR_CODE_WINDOW_MS)).toBe(true);
+    expect(JSON.stringify(frames)).not.toContain(phone);
+    await worker.stop(false);
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
+    for (const l of logs) l.mockRestore();
+    timers.mockRestore();
+  }
+  expect(writes.join("\n")).not.toMatch(/\d{7,}/);
+});
+
+it("fetches older messages of an allowed chat from its anchor and forwards only the filtered result", async () => {
+  const { lib, frames, worker, open } = await personalSession([PA]);
+  const { historySet, personalRow } = await import("./testing");
+  open();
+  await worker.flush();
+  lib.ev.emit("messaging-history.set", historySet([PA, PB], 10));
+  await worker.flush();
+  const fetch = vi.spyOn(lib.peer, "fetchMessageHistory");
+  expect(await worker.fetchHistory({ chat: PA, count: 50 })).toEqual({ kind: "ack" });
+  expect(fetch).toHaveBeenCalledOnce();
+  const [count, key, at] = fetch.mock.calls[0] ?? [];
+  expect(count).toBeLessThanOrEqual(50);
+  expect(key).toMatchObject({ remoteJid: PA, id: expect.any(String), fromMe: false });
+  expect(typeof at).toBe("number");
+  frames.length = 0;
+  lib.ev.emit("messaging-history.set", {
+    syncType: 6,
+    chats: [],
+    contacts: [],
+    messages: [
+      personalRow(PA, { text: "Antiguo", at: Date.now() - 3 * DAY }),
+      personalRow(PB, { text: "Ajeno", at: Date.now() - 3 * DAY }),
+    ],
+  });
+  await worker.flush();
+  const personal = frames.flatMap((f) => (f.kind === "personal" ? f.items : []));
+  expect(personal.map((m) => [m.chat, m.text, m.source])).toEqual([[PA, "Antiguo", "history"]]);
+  expect(frames.at(-1)).toEqual({ kind: "history_done", chats: 0, messages: 1 });
+  const unavailable = { kind: "history_done", chats: 0, messages: 0, unavailable: true };
+  // No anchor, or not allowed: nothing asked of the phone.
+  expect(await worker.fetchHistory({ chat: PG, count: 10 })).toEqual(unavailable);
+  worker.setScope({ mode: "chosen", chats: [PA, PG], since: Date.now() - 14 * DAY });
+  expect(await worker.fetchHistory({ chat: PG, count: 10 })).toEqual(unavailable);
+  expect(await worker.fetchHistory({ chat: PB, count: 10 })).toEqual(unavailable);
+  expect(fetch).toHaveBeenCalledOnce();
+  await worker.stop(false);
+});
+
+it("sends one prepared personal message to a group, refuses a reused ticket and refuses personal sends in org mode", async () => {
+  const { lib, worker, open, scope } = await personalSession([PG]);
+  open();
+  await worker.flush();
+  const submit = vi.spyOn(lib.peer, "sendMessage");
+  const outboxId = randomUUID();
+  const ticket = await worker.prepare(outboxId);
+  if (!ticket) throw Error("No ticket");
+  const permit = {
+    linkId: scope.linkId,
+    epoch: scope.epoch,
+    providerId: "B".repeat(32),
+    outboxId,
+    attemptId: randomUUID(),
+    peer: PG,
+    text: "Hecho",
+    expiresAt: Date.now() + 2000,
+    digest: "a".repeat(64),
+  };
+  expect(await worker.personalSend(ticket, permit)).toBe("submitted");
+  expect(await worker.personalSend(ticket, permit)).toBe("refused");
+  expect(submit).toHaveBeenCalledOnce();
+  expect(submit.mock.calls[0]?.[0]).toBe(PG);
+  // Outside the scope: refused even with a fresh ticket.
+  const other = randomUUID();
+  const second = await worker.prepare(other);
+  if (!second) throw Error("No ticket");
+  expect(await worker.personalSend(second, { ...permit, outboxId: other, peer: PB })).toBe("refused");
+  await worker.stop(false);
+  const org = await session();
+  org.open();
+  await org.worker.flush();
+  const id = randomUUID();
+  const t = await org.worker.prepare(id);
+  if (!t) throw Error("No ticket");
+  expect(await org.worker.personalSend(t, { ...permit, outboxId: id, linkId: org.scope.linkId })).toBe(
+    "refused",
+  );
+  expect(org.submit).not.toHaveBeenCalled();
+  await org.worker.stop(false);
 });

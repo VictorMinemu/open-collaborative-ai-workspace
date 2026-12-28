@@ -28,6 +28,21 @@ export function fakePackage() {
       calls.push("send");
       return { key: { id: messageId, remoteJid, fromMe: true } };
     },
+    // As Baileys 7.1.0: the code and a placeholder identity go into the mutable creds, which are emitted whole.
+    async requestPairingCode(phone, code) {
+      calls.push("pair");
+      const value = code ?? "ABCD2345";
+      const creds = config?.auth.creds;
+      if (creds) {
+        Object.assign(creds, { pairingCode: value, me: { id: `${phone}@s.whatsapp.net`, name: "~" } });
+        ev.emit("creds.update", creds);
+      }
+      return value;
+    },
+    async fetchMessageHistory() {
+      calls.push("history");
+      return "synthetic-request";
+    },
   };
   const lib: Candidate = {
     initAuthCreds: () => ({ seed: Buffer.of(1, 2, 3) }),

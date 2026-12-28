@@ -1,12 +1,17 @@
+import { randomInt } from "node:crypto";
 import {
   type MessagingFrame,
   MessagingJid,
+  type MessagingLease,
   PersonalChat,
   PersonalJid,
+  PersonalPermit,
   PersonalScope,
   PersonalText,
 } from "@ocw/contracts";
 import { fields } from "./incoming";
+import { self } from "./outgoing";
+import type { Peer } from "./socket";
 
 // Phase 34 (D-01, D-02): a member's own linked WhatsApp. The org inbox drops the member's own messages and groups;
 // personal mode keeps both, but only for chats in the member's scope and newer than its window. Everything else is
@@ -253,6 +258,52 @@ export class PersonalFilter {
       return n <= PER_CHAT;
     });
     return { chats, items: kept.slice(0, PER_SET), syncType };
+  }
+}
+
+// Baileys' own pairing alphabet without L: the contract's code frame accepts Crockford characters only.
+const CODE_ALPHABET = "123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/** A fresh 8-character pairing code from a CSPRNG (about 39.6 bits, Baileys' default is 40). */
+export function pairingCode() {
+  let out = "";
+  for (let i = 0; i < 8; i++) out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return out;
+}
+
+/** One approved personal send: the same one-use ticket rules as the org send, to a chat of the member (groups too). */
+export async function sendPersonalText(
+  peer: Peer,
+  scope: Pick<MessagingLease, "linkId" | "epoch">,
+  input: unknown,
+  allowed: (peer: string) => boolean,
+  consume: () => boolean,
+) {
+  const parsed = PersonalPermit.safeParse(input);
+  if (!parsed.success) return "refused";
+  const p = parsed.data;
+  if (
+    !peer.user?.id ||
+    self(peer).includes(p.peer) ||
+    !allowed(p.peer) ||
+    p.linkId !== scope.linkId ||
+    p.epoch !== scope.epoch ||
+    p.expiresAt <= Date.now() ||
+    p.expiresAt > Date.now() + 3000 ||
+    !consume()
+  )
+    return "refused";
+  // No await between consuming the short-lived grant and invoking the irreversible send.
+  try {
+    const sent = await peer.sendMessage(
+      p.peer,
+      { text: p.text, linkPreview: null },
+      { messageId: p.providerId },
+    );
+    return sent?.key?.id === p.providerId && sent.key.remoteJid === p.peer && sent.key.fromMe === true
+      ? "submitted"
+      : "unknown";
+  } catch {
+    return "unknown";
   }
 }
 

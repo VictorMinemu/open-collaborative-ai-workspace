@@ -8,12 +8,19 @@ import type {
   MessagingPermit,
   PersonalScope,
 } from "@ocw/contracts";
-import { messagingControl } from "@ocw/contracts";
+import { messagingControl, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
-import { chatFrames, historyFrames, PersonalFilter, personalFrames } from "./personal";
+import {
+  chatFrames,
+  historyFrames,
+  PersonalFilter,
+  pairingCode,
+  personalFrames,
+  sendPersonalText,
+} from "./personal";
 import { type Candidate, type EventName, makePeer } from "./socket";
 import type { Transport } from "./transport";
 
@@ -28,8 +35,11 @@ interface SessionOptions {
   emit: (frame: MessagingFrame) => Promise<void>;
   close: (reason: MessagingCloseReason) => void;
   pause?: (ms: number) => Promise<void>;
-  /** Phase 34: a member's own number. The org inbox omits it. */
-  personal?: { scope: PersonalScope };
+  /**
+   * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
+   * session takes it out of these options at once and drops it right after the one request.
+   */
+  personal?: { scope: PersonalScope; phone?: string };
 }
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
@@ -39,6 +49,9 @@ export async function startSession(opts: SessionOptions) {
   const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
   const peer = makePeer(opts.provider, auth.state, opts.network, !!filter);
   const earlyPersonal: MessagingFrame[] = [];
+  let phone = opts.pairing ? opts.personal?.phone : undefined;
+  if (opts.personal) delete opts.personal.phone;
+  const byCode = !!phone;
   const aliases = new Map<string, string>(),
     tickets = new Map<string, Ticket>();
   const early: DirectText[] = [];
@@ -72,6 +85,7 @@ export async function startSession(opts: SessionOptions) {
   function stop(revokeRemote: boolean, reason?: MessagingCloseReason) {
     if (shutdown) return shutdown;
     stopped = true;
+    phone = undefined;
     attempt++;
     revoke();
     processing.close();
@@ -103,7 +117,8 @@ export async function startSession(opts: SessionOptions) {
   }
   function boundedSync() {
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => void stop(false, "sync"), opts.pairing ? 85000 : 60000).unref();
+    const window = opts.pairing ? (byCode ? PAIR_CODE_WINDOW_MS : 85000) : 60000;
+    syncTimer = setTimeout(() => void stop(false, "sync"), window).unref();
   }
   function connect() {
     if (!active()) return void stop(false, "lost");
@@ -347,7 +362,18 @@ export async function startSession(opts: SessionOptions) {
           await stop(false, "logout");
           return;
         }
-        await opts.emit({ kind: "qr", value: event.qr });
+        if (byCode) {
+          // The QR event is the provider's signal that it can take a code request (Baileys 7.1.0 docs). Ask once;
+          // never show the QR. The number leaves memory here: only the request itself carries it.
+          const number = phone;
+          phone = undefined;
+          if (number) {
+            const value = await peer.requestPairingCode(number, pairingCode());
+            if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(value)) throw new Error("Unexpected pairing code");
+            await opts.emit({ kind: "code", value });
+            boundedSync();
+          }
+        } else await opts.emit({ kind: "qr", value: event.qr });
       }
       if (event.connection === "close") {
         verified = drained = barrier = false;
@@ -401,6 +427,21 @@ export async function startSession(opts: SessionOptions) {
       checkDrain();
     });
   });
+  function consume(id: string, outboxId: unknown) {
+    const ticket = tickets.get(id);
+    tickets.delete(id);
+    return (
+      !!ticket &&
+      ticket.outboxId === outboxId &&
+      ticket.until > Date.now() &&
+      active() &&
+      verified &&
+      drained &&
+      !processing.waiting() &&
+      !peer.ev.isBuffering?.() &&
+      !pending
+    );
+  }
   connect();
   return {
     flush,
@@ -431,21 +472,51 @@ export async function startSession(opts: SessionOptions) {
       return id;
     },
     async send(id: string, permit: MessagingPermit) {
-      return sendDirectText(peer, opts.scope, permit, () => {
-        const ticket = tickets.get(id);
+      return sendDirectText(peer, opts.scope, permit, () => consume(id, permit.outboxId));
+    },
+    /** Phase 34: one approved message to a personal chat (groups included). Never in org mode. */
+    async personalSend(id: string, permit: unknown) {
+      const outboxId = fields(permit).outboxId;
+      if (!filter) {
         tickets.delete(id);
-        return (
-          !!ticket &&
-          ticket.outboxId === permit.outboxId &&
-          ticket.until > Date.now() &&
-          active() &&
-          verified &&
-          drained &&
-          !processing.waiting() &&
-          !peer.ev.isBuffering?.() &&
-          !pending
+        return "refused" as const;
+      }
+      const outcome = await sendPersonalText(
+        peer,
+        opts.scope,
+        permit,
+        (chat) => !!filter.allowed(chat, aliases.get(chat)),
+        () => consume(id, outboxId),
+      );
+      const providerId = fields(permit).providerId;
+      if (outcome === "submitted" && typeof providerId === "string") {
+        if (personalSent.size >= 256) personalSent.clear();
+        personalSent.add(providerId);
+      }
+      return outcome;
+    },
+    /**
+     * Phase 34: ask the phone for up to 50 messages older than `before` (or the chat's in-memory anchor). The result
+     * comes back as ON_DEMAND history through the same filter. Not allowed, no anchor or a failed request: unavailable.
+     */
+    async fetchHistory(
+      f: Pick<Extract<MessagingFrame, { kind: "fetch_history" }>, "chat" | "count" | "before">,
+    ) {
+      const unavailable = { kind: "history_done", chats: 0, messages: 0, unavailable: true } as const;
+      if (!filter || !active() || !verified || filter.allowed(f.chat) !== f.chat) return unavailable;
+      const known = filter.anchors.get(f.chat);
+      const anchor = f.before ? { remoteJid: known?.remoteJid ?? f.chat, ...f.before } : known;
+      if (!anchor) return unavailable;
+      try {
+        await peer.fetchMessageHistory(
+          Math.min(50, Math.max(1, f.count)),
+          { remoteJid: anchor.remoteJid, fromMe: anchor.fromMe, id: anchor.id },
+          anchor.at,
         );
-      });
+      } catch {
+        return unavailable;
+      }
+      return { kind: "ack" } as const;
     },
   };
 }
