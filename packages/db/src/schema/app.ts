@@ -7742,9 +7742,21 @@ export const automationDrafts = appSchema.table(
       .notNull()
       .default("agent_turn"),
     reminderNote: text("reminder_note"),
+    /**
+     * Phase 34 (D-04): a follow-up proposal (`personal_whatsapp`): applied with that source, to the DM, a new chat per
+     * matching message. `source_language` is the card's follow-up lines (es or en); null without a source.
+     */
+    sourceKind: text("source_kind", { enum: ["personal_whatsapp"] }),
+    sourceLanguage: text("source_language", { enum: ["es", "en"] }),
   },
   (t) => [
     check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
+    check(
+      "automation_drafts_source_ck",
+      sql`(${t.sourceKind} is null and ${t.sourceLanguage} is null)
+          or (${t.sourceKind} = 'personal_whatsapp' and ${t.targetKind} = 'dm' and ${t.actionKind} = 'agent_turn'
+            and ${t.scheduleKind} = 'cron' and ${t.sourceLanguage} in ('es','en'))`,
+    ),
     foreignKey({
       name: "automation_drafts_growth_fk",
       columns: [t.organizationId, t.growthSuggestionId],

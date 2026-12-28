@@ -223,6 +223,8 @@ const PERSONAL_WHATSAPP = "20270102090000_personal_whatsapp";
 const PERSONAL_WHATSAPP_BACKFILL = "20270102091000_personal_whatsapp_bots_off_backfill";
 /** 34-01 security follow-up: a group sender's phone id → lid mapping per link (opaque handles) and its sender index. */
 const PERSONAL_WHATSAPP_ALIASES = "20270102092000_personal_whatsapp_sender_aliases";
+/** 34-13 (D-04): a follow-up proposal keeps its source and the language of its card lines. */
+const PERSONAL_WHATSAPP_FOLLOW_UPS = "20270102093000_personal_whatsapp_follow_up_drafts";
 /** Phase 34 (34-02): the same completion for `messaging.personal`, which joined the Bots module (13 → 14). */
 const PERSONAL_WHATSAPP_BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -368,6 +370,7 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP,
   PERSONAL_WHATSAPP_BACKFILL,
   PERSONAL_WHATSAPP_ALIASES,
+  PERSONAL_WHATSAPP_FOLLOW_UPS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2619,6 +2622,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP,
         PERSONAL_WHATSAPP_BACKFILL,
         PERSONAL_WHATSAPP_ALIASES,
+        PERSONAL_WHATSAPP_FOLLOW_UPS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

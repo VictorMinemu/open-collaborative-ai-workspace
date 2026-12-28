@@ -162,6 +162,9 @@ const PROPOSAL_REFUSALS: Readonly<Record<ProposalRefusal, ReminderRefusal>> = {
   ends_before_first_run: "ends_before_first_run",
   board_not_readable: "board_not_readable",
   board_date_field_unknown: "board_date_field_unknown",
+  // Phase 34: a reminder never carries a follow-up source, so these never reach the reminder tools.
+  follow_up_not_personal: "not_personal",
+  follow_up_unavailable: "not_allowed",
 };
 
 const proposalRefusal = (code: string): ReminderRefusal =>

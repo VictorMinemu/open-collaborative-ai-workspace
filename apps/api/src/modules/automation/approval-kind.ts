@@ -11,6 +11,8 @@ import {
   backgroundText,
   type CreateAutomationRequest,
   type CronSchedule,
+  FAN_OUT_LIMITS,
+  followUpEveryMinutes,
   isCronSchedule,
   isKnownTimeZone,
   isPrivateBotChat,
@@ -41,6 +43,7 @@ import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom } from "../approval";
 import { createConversationAccess } from "../chat";
+import { loadPersonalLink, personalAccess } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
 import {
@@ -141,7 +144,11 @@ export type ProposalRefusal =
   | "ends_before_first_run"
   // 07.24-30 (D-17): "N days before a date" needs a board the person reads and one of its template date fields.
   | "board_not_readable"
-  | "board_date_field_unknown";
+  | "board_date_field_unknown"
+  // Phase 34 (D-04): a WhatsApp follow-up only from the member's own personal agent, in a private chat with them, with
+  // personal WhatsApp allowed for them and linked.
+  | "follow_up_not_personal"
+  | "follow_up_unavailable";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
@@ -161,7 +168,30 @@ export const proposalSentences = {
     `${person} can't use ${bot} for automations. Tell them to pick another bot in Bots › Automations.`,
   runsPerDay: (person: string, max: number) =>
     `This workspace allows at most ${max} runs a day. Ask ${person} whether ${max} or fewer is enough.`,
+  followUpNotPersonal: (person: string) =>
+    `Only ${person}'s own personal agent can set a WhatsApp follow-up, in a private chat with them.`,
+  followUpUnavailable: (person: string) =>
+    `${person} has no WhatsApp linked that you can read. Tell them to link it first in their WhatsApp settings.`,
 } as const;
+
+/** Phase 34 (D-04, UI-SPEC § 5): the follow-up card lines, in the conversation's language. */
+const FOLLOW_UP_WORDS = {
+  es: {
+    reads: "Lee",
+    source: "tus chats de WhatsApp permitidos",
+    every: (n: number) => `Cada ${n} min`,
+    target: (bot: string) => `Un chat nuevo con ${bot} por cada mensaje que encaje`,
+  },
+  en: {
+    reads: "Reads",
+    source: "your allowed WhatsApp chats",
+    every: (n: number) => `Every ${n} min`,
+    target: (bot: string) => `A new chat with ${bot} for each matching message`,
+  },
+} as const;
+
+/** The link states a follow-up can be proposed on: paired once and not disconnected. */
+const FOLLOW_UP_LINK_STATES: ReadonlySet<string> = new Set(["syncing", "connected", "paused", "attention"]);
 
 // ---------------------------------------------------------------- reading a draft
 
@@ -209,6 +239,18 @@ export function draftToRequest(d: DraftRow): CreateAutomationRequest {
     trigger: { kind: "schedule", schedule: draftSchedule(d) },
     target: draftTarget(d),
     ...(d.routineTemplate ? { dmDelivery: "new_chat" as const } : {}),
+    // Phase 34 (D-04): a follow-up is applied exactly as one: a new chat per matching message, fan-out on.
+    ...(d.sourceKind
+      ? {
+          source: d.sourceKind,
+          dmDelivery: "new_chat" as const,
+          fanOut: {
+            enabled: true,
+            perRun: FAN_OUT_LIMITS.perRunDefault,
+            perDay: FAN_OUT_LIMITS.perDayDefault,
+          },
+        }
+      : {}),
     maxRunsPerDay: d.maxRunsPerDay,
   };
 }
@@ -319,7 +361,17 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
   const words = scheduleWords(draftSchedule(d));
   let deliverTo: string;
   let targetLabel: string;
-  if (d.targetKind === "dm") {
+  // Phase 34 (D-04, UI-SPEC § 5): a follow-up's schedule and target in the conversation's words.
+  const followUp = d.sourceKind ? FOLLOW_UP_WORDS[d.sourceLanguage ?? "en"] : null;
+  const every = d.scheduleCron ? followUpEveryMinutes(d.scheduleCron) : null;
+  if (followUp && every !== null) {
+    words.when = `${followUp.every(every)} · ${d.timeZone}`;
+    words.firstRun = null;
+  }
+  if (followUp) {
+    deliverTo = followUp.target(botName);
+    targetLabel = deliverTo;
+  } else if (d.targetKind === "dm") {
     // 07.24 (D-16): a reminder lands in its owner's Notices, never in a chat.
     deliverTo = reminder ? "Your Notices" : dm;
     targetLabel = deliverTo;
@@ -352,8 +404,10 @@ const clip = (v: string, max = FIELD_MAX) => (v.length <= max ? v : `${v.slice(0
 function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
   const reminder = d.actionKind === "reminder";
   const note = d.reminderNote?.trim() ?? "";
+  const followUp = d.sourceKind ? FOLLOW_UP_WORDS[d.sourceLanguage ?? "en"] : null;
   return [
     { label: "Bot", value: clip(w.bot) },
+    ...(followUp ? [{ label: followUp.reads, value: followUp.source }] : []),
     ...(d.routineTemplate
       ? [
           {
@@ -479,6 +533,8 @@ export function automationCreateKind(deps: {
         sha256Hex(d.instructions),
         d.maxRunsPerDay,
       ];
+      // Phase 34 (D-04): a follow-up binds its source and its card's language (no draft before 34-13 has either).
+      if (d.sourceKind) tuple.push("follow_up.v1", d.sourceKind, d.sourceLanguage);
       if (d.growthSuggestionId) {
         const binding = await automationReviewBinding(tx, core, d, row);
         if (!binding) throw conflict(GONE_TITLE, "proposal_gone");
@@ -852,10 +908,16 @@ async function proposeAutomation(
     };
   }
   // 07.24 (D-22): a one-off is one run of its own automation.
+  // Phase 34 (D-04): a follow-up checks at every tick of its grid by default (every 5 minutes = 288 a day).
+  const every = input.source && timing.scheduleCron ? followUpEveryMinutes(timing.scheduleCron) : null;
   const maxRunsPerDay =
     timing.scheduleKind === "once"
       ? 1
-      : (input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap));
+      : (input.maxRunsPerDay ??
+        Math.min(
+          every === null ? AUTOMATION_LIMITS.maxRunsPerDayDefault : Math.floor(1440 / every),
+          caps.maxRunsPerDayCap,
+        ));
   if (maxRunsPerDay > caps.maxRunsPerDayCap) {
     return refuse("runs_per_day", proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
   }
@@ -926,6 +988,35 @@ async function proposeAutomation(
   if (reminder && !decided.personal)
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
 
+  // Phase 34 (D-04, T-34-13-01): a follow-up reads the member's own WhatsApp, so only their own personal agent
+  // proposes it (decideTarget: a personal agent's owner is the turn's human), in a private chat with them, as a
+  // repeating agent turn to the DM, and only while personal WhatsApp is allowed for them and linked.
+  if (input.source) {
+    const [origin] =
+      turn.eventId === null
+        ? []
+        : await tx
+            .select({ kind: conversations.kind })
+            .from(conversations)
+            .where(eq(conversations.id, turn.conversationId));
+    if (
+      !origin ||
+      !isPrivateBotChat(origin.kind) ||
+      !decided.personal ||
+      reminder ||
+      target.kind !== "dm" ||
+      timing.scheduleKind !== "cron" ||
+      every === null ||
+      input.routineTemplate
+    )
+      return refuse("follow_up_not_personal", proposalSentences.followUpNotPersonal(person));
+    const link = (await personalAccess({ core, perms }, tx, human)).ok
+      ? await loadPersonalLink(tx, human)
+      : null;
+    if (!link || !FOLLOW_UP_LINK_STATES.has(link.status))
+      return refuse("follow_up_unavailable", proposalSentences.followUpUnavailable(person));
+  }
+
   if (input.routineTemplate) {
     const [origin] = await tx
       .select({ kind: conversations.kind })
@@ -961,6 +1052,8 @@ async function proposeAutomation(
     maxRunsPerDay,
     actionKind: action,
     reminderNote: reminder && note !== "" ? note : null,
+    sourceKind: input.source ?? null,
+    sourceLanguage: input.source ? (input.language ?? "en") : null,
   };
 
   // The same proposal twice in one turn (a retried call) answers with the first one's approval, posting nothing.
@@ -1005,7 +1098,9 @@ async function proposeAutomation(
       r.d.threadRootMessageId === columns.threadRootMessageId &&
       r.d.maxRunsPerDay === columns.maxRunsPerDay &&
       r.d.actionKind === columns.actionKind &&
-      r.d.reminderNote === columns.reminderNote,
+      r.d.reminderNote === columns.reminderNote &&
+      r.d.sourceKind === columns.sourceKind &&
+      r.d.sourceLanguage === columns.sourceLanguage,
   );
   if (again)
     return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
@@ -1071,6 +1166,7 @@ async function proposeAutomation(
       // 07.24: the kinds only (never the note, the name or the schedule).
       actionKind: columns.actionKind,
       scheduleKind: columns.scheduleKind,
+      ...(columns.sourceKind ? { sourceKind: columns.sourceKind } : {}),
     },
   });
   return { ok: true, approvalId, sentence: proposalSentences.proposed(name, person) };
