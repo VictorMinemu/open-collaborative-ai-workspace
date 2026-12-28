@@ -50,7 +50,7 @@ export async function noticeDestination(request: Request, seen: Notice) {
     case "account_pool":
       return "/settings/account-pool";
     case "advanced_connections":
-      return "/settings/connections#advanced";
+      return "/settings/mcp-servers#advanced";
     case "connector":
       return "/settings/connections?connector=" + ref.serverId;
     case "connector_proposal":
