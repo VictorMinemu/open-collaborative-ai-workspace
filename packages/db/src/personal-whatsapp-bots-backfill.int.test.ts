@@ -87,6 +87,9 @@ it("denies messaging.personal for every complete earlier Bots-off set and leaves
     const carl = randomUUID();
     await deny(org, null, "user", carl, [...PREVIOUS_BOTS, "messaging.personal"]);
 
+    const existing = (
+      await db.query("select id from app.permission_rules where permission = 'messaging.personal'")
+    ).rows.map((r) => r.id as string);
     const rulesBefore = (await db.query("select count(*)::int as n from app.permission_rules")).rows[0]
       .n as number;
     for (const statement of sql.split("--> statement-breakpoint")) await db.query(statement);
@@ -131,7 +134,8 @@ it("denies messaging.personal for every complete earlier Bots-off set and leaves
       await db.query(
         `select id, organization_id, scope_unit_id, subject_kind, subject_id, permission, effect, tool, path_prefix,
                 created_by, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at
-         from app.permission_rules where permission = 'messaging.personal' and created_by is null`,
+         from app.permission_rules where permission = 'messaging.personal' and not (id = any($1::uuid[]))`,
+        [existing],
       )
     ).rows;
     expect(added).toHaveLength(4);
