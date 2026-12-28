@@ -1175,3 +1175,11 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   review a Work Zone launch from a channel, thread or AI chat and follow progress from its source.
   The original AI chat can receive the reviewed result without generating another answer. Storage
   requires explicit activation and trusted HTTPS. Signed desktop and physical qualification remain open.
+
+- **33 Proactive onboarding** ([ADR-0142](adr/0142-proactive-onboarding.md)). A person without an agent sets up
+  their Alter in one tap from an animated onboarding screen on My Alter; "Not now" keeps a compact link for seven days.
+  The agent then interviews them for up to fourteen questions, starting from their tools and real work, and proposes a
+  ten-section profile of up to 6 KB that they confirm on the card. A subtle fog marks the chat while the interview
+  runs, and both fogs animate only `transform` and `opacity`. Verified locally only: the browser specs passed on
+  desktop (1440) and mobile (390) and the cached `pnpm verify` passed; the visual review of the screenshots, a Chrome
+  performance trace of the fog at 360 px and a live-model interview still need a person's check.
