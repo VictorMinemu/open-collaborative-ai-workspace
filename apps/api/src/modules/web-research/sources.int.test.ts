@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createTenantDb, type TenantDb, type Tx } from "@ocw/db";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
 import { sql } from "drizzle-orm";
@@ -175,6 +175,24 @@ it("reads an allocated id only within the scope, serves fresh cache hits, honors
   expect(
     (await readWebTargets(core, restricted, { ...options, respectRobots: true })).pages[0]?.outcome,
   ).toBe("disallowed_by_robots");
+});
+
+it("reads GitHub history through the API on an unattended turn and keeps the refused page unread", async () => {
+  const core = { env: webTestEnv(fake), db, bus };
+  const origin = createHash("sha256").update("https://github.com").digest("hex");
+  await bus.pub.set(`web:robots:${org}:${origin}`, "User-agent: *\nDisallow: /*/*/commits/\n");
+  const options = { scope: { kind: "turn" as const, key: randomUUID() }, respectRobots: true };
+  const read = async (url: string) =>
+    (await readWebTargets(core, { orgId: org, targets: [url] }, options)).pages[0];
+  expect((await read("https://github.com/ocw/project/commits/main"))?.outcome).toBe("read");
+  expect((await read("https://github.com/ocw/project/commits/main/src"))?.outcome).toBe(
+    "disallowed_by_robots",
+  );
+  const before = fake.requests.length;
+  expect((await read("https://github.com/ocw/project/commits/main"))?.outcome).toBe("read");
+  expect(fake.requests.length).toBe(before + 1);
+  // When the API has no answer, the page itself stays refused.
+  expect((await read("https://github.com/ocw/private/commits/main"))?.outcome).toBe("disallowed_by_robots");
 });
 
 it("ranks twelve passages across two reads of six hosts without fetching past targets again", async () => {

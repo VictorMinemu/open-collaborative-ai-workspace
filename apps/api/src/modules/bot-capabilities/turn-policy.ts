@@ -683,6 +683,8 @@ export async function computeTurn(
      */
     unattended?: boolean;
     taskContinuation?: TaskContinuation;
+    /** ADR-0137: an unattended run its owner scheduled or started keeps their private connector tools. */
+    ownerRun?: boolean;
     /** Phase 07.6 (D-02): the turn starts tainted, so it is never offered `ocw_automation_propose`. */
     tainted?: boolean;
     /** Phase 07.6-14: the turn is in the thread of a card this bot watches with an update tool. */
@@ -729,7 +731,7 @@ export async function computeTurn(
     row.ownerUserId === p.humanUserId &&
     p.conversationKind === "dm" &&
     p.conversationId &&
-    (!p.unattended || (longTasks && p.taskContinuation)) &&
+    (!p.unattended || p.ownerRun || (longTasks && p.taskContinuation)) &&
     !(await isOrganizationHrAgent(tx, row.id)) &&
     (await perms.decide(tx, { kind: "user", userId: p.humanUserId }, "bot.configure", resource)).allowed
   ) {
@@ -1449,6 +1451,8 @@ export async function turnPolicy(
     taintedAtStart?: boolean;
     /** Phase 07.6 (D-12): an automation run's turn (no person present): never the browser tools. */
     unattended?: boolean;
+    /** ADR-0137: the run comes from its owner's schedule or Run now, never from a webhook or a mail. */
+    ownerRun?: boolean;
     /**
      * Phase 07.7 (D-01, D-03): the turn's place in an agent chain, written to its `agent_turns` row. Absent = a turn
      * outside any chain (depth 0).
@@ -1573,6 +1577,7 @@ export async function turnPolicy(
       board,
       sandbox: core.env.OCW_SANDBOX_URL !== null,
       unattended: p.unattended === true,
+      ownerRun: p.ownerRun === true,
       // A task can continue a person's request without anyone watching a browser.
       ...(p.unattended &&
       !p.chain &&

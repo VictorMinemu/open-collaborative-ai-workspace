@@ -40,9 +40,13 @@ async function loadPage(
   const allowed: Check | undefined = opts.respectRobots
     ? (target) => robotsAllows(core, organizationId, target)
     : undefined;
-  if (allowed && !(await allowed(url))) return refuse("disallowed_by_robots");
+  // The history comes from GitHub's public API, never from the page robots.txt refuses. The page itself stays refused.
+  const history = specialRoute(url)?.kind === "commits";
+  const pageAllowed = !allowed || (await allowed(url));
+  if (!pageAllowed && !history) return refuse("disallowed_by_robots");
   const cached = await core.db.withTenant({ organizationId }, (tx) => pageCacheGet(tx, source.url));
-  if (cached) {
+  // A daily review must see today's commits, so a new read never answers from a kept history.
+  if (cached && (!history || cacheOnly)) {
     if (allowed && cached.finalUrl !== url && !(await allowed(cached.finalUrl)))
       return refuse("disallowed_by_robots");
     return {
@@ -79,6 +83,7 @@ async function loadPage(
     const special = await readSpecial(core, url);
     if (special) return save({ ...special, finalUrl: url, outcome: "read" });
   }
+  if (!pageAllowed) return refuse("disallowed_by_robots");
   // Keep the submitted scheme so the transport can distinguish a failed HTTPS upgrade.
   const response = await fetchPage(core, source.url, {
     allowed: allowed ? (next) => (next === url ? Promise.resolve(true) : allowed(next)) : undefined,

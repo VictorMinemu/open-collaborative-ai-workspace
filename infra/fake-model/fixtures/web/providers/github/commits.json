@@ -1,0 +1,13 @@
+[
+  {
+    "sha": "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d",
+    "commit": {
+      "message": "fix(api): keep the queue order\n\nLonger explanation.",
+      "author": { "name": "Ana Ruiz", "email": "ana@example.test", "date": "2026-12-26T18:00:00Z" }
+    }
+  },
+  {
+    "sha": "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+    "commit": { "message": "docs: add the handbook", "author": null }
+  }
+]

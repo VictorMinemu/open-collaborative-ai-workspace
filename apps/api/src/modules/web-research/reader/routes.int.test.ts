@@ -37,6 +37,16 @@ it.each([
   expect(page?.text.toLowerCase()).toContain(expected.toLowerCase());
   expect(fake.requests.at(-1)?.path).toEqual(path);
 });
+it("reads the commit history from the API without authors' email addresses", async () => {
+  const page = await readSpecial(
+    { env: webTestEnv(fake), bus },
+    "https://github.com/ocw/project/commits/main",
+  );
+  expect(page?.text).toBe(
+    "- 1a2b3c4d5e 2026-12-26T18:00:00Z Ana Ruiz: fix(api): keep the queue order\n- 9f8e7d6c5b docs: add the handbook",
+  );
+  expect(fake.requests.at(-1)?.path).toMatch(/^\/src\/github\/repos\/ocw\/project\/commits/);
+});
 it("does not turn arbitrary links or encoded path traversal into provider requests", () => {
   for (const url of [
     "https://github.com.invalid/o/r",

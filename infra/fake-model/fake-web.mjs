@@ -114,7 +114,8 @@ const paths = {
   arxiv: /^\/api\/query$/u,
   crossref: /^\/works$/u,
   pubmed: /^(?:\/entrez\/eutils)?\/e(?:search|summary)\.fcgi$/u,
-  github: /^\/(?:search\/(?:issues|repositories)|repos\/[^/]+\/[^/]+\/(?:readme|(?:issues|pulls)\/\d+))$/u,
+  github:
+    /^\/(?:search\/(?:issues|repositories)|repos\/[^/]+\/[^/]+\/(?:readme|commits|(?:issues|pulls)\/\d+))$/u,
   stackexchange: /^\/2\.3\/search\/advanced$/u,
   hackernews: /^\/api\/v1\/search$/u,
   npm: /^\/-\/v1\/search$/u,
@@ -163,6 +164,9 @@ function provider(res, id, path, url, query, origin) {
     case "github":
       if (path.endsWith("/readme"))
         return send(res, 200, "application/vnd.github.raw+json", fixture("pages/doc.md", origin));
+      // GitHub answers 404 for a private repository read without an account.
+      if (path.endsWith("/private/commits")) return missing(res);
+      if (path.endsWith("/commits")) return send(res, 200, "application/json", read("commits.json"));
       if (path.startsWith("/repos/")) return send(res, 200, "application/json", read("issue.json"));
       break;
     case "wikipedia":

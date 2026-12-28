@@ -107,6 +107,11 @@ export interface AgentMention {
    */
   taintedAtStart?: boolean;
   /**
+   * ADR-0137: the run was started by its owner's schedule or by their Run now, never by a webhook or a mail. Set only by
+   * agent-channel's run delivery, from the run row's trigger, and read only on `trigger: "automation"` deliveries.
+   */
+  ownerRun?: boolean;
+  /**
    * The asking human's IANA time zone as sent by their client (validated by the contract); used only for the
    * turn's local date and time (D-12). Never stored on the message.
    */

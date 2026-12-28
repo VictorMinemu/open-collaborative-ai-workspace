@@ -217,6 +217,7 @@ export async function deliverAutomationRun(
     // 07.23 (D-07): the run's turn and its replies say which automation they came from.
     origin: { kind: "automation", ref: p.automation.id },
     taintedAtStart: p.taintedAtStart,
+    ownerRun: (run.trigger === "schedule" || run.trigger === "manual") && !p.inbound,
     clientTimeZone: p.timeZone,
     ...(p.fanOut ? { conversationOpen: { automationId: p.automation.id, runId: run.id } } : {}),
   };
