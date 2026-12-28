@@ -33,6 +33,9 @@ it.each(["en", "es"] as const)(
       expect(html).not.toContain("<input");
       expect(html).toContain(CONNECT_COPY[language].advanced_settings_disclosure);
       expect(html).toContain(CONNECT_COPY[language].advanced_disclosure);
+      expect(html).toContain(CONNECT_COPY[language].advanced_settings_lead);
+      expect(html).toContain(CONNECT_COPY[language].advanced_settings_it);
+      expect(html).not.toContain("2026");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -49,7 +52,9 @@ it("requires management access and always discloses storage, export and key repl
       expect(out).not.toMatch(/<button|<input/);
       continue;
     }
-    expect(out).toContain('href="/settings/mcp-servers"');
+    expect(out).toContain(CONNECT_COPY.en.advanced_settings_it);
+    expect(out).not.toContain('href="/settings/mcp-servers"');
+    expect(out).toMatch(new RegExp(`role="status"[^>]*>${CONNECT_COPY.en[`advanced_settings_${state}`]}<`));
     if (state === "on") {
       expect(out).not.toContain("<input");
       expect(out).toContain("Replace key");
