@@ -43,7 +43,7 @@ metrics:
 actuals:
   tokens: 26100
   tasks: 3
-  commits: 4
+  commits: 5
 ---
 
 # Phase 34 Plan 14: Web hooks, the link flow, the pairing code and the chat picker Summary
@@ -84,7 +84,7 @@ A member can now link their own WhatsApp from a phone, using a pairing code, or 
 
 ## Verification
 
-- `pnpm exec vitest run apps/web/components/messaging`: 17 files and 117 tests passed. This includes `whatsapp.test.tsx` (the org pairing is unchanged) and `personal-copy.test.ts` (same keys and placeholders in ES and EN, no digit runs).
+- `pnpm exec vitest run apps/web/components/messaging`: 17 files and 119 tests passed after the security fixes. This includes `whatsapp.test.tsx` (the org pairing is unchanged) and `personal-copy.test.ts` (same keys and placeholders in ES and EN, no digit runs).
 - `pnpm --filter @ocw/web typecheck` is clean, and `biome check` on the touched files shows no errors or warnings.
 - Acceptance greps:
   - `queryKey`/phone: 0.
@@ -107,6 +107,18 @@ A member can now link their own WhatsApp from a phone, using a pairing code, or 
    The existing `Failure` component has English-only words, so the picker words its own 409.
 5. **Signatures:** `ChatPicker` adds `onClose?` and `PairCode` takes no revision (it reads a fresh one). The plan's hook `useChats({ q, filter, cursor })` keeps the cursor inside the hook and exposes it through `loadMore`.
 
+## Coordinator security fixes (commit 2a81cbdf4)
+
+The tests were written first: 2 new cases failed (`loadBaseline` was missing), then passed.
+
+1. **Stale scope overwrite.** `loadBaseline` reads the scope revision (`GET /me/whatsapp` → `settingsRevision`) before it reads `filter=chosen`, and `base` stores `{ baseline, rows, revision }`. Save sends `base.revision` as `expectedRevision`, never the live polled value. When the live revision differs from `base.revision` (`scopeStale`), the picker shows the conflict and keeps Save disabled until "Revisar cambios" reloads the baseline. A successful save reloads the baseline too.
+2. **Hidden consent grant.**
+   - Alter's suggested ids are resolved to server rows before anything is ticked. `loadBaseline` reads `filter=all` page by page, stopping once every id is found or after 10 pages, and `remember` adds each found row to `known`.
+   - `initialChosen` ticks a suggestion only when its row came back from the server. An id the server never returns is dropped.
+   - `saveScope` sends only ids whose rows are in `known`, and works out what changed from that same set, so an unseen id can neither be granted nor trigger a save.
+   - Save stays disabled while the baseline is loading.
+   - A test proves that a suggested id the server never returns is never ticked or saved, even when it is forced into the selection.
+
 ## Hand-offs
 
 - **34-15 (scope route):** the picker expects the `PUT /me/whatsapp/scope` dry run to answer `{ removedWithMessages: number }`; extra fields are allowed. It reads the save's answer loosely and reloads the status. It treats `filter=chosen` rows with `allowed: true` as saved and preselects rows with `suggested: true`. Those flags should hold in every filter.
@@ -128,4 +140,4 @@ None. The surface is the one in the plan's threat model:
 ## Self-Check: PASSED
 
 - FOUND: api.ts, link-flow.tsx, link-flow.test.tsx, pair-code.tsx, pair-code.test.tsx, chat-picker.tsx, chat-picker.test.tsx
-- FOUND: commits 90cdc62a8, 2a1816667, 940ad0518
+- FOUND: commits 90cdc62a8, 2a1816667, 940ad0518, 2a81cbdf4
