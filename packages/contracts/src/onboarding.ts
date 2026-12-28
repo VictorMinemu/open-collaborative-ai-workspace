@@ -66,6 +66,13 @@ export const ONBOARDING_LIMITS = {
   startRetries: 10,
   /** `ocw_profile_propose` cards a day per agent (D-06). */
   profileProposalsPerDay: 5,
+  /**
+   * After Save (Phase 33 WR-01): the owner's next turns in the interview's conversation still carry the skill, led by a
+   * note that the interview is over, so its "After Save" steps reach the model. At most this many turns...
+   */
+  afterSaveTurns: 4,
+  /** ...and only within this many hours of the save. */
+  afterSaveHours: 24,
 } as const;
 
 // ---------------------------------------------------------------- commands (D-11, D-35)

@@ -31,7 +31,8 @@ import { buildPersonContext } from "./person-context";
  * - `onboardingBlocksFor`: the interview blocks of one owner turn, only in the row's conversation while it runs (D-03,
  *   Pitfall 14), counting the turn; `/perfil` restarts it first (`restartOnCommand`, D-11) and the 40th turn is the
  *   last (D-03).
- * - `completeOnboarding`: the owner saved the profile; the row is `done`.
+ * - `completeOnboarding`: the owner saved the profile; the row is `done`. Its next few owner turns in the same
+ *   conversation still carry the skill, led by an after-save note (Phase 33 WR-01, `afterSaveBlock`).
  *
  * This file imports neither `memory`, `identity` nor `agent-channel` (each of them imports `agent`). Audits and events
  * carry ids only, never the skill, the person's context or a message.
@@ -427,7 +428,7 @@ export async function restartOnCommand(
  * that is exactly `/perfil` or `/profile` restarts the interview in this conversation first (`restartOnCommand`), so
  * this same turn carries the blocks with the current profile (D-11, D-43). A running row that already had
  * `ONBOARDING_LIMITS.maxTurns` interview turns becomes `skipped` here (audit reason `turn_limit`, no notice) and the
- * turn carries none (D-03).
+ * turn carries none (D-03). A `done` row in this conversation goes to `afterSaveBlock` (Phase 33 WR-01).
  */
 export async function onboardingBlocksFor(
   tx: Tx,
@@ -456,7 +457,9 @@ export async function onboardingBlocksFor(
     });
   }
   const row = await lockRow(tx, p.agentId, p.ownerId);
-  if (row?.status !== "running" || row.conversationId !== p.conversationId) return null;
+  if (!row || row.conversationId !== p.conversationId) return null;
+  if (row.status === "done") return afterSaveBlock(tx, p, row);
+  if (row.status !== "running") return null;
   if (row.turns >= ONBOARDING_LIMITS.maxTurns) {
     if (await stopRunning(tx, row.id)) {
       await auditSkipped(tx, p.core, { agentId: p.agentId, ownerUserId: p.ownerId, reason: "turn_limit" });
@@ -481,6 +484,61 @@ export async function onboardingBlocksFor(
 }
 
 /**
+ * The server's line that leads the skill text in the turns right after Save (Phase 33 WR-01): the interview is over and
+ * only the skill's "After Save" steps remain. Model-facing, English, never shown to the person.
+ */
+export const ONBOARDING_AFTER_SAVE_NOTE =
+  "OCW note: the person pressed Save on the profile card, so the interview is over and their profile is saved. " +
+  'Do not ask interview questions or propose a profile again. Follow only the "After Save" section below, from the ' +
+  "step you reached; once those steps are done, simply help them.";
+
+/**
+ * Phase 33 WR-01: the blocks of the owner's turns right after Save. A `done` row in this conversation (the caller
+ * checked both) still carries the skill, led by `ONBOARDING_AFTER_SAVE_NOTE`, and the person's context, for at most
+ * `ONBOARDING_LIMITS.afterSaveTurns` turns within `ONBOARDING_LIMITS.afterSaveHours` of `completed_at`.
+ * `completeOnboarding` resets `turns` to 0, so the same counter bounds the window; the window is counted (and decided
+ * on the database's clock) before anything else is built.
+ */
+async function afterSaveBlock(
+  tx: Tx,
+  p: { agentId: string; ownerId: string; perms: Pick<PermissionService, "decide"> },
+  row: OnboardingRow,
+): Promise<TurnOnboardingBlock | null> {
+  const { afterSaveTurns, afterSaveHours } = ONBOARDING_LIMITS;
+  if (row.turns >= afterSaveTurns || row.completedAt === null) return null;
+  const counted = await tx
+    .update(agentOnboarding)
+    .set({ turns: sql`${agentOnboarding.turns} + 1`, lastTurnAt: sql`now()`, updatedAt: sql`now()` })
+    .where(
+      and(
+        eq(agentOnboarding.id, row.id),
+        eq(agentOnboarding.status, "done"),
+        sql`${agentOnboarding.turns} < ${afterSaveTurns}`,
+        sql`${agentOnboarding.completedAt} > now() - make_interval(hours => ${afterSaveHours}::int)`,
+      ),
+    )
+    .returning({ id: agentOnboarding.id });
+  if (counted.length === 0) return null;
+  const skill = (await systemSkills()).internal("onboarding");
+  if (!skill) return null;
+  const personContext = await buildPersonContext(tx, {
+    userId: p.ownerId,
+    agentId: p.agentId,
+    locale: row.locale,
+    perms: p.perms,
+  });
+  if (!personContext) return null;
+  return {
+    skill: {
+      name: skill.name,
+      version: skill.version,
+      text: `${ONBOARDING_AFTER_SAVE_NOTE}\n\n${skill.text}`,
+    },
+    personContext,
+  };
+}
+
+/**
  * The owner saved the profile (D-07, D-13): the running row of (agent, owner) becomes `done` with `completed_at`, audited
  * `onboarding.completed { agentId }` and announced to the owner. No row, or a row not running: nothing. Runs as the
  * owner (the save route's transaction, or the owner's approved decision).
@@ -494,7 +552,8 @@ export async function completeOnboarding(
   if (row?.status !== "running") return false;
   await tx
     .update(agentOnboarding)
-    .set({ status: "done", completedAt: sql`now()`, updatedAt: sql`now()` })
+    // `turns` restarts at 0: it now counts the after-save turns (WR-01, `afterSaveBlock`).
+    .set({ status: "done", turns: 0, completedAt: sql`now()`, updatedAt: sql`now()` })
     .where(eq(agentOnboarding.id, row.id));
   await core.audit.record(tx, {
     action: "onboarding.completed",

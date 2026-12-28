@@ -2,6 +2,7 @@ import { ONBOARDING_LIMITS } from "@ocw/contracts";
 import { agentOnboarding } from "@ocw/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
+import { completeOnboarding, ONBOARDING_AFTER_SAVE_NOTE } from "./onboarding";
 import { registerOnboardingJobs, runOnboardingSweep } from "./onboarding-routes";
 
 /**
@@ -61,14 +62,63 @@ describe("onboarding blocks (D-03, Pitfall 14)", () => {
     const scout = await s.turnOf(s.sam, s.samDm, s.scoutId);
     expect(scout.turn.onboarding).toBeUndefined();
 
-    // Once the row is done, Ana's next DM turn carries none.
+    // An interview turn carries the skill as it is, without the after-save note.
+    expect(inDm.turn.onboarding.skill.text.startsWith(ONBOARDING_AFTER_SAVE_NOTE)).toBe(false);
+
+    // Once the row is done and its after-save window has passed, Ana's next DM turn carries none.
     await s.su.query(
-      "update app.agent_onboarding set status = 'done', completed_at = now() where agent_id = $1",
-      [novaId],
+      `update app.agent_onboarding set status = 'done', turns = 0,
+         completed_at = now() - make_interval(hours => $2::int + 1) where agent_id = $1`,
+      [novaId, ONBOARDING_LIMITS.afterSaveHours],
     );
     const after = await s.turnOf(s.sam, novaDm, novaId);
     expect(after.turn.onboarding).toBeUndefined();
-    expect(await turnsCount()).toBe(before + 1);
+    expect(await turnsCount()).toBe(0);
+  });
+
+  it("after Save, the owner's next DM turns still carry the skill's After Save steps, for a bounded number of turns (WR-01)", async () => {
+    await s.su.query(
+      "update app.agent_onboarding set status = 'running', turns = 7, completed_at = null, conversation_id = $2 where agent_id = $1",
+      [novaId, novaDm],
+    );
+    // The save path: the owner's profile save completes the interview.
+    const completed = await core().db.withTenant({ organizationId: s.orgA, userId: s.samId }, (tx) =>
+      completeOnboarding(tx, core(), { agentId: novaId, ownerUserId: s.samId }),
+    );
+    expect(completed).toBe(true);
+    expect(await turnsCount()).toBe(0);
+
+    // The first owner turn after Save carries the skill, led by the after-save note, and the person's context.
+    const first = await s.turnOf(s.sam, novaDm, novaId);
+    const block = first.turn.onboarding;
+    expect(block?.skill?.name).toBe("onboarding");
+    expect((block.skill.text as string).startsWith(ONBOARDING_AFTER_SAVE_NOTE)).toBe(true);
+    expect(block.skill.text).toContain("## After Save");
+    expect(block.personContext.agentName).toBe("Nova");
+    expect(await turnsCount()).toBe(1);
+
+    // An agent chat Ana opens after Save carries none (the window is the interview's conversation only).
+    const created = await ok(
+      s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "another topic" }) as Promise<Res>,
+    );
+    const [chatEvent] = await q(
+      "select payload from app.stream_events where stream_id = $1 and type = 'agent.mention.v1' and payload->'message'->>'id' = $2",
+      [`cell:${s.orgA}`, created.message.id],
+    );
+    expect(chatEvent!.payload.turn.onboarding).toBeUndefined();
+    expect(await turnsCount()).toBe(1);
+
+    // The rest of the window still carries it; the turn after the window carries none, and the row stays done.
+    for (let i = 2; i <= ONBOARDING_LIMITS.afterSaveTurns; i++) {
+      const t = await s.turnOf(s.sam, novaDm, novaId);
+      expect(String(t.turn.onboarding?.skill?.text).startsWith(ONBOARDING_AFTER_SAVE_NOTE)).toBe(true);
+    }
+    expect(await turnsCount()).toBe(ONBOARDING_LIMITS.afterSaveTurns);
+    const later = await s.turnOf(s.sam, novaDm, novaId);
+    expect(later.turn.onboarding).toBeUndefined();
+    expect(await turnsCount()).toBe(ONBOARDING_LIMITS.afterSaveTurns);
+    const [row] = await q("select status from app.agent_onboarding where agent_id = $1", [novaId]);
+    expect(row!.status).toBe("done");
   });
 
   it("owner-only row: Ana reads it; Mia, Sam (admin), Leo (organization B) and a user-less session read nothing", async () => {
@@ -205,8 +255,9 @@ describe("/perfil restarts the interview where it is typed, and the interview st
   });
 
   it("'/perfil now' and a team bot's '/perfil' are normal messages", async () => {
+    // Done, and past the after-save window (WR-01), so only the command could bring the blocks back.
     await s.su.query(
-      "update app.agent_onboarding set status = 'done', completed_at = now() where agent_id = $1",
+      "update app.agent_onboarding set status = 'done', completed_at = now() - interval '2 days' where agent_id = $1",
       [novaId],
     );
     const before = await rowOf(novaId);

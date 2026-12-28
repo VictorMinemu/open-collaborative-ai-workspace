@@ -423,12 +423,17 @@ test.describe("the interview", () => {
       });
       expect(again.status()).toBe(409);
 
-      // ---- (c2) The next turn carries PROFILE.md first (role profile) and no interview; first tasks are proposals
+      // ---- (c2) The next turn carries PROFILE.md first (role profile) and only the skill's After Save steps (WR-01:
+      // the skill, led by the server's after-save note, for a few turns after Save); first tasks are proposals
       held.add(nova.id);
       const NEXT = "What can you take off my plate this week?";
       await postAs(ana, nova.dmId, NEXT);
       const next = await turnFor(cell, nova.dmId, NEXT);
-      expect(next.turn?.onboarding).toBeUndefined();
+      expect(next.turn?.onboarding?.skill.name).toBe("onboarding");
+      expect(next.turn?.onboarding?.skill.text).toMatch(
+        /^OCW note: the person pressed Save on the profile card/u,
+      );
+      expect(next.turn?.onboarding?.skill.text).toContain("## After Save");
       expect(next.turn?.memoryFiles?.[0]?.path).toBe(PROFILE_FILE_NAME);
       expect(next.turn?.memoryFiles?.[0]?.role).toBe("profile");
       expect(next.turn?.tools ?? []).toEqual(

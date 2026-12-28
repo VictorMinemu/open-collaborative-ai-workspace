@@ -1514,7 +1514,8 @@ export async function turnPolicy(
     /**
      * Phase 07.26 (D-03): the onboarding interview's blocks (the internal `onboarding` skill and the person's context),
      * computed by the caller (`onboardingBlocksFor`): only on the owner's turns of their personal agent in the interview's
-     * conversation while it runs. Absent or null = no `turn.onboarding`.
+     * conversation while it runs, and in its short after-save window (Phase 33 WR-01). Absent or null = no
+     * `turn.onboarding`.
      */
     onboarding?: TurnOnboardingBlock | null;
     /**

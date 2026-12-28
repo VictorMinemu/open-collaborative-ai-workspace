@@ -108,7 +108,7 @@ describe("onboarding state and actions (D-01, D-02, D-60)", () => {
     ).toBe(false);
   });
 
-  it("ONBOARDING_LIMITS: 14 questions, 60 turns, 14 idle days, 5 profile proposals a day", () => {
+  it("ONBOARDING_LIMITS: 14 questions, 60 turns, 14 idle days, 5 profile proposals a day, 4 after-save turns in 24 h", () => {
     expect(ONBOARDING_LIMITS).toEqual({
       maxQuestions: 14,
       maxTurns: 60,
@@ -116,6 +116,8 @@ describe("onboarding state and actions (D-01, D-02, D-60)", () => {
       startDelaySeconds: 5,
       startRetries: 10,
       profileProposalsPerDay: 5,
+      afterSaveTurns: 4,
+      afterSaveHours: 24,
     });
     expect(ONBOARDING_TRIGGERS).toEqual(["created", "offer", "command"]);
   });
