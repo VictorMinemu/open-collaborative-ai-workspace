@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   dms: [] as unknown[],
   bots: "on" as "on" | "off" | "loading",
+  closed: [] as string[],
 }));
 
 vi.mock("next/link", () => ({
@@ -29,6 +30,14 @@ vi.mock("@/lib/chat-queries", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chat-queries")>()),
   useDms: () => ({ isPending: false, isSuccess: true, isError: false, data: { dms: state.dms } }),
   useReadHold: () => null,
+}));
+vi.mock("@/lib/sidebar-state", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/sidebar-state")>()),
+  useSidebarSections: () => ({
+    ready: true,
+    isOpen: (key: string) => !state.closed.includes(key),
+    toggle: () => {},
+  }),
 }));
 vi.mock("@/components/shell/module-gate", () => ({ useModule: () => state.bots }));
 // The create row renders only when the resolver grants it; pinned visible here so its absence is the sidebar's doing.
@@ -92,12 +101,12 @@ const group = dm({
 });
 
 // A team bot's row reads the viewer's inbox (07.24 D-04), so the section renders inside a query client (empty inbox).
-const render = () =>
+const render = (grouped?: ReadonlySet<string>, activeId: string | null = null) =>
   renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client: new QueryClient() },
-      createElement(DirectMessagesSection, { activeId: null, onNew: () => {} }),
+      createElement(DirectMessagesSection, { activeId, onNew: () => {}, ...(grouped ? { grouped } : {}) }),
     ),
   );
 const dmLinks = (html: string) => [...html.matchAll(/href="\/chat\/dm\/([^"]+)"/g)].map((m) => m[1]);
@@ -105,6 +114,7 @@ const dmLinks = (html: string) => [...html.matchAll(/href="\/chat\/dm\/([^"]+)"/
 beforeEach(() => {
   state.dms = [personal, teamBot, person, group];
   state.bots = "on";
+  state.closed = [];
 });
 
 describe("Chat sidebar › Direct messages (07.23, D-01)", () => {
@@ -122,5 +132,18 @@ describe("Chat sidebar › Direct messages (07.23, D-01)", () => {
   it("keeps hiding every bot DM once Bots is off for the member", () => {
     state.bots = "off";
     expect(dmLinks(render())).toEqual([person.id, group.id]);
+  });
+
+  it("leaves out a chat that is in one of the person's groups (ADR-0159)", () => {
+    expect(dmLinks(render(new Set([person.id])))).toEqual([teamBot.id, group.id]);
+  });
+
+  it("closed, keeps the open chat and the unread ones and counts the rest", () => {
+    state.closed = ["chat:dms"];
+    state.dms = [teamBot, { ...person, unreadCount: 2, latestMessageSeq: 2, lastSeq: 2 }, group];
+    const html = render(undefined, group.id);
+    expect(dmLinks(html)).toEqual([person.id, group.id]);
+    expect(html).toContain('<span class="sr-only">, 1 hidden</span>');
+    expect(html).not.toContain('data-testid="new-dm-row"');
   });
 });

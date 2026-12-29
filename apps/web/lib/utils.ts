@@ -55,3 +55,10 @@ export function shortAge(iso: string, now: number = Date.now()): string {
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
 }
+
+/** `items` in runs of at most `size`, in order. */
+export function inChunks<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}

@@ -12,6 +12,7 @@ import {
   typeFirstPrompt,
 } from "../support/new-session";
 import { inDetails, openPhonePanel } from "../support/session-controls";
+import { unfoldWorkZone } from "../support/sidebar";
 import { grantPromptAction, grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { opensOnAskFirst, restoreStartMode } from "../support/work-zone-preferences";
@@ -254,6 +255,7 @@ test("Work Zone: pair a device, run a session, approve, review changes", async (
     if (mobile) {
       await page.goto(sessionUrl);
       await page.getByTestId("mobile-nav-trigger").click();
+      await unfoldWorkZone(page);
       await expect(page.getByTestId("session-row").first()).toBeVisible();
       await shot(page, `workzone-session-list-${tag}`);
     } else {

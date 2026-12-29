@@ -13020,3 +13020,23 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
 END
 $lost_turns$;
+
+-- A person's sidebar (ADR-0159): what they keep open and their groups of chats are theirs alone, by the RESTRICTIVE
+-- shape of the Work Zone preference on each row's own `user_id`: an admin, another member and a session without a user
+-- read 0 rows and cannot write one. FK cascades (a deleted organization, agent, conversation or group) are not subject
+-- to it. TRUNCATE ignores RLS: the app role never truncates them. Guarded: some upgrade tests install this file on an
+-- earlier schema.
+DO $sidebar$
+DECLARE t text;
+BEGIN
+  IF to_regclass('app.sidebar_sections') IS NULL THEN RETURN; END IF;
+  FOREACH t IN ARRAY ARRAY['sidebar_sections', 'sidebar_groups', 'sidebar_group_items'] LOOP
+    EXECUTE format('REVOKE TRUNCATE ON app.%I FROM ocw_app', t);
+    EXECUTE format('DROP POLICY IF EXISTS personal_owner_only ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY personal_owner_only ON app.%I AS RESTRICTIVE FOR ALL
+         USING (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)
+         WITH CHECK (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)', t);
+  END LOOP;
+END
+$sidebar$;

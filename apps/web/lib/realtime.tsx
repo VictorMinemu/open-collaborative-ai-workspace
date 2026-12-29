@@ -36,6 +36,7 @@ import { useRuntimeConfig } from "./config";
 import { signedInMe, useMe } from "./queries";
 import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
 import { purgeSharedViews } from "./shared-visibility";
+import { applySidebarUpdated } from "./sidebar-state";
 
 const RealtimeContext = createContext<RealtimeClient | null>(null);
 
@@ -242,6 +243,7 @@ const BOOTSTRAP_KEYS = {
   proposal: (proposalId: string) => ["connector-proposal", proposalId],
   proposals: ["connector-proposals"],
   myProposals: ["my-connector-proposals"],
+  sidebar: ["sidebar"],
 } as const;
 
 /** The notices that change the admin's Proposals tab (a new proposal) or the proposer's own list (a decision). */
@@ -332,6 +334,10 @@ export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
       if (id && viewer) refreshAfterReplay(qc, helperDecisionFilter(viewer, id));
       return;
     }
+    // ADR-0159: the person's sections or groups changed on one of their devices.
+    case EventTypes.sidebarUpdated:
+      applySidebarUpdated(qc);
+      return;
     case EventTypes.onboardingUpdated: {
       const agentId = idField(frame.data, "agentId");
       if (agentId) invalidate(BOOTSTRAP_KEYS.onboarding(agentId));
@@ -379,6 +385,7 @@ export function onBootstrapResync(qc: QueryClient): void {
     ["connector-proposal"],
     BOOTSTRAP_KEYS.proposals,
     BOOTSTRAP_KEYS.myProposals,
+    BOOTSTRAP_KEYS.sidebar,
   ]) {
     void qc.invalidateQueries({ queryKey });
   }
