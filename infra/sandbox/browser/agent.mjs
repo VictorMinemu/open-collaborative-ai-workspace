@@ -1278,8 +1278,9 @@ async function onDownload(ctx, download) {
     await download.cancel().catch(() => {});
     return;
   }
-  // A download answers its navigation request without committing a document.
-  ctx.pendingNav.clear();
+  // A download answers its navigation request without committing a document. Another one may still be on its way.
+  for (const req of ctx.pendingNav)
+    if (ctx.linkedHosts.length === 0 || req.url() === download.url()) ctx.pendingNav.delete(req);
   ctx.pendingDownloads += 1;
   try {
     const token = randomBytes(24).toString("base64url");
