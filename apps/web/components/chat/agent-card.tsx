@@ -127,6 +127,7 @@ import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
+import { AllowedByMessage, ChatReceipt } from "./chat-receipt";
 import {
   ConnectCard,
   connectKindLabelOf,
@@ -2491,7 +2492,7 @@ function OrdinaryAgentCard({
   const notices = platform && !linkedKind && !signIn && !question && !own ? (card.notices ?? []) : [];
   const agent = author ? { id: author.id, name: author.name } : null;
 
-  return (
+  const article = (
     <article
       data-testid="agent-card"
       data-kind={card.kind}
@@ -2658,6 +2659,11 @@ function OrdinaryAgentCard({
           <ChangePreview text={summary} />
         ) : null}
         {linkedKind || own ? null : link?.warnings.map((w) => <WarningLine key={w} text={w} />)}
+        {link?.consent?.scope === "answer" ? (
+          <p className="text-[13px] text-muted-foreground leading-5">
+            <AllowedByMessage href={reportLinkFor?.(link.consent.messageId)} />
+          </p>
+        ) : null}
       </div>
       {signIn ? (
         <SignInCardBody
@@ -2805,6 +2811,21 @@ function OrdinaryAgentCard({
         </div>
       ) : null}
     </article>
+  );
+  // ADR-0150: a message of the person allowed it, so there was never a question to show.
+  const consent = link?.consent;
+  const result = AgentCardRoute.safeParse(link?.resultRoute).data;
+  return link && consent && consent.scope !== "answer" && ["approved", "applied"].includes(link.status) ? (
+    <ChatReceipt
+      title={mail?.action ?? automation?.title ?? card.title}
+      running={link.status === "approved"}
+      messageHref={reportLinkFor?.(consent.messageId)}
+      openHref={result}
+    >
+      {article}
+    </ChatReceipt>
+  ) : (
+    article
   );
 }
 

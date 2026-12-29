@@ -566,6 +566,43 @@ it("names a connector account only for its requester in an exact card, never in 
   );
 });
 
+describe("ADR-0150: what the person's own message allowed", () => {
+  const messageId = "01a11635-d6e7-7c87-9f17-b6b1dc048977";
+  const decided = (over: Partial<AgentCardApprovalLink>) =>
+    render(
+      toolCard(
+        { status: "succeeded", actions: [], viewerCan: [] },
+        { status: "applied", consent: { messageId, scope: "once" }, ...over },
+      ),
+      "Done",
+      { me: ME, reportLinkFor: (id) => `/agents/ledger?m=${id}` },
+    );
+
+  it("is one quiet line that links the message and the result, never a question", () => {
+    const html = decided({ resultRoute: "/work-zone" });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Run write_note on Acme CRM");
+    expect(hrefs(html)).toEqual([`/agents/ledger?m=${messageId}`, "/work-zone"]);
+    expect(html).toContain("Allowed by your message");
+    expect(buttons(html)).toEqual(["Details"]);
+    expect(html).not.toContain('data-testid="agent-card"');
+  });
+
+  it("covers a wider permission and a call that is still running", () => {
+    const html = decided({ status: "approved", consent: { messageId, scope: "ongoing" } });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Running: ");
+  });
+
+  it("never hides a failure, and a yes to a card keeps the card", () => {
+    expect(decided({ status: "failed" })).not.toContain("chat-receipt");
+    const answered = decided({ consent: { messageId, scope: "answer" } });
+    expect(answered).not.toContain('data-testid="chat-receipt"');
+    expect(answered).toContain('data-testid="agent-card"');
+    expect(answered).toContain("Allowed by your message");
+  });
+});
+
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
   it("identifies MCP only from the platform's action fields", () => {
     const logo = 'aria-label="MCP"';
