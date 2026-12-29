@@ -813,12 +813,16 @@ test("a role change clears cached actions before the next operation", async ({ b
       const response = await refusal;
       expect(response.status()).toBe(403);
       expect(Id.safeParse((await response.json()).error?.denialId).success).toBe(true);
-      const notice = peer.getByText(denied, { exact: true });
-      await expect(notice).toHaveCount(1, { timeout });
-      await expect(notice).toBeVisible();
+      // The access change cut the send, so the message waited in this browser, went out again and was refused. It stays
+      // above the composer with the reason, for its author only.
+      const held = peer.getByTestId("held-prompt");
+      await expect(held).toHaveCount(1);
+      await expect(held).toHaveAttribute("data-state", "failed", { timeout });
+      await expect(held).toContainText(draft);
+      await expect(held).toContainText(`Not sent: ${denied}`);
+      await expect(host.getByTestId("held-prompt")).toHaveCount(0);
       await expect(host.getByText(denied, { exact: true })).toHaveCount(0);
       await expect(send(peer)).toBeDisabled();
-      await expect(composer(peer)).toHaveValue(draft);
       expect((await detail(host, id)).prompts.length).toBe(1);
       // A hidden diff refusal also publishes a private notice to a current reader. Isolate the
       // stale submission above so its visible receipt cannot be supplied by a second denial.
@@ -830,11 +834,16 @@ test("a role change clears cached actions before the next operation", async ({ b
       if (peer.viewportSize()!.width < 768) await peer.keyboard.press("Escape");
       else await header(peer, "Changes").press("Enter");
       await expect(patch).toHaveCount(0);
+      // Nothing goes out by itself once the right is back: the author takes the message up again.
+      await expect(held).toHaveAttribute("data-state", "failed");
+      await held.getByRole("button", { name: "Edit message" }).click();
+      await expect(held).toHaveCount(0);
       await expect(send(peer)).toBeEnabled({ timeout });
       await expect(composer(peer)).toHaveValue(draft);
       await expect(peer.getByTestId("prompt-bubble")).toHaveCount(1);
+      const refused = submitted;
       const second = await submit(peer, id, draft);
-      expect(second.authorUserId === member && submitted === 2).toBe(true);
+      expect(second.authorUserId === member && submitted === refused + 1).toBe(true);
       await expect(review).toBeVisible({ timeout });
       await expect(review.getByTestId("approve-once")).toHaveCount(0);
       await approve.press("Enter");
