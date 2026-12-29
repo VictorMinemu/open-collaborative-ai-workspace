@@ -23,6 +23,25 @@ const unavailable = () => new Error("Protocol state unavailable");
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
+// The controller takes 1,024 changes (`MessagingKeyBatch`) and 1 MiB of JSON in one write; half of that leaves room for
+// the JSON around each value.
+const BATCH = { changes: 1024, chars: 512 * 1024 };
+function batches(changes: MessagingKeyBatch["changes"]) {
+  const out: MessagingKeyBatch["changes"][] = [];
+  let size = 0;
+  for (const change of changes) {
+    const chars = change.id.length + (change.value?.length ?? 0);
+    const part = out.at(-1);
+    if (!part || part.length >= BATCH.changes || size + chars > BATCH.chars) {
+      out.push([change]);
+      size = chars;
+    } else {
+      part.push(change);
+      size += chars;
+    }
+  }
+  return out;
+}
 export async function createAuthState(
   provider: Candidate,
   rpc: StateRpc,
@@ -109,8 +128,9 @@ export async function createAuthState(
           failed = true;
           return Promise.reject(unavailable());
         }
+        // A member's first history brings two keys per contact in one call: more than one batch takes.
         return serial(async () => {
-          if (changes.length) await commit(changes);
+          for (const part of batches(changes)) await commit(part);
         });
       },
     },
