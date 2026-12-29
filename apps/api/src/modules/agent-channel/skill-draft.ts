@@ -1,4 +1,5 @@
 import {
+  AgentChannelSkillChange,
   AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
   BUILTIN_TOOLS,
@@ -7,7 +8,7 @@ import {
   SKILL_SENTENCES,
   type SkillRefusalCode,
 } from "@ocw/contracts";
-import { agentTurns, skills as skillsTable, type Tx } from "@ocw/db";
+import { agents, agentTurns, skills as skillsTable, type Tx } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
@@ -18,6 +19,10 @@ import {
   isBinaryDraftText,
   isCatalogSkill,
   isSkillMaintainer,
+  ownSkillNamed,
+  type PreparedSkillDraft,
+  planSkillChange,
+  planSkillRewrite,
   prepareSkillDraft,
   replayedSkillDraft,
   type SkillsModule,
@@ -26,6 +31,7 @@ import {
 } from "../skills";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
+import { conversationAudience } from "./memory-files";
 
 /**
  * Phase 07.27 (D-11, D-12, D-14, D-28, D-35; SKL-02): `POST /agent-channel/v1/skills/draft` (`ocw_skill_draft`). Any
@@ -110,6 +116,84 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
     return refusal(p.code);
   }
 
+  /**
+   * What the call asks for, as a draft: a change or an undo of a skill it names (ADR-0160), a whole draft over an own
+   * skill, or a new one.
+   */
+  async function planOf(
+    tx: Tx,
+    p: { turn: AgentTurnRow; body: unknown; reserved: ReadonlySet<string> },
+  ): Promise<
+    { draft: PreparedSkillDraft; skillId: string | null; copy: boolean } | { refused: SkillRefusalCode }
+  > {
+    const { turn } = p;
+    const ctx = deps.skills.ctx;
+    const change = AgentChannelSkillChange.safeParse(p.body);
+    if (change.success) {
+      const input = change.data;
+      if ("changes" in input && input.changes.some((c) => isBinaryDraftText(c.text)))
+        return { refused: "skill_invalid" };
+      const [agent] = await tx
+        .select({ scope: agents.scope, ownerUserId: agents.ownerUserId })
+        .from(agents)
+        .where(eq(agents.id, turn.agentId));
+      return planSkillChange(
+        tx,
+        ctx,
+        {
+          agentId: turn.agentId,
+          personalOwnerId: agent?.scope === "personal" ? agent.ownerUserId : null,
+          askerUserId: turn.userId,
+          audience: await conversationAudience(tx, { conversationId: turn.conversationId }),
+        },
+        input,
+      );
+    }
+    const parsed = AgentChannelSkillDraft.safeParse(p.body);
+    if (!parsed.success) return { refused: "skill_invalid" };
+    const body = parsed.data;
+    // D-11: a model sends text only; a NUL character or a program's header is a binary.
+    if (isBinaryDraftText(body.body) || (body.files ?? []).some((f) => isBinaryDraftText(f.text))) {
+      return { refused: "skill_invalid" };
+    }
+    if (p.reserved.has(body.name)) return { refused: "skill_name_reserved" };
+
+    // An update (D-12, D-14): a personal skill of the human's own that they maintain, under its own name, with what
+    // changed (every version after the first has a changelog). Any other id (a team skill, someone else's, an
+    // unknown one) is the same refusal, so no answer tells the model whether an id exists.
+    if (body.skillId) {
+      const [skill] = await tx
+        .select({
+          name: skillsTable.name,
+          scope: skillsTable.scope,
+          ownerUserId: skillsTable.ownerUserId,
+          catalogKey: skillsTable.catalogKey,
+        })
+        .from(skillsTable)
+        .where(eq(skillsTable.id, body.skillId))
+        .limit(1);
+      // 07.45 (D-14): a catalog skill every member reads, so naming it tells the model nothing new.
+      if (skill && isCatalogSkill(skill)) return { refused: "skill_catalog_read_only" };
+      const maintains =
+        skill?.scope === "personal" &&
+        skill.ownerUserId === turn.userId &&
+        (await isSkillMaintainer(tx, deps.skills.ctx.perms, {
+          skillId: body.skillId,
+          userId: turn.userId,
+        }));
+      if (!skill || !maintains) return { refused: "skill_not_maintainer" };
+      if (skill.name !== body.name || body.changelog === undefined) {
+        return { refused: "skill_invalid" };
+      }
+    }
+
+    // ADR-0160: the same name with what changed is an update of the person's own skill. The model knows no ids.
+    const ownId = body.skillId ?? (body.changelog ? await ownSkillNamed(tx, turn.userId, body.name) : null);
+    if (ownId && !body.files) return planSkillRewrite(tx, ctx, ownId, body);
+    const draft = await prepareSkillDraft(body);
+    return draft ? { draft, skillId: ownId, copy: false } : { refused: "skill_invalid" };
+  }
+
   scope.post(
     "/skills/draft",
     {
@@ -167,62 +251,23 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
           if (!turn.tools.includes(TOOL))
             return refuse(tx, { ...base, code: "skill_draft_unavailable", reason: "not_in_turn" });
 
-          const parsed = AgentChannelSkillDraft.safeParse(req.body);
-          if (!parsed.success) return refuse(tx, { ...base, code: "skill_invalid" });
-          const body = parsed.data;
-          // D-11: a model sends text only; a NUL character or a program's header is a binary.
-          if (isBinaryDraftText(body.body) || (body.files ?? []).some((f) => isBinaryDraftText(f.text))) {
-            return refuse(tx, { ...base, code: "skill_invalid" });
-          }
-          if (reserved.has(body.name)) return refuse(tx, { ...base, code: "skill_name_reserved" });
-
-          // An update (D-12, D-14): a personal skill of the human's own that they maintain, under its own name, with what
-          // changed (every version after the first has a changelog). Any other id (a team skill, someone else's, an
-          // unknown one) is the same refusal, so no answer tells the model whether an id exists.
-          if (body.skillId) {
-            const [skill] = await tx
-              .select({
-                name: skillsTable.name,
-                scope: skillsTable.scope,
-                ownerUserId: skillsTable.ownerUserId,
-                catalogKey: skillsTable.catalogKey,
-              })
-              .from(skillsTable)
-              .where(eq(skillsTable.id, body.skillId))
-              .limit(1);
-            // 07.45 (D-14): a catalog skill every member reads, so naming it tells the model nothing new.
-            if (skill && isCatalogSkill(skill))
-              return refuse(tx, { ...base, code: "skill_catalog_read_only" });
-            const maintains =
-              skill?.scope === "personal" &&
-              skill.ownerUserId === turn.userId &&
-              (await isSkillMaintainer(tx, deps.skills.ctx.perms, {
-                skillId: body.skillId,
-                userId: turn.userId,
-              }));
-            if (!skill || !maintains) return refuse(tx, { ...base, code: "skill_not_maintainer" });
-            if (skill.name !== body.name || body.changelog === undefined) {
-              return refuse(tx, { ...base, code: "skill_invalid" });
-            }
-          }
-
-          const draft = await prepareSkillDraft(body);
-          if (!draft) return refuse(tx, { ...base, code: "skill_invalid" });
-
+          const planned = await planOf(tx, { turn, body: req.body, reserved });
+          if ("refused" in planned) return refuse(tx, { ...base, code: planned.refused });
+          const { draft, skillId, copy } = planned;
           // OCW-008: the identical call again (a cell that lost the answer) gets the same draft and card back. Not a
           // second action: nothing is claimed, staged or audited again.
           const replay = await replayedSkillDraft(tx, {
             eventId: turn.eventId,
             askerUserId: turn.userId,
             draft,
-            skillId: body.skillId ?? null,
+            skillId,
           });
           if (replay) {
             req.log.info(
               { agentId: turn.agentId, eventId: turn.eventId, draftId: replay.draftId },
               "skill draft replayed",
             );
-            return { ok: true, ...replay };
+            return { ok: true, ...replay, ...(copy ? { copy } : {}) };
           }
 
           // D-11, D-35: one per turn, ten per person a day, counted under the human's lock (held to commit).
@@ -258,14 +303,14 @@ export function registerSkillDraftRoutes(scope: App, core: Core, deps: { skills:
             conversationId: turn.conversationId,
             inReplyToMessageId: turn.messageId,
             tainted,
-            skillId: body.skillId ?? null,
+            skillId,
             draft,
           });
           req.log.info(
             { agentId: turn.agentId, eventId: turn.eventId, draftId: staged.draftId, state: staged.state },
             "skill drafted",
           );
-          return { ok: true, ...staged };
+          return { ok: true, ...staged, ...(copy ? { copy } : {}) };
         },
       );
       if (out === UNKNOWN) throw notFound(UNKNOWN_TURN, "unknown_turn");

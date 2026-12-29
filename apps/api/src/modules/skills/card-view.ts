@@ -10,11 +10,12 @@ import {
   type Tx,
 } from "@ocw/db";
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
+import { draftUndoState } from "./changes";
 import {
   blockingOf,
+  currentVersionOf,
   draftCurrentAndNext,
   findingsOf,
-  latestVersionOf,
   liveBlockOf,
   payloadOf,
   SKILL_SAVE_KIND,
@@ -33,7 +34,7 @@ import type { SkillsCtx } from "./index";
  *
  * The six states (UI-SPEC § 7; 07.27-25, CD-3): `saved`, `discarded` and `expired` come from the closed row; an open
  * draft reads `expired` once the draft or its request ran out of time (the approval service refuses that Save itself,
- * `approval_expired`), `stale` when it is an update whose skill's latest version is no longer its base (or its Save
+ * `approval_expired`), `stale` when it is an update whose skill's version in use is no longer its base (or its Save
  * failed `skill_draft_stale`), `blocked` when something stops its Save (a blocking finding, a failed Save's cap or name,
  * or a name or cap reached since), else `pending`. Only a `pending` view may be decided, and only by its asker.
  */
@@ -139,7 +140,7 @@ async function draftView(
     open &&
     d.skillId !== null &&
     (request.resultCode === "skill_draft_stale" ||
-      (waiting && (await latestVersionOf(tx, d.skillId)) !== d.baseVersionId));
+      (waiting && (await currentVersionOf(tx, d.skillId)) !== d.baseVersionId));
 
   const state: SkillDraftCardView["state"] =
     d.state === "saved" || d.state === "discarded" || d.state === "expired"
@@ -169,6 +170,7 @@ async function draftView(
     : [];
 
   const source = await sourceOf(tx, d);
+  const { undone, undo } = await draftUndoState(tx, d);
 
   const parsed = SkillDraftCardView.safeParse({
     draftId: d.id,
@@ -209,6 +211,8 @@ async function draftView(
         }
       : {}),
     ...(source ? { source } : {}),
+    ...(payload.keep ? { partial: true, ...(d.skillId ? {} : { copy: true }) } : {}),
+    ...(state === "saved" ? { undone, mayUndo: undo !== null } : {}),
   });
   return parsed.success ? parsed.data : null;
 }
