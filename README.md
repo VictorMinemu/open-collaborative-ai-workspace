@@ -1,4 +1,4 @@
-# Open Collaborative AI Workspace
+# Tandem
 
 **The open-source, self-hosted workspace where people and AI agents work together.**
 
@@ -9,6 +9,9 @@
 Most companies use AI one person at a time: everyone has their own ChatGPT, Claude, Codex, prompts and tools, and
 none of it is shared, governed or audited. This project turns that into shared company infrastructure, and the
 coding agents keep running on people's own machines.
+
+Tandem was called Open Collaborative AI Workspace (OCW). The repository, packages, commands (`pnpm ocw`, `ocw-runtime`) and
+downloads (`OCW-<version>-…`) keep that name.
 
 ![A Work Zone session: Claude Code running on a teammate's machine, driven from the browser](docs/images/work-zone-session.png)
 
@@ -155,7 +158,7 @@ The Work Zone runs Claude Code or Codex on a machine you choose, under your own 
 
 - **A teammate's computer**, with the desktop app from the [latest release](../../releases/latest). The builds are
   not signed yet, so the first launch needs one extra step:
-  - **Mac** (Apple silicon): open `OCW-<version>-macos-arm64.dmg` and drag OCW to Applications. Open it once, then
+  - **Mac** (Apple silicon): open `OCW-<version>-macos-arm64.dmg` and drag Tandem to Applications. Open it once, then
     go to **System Settings › Privacy & Security** and choose **Open Anyway** (or run
     `xattr -dr com.apple.quarantine /Applications/OCW.app`).
   - **Windows** (x64): run `OCW-<version>-windows-x64-setup.exe`. If SmartScreen stops it, choose **More info ›
@@ -168,15 +171,15 @@ The Work Zone runs Claude Code or Codex on a machine you choose, under your own 
 
   **Updates.** From v0.5.2 the app updates itself, its runtime included (ADR-0046). Install v0.5.2 or later
   by hand once; later releases arrive by themselves.
-  - **Windows** and the **AppImage** update themselves. Name the AppImage `OCW.AppImage` so it is replaced in place
+  - **Windows** and the **AppImage** update themselves. Name the AppImage `Tandem.AppImage` so it is replaced in place
     and your shortcuts keep working.
-  - **A Mac** updates itself when OCW runs from Applications. Run from the disk image or from a folder it cannot write
+  - **A Mac** updates itself when Tandem runs from Applications. Run from the disk image or from a folder it cannot write
     (a standard user's `/Applications`), it shows **Update available** with the download link, and offers
-    **Move OCW to Applications** where it can.
+    **Move Tandem to Applications** where it can.
   - **The `.deb`** shows **Update available** with the link: download the new `.deb`, or switch to the AppImage, which
     updates itself.
   - **When:** the runtime updates level (**Settings › Work Zone policy › Runtime updates**, lowered per device in the
-    app's Runtime menu) decides. *Automatic* downloads in the background and installs when you quit OCW or have been
+    app's Runtime menu) decides. *Automatic* downloads in the background and installs when you quit Tandem or have been
     away for 30 minutes, *Notify only* downloads and waits for **Restart to update**, *Off* checks only when you
     choose **Check for updates…** in the tray. A restart always waits until no Work Zone turn runs on the computer.
 - **A shared Linux or macOS server** with no desktop app:
