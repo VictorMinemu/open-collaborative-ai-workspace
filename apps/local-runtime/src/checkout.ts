@@ -696,26 +696,34 @@ export async function reserveCheckout(cwd: string): Promise<CheckoutBinding> {
   }
 }
 
+/** ADR-0173: a session that can only read. It holds no writer lease, and nothing can be written through its binding. */
+export async function readerCheckout(cwd: string): Promise<CheckoutBinding> {
+  return shareCheckout(cwd, await locate(cwd), true);
+}
+
 /** ADR-0111: a folder without Git admits any number of sessions at once, as before 0.7. No native
  * claim is taken, so sessions in it never refuse each other. It still refuses a live Git writer it
  * overlaps, and a Git writer refuses it. Setting up Git in place keeps the same physical folder. */
-async function shareCheckout(cwd: string, tree: Tree): Promise<CheckoutBinding> {
-  for (const { tree: active } of owners.values()) {
-    if (
-      active.root === tree.root ||
-      active.cwd === tree.cwd ||
-      tree.parents.has(active.root) ||
-      active.parents.has(tree.root)
-    )
-      throw await contention(cwd, tree);
-  }
+async function shareCheckout(cwd: string, tree: Tree, reader = false): Promise<CheckoutBinding> {
+  // A reader is no party to who writes: it neither waits for a session nor makes one wait.
+  const holders = reader ? new Map<symbol, Tree>() : sharing;
+  if (!reader)
+    for (const { tree: active } of owners.values()) {
+      if (
+        active.root === tree.root ||
+        active.cwd === tree.cwd ||
+        tree.parents.has(active.root) ||
+        active.parents.has(tree.root)
+      )
+        throw await contention(cwd, tree);
+    }
   const key = Symbol();
-  sharing.set(key, tree);
+  holders.set(key, tree);
   let retired = false;
   let writes = 0;
   let owner: CheckoutOwner | undefined;
   const assertOwned = () => {
-    if (retired || sharing.get(key) !== tree || (owner && !owner.current())) throw unavailable();
+    if (retired || holders.get(key) !== tree || (owner && !owner.current())) throw unavailable();
   };
   const assertCurrent = async () => {
     assertOwned();
@@ -731,13 +739,14 @@ async function shareCheckout(cwd: string, tree: Tree): Promise<CheckoutBinding> 
   };
   const release = async () => {
     retired = true;
-    if (!writes) sharing.delete(key);
+    if (!writes) holders.delete(key);
   };
   return {
     revision: { kind: "non_git" },
-    physical: { root: tree.root, cwd: tree.cwd, git: false },
+    physical: { root: tree.root, cwd: tree.cwd, git: tree.git },
     assertCurrent,
     async withWrite(effect) {
+      if (reader) throw unavailable();
       await assertCurrent();
       writes++;
       try {

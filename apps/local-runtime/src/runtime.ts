@@ -289,6 +289,8 @@ export interface StartSessionOptions {
    * prompt says it again. Claude Code only: Codex always reads its own home.
    */
   personalSetup?: boolean;
+  /** ADR-0173: the session only reads its project. The adapter offers file reading and search, and refuses the rest. */
+  readOnly?: boolean;
 }
 
 /**

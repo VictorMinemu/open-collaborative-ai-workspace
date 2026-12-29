@@ -75,6 +75,7 @@ import {
   DEVICE_PROJECT_FOLDERS_VERSION,
   DEVICE_PROMPT_FILE_REFS_VERSION,
   DEVICE_PROMPT_FILES_VERSION,
+  DEVICE_READ_ONLY_VERSION,
   DEVICE_SESSION_ARTIFACTS_VERSION,
   DEVICE_SESSION_EDITOR_VERSION,
   DEVICE_SESSION_FILES_VERSION,
@@ -167,6 +168,7 @@ import {
   CheckoutBusy,
   checkoutHelperAvailable,
   checkoutWriterSupported,
+  readerCheckout,
   reserveCheckout,
 } from "./checkout.js";
 import { bindCheckout, type CheckoutReport, readCheckout } from "./checkout-binding.js";
@@ -873,6 +875,8 @@ interface ActiveSession {
   worktreeBranch: string | null;
   /** The session mode the server last authorized here (start / configure); per-turn caps only lower it. */
   mode: PermissionMode;
+  /** ADR-0173: it reads its project and is given nothing to act with. */
+  readOnly: boolean;
   /** A late settings report cannot authorize another turn. Only a new, verified mode can clear it. */
   modeFault?: symbol;
   /** The adapter can report its target during configure, before the promise settles. */
@@ -2559,6 +2563,8 @@ export class Daemon {
       skills: DEVICE_SKILLS_VERSION,
       // ADR-0135: this daemon can load the owner's own Claude Code setup in the turns they write.
       personalSetup: DEVICE_PERSONAL_SETUP_VERSION,
+      // ADR-0173: and a session that only reads its project.
+      readOnly: DEVICE_READ_ONLY_VERSION,
       // 07.22 (R1): this daemon creates project folders; whether its managed root is set up (never which one).
       ...(!this.folderService
         ? { projectCreate: this.projectCreateReport, projectFolders: DEVICE_PROJECT_FOLDERS_VERSION }
@@ -4215,7 +4221,19 @@ export class Daemon {
       if (!reference || !inventory || !referenceCurrent()) throw new Error(REFERENCE_UNAVAILABLE);
       await inventory.validatePromptFiles(reference.payload.hostFileRefs, reference.socket, referenceCurrent);
     };
-    const prompt = reference?.payload.prompt ?? PromptPayload.parse(cmd.payload);
+    const sent = reference?.payload.prompt ?? PromptPayload.parse(cmd.payload);
+    const prompt: PromptPayload = s.readOnly
+      ? {
+          ...sent,
+          browser: undefined,
+          sessionTools: undefined,
+          workspaceMcp: undefined,
+          connectors: undefined,
+          personalSetup: undefined,
+        }
+      : sent;
+    if (s.readOnly && (reference || prompt.files?.length))
+      throw new Error("This session can only read its project.");
     const target = prompt.controlTarget;
     const joining = prompt.delivery === "steer" && !prompt.files?.length;
     if (target && (!this.controlTargets || (expected && expected !== s))) throw staleControl;
@@ -4675,6 +4693,17 @@ export class Daemon {
     };
     checkOwner();
     if (payload.worktree && (folder || project.scratch)) throw new Error("checkout_unavailable");
+    // ADR-0173: only Claude Code can read a project without a shell. Everything it could act with is left out below.
+    const readOnly = payload.readOnly === true;
+    if (
+      readOnly &&
+      (folder ||
+        project.scratch ||
+        payload.worktree ||
+        runtime.id !== "claude-code" ||
+        payload.permissionMode !== "plan")
+    )
+      throw new Error("This session can only read, and it was asked for more.");
     if (!folder && !project.scratch) {
       // The folder can be missing for a while: its disk is mounted after this daemon started at boot, when the server
       // resends the live sessions' starts. Waited for, bounded, before the binding proves it is the registered one.
@@ -4698,7 +4727,7 @@ export class Daemon {
       !this.stopping && !this.revoked && registered() && current() && (!capture || offer?.() === true);
     // Folder snapshots have their own generation. Scratch projects use an ephemeral lease.
     const selection =
-      folder || project.scratch
+      folder || project.scratch || readOnly
         ? undefined
         : await bindCheckout(
             {
@@ -4726,7 +4755,9 @@ export class Daemon {
     const worktreeBranch = linked?.branch ?? null;
     const roots = this.rootsFor(cwd, project);
     if (folder) roots.push("/work", "/runner", "/home/worker", "/run/relay", "/skills");
-    const checkout = selection?.lease ?? (folder ? undefined : await reserveCheckout(cwd));
+    const checkout =
+      selection?.lease ??
+      (folder ? undefined : readOnly ? await readerCheckout(cwd) : await reserveCheckout(cwd));
     this.rootsBySession.set(cmd.sessionId, roots);
     const active: ActiveSession = {
       pendingApprovals: new Map(),
@@ -4745,6 +4776,7 @@ export class Daemon {
       cwd,
       worktreeBranch,
       mode: payload.permissionMode,
+      readOnly,
       accountRef: account?.ref ?? null,
       accountKind: account?.kind ?? null,
     };
@@ -4795,14 +4827,15 @@ export class Daemon {
       );
       await checkAdmission();
       // 07.13 (D-10, PD-09): the start's grant decides whether the adapter offers the browser tools from the start.
-      this.browser.onPrompt(cmd.sessionId, null, payload.browser);
+      this.browser.onPrompt(cmd.sessionId, null, readOnly ? undefined : payload.browser);
       // 07.13.1.1 (PD-10): the start's grant decides whether the adapter offers `ocw_session` from the start.
-      this.sessionTools.onPrompt(cmd.sessionId, null, payload.sessionTools);
-      this.workspaceMcp.onPrompt(cmd.sessionId, null, payload.workspaceMcp);
-      this.connectorBridge.onPrompt(cmd.sessionId, null, payload.connectors);
+      this.sessionTools.onPrompt(cmd.sessionId, null, readOnly ? undefined : payload.sessionTools);
+      this.workspaceMcp.onPrompt(cmd.sessionId, null, readOnly ? undefined : payload.workspaceMcp);
+      this.connectorBridge.onPrompt(cmd.sessionId, null, readOnly ? undefined : payload.connectors);
       // 07.27 (D-23, D-34): the session's skills bundle is ready on disk before its runtime starts; a bundle that
       // cannot be loaded leaves the session without skills (`ok: false` below), it never fails the start.
-      const skills = payload.skills ? await this.loadSkills(cmd.sessionId, payload.skills) : null;
+      const skills =
+        payload.skills && !readOnly ? await this.loadSkills(cmd.sessionId, payload.skills) : null;
       if (folder) {
         if (account?.kind !== "proxy" || payload.resumeRuntimeSessionId)
           throw new Error("folder_unavailable");
@@ -4817,13 +4850,13 @@ export class Daemon {
             cwd,
             permissionMode: payload.permissionMode,
             ...(skills ? { skills: skills.delivery } : {}),
-            ...(payload.personalSetup ? { personalSetup: true } : {}),
+            ...(readOnly ? { readOnly: true } : payload.personalSetup ? { personalSetup: true } : {}),
             ...(account ? { account } : {}),
             onAccountSignal: (signal) => {
               if (this.sessions.get(cmd.sessionId) === active && !active.retiring)
                 this.sendAccountSignal(cmd.sessionId, signal);
             },
-            ...(folder
+            ...(folder || readOnly
               ? {}
               : {
                   browser: this.browser.forSession(cmd.sessionId),

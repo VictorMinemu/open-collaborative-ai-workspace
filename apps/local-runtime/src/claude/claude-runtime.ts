@@ -123,6 +123,8 @@ import {
   extractPaths,
   FOLDER_CLAUDE_TOOLS,
   folderToolDenyReason,
+  READ_ONLY_CLAUDE_TOOLS,
+  readOnlyDenyReason,
   secretDenyReason,
   secretDenyRules,
   summarizeToolInput,
@@ -253,6 +255,8 @@ type SessionAccount =
 interface Session {
   checkout?: CheckoutBinding;
   folder?: FolderAdapterGrant;
+  /** ADR-0173: reads its project and nothing else, whatever a later message or setting says. */
+  readOnly: boolean;
   id: string;
   cwd: string;
   /**
@@ -676,8 +680,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (!existsSync(options.cwd) || !statSync(options.cwd).isDirectory()) {
       throw new RuntimeError("project directory not found on this device", "runtime_unavailable");
     }
+    if (options.readOnly && (mode.data !== "plan" || options.folderIsolation))
+      throw new RuntimeError("a read-only session cannot run in this mode", "permission_mode_rejected");
     const servesMcp =
       !options.folderIsolation &&
+      !options.readOnly &&
       (options.workspaceMcp || options.connectors) &&
       servesOurMcp(
         await this.detect().then(
@@ -700,6 +707,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       id: options.sessionId,
       checkout: adapterCheckout(options),
       folder: options.folderIsolation,
+      readOnly: options.readOnly === true,
       cwd: options.cwd,
       account,
       launchedAccountRef: account?.ref ?? null,
@@ -749,7 +757,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       },
       pending: null,
       applying: Promise.resolve(),
-      browser: options.browser ?? null,
+      browser: (!options.readOnly && options.browser) || null,
       browserRegistered: false,
       browserShadowed: false,
       browserChecked: new WeakSet(),
@@ -764,11 +772,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       connectorsShadowed: false,
       connectorAgents: new Map(),
       connectorsUnsubscribe: () => undefined,
-      sessionTools: options.sessionTools ?? null,
+      sessionTools: (!options.readOnly && options.sessionTools) || null,
       sessionRegistered: null,
       sessionShadowed: false,
       sessionUnsubscribe: () => undefined,
-      skills: options.skills ?? null,
+      skills: (!options.readOnly && options.skills) || null,
       launchedSkills: null,
       skillsWaiters: [],
       personalSetup: options.personalSetup === true,
@@ -869,9 +877,11 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       extraArgs: { "replay-user-messages": null },
       // Project settings + CLAUDE.md. User settings could carry personal allow-rules that would bypass the platform
       // approval gate, so they load only in the device owner's own turns and with those rules off (ADR-0135).
-      settingSources: s.folder ? [] : personal ? ["user", "project"] : ["project"],
+      // ADR-0173: a read-only session loads no settings at all, since a project's hooks are commands.
+      settingSources: s.folder || s.readOnly ? [] : personal ? ["user", "project"] : ["project"],
       ...(personal ? { managedSettings: personalSetupLock(s.cwd, credential.env) } : {}),
       ...(s.folder ? { tools: [...FOLDER_CLAUDE_TOOLS], strictMcpConfig: true, mcpServers: {} } : {}),
+      ...(s.readOnly ? { tools: [...READ_ONLY_CLAUDE_TOOLS], strictMcpConfig: true, mcpServers: {} } : {}),
       settings: {
         permissions: bypass
           ? { deny: secretDenyRules() }
@@ -1014,6 +1024,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       s.personalSetup &&
       !s.personalRefused &&
       !s.folder &&
+      !s.readOnly &&
       !personalSetupUnsuitable(this.credentialEnv(s.account).env)
     );
   }
@@ -1111,6 +1122,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   async configure(sessionId: string, patch: SessionSettingsPatch): Promise<void> {
     const s = this.get(sessionId);
     if (s.folder) assertWorkerMode(s.folder, patch);
+    if (s.readOnly && patch.permissionMode !== undefined && patch.permissionMode !== "plan")
+      throw new RuntimeError("a read-only session cannot change its mode", "settings_rejected");
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
     if (
       patch.permissionMode !== undefined &&
@@ -1162,7 +1175,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   async setSkills(sessionId: string, skills: SessionSkillsDelivery | null): Promise<void> {
     const s = this.get(sessionId);
     if (s.stopping) throw new RuntimeError("session is stopping", "invalid_state");
-    s.skills = skills && skills.names.length > 0 ? skills : null;
+    s.skills = !s.readOnly && skills && skills.names.length > 0 ? skills : null;
     const inEffect = new Promise<void>((resolve) => s.skillsWaiters.push(resolve));
     if (s.running) return inEffect;
     await this.serially(s, () => this.retireForSkills(s));
@@ -2296,6 +2309,24 @@ export class ClaudeCodeRuntime implements AgentRuntime {
             },
           };
       }
+      if (s.readOnly) {
+        const reason = await readOnlyDenyReason(
+          s.cwd,
+          input.tool_name,
+          (input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {}) as Record<
+            string,
+            unknown
+          >,
+        );
+        if (reason)
+          return {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          };
+      }
       // 07.13 (A-4), 07.13.1.1 (Pitfall 8): consulted in every mode, bypass included, so a foreign `ocw_browser` or
       // `ocw_session` never runs.
       const foreign = isOurToolName(input.tool_name)
@@ -2332,6 +2363,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       if (s.folder) {
         const reason = folderToolDenyReason(s.folder, toolName, input);
         if (reason) return { behavior: "deny", message: reason };
+      }
+      if (s.readOnly) {
+        // Nobody is there to be asked: what the rule above allows runs, and everything else is refused.
+        const reason =
+          (await readOnlyDenyReason(s.cwd, toolName, input)) ??
+          (await secretDenyReason(toolName, input, s.cwd));
+        return reason ? { behavior: "deny", message: reason } : { behavior: "allow", updatedInput: input };
       }
       // 07.13 (PD-07): the browser's own manager decides every call (host approvals, admin rules), because auto and
       // bypass can skip this callback; here the in-process server's tools are only allowed, never asked twice.

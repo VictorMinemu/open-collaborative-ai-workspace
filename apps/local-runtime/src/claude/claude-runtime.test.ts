@@ -4321,3 +4321,90 @@ describe("ClaudeCodeRuntime — the device owner's own setup (ADR-0135)", () => 
     expect(q.methodCalls("setModel")).toEqual(["default"]);
   });
 });
+
+// ADR-0173: an investigation carries other people's words, so what it may do never depends on what they say.
+describe("ClaudeCodeRuntime — a session that only reads (ADR-0173)", () => {
+  const someSkills = { dir: "/tmp/ocw-skills", names: ["a-skill"] };
+  const hookCall = (cwd: string, tool_name: string, tool_input: unknown) =>
+    ({
+      hook_event_name: "PreToolUse",
+      tool_name,
+      tool_input,
+      tool_use_id: "t",
+      session_id: "s",
+      transcript_path: "",
+      cwd,
+    }) as never;
+
+  it("launches with three tools and none of the project's or the owner's settings", async () => {
+    const { start } = setup();
+    const q = await start("plan", {
+      readOnly: true,
+      skills: someSkills,
+      personalSetup: true,
+      sessionTools: {} as never,
+      browser: {} as never,
+      workspaceMcp: {} as never,
+      connectors: {} as never,
+    });
+    expect(q.params.options).toMatchObject({
+      permissionMode: "plan",
+      tools: ["Read", "Glob", "Grep"],
+      settingSources: [],
+      strictMcpConfig: true,
+      mcpServers: {},
+    });
+    expect("plugins" in q.params.options).toBe(false);
+    expect("managedSettings" in q.params.options).toBe(false);
+  });
+
+  it("refuses what is not reading, in the hook and in canUseTool, and asks nobody", async () => {
+    const { start, events, cwd } = setup();
+    writeFileSync(join(cwd, "a.ts"), "");
+    writeFileSync(join(cwd, ".env"), "");
+    const q = await start("plan", { readOnly: true });
+    const hook = q.params.options.hooks?.PreToolUse?.[0]?.hooks[0] as HookCallback;
+    const use = (tool: string, input: Record<string, unknown>) =>
+      q.params.options.canUseTool?.(tool, input, { signal: signal() } as never);
+    for (const [tool, input] of [
+      ["Bash", { command: "ls" }],
+      ["Write", { file_path: "a.ts", content: "x" }],
+      ["WebFetch", { url: "https://example.test" }],
+      ["mcp__docs__read", {}],
+      ["Read", { file_path: "../a.ts" }],
+      ["Read", { file_path: ".env" }],
+    ] as const) {
+      expect(await use(tool, input)).toMatchObject({ behavior: "deny" });
+      expect(await hook(hookCall(cwd, tool, input), "t", { signal: signal() })).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      });
+    }
+    expect(await use("Read", { file_path: "a.ts" })).toMatchObject({ behavior: "allow" });
+    expect(await hook(hookCall(cwd, "Read", { file_path: "a.ts" }), "t", { signal: signal() })).toEqual({});
+    expect(events.some((e) => e.type === "approval.requested")).toBe(false);
+  });
+
+  it("starts in plan mode alone, and stays there", async () => {
+    const { start, runtime } = setup();
+    await expect(start("default", { readOnly: true })).rejects.toMatchObject({
+      code: "permission_mode_rejected",
+    });
+    await start("plan", { readOnly: true });
+    await expect(runtime.configure("s1", { permissionMode: "acceptEdits" })).rejects.toMatchObject({
+      code: "settings_rejected",
+    });
+  });
+
+  it("takes neither skills nor the owner's setup from a later message", async () => {
+    const { start, runtime, queries } = setup();
+    const q = await start("plan", { readOnly: true });
+    q.emit(init("plan"));
+    await settle();
+    await runtime.setSkills("s1", someSkills);
+    await runtime.prompt("s1", { promptId: "p1", text: "go", personalSetup: true });
+    await settle();
+    const last = queries.at(-1) as FakeQuery;
+    expect("plugins" in last.params.options).toBe(false);
+    expect(last.params.options.settingSources).toEqual([]);
+  });
+});

@@ -251,6 +251,36 @@ export function folderToolDenyReason(
   return null;
 }
 
+export const READ_ONLY_CLAUDE_TOOLS = ["Read", "Glob", "Grep"];
+/**
+ * ADR-0173: a session that only reads. Deny by default: the three tools above, and only on paths whose real place is
+ * inside the project. Its prompt carries what other people wrote, so nothing here depends on the model behaving.
+ */
+export async function readOnlyDenyReason(
+  cwd: string,
+  tool: string,
+  input: Record<string, unknown>,
+): Promise<string | null> {
+  if (!READ_ONLY_CLAUDE_TOOLS.includes(tool)) return "This session can only read the files of the project.";
+  const outside = "This session can only read inside the project.";
+  const paths = extractPaths(tool, input);
+  if (tool === "Read" && paths.length === 0) return outside;
+  for (const pattern of [tool === "Glob" ? str(input.pattern) : undefined, str(input.glob)])
+    if (pattern && (/^[/~\\]|^[A-Za-z]:/.test(pattern) || pattern.split(/[/\\{},]/).includes("..")))
+      return outside;
+  try {
+    const root = await realpath(cwd);
+    for (const path of paths) {
+      if (path.startsWith("~")) return outside;
+      const real = await realpath(resolve(cwd, path));
+      if (real !== root && !real.startsWith(root + sep)) return outside;
+    }
+  } catch {
+    return "There is no such file in the project.";
+  }
+  return null;
+}
+
 /** Check the local project's declarations before every registration. A malformed
  * server file is not proof that the reserved alias is free. Never run a command here. */
 export function projectReservesWorkspace(cwd: string, server: string = OCW_MCP_SERVER): boolean {
