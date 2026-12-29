@@ -29,8 +29,12 @@ that this let an injected agent accept a third party's access, add friends or pu
 findings, all fixed: whole button names, reviewed networks only, whole text in the same composer, sent once, whole drafts,
 recent files only, files that arrived whole.
 
+An automated review of the commits then gave 4 more, also fixed: button names with letters of another alphabet are not
+recognised, a publication is taken before the click that sends it (a lost answer counts as sent), the text is compared
+with its signs, accents and emoji, and a name the bot itself wrote is never taken for the mention a site puts in a reply.
+
 ## Evidence
 
-- `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 7 cases.
-- `infra/sandbox/test/publication.test.mjs`: the browser agent alone on that network. 9 cases.
+- `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 8 cases.
+- `infra/sandbox/test/publication.test.mjs`: the browser agent alone on that network. 10 cases.
 - Not run: `pnpm verify`, CI, a real social network, a real model, the browser image on Linux or gVisor.
