@@ -24,8 +24,8 @@ had a standing permission, because nothing says that one is needed.
   the server that somebody else linked keeps asking its owner.
 - **Every other check is unchanged and comes first:** project access, `device.use`, the role, the sharing's mode limit,
   the workspace policy and the device's own opt-in. Somebody outside the project gets what they got before.
-- **It is recorded as ADR-0085's ordinary standing permission.** The first start by somebody else writes one per agent
-  (`app.ensure_shared_host_grants`), in the owner's name, audited as `work_host_grant.created` by the system with
+- **It is recorded as ADR-0085's ordinary standing permission.** The first start by somebody else, or its review in a
+  chat, writes one per agent (`app.ensure_shared_host_grants`), in the owner's name, audited as `work_host_grant.created` by the system with
   `source: "shared_server"`. Admissions, delivery, agent switching and withdrawal use it like any other. Its mode is the
   highest one because it grants none: the sharing's limit and the policies decide the mode on every turn.
 - **It ends with its reason.** The row says where it came from (`source = 'shared_server'`). Unlinking the folder, no

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { keysFixture } from "../../testing-keys";
 import { ok } from "../../testing-tool-approvals";
 import { launchChat, launchEffects, launchProject } from "../../testing-work-launch";
+import { grantWorkHost } from "../../testing-workzone";
 import { reviewLaunchAudience } from "./launch-audience";
 import * as visibility from "./visibility";
 
@@ -119,18 +120,20 @@ it("rechecks a service host, unit grant and owner consent without queuing any co
   const owner = s.host.client;
   const url = `/api/v1/devices/${s.deviceId}`;
   try {
+    // ADR-0168: the owner's own link answers for them; a folder somebody else linked still asks.
+    expect((await review(input)).requiresHostConsent).toBe(false);
+    await f.su.query("update app.work_project_repos set linked_by=$2 where project_id=$1", [
+      s.projectId,
+      f.victorId,
+    ]);
     const pending = await review(input);
     expect(pending.requiresHostConsent).toBe(true);
-    const generation = (await f.su.query("select key_generation from app.devices where id=$1", [s.deviceId]))
-      .rows[0].key_generation;
-    const granted = await owner.request("POST", `${url}/work-host-grants`, {
-      scope: { kind: "project", projectId: s.projectId },
+    await grantWorkHost(f.stack, owner, {
+      deviceId: s.deviceId,
+      projectId: s.projectId,
       runtime: input.runtime,
       maxMode: "default",
-      keyGeneration: generation,
-      expectedRevision: 0,
     });
-    expect(granted.status).toBe(200);
     const agreed = await review(input);
     expect(agreed.requiresHostConsent).toBe(false);
     expect(agreed.fingerprint).not.toBe(pending.fingerprint);
