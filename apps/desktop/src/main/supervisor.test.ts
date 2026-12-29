@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { restoreLocalFolders } from "./daemon-launch";
 import type { OwnerProbe, VerifiedDaemon } from "./pidfile";
-import { backoffDelay, DaemonSupervisor } from "./supervisor";
+import { backoffDelay, DaemonSupervisor, type SupervisorDeps } from "./supervisor";
 
 class FakeChild extends EventEmitter {
   constructor(readonly pid: number | undefined) {
@@ -30,7 +30,7 @@ function running(owner = original): OwnerProbe {
     report: { paired: true, connected: true, sessions: [{ sessionId: "same-turn" }] },
   };
 }
-function harness(initial: OwnerProbe = { state: "absent" }) {
+function harness(initial: OwnerProbe = { state: "absent" }, more: Partial<SupervisorDeps> = {}) {
   let current = initial;
   let now = 0;
   let nextPid = 100;
@@ -69,6 +69,7 @@ function harness(initial: OwnerProbe = { state: "absent" }) {
   });
   const sup = new DaemonSupervisor(
     {
+      ...more,
       ownership: { probe, claim, retire },
       requestStop,
       holdIdle,
@@ -471,6 +472,33 @@ describe("deliberate shutdown", () => {
           "required",
         ),
       ).toBe(level === "notify");
+    },
+  );
+  it.each([
+    ["automatic", undefined, true],
+    ["notify", undefined, true],
+    ["off", undefined, false],
+    [null, undefined, false],
+    ["automatic", "off", false],
+  ] as const)(
+    "a required update on an unpaired computer follows its own level (%s, reported %s)",
+    async (own, reported, installs) => {
+      const h = harness(running(), { unpairedLevel: () => own });
+      await h.sup.start();
+      const fresh = running();
+      if (fresh.state !== "running") throw Error();
+      h.set({
+        ...fresh,
+        report: {
+          ...fresh.report,
+          ...(reported ? { runtimeUpdates: { effectiveLevel: reported } } : {}),
+          appUpdate: { state: "held", running: 0, holdId: "mine" },
+        },
+      });
+      const hold = { instanceId: original.instanceId, holdId: "mine" };
+      // An ordinary automatic install still needs the runtime's own word.
+      expect(await h.sup.stopForInstall(hold, () => true, true)).toBe(false);
+      expect(await h.sup.stopForInstall(hold, () => true, "required")).toBe(installs);
     },
   );
   it("does not retire a stopped owner when authorization changes during discovery", async () => {

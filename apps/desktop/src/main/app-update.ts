@@ -167,6 +167,11 @@ export interface DaemonUpdateStatus {
   reported: boolean;
   /** `status.runtimeUpdates.effectiveLevel`; absent (older or unpaired daemon) counts as `notify`. */
   level: UpdateLevel | null | undefined;
+  /**
+   * ADR-0162: an unpaired computer's own level (its runtime reports none, and no organization decides there). It
+   * decides a required update and stops downloads at `off`; an ordinary update keeps waiting for a click.
+   */
+  ownerLevel?: UpdateLevel | null;
   /** `status.appUpdate`, the restart hold. */
   appUpdate?: DaemonAppUpdate | null;
 }
@@ -407,12 +412,12 @@ export class AppUpdateController {
       if (this.deps.daemon() !== "ours") this.tickRequired(0);
       return;
     }
-    const next = status.level ?? "notify";
+    const next = status.level ?? (status.ownerLevel === "off" ? "off" : "notify");
     const changed = next !== this.level;
     // Seen at `off` and not downloaded: any other level downloads it now.
     if (changed && this.level === "off" && this.phase.kind === "available") this.lastAutoAt = null;
     this.level = next;
-    this.levelKnown = !!status.level;
+    this.levelKnown = !!(status.level ?? status.ownerLevel);
     if (!this.firstDone) this.firstCheck();
     else if (changed) this.scheduleAuto();
     this.syncIdleTimer();

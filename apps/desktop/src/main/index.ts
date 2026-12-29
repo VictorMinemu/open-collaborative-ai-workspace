@@ -76,7 +76,7 @@ import {
   CompareFolderFileArgs,
   CompareFolderResultArgs,
   DaemonStatusPayload,
-  type DesktopRuntimeUpdatesLevel,
+  DesktopRuntimeUpdatesLevel,
   type DesktopStatus,
   EnrollArgs,
   EnrollResult,
@@ -1063,6 +1063,7 @@ async function pollStatus(): Promise<void> {
     appUpdate?.onDaemonStatus({
       reported: lastReport !== null,
       level: lastReport?.runtimeUpdates?.effectiveLevel ?? null,
+      ownerLevel: unpairedLevel(),
       appUpdate: lastReport?.appUpdate ?? null,
     });
   } finally {
@@ -2056,6 +2057,13 @@ function browserItem(): MenuItemConstructorOptions {
   };
 }
 
+/** ADR-0162: an unpaired computer's own updates level (null once paired: its runtime reports the effective one). */
+function unpairedLevel(): DesktopRuntimeUpdatesLevel | null {
+  if (store.storageState() !== "unpaired") return null;
+  const env = DesktopRuntimeUpdatesLevel.safeParse(process.env.OCW_RUNTIME_UPDATES?.trim().toLowerCase());
+  return env.success ? env.data : localUpdatesLevel;
+}
+
 async function readLocalUpdatesLevel(): Promise<void> {
   try {
     localUpdatesLevel = await readDaemonRuntimeUpdates(ocwHome);
@@ -2437,6 +2445,7 @@ async function main(): Promise<void> {
         ? Promise.resolve(null)
         : requestIdleHold({ control, instanceId }, socketPath),
     releaseHold: ({ instanceId }, holdId) => releaseIdleHold({ control, instanceId }, socketPath, holdId),
+    unpairedLevel,
   });
   supervisor.on("state", () => {
     powerStatus.parkedOwner = undefined;

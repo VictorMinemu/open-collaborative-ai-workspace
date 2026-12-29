@@ -264,6 +264,29 @@ describe("a required release", () => {
     expect(quit).not.toHaveBeenCalled();
   });
 
+  it("an unpaired computer reports no level: its owner's own level decides", async () => {
+    const own = async (ownerLevel: Level) => {
+      controller.onDaemonStatus({
+        reported: true,
+        level: null,
+        ownerLevel,
+        appUpdate: { state: "idle", running: 0 },
+      });
+      await flush();
+    };
+    await own("off");
+    expect(controller.view()).toMatchObject({ phase: "available", required: true });
+    await own("automatic");
+    await own("automatic");
+    expect(controller.view()).toMatchObject({ schedule: { kind: "countdown" } });
+    // An ordinary release still waits for the person there, away or not.
+    idle = 3600;
+    expect(quit).not.toHaveBeenCalled();
+    await wait(REQUIRED_NOTICE_MS);
+    await own("automatic");
+    expect(quit).toHaveBeenCalledTimes(1);
+  });
+
   it("restarts without a hold when the person paused the runtime after it had said the level", async () => {
     await poll("notify");
     daemon = "paused";
