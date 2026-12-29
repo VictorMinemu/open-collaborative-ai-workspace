@@ -27,6 +27,7 @@ problem without a CDN.
 ## Consequences
 
 - Services of the same company, at the same CDN or on the same server, can be connected.
-- On a server without a CDN, other public sites of that server can now be reached from the API. A site there that trusts
-  a caller only because it comes from the same machine must ask for a sign-in, or be published on a private address.
-  Behind a CDN this was already so, because the guard only knew the CDN's address.
+- On a server without a CDN, other public sites of that server can now be reached from the API, on any port when the
+  shared site is the MCP issuer (it is listed without a port). A site there that trusts a caller
+  only because it comes from the same machine must ask for a sign-in, or be published on a private address. Behind a CDN this
+  was already so, because the guard only knew the CDN's address.
