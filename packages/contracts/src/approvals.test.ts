@@ -143,6 +143,8 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "work_connector.call",
       // ADR-0129.
       "work_zone.change",
+      // ADR-0161.
+      "settings.change",
     ]);
     for (const kind of ["memory.profile", "connector.add", "skill.save", "skill.publish"]) {
       expect(ApprovalKindId.safeParse(kind).success, kind).toBe(true);

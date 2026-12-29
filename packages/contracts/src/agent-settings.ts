@@ -235,9 +235,6 @@ export function readSettingsChange(
   return { ok: true, change: { op: input.op, id: input.id ?? null, values: values.data } as SettingsChange };
 }
 
-/** The approval that applies a proposed change. Its review shows every value before and after. */
-export const SETTINGS_CHANGE_KIND = "settings.change";
-
 /** Part of a name, to find a person or a channel a read cut off. */
 const SettingsSearch = z.string().trim().min(1).max(80);
 const turn = { eventId: Id, agentId: Id };
