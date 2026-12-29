@@ -153,12 +153,12 @@ export async function sessionHistory(
      where e.organization_id=${org}::uuid and e.stream_id=${topic} and e.seq<${move.seq}
        and e.type='work_session.event' and e.payload->'event'->>'type'='assistant.message'
     union all
-    select min(e.seq), 'user', p.author_user_id::text, p.body from app.stream_events e
+    select min(e.seq), 'user', case when p.source_session_id is null then p.author_user_id::text end, p.body from app.stream_events e
       join app.work_prompts p on p.organization_id=e.organization_id and p.work_session_id=${sessionId}::uuid
         and p.id::text=e.payload->'event'->>'promptId'
      where e.organization_id=${org}::uuid and e.stream_id=${topic} and e.seq<${move.seq}
        and e.type='work_session.event' and e.payload->'event'->>'type' in ('prompt.started','prompt.steered')
-     group by p.id, p.author_user_id, p.body`;
+     group by p.id, p.author_user_id, p.source_session_id, p.body`;
   const { rows } = await tx.execute<{
     role: "user" | "assistant";
     author: string | null;

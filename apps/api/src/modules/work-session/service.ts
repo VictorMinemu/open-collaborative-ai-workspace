@@ -171,6 +171,7 @@ import { ArtifactDelivery, prepareArtifactCommand } from "./artifact-command";
 import { finalizeArtifact } from "./artifact-commit";
 import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
+import { childAgents, sourceNote } from "./child-sessions";
 import { type AgentControlsLayer, loadControlsContext, type SessionAgentLayer } from "./context";
 import {
   buildRuntimeControls,
@@ -1865,6 +1866,8 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       }),
     );
+    if (row.sourceSessionId && ["completed", "failed", "cancelled"].includes(row.status))
+      await this.syncChildResult(tx, row.organizationId, row.workSessionId);
   }
 
   async emitApproval(tx: Tx, row: ApprovalRow): Promise<void> {
@@ -2079,7 +2082,29 @@ export class WorkSessionService implements DeviceSessionHandler {
     // debounce of record (one pending wake per session): standard pg-boss queues do not dedupe by key (Pitfall 4). The
     // 3 s delay absorbs an `idle → running` flip of the same dispatch; the handler decides on the state it then reads.
     if (entered) await this.syncBotCard(tx, s);
+    // ADR-0158: a child that ended without running what its parent asked still answers.
+    if (entered && s.parentSessionId && ["failed", "completed", "archived"].includes(status))
+      await this.syncChildResult(tx, s.organizationId, s.id);
+    if (entered && status === "idle") await this.syncWaitingAnswers(tx, s);
     await this.emitSession(tx, s.id);
+  }
+
+  /** ADR-0158: a parent is free again; answers it could not take while it worked (no right to queue) are tried now. */
+  private async syncWaitingAnswers(tx: Tx, parent: SessionRow) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select c.id from app.work_sessions c
+       where c.organization_id=${parent.organizationId}::uuid and c.parent_session_id=${parent.id}::uuid
+         and (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
+                and p.work_session_id=c.id and p.source_session_id=${parent.id}::uuid
+                and p.status in ('completed','failed','cancelled'))
+           > (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
+                and p.work_session_id=${parent.id}::uuid and p.source_session_id=c.id)`);
+    for (const { id } of rows) await this.syncChildResult(tx, parent.organizationId, id);
+  }
+
+  /** ADR-0158: something the parent asked of this child may have ended. The job reads what is still to be answered. */
+  private async syncChildResult(tx: Tx, organizationId: string, workSessionId: string) {
+    await this.deps.jobs?.sendInTx(tx, "work_session.child_result", { organizationId, workSessionId });
   }
 
   /**
@@ -4405,19 +4430,21 @@ export class WorkSessionService implements DeviceSessionHandler {
     const sessionTools = await this.prepareSessionTools(tx, cmd);
     const personalSetup = await this.preparePersonalSetup(tx, cmd);
     // ADR-0158: the first prompt after a change of agent carries the session's history; a steer joins a turn that has it.
-    const recap =
-      cmd.kind === "prompt" &&
-      !launch &&
-      cmd.payload.delivery !== "steer" &&
-      cmd.workSessionId &&
-      typeof cmd.payload.promptId === "string"
-        ? (await sessionHistory(
+    // A prompt another session's agent wrote says so, steered or not.
+    let recap = "";
+    if (cmd.kind === "prompt" && !launch && cmd.workSessionId && typeof cmd.payload.promptId === "string") {
+      const { workSessionId } = cmd;
+      const { promptId, text, delivery } = cmd.payload;
+      if (delivery !== "steer")
+        recap =
+          (await sessionHistory(
             tx,
-            cmd.workSessionId,
-            cmd.payload.promptId,
-            reference?.text ?? (typeof cmd.payload.text === "string" ? cmd.payload.text : ""),
-          )) || (await scratchRecap(tx, cmd.workSessionId, cmd.payload.promptId))
-        : "";
+            workSessionId,
+            promptId,
+            reference?.text ?? (typeof text === "string" ? text : ""),
+          )) || (await scratchRecap(tx, workSessionId, promptId));
+      recap += await sourceNote(tx, workSessionId, promptId);
+    }
     if (
       images === undefined &&
       account === undefined &&
@@ -4461,23 +4488,21 @@ export class WorkSessionService implements DeviceSessionHandler {
   private async prepareSessionTools(tx: Tx, cmd: DeviceCommandRow): Promise<SessionToolsGrant | undefined> {
     const sessionId = cmd.workSessionId;
     if (!sessionId || (cmd.kind !== "session.start" && cmd.kind !== "prompt")) return undefined;
-    const [s] = await tx
-      .select({
-        id: workSessions.id,
-        createdBy: workSessions.createdBy,
-        deviceId: workSessions.deviceId,
-        titleSource: workSessions.titleSource,
-        projectId: workSessions.projectId,
-        permissionMode: workSessions.permissionMode,
-      })
-      .from(workSessions)
-      .where(eq(workSessions.id, sessionId));
+    const [s] = await tx.select().from(workSessions).where(eq(workSessions.id, sessionId));
     if (!s) return undefined;
     const rename = s.titleSource !== "user";
     const fullAccess = cmd.payload.permissionMode === "fullAccess" || s.permissionMode === "fullAccess";
     const author = cmd.kind === "session.start" ? s.createdBy : await this.promptAuthor(tx, sessionId, cmd);
     const settle = author !== null && (await authorMaySettle(tx, this.deps.perms, s, author));
-    return { rename, namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null, settle };
+    // ADR-0158: a bot's turn has the Work Zone tools of its own channel, never these.
+    const children =
+      author !== null && !s.startedByAgentId ? await childAgents(tx, this.deps, s, author) : null;
+    return {
+      rename,
+      namingRules: rename && !fullAccess ? await namingRulesFor(tx, s) : null,
+      settle,
+      children,
+    };
   }
 
   /**
@@ -4496,6 +4521,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         owner: devices.ownerUserId,
         createdBy: workSessions.createdBy,
         startedByAgentId: workSessions.startedByAgentId,
+        parentSessionId: workSessions.parentSessionId,
         taintedAt: workSessions.taintedAt,
       })
       .from(workSessions)
@@ -4512,7 +4538,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     };
     if (await inSession(eq(workPrompts.tainted, true))) return false;
     if (cmd.kind === "session.start") {
-      if (s.startedByAgentId !== null || s.createdBy !== s.owner) return false;
+      if (s.startedByAgentId !== null || s.parentSessionId !== null || s.createdBy !== s.owner) return false;
       return !(await inSession(isNotNull(workPrompts.proposedByAgentId)));
     }
     const promptId = cmd.payload.promptId;
@@ -4522,11 +4548,13 @@ export class WorkSessionService implements DeviceSessionHandler {
         userId: workPrompts.authorUserId,
         agentId: workPrompts.authorAgentId,
         proposedByAgentId: workPrompts.proposedByAgentId,
+        // ADR-0158: words another session's agent wrote are not the owner's either.
+        sourceSessionId: workPrompts.sourceSessionId,
         version: workPrompts.version,
       })
       .from(workPrompts)
       .where(and(eq(workPrompts.id, promptId), eq(workPrompts.workSessionId, sessionId)));
-    if (!p || p.agentId !== null || p.proposedByAgentId !== null) return false;
+    if (!p || p.agentId !== null || p.proposedByAgentId !== null || p.sourceSessionId !== null) return false;
     if (p.userId !== s.owner) return false;
     if (p.version === 1) return true;
     const [byBot] = await tx

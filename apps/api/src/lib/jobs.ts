@@ -85,6 +85,8 @@ export const JOB_QUEUES = {
   // Phase 07.16 (D-09, PD-16): a bot session's state changed; the handler refreshes its card and decides a wake (ids
   // only; the worker is registered by 07.16-20).
   "work_session.bot_sync": z.object({ organizationId: Id, workSessionId: Id }).strict(),
+  // ADR-0158: a child session finished what its parent asked, or ended; its answer goes to the parent (ids only).
+  "work_session.child_result": z.object({ organizationId: Id, workSessionId: Id }).strict(),
   // Phase 07.17 (D-04, PD-09): one opened item's own bot turn (ids only; the worker is registered by 07.17-17).
   "automation.item": z.object({ organizationId: Id, itemId: Id }).strict(),
   // Phase 07.17.1.1.2 (D-02, D-03, PD-06): a long task's next turn (ids only; the handler decides under the task's row

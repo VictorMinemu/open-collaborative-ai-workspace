@@ -509,7 +509,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         if (c.action === "edit_prompt") {
           // Its author stays the person, so text written after outside content never goes under their name unmarked.
           if (tainted) return refused("tainted");
-          if (p.authorUserId !== userId || p.authorAgentId || p.proposedByAgentId)
+          if (p.authorUserId !== userId || p.authorAgentId || p.proposedByAgentId || p.sourceSessionId)
             return refused("prompt_not_editable");
           if (unsafe(c.text)) return refused("protected_text");
           if (isSessionCommand(c.text, s.runtime)) return refused("slash_command");

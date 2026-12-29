@@ -210,6 +210,8 @@ export interface WorkSessionStartOptions {
    * marked tainted; the session is the person's and is not tainted.
    */
   firstPromptTainted?: boolean;
+  /** ADR-0158: the session whose agent asked for this one, as the author of its running turn (the actor). */
+  parentSessionId?: string;
 }
 
 /** What a member is told when `device.use` refuses a device for a new session. */
@@ -881,6 +883,7 @@ export async function createWorkSession(
       createdBy: actor.userId,
       visibility: audience.kind,
       startedByAgentId: opts.agent?.layer.agentId ?? null,
+      parentSessionId: opts.parentSessionId ?? null,
       poolAccountId: poolAccount?.id ?? null,
       // D-08: sticky from the start; Full access after this needs an isolated server (the context decides it).
       ...(handoff || opts.agent?.layer.tainted ? { taintedAt: sql`now()` } : {}),
@@ -999,6 +1002,7 @@ export async function createWorkSession(
       ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),
       ...(opts.approvalId ? { approvalId: opts.approvalId } : {}),
       ...(opts.agent ? { startedByAgentId: opts.agent.layer.agentId } : {}),
+      ...(opts.parentSessionId ? { parentSessionId: opts.parentSessionId } : {}),
       ...(opts.agent?.layer.tainted ? { tainted: true } : {}),
     },
   });
@@ -1023,6 +1027,7 @@ export async function createWorkSession(
         ? { firstPromptId: promotion.firstPromptId, firstPromptTime: promotion.createdAt }
         : {}),
       ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),
+      ...(opts.parentSessionId ? { sourceSessionId: opts.parentSessionId } : {}),
       ...(opts.agent ? { authorAgentId: opts.agent.layer.agentId } : {}),
       ...(handoff || opts.agent?.layer.tainted === true || opts.firstPromptTainted === true
         ? { tainted: true }
@@ -1109,6 +1114,8 @@ export async function queueWorkPrompt(
     firstPromptTime?: string;
     proposedByAgentId?: string;
     authorAgentId?: string;
+    /** ADR-0158: the session whose agent wrote this text. */
+    sourceSessionId?: string;
     tainted?: boolean;
     learningInput?: WorkLearningInput;
   },
@@ -1121,7 +1128,12 @@ export async function queueWorkPrompt(
     .from(workPrompts)
     .where(eq(workPrompts.workSessionId, s.id));
   const origin =
-    opts.hostFileRefs || opts.authorAgentId || opts.proposedByAgentId || opts.tainted || attachmentIds.length
+    opts.hostFileRefs ||
+    opts.authorAgentId ||
+    opts.proposedByAgentId ||
+    opts.sourceSessionId ||
+    opts.tainted ||
+    attachmentIds.length
       ? excludedPromptOrigin
       : await promptOrigin(tx, s, actor.userId, body, opts.learningInput);
   const [p] = await tx
@@ -1149,6 +1161,7 @@ export async function queueWorkPrompt(
       position: Number(pos ?? 0) + 1,
       ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),
       ...(opts.authorAgentId ? { authorAgentId: opts.authorAgentId } : {}),
+      ...(opts.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {}),
       ...(opts.tainted ? { tainted: true } : {}),
     })
     .returning();
@@ -1187,6 +1200,7 @@ export async function queueWorkPrompt(
         : {}),
       ...(opts.submission ? { submission: opts.submission } : {}),
       length: body.length,
+      ...(opts.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {}),
       ...(opts.tainted ? { tainted: true } : {}),
       // Ids and counts only, never bytes or names (D-03, ADR-0045).
       ...(linked.length > 0 ? { attachmentIds: linked.map((a) => a.id) } : {}),

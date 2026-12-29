@@ -85,7 +85,7 @@ interface Host {
   modelProxy: boolean;
   runtimes: RuntimeInfo[];
 }
-async function hostOf(tx: Tx, deviceId: string): Promise<Host | null> {
+export async function hostOf(tx: Tx, deviceId: string): Promise<Host | null> {
   const [d] = await tx
     .select({
       name: devices.name,
@@ -108,7 +108,7 @@ async function hostOf(tx: Tx, deviceId: string): Promise<Host | null> {
 }
 
 /** Why the session's computer cannot run `runtime` now: the same checks as a start, in the same words. */
-async function hostBlock(
+export async function hostBlock(
   tx: Tx,
   deps: Pick<WorkSessionDeps, "hub" | "pool">,
   s: SessionRow,

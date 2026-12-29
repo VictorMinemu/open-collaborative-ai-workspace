@@ -84,6 +84,7 @@ import { finishProjectProposal, type ProjectToolService, registerWorkProjectKind
 export type { ProjectToolService } from "./project-kinds";
 
 import type { WorkCardReader } from "../chat";
+import { createSessionChildHandler, registerChildResults } from "./child-sessions";
 import { registerDeviceFolderRoutes } from "./device-folders";
 import { createLaunchCardReader, launchCardEvents } from "./launch-card";
 import { registerProjectRoutes } from "./projects";
@@ -350,12 +351,16 @@ export function createWorkSessionModule(
     skillBundles: Boolean(deps.skills),
   });
   hub.setSessionHandler(service);
+  const children = { core, svc: service, startDeps: { core, perms, svc: service, hub } };
   // 07.13.1.1 (D-07, PD-09): the session agent's rename (`session.rename`) and 07.13.1.1.2 (D-06) settle
   // (`session.settle`) are decided here, each answered on its socket only.
   hub.setSessionToolHandler({
     ...createSessionToolHandler(core, service, perms),
     ...createSessionSettleHandler(core, service, perms),
+    // ADR-0158: the child sessions a session's agent starts, and their answers' way back.
+    ...createSessionChildHandler(core, children),
   });
+  registerChildResults(core, children);
   // 07.22 (D-07, D-21): a device's `project.create.result` and the acks of `project.create` settle creations here; the
   // team project is created only on the device's success.
   const projectHandler = createDeviceProjectHandler({
