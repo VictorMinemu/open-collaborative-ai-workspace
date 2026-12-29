@@ -125,7 +125,7 @@ test("installed sign-in uses the private local workspace while the web host is u
       const blocked = await application.evaluate(async ({ BrowserWindow }, destination) => {
         const contents = BrowserWindow.getAllWindows()[0]!.webContents;
         const refusal = new Promise<boolean>((resolve) => {
-          contents.once("will-frame-navigate", (event) =>
+          contents.once("will-navigate", (event) =>
             resolve(event.isMainFrame && event.url === destination && event.defaultPrevented),
           );
         });
