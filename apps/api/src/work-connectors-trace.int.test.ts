@@ -59,6 +59,14 @@ const descriptionOf = (name: string) => {
 const WHOAMI = descriptionOf("whoami");
 const ECHO_AUTH = descriptionOf("echo_auth");
 const CREATE = descriptionOf("create_record");
+/** All that a turn sees, in order: the tools of the one connected service and the two of the mini apps (ADR-0173). */
+const SEEN = [
+  CREATE,
+  expect.stringMatching(/^Mini apps of Tandem/),
+  ECHO_AUTH,
+  WHOAMI,
+  expect.stringMatching(/^Rows of a Tandem mini app/),
+];
 const MODELS = [
   { value: "sonnet", displayName: "Sonnet", description: "Synthetic", supportsEffort: false },
 ] as unknown as Awaited<ReturnType<QueryHandle["initializationResult"]>>["models"];
@@ -550,9 +558,9 @@ describe("a Work Zone session on a real daemon and a real API", () => {
     const promptId = await send(id, "Who am I in the CRM?");
     const detail = await completed(id, promptId);
 
-    // What the model saw: the tools of the one connected service, under the names the API minted.
+    // What the model saw, under the names the API minted.
     const turn = cli().turns.at(-1);
-    expect(turn?.tools?.map((t) => t.description).sort()).toEqual([CREATE, ECHO_AUTH, WHOAMI].sort());
+    expect(turn?.tools?.map((t) => t.description).sort()).toEqual(SEEN);
     // The one that changes something is not told apart as read-only: calling it asks Ana first (the last test).
     expect(turn?.tools?.find((t) => t.description === CREATE)?.annotations?.readOnlyHint).not.toBe(true);
     const whoami = turn?.tools?.find((t) => t.description === WHOAMI) as Tool;
@@ -681,9 +689,7 @@ describe("a Work Zone session on a real daemon and a real API", () => {
     /** The process that ran the last turn. The workspace bridge (`ocw`) still starts another one for each prompt. */
     const codex = () => appServers.findLast((server) => server.turns.length > 0) as SyntheticCodex;
     const turn = codex().turns.at(-1);
-    expect(turn?.tools?.map((t) => t.description).sort(), logs.join("\n")).toEqual(
-      [CREATE, ECHO_AUTH, WHOAMI].sort(),
-    );
+    expect(turn?.tools?.map((t) => t.description).sort(), logs.join("\n")).toEqual(SEEN);
     const account = (await connectionRow(s, anaId, server.id)) as Json;
     expect(turn?.results).toHaveLength(1);
     expect(turn?.results[0]?.isError, textOf(turn?.results[0])).toBe(false);
