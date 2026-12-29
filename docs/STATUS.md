@@ -1206,6 +1206,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - Watches: a person asks their agent to watch mail, projects or orders; it writes only what matters, once, with a daily summary (ADR-0157).
   - Work Zone sessions switch between Codex and Claude Code and start child sessions (ADR-0158).
   - The sidebar's state follows the person, and chats can be put in personal groups (ADR-0159).
+  - A person arranges their Work Zone sidebar by dragging, from the menu or with the keyboard (ADR-0170).
   - A correction in the chat changes the skill, with Undo; Work Zone sessions report and ask in the chat (ADR-0160).
   - The agent does the work itself, researches first and sets OCW up from the chat (ADR-0161).
   - Visible app updates and required releases (ADR-0162).

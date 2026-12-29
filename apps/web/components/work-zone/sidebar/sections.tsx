@@ -1,16 +1,23 @@
 "use client";
 
-import type { Project, WorkProjectIndex, WorkSession } from "@ocw/contracts";
+import {
+  type Project,
+  SIDEBAR_SECTIONS_ORDER,
+  type WorkProjectIndex,
+  type WorkSession,
+} from "@ocw/contracts";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { FolderGit2, FolderKanban, Plus } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import { Fragment, type ReactNode, useMemo } from "react";
 import { SidebarSectionHeader } from "@/components/shell/sidebar-section-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { useProjects } from "@/lib/workzone-queries";
 import { useWorkZone } from "../work-zone-context";
 import {
   isActiveSession,
+  isSettledAway,
   orderActiveSessions,
   type PersonalModel,
   rowProject,
@@ -19,6 +26,7 @@ import {
 } from "./model";
 import { OnboardingLine } from "./onboarding-line";
 import { ExpandRow, MoreRow, ProjectRow, RepoRow, SessionSubRow } from "./rows";
+import { RowOrderMenu, SortableRow, useOrderItems } from "./sortable";
 import { RetryButton } from "./states";
 import { useCreatableUnits } from "./use-creatable-units";
 
@@ -49,6 +57,8 @@ export interface SectionsProps extends RowContext {
   projects: Pick<UseQueryResult<WorkProjectIndex>, "status" | "error" | "refetch" | "data"> &
     Partial<Pick<UseQueryResult<WorkProjectIndex>, "isFetching">>;
   sessions: readonly WorkSession[];
+  /** The Personal section, drawn where the person has it among the departments (ADR-0170). */
+  personal?: ReactNode;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -82,32 +92,56 @@ function useStartableTargets(): StartableTargets {
   return useMemo(() => startableTargets(repos.data), [repos.data]);
 }
 
+/** The place a dragged row leaves, faded with everything that moves with it. */
+const DRAGGED = "transition-opacity has-[>[data-sort-dragging]]:opacity-40";
+
 function SessionList({
   label,
   sessions,
   ctx,
   more,
+  list,
 }: {
   label: string;
   sessions: readonly WorkSession[];
   ctx: SubRowContext;
   more?: ReactNode;
+  /** The list the person can order (ADR-0170); a child session moves among its parent's. */
+  list?: string;
 }) {
   if (sessions.length === 0 && !more) return null;
   return (
     // biome-ignore lint/a11y/noRedundantRoles: Safari drops list semantics under `list-style: none` (UI-SPEC).
     <ul role="list" aria-label={label} className="grid grid-cols-1 gap-px">
-      {sessions.map((s) => (
-        <li key={s.id}>
+      {sessions.map((s) => {
+        const nested = sessions.some((parent) => parent.id === s.parentSessionId);
+        const row = (
           <SessionSubRow
             s={s}
             now={ctx.now}
             active={s.id === ctx.openSessionId}
             viewerId={ctx.viewerId}
-            nested={sessions.some((parent) => parent.id === s.parentSessionId)}
+            nested={nested}
+            {...(list ? { list: nested ? `wz:session:${s.parentSessionId}` : list } : {})}
           />
-        </li>
-      ))}
+        );
+        return (
+          <li key={s.id} className={DRAGGED}>
+            {list ? (
+              <SortableRow
+                list={nested ? `wz:session:${s.parentSessionId}` : list}
+                id={s.id}
+                name={s.title}
+                inset={nested ? 48 : 28}
+              >
+                {row}
+              </SortableRow>
+            ) : (
+              row
+            )}
+          </li>
+        );
+      })}
       {more ? <li>{more}</li> : null}
     </ul>
   );
@@ -136,26 +170,39 @@ function SectionFrame({
 }) {
   const headingId = `wz-section-${sectionKey}`;
   const listId = `wz-list-${sectionKey}`;
+  const arrange = useOrderItems(SIDEBAR_SECTIONS_ORDER, sectionKey, title);
   return (
     <section
       aria-labelledby={headingId}
       data-testid={testId}
       data-section={sectionKey}
       data-collapsed={collapsed ? "true" : undefined}
-      className="grid grid-cols-1 gap-px"
+      className={cn("grid grid-cols-1 gap-px", DRAGGED)}
     >
-      <SidebarSectionHeader
-        id={headingId}
-        title={title}
-        expanded={!collapsed}
-        hidden={hidden}
-        onToggle={() => onToggle(sectionKey)}
-        controls={listId}
-        touch
-        announceHidden
-        countAtEnd
-        action={action}
-      />
+      <SortableRow list={SIDEBAR_SECTIONS_ORDER} id={sectionKey} name={title}>
+        <SidebarSectionHeader
+          id={headingId}
+          title={title}
+          expanded={!collapsed}
+          hidden={hidden}
+          onToggle={() => onToggle(sectionKey)}
+          controls={listId}
+          touch
+          announceHidden
+          countAtEnd
+          action={
+            <>
+              <RowOrderMenu
+                items={arrange}
+                name={title}
+                // No width at rest, never `display: none`: Tab from the row before it must find it (the focus hides it on the way).
+                className="pointer-fine:-ml-1 pointer-fine:w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover/section:ml-0 pointer-fine:group-hover/section:w-6 pointer-fine:group-hover/section:opacity-100 pointer-fine:group-has-[:focus-visible]/section:ml-0 pointer-fine:group-has-[:focus-visible]/section:w-6 pointer-fine:group-has-[:focus-visible]/section:opacity-100 pointer-fine:data-popup-open:ml-0 pointer-fine:data-popup-open:w-6 pointer-fine:data-popup-open:opacity-100"
+              />
+              {action}
+            </>
+          }
+        />
+      </SortableRow>
       {/* biome-ignore lint/a11y/noRedundantRoles: Safari drops list semantics under `list-style: none` (UI-SPEC). */}
       <ul id={listId} role="list" className="grid grid-cols-1 gap-px">
         {children}
@@ -176,6 +223,7 @@ export function SectionCreate({ unit, onCreate }: { unit: string; onCreate: () =
         type="button"
         aria-label={label}
         data-testid="section-create"
+        data-no-drag=""
         onClick={onCreate}
         className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/40 group-hover/section:opacity-100 max-md:size-11 [@media(hover:none)]:opacity-100"
       >
@@ -212,15 +260,21 @@ export function UnitSection({
       action={onNewProject ? <SectionCreate unit={title} onCreate={onNewProject} /> : null}
     >
       {projects.map((p) => (
-        <li key={p.id} className="grid grid-cols-1 gap-px">
-          <ProjectRow
-            project={p}
-            onToggle={() => ctx.onToggle(`project:${p.id}`)}
-            onNewSession={onNewSession && (canStartIn?.(p.id) ?? true) ? () => onNewSession(p.id) : undefined}
-          />
+        <li key={p.id} className={cn("grid grid-cols-1 gap-px", DRAGGED)}>
+          <SortableRow list={`wz:unit:${key}`} id={p.id} name={p.name} inset={4}>
+            <ProjectRow
+              project={p}
+              list={`wz:unit:${key}`}
+              onToggle={() => ctx.onToggle(`project:${p.id}`)}
+              onNewSession={
+                onNewSession && (canStartIn?.(p.id) ?? true) ? () => onNewSession(p.id) : undefined
+              }
+            />
+          </SortableRow>
           <SessionList
             label={`Active sessions in ${p.name}`}
             sessions={p.sessions}
+            list={`wz:project:${p.id}`}
             ctx={ctx}
             more={p.more > 0 ? <MoreRow projectId={p.id} projectName={p.name} n={p.more} /> : null}
           />
@@ -266,15 +320,19 @@ export function PersonalSection({
       testId="personal-section"
     >
       {repos.map((r) => (
-        <li key={r.projectId} className="grid grid-cols-1 gap-px">
-          <RepoRow
-            repo={r}
-            onToggle={() => ctx.onToggle(`repo:${r.projectId}`)}
-            onNewSession={startable.repos.has(r.projectId) ? () => start(r.projectId) : undefined}
-          />
+        <li key={r.projectId} className={cn("grid grid-cols-1 gap-px", DRAGGED)}>
+          <SortableRow list="wz:personal" id={r.projectId} name={r.name} inset={4}>
+            <RepoRow
+              repo={r}
+              list="wz:personal"
+              onToggle={() => ctx.onToggle(`repo:${r.projectId}`)}
+              onNewSession={startable.repos.has(r.projectId) ? () => start(r.projectId) : undefined}
+            />
+          </SortableRow>
           <SessionList
             label={`Active sessions in ${r.name}`}
             sessions={r.sessions}
+            list={`wz:repo:${r.projectId}`}
             ctx={ctx}
             more={
               r.more > 0 || r.expanded ? (
@@ -337,7 +395,8 @@ export function fallbackGroups(
   ctx: SubRowContext,
 ): FallbackGroup[] {
   const shown = sessions.filter(
-    (s) => !scope.has(s.id) && (isActiveSession(s, ctx.now) || s.id === ctx.openSessionId),
+    (s) =>
+      !scope.has(s.id) && (isActiveSession(s, ctx.now) || (s.id === ctx.openSessionId && !isSettledAway(s))),
   );
   const groups = new Map<string, FallbackGroup>();
   for (const s of orderActiveSessions(shown)) {
@@ -401,7 +460,7 @@ export function ProjectsFallback({
  * Every department section of the viewer, in the model's order; in their place, the projects request's loading and
  * error states, or the onboarding line when the viewer belongs to no team project (07.10-05, D-08, UI-SPEC States).
  */
-export function DepartmentSections({ model, projects, sessions, ...ctx }: SectionsProps) {
+export function DepartmentSections({ model, projects, sessions, personal, ...ctx }: SectionsProps) {
   const creatable = useCreatableUnits();
   const startable = useStartableTargets();
   const { openNewProject, openNewSession } = useWorkZone();
@@ -409,34 +468,53 @@ export function DepartmentSections({ model, projects, sessions, ...ctx }: Sectio
   if (!projects.data) {
     if (projects.status === "error")
       return (
-        <ProjectsFallback
-          sessions={sessions}
-          scope={model.scope}
-          ctx={ctx}
-          retrying={projects.isFetching === true}
-          onRetry={() => void projects.refetch()}
-        />
+        <>
+          <ProjectsFallback
+            sessions={sessions}
+            scope={model.scope}
+            ctx={ctx}
+            retrying={projects.isFetching === true}
+            onRetry={() => void projects.refetch()}
+          />
+          {personal}
+        </>
       );
-    return <ProjectsLoading />;
+    return (
+      <>
+        <ProjectsLoading />
+        {personal}
+      </>
+    );
   }
   if (model.sections.length === 0)
-    return <OnboardingLine canCreate={projects.data.viewerCan.create} onCreate={() => openNewProject()} />;
+    return (
+      <>
+        <OnboardingLine canCreate={projects.data.viewerCan.create} onCreate={() => openNewProject()} />
+        {personal}
+      </>
+    );
+  const byKey = new Map(model.sections.map((s) => [s.key, s]));
   return (
     <div className="grid grid-cols-1 gap-3">
-      {model.sections.map((section) => (
-        <UnitSection
-          key={section.key}
-          section={section}
-          ctx={ctx}
-          onNewProject={
-            creatable.canCreateIn(section.key)
-              ? () => openNewProject(creatable.defaultParentFor(section.key))
-              : undefined
-          }
-          onNewSession={(teamProjectId) => openNewSession({ teamProjectId })}
-          canStartIn={(teamProjectId) => startable.teamProjects.has(teamProjectId)}
-        />
-      ))}
+      {model.order.map((key) => {
+        const section = byKey.get(key);
+        // Personal: the only section of the order that is no department.
+        if (!section) return <Fragment key={key}>{personal}</Fragment>;
+        return (
+          <UnitSection
+            key={section.key}
+            section={section}
+            ctx={ctx}
+            onNewProject={
+              creatable.canCreateIn(section.key)
+                ? () => openNewProject(creatable.defaultParentFor(section.key))
+                : undefined
+            }
+            onNewSession={(teamProjectId) => openNewSession({ teamProjectId })}
+            canStartIn={(teamProjectId) => startable.teamProjects.has(teamProjectId)}
+          />
+        );
+      })}
     </div>
   );
 }

@@ -15,6 +15,9 @@ import {
   APPEARANCE_THEMES,
   isOrgCredentialMode,
   isPerMemberMode,
+  SIDEBAR_ORDER_ITEMS_MAX,
+  SIDEBAR_ORDER_ITEMS_PATTERN,
+  SIDEBAR_ORDER_KEY_PATTERN,
   SIDEBAR_SECTION_KEY_PATTERN,
 } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
@@ -2191,6 +2194,29 @@ export const sidebarGroupItems = appSchema.table(
       foreignColumns: [sidebarGroups.organizationId, sidebarGroups.userId, sidebarGroups.id],
     }).onDelete("cascade"),
     index("sidebar_group_items_group_idx").on(t.organizationId, t.userId, t.groupId),
+  ],
+);
+
+/**
+ * ADR-0170: a person's own order of one list of the Work Zone sidebar (`key`: the sections, a department's projects, a
+ * project's sessions, …): its items by stable id, first to last. An absent row means the automatic order.
+ */
+export const sidebarOrders = appSchema.table(
+  "sidebar_orders",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    items: text("items").array().notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_orders_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_ORDER_KEY_PATTERN}'`)}`),
+    check(
+      "sidebar_orders_items_ck",
+      sql`cardinality(${t.items}) between 1 and ${sql.raw(String(SIDEBAR_ORDER_ITEMS_MAX))} and array_position(${t.items}, null) is null and array_to_string(${t.items}, ',') ~ ${sql.raw(`'${SIDEBAR_ORDER_ITEMS_PATTERN}'`)}`,
+    ),
   ],
 );
 

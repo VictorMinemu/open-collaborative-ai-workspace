@@ -1,11 +1,14 @@
 import {
   type PersonalRepo,
+  SIDEBAR_SECTIONS_ORDER,
+  type SidebarOrders,
   WORK_SESSION_TURN_WINDOW_MS,
   type WorkProjectIndex,
   type WorkProjectMembership,
   type WorkSession,
 } from "@ocw/contracts";
 import { sharedByText, sharedWithText } from "../projects/project-labels";
+import { inOrder, type SortableList } from "./order";
 
 /**
  * The Work Zone sidebar model (Phase 07.10, UI-SPEC § 4-§ 7, PD-07): a pure function from what `GET /work-sessions` and
@@ -53,6 +56,11 @@ export function isActiveSession(s: WorkSession, now: number): boolean {
   if (s.settledAt) return false;
   if (s.status === "host_offline") return true;
   return s.status === "idle" && now - new Date(s.updatedAt).getTime() < ACTIVE_IDLE_MS;
+}
+
+/** Settled with nothing in progress: it sits in Settled only, the open session included. */
+export function isSettledAway(s: WorkSession): boolean {
+  return !!s.settledAt && !hasWorkInProgress(s);
 }
 
 /** Two-letter project badge (ref-4 "OW", "HE"): first letters of the first two words, or of the only word. */
@@ -210,6 +218,8 @@ export interface SidebarInput {
   needs?: ReadonlySet<string>;
   /** When this browser last opened each session ("Your turn"); empty means never. */
   seen?: SeenMap;
+  /** The person's own order of some lists (ADR-0170); the others follow the automatic one. */
+  orders?: SidebarOrders;
 }
 
 /** A project's or repository's own fold (ADR-0159): `hidden` counts the sessions it hides while collapsed. */
@@ -225,7 +235,7 @@ export interface ProjectRowModel {
   pill: string | null;
   /** Live sessions of the project the viewer can see (0 = no count). */
   live: number;
-  /** The sub-rows to draw, in order (the open session included even when settled or beyond the cap). */
+  /** The sub-rows to draw, in order (the open session included even when inactive or beyond the cap). */
   sessions: WorkSession[];
   /** Active sessions not drawn ("+N more", to the project page). */
   more: number;
@@ -315,6 +325,10 @@ export interface SidebarModel {
   settled: SettledModel | null;
   sections: UnitSectionModel[];
   personal: PersonalModel | null;
+  /** The sections from top to bottom: department ids and `personal` (ADR-0170). */
+  order: string[];
+  /** The lists drawn now whose rows can be moved, by key (ADR-0170). */
+  lists: ReadonlyMap<string, SortableList>;
   /** Session ids placed in the tree (PD-07 (a) ∪ (b)): Needs you and Settled draw only from these (07.10-04). */
   scope: ReadonlySet<string>;
 }
@@ -322,42 +336,111 @@ export interface SidebarModel {
 const folderSharing = (r: PersonalRepo) =>
   r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
 
+interface SubRows {
+  sessions: WorkSession[];
+  more: number;
+  /** The list of the row's sessions, then those of their child sessions. */
+  lists: SortableList[];
+}
+
 /**
- * The sub-rows of one project or repository: the active sessions capped, plus the open one. ADR-0158: a child session
- * sits right under the one that started it, up to the same cap, and takes no place from the others.
+ * The sub-rows of one project or repository: the active sessions capped, plus the open one unless it was settled.
+ * ADR-0158: a child session sits right under the one that started it, up to the same cap, and takes no place from the
+ * others; once its parent is settled it is a row of its own that still takes none, so settling a parent hides no child.
+ * ADR-0170: in the person's order the cap never hides a session at work, one that waits on them or the open one.
  */
 function subRows(
   sessions: readonly WorkSession[],
   input: SidebarInput,
   cap: number,
-): { sessions: WorkSession[]; more: number } {
+  listKey: string,
+): SubRows {
   const active = sessions.filter((s) => isActiveSession(s, input.now)).sort(bySubRowOrder);
   const ids = new Set(active.map((s) => s.id));
   const nested = (s: WorkSession) => !!s.parentSessionId && ids.has(s.parentSessionId);
-  const open = input.openSessionId ? sessions.find((s) => s.id === input.openSessionId) : undefined;
-  const tops = active.filter((s) => !nested(s)).slice(0, cap);
-  if (open && !nested(open) && !tops.includes(open)) tops.push(open);
+  const open = sessions.find((s) => s.id === input.openSessionId && !isSettledAway(s));
+  const freed = new Set(
+    sessions
+      .filter(isSettledAway)
+      .flatMap((parent) => active.filter((s) => s.parentSessionId === parent.id).slice(0, cap)),
+  );
+  const childrenOf = (top: WorkSession) => active.filter((s) => s.parentSessionId === top.id);
+  const matters = (s: WorkSession) => s === open || hasWorkInProgress(s) || (input.needs?.has(s.id) ?? false);
+  const lists: SortableList[] = [];
+  /** The rows of one list to draw; `extra` is the open session when it is not an active one of the list. */
+  const pick = (key: string, rows: WorkSession[], extra: WorkSession | undefined): WorkSession[] => {
+    const saved = input.orders?.[key];
+    const all = extra ? [...rows, extra] : rows;
+    // The rows that take a place in the cap.
+    const counted = rows.filter((s) => !freed.has(s));
+    let shown: WorkSession[];
+    if (!saved?.length) {
+      shown = all.filter((s) => s === open || freed.has(s) || counted.indexOf(s) < cap);
+      // The open session beyond the cap goes last, as it did before the person could order.
+      if (open && counted.indexOf(open) >= cap) shown = [...shown.filter((s) => s !== open), open];
+    } else {
+      const placed = inOrder(rows, saved, (s) => s.id, "first");
+      const inside = new Set([
+        ...capped(
+          placed.filter((s) => !freed.has(s)),
+          cap,
+          (s) => matters(s) || childrenOf(s).some(matters),
+        ),
+        ...freed,
+      ]);
+      if (extra) inside.add(extra);
+      const ordered = !extra
+        ? placed
+        : saved.includes(extra.id)
+          ? inOrder(all, saved, (s) => s.id, "first")
+          : [...placed, extra];
+      shown = ordered.filter((s) => inside.has(s));
+    }
+    lists.push({
+      key,
+      shown: shown.map((s) => s.id),
+      rest: inOrder(rows, saved, (s) => s.id, "first").flatMap((s) => (shown.includes(s) ? [] : [s.id])),
+      manual: !!saved?.length,
+    });
+    return shown;
+  };
+  const inactive = open && !ids.has(open.id) ? open : undefined;
+  const tops = pick(
+    listKey,
+    active.filter((s) => !nested(s)),
+    inactive && !nested(inactive) ? inactive : undefined,
+  );
   const shown = tops.flatMap((top) => {
-    const kept = active.filter((s) => s.parentSessionId === top.id).slice(0, cap);
-    if (open?.parentSessionId === top.id && !kept.includes(open)) kept.push(open);
-    return [top, ...kept];
+    const children = childrenOf(top);
+    const extra = inactive?.parentSessionId === top.id ? inactive : undefined;
+    return children.length > 0 || extra ? [top, ...pick(`wz:session:${top.id}`, children, extra)] : [top];
   });
   if (open && !shown.includes(open)) shown.push(open);
-  return { sessions: shown, more: active.filter((s) => !shown.includes(s)).length };
+  return { sessions: shown, more: active.filter((s) => !shown.includes(s)).length, lists };
 }
 
 /**
- * What a collapsed section, project or repository keeps in sight: the open session and the ones in `needs`, a child
- * right under its parent when both stay (ADR-0158).
+ * What a collapsed section, project or repository keeps in sight: the open session (unless it was settled) and the ones
+ * in `needs`, a child right under its parent when both stay (ADR-0158), each list in the person's order (ADR-0170).
  */
-function keptSessions(all: readonly WorkSession[], input: SidebarInput): WorkSession[] {
-  const keep = all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+function keptSessions(all: readonly WorkSession[], input: SidebarInput, listKey: string): WorkSession[] {
+  const keep = all.filter(
+    (s) => (s.id === input.openSessionId && !isSettledAway(s)) || (input.needs?.has(s.id) ?? false),
+  );
   const ids = new Set(keep.map((s) => s.id));
+  const ordered = (rows: WorkSession[], key: string) =>
+    inOrder(rows, input.orders?.[key], (s) => s.id, "first");
   const withChildren = (s: WorkSession): WorkSession[] => [
     s,
-    ...keep.filter((c) => c.parentSessionId === s.id).flatMap(withChildren),
+    ...ordered(
+      keep.filter((c) => c.parentSessionId === s.id),
+      `wz:session:${s.id}`,
+    ).flatMap(withChildren),
   ];
-  return keep.filter((s) => !s.parentSessionId || !ids.has(s.parentSessionId)).flatMap(withChildren);
+  return ordered(
+    keep.filter((s) => !s.parentSessionId || !ids.has(s.parentSessionId)),
+    listKey,
+  ).flatMap(withChildren);
 }
 
 /** The row with its own fold applied: collapsed, its sessions are only the kept ones. */
@@ -370,7 +453,7 @@ function folded<R extends { sessions: WorkSession[]; more: number }>(
   const total = row.sessions.length + row.more;
   if (total === 0) return { ...row, fold: null };
   if (!input.collapsed.has(key)) return { ...row, fold: { collapsed: false, hidden: 0 } };
-  const keep = keptSessions(all, input);
+  const keep = keptSessions(all, input, `wz:${key}`);
   return { ...row, sessions: keep, more: 0, fold: { collapsed: true, hidden: total - keep.length } };
 }
 
@@ -383,8 +466,9 @@ function keptWhenCollapsed<R extends { sessions: WorkSession[]; more: number }>(
   all: readonly WorkSession[],
   input: SidebarInput,
   open: boolean,
+  listKey: string,
 ): R | null {
-  const keep = keptSessions(all, input);
+  const keep = keptSessions(all, input, listKey);
   if (keep.length === 0 && !open) return null;
   return { ...row, sessions: keep, more: 0, fold: null };
 }
@@ -467,16 +551,24 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   input = { ...input, needs: new Set([...(input.needs ?? []), ...waiting.map((w) => w.session.id)]) };
 
   const holdsOpen = (sessions: readonly WorkSession[]) => sessions.some((s) => s.id === input.openSessionId);
+  const lists = new Map<string, SortableList>();
+  const add = (...drawn: SortableList[]) => {
+    for (const l of drawn) lists.set(l.key, l);
+  };
   const hasActive = (sessions: readonly WorkSession[]) => sessions.some((s) => isActiveSession(s, input.now));
 
   // ---- department sections
   const groups = new Map<
     string,
-    { title: string; viewerIsMember: boolean; rows: Array<{ row: ProjectRowModel; all: WorkSession[] }> }
+    {
+      title: string;
+      viewerIsMember: boolean;
+      rows: Array<{ row: ProjectRowModel; all: WorkSession[]; lists: SortableList[] }>;
+    }
   >();
   for (const p of members) {
     const all = byProject.get(p.id) ?? [];
-    const rows = subRows(all, input, SUB_ROW_CAP);
+    const rows = subRows(all, input, SUB_ROW_CAP, `wz:project:${p.id}`);
     const row = {
       id: p.id,
       name: p.name,
@@ -492,22 +584,37 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
       viewerIsMember: p.top.viewerIsMember,
       rows: [],
     };
-    group.rows.push({ row: folded(row, all, input, `project:${p.id}`), all });
+    group.rows.push({ row: folded(row, all, input, `project:${p.id}`), all, lists: rows.lists });
     groups.set(p.top.id, group);
   }
 
   const sections: UnitSectionModel[] = [...groups.entries()].map(([key, g]) => {
-    const rows = g.rows.sort((a, b) => byName(a.row.name, b.row.name));
+    const listKey = `wz:unit:${key}`;
+    const rows = inOrder(
+      g.rows.sort((a, b) => byName(a.row.name, b.row.name)),
+      input.orders?.[listKey],
+      ({ row }) => row.id,
+      "last",
+    );
     const collapsed = input.collapsed.has(key);
     const base = { key, title: g.title, viewerIsMember: g.viewerIsMember, collapsed };
     if (collapsed) {
-      const kept = rows.flatMap(({ row, all }) => keptWhenCollapsed(row, all, input, row.active) ?? []);
+      const kept = rows.flatMap(
+        ({ row, all }) => keptWhenCollapsed(row, all, input, row.active, `wz:project:${row.id}`) ?? [],
+      );
       return { ...base, projects: kept, hidden: rows.length - kept.length, moreProjects: 0, expanded: false };
     }
     const expanded = input.expanded.has(`section:${key}`) && rows.length > SECTION_PROJECT_CAP;
     const shown = expanded
       ? rows
       : capped(rows, SECTION_PROJECT_CAP, ({ row, all }) => row.active || hasActive(all) || holdsOpen(all));
+    add({
+      key: listKey,
+      shown: shown.map(({ row }) => row.id),
+      rest: rows.flatMap((r) => (shown.includes(r) ? [] : [r.row.id])),
+      manual: !!input.orders?.[listKey]?.length,
+    });
+    for (const r of shown) if (r.row.fold?.collapsed === false) add(...r.lists);
     return {
       ...base,
       projects: shown.map(({ row }) => row),
@@ -533,13 +640,14 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   }
   const latestActive = (sessions: readonly WorkSession[]) =>
     Math.max(0, ...sessions.filter((s) => isActiveSession(s, input.now)).map((s) => time(s.updatedAt)));
-  const repos = [...repoNames.entries()]
+  const saved = input.orders?.["wz:personal"];
+  const auto = [...repoNames.entries()]
     .map(([projectId, meta]) => {
       const all = byRepo.get(projectId) ?? [];
       const overCap = all.filter((s) => isActiveSession(s, input.now)).length > SUB_ROW_CAP;
       const key = `repo:${projectId}`;
       const expanded = input.expanded.has(key) && overCap && !input.collapsed.has(key);
-      const rows = subRows(all, input, expanded ? Number.POSITIVE_INFINITY : SUB_ROW_CAP);
+      const rows = subRows(all, input, expanded ? Number.POSITIVE_INFINITY : SUB_ROW_CAP, `wz:${key}`);
       const row = {
         projectId,
         name: meta.name,
@@ -550,15 +658,19 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
         more: rows.more,
         expanded,
       };
-      return { row: folded(row, all, input, key), all, recent: latestActive(all) };
+      return { row: folded(row, all, input, key), all, lists: rows.lists, recent: latestActive(all) };
     })
     .sort((a, b) => b.recent - a.recent || byName(a.row.name, b.row.name));
+  const repos = inOrder(auto, saved, ({ row }) => row.projectId, "last");
+  const waits = (s: WorkSession) => hasWorkInProgress(s) || (input.needs?.has(s.id) ?? false);
 
   let personal: PersonalModel | null = null;
   if (repos.length > 0) {
     const collapsed = input.collapsed.has("personal");
     if (collapsed) {
-      const kept = repos.flatMap(({ row, all }) => keptWhenCollapsed(row, all, input, false) ?? []);
+      const kept = repos.flatMap(
+        ({ row, all }) => keptWhenCollapsed(row, all, input, false, `wz:repo:${row.projectId}`) ?? [],
+      );
       personal = {
         key: "personal",
         collapsed,
@@ -569,7 +681,21 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
       };
     } else {
       const expanded = input.expanded.has("personal") && repos.length > PERSONAL_REPO_CAP;
-      const shown = expanded ? repos : capped(repos, PERSONAL_REPO_CAP, ({ all }) => holdsOpen(all));
+      const shown = expanded
+        ? repos
+        : capped(
+            repos,
+            PERSONAL_REPO_CAP,
+            // The automatic order already starts with the active ones.
+            ({ all }) => holdsOpen(all) || (!!saved?.length && all.some(waits)),
+          );
+      add({
+        key: "wz:personal",
+        shown: shown.map(({ row }) => row.projectId),
+        rest: repos.flatMap((r) => (shown.includes(r) ? [] : [r.row.projectId])),
+        manual: !!saved?.length,
+      });
+      for (const r of shown) if (r.row.fold?.collapsed === false) add(...r.lists);
       personal = {
         key: "personal",
         collapsed,
@@ -600,7 +726,18 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
     };
   }
 
-  return { needsYou, settled, sections, personal, scope };
+  // ---- the sections together, Personal among them
+  const placed = input.orders?.[SIDEBAR_SECTIONS_ORDER];
+  const order = inOrder(
+    [...sections.map((x) => x.key), ...(personal ? ["personal"] : [])],
+    placed,
+    (key) => key,
+    "last",
+  );
+  add({ key: SIDEBAR_SECTIONS_ORDER, shown: order, rest: [], manual: !!placed?.length });
+  sections.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+
+  return { needsYou, settled, sections, personal, order, lists, scope };
 }
 
 // ---------------------------------------------------------------- search

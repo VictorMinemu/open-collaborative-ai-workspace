@@ -51,6 +51,7 @@ import {
   type QueryClient,
   skipToken,
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -484,10 +485,36 @@ export function workSessionsOptions(qc: QueryClient) {
   };
 }
 
+/** The settle a person just asked for and the API has not answered yet, per session (the last press wins). */
+function usePendingSettles(): Map<string, { settled: boolean; at: string }> {
+  const pending = useMutationState({
+    filters: {
+      status: "pending",
+      predicate: ({ options: { mutationKey: key } }) => key?.[1] === "session" && key[3] === "settle",
+    },
+    select: ({ options, state }) => ({
+      id: options.mutationKey?.[2] as string,
+      settled: state.variables as boolean,
+      at: new Date(state.submittedAt).toISOString(),
+    }),
+  });
+  return new Map(pending.map(({ id, ...settle }) => [id, settle]));
+}
+
+/**
+ * The session list. A pending settle or reopen is drawn over it, never written into it: the row moves at once, no
+ * older list or frame can bring it back meanwhile, and a refusal leaves it exactly where it was.
+ */
 export function useWorkSessions() {
+  const settles = usePendingSettles();
   return useQuery({
     ...workSessionsOptions(useQueryClient()),
-    select: (d) => d.sessions.map(withoutCheckout),
+    select: (d) =>
+      d.sessions.map((session) => {
+        const s = withoutCheckout(session);
+        const settle = settles.get(s.id);
+        return settle ? { ...s, settledAt: settle.settled ? settle.at : null, updatedAt: settle.at } : s;
+      }),
   });
 }
 
@@ -1601,23 +1628,35 @@ export function useRenameSession(sessionId: string) {
 
 /**
  * A person settles the session or moves it back to active (`POST …/settle` / `…/unsettle`, D-04, D-05): the API
- * decides with `work_session.configure` and answers the session. As with a rename, the answer goes into the list at
- * once (the row keeps its per-viewer fields, so it moves between its group and Settled without waiting for the `user:`
- * frame) and every open view takes `settledAt` from its `ws:` stream. Settling never stops a turn or archives.
+ * decides with `work_session.configure` and answers the session. The row moves on the press (`useWorkSessions`); as with
+ * a rename, the answer then goes into the list (the row keeps its per-viewer fields) and every open view takes `settledAt` from its `ws:` stream. Settling never stops a turn or archives.
  */
 export function settleSessionOptions(qc: QueryClient, sessionId: string) {
-  return sessionAction(
-    qc,
-    sessionId,
-    "settle",
-    (settled: boolean, signal) =>
-      api.post(`/api/v1/work-sessions/${sessionId}/${settled ? "settle" : "unsettle"}`, {
-        body: {},
-        schema: WorkSession,
-        signal,
-      }),
-    (session) => upsertListSession(qc, session),
-  );
+  // Also replaces a read of the list that left before the change and would land after it.
+  const refresh = () => qc.invalidateQueries({ queryKey: wzKeys.sessions });
+  return {
+    ...sessionAction(
+      qc,
+      sessionId,
+      "settle",
+      (settled: boolean, signal) =>
+        api.post(`/api/v1/work-sessions/${sessionId}/${settled ? "settle" : "unsettle"}`, {
+          body: {},
+          schema: WorkSession,
+          signal,
+        }),
+      (session) => {
+        upsertListSession(qc, session);
+        const read = refresh();
+        const row = qc
+          .getQueryData<WorkSessionList>(wzKeys.sessions)
+          ?.sessions.find((s) => s.id === sessionId);
+        // A newer copy disagrees with the answer: the row stays where the person put it until the list says who is right.
+        if (row && !row.settledAt !== !session.settledAt) return read;
+      },
+    ),
+    onError: () => void refresh(),
+  };
 }
 
 /** `mutate(true)` settles, `mutate(false)` moves the session back to active. */
