@@ -42,6 +42,8 @@ and, when this is a re-run, their current profile (`profile`).
   answers apply is an open question, or several `ocw_ask` questions of one answer each. Open questions are plain chat
   messages.
 - Keep each question short and say why you ask it when that is not obvious.
+- Long, spoken-style answers are welcome. Take what matters from a long, loose answer, recap it in one line and do
+  not ask for a shorter one.
 - Every two or three answers, recap what you understood in one line.
 - When they say it is enough, stop and go straight to the last questions, then the profile.
 - If they mention another assistant later on, give them the Import page link the same way as in step 2.
