@@ -58,9 +58,7 @@ async function interviewCell(script: readonly Turn[]): Promise<FakeCellPlugin> {
     replyText: (m) => {
       const n = turnOf.get(m.eventId);
       const said = n === undefined ? undefined : script[n];
-      if (typeof said === "string") return said;
-      // A question turn asks in words too, as the interview skill does: the lead repeats the card's question (35-18).
-      return said && "ask" in said ? said.ask.question : "Thanks, noted.";
+      return typeof said === "string" ? said : "Thanks, noted.";
     },
   });
 }
@@ -193,15 +191,14 @@ test("a question card answered on the stage moves the step and the progress line
     await expect(panel.locator('[data-testid="agent-card"]').filter({ hasText: ASK })).toHaveCount(1);
     const lead = page.getByTestId("stage-lead");
     await expect(lead).toBeVisible();
-    // The question shows once (35-18): the lead keeps it, the card's own title is visually hidden but still names it.
-    await expect(lead).toHaveText(ASK, WAIT);
-    const askCard = panel.getByTestId("stage-card").filter({ has: card });
-    await expect(askCard).toHaveAttribute("data-repeats-lead", "");
+    // 35-18: a card title that differs from the lead stays visible (the fake cell's turn text is its own tool line, so
+    // the repeated case, where the title becomes sr-only, is the unit tests'); the card is named by its question.
+    const askCard = panel.getByTestId("stage-card").filter({ has: page.getByTestId("question-card") });
+    await expect(askCard).not.toHaveAttribute("data-repeats-lead");
     const askTitle = askCard.getByTestId("agent-card-title");
     await expect(askTitle).toHaveText(ASK);
-    await expect(askTitle).toHaveCSS("position", "absolute");
-    await expect(askTitle).toHaveCSS("width", "1px");
-    await expect(panel.locator('[data-testid="agent-card"]').filter({ has: card })).toHaveAccessibleName(ASK);
+    await expect(askTitle).not.toHaveCSS("position", "absolute");
+    await expect(askCard.locator('[data-testid="agent-card"]')).toHaveAccessibleName(ASK);
     const leadBox = await lead.boundingBox();
     const cardBox = await card.boundingBox();
     expect(cardBox?.y ?? 0, "the card sits under the lead").toBeGreaterThan(
