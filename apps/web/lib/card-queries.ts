@@ -14,6 +14,8 @@ import {
   MessagePage,
   type Notice,
   type NoticeList,
+  PersonRequestCardView,
+  type PersonRequestDecision,
   type PinnedMessageList,
   type QuestionAnswerRequest,
   QuestionAnswerResponse,
@@ -103,7 +105,8 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
  * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them. 07.27 (D-11, R11):
  * the `skill_draft` card's view (its asker's alone) joins them. 07.41 (D-03, T-07.41-08-01): the `connect` card's view
  * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it. 07.45 (D-25): the
- * `skill_suggestion` card's view (each item's live state for its reader) joins them.
+ * `skill_suggestion` card's view (each item's live state for its reader) joins them. ADR-0151: the
+ * `person_request` card's view (its recipient's alone) joins them.
  */
 export const PER_VIEWER_CARD_KINDS = [
   "profile",
@@ -114,6 +117,7 @@ export const PER_VIEWER_CARD_KINDS = [
   "mini_app_draft",
   "connect",
   "skill_suggestion",
+  "person_request",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -127,6 +131,7 @@ const VIEW_FIELD = {
   mini_app_draft: "miniAppDraft",
   connect: "connect",
   skill_suggestion: "skillSuggestion",
+  person_request: "personRequest",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
@@ -298,6 +303,22 @@ export function useSkillSuggestionAction(messageId: string) {
       }),
     onSuccess: (res) => {
       if (res.installedSkillIds.length > 0) void qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+    onSettled: () => refreshCard(qc, messageId),
+  });
+}
+
+/**
+ * ADR-0151: the recipient's decision on a colleague's request (do it, always for this person, no, an answer, send or
+ * discard). Not optimistic: the card is read again after every act, refused or not, and so is the trust list.
+ */
+export function usePersonRequestDecision(messageId: string, requestId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PersonRequestDecision) =>
+      api.post(`/api/v1/person-requests/${requestId}/decision`, { body, schema: PersonRequestCardView }),
+    onSuccess: (_, d) => {
+      if (d.action === "always") void qc.invalidateQueries({ queryKey: ["person-trust"] });
     },
     onSettled: () => refreshCard(qc, messageId),
   });

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
 import { answer } from "./dialogue";
 import { type Context, language, type Reply } from "./language";
-import { detail } from "./people";
+import { decision, describe as describeCase, detail } from "./people";
 
 const person = (displayName: string): Member => ({
   userId: crypto.randomUUID(),
@@ -76,6 +76,33 @@ describe("natural-language team decisions", () => {
         }),
       }),
     );
+  });
+  it("never tells the reader that a question asks for nothing, and sends a plain reply as its answer", async () => {
+    const mine = { ...ctx, viewer: nacho.userId };
+    const question: CoordinationCase = {
+      ...item,
+      senderId: ctx.viewer,
+      recipientId: nacho.userId,
+      kind: "question",
+      subject: "¿A qué hora llega?",
+    };
+    for (const c of [question, { ...question, kind: "notice" as const, state: "delivered" as const }])
+      expect(describeCase(mine, c)).not.toMatch(/ninguna acción|No action/u);
+    expect(describeCase(mine, question)).toMatch(/pregunta “¿A qué hora llega\?”/u);
+    const post = vi.spyOn(api, "post").mockResolvedValue({
+      ...question,
+      state: "answered",
+      events: [{ actorId: nacho.userId, at: item.createdAt, action: "answer", note: "Sí, a las 10" }],
+    });
+    const prompt = await decision(mine, question, "Sí, a las 10");
+    expect(prompt?.text).toContain("Sí, a las 10");
+    expect(post).not.toHaveBeenCalled();
+    const done = await prompt?.next?.("sí");
+    expect(post).toHaveBeenCalledWith(
+      `/api/v1/coordination/${question.id}`,
+      expect.objectContaining({ body: { version: 3, action: "answer", note: "Sí, a las 10" } }),
+    );
+    expect(done?.text).toContain("Contestaste");
   });
   it("asks for the missing message, then confirms a notice without a deadline", async () => {
     const post = vi.spyOn(api, "post").mockResolvedValue(item);

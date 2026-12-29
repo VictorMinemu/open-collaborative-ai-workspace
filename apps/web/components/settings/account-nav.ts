@@ -9,6 +9,7 @@ import {
   Sparkles,
   SquareTerminal,
   UserRound,
+  Users,
 } from "lucide-react";
 import type { SettingsSection } from "./settings-nav";
 
@@ -20,6 +21,8 @@ export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
   { id: "profile", label: "Profile", href: "/settings/profile", icon: UserRound },
   { id: "security", label: "Security", href: "/settings/security", icon: ShieldCheck },
   { id: "notifications", label: "Notifications", href: "/settings/notifications", icon: Bell },
+  // ADR-0151: what the member's agent does with each colleague's requests. Taking trust back is always at hand.
+  { id: "people", label: "Requests from people", href: "/settings/people", icon: Users },
   // Phase 07.6 (07.6-16, UI-SPEC Surface 6): the member's own digest is one of their automations (Bots module).
   {
     id: "digest",

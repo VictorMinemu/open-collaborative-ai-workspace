@@ -45,6 +45,7 @@ import {
   LockKeyhole,
   LogIn,
   type LucideIcon,
+  MessageCircle,
   MessageCircleQuestionMark,
   Package,
   PencilLine,
@@ -142,6 +143,7 @@ import { ConnectorSetupCard, connectorSetupPillOf } from "./connector-setup-card
 import { HrCard } from "./hr-card";
 import { McpLogo, mcpSource } from "./mcp-logo";
 import { MiniAppCard } from "./mini-app-card";
+import { PersonRequestCard, personRequestPillOf } from "./person-request-body";
 import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { ProjectCard, projectPill } from "./project-card";
@@ -201,6 +203,8 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   connect: { label: "Connection", icon: Plug },
   // Phase 07.45 (D-25): the platform-owned skill suggestion card (body: `SkillSuggestionBody`, 07.45-16).
   skill_suggestion: { label: "Skills", icon: Puzzle },
+  // ADR-0151: a colleague's message through their agent (body: `PersonRequestCard`).
+  person_request: { label: "Message", icon: MessageCircle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -2415,6 +2419,8 @@ function OrdinaryAgentCard({
   // 07.45-16 (D-25): the skill suggestion card with its per-viewer view renders as `SkillSuggestionCard`; without the
   // view the generic frame shows the stored summary.
   const skillSuggestion = plain && card.kind === "skill_suggestion" ? (card.skillSuggestion ?? null) : null;
+  // ADR-0151: a colleague's request with its recipient's view; without the view the generic frame shows the summary.
+  const personRequest = plain && card.kind === "person_request" ? (card.personRequest ?? null) : null;
   const connectOpen =
     connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
   const connectNow = useNow(connectOpen ? connect.expiresAt : null);
@@ -2465,7 +2471,9 @@ function OrdinaryAgentCard({
               ? connectPillOf(connect, connectNow)
               : skillSuggestion
                 ? skillSuggestionPillOf(skillSuggestion)
-                : null);
+                : personRequest
+                  ? personRequestPillOf(personRequest)
+                  : null);
   // One body of the 07.26 kinds: it shows its own lines, so the frame's notices, fields and approval parts stay out.
   const own = !!ownPill;
   const projectedPill = questionPill ?? ownPill ?? (research ? researchPill(research.phase) : null);
@@ -2746,6 +2754,8 @@ function OrdinaryAgentCard({
         />
       ) : skillSuggestion ? (
         <SkillSuggestionCard messageId={messageId} view={skillSuggestion} />
+      ) : personRequest ? (
+        <PersonRequestCard messageId={messageId} view={personRequest} />
       ) : hasActions || card.decision ? (
         <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
           {openTarget ? (

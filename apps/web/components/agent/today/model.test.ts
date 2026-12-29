@@ -48,6 +48,12 @@ describe("agent home", () => {
     expect(
       intentFor("Ask Nacho to review", [...people, { userId: "3", displayName: "Nacho A" }]),
     ).toMatchObject({ recipientId: "" });
+    for (const [text, subject] of [
+      ["Pregúntale a Ana si viene el lunes", "Si viene el lunes"],
+      ["Ask Ana when it arrives", "When it arrives"],
+    ])
+      expect(intentFor(text ?? "", people)).toEqual({ kind: "question", recipientId: "2", subject });
+    expect(intentFor("Ask Ana to check it", people)).toMatchObject({ kind: "request" });
     expect(intentFor("Don't tell Ana", people)).toBeNull();
     expect(intentFor("Tell me about the project", people)).toBeNull();
     expect(intentFor("¿Cuántos días de vacaciones me quedan?", people)).toEqual({ kind: "vacation" });

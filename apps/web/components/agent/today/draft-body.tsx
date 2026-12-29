@@ -50,7 +50,12 @@ export function DeliveryCard({
     if (editing) input.current?.focus();
   }, [editing]);
   const invalid = editing && !AgentDeliveryText.safeParse(subject).success;
-  const label = kind === "notice" ? say("Aviso", "Notice") : say("Petición", "Request");
+  const label =
+    kind === "notice"
+      ? say("Aviso", "Notice")
+      : kind === "question"
+        ? say("Pregunta", "Question")
+        : say("Petición", "Request");
   return (
     <section
       aria-label={label}
