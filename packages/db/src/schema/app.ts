@@ -13857,6 +13857,11 @@ export const messagingPersonalChats = appSchema.table(
     addressId: uuid("address_id"),
     isGroup: boolean("is_group").notNull().default(false),
     name: text("name"),
+    /**
+     * Where `name` came from (34 security review, finding 1): the member's `contact` name, a group's `subject`, or
+     * `push` (chosen by the other person). Null for a chat without a name and for names stored before the column.
+     */
+    nameSource: text("name_source", { enum: ["contact", "subject", "push"] }),
     allowed: boolean("allowed").notNull().default(false),
     allowedAt: ts("allowed_at"),
     lastAt: ts("last_at"),
@@ -13878,6 +13883,11 @@ export const messagingPersonalChats = appSchema.table(
       "messaging_personal_chat_check",
       sql`${t.handle} ~ '^[0-9a-f]{64}$' and (${t.name} is null or char_length(${t.name}) between 1 and 100)
         and (not ${t.allowed} or ${t.allowedAt} is not null)`,
+    ),
+    check(
+      "messaging_personal_chat_name_source_check",
+      // No tie to `name`: post-migrate's CR-04 clean-up may clear a name and leaves the source as it is.
+      sql`${t.nameSource} is null or ${t.nameSource} in ('contact', 'subject', 'push')`,
     ),
   ],
 );

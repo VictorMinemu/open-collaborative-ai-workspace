@@ -5,6 +5,7 @@ import {
   type MessagingLease,
   PersonalChat,
   PersonalJid,
+  type PersonalNameSource,
   PersonalPermit,
   PersonalScope,
   PersonalText,
@@ -181,10 +182,13 @@ export class PersonalFilter {
       // Any plain message (allowed or not) moves its chat's anchor; protocol events never do. A chat first seen
       // live is announced by name for the picker (a group's subject is unknown here).
       if (source !== "history" && !this.anchors.has(remote) && this.#fresh.size < FRAME) {
+        // The sender's push name is the one they chose for themselves: marked so, it never replaces a stored name.
+        const announced = group ? null : name || null;
         const chat = PersonalChat.safeParse({
           jid: remote,
           group,
-          name: group ? null : name || null,
+          name: announced,
+          nameSource: announced ? "push" : null,
           lastAt: at,
         });
         if (chat.data) this.#fresh.set(remote, chat.data);
@@ -215,23 +219,44 @@ export class PersonalFilter {
     }
     return out;
   }
-  /** Names, group flag and last activity of every chat in a history set: never message text. */
+  /**
+   * Names, group flag and last activity of every chat in a history set: never message text. Each name says where it
+   * came from: the conversation's own `name` is the member's contact name (a group's is its subject); a display name,
+   * a push name (`notify`) or a username was chosen by the other person (`push`).
+   */
   summariseChats(value: unknown): PersonalChat[] {
     const set = fields(value);
-    const names = new Map<string, string>();
+    const names = new Map<string, { name: string; nameSource: PersonalNameSource }>();
     for (const c of Array.isArray(set.contacts) ? set.contacts : []) {
-      const id = personalJid(fields(c).id);
-      const name = clip(fields(c).name ?? fields(c).notify, 100)?.trim();
-      if (id && name) names.set(id, name);
+      const row = fields(c);
+      const id = personalJid(row.id);
+      const own = clip(row.name, 100)?.trim();
+      // Baileys fills a contact's `name` from the conversation's display name or username when nothing else is known.
+      const contact = own && own !== clip(row.username, 100)?.trim() ? own : undefined;
+      const name = contact || own || clip(row.notify, 100)?.trim();
+      if (id && name) names.set(id, { name, nameSource: contact ? "contact" : "push" });
     }
     const out = new Map<string, PersonalChat>();
     for (const c of Array.isArray(set.chats) ? set.chats : []) {
       const row = fields(c);
       const jid = personalJid(row.id);
       if (!jid || out.has(jid) || out.size >= CHATS) continue;
-      const name = clip(row.name ?? row.displayName, 100)?.trim() || names.get(jid) || null;
+      const group = jid.endsWith("@g.us");
+      const own = clip(row.name, 100)?.trim();
+      const shown = clip(row.displayName, 100)?.trim();
+      const named: { name: string; nameSource: PersonalNameSource } | undefined = own
+        ? { name: own, nameSource: group ? "subject" : "contact" }
+        : shown
+          ? { name: shown, nameSource: "push" }
+          : names.get(jid);
       const lastAt = seconds(row.conversationTimestamp) || seconds(row.lastMessageRecvTimestamp) || null;
-      const chat = PersonalChat.safeParse({ jid, group: jid.endsWith("@g.us"), name, lastAt }).data;
+      const chat = PersonalChat.safeParse({
+        jid,
+        group,
+        name: named?.name ?? null,
+        nameSource: named?.nameSource ?? null,
+        lastAt,
+      }).data;
       if (chat) out.set(jid, chat);
     }
     return [...out.values()];

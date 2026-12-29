@@ -140,6 +140,45 @@ describe("personal filter", () => {
     expect(done).toEqual({ kind: "history_done", chats: 3, messages: open.items.length });
   });
 
+  it("says where each chat name came from: the member's contacts, a group subject, or the sender's own push name", () => {
+    // History: the conversation's own name is the member's contact name (a group's is its subject). A name found only
+    // in the contacts list as a push name or a username was chosen by the other person.
+    const set = {
+      ...historySet([A, B, G], 0),
+      chats: [
+        { id: A, name: "Laura (work)" },
+        { id: B, displayName: "Laura" },
+        { id: G, name: "Equipo" },
+        { id: "34600000004@s.whatsapp.net" },
+        { id: "34600000005@s.whatsapp.net" },
+      ],
+      contacts: [
+        { id: "34600000004@s.whatsapp.net", notify: "Laura" },
+        { id: "34600000005@s.whatsapp.net", name: "lauri", username: "lauri" },
+      ],
+    };
+    const r = new PersonalFilter(scope("chosen")).history(set, none);
+    expect(r?.chats.map((c) => [c.name, c.nameSource])).toEqual([
+      ["Laura (work)", "contact"],
+      ["Laura", "push"],
+      ["Equipo", "subject"],
+      ["Laura", "push"],
+      ["lauri", "push"],
+    ]);
+    // Live: a chat first seen in live traffic is announced by the sender's push name, marked as theirs.
+    const f = new PersonalFilter(scope("all"));
+    f.observe(live(personalRow(A, { pushName: "Laura" })), true, none);
+    f.observe(
+      live(personalRow(G, { participant: "34600000009@s.whatsapp.net", pushName: "Mallory" })),
+      true,
+      none,
+    );
+    expect(f.takeFresh().map((c) => [c.jid, c.name, c.nameSource])).toEqual([
+      [A, "Laura", "push"],
+      [G, null, null],
+    ]);
+  });
+
   it("a scope frame replacing [A] with [B] stops A and forwards B", () => {
     const f = new PersonalFilter(scope("chosen", [A]));
     expect(f.observe(live(personalRow(A, { text: "1" })), true, none)).toHaveLength(1);

@@ -234,6 +234,8 @@ const DraftBody = z
 const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 
 /** The `whatsapp.send` card body, owner only (UI-SPEC § 6). */
+export const PersonalRecipientWarning = z.enum(["self_named", "same_name"]);
+export type PersonalRecipientWarning = z.infer<typeof PersonalRecipientWarning>;
 export const PersonalSendView = z.strictObject({
   chatName: z.string().max(100).nullable(),
   group: z.boolean(),
@@ -244,6 +246,12 @@ export const PersonalSendView = z.strictObject({
   edited: z.boolean(),
   state: z.enum(["pending", "sending", "sent", "unconfirmed", "refused", "discarded", "expired", "blocked"]),
   reason: z.string().max(48).nullable(),
+  /**
+   * 34 security review, finding 1: what the owner must know about the recipient shown, bound into the approval hash.
+   * `self_named`: the name is the one the other person chose for themselves (or of unknown origin), not the member's
+   * contact name or a group's subject. `same_name`: another chat of the same WhatsApp reads the same once normalized.
+   */
+  recipientWarnings: z.array(PersonalRecipientWarning).max(2),
 });
 export type PersonalSendView = z.infer<typeof PersonalSendView>;
 /**

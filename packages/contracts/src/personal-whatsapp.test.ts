@@ -199,8 +199,23 @@ describe("personal WhatsApp DTOs (D-01, D-02, D-06)", () => {
         edited: false,
         state: "pending",
         reason: null,
+        recipientWarnings: [],
       }),
     ).toBeTruthy();
+    // 34 security review, finding 1: the recipient warnings are a closed list, always present.
+    const shown = {
+      chatName: "Laura",
+      group: false,
+      body: "Hola",
+      digest,
+      tainted: true,
+      edited: false,
+      state: "pending",
+      reason: null,
+    };
+    expect(PersonalSendView.parse({ ...shown, recipientWarnings: ["self_named", "same_name"] })).toBeTruthy();
+    expect(PersonalSendView.safeParse(shown).success).toBe(false);
+    expect(PersonalSendView.safeParse({ ...shown, recipientWarnings: ["trusted"] }).success).toBe(false);
     expect(PersonalDraftEdit.parse({ body: "Vale, mañana", expectedDigest: digest })).toBeTruthy();
     expect(PersonalDraftEdit.safeParse({ body: "   ", expectedDigest: digest }).success).toBe(false);
     expect(PersonalDraftEdit.safeParse({ body: "x".repeat(4097), expectedDigest: digest }).success).toBe(

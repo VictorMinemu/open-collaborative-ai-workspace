@@ -233,6 +233,11 @@ const EN = {
   "send.emptyEdit": "The message can't be empty.",
   // 34-18 security fix: a draft whose chat has no name cannot be sent (the owner must know the recipient).
   "send.unknownRecipient": "I can't tell who this goes to. Name this chat in WhatsApp to send it from Alter.",
+  // 34 security review, finding 1: warnings the server binds into the send's hash (`recipientWarnings`).
+  "send.recipientSelfNamed":
+    "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
+  "send.recipientSameName":
+    "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
   "send.pill.pending": "Pending",
   "send.pill.sending": "Sending",
   "send.pill.sent": "Sent",
@@ -499,6 +504,10 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "send.emptyEdit": "El mensaje no puede estar vacío.",
   "send.unknownRecipient":
     "No sé a quién va este mensaje. Ponle nombre a este chat en WhatsApp para poder enviarlo desde Alter.",
+  "send.recipientSelfNamed":
+    "Este nombre puede ser el que la persona eligió para sí misma, no uno de tus contactos. Comprueba quién es antes de enviar.",
+  "send.recipientSameName":
+    "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
   "send.pill.pending": "Pendiente",
   "send.pill.sending": "Enviando",
   "send.pill.sent": "Enviado",

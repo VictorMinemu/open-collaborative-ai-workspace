@@ -5,6 +5,7 @@ import {
   Id,
   PersonalDraftEdit,
   type PersonalPermit,
+  type PersonalRecipientWarning,
   PersonalSendDetail,
   type PersonalSendView,
   WHATSAPP_LIMITS,
@@ -73,12 +74,22 @@ const COPY = {
     tainted: "Drafted after reading WhatsApp messages",
     review: "Review",
     to: "To",
+    note: "Check",
+    self_named:
+      "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
+    same_name:
+      "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
   },
   es: {
     summary: "Borrador de WhatsApp para revisar",
     tainted: "Redactado después de leer mensajes de WhatsApp",
     review: "Revisar",
     to: "Para",
+    note: "Comprueba",
+    self_named:
+      "Este nombre puede ser el que la persona eligió para sí misma, no uno de tus contactos. Comprueba quién es antes de enviar.",
+    same_name:
+      "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
   },
 } as const satisfies Record<Lang, Record<string, string>>;
 
@@ -123,11 +134,44 @@ function recipientLabel(name: string | null) {
 
 /** The draft chat's recipient label (owner's transaction), or null. */
 async function recipientOf(tx: Tx, chatId: string) {
+  return (await recipient(tx, chatId)).label;
+}
+
+/** A name as two chats are compared: NFKC, case and accents folded, spaces collapsed (`app.unaccent`, as search). */
+const nameKey = (name: SQL | string) =>
+  sql`lower(app.unaccent(regexp_replace(btrim(normalize(${name}::text, NFKC)), '\\s+', ' ', 'g')))`;
+
+/**
+ * The recipient as the owner sees it and what they must know about it (34 security review, finding 1), decided live
+ * in the owner's transaction: `self_named` when the name is not the member's contact name or a group's subject (a
+ * push name the other person chose, or a name stored before its source was kept), `same_name` when another chat of
+ * the same link reads the same once normalized. Both are bound into the approval hash with the label, so a card can
+ * never be decided on a view without them.
+ */
+async function recipient(tx: Tx, chatId: string) {
+  const c = messagingPersonalChats;
   const [chat] = await tx
-    .select({ name: messagingPersonalChats.name })
-    .from(messagingPersonalChats)
-    .where(eq(messagingPersonalChats.id, chatId));
-  return recipientLabel(chat?.name ?? null);
+    .select({ name: c.name, nameSource: c.nameSource, linkId: c.linkId })
+    .from(c)
+    .where(eq(c.id, chatId));
+  const label = recipientLabel(chat?.name ?? null);
+  const warnings: PersonalRecipientWarning[] = [];
+  if (!chat || !label) return { label: null, warnings };
+  if (chat.nameSource !== "contact" && chat.nameSource !== "subject") warnings.push("self_named");
+  const [twin] = await tx
+    .select({ id: c.id })
+    .from(c)
+    .where(
+      and(
+        eq(c.linkId, chat.linkId),
+        not(eq(c.id, chatId)),
+        sql`${c.name} is not null`,
+        sql`${nameKey(sql`${c.name}`)} = ${nameKey(label)}`,
+      ),
+    )
+    .limit(1);
+  if (twin) warnings.push("same_name");
+  return { label, warnings };
 }
 
 /** The draft an approval names, as the owner reads it (in anyone else's transaction RLS returns nothing). */
@@ -151,7 +195,17 @@ async function languageOf(tx: Tx, agentId: string, ownerId: string): Promise<Lan
  * does a chat renamed after the owner reviewed it (the recipient label shown is part of the action).
  */
 async function hashTuple(tx: Tx, d: DraftRow) {
-  return [d.id, d.ownerUserId, d.chatId, d.tainted, sha256Hex(d.body ?? ""), await recipientOf(tx, d.chatId)];
+  const { label, warnings } = await recipient(tx, d.chatId);
+  // The warnings shown with the recipient are part of the action (only when there are any: older hashes still hold).
+  return [
+    d.id,
+    d.ownerUserId,
+    d.chatId,
+    d.tainted,
+    sha256Hex(d.body ?? ""),
+    label,
+    ...(warnings.length ? [warnings.join(",")] : []),
+  ];
 }
 
 /**
@@ -253,9 +307,10 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
       }
   }
   const [chat] = await tx
-    .select({ name: messagingPersonalChats.name, group: messagingPersonalChats.isGroup })
+    .select({ group: messagingPersonalChats.isGroup })
     .from(messagingPersonalChats)
     .where(eq(messagingPersonalChats.id, draft.chatId));
+  const { label, warnings } = await recipient(tx, draft.chatId);
   const shown = state === "pending" || state === "blocked" || state === "sending";
   return PersonalSendDetail.parse({
     approvalId: approval.id,
@@ -263,7 +318,7 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
     actionHash: approval.actionHash,
     replacedBy,
     view: {
-      chatName: recipientLabel(chat?.name ?? null),
+      chatName: label,
       group: !!chat?.group,
       body: shown ? draft.body : null,
       digest: draft.digest,
@@ -272,6 +327,7 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
       edited: draft.edited,
       state,
       reason,
+      recipientWarnings: warnings,
     },
   });
 }
@@ -318,17 +374,16 @@ function sendKind(d: Deps): ApprovalKind {
     async view(tx, row) {
       const draft = await load(tx, row);
       const lang = draft ? await languageOf(tx, draft.agentId, draft.ownerUserId) : "en";
-      const [chat] = draft
-        ? await tx
-            .select({ name: messagingPersonalChats.name })
-            .from(messagingPersonalChats)
-            .where(eq(messagingPersonalChats.id, draft.chatId))
-        : [];
-      const name = recipientLabel(chat?.name ?? null);
+      const { label, warnings } = draft ? await recipient(tx, draft.chatId) : { label: null, warnings: [] };
       return {
         type: "fields",
         title: COPY[lang].summary,
-        fields: name ? [{ label: COPY[lang].to, value: name }] : [],
+        fields: label
+          ? [
+              { label: COPY[lang].to, value: label },
+              ...warnings.map((w) => ({ label: COPY[lang].note, value: COPY[lang][w] })),
+            ]
+          : [],
       };
     },
     async headline(tx, row) {
@@ -345,9 +400,10 @@ function sendKind(d: Deps): ApprovalKind {
       const draft = await load(tx, row);
       if (!draft) throw conflict("This draft is gone", "draft_gone");
       const lang = await languageOf(tx, draft.agentId, draft.ownerUserId);
+      const { warnings } = await recipient(tx, draft.chatId);
       return {
         inlineDecision: false,
-        warnings: [COPY[lang].tainted],
+        warnings: [COPY[lang].tainted, ...warnings.map((w) => COPY[lang][w])],
         card: {
           kind: "approval",
           title: "WhatsApp",

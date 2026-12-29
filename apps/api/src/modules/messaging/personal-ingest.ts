@@ -3,6 +3,7 @@ import {
   type MessagingFrame,
   type PersonalChat,
   PersonalJid,
+  type PersonalNameSource,
   type PersonalScope,
   type PersonalText,
 } from "@ocw/contracts";
@@ -123,9 +124,16 @@ async function createChat(
   core: Core,
   l: Owned,
   handle: string,
-  chat: { jid: string; group: boolean; name: string | null; lastAt: number | null },
+  chat: {
+    jid: string;
+    group: boolean;
+    name: string | null;
+    nameSource?: PersonalNameSource | null;
+    lastAt: number | null;
+  },
 ) {
   const addressId = await putRecord(tx, core, addressBinding(l, handle), chat.jid);
+  const name = storedName(chat.name);
   const [row] = await tx
     .insert(messagingPersonalChats)
     .values({
@@ -135,7 +143,8 @@ async function createChat(
       handle,
       addressId,
       isGroup: chat.group,
-      name: storedName(chat.name),
+      name,
+      nameSource: name ? (chat.nameSource ?? null) : null,
       lastAt: chat.lastAt ? new Date(chat.lastAt).toISOString() : null,
     })
     .onConflictDoNothing()
@@ -170,6 +179,20 @@ async function ownerTx<T>(core: Core, lease: Lease, fn: (tx: Tx, l: Owned) => Pr
   });
 }
 
+/**
+ * The name a known chat keeps (34 security review, finding 1). A name the other person chose for themselves (`push`,
+ * or a worker that does not say) only fills a chat without one: it never replaces a stored name, so nobody renames
+ * themselves "Laura" to be shown as the member's Laura. The member's own names (`contact`, a group's `subject`)
+ * replace it. The source travels with the name to the send card.
+ */
+function nextName(row: ChatRow, chat: PersonalChat) {
+  const incoming = storedName(chat.name);
+  const kept = storedName(row.name);
+  const theirs = !chat.nameSource || chat.nameSource === "push";
+  if (incoming && (!theirs || !kept)) return { name: incoming, nameSource: chat.nameSource ?? null };
+  return { name: kept, nameSource: kept ? row.nameSource : null };
+}
+
 /** Chat names for the picker. Upserts names and last activity; never marks a chat as allowed. */
 export async function ingestChats(core: Core, lease: Lease, items: PersonalChat[]) {
   const counts = await ownerTx(core, lease, async (tx, l) => {
@@ -192,7 +215,7 @@ export async function ingestChats(core: Core, lease: Lease, items: PersonalChat[
       const [saved] = await tx
         .update(messagingPersonalChats)
         .set({
-          name: storedName(chat.name) ?? storedName(row.name),
+          ...nextName(row, chat),
           lastAt: later(row.lastAt, chat.lastAt),
           addressId,
         })

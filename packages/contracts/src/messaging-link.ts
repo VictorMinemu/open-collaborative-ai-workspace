@@ -90,6 +90,13 @@ export const PersonalText = z
   );
 export type PersonalText = z.infer<typeof PersonalText>;
 /** A chat name for the picker: never message text. */
+/**
+ * Where a personal chat's name came from (34 security review, finding 1): the member's own `contact` name or a group's
+ * `subject`, both set on the member's side, or `push`, the name the other person chose for themselves (a push name, a
+ * username). A push name never replaces a name the API already holds, and a send card to it says so.
+ */
+export const PersonalNameSource = z.enum(["contact", "subject", "push"]);
+export type PersonalNameSource = z.infer<typeof PersonalNameSource>;
 export const PersonalChat = z.strictObject({
   jid: PersonalJid,
   group: z.boolean(),
@@ -99,6 +106,8 @@ export const PersonalChat = z.strictObject({
     .max(100)
     .refine((s) => !s.includes("\0") && s.isWellFormed())
     .nullable(),
+  /** Absent from an older worker: the API then treats the name like a push name. */
+  nameSource: PersonalNameSource.nullable().optional(),
   lastAt: z.int().min(1).max(8640000000000000).nullable(),
 });
 export type PersonalChat = z.infer<typeof PersonalChat>;

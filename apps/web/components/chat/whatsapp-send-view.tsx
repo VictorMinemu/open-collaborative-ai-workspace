@@ -212,6 +212,9 @@ export function WhatsAppSendBody({
   const recipientKnown = view.chatName !== null;
   const sendable = canSend({ state, clamped, expanded, editing, recipientKnown });
   const unknownId = `${ids}-unknown-recipient`;
+  // 34 security review, finding 1: the server's warnings about the recipient shown (bound into the hash it approves).
+  const warnings = recipientKnown && open ? view.recipientWarnings : [];
+  const warningId = `${ids}-recipient-warning`;
   const sending = state === "sending";
   const ChatIcon = view.group ? Users : User;
   const [before, after] = c["send.to"].split("{chat}");
@@ -252,6 +255,21 @@ export function WhatsAppSendBody({
             <span>{c["send.unknownRecipient"]}</span>
           </p>
         )}
+        {warnings.length ? (
+          <div
+            id={warningId}
+            data-testid="whatsapp-send-recipient-warning"
+            role="note"
+            className={cn(BODY, "grid gap-1 rounded-lg bg-muted/60 px-3 py-2.5")}
+          >
+            {warnings.map((w) => (
+              <p key={w} className="flex items-start gap-2">
+                <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                <span>{c[w === "self_named" ? "send.recipientSelfNamed" : "send.recipientSameName"]}</span>
+              </p>
+            ))}
+          </div>
+        ) : null}
         {plate && editing ? (
           <div className="grid gap-1.5">
             <label htmlFor={textId} className={cn(HINT, "font-medium text-foreground")}>
@@ -365,7 +383,11 @@ export function WhatsAppSendBody({
                   className={ACTION}
                   disabled={sending || !sendable}
                   aria-describedby={
-                    [!recipientKnown ? unknownId : null, clamped && !expanded ? hintId : null]
+                    [
+                      !recipientKnown ? unknownId : null,
+                      warnings.length ? warningId : null,
+                      clamped && !expanded ? hintId : null,
+                    ]
                       .filter(Boolean)
                       .join(" ") || undefined
                   }

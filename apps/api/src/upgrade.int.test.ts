@@ -256,6 +256,8 @@ const SIDEBAR_STATE = "20270119090000_sidebar_state";
 const APPEARANCE = "20270120090000_appearance";
 /** ADR-0161: settings the owner's agent proposes to change. */
 const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
+/** Phase 34 security review, finding 1: where a personal chat's name came from (one nullable column and its check). */
+const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_source";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -410,6 +412,7 @@ const HEAD_ONLY = [
   SIDEBAR_STATE,
   APPEARANCE,
   SETTINGS_PROPOSALS,
+  PERSONAL_WHATSAPP_NAME_SOURCE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2686,6 +2689,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SIDEBAR_STATE,
         APPEARANCE,
         SETTINGS_PROPOSALS,
+        PERSONAL_WHATSAPP_NAME_SOURCE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

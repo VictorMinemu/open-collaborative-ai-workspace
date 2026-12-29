@@ -3,6 +3,7 @@ import type { PersonalText } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { addMember } from "../../testing-hr";
+import { personalChatHandle } from "./personal-ingest";
 import { eventually } from "./testing-telegram";
 import { personalFixture } from "./testing-whatsapp";
 
@@ -178,7 +179,8 @@ it("lists chats by name without marking any allowed and never keeps a chat id in
   });
   await peer.emit({
     kind: "chats",
-    items: [{ jid: work, group: false, name: "Work renamed", lastAt: null }],
+    // The member renamed the contact (a name from their side replaces; a push name would not, see below).
+    items: [{ jid: work, group: false, name: "Work renamed", nameSource: "contact", lastAt: null }],
   });
   const { rows } = await s.su.query(
     "select to_jsonb(c) as row from app.messaging_personal_chats c where link_id = $1 order by name",
@@ -519,6 +521,75 @@ describe("hardening", () => {
     ]);
     const stored = JSON.stringify([chats.rows, senders.rows]);
     expect(stored).not.toMatch(/\d{7}|whatsapp\.net|６００/);
+  });
+
+  it("never lets a name the other person chose replace a stored one, and keeps where each name came from", async () => {
+    // 34 security review, finding 1: someone sets their WhatsApp name to "Laura" and writes; the send card must not
+    // then read "To Laura" for a chat the member knows under another name.
+    const s = f.get();
+    const owner = (await addMember(s.stack, s.admin.client, "Source Owner")).userId;
+    const link = await f.link(owner);
+    const peer = await f.connect(link, nextIdentity());
+    const stranger = "34600000007@s.whatsapp.net",
+      older = "34600000008@s.whatsapp.net";
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: work, group: false, name: "Nacho (work)", nameSource: "contact", lastAt: null },
+        { jid: group, group: true, name: "Team", nameSource: "subject", lastAt: null },
+        { jid: stranger, group: false, name: "Mallory", nameSource: "push", lastAt: null },
+        // An older worker says nothing about the source: read like a push name.
+        { jid: older, group: false, name: "Someone", lastAt: null },
+      ],
+    });
+    const rows = async () =>
+      Object.fromEntries(
+        (
+          await s.su.query(
+            "select handle, name, name_source from app.messaging_personal_chats where link_id = $1",
+            [link.linkId],
+          )
+        ).rows.map((r) => [r.handle, [r.name, r.name_source]]),
+      );
+    const h = (jid: string) => personalChatHandle(s.core, link.linkId, jid);
+    await eventually(async () => Object.keys(await rows()).length === 4);
+    expect(await rows()).toEqual({
+      [h(work)]: ["Nacho (work)", "contact"],
+      [h(group)]: ["Team", "subject"],
+      [h(stranger)]: ["Mallory", "push"],
+      [h(older)]: ["Someone", null],
+    });
+    // A live first message announces push names: none replaces a stored name, whatever its source.
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: work, group: false, name: "Laura", nameSource: "push", lastAt: null },
+        { jid: stranger, group: false, name: "Laura", nameSource: "push", lastAt: null },
+        { jid: older, group: false, name: "Laura", lastAt: null },
+      ],
+    });
+    // The member's own names do replace them.
+    await peer.emit({
+      kind: "chats",
+      items: [
+        { jid: group, group: true, name: "Team 2027", nameSource: "subject", lastAt: null },
+        { jid: stranger, group: false, name: "Mallory (unknown)", nameSource: "contact", lastAt: null },
+      ],
+    });
+    expect(await rows()).toEqual({
+      [h(work)]: ["Nacho (work)", "contact"],
+      [h(group)]: ["Team 2027", "subject"],
+      [h(stranger)]: ["Mallory (unknown)", "contact"],
+      [h(older)]: ["Someone", null],
+    });
+    // A push name fills a chat that has no name yet, and says so.
+    const nameless = "34600000006@s.whatsapp.net";
+    await peer.emit({ kind: "chats", items: [{ jid: nameless, group: false, name: null, lastAt: null }] });
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: nameless, group: false, name: "Laura", nameSource: "push", lastAt: null }],
+    });
+    expect((await rows())[h(nameless)]).toEqual(["Laura", "push"]);
   });
 
   it("drops history older than the member's history window, whatever the worker sends (IN-01)", async () => {

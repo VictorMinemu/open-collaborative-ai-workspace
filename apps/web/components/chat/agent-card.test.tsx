@@ -2635,6 +2635,7 @@ describe("AgentCardView: the whatsapp.send card (34-18, D-03, UI-SPEC § 6)", ()
       edited: false,
       state: "pending",
       reason: null,
+      recipientWarnings: [],
     },
     ...over,
   });

@@ -36,6 +36,7 @@ const view = (over: Partial<WhatsAppSendCardView> = {}): WhatsAppSendCardView =>
   edited: false,
   state: "pending",
   reason: null,
+  recipientWarnings: [],
   ...over,
 });
 const LONG = Array.from({ length: 20 }, (_, i) => `Línea ${i + 1}`).join("\n");
@@ -144,6 +145,38 @@ describe("pending (UI-SPEC § 6)", () => {
     );
     expect(es["send.unknownRecipient"]).toBe(
       "No sé a quién va este mensaje. Ponle nombre a este chat en WhatsApp para poder enviarlo desde Alter.",
+    );
+  });
+
+  it("warns under the name when the recipient chose it or another chat shares it, and Send names the warning", () => {
+    // 34 security review, finding 1: the server binds these warnings into the hash; the card always shows them.
+    const html = body("pending", {
+      view: view({ chatName: "Laura", group: false, recipientWarnings: ["self_named", "same_name"] }),
+    });
+    expect(html).toContain(es["send.recipientSelfNamed"]);
+    expect(html).toContain(es["send.recipientSameName"]);
+    const warning = /id="([^"]+)"[^>]*data-testid="whatsapp-send-recipient-warning"/.exec(html)?.[1];
+    expect(warning).toBeTruthy();
+    const send = /<button\b([^>]*)>(?:(?!<\/button>)[\s\S])*Enviar mensaje/.exec(html)?.[1] ?? "";
+    expect(send).toContain(warning);
+    // Still the owner's choice once they read it: Send stays available.
+    expect(buttons(html).map((b) => b.disabled)).toEqual([false, false, false]);
+    // No warning, no line; and a sent card no longer shows it.
+    expect(body("pending")).not.toContain("whatsapp-send-recipient-warning");
+    expect(body("sent", { view: view({ state: "sent", recipientWarnings: ["self_named"] }) })).not.toContain(
+      "whatsapp-send-recipient-warning",
+    );
+    expect(PERSONAL_WA_COPY.en["send.recipientSelfNamed"]).toBe(
+      "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
+    );
+    expect(PERSONAL_WA_COPY.en["send.recipientSameName"]).toBe(
+      "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
+    );
+    expect(es["send.recipientSelfNamed"]).toBe(
+      "Este nombre puede ser el que la persona eligió para sí misma, no uno de tus contactos. Comprueba quién es antes de enviar.",
+    );
+    expect(es["send.recipientSameName"]).toBe(
+      "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
     );
   });
 

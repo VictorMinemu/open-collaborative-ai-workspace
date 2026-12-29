@@ -59,9 +59,9 @@ beforeAll(async () => {
   await peer.emit({
     kind: "chats",
     items: [
-      { jid: team, group: true, name: "Equipo producto", lastAt: Date.now() - 60_000 },
-      { jid: ana, group: false, name: "Ana", lastAt: null },
-      { jid: hidden, group: false, name: "Private", lastAt: null },
+      { jid: team, group: true, name: "Equipo producto", nameSource: "subject", lastAt: Date.now() - 60_000 },
+      { jid: ana, group: false, name: "Ana", nameSource: "contact", lastAt: null },
+      { jid: hidden, group: false, name: "Private", nameSource: "contact", lastAt: null },
       { jid: nameless, group: false, name: null, lastAt: null },
     ],
   });
@@ -216,6 +216,7 @@ describe("the whatsapp.send approval", () => {
       edited: false,
       state: "pending",
       reason: null,
+      recipientWarnings: [],
     });
     // Nobody else learns it exists: another member, an admin and the agent's cell.
     for (const who of [s.alex, s.victor]) {
@@ -480,6 +481,64 @@ describe("live conditions", () => {
     }
     // Back to the name the owner reviewed: the shown hash holds again.
     expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
+  });
+
+  it("warns when the recipient's name was chosen by them or is shared by another chat, bound into the hash", async () => {
+    // 34 security review, finding 1: a name the other person chose (a push name, or one of unknown origin) or a name
+    // another chat of the same link also has (normalized: case, accents, spaces) is flagged on the owner's card.
+    await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+    const setChat = (id: string, name: string | null, source: string | null) =>
+      s.su.query("update app.messaging_personal_chats set name = $2, name_source = $3 where id = $1", [
+        id,
+        name,
+        source,
+      ]);
+    const clean = await proposed("canary-warn clean", chats.ana);
+    expect((await sendView(clean.approval.id)).view).toMatchObject({
+      chatName: "Ana",
+      recipientWarnings: [],
+    });
+    try {
+      // Ana's stored name turns out to be the one she chose: the card warns, and the reviewed hash no longer holds.
+      await setChat(chats.ana, "Ana", "push");
+      expect((await sendView(clean.approval.id)).view).toMatchObject({
+        chatName: "Ana",
+        state: "pending",
+        recipientWarnings: ["self_named"],
+      });
+      const changed = await decide(clean.approval.id, clean.approval.action_hash);
+      expect(changed.status).toBe(409);
+      expect(codeOf(changed)).toBe("approval_action_changed");
+      // A name of unknown origin (stored before the source was kept) warns the same way.
+      await setChat(chats.ana, "Ana", null);
+      expect((await sendView(clean.approval.id)).view.recipientWarnings).toEqual(["self_named"]);
+      // Another chat of the link that reads the same once normalized.
+      await setChat(chats.ana, "Ana", "contact");
+      await setChat(chats.hidden, "  ÁNA ", "contact");
+      expect((await sendView(clean.approval.id)).view.recipientWarnings).toEqual(["same_name"]);
+      // A draft made while both hold: the card is posted with both warnings and can be sent as shown.
+      await setChat(chats.ana, "Ana", "push");
+      const warned = await proposed("canary-warn both", chats.ana);
+      const detail = await sendView(warned.approval.id);
+      expect(detail.view.recipientWarnings).toEqual(["self_named", "same_name"]);
+      const stored = await s.su.query("select card_warnings from app.approval_requests where id = $1", [
+        warned.approval.id,
+      ]);
+      expect(stored.rows[0]?.card_warnings).toEqual([
+        "Drafted after reading WhatsApp messages",
+        "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
+        "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
+      ]);
+      // Once the warning goes away, the hash the owner reviewed (with it) no longer holds either.
+      await setChat(chats.hidden, "Private", "contact");
+      expect((await decide(warned.approval.id, detail.actionHash)).status).toBe(409);
+      await setChat(chats.hidden, "  ÁNA ", "contact");
+      expect((await decide(warned.approval.id, detail.actionHash)).status).toBe(200);
+    } finally {
+      await setChat(chats.ana, "Ana", "contact");
+      await setChat(chats.hidden, "Private", "contact");
+    }
+    expect((await decide(clean.approval.id, clean.approval.action_hash, "denied")).status).toBe(200);
   });
 
   it("answers draft_only, with no card and no draft row, while sending after approval is off", async () => {
