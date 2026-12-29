@@ -666,6 +666,7 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     navigate(input) {
       const body: Record<string, unknown> = { url: input.url };
       if (input.allowCrossSite !== undefined) body.allowCrossSite = input.allowCrossSite;
+      if (input.crossSiteHost !== undefined) body.crossSiteHost = input.crossSiteHost;
       return onContext<SandboxdNavigateResult>(input, "contextNavigate", body);
     },
 

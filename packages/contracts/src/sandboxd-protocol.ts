@@ -638,12 +638,16 @@ export type SandboxdContextOpen = z.infer<typeof SandboxdContextOpen>;
 export const SandboxdBlockedNavigation = z.object({ host: z.string().min(1).max(260) });
 export type SandboxdBlockedNavigation = z.infer<typeof SandboxdBlockedNavigation>;
 
-/** `allowCrossSite`: one navigation past the site lock, sent only after the requester approved it. */
+/**
+ * `allowCrossSite`: one navigation past the site lock, sent only after the requester approved it. `crossSiteHost`
+ * (ADR-0152): the host they approved, which opens a linked sign-in service's own page to the bot for that visit.
+ */
 export const SandboxdContextNavigate = z.strictObject({
   target: SandboxdTarget,
   contextId: Id,
   url: SandboxdUrl,
   allowCrossSite: z.boolean().optional(),
+  crossSiteHost: SiteHost.optional(),
 });
 export type SandboxdContextNavigate = z.infer<typeof SandboxdContextNavigate>;
 
@@ -672,6 +676,7 @@ export const SandboxdContextAct = z.strictObject({
   option: z.string().max(200).optional(),
   direction: z.enum(["up", "down", "left", "right"]).optional(),
   allowCrossSite: z.boolean().optional(),
+  crossSiteHost: SiteHost.optional(),
 });
 export type SandboxdContextAct = z.infer<typeof SandboxdContextAct>;
 

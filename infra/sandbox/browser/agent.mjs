@@ -265,12 +265,22 @@ const closedToBot = (ctx) => {
   const host = hostOf(ctx.page.url());
   return (
     !!host &&
-    !ctx.allowCrossSite &&
     ctx.linkedHosts.includes(host) &&
     !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
-    !ctx.approvedHosts.has(host)
+    ctx.approvedHost !== host
   );
 };
+/** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
+async function readOpenPage(ctx, read) {
+  if (ctx.linkedHosts.length === 0) return read();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const at = ctx.navCount;
+    if (closedToBot(ctx)) return null;
+    const out = await read();
+    if (ctx.navCount === at && !closedToBot(ctx)) return out;
+  }
+  return null;
+}
 const CLOSED_PAGE = {
   nodes: [],
   text: "This is the sign-in page of another service. Use ocw_browser_signin to continue.",
@@ -278,12 +288,13 @@ const CLOSED_PAGE = {
 };
 
 async function pageState(ctx) {
-  const title = clip(scrubTyped(await ctx.page.title().catch(() => ""), ctx.typed), LIMITS.titleMax);
+  const said = await readOpenPage(ctx, () => ctx.page.title().catch(() => ""));
+  const title = clip(scrubTyped(said ?? "", ctx.typed), LIMITS.titleMax);
   const url = ctx.page.url();
   return {
     host: clip(hostOf(url) ?? "about:blank", LIMITS.hostMax),
     secure: url.startsWith("https:"),
-    title: closedToBot(ctx) ? "" : title,
+    title,
   };
 }
 
@@ -294,6 +305,7 @@ function attachPage(ctx) {
     ctx.navCount += 1;
     const url = frame.url();
     const host = hostOf(url);
+    if (host !== ctx.approvedHost && !ctx.allowCrossSite) ctx.approvedHost = null;
     if (host)
       emit("navigated", {
         contextId: ctx.id,
@@ -337,11 +349,12 @@ async function onRoute(ctx, route) {
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
-  if ((ctx.allowCrossSite || ctx.signingIn) && host) return route.fallback();
+  const linked = ctx.linkedHosts.includes(host ?? "");
+  if ((ctx.signingIn || (ctx.allowCrossSite && (!linked || host === ctx.approvedHost))) && host)
+    return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
-  if (host && ctx.linkedHosts.includes(host) && ctx.openingHost !== host && !ctx.acting)
-    return route.fallback();
+  if (linked && ctx.openingHost !== host && !ctx.acting) return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -410,7 +423,7 @@ async function contextOpen(input) {
     framesMutedUntil: 0,
     openingHost: null,
     acting: false,
-    approvedHosts: new Set(),
+    approvedHost: null,
     routed: false,
     memberId: input.memberId ?? null,
     viewport,
@@ -482,17 +495,17 @@ function viewportOf(v) {
   return { width, height };
 }
 
-async function withCrossSite(ctx, allow, fn) {
-  ctx.allowCrossSite = allow === true;
+async function withCrossSite(ctx, { allowCrossSite, crossSiteHost }, fn) {
+  ctx.allowCrossSite = allowCrossSite === true;
+  // The person approved one host, for one visit: it ends with the first page elsewhere.
+  if (ctx.allowCrossSite) ctx.approvedHost = typeof crossSiteHost === "string" ? crossSiteHost : null;
   ctx.opBlocked = null;
   ctx.opDownload = null;
   try {
-    const out = await fn();
-    const host = hostOf(ctx.page.url());
-    if (allow === true && host) ctx.approvedHosts.add(host);
-    return out;
+    return await fn();
   } finally {
     ctx.allowCrossSite = false;
+    if (hostOf(ctx.page.url()) !== ctx.approvedHost) ctx.approvedHost = null;
   }
 }
 
@@ -503,7 +516,7 @@ async function contextNavigate(input) {
     const url = String(input.url ?? "");
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
-    return withCrossSite(ctx, input.allowCrossSite, async () => {
+    return withCrossSite(ctx, input, async () => {
       let response = null;
       ctx.openingHost = host;
       try {
@@ -535,10 +548,12 @@ function refusedByProxy(response) {
 
 /** The only view of a page the caller ever gets (redact.mjs over the accessibility tree). */
 async function redactedSnapshot(ctx) {
-  if (closedToBot(ctx)) return CLOSED_PAGE;
-  const { facts, marks } = await readFieldState(ctx);
-  const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
-  if (closedToBot(ctx)) return CLOSED_PAGE;
+  const read = await readOpenPage(ctx, async () => {
+    const state = await readFieldState(ctx);
+    return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
+  });
+  if (!read) return CLOSED_PAGE;
+  const { facts, marks, nodes } = read;
   if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
   // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
@@ -830,13 +845,17 @@ async function contextAct(input) {
     notPaused(ctx);
     const action = String(input.action ?? "");
     let backendNodeId = null;
+    let before = 0;
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
-    if (closedToBot(ctx)) fail("element_gone", "this page is not the bot's to use");
-    return withCrossSite(ctx, input.allowCrossSite, async () => {
-      const before = ctx.navCount;
+    return withCrossSite(ctx, input, async () => {
       ctx.acting = true;
       try {
+        // From here nothing starts towards a linked host; what was on its way there lands first.
+        const until = Date.now() + 5_000;
+        while (ctx.linkedHosts.length > 0 && ctx.pendingNav.size > 0 && Date.now() < until) await sleep(50);
+        if (closedToBot(ctx)) fail("element_gone", "this page is not the bot's to use");
+        before = ctx.navCount;
         await perform(ctx, action, backendNodeId, input);
         await settle(ctx);
       } finally {
@@ -891,8 +910,10 @@ async function contextScreenshot(input) {
   return serialize(ctx, async () => {
     notPaused(ctx);
     const format = input.format === "png" ? "png" : "jpeg";
-    const shot = await maskedScreenshot(ctx.cdp, await maskRects(ctx), { format });
-    if (closedToBot(ctx)) fail("paused", "this page is not the bot's to see");
+    const shot = await readOpenPage(ctx, async () =>
+      maskedScreenshot(ctx.cdp, await maskRects(ctx), { format }),
+    );
+    if (!shot) fail("paused", "this page is not the bot's to see");
     if (Buffer.byteLength(shot.data, "base64") > LIMITS.screenshotMaxBytes)
       fail("too_large", "the screenshot is too large");
     return shot;
@@ -1096,7 +1117,7 @@ async function contextLock(input) {
     ctx.siteLock = lock;
     ctx.siteLockSubdomains = subdomains;
     ctx.linkedHosts = linkedHosts;
-    ctx.approvedHosts.clear();
+    ctx.approvedHost = null;
     ctx.signInHost = lock;
     ctx.signingIn = false;
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;

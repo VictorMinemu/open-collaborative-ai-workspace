@@ -274,9 +274,26 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       (await agent.call("contextAct", { contextId: c, action: "press", key: "Tab" })).error.code,
       "element_gone",
     );
-    const approved = { contextId: c, url: `https://${PROVIDER}/login`, allowCrossSite: true };
+    // The person approved another host: a page that sends the bot on to the provider opens nothing.
+    const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
+    const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });
+    assert.deepEqual(sent.host === PROVIDER ? sent.title : "", "");
+    assert.deepEqual(
+      (await agent.ok("contextNavigate", { ...other, url: `https://${PROVIDER}/login` })).blockedNavigation,
+      {
+        host: PROVIDER,
+      },
+    );
+    // That very host: for the visit, and no longer.
+    const approved = { ...other, crossSiteHost: PROVIDER, url: `https://${PROVIDER}/login` };
     assert.equal((await agent.ok("contextNavigate", approved)).title, "Acme sign in");
     assert.ok((await agent.ok("contextSnapshot", { contextId: c })).nodes.length > 0);
+    await agent.ok("contextNavigate", { contextId: c, url: `https://${APP}/` });
+    assert.deepEqual(
+      (await agent.ok("contextNavigate", { contextId: c, url: `https://${PROVIDER}/login` }))
+        .blockedNavigation,
+      { host: PROVIDER },
+    );
     await close(c);
     site.expireUser("ana (provider)");
     const renewed = await open(`https://${APP}/sso`, { storageState, memberId: randomUUID(), ...lock });
