@@ -14,6 +14,7 @@ import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-q
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { connectLive, type LiveConnection, type LiveSocketOptions } from "@/components/browser/live-socket";
 import {
+  CONTROL_LOST,
   canTake,
   type LiveUiState,
   type LiveView,
@@ -25,7 +26,6 @@ import { api } from "./api";
 import type { TranscriptRead } from "./live-answers";
 import { signedInMe, useMe } from "./queries";
 import { usePresence, useRealtime, useRealtimeStatus } from "./realtime";
-import { workLiveSocketUrl } from "./work-browser-queries";
 import { useWorkSessionScope, workSessionScope, wzKeys } from "./workzone-queries";
 
 /** A write receipt cannot supersede a more recent decision in another tab. Only the
@@ -242,7 +242,7 @@ export function workRefusalSentence(reason: WorkRefusal): string {
 }
 
 /** Take control is offered with `viewerCan.control` on a page that is there (the Work Zone's idle has none). */
-export function workCanTake(v: Pick<LiveView, "viewerCan">, state: LiveUiState): boolean {
+export function workCanTake(v: Pick<LiveView, "viewerCan" | "server">, state: LiveUiState): boolean {
   return state !== "idle" && canTake(v, state);
 }
 
@@ -267,7 +267,7 @@ export interface WorkLive {
   retry(): void;
   /** Take control now, or as soon as the server allows it. */
   take(): void;
-  /** "Keep control" in the lease's last minute. */
+  /** "Keep control" in the last minutes before control ends without input. */
   keep(): void;
   /** Hand back: `save` = "Done, save my sign-in" (D-22). */
   release(save: boolean): void;
@@ -401,6 +401,9 @@ export function createWorkLive(
           patch(p);
         },
         onServer,
+        onControlLost() {
+          hooks.notify?.(CONTROL_LOST);
+        },
         onFrame(jpeg) {
           // Defense in depth (T-07.13-16-03): a frame that arrives while the view shows a placeholder is dropped unseen.
           if (!workShowsFrames(workUiStateOf(view))) return;
@@ -409,7 +412,7 @@ export function createWorkLive(
           for (const l of frames.listeners) l(jpeg);
         },
       },
-      { ...options, url: options.url ?? workLiveSocketUrl(sessionId) },
+      { target: { kind: "work_browser", id: sessionId }, ...options },
     );
   };
 
