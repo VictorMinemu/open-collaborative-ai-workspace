@@ -4,7 +4,7 @@ import { nativeReference } from "../../config/native-push";
 import type { SecretStore } from "../../lib/secret-store";
 import { fixedPayload, nativeCapabilities, nativeOutcome } from "./native-push";
 
-const title = "OCW",
+const title = "Tandem",
   body = "Open the app to check your inbox.";
 it("accepts only an optional operator SecretReference, without platform endpoints or inline key data", () => {
   const ref = { provider: "env", key: "OCW_NATIVE_APNS_SIGNER" };

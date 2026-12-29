@@ -316,7 +316,7 @@ describe("refused and passthrough commands (Task 2, D-13)", () => {
     const adminId = (await su.query("select id from auth.user where email = $1", [ADMIN.email])).rows[0]
       .id as string;
     const { unitId } = await createTeamProject(stack, admin, {
-      name: "OCW",
+      name: "Tandem",
       members: [{ userId: adminId }, { userId: samId }, { userId: stanId }],
     });
     await linkRepo(stack, { organizationId: orgId, unitId, projectId, deviceId, linkedBy: adminId });

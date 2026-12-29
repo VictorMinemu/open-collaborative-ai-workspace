@@ -157,7 +157,7 @@ beforeAll(async () => {
   const memberId = async (email: string) =>
     (await su.query("select id from auth.user where email = $1", [email])).rows[0].id as string;
   ({ unitId: teamUnitId } = await createTeamProject(stack, admin, {
-    name: "OCW",
+    name: "Tandem",
     members: [
       { userId: adminId },
       { userId: await memberId("alex@example.test") },

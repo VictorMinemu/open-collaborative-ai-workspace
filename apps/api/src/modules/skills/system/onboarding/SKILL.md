@@ -14,9 +14,9 @@ skill tells you how to run the short interview that lets you help them well from
 Learn enough to write a short profile of the person that they confirm. Their answers stay in this chat. The profile
 reaches your memory only when they press Save on the profile card; until then nothing is stored.
 
-## Start from what OCW knows
+## Start from what Tandem knows
 
-Read the `person_context` block first. It tells you what OCW already knows: their name (`displayName`), time zone
+Read the `person_context` block first. It tells you what Tandem already knows: their name (`displayName`), time zone
 (`timeZone`), role in the organization (`role`), the teams they belong to and who leads each one (`units`), their Work
 Zone projects (`projects`), the connectors they have connected (`connected`) and the ones available to them
 (`available`), your own name (`agentName`), their language hint (`locale`), the link to your Import page (`importPath`)

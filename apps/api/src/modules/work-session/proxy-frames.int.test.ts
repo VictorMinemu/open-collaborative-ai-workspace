@@ -428,7 +428,7 @@ describe("regression: devices without modelProxy keep the 07.18 frames (D-02)", 
     // 07.18.1-11 (D-13): still refused, now saying that an app update is what would let the pool serve it.
     expect(r.body?.error).toMatchObject({
       code: "runtime_unavailable",
-      message: "Update OCW on this device to use the account pool",
+      message: "Update Tandem on this device to use the account pool",
     });
     expect(poolOnly.device.pending("session.start")).toHaveLength(0);
   });

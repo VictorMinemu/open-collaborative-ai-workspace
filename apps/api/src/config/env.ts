@@ -234,7 +234,7 @@ export function fastifyTrustProxy(
   if (typeof value !== "number") return value;
   return (_address, hop) => hop < value;
 }
-const DEFAULT_MAIL_FROM = "Open Collaborative AI Workspace <no-reply@localhost>";
+const DEFAULT_MAIL_FROM = "Tandem <no-reply@localhost>";
 
 /** Loopback only: a test host must never stand in for a real private or public address. */
 const isLoopback = (v: string) => {
