@@ -200,6 +200,67 @@ describe("the personal tick", () => {
   });
 });
 
+describe("a fair sweep (CR-03)", () => {
+  /** `n` members of a new organization, each with a connected link that never synced and a follow-up due now. */
+  async function stuckOrg(n: number, switchOn = true) {
+    const s = get();
+    const { org, user } = await seedOrg();
+    const links: string[] = [];
+    for (let i = 0; i < n; i++) {
+      const id = i === 0 ? user : randomUUID();
+      if (i > 0) {
+        await s.su.query("insert into auth.user(id,name,email) values ($1,'Stuck',$2)", [
+          id,
+          `${id}@example.test`,
+        ]);
+        await s.su.query(
+          "insert into app.org_members(organization_id,user_id,display_name,role) values ($1,$2,'Stuck','standard')",
+          [org, id],
+        );
+      }
+      links.push((await seedLink(org, id)).link);
+      await followUp(org, id, await agentOf(org, id), 30);
+    }
+    if (!switchOn)
+      await s.su.query(
+        "update app.messaging_org_settings set personal_whatsapp = false where organization_id = $1",
+        [org],
+      );
+    return { org, links };
+  }
+
+  it("rotates more than 100 links that never sync to the back, so a healthy link still gets its sync", async () => {
+    const s = get();
+    await s.su.query("delete from pgboss.job where name = 'messaging.personal.sync'");
+    // Every earlier link in the database stops being due, so only this case's links compete.
+    await s.su.query("update app.automations set status = 'paused' where source_kind = 'personal_whatsapp'");
+    await s.su.query("update app.messaging_personal set history_state = 'idle'");
+    const stuck = await stuckOrg(105);
+    // Links that cannot sync at all are never picked: the switch is off, or the owner left.
+    const off = await stuckOrg(1, false);
+    const left = await stuckOrg(1);
+    const leftOwner = (
+      await s.su.query("select owner_user_id from app.messaging_links where id = $1", [left.links[0]])
+    ).rows[0].owner_user_id as string;
+    await s.su.query("update app.org_members set deactivated_at = now() where user_id = $1", [leftOwner]);
+    const healthy = await seedOrg();
+    const ok = await seedLink(healthy.org, healthy.user, "idle", "5 minutes");
+    await followUp(healthy.org, healthy.user, await agentOf(healthy.org, healthy.user), 30);
+
+    const first = await runPersonalTick(deps());
+    expect(first.synced).toBe(100);
+    const second = await runPersonalTick(deps());
+    const jobs = (await syncJobs()).map((j) => j.linkId);
+    expect(jobs).toContain(ok.link);
+    expect(second.synced).toBe(6);
+    expect(new Set(jobs)).toEqual(new Set([...stuck.links, ok.link]));
+    expect(jobs).not.toContain(off.links[0]);
+    expect(jobs).not.toContain(left.links[0]);
+    // A third tick right away finds nothing: every pick waits for its backoff.
+    expect((await runPersonalTick(deps())).synced).toBe(0);
+  }, 120_000);
+});
+
 describe("deactivation", () => {
   const stops: Array<{ id: string; revoke: boolean }> = [];
   function connections(): Connections {

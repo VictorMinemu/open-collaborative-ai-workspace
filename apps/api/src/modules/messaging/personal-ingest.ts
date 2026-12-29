@@ -355,6 +355,7 @@ export async function historyDone(
       .set({
         historyState: f.unavailable ? "unavailable" : "done",
         lastSyncAt: sql`now()`,
+        syncFailures: 0,
         updatedAt: sql`now()`,
       })
       .where(eq(messagingPersonal.linkId, l.id));

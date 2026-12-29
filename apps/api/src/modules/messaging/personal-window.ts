@@ -292,7 +292,8 @@ export class PersonalWindows {
         .withTenant({ organizationId: lease.organizationId, userId: owner }, (tx) =>
           tx
             .update(messagingPersonal)
-            .set({ lastSyncAt: sql`now()`, updatedAt: sql`now()` })
+            // A drained window is a healthy sync: the sweep's backoff starts over (CR-03).
+            .set({ lastSyncAt: sql`now()`, syncFailures: 0, updatedAt: sql`now()` })
             .where(eq(messagingPersonal.linkId, lease.linkId)),
         )
         .catch(() => {});

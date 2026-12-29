@@ -13500,6 +13500,13 @@ export const messagingPersonal = appSchema.table(
     /** The chat ids (`messaging_personal_chats.id`) the agent proposed, until the member decides. */
     suggested: uuid("suggested").array(),
     lastSyncAt: ts("last_sync_at"),
+    /**
+     * Phase 34 review CR-03: when the sync sweep last picked this link (`app.messaging_personal_due` stamps it), and
+     * how many picks in a row ended without a drained window. The sweep orders by the pick and backs off on failures,
+     * so links that keep failing or are denied rotate to the back instead of starving everyone else.
+     */
+    syncAttemptAt: ts("sync_attempt_at"),
+    syncFailures: smallint("sync_failures").notNull().default(0),
     historyState: text("history_state", { enum: ["idle", "pending", "done", "unavailable"] })
       .notNull()
       .default("idle"),
@@ -13525,6 +13532,7 @@ export const messagingPersonal = appSchema.table(
       "messaging_personal_suggested_check",
       sql`${t.suggested} is null or cardinality(${t.suggested}) <= 500`,
     ),
+    check("messaging_personal_sync_failures_check", sql`${t.syncFailures} between 0 and 100`),
   ],
 );
 

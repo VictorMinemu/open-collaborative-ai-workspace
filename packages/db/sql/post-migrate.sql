@@ -12888,7 +12888,10 @@ DECLARE tbl text;
 BEGIN
   IF to_regclass('app.messaging_personal') IS NULL OR NOT EXISTS (
     SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.messaging_links') AND attname='owner_user_id'
-      AND NOT attisdropped) OR to_regclass('app.messaging_personal_aliases') IS NULL THEN RETURN; END IF;
+      AND NOT attisdropped) OR to_regclass('app.messaging_personal_aliases') IS NULL OR NOT EXISTS (
+    -- The review fixes' sweep columns (migration 20270102094000).
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.messaging_personal') AND attname='sync_failures'
+      AND NOT attisdropped) THEN RETURN; END IF;
 
   -- ADR-0070's operators, and the owner of a personal link (the disconnect clears its credentials as the owner).
   DROP POLICY IF EXISTS messaging_operators ON app.messaging_credentials;
@@ -13022,22 +13025,37 @@ BEGIN
    FOR EACH ROW EXECUTE FUNCTION app.erase_personal_draft();
 
   -- The sync sweep (plan 11): connected personal links whose owner has an active follow-up due within two minutes and
-  -- no sync in the last two, or whose history is pending. Ids only, oldest sync first.
+  -- no sync in the last two, or whose history is pending. Ids only.
+  -- Phase 34 review CR-03: only links that can sync (the organization switch on, the owner an active member; the grain
+  -- stays the API's). Every pick is stamped (`sync_attempt_at`, one more `sync_failures`; a drained window resets the
+  -- count) and the next pick of that link waits 2, 4, 8, 16, 32, then 60 minutes, so links that keep failing or are
+  -- denied rotate to the back and never starve the rest of the installation. Pending history is throttled the same way.
+  -- Two concurrent sweeps never pick the same link (SKIP LOCKED).
   CREATE OR REPLACE FUNCTION app.messaging_personal_due(p_limit integer)
   RETURNS TABLE(organization_id uuid, link_id uuid)
-  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-   SELECT l.organization_id, l.id
-     FROM app.messaging_links l
-     JOIN app.messaging_personal p ON p.organization_id=l.organization_id AND p.link_id=l.id
-    WHERE l.mode='personal' AND l.status='connected'
-      AND (p.history_state='pending' OR (
-        (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
-          SELECT 1 FROM app.automations a
-           WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id
-             AND a.source_kind='personal_whatsapp' AND a.status='active'
-             AND a.next_run_at IS NOT NULL AND a.next_run_at <= now()+interval '2 minutes')))
-    ORDER BY p.last_sync_at NULLS FIRST, l.id
-    LIMIT least(greatest(p_limit,1),100)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+   WITH due AS (
+     SELECT p.organization_id, p.link_id
+       FROM app.messaging_links l
+       JOIN app.messaging_personal p ON p.organization_id=l.organization_id AND p.link_id=l.id
+       JOIN app.messaging_org_settings s ON s.organization_id=l.organization_id AND s.personal_whatsapp
+       JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_user_id
+        AND m.deactivated_at IS NULL
+      WHERE l.mode='personal' AND l.status='connected'
+        AND (p.sync_attempt_at IS NULL
+             OR p.sync_attempt_at < now()-make_interval(mins => least(2 << least(p.sync_failures, 5), 60)))
+        AND (p.history_state='pending' OR (
+          (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
+            SELECT 1 FROM app.automations a
+             WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id
+               AND a.source_kind='personal_whatsapp' AND a.status='active'
+               AND a.next_run_at IS NOT NULL AND a.next_run_at <= now()+interval '2 minutes')))
+      ORDER BY p.sync_attempt_at NULLS FIRST, p.last_sync_at NULLS FIRST, l.id
+      LIMIT least(greatest(p_limit,1),100)
+      FOR UPDATE OF p SKIP LOCKED)
+   UPDATE app.messaging_personal p SET sync_attempt_at=now(), sync_failures=least(p.sync_failures+1, 100)
+     FROM due WHERE p.organization_id=due.organization_id AND p.link_id=due.link_id
+   RETURNING p.organization_id, p.link_id
   $fn$;
   REVOKE ALL ON FUNCTION app.messaging_personal_due(integer) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.messaging_personal_due(integer) TO ocw_app;
