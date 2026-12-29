@@ -50,8 +50,26 @@ hash of the exact changes and rows. On approval the changes run once more, over 
 and are kept only if the difference is still the one on the card. If not, nothing is applied and the agent is told that
 the settings changed (`settings_changed`).
 
-Every change shows a card. This ADR relaxes no approval. When permission given in the chat may replace the card is decided
-only by ADR-0150, and money and access always ask.
+### The person's own words are the approval
+
+When the person already asked for the change in the chat, there is no card to accept. The mechanism is the one of
+ADR-0150: the model judges what they meant, and the server proves the message is theirs. The card stays as the receipt.
+`settings.change` adds what is particular to a setting:
+
+- **Their own settings (`me`).** Asking is enough.
+- **Human resources and the company.** Each figure, date, time, name and text the change sets must appear in what the
+  person wrote, or in a draft the agent showed them and they answered. Otherwise the card waits and says so (`values`).
+  The comparison is with ways of writing one value ("6 January", "06/01"), never with phrases. A choice such as on or
+  off, and which existing group or calendar they meant, leave no text to compare. Those stay with the model's judgement,
+  and the receipt shows them.
+- **Who is paid and how.** The card is always shown, even when they wrote every value: payment routes and commissions; a
+  group's currency, route, working week, time policy and ladder; a new group; the exchange rate alert; when clock data
+  starts to count; the minimum day; and leave that reduces the month. The starting structure (`preset A`) creates routes
+  and groups, so it asks too. One such change in a proposal keeps all of it on the card.
+- **A yes to the waiting card** in the chat applies it, payments included. Once outside content has reached the chat, a
+  change of pay needs the tap.
+
+Nothing is relaxed about rights: the change still runs as the person, and is refused when their screen would refuse it.
 
 ### Outside content never decides a setting
 
@@ -80,7 +98,9 @@ terms that bind the person. It adds no tool and no permission.
 
 ## Consequences
 
-- One more tool on private owner turns: the platform reserve goes to 70 and the tool catalog limit to 58 of 128.
+- One more tool on private owner turns: after `ocw_approval_answer` (ADR-0150), the platform reserve goes to 71 and the
+  tool catalog limit to 57 of 128.
+- A value said in a way the server cannot match ("twenty-three", "half past five") costs one card.
 - A new setting is added by naming an operation and calling the function its screen uses. Without a shared function there
   is no operation.
 - A dry run executes the real write, so an operation may only write to the database and queue after-commit work. One that

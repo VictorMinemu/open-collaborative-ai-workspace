@@ -40,9 +40,25 @@ migration: 20270121090000_settings_proposals
 Never by chat: roles, invitations, permissions, modules, credentials, keys, providers and their limits, sandbox and Work
 Zone security, sharing. `261229-adi-INVENTORY.md` has every setting with its route, its grain and the reason.
 
+## Round 2: the person's own words are the approval (2026-12-29)
+
+`integration/reunion-2812` is merged, and `settings.change` uses the permission given in the chat of ADR-0150.
+
+| Change | What happens |
+| --- | --- |
+| Own settings (`me.*`) | Asking is enough: applied, with a receipt |
+| Human resources and company, values the person wrote or saw in a draft | Applied, with a receipt |
+| The same with a value the agent chose | Card. A yes in the chat applies it |
+| Routes, commissions, a group's money, week and ladder, new groups, leave that reduces the month, the starting structure | Always a card. A yes in the chat applies it |
+| In a turn that read outside content, without the right, or for another organization | Refused, no card |
+
+- New hook `ApprovalKind.said`: the values a request sets, each as the ways of writing it. `valuesShown` looks for them in
+  the evidence ADR-0150 already gathers. New refusal `values`.
+- Choices (on or off) and which existing group or calendar is meant cannot be compared with a text. The model judges
+  them, and the receipt shows them.
+- The Spanish evaluation has 22 cases, 4 of them about this: 22 of 22 with Claude Sonnet 5.6 through the subscription.
+- The reserve is 71 and the catalog limit 57.
+
 ## Hooks for other branches
 
-- **ADR-0150 (permission given in the chat):** add `settings.change` to its consent kinds and `ocw_settings` to its
-  proposal tools. Payment routes must keep their card. The response needs an `applied` status.
 - **ADR-0152 (browser sign-in cards):** `create-an-account` uses its cards when they are there and the live view until then.
-- The platform reserve (70) and the catalog limit (58) count this tool alone. Each branch that adds one adds to them.
