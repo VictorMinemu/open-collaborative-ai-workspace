@@ -5,7 +5,15 @@ import type {
   SessionArtifactManifest,
   SessionFileSelection,
 } from "@ocw/contracts";
-import { isOrgCredentialMode, isPerMemberMode } from "@ocw/contracts";
+import {
+  APPEARANCE_CHAT_STYLES,
+  APPEARANCE_CLOCKS,
+  APPEARANCE_FONTS,
+  APPEARANCE_TEXT_SIZES,
+  APPEARANCE_THEMES,
+  isOrgCredentialMode,
+  isPerMemberMode,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -4343,6 +4351,27 @@ export const notices = appSchema.table(
   ],
 );
 
+/** ADR-0163: the six values of an appearance layer. The accent is one lower-case `#rrggbb`, checked here too. */
+const appearanceColumns = () => ({
+  theme: text("theme", { enum: APPEARANCE_THEMES }),
+  accent: text("accent"),
+  font: text("font", { enum: APPEARANCE_FONTS }),
+  textSize: text("text_size", { enum: APPEARANCE_TEXT_SIZES }),
+  chatStyle: text("chat_style", { enum: APPEARANCE_CHAT_STYLES }),
+  clock: text("clock", { enum: APPEARANCE_CLOCKS }),
+});
+const appearanceChecks = (
+  table: string,
+  t: Record<"theme" | "accent" | "font" | "textSize" | "chatStyle" | "clock", AnyPgColumn>,
+) => [
+  check(`${table}_theme_ck`, sql`${t.theme} in (${sqlList(APPEARANCE_THEMES)})`),
+  check(`${table}_accent_ck`, sql`${t.accent} ~ '^#[0-9a-f]{6}$'`),
+  check(`${table}_font_ck`, sql`${t.font} in (${sqlList(APPEARANCE_FONTS)})`),
+  check(`${table}_text_size_ck`, sql`${t.textSize} in (${sqlList(APPEARANCE_TEXT_SIZES)})`),
+  check(`${table}_chat_style_ck`, sql`${t.chatStyle} in (${sqlList(APPEARANCE_CHAT_STYLES)})`),
+  check(`${table}_clock_ck`, sql`${t.clock} in (${sqlList(APPEARANCE_CLOCKS)})`),
+];
+
 /**
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
@@ -4359,16 +4388,33 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** ADR-0163: how the app looks for this person; null = the company's default. */
+    ...appearanceColumns(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.organizationId, t.userId] }),
+    ...appearanceChecks("person_preferences", t),
     check(
       "person_preferences_time_zone_len_check",
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
   ],
+);
+
+/**
+ * ADR-0163: how the app looks by default for everyone in the company. One row per organization, absent until an admin
+ * sets something; null = the app's own. Every member reads it (`GET /me`); only an admin's route writes it, audited.
+ */
+export const organizationAppearance = appSchema.table(
+  "organization_appearance",
+  {
+    organizationId: orgId().primaryKey(),
+    ...appearanceColumns(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => appearanceChecks("organization_appearance", t),
 );
 
 /**

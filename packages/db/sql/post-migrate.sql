@@ -12960,3 +12960,12 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
 END
 $lost_turns$;
+
+-- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
+-- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
+DO $appearance$
+BEGIN
+  IF to_regclass('app.organization_appearance') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.organization_appearance FROM ocw_app;
+END
+$appearance$;

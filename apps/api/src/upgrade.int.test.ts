@@ -224,6 +224,8 @@ const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0163: how the app looks, for a person (six nullable columns) and for a company (one table). */
+const APPEARANCE = "20270120090000_appearance";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -364,6 +366,7 @@ const HEAD_ONLY = [
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
+  APPEARANCE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2616,6 +2619,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
+        APPEARANCE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
