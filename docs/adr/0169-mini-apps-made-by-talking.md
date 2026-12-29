@@ -85,10 +85,17 @@ its content, and cannot give it to themselves.
 
 ### Agents
 
-- A personal agent works with its owner's rights, in the owner's private chat: find, read, save, use and share apps.
-  Problems come back as sentences with a line number, and run-time errors the frame reports are available to it.
-- **What other people write in an app is outside content.** Reading it taints the turn. After that the agent may still
-  add or change rows and save an app only its owner uses. It may not delete, share or change an app others use.
+- A personal agent works with its owner's rights, in the owner's private chat, with two tools: `ocw_apps` for the apps
+  and `ocw_app_data` for their rows. Problems come back as sentences with a line number, and run-time errors the frame
+  reports are available to it. The API answers in text for the model, so a cell passes calls through and needs no copy
+  of the shapes. These calls have their own budget of 40 a turn.
+- **What other people write in an app is outside content.** Reading it taints the turn. After that the agent changes
+  nothing in an app others use, rows included, and deletes nothing. It keeps working in an app only its owner uses.
+- The database remembers where an app's words come from, in two marks that are never cleared: one for the page, name and
+  description, one for the rows and reported problems. Anyone but the owner sets them by writing, and so does the
+  owner's agent when it saves after outside content. The page writes rows, so a marked page marks its rows. An app of
+  somebody else is always outside content. A page only its owner has written stays clean when others fill in its rows,
+  so the owner's agent can still change it on request.
 - Work Zone sessions get the same operations through the existing connector bridge (ADR-0117), as the person who wrote
   the prompt.
 
