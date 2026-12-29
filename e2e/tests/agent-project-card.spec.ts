@@ -1,12 +1,14 @@
 import { expect, test } from "@playwright/test";
+import { WorkSessionDraft } from "../../packages/contracts/src/work-session";
 import { apiAs, BASE_URL, ensureMember } from "../support/actors";
 import type { CardActionPayload } from "../support/fake-cell-plugin";
 import { captureThemes, member, workspace } from "../support/files-activity";
 import { askAgent, controlledCell, replyAndFinish } from "../support/files-turns";
 import { workServer } from "../support/files-work";
+import { newSessionChip, newSessionDialog, typeFirstPrompt } from "../support/new-session";
 import { waitIdle } from "../support/work-zone-owners";
 
-test("an owner approves a project, sees the first session, handles an offline device and grants a team access", async ({
+test("an owner approves a project, asks for its first session, handles an offline device and grants a team access", async ({
   browser,
 }) => {
   test.setTimeout(240000);
@@ -104,17 +106,38 @@ test("an owner approves a project, sees the first session, handles an offline de
     await decide(create);
     await expect(body).toHaveAttribute("data-state", "created", { timeout: 45000 });
     expect((await api.post(url, { data })).status()).toBe(409);
-    const session = await body.getByRole("link", { name: "Open session" }).getAttribute("href");
     const project = await body.getByRole("link", { name: "Open project" }).getAttribute("href");
     expect(project).toMatch(/^\/work-zone\/projects\//);
     const projectUnitId = project?.split("/").at(-1);
-    const sessionId = session?.split("/").at(-1);
-    if (!sessionId || !projectUnitId) throw new Error("Missing project or first session");
-    const result = await api.get("/api/v1/work-sessions/" + sessionId);
-    expect(result.ok()).toBe(true);
-    expect([403, 404]).toContain((await mia.get("/api/v1/work-sessions/" + sessionId)).status());
+    if (!projectUnitId) throw new Error("Missing project");
+    // The server is the admin's: the project exists, but its first session waits for that owner's yes. The card says so,
+    // and Start session is what asks.
+    await expect(body.getByRole("link", { name: "Open session" })).toHaveCount(0);
+    await expect(body).toContainText(
+      `The first session didn’t start: the owner of ${name} has to allow it. Press Start session to ask them.`,
+    );
     await captureThemes(page, "project-card-created", create);
-    await body.getByRole("link", { name: "Open session" }).click();
+    await body.getByTestId("work-project-start").click();
+    const dialog = newSessionDialog(page);
+    await expect(newSessionChip(page, "folder")).toContainText("Atlas Invoices", { timeout: 15000 });
+    await typeFirstPrompt(page, firstPrompt);
+    const launch = page.waitForResponse(
+      (r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/work-sessions",
+    );
+    const start = dialog.getByTestId("start-session");
+    await expect(start).toBeEnabled({ timeout: 15000 });
+    await start.click();
+    const asked = await launch;
+    expect(asked.status()).toBe(202);
+    const { requestId, sessionId, revision } = WorkSessionDraft.parse(await asked.json());
+    await expect(dialog.getByTestId("launch-request")).toContainText("Waiting for the device owner");
+    const accepted = await admin.post(`/api/v1/work-admissions/${requestId}/decision`, {
+      data: { decision: "accept", expectedRevision: revision },
+    });
+    expect(accepted.status()).toBe(200);
+    await expect(page).toHaveURL(`${BASE_URL}/work-zone/${sessionId}`, { timeout: 15000 });
+    expect((await api.get("/api/v1/work-sessions/" + sessionId)).ok()).toBe(true);
+    expect([403, 404]).toContain((await mia.get("/api/v1/work-sessions/" + sessionId)).status());
     const view = page.getByTestId("session-view");
     await expect(view).toHaveAttribute("data-status", /^(idle|waiting_approval)$/, { timeout: 30000 });
     if ((await view.getAttribute("data-status")) === "waiting_approval") {
