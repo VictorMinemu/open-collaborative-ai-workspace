@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AgentCardBrowserSignInLink, BrowserSignInStep } from "@ocw/contracts";
+import { type AgentCardBrowserSignInLink, type BrowserSignInStep, canonicalJson } from "@ocw/contracts";
 import { browserContexts, browserSigninRequests, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, inArray, lte } from "drizzle-orm";
 import type { Core } from "../../core";
@@ -237,7 +237,7 @@ export async function onHandBack(
   await core.db.withTenant(tenant, async (tx) => {
     const typed = (await contextById(tx, p.contextId))?.leaseInput === true;
     await endLease(tx);
-    if (step && asks) await showStep(tx, core, request.id, step, typed);
+    await handBackOpen(tx, core, request.id, asks ? step : null, typed);
     await backToWaiting(tx, core, p);
   });
   await announce(core.bus, p.organizationId, p.contextId);
@@ -273,18 +273,24 @@ async function exportSite(
 }
 
 /**
- * The member handed the page back at another step of the sign-in: the card shows it. If they typed on the page it stays
- * theirs alone, exactly as when the card types for them.
+ * The member handed the page back without being in. If they typed on it, it stays theirs alone whatever it shows now,
+ * exactly as when the card types for them. When it stands at another step of the sign-in, the card shows that one.
  */
-async function showStep(tx: Tx, core: Core, requestId: string, step: BrowserSignInStep, typed: boolean) {
+async function handBackOpen(
+  tx: Tx,
+  core: Core,
+  requestId: string,
+  step: BrowserSignInStep | null,
+  typed: boolean,
+) {
   let [r] = await tx
     .select()
     .from(browserSigninRequests)
     .where(eq(browserSigninRequests.id, requestId))
     .for("update");
   if (!r || !live(r)) return;
-  if (typed) r = await ensurePending(tx, core, r);
-  if (JSON.stringify(r.step) === JSON.stringify(step)) return;
+  if (typed && (await contextById(tx, r.contextId))?.closedAt === null) r = await ensurePending(tx, core, r);
+  if (!step || (r.step && canonicalJson(r.step) === canonicalJson(step))) return;
   const [updated] = await tx
     .update(browserSigninRequests)
     .set({ step, stepNo: r.stepNo + 1, origin: step.secure ? step.origin : null, claimedAt: null })

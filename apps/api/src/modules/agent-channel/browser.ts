@@ -1167,10 +1167,30 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           try {
             return await navigate();
           } catch (err) {
-            // sandboxd lost the context (its browser restarted): open it again, then navigate. A page whose session
-            // was not loaded by this call cannot be reopened with it: it reopens site-locked, signed out.
+            // sandboxd lost the context (its browser restarted): open it again with the member's sealed session, then
+            // navigate. Reopened signed out, the next seal would have replaced the good state with an empty one
+            // (ADR-0152). One that cannot be loaded any more reopens site-locked, signed out.
             if (!isNoContext(err)) throw err;
-            await openInSandboxd(client, target, d.context, ensure, box, null, lockTo);
+            const again = d.context.sessionId
+              ? await core.db.withTenant(b.tenant, async (tx) =>
+                  (await memberSessionAllowed(tx, d.turn))
+                    ? loadSessionFor(tx, core, {
+                        userId: d.turn.userId,
+                        agentId: d.turn.agentId,
+                        host: to.host,
+                      })
+                    : null,
+                )
+              : null;
+            await openInSandboxd(
+              client,
+              target,
+              d.context,
+              ensure,
+              box,
+              again === "expired" ? null : again,
+              lockTo,
+            );
             return navigate();
           }
         },

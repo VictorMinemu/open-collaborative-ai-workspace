@@ -103,7 +103,7 @@ export async function keepDraft(
 ): Promise<void> {
   const draft = await read(core, tx, r);
   if (!draft) return;
-  if ("profileId" in draft) return signInWorked(tx, draft.profileId);
+  if ("profileId" in draft) return signInWorked(tx, draft.profileId, r.save);
   const { origin, username, password } = draft;
   if (r.save && origin && username && password)
     await saveTypedSignIn(core, tx, client, { origin, username, password });

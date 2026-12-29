@@ -5,6 +5,7 @@ import {
   type BrowserSignInAnswer,
   type BrowserSignInStep,
   type BrowserSignInView,
+  canonicalJson,
   isAiChatKind,
 } from "@ocw/contracts";
 import { agents, browserSigninRequests, conversations, signinProfiles, type Tx, tenantOf } from "@ocw/db";
@@ -314,7 +315,7 @@ async function settle(
     // A site locks the account after a few tries: from here the person does it on the page itself.
     if (attempts >= BROWSER_SIGNIN_LIMITS.attempts)
       step = { ...step, kind: "unknown", fields: [], options: [] };
-    const same = action === "check" && JSON.stringify(now.step) === JSON.stringify(step);
+    const same = action === "check" && !!now.step && canonicalJson(now.step) === canonicalJson(step);
     const stepNo = same ? now.stepNo : now.stepNo + 1;
     const [updated] = await tx
       .update(browserSigninRequests)

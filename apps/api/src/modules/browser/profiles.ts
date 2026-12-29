@@ -180,28 +180,37 @@ export async function saveTypedSignIn(
         .returning();
       if (updated) await changed(core, tx, updated, [], "replace");
     }
-    await signInWorked(tx, p.id);
+    await signInWorked(tx, p.id, true);
     return p.id;
   }
   const { id } = await insertProfile(core, tx, input.data);
-  await signInWorked(tx, id);
+  await signInWorked(tx, id, true);
   return id;
 }
 
-/** ADR-0152: a saved sign-in just worked: its owner's agents may use it by themselves, for a full term from now. */
-export async function signInWorked(tx: Tx, id: string) {
+/**
+ * ADR-0152: a saved sign-in just worked. Its owner's agents may use it by themselves from now on if they said it may be
+ * kept (`auto`). One that was saved for the organization's full term starts a new one, so what is in use does not run
+ * out; a shorter term its owner chose stays as it is.
+ */
+export async function signInWorked(tx: Tx, id: string, auto: boolean) {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
+  const mine = and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal"));
+  const [p] = await tx.select().from(profiles).where(mine).for("update");
+  if (!p) return;
   const now = await nowMs(tx);
+  const days = await maxDays(tx);
+  const full = Date.parse(fullTerm(Date.parse(p.issuedAt), days));
+  const renews = Date.parse(p.expiresAt) >= full - DAY_MS / 24;
   await tx
     .update(profiles)
     .set({
-      autoUse: true,
       lastUsedAt: iso(new Date(now)),
-      issuedAt: iso(new Date(now)),
-      expiresAt: fullTerm(now, await maxDays(tx)),
+      ...(auto ? { autoUse: true } : {}),
+      ...(renews ? { issuedAt: iso(new Date(now)), expiresAt: fullTerm(now, days) } : {}),
     })
-    .where(and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal")));
+    .where(mine);
 }
 
 /** ADR-0152: the site refused a saved sign-in: the platform never tries it again by itself (a site locks accounts). */
