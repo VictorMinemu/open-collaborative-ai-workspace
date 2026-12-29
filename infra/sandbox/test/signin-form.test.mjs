@@ -163,6 +163,41 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual([slow.kind, slow.error, slow.origin], ["none", null, `https://${APP}`]);
   });
 
+  test("a refusal without a form is told from a small page that is inside", async () => {
+    const c = await open(`https://${APP}/`);
+    const says = async (t) => {
+      await agent.ok("contextNavigate", {
+        contextId: c,
+        url: `https://${APP}/words?t=${encodeURIComponent(t)}`,
+      });
+      return (await read(c)).error;
+    };
+    for (const t of [
+      "Invalid username or password.",
+      "Login failed. Back to login",
+      "Sign in failed",
+      "Bad credentials",
+      "The password you entered is incorrect.",
+      "Your email and password do not match",
+      "Contraseña no válida",
+      "Usuario o contraseña incorrectos.",
+      "This account does not exist.",
+      "Hello. Please contact your administrator.",
+    ])
+      assert.ok(await says(t), t);
+    for (const t of [
+      "Account: ana. 2 failed jobs",
+      "Signed in. Last login failed yesterday",
+      "Your code is not valid until June",
+      "3 users, 1 build failed",
+      "Account overview. Payment failed",
+      "Your account has 3 invalid rows",
+      "Welcome ana",
+    ])
+      assert.equal(await says(t), null, t);
+    await close(c);
+  });
+
   test("a masked code is a code, and an app's own question is never “stay signed in”", async () => {
     const c = await open(`https://${ID}/login`);
     const code = (await fill(c, { username: "masked", password: PASSWORD })).step;
@@ -368,6 +403,22 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual([inbox.title, inbox.nodes], ["", []]);
     assert.ok(!JSON.stringify(inbox).includes("Private mail"));
     assert.equal((await agent.call("contextScreenshot", { contextId: c })).error.code, "paused");
+    // Nor its files, wherever they end up; the site's own and a plain file elsewhere are the bot's as before.
+    await agent.ok("contextNavigate", { contextId: c, url: `https://${APP}/files` });
+    const get = async (name) => {
+      const files = await agent.ok("contextSnapshot", { contextId: c });
+      const ref = files.nodes.find((n) => n.role === "link" && n.name === name)?.ref;
+      assert.ok(ref, name);
+      const r = await agent.call("contextAct", { contextId: c, action: "click", ref });
+      assert.ok(r.ok, `${name}: ${JSON.stringify(r.error)}`);
+      return r.result.download?.name ?? null;
+    };
+    assert.deepEqual(
+      [await get("Own"), await get("Elsewhere"), await get("Mailed"), await get("Signed")],
+      ["file.csv", "file.csv", null, null],
+    );
+    // An embedded page of the provider's is masked.
+    assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 1);
     // The person approved another host: a page that sends the bot on to the provider opens nothing.
     const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
     const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });

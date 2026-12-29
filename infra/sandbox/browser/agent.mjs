@@ -32,7 +32,7 @@ import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
 import { createSignInDriver, knownFrom, scrubTyped } from "./signin-form.mjs";
-import { filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
+import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
 // ---------------------------------------------------------------- limits (mirror BROWSER_LIMITS / SANDBOX_LIMITS)
@@ -330,6 +330,13 @@ function attachPage(ctx) {
   });
   page.on("download", (download) => onDownload(ctx, download));
   ctx.context.on("request", (req) => {
+    if (ctx.linkedHosts.length > 0 && req.isNavigationRequest()) {
+      const from = req.redirectedFrom();
+      const way = [...((from && ctx.ways.get(from.url())) ?? []), req.url()];
+      ctx.ways.delete(req.url());
+      ctx.ways.set(req.url(), way.slice(-20));
+      if (ctx.ways.size > 50) ctx.ways.delete(ctx.ways.keys().next().value);
+    }
     if (isMainNavigation(req, page)) ctx.pendingNav.add(req);
   });
   const done = (req) => ctx.pendingNav.delete(req);
@@ -470,6 +477,8 @@ async function contextOpen(input) {
     allowCrossSite: false,
     opBlocked: null,
     opDownload: null,
+    /** Final address of a navigation → the addresses it was redirected through (`fetchedAsMember`). */
+    ways: new Map(),
     navCount: 0,
     pendingNav: new Set(),
     pendingDownloads: 0,
@@ -932,8 +941,9 @@ async function maskRects(ctx) {
       ids.add(node.backendDOMNodeId);
   }
   for (const [id, f] of facts) if (isSensitiveField(f)) ids.add(id);
-  if (ctx.humanInput) {
-    // Fields inside frames are outside this document's tree: after a takeover, whole frames are masked.
+  if (ctx.humanInput || ctx.linkedHosts.length > 0) {
+    // Fields inside frames are outside this document's tree: after a takeover, whole frames are masked. So are they while
+    // the browser holds the member's identity provider, whose pages the site can embed (ADR-0152).
     const group = `ocw-${randomBytes(6).toString("hex")}`;
     try {
       const frames = await ctx.cdp.send("Runtime.evaluate", {
@@ -1348,6 +1358,23 @@ async function contextDownload(input) {
 
 // ---------------------------------------------------------------- download capture
 
+/**
+ * ADR-0152: a file from outside the site that was fetched, on its way there, with the member's identity provider state:
+ * theirs, never the bot's. A provider the site only passed through before it answered itself is the usual silent renewal.
+ */
+async function fetchedAsMember(ctx, url) {
+  const inside = (u) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(u));
+  if (ctx.linkedHosts.length === 0 || inside(url) || hostOf(url) === ctx.approvedHost) return false;
+  const way = ctx.ways.get(url) ?? [url];
+  for (const hop of way.slice(way.findLastIndex(inside) + 1)) {
+    if (!/^https?:/.test(hop)) continue;
+    const sent = await ctx.context.cookies(hop);
+    if (sent.some((c) => ctx.linkedHosts.some((h) => domainMatch(h.replace(/:\d+$/, ""), c.domain))))
+      return true;
+  }
+  return false;
+}
+
 async function onDownload(ctx, download) {
   if (ctx.privateOperation) {
     ctx.navCount++;
@@ -1361,6 +1388,11 @@ async function onDownload(ctx, download) {
   try {
     const token = randomBytes(24).toString("base64url");
     const path = join(DOWNLOAD_DIR, token);
+    if (await fetchedAsMember(ctx, download.url())) {
+      await download.cancel().catch(() => {});
+      emit("downloadRefused", { contextId: ctx.id, reason: "failed" });
+      return;
+    }
     await download.saveAs(path);
     const size = statSync(path).size;
     if (size > LIMITS.downloadMaxBytes) {

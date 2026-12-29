@@ -143,6 +143,14 @@ export async function startLoginSite() {
     const route = `${req.method} ${url.pathname}`;
     const step = pending.get(jar.step);
 
+    const file = () => {
+      res.writeHead(200, {
+        "content-type": "text/csv",
+        "content-disposition": "attachment; filename=file.csv",
+      });
+      res.end("private,file\n");
+    };
+    if (url.pathname === "/file") return file();
     if (host === EVIL) {
       if (url.pathname === "/frame")
         return html(
@@ -184,6 +192,7 @@ export async function startLoginSite() {
         );
       return html(page("Evil", "<h1>Evil</h1>"));
     }
+    if (host === PROVIDER_MAIL && route === "GET /signed") return go(`https://${EVIL}/file`);
     if (host === PROVIDER_MAIL)
       return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
     if (host === PROVIDER) {
@@ -215,6 +224,18 @@ export async function startLoginSite() {
         return html(
           page("Repeat", `<h1>Results</h1><p>You looked for ${esc(url.searchParams.get("q"))}</p>`),
         );
+      if (route === "GET /files")
+        return html(
+          page(
+            "Files",
+            `<h1>Files</h1><a href="/file">Own</a> <a href="/to-cdn">Elsewhere</a> <a href="/to-mail-file">Mailed</a> <a href="/to-mail-signed">Signed</a><iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>`,
+          ),
+        );
+      if (route === "GET /to-cdn") return go(`https://${EVIL}/file`);
+      if (route === "GET /to-mail-file") return go(`https://${PROVIDER_MAIL}/file`);
+      if (route === "GET /to-mail-signed") return go(`https://${PROVIDER_MAIL}/signed`);
+      if (route === "GET /words")
+        return html(page("Acme", `<p>${esc(url.searchParams.get("t"))} <a href="/login">Go back</a></p>`));
       if (route === "GET /to-mail") return go(`https://${PROVIDER_MAIL}/`);
       if (route === "GET /sso") return go(`https://${PROVIDER}/authorize`);
       if (route === "POST /api/fresh") {
@@ -336,7 +357,7 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
       return html(page("Acme", "<h1>Acme</h1><p>Your account has been locked for security reasons.</p>"));
     if (route === "GET /refused")
       return html(
-        page("Acme", '<h1>Acme</h1><p>Invalid username or password.</p><a href="/login">Go back</a>'),
+        page("Acme", '<h1>Acme</h1><p>Invalid username or password. <a href="/login">Go back</a></p>'),
       );
     if (route === "GET /slow")
       return html(

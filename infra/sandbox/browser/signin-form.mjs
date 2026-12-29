@@ -68,16 +68,41 @@ export function installSignInWorld() {
   /** A page without a form that is not a way in: a locked account, a refused approval, a link that ran out. */
   const DEAD_END =
     /locked|suspended|disabled|deactivated|denied|rejected|declined|cancell?ed|too many|try again|expired|couldn.t|could not|unable to|not (allowed|authori[sz]ed)|(something|went) wrong|bloquead|suspendid|desactivad|deneg|rechazad|cancelad|demasiad|int[eé]ntalo|caducad|no (hemos podido|se pudo|se ha podido|tienes acceso)|algo (ha ido|fue|sali[oó]) mal/i;
-  /** A refusal on a page of its own, with only a link back. Narrow: a small dashboard may say "failed" or "required". */
+  /**
+   * A refusal on a page of its own, with only a link back. The words must belong together ("the password you entered is
+   * incorrect"): a small dashboard may well say that a build failed or that a login failed yesterday.
+   */
   const REFUSED = (() => {
-    const what = String.raw`(user ?name|user|e-?mail|password|passcode|credentials?|log-?in|sign-?in|account|authentication|code|usuario|correo|contraseña|clave|credenciales|cuenta|c[oó]digo|acceso|inicio de sesi[oó]n|autenticaci[oó]n|mot de passe|identifiants?|passwort|kennwort|benutzer(name)?|senha)`;
-    const bad = String.raw`(incorrec\w*|wrong|invalid|inv[aá]lid[oa]s?|err[oó]ne[oa]s?|equivocad[oa]s?|falsch\w*|ung[uü]ltig\w*)`;
-    const not = String.raw`(failed|unsuccessful|fallid[oa]|fehlgeschlagen|not (valid|correct|found|recogni[sz]ed|exist|match)|n.t (valid|correct|exist|match|recogni[sz]ed)|no (es|son) (v[aá]lid|correct)\w*|no (existe|coincide)n?)`;
+    const noun = String.raw`(?:user ?names?|user ?ids?|users?|e-?mails?(?: address)?|passwords?|passcode|credentials?|log-?in|sign-?in|account|usuarios?|correos?|contraseñas?|claves?|credenciales|cuenta|mot de passe|identifiants?|passwort|kennwort|benutzer(?:name)?|anmeldedaten|usu[aá]rio|senha)`;
+    const wrong = String.raw`(?:incorrec\p{L}*|wrong|invalid|inv[aá]lid[oa]s?|err[oó]ne[oa]s?|equivocad[oa]s?|falsch\p{L}*|ung[uü]ltig\p{L}*)`;
+    const words = String.raw`(?:[\p{L}\d'’/-]+ ){0,3}`;
+    const login = String.raw`(?:log|sign)[ -]?(?:in|on)`;
     return new RegExp(
-      `${bad}.{0,40}${what}|${what}.{0,40}(${bad}|${not})|contact your (system )?admin|contact[ae] con (tu|el) administrador`,
-      "i",
+      [
+        `(?<!\\p{L})(?:${wrong}(?! with)|bad) ${words}${noun}(?!\\p{L})`,
+        `(?<!\\p{L})${noun} (?:${words}(?:is|are|was|were|es|son|est|sont|ist|sind) )?${wrong}`,
+        `(?<!\\p{L})${noun} (?:${words}(?:is|are|was|were) )?not (?:valid|correct|found|recogni[sz]ed)(?! (?:until|before|for))`,
+        `(?<!\\p{L})${noun} (?:do|does|did)(?: not|n.t) (?:match|exist)`,
+        `(?<!\\p{L})${noun} (?:no (?:es |son )?(?:v[aá]lid|correct)|no (?:coincid|existe))`,
+        `(?<!(?:last|latest|previous|recent) )(?<!\\p{L})(?:${login}|authentication)(?: attempt)?(?: has| was)? (?:failed|unsuccessful|not successful)`,
+        "(?:inicio de sesi[oó]n|acceso|autenticaci[oó]n)(?: ha)? (?:fallid|fallad)|anmeldung fehlgeschlagen",
+        "contact your (?:system )?admin|contact[ae] con (?:tu|el) administrador",
+      ].join("|"),
+      "iu",
     );
   })();
+  /** The sentence of `text` that says so, unless the page also offers to sign out: it is inside then. */
+  const refusalIn = (text, nodes) => {
+    const m = REFUSED.exec(text);
+    if (!m || clickables(nodes).some((el) => SIGN_OUT.test(buttonText(el)))) return null;
+    const from = Math.max(
+      0,
+      ...[". ", "! ", "? "].map((p) => text.lastIndexOf(p, m.index) + 2).filter((i) => i > 1),
+    );
+    return clip(text.slice(from, from + 200).replace(/([.!?]) .*$/, "$1"), 200);
+  };
+  const SIGN_OUT =
+    /^(sign|log) ?-?(out|off)$|^cerrar sesi[oó]n$|^(salir|d[eé]connexion|abmelden|ausloggen|sair)$/i;
   /** The site goes on somewhere else: a link in an e-mail opens in the person's own browser, not here. */
   const MAILED =
     /(check|open) your (e-?mail|inbox|mail)|(sent|e-?mailed) (you )?(an?|the) ([\w-]+ ){0,3}(link|e-?mail)|magic link|(revisa|mira|comprueba|abre) tu (correo|bandeja|buz[oó]n|e-?mail)|(hemos|he) enviado un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)|te enviamos un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)/i;
@@ -577,7 +602,9 @@ export function installSignInWorld() {
       return { ...base, kind: "unknown", hint: verifyHint() };
     const error =
       short || loginContext
-        ? (errorIn(nodes, inputs, DEAD_END, short) ?? (short ? errorIn(nodes, inputs, REFUSED) : null))
+        ? (errorIn(nodes, inputs, DEAD_END, short) ??
+          errorIn(nodes, inputs, REFUSED, false) ??
+          (short ? refusalIn(main, nodes) : null))
         : null;
     return { ...base, kind: "none", error };
   }
