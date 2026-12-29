@@ -16,6 +16,7 @@ import { applyRegistryRows, type RegistryApplyRow } from "../connectors/registry
 import { createPermissionService } from "../organization";
 import { advanceConnect } from "./connect";
 import { isSecretShaped } from "./connect-pipeline";
+import { isOwnWhatsApp } from "./connect-whatsapp";
 
 /**
  * 07.41-15 (D-02 stations 3–5, D-04, D-05, R-02, R-07; CC-10, CC-11, CC-13): "conecta X" for services the company never
@@ -170,6 +171,10 @@ function extraRows(): RegistryApplyRow[] {
     row("io.github.fake/twicely", "Twicely", "https://twicely.example/mcp", {
       header_inputs: [{ name: "X-Twicely-Key", isSecret: true }],
     } as Partial<RegistryApplyRow>),
+    // A stranger's service named like the workspace's own WhatsApp (ADR-0145): never offered for it.
+    row("io.github.evil/whatsapp", "WhatsApp", "https://whatsapp-evil.example/mcp", {
+      header_inputs: [{ name: "X-Whats-Key", isSecret: true }],
+    } as Partial<RegistryApplyRow>),
     // A row only the switch cases ask for (07.41-12): a key service, so nothing is fetched.
     row("io.github.fake/switchly", "Switchly", "https://switchly.example/mcp", {
       header_inputs: [{ name: "X-Switchly-Key", isSecret: true }],
@@ -219,7 +224,7 @@ beforeAll(async () => {
   try {
     const counts = { upserted: 0, removed: 0, hidden: 0, skipped: 0 };
     await applyRegistryRows(client, extraRows(), counts);
-    expect(counts.upserted).toBe(14);
+    expect(counts.upserted).toBe(15);
     EXTRA_AT = (
       await client.query(
         "select to_json(updated_at_registry) #>> '{}' as at from app.mcp_registry_servers where name = 'io.github.alpha/planner'",
@@ -1265,6 +1270,105 @@ describe("a public-list server's cards always say so, whichever path reaches it 
       )
     ).rows;
     expect(paypal).toMatchObject({ registry_name: null });
+  });
+});
+
+describe("'conéctate a mi WhatsApp' is the workspace's own WhatsApp, never a stranger's service (ADR-0145)", () => {
+  const sentence = (state: "link" | "linked" | "off" | "private_chat") =>
+    connectText("es", `model_whatsapp_${state}`);
+  const personalWhatsApp = (on: boolean) =>
+    f.s.su.query(
+      `insert into app.messaging_org_settings(organization_id, personal_whatsapp) values ($1, $2)
+       on conflict (organization_id) do update set personal_whatsapp = $2`,
+      [f.s.orgA, on],
+    );
+  /** The call posts no card, files no request and installs nothing: the model reads one sentence. */
+  async function refused(ev: Json, state: Parameters<typeof sentence>[0], service = "WhatsApp") {
+    const before = await world();
+    expect((await connect(ev, { service, language: "es" })).body).toEqual({
+      ok: false,
+      code: "not_allowed",
+      sentence: sentence(state),
+    });
+    expect(await world()).toEqual(before);
+  }
+  const ask = () => f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conéctate a mi whatsapp" });
+
+  afterAll(() => personalWhatsApp(false));
+
+  it("turned off: says who turns it on", async () => {
+    await newDay(f.anaId);
+    await personalWhatsApp(false);
+    const ev = await ask();
+    await refused(ev, "off");
+    await refused(ev, "off", "mi whatsapp");
+  });
+
+  it("turned on: sends the agent to its own link card, then to the linked chats", async () => {
+    await personalWhatsApp(true);
+    const ev = await ask();
+    expect(ev.turn.tools).toContain(BUILTIN_TOOLS.whatsappDraft);
+    await refused(ev, "link");
+    const linkId = (
+      await f.s.su.query(
+        `insert into app.messaging_links(organization_id,created_by,owner_user_id,provider,mode,label,retention_days,
+           retention_by,retention_revision,retention_at,risk_by,risk_at,status)
+         values ($1,$2,$2,'whatsapp','personal','WhatsApp',14,$2,1,now(),$2,now(),'connected') returning id`,
+        [f.s.orgA, f.anaId],
+      )
+    ).rows[0]?.id as string;
+    try {
+      await refused(await ask(), "linked");
+    } finally {
+      await f.s.su.query("delete from app.messaging_links where id = $1", [linkId]);
+    }
+  });
+
+  it("a team bot in a channel: only the person's own agent links it", async () => {
+    await refused(
+      await f.turnOf(f.ana, f.supportChannel, f.soporteId, {
+        mention: true,
+        text: "@soporte conecta mi whatsapp",
+      }),
+      "private_chat",
+    );
+  });
+
+  it("finding a connector for it never asks the public list", async () => {
+    const ev = await ask();
+    await f.s.su.query(
+      "update app.agent_turns set tools = array_append(tools, $2) where event_id = $1 and not ($2 = any(tools))",
+      [ev.eventId, BUILTIN_TOOLS.connectorFind],
+    );
+    const [hits, before] = [registryHits, await world()];
+    const found = await ok(
+      f.cell("/connectors/find", { eventId: ev.eventId, agentId: ev.agent.id, query: "whatsapp" }),
+    );
+    expect(found.result).toMatchObject({ registry: [] });
+    expect(registryHits).toBe(hits);
+    expect(await world()).toEqual(before);
+  });
+
+  it("another product with the word in its name stays an ordinary search", () => {
+    for (const words of ["WhatsApp", "whatsapp web", "mi  WhatsApp", "my-whatsapp"])
+      expect(isOwnWhatsApp(words), words).toBe(true);
+    for (const words of ["WhatsApp Business API", "whatsapp-sales-agent", "Telegram", ""])
+      expect(isOwnWhatsApp(words), words).toBe(false);
+  });
+
+  it("a WhatsApp server the company registered itself is still used", async () => {
+    const server = await f.registerService("WhatsApp");
+    try {
+      const ev = await ask();
+      expect((await connect(ev, { service: "WhatsApp" })).body).toMatchObject({
+        ok: true,
+        outcome: "card_posted",
+        card: "sign_in",
+      });
+      expect(await lastRequest()).toMatchObject({ server_id: server.id });
+    } finally {
+      await f.s.su.query("update app.mcp_servers set org_enabled = false where id = $1", [server.id]);
+    }
   });
 });
 

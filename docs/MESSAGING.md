@@ -137,6 +137,10 @@ the `messaging.personal` permission allows them. The standard role has it. A uni
 denies it like any other bots permission. Each member opts in and acknowledges the risk themselves. Administrators
 never see a member's chats, messages or number.
 
+**Asking the agent.** "Connect my WhatsApp" always means this built-in link. The agent posts the link card. When the
+switch is off, it says who can turn it on. It never offers a service from the public list for it. A server named
+WhatsApp that the company registered itself still takes precedence.
+
 **Linking.** On a computer the member scans a QR. On a phone they type their number and enter the pairing code in
 WhatsApp. The platform never collects or keeps phone numbers. The number typed for a pairing code is used for that
 one request only. It is not stored, logged, audited or placed in a job or URL. The QR is shown only in the member's

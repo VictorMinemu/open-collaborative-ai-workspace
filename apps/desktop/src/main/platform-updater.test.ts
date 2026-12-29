@@ -1236,6 +1236,30 @@ describe("update channels (ADR-0109)", () => {
       expect(allowed(blocked)).toBe(false);
   });
 
+  it("stable follows GitHub's redirect from /releases/latest to that release's page, and to no other", () => {
+    const { updater } = createPlatformUpdater({
+      platform: "linux",
+      env: { APPIMAGE: "/home/u/OCW.AppImage" },
+      mode: unsigned(),
+      createMac: noMac,
+      isWritable: () => true,
+    });
+    // `GET /releases/latest` answers 302 to this address, which names the release as JSON.
+    expect(allowed(`${root}/tag/v1.2.4`)).toBe(true);
+    for (const blocked of [
+      `${root}/tag/v1.2.4-staging.1`,
+      `${root}/tag/v1.2.4-beta.1`,
+      `${root}/tag/1.2.4`,
+      `${root}/tag/v1.2.4/x`,
+      `${root}/tag/`,
+      `${root.replace("VictorMinemu", "Other")}/tag/v1.2.4`,
+    ])
+      expect(allowed(blocked)).toBe(false);
+    expect(allowed(`${root}/tag/v1.2.4`, "POST")).toBe(false);
+    expect(channelSwitch(updater)!("staging")).toBe(true);
+    expect(allowed(`${root}/tag/v1.2.4`)).toBe(false);
+  });
+
   it("staging reads only staging tags and this platform's staging channel file, never /releases/latest", () => {
     const { updater } = mac();
     expect(updater).toMatchObject({ feeds: [GITHUB_FEED] });

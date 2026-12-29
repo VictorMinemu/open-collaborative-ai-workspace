@@ -4,7 +4,6 @@ import {
   type CreateWatchedRecordRequest,
   EventTypes,
   isWorkspaceAccess,
-  MyPermissions,
   type PreviewWatchedRecordRequest,
   PreviewWatchedRecordResponse,
   topic,
@@ -24,7 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 import { api, errorMessage, isApiError } from "./api";
-import { permissionKeys } from "./permissions";
+import { permissionsQuery } from "./permissions";
 import { useTopic } from "./realtime";
 import { relativeTime } from "./utils";
 
@@ -94,16 +93,7 @@ export function useWatchedRecords(conversationId: string | null) {
  */
 export function useMayWatch(): boolean {
   const provided = useContext(QueryClientContext);
-  const q = useQuery(
-    {
-      enabled: provided !== undefined,
-      queryKey: permissionKeys.mine,
-      queryFn: ({ signal }) => api.get("/api/v1/me/permissions", { schema: MyPermissions, signal }),
-      retry: noRetryOn4xx,
-      staleTime: 60_000,
-    },
-    provided ?? idleClient,
-  );
+  const q = useQuery({ ...permissionsQuery, enabled: provided !== undefined }, provided ?? idleClient);
   return q.data?.permissions.includes("record.watch") ?? false;
 }
 

@@ -128,9 +128,11 @@ test("the phase tracer: on a busy device Claude Code updates between turns, held
     device = await startFakeDevice(admin, {
       name: `E2E Updates ${run}`,
       projectName: `updates-${run}`,
+      // A repository keeps one writer: a session that starts beside A's would wait for its folder, not for the update.
+      extraProjects: [`updates-b-${run}`, `updates-c-${run}`],
       env: deviceEnv(cli.home, registry),
     });
-    const { deviceId, projectId } = device;
+    const { deviceId, projectId, extraProjectIds } = device;
     const claude = () => ownerRuntimeStatus(admin, deviceId, "claude-code");
 
     // ---- the owner sees the scratch Claude Code: 2.1.290, current, native
@@ -152,8 +154,13 @@ test("the phase tracer: on a busy device Claude Code updates between turns, held
         message: "A waits on an approval",
       })
       .toBe(true);
-    const b = await startSession(admin, projectId, "codex", `Codex ${run}`);
-    const c = await startSession(admin, projectId, "claude-code", `Claude ${run}`);
+    const b = await startSession(admin, extraProjectIds[`updates-b-${run}`] ?? "", "codex", `Codex ${run}`);
+    const c = await startSession(
+      admin,
+      extraProjectIds[`updates-c-${run}`] ?? "",
+      "claude-code",
+      `Claude ${run}`,
+    );
     await expect
       .poll(async () => [(await detail(admin, b)).session.status, (await detail(admin, c)).session.status], {
         timeout: 30_000,

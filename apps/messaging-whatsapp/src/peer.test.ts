@@ -41,6 +41,10 @@ it("opens no automatic traffic before attaching the controller", async () => {
     await network.close();
   }
 });
+it("reaches the proxy on every subnet a worker can get, sandboxd's own included (ADR-0136)", async () => {
+  for (const host of ["10.4.0.2", "172.31.0.2", "192.168.96.2", "198.18.0.2", "198.19.255.242"])
+    await createTransport(`http://${host}:3128`).close();
+});
 it("refuses an untrusted proxy or a message-selected path before TLS", () => {
   for (const proxy of [
     "",
@@ -48,6 +52,9 @@ it("refuses an untrusted proxy or a message-selected path before TLS", () => {
     "http://10.2.3.4:3128/evil",
     "https://example.org",
     "http://127.0.0.1:3128",
+    "http://198.17.0.2:3128",
+    "http://198.20.0.2:3128",
+    "http://198.18.0.300:3128",
   ])
     expect(() => createTransport(proxy)).toThrow();
   for (const url of [

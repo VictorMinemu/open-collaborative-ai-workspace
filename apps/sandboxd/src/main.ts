@@ -247,6 +247,8 @@ async function main() {
           token: messageSecret,
           runtime: () => sandboxes.dockerRuntime(),
           egress,
+          refused: (step, linkId) =>
+            writeLog({ level: "warn", msg: "messaging worker refused", step, linkId }),
         })
       : null;
   const quarantine = () => writeLog({ level: "warn", msg: "messaging worker quarantined" });

@@ -11,9 +11,9 @@ import { type CardFileProvider, type CardReader, cardMarkdown, cardTitle } from 
 import {
   effectiveTools,
   findBot,
+  grantsInEffect,
   loadBotFacts,
   loadCatalog,
-  loadGrants,
   loadPolicy,
   readCapabilities,
 } from "../bot-capabilities";
@@ -26,12 +26,13 @@ import { accountCandidates } from "./account-store";
 async function visible({ tx, userId, agentId, perms, req }: CardReader, only?: string) {
   const bot = await findBot(tx, agentId);
   if (!bot || bot.status === "disabled" || !(await perms.can(req, tx, "connector.connect"))) return [];
-  const grants = await loadGrants(tx, agentId);
+  const catalog = await loadCatalog(tx);
+  const grants = await grantsInEffect(tx, bot, userId, catalog);
   const candidates = effectiveTools({
     scope: bot.scope,
     caps: readCapabilities(bot),
     policy: await loadPolicy(tx),
-    catalog: await loadCatalog(tx),
+    catalog,
     grants,
     humanToolAllowed: () => null,
   });

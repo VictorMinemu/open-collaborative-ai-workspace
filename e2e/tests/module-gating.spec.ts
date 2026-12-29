@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
-// The catalog is code (ADR-0024): the spec turns a module off with exactly the rows the catalog lists.
-import { MODULE_CATALOG, type ModuleId } from "../../packages/contracts/src/module-access.ts";
+import type { ModuleId } from "../../packages/contracts/src/module-access.ts";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { seedPlan } from "../support/ai-chat";
 import { cellToken } from "../support/cell-token";
@@ -11,8 +10,8 @@ import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-dev
 import { ADMIN, API_URL } from "./env";
 
 /**
- * Module access in the web (07.3-03, ACCESS-03, D-03, P-08). An admin turns a module off for Mia with the catalog's
- * ordinary deny rules (`POST /permission-rules`, the module-access API lands in parallel); her open tab loses the
+ * Module access in the web (07.3-03, ACCESS-03, D-03, P-08). An admin turns a module off for Mia with the Modules
+ * switch's API (`PUT /module-access`, which writes the catalog's deny rules); her open tab loses the
  * module's entries live, and a deep link into it shows the in-place "turned off for you" state, never the page.
  * Loading or a failed `/me/permissions` never hides anything: the API stays the authority. Mia is used by this spec
  * only, so no other spec sees her rules; every rule it creates is deleted.
@@ -28,31 +27,28 @@ let admin: APIRequestContext;
 let mia: APIRequestContext;
 let sam: APIRequestContext;
 let miaId = "";
-const rules: string[] = [];
+const turnedOff = new Set<ModuleId>();
 const chats: Array<{ api: () => APIRequestContext; id: string }> = [];
 
 const sizeOf = (project: string) => (project === "mobile" ? "390" : "1440");
 
-/** Turns `module` off for Mia: one deny row per catalog pattern, at organization scope. */
-async function turnOff(module: ModuleId): Promise<string[]> {
-  const ids: string[] = [];
-  for (const permission of MODULE_CATALOG[module].patterns) {
-    const res = await admin.post("/api/v1/permission-rules", {
-      data: { scopeUnitId: null, subjectKind: "user", subjectId: miaId, permission, effect: "deny" },
-    });
-    expect(res.ok(), `deny ${permission} for Mia: ${res.status()}`).toBe(true);
-    ids.push(((await res.json()) as { id: string }).id);
-  }
-  rules.push(...ids);
-  return ids;
+/** Turns `module` off for Mia with the Modules switch's own API, at organization scope. */
+async function turnOff(module: ModuleId): Promise<void> {
+  await setModule(module, false);
+  turnedOff.add(module);
 }
 
-/** Deletes the rows `turnOff` wrote, so the module is back on. */
-async function turnOn(ids: readonly string[]): Promise<void> {
-  for (const id of ids) {
-    expect((await admin.delete(`/api/v1/permission-rules/${id}`)).ok(), `delete rule ${id}`).toBe(true);
-    rules.splice(rules.indexOf(id), 1);
-  }
+/** Turns it back on: the switch removes the rows it wrote (a deny on an agent's own rights is not a plain DELETE). */
+async function turnOn(module: ModuleId): Promise<void> {
+  await setModule(module, true);
+  turnedOff.delete(module);
+}
+
+async function setModule(module: ModuleId, enabled: boolean): Promise<void> {
+  const res = await admin.put("/api/v1/module-access", {
+    data: { module, scopeUnitId: null, subject: { kind: "user", userId: miaId }, enabled },
+  });
+  expect(res.ok(), `${module} ${enabled ? "on" : "off"} for Mia: ${res.status()}`).toBe(true);
 }
 
 /** Waits until the chat's latest answer is no longer streaming. */
@@ -160,10 +156,10 @@ const seenIn = (page: Page) =>
 /** Opens `path` and expects the in-place off state of `module`, never a flash of `page`. */
 async function expectOff(page: Page, path: string, module: ModuleId, neverShown: (typeof WATCHED)[number]) {
   await page.goto(`${BASE_URL}${path}`);
-  const off = page.getByTestId("module-off");
-  await expect(off).toBeVisible();
-  await expect(off).toHaveAttribute("data-module", module);
-  await expect(off.getByRole("link", { name: "Go to Chat" })).toBeVisible();
+  const offState = page.getByTestId("module-off");
+  await expect(offState).toBeVisible();
+  await expect(offState).toHaveAttribute("data-module", module);
+  await expect(offState.getByRole("link", { name: "Go to Chat" })).toBeVisible();
   expect(await seenIn(page), `${path} never renders ${neverShown}`).not.toContain(neverShown);
 }
 
@@ -182,7 +178,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   // Rules are org-wide data in the e2e database: leave none behind, even after a failure.
-  for (const id of [...rules]) await admin?.delete(`/api/v1/permission-rules/${id}`);
+  for (const module of [...turnedOff]) await setModule(module, true);
   for (const c of chats) await c.api()?.patch(`/api/v1/ai-chats/${c.id}`, { data: { archived: true } });
   await mia?.dispose();
   await sam?.dispose();
@@ -212,7 +208,7 @@ test("AI chats off: the open sidebar loses the section and the view live; deep l
     await expect(views.getByTestId("view-ai")).toBeVisible();
 
     // ---- the admin turns AI chats off for Mia: gone within 5 s, no reload; the other views keep their order
-    const off = await turnOff("ai_chats");
+    await turnOff("ai_chats");
     await expect(m.page.getByTestId("sidebar-ai-chats")).toHaveCount(0, { timeout: 5_000 });
     await expect(views.getByTestId("view-ai")).toHaveCount(0, { timeout: 5_000 });
     await expect(views.locator("a")).toHaveText([/All/, /Mentions/, /Threads/, /Saved/]);
@@ -233,7 +229,7 @@ test("AI chats off: the open sidebar loses the section and the view live; deep l
     // ---- back on: the open off state swaps to the chat and the section returns, live
     await m.page.goto(`${BASE_URL}/chat/ai/${chatId}`);
     await expect(m.page.getByTestId("module-off")).toBeVisible();
-    await turnOn(off);
+    await turnOn("ai_chats");
     await expect(m.page.getByTestId("ai-chat-view")).toBeVisible({ timeout: 5_000 });
     await expect(m.page.getByTestId("module-off")).toHaveCount(0);
     views = await sidebar(m.page, mobile);
@@ -307,7 +303,7 @@ test("Work Zone off: the entry and the open page go live; deep links show the of
     expect(await navEntry(m.page, mobile, "work-zone")).toBe(1);
 
     // ---- the admin turns Work Zone off: the open page swaps to the off state and the entry leaves, no reload
-    const off = await turnOff("work_zone");
+    await turnOff("work_zone");
     const offState = m.page.getByTestId("module-off");
     await expect(offState).toBeVisible({ timeout: 5_000 });
     await expect(offState).toHaveAttribute("data-module", "work_zone");
@@ -329,7 +325,7 @@ test("Work Zone off: the entry and the open page go live; deep links show the of
     // ---- back on: the Work Zone page renders again
     await m.page.goto(`${BASE_URL}/work-zone`);
     await expect(offState).toBeVisible();
-    await turnOn(off);
+    await turnOn("work_zone");
     await expect(workZoneTitle(m.page)).toBeVisible({ timeout: 5_000 });
     await expect(offState).toHaveCount(0);
     expect(await navEntry(m.page, mobile, "work-zone")).toBe(1);
@@ -345,7 +341,6 @@ test("Work Zone off with a session open: the session explains the lost access; B
   const project = info.project.name;
   const tag = `${project}-${Date.now().toString(36)}`;
   let device: FakeDeviceHandle | null = null;
-  let off: string[] = [];
   const m = await openAs(browser, MIA, project);
   try {
     // Mia's own device (fake runtime) and a session on it.
@@ -365,7 +360,7 @@ test("Work Zone off with a session open: the session explains the lost access; B
     await expect(m.page.getByTestId("session-view")).toBeVisible();
 
     // The session that was open says why it stopped (RT-01), as for a role change; it is not torn down.
-    off = await turnOff("work_zone");
+    await turnOff("work_zone");
     const lost = m.page.getByTestId("session-access-lost");
     await expect(lost).toBeVisible({ timeout: 5_000 });
     await expect(m.page.getByTestId("module-off")).toHaveCount(0);
@@ -380,7 +375,7 @@ test("Work Zone off with a session open: the session explains the lost access; B
     device = null;
   } finally {
     await device?.stop();
-    if (off.length) await turnOn(off);
+    if (turnedOff.has("work_zone")) await turnOn("work_zone");
     await m.context.close();
   }
 });
@@ -460,7 +455,7 @@ test("Bots off: bot DMs leave every list and the unread count, /bots links hide,
     if (plugin) expect(unreadBots, "the bot's reply is unread").toBeGreaterThan(0);
 
     // ---- the admin turns Bots off: the bot DM and the entry leave, live; the person DM stays
-    const off = await turnOff("bots");
+    await turnOff("bots");
     await expect(botRow(m.page)).toHaveCount(0, { timeout: 5_000 });
     await expect(m.page.getByTestId("nav-bots")).toHaveCount(0, { timeout: 5_000 });
     await expect(personRow(m.page)).toBeVisible();
@@ -500,7 +495,7 @@ test("Bots off: bot DMs leave every list and the unread count, /bots links hide,
     // ---- back on: everything returns, live
     await m.page.goto(`${BASE_URL}/chat/ai`);
     await expect(m.page.getByTestId("ai-chats-view")).toBeVisible();
-    await turnOn(off);
+    await turnOn("bots");
     await expect(m.page.getByTestId("ai-bots-strip")).toBeVisible({ timeout: 5_000 });
     await expect(browseBots(m.page).first()).toBeVisible();
     await sidebar(m.page, mobile);
@@ -567,7 +562,7 @@ test("Bots off: a bot DM deep link never shows the conversation while the Bots d
   test.setTimeout(120_000);
   const project = info.project.name;
   const botDm = await botDmOf(`Gate Slow ${project}`);
-  const off = await turnOff("bots");
+  await turnOff("bots");
   const m = await openAs(browser, MIA, project);
   await watchFlashes(m.page);
   try {
@@ -581,6 +576,6 @@ test("Bots off: a bot DM deep link never shows the conversation while the Bots d
     }
   } finally {
     await m.context.close();
-    await turnOn(off);
+    await turnOn("bots");
   }
 });

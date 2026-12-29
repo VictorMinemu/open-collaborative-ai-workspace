@@ -73,9 +73,9 @@ function start(basePath: string) {
     basePath,
     pair,
     onFrame: (f) => frames.push(f ? f.value : null),
-    onHide: () => {
+    onHide: (why) => {
       ended = true;
-      onHide();
+      onHide(why);
     },
     isEnded: () => ended,
     ...t,
@@ -127,6 +127,7 @@ describe.each([
     await vi.advanceTimersByTimeAsync(0);
     w.win.dispatchEvent(new Event(event));
     expect(w.onHide).toHaveBeenCalledTimes(1);
+    expect(w.onHide).toHaveBeenCalledWith("left");
     w.stop();
   });
 
@@ -159,6 +160,8 @@ describe.each([
     const failed = start(basePath);
     await vi.advanceTimersByTimeAsync(0);
     expect(failed.onHide).toHaveBeenCalledTimes(1);
+    // A failed read is never told as "you left this window".
+    expect(failed.onHide).toHaveBeenCalledWith("failed");
     failed.stop();
   });
 

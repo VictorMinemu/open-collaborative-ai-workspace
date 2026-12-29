@@ -19,6 +19,7 @@ import {
   linkLayout,
   personalPairStatus,
   QrPanelView,
+  qrFailure,
 } from "./link-flow";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -191,6 +192,16 @@ describe("the QR tab", () => {
     expect(html).not.toContain("<canvas");
     expect(html).toContain(es["flow.qrHidden"]);
     expect(html).toContain(es["flow.qrNew"]);
+  });
+
+  it("says why the server ended a pairing, not that the member left the window", async () => {
+    const link = { attention: "unavailable" };
+    expect(await qrFailure(async () => ({ link }) as never)).toBe("unavailable");
+    expect(await qrFailure(async () => ({ link: { attention: null } }) as never)).toBe("failed");
+    expect(await qrFailure(() => Promise.reject(new Error("offline")))).toBe("failed");
+    const started = flowReducer(initialFlow("qr"), { type: "started", pair: { ...pair, method: "qr" } });
+    expect(flowReducer(started, { type: "issue", issue: "unavailable" })).toMatchObject({ phase: "issue" });
+    expect(es[issueView("unavailable", "qr").key]).not.toBe(es["flow.qrHidden"]);
   });
 
   it("calls a code past its deadline expired, not hidden", () => {
