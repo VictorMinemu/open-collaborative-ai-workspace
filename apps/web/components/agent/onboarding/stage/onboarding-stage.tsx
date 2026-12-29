@@ -8,8 +8,10 @@ import { useRouter } from "next/navigation";
 import {
   type ReactNode,
   type Ref,
+  type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -285,18 +287,27 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
     me?.user.id,
   ]);
 
-  const frame = {
-    agentName: agent.name,
-    copy,
-    offline: !online,
-    onExit: () => router.push(STAGE_EXIT_HREF),
-    highest,
-    done: status === "done",
-  };
+  // The drawer and the live part's report live here, beside the one top bar they feed (35-18: the frame never changes
+  // tree between loading, live and error, so focus on Exit survives the interview's arrival).
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  const [chrome, setChrome] = useState<StageChrome | null>(null);
+  const [chromeFor, setChromeFor] = useState(conversationId);
+  if (chromeFor !== conversationId) {
+    // Another conversation (a restart): its live part reports afresh, and the drawer closes.
+    setChromeFor(conversationId);
+    setChrome(null);
+    setDrawerOpen(false);
+  }
 
-  if (agent.status === "error" || agent.status === "disabled") {
-    return (
-      <StageFrame {...frame} state="error">
+  const live = status === "running" || completion !== undefined;
+  const unavailable = agent.status === "error" || agent.status === "disabled";
+  let body: ReactNode;
+  let state: StageState;
+  if (unavailable) {
+    state = "error";
+    body = (
+      <StageBody copy={copy} offline={!online} state={state}>
         <div data-testid="stage-unavailable" className="flex flex-col items-start gap-6">
           <p className="text-base leading-relaxed text-pretty">
             {fill(copy.unavailable, { agent: agent.name })}
@@ -305,56 +316,105 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
             {copy.openChat}
           </Link>
         </div>
-      </StageFrame>
+      </StageBody>
     );
-  }
-  if (row.isError) {
-    return (
-      <StageFrame {...frame} state="error">
+  } else if (row.isError) {
+    state = "error";
+    body = (
+      <StageBody copy={copy} offline={!online} state={state}>
         <StageLoadError copy={copy} chatHref={chatHref} retry={() => void row.refetch()} />
-      </StageFrame>
+      </StageBody>
+    );
+  } else if (!live || !conversationId) {
+    // Loading, or about to be replaced by the guard: the skeleton, never a flash of the step.
+    state = "loading";
+    body = (
+      <StageBody copy={copy} offline={!online} state={state} busy composer={<IdleComposer copy={copy} />} />
+    );
+  } else {
+    state = chrome?.state ?? "loading";
+    body = (
+      <StageLive
+        key={conversationId}
+        agent={agent}
+        conversationId={conversationId}
+        chatHref={chatHref}
+        lang={lang}
+        online={online}
+        isDesktop={isDesktop}
+        drawer={{ open: drawerOpen, setOpen: setDrawerOpen, buttonRef: drawerButton }}
+        onChrome={setChrome}
+        completion={
+          completion
+            ? { tourNext: completion.tourNext, focusHeading: completion.focusHeading, leaving }
+            : null
+        }
+      />
     );
   }
-  const live = status === "running" || completion !== undefined;
-  if (!live || !conversationId) {
-    // Loading, or about to be replaced by the guard: the frame and its skeleton, never a flash of the step.
-    return <StageFrame {...frame} state="loading" busy composer={<IdleComposer copy={copy} />} />;
-  }
+  const liveChrome = !unavailable && !row.isError && live && conversationId ? chrome : null;
+
   return (
-    <StageLive
-      key={conversationId}
-      agent={agent}
-      conversationId={conversationId}
-      chatHref={chatHref}
-      frame={frame}
-      lang={lang}
-      online={online}
-      isDesktop={isDesktop}
-      completion={
-        completion ? { tourNext: completion.tourNext, focusHeading: completion.focusHeading, leaving } : null
-      }
-    />
+    <StageFrame
+      state={state}
+      phase={completion ? "settle" : "drift"}
+      leaving={completion !== undefined && leaving}
+      agentName={agent.name}
+      copy={copy}
+      onExit={() => router.push(STAGE_EXIT_HREF)}
+      highest={highest}
+      done={status === "done"}
+      progress={liveChrome?.progress ?? 0}
+      onOpenConversation={liveChrome?.canOpenConversation && !completion ? () => setDrawerOpen(true) : null}
+      conversationOpen={drawerOpen && !completion}
+      conversationRef={drawerButton}
+    >
+      {body}
+    </StageFrame>
   );
 }
 
-/** The stage once the conversation is known: the step, or the completion block while it plays (exported for tests). */
+/** What the live part tells the stage's one top bar and root (35-18): its state, the progress, a readable drawer. */
+export interface StageChrome {
+  state: StageState;
+  /** `stageView().progress`. */
+  progress: number;
+  /** The conversation is read: "View conversation" opens the drawer. */
+  canOpenConversation: boolean;
+}
+
+/** The drawer, held by the stage beside its top bar's button (focus returns to `buttonRef` on close). */
+export interface StageDrawer {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+}
+
+/**
+ * The stage once the conversation is known: the panel with the step (or the completion block while it plays), the
+ * composer, the drawer and the live region, inside the stage's one `StageFrame`. It reports its state, the progress and
+ * whether the drawer can open through `onChrome`, before paint, so the top bar is the same node from loading to live
+ * (exported for tests).
+ */
 export function StageLive({
   agent,
   conversationId,
   chatHref,
-  frame,
   lang,
   online,
   isDesktop,
+  drawer,
+  onChrome,
   completion = null,
 }: {
   agent: PersonalAgent;
   conversationId: string;
   chatHref: string;
-  frame: Omit<StageFrameProps, "state" | "children">;
   lang: ConnectLanguage;
   online: boolean;
   isDesktop: boolean;
+  drawer: StageDrawer;
+  onChrome: (chrome: StageChrome) => void;
   completion?: StageCompletionView | null;
 }) {
   const copy = STAGE_COPY[lang];
@@ -379,8 +439,8 @@ export function StageLive({
   const { pending, send, retry } = useDirectChatSend({ conversationId, composerApi, markReadNow, queue });
   const wide = useMediaQuery("(min-width: 1024px)");
   const sheetSide = useMediaQuery("(min-width: 640px)", true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const drawerButton = useRef<HTMLButtonElement>(null);
+  const drawerOpen = drawer.open;
+  const setDrawerOpen = drawer.setOpen;
   const composerWrap = useRef<HTMLDivElement>(null);
   const leadEl = useRef<HTMLDivElement | null>(null);
 
@@ -411,6 +471,12 @@ export function StageLive({
       : null;
   const activity = live.find((row) => row.agentId === agent.id)?.phrase ?? null;
 
+  // The top bar and the root are the stage's (35-18): report what they show, before paint.
+  const canOpenConversation = messages.data !== undefined;
+  useLayoutEffect(() => {
+    onChrome({ state, progress: view.progress, canOpenConversation });
+  }, [onChrome, state, view.progress, canOpenConversation]);
+
   // § Accessibility: each new lead is announced once, "{agent}: {plain text}", never again on a re-render.
   const leadId = view.lead?.id ?? null;
   const announced = useRef<{ id: string | null; text: string }>({ id: null, text: "" });
@@ -429,6 +495,19 @@ export function StageLive({
     if (active === document.body || (active && composerWrap.current?.contains(active)))
       composerApi.current?.focus();
   }, [leadId, wide, isDesktop, drawerOpen]);
+
+  // § 1.5 at mount: from 1024 px the composer takes focus once it can be used, only when focus is free (on the body or
+  // already in it), never from Exit or another top-bar control (the composer's own autoFocus took it from them).
+  const composerReady = state !== "loading" && state !== "error" && completion === null && online;
+  const mountFocus = useRef(false);
+  useEffect(() => {
+    if (mountFocus.current || !composerReady) return;
+    mountFocus.current = true;
+    if (!wide || !isDesktop || drawerOpen) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body || composerWrap.current?.contains(active))
+      composerApi.current?.focus();
+  }, [composerReady, wide, isDesktop, drawerOpen]);
 
   // § 1.5: below 640 px focusing the composer brings the lead's last line just above it.
   useEffect(() => {
@@ -476,65 +555,57 @@ export function StageLive({
   }
 
   return (
-    <StageFrame
-      {...frame}
-      state={state}
-      phase={completion ? "settle" : "drift"}
-      leaving={completion?.leaving === true}
-      progress={view.progress}
-      onOpenConversation={messages.data && !completion ? () => setDrawerOpen(true) : null}
-      conversationOpen={drawerOpen && !completion}
-      conversationRef={drawerButton}
-      extra={
-        <>
-          <p data-testid="stage-announce" aria-live="polite" className="sr-only">
-            {announced.current.text}
-          </p>
-          <StageConversationSheet
-            open={drawerOpen && !completion}
-            onOpenChange={setDrawerOpen}
-            agentName={agent.name}
-            lang={lang}
-            wide={sheetSide}
-            messages={list ?? []}
-            pending={pending}
-            me={{ id: meId, name: meQ.data?.user.name ?? "" }}
-            typers={typers}
-            live={live}
-            queue={queue}
-            onRetry={retry}
-            finalFocus={drawerButton}
-          />
-        </>
-      }
-      busy={state === "loading"}
-      composer={
-        state === "error" || completion ? null : (
-          <div ref={composerWrap}>
-            <Composer
-              privateAgent
-              placeholder={copy.placeholder}
-              candidates={[]}
-              mentions={false}
-              conversationId={conversationId}
-              apiRef={composerApi}
-              senderId={meId}
-              disabled={state === "loading" || !online}
-              autoFocus={isDesktop && wide}
-              mode={queue.mode}
-              onSend={(body, _ids, files, marker) => send(body, files, marker)}
-              footer={null}
-            />
-          </div>
-        )
-      }
-    >
-      {content}
-    </StageFrame>
+    <>
+      <StageBody
+        copy={copy}
+        offline={!online}
+        state={state}
+        busy={state === "loading"}
+        composer={
+          state === "error" || completion ? null : (
+            <div ref={composerWrap}>
+              <Composer
+                privateAgent
+                placeholder={copy.placeholder}
+                candidates={[]}
+                mentions={false}
+                conversationId={conversationId}
+                apiRef={composerApi}
+                senderId={meId}
+                disabled={state === "loading" || !online}
+                mode={queue.mode}
+                onSend={(body, _ids, files, marker) => send(body, files, marker)}
+                footer={null}
+              />
+            </div>
+          )
+        }
+      >
+        {content}
+      </StageBody>
+      <p data-testid="stage-announce" aria-live="polite" className="sr-only">
+        {announced.current.text}
+      </p>
+      <StageConversationSheet
+        open={drawerOpen && !completion}
+        onOpenChange={setDrawerOpen}
+        agentName={agent.name}
+        lang={lang}
+        wide={sheetSide}
+        messages={list ?? []}
+        pending={pending}
+        me={{ id: meId, name: meQ.data?.user.name ?? "" }}
+        typers={typers}
+        live={live}
+        queue={queue}
+        onRetry={retry}
+        finalFocus={drawer.buttonRef}
+      />
+    </>
   );
 }
 
-interface StageFrameProps {
+export interface StageFrameProps {
   state: StageState;
   /** `settle` while the completion plays: the clouds pause and the glow brightens (the `ocw-stage` block). */
   phase?: "drift" | "settle";
@@ -542,7 +613,6 @@ interface StageFrameProps {
   leaving?: boolean;
   agentName: string;
   copy: Copy;
-  offline: boolean;
   onExit: () => void;
   /** The highest progress value shown in this visit (the stage's ref). */
   highest: { current: number };
@@ -552,21 +622,20 @@ interface StageFrameProps {
   onOpenConversation?: (() => void) | null;
   conversationOpen?: boolean;
   conversationRef?: Ref<HTMLButtonElement>;
-  /** Rendered inside the root after the column (the drawer, the live region). */
-  extra?: ReactNode;
-  busy?: boolean;
-  composer?: ReactNode;
+  /** The state's own part: a `StageBody` (panel and answer box), with the drawer and the live region when live. */
   children?: ReactNode;
 }
 
-/** The § 1.1 root: hero fog, glow layer, sr-only title, the top bar, the panel and the answer box under it. */
-function StageFrame({
+/**
+ * The § 1.1 root: hero fog, glow layer, sr-only title and the one top bar, then the state's own part. The stage renders
+ * exactly one, at one tree position, for loading, live and error (35-18), so nothing in the top bar is ever replaced.
+ */
+export function StageFrame({
   state,
   phase = "drift",
   leaving = false,
   agentName,
   copy,
-  offline,
   onExit,
   highest,
   done,
@@ -574,9 +643,6 @@ function StageFrame({
   onOpenConversation = null,
   conversationOpen = false,
   conversationRef,
-  extra,
-  busy = false,
-  composer,
   children,
 }: StageFrameProps) {
   return (
@@ -616,10 +682,35 @@ function StageFrame({
           />
         }
       />
+      {children}
+    </section>
+  );
+}
+
+/** The panel under the top bar (with the offline line, the skeleton while busy) and the answer box under it. */
+function StageBody({
+  copy,
+  offline,
+  state,
+  busy = false,
+  composer,
+  children,
+}: {
+  copy: Copy;
+  offline: boolean;
+  /** The state the panel shows, also on the root (the stage's own read of it, synchronous). */
+  state: StageState;
+  busy?: boolean;
+  composer?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-4 sm:px-6 sm:pt-8 lg:px-8 lg:pt-12">
         <div className="mx-auto flex min-h-full w-full max-w-[42rem] flex-col justify-center pb-4">
           <div
             data-testid="stage-panel"
+            data-state={state}
             aria-busy={busy ? "true" : undefined}
             className={cn(
               "rounded-3xl border border-white/60 bg-(--fog-panel) p-5 shadow-(--shadow-raised) sm:p-6 lg:p-8 dark:border-white/10",
@@ -645,8 +736,7 @@ function StageFrame({
           <div className="mx-auto w-full max-w-[42rem]">{composer}</div>
         </div>
       ) : null}
-      {extra}
-    </section>
+    </>
   );
 }
 

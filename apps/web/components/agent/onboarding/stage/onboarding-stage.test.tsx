@@ -4,7 +4,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeTourHandover, useTourHandover } from "@/lib/tour-handover";
-import { completionFor, OnboardingStage, StageLive, StageWaiting, startCompletion } from "./onboarding-stage";
+import {
+  completionFor,
+  OnboardingStage,
+  StageFrame,
+  StageLive,
+  StageWaiting,
+  startCompletion,
+} from "./onboarding-stage";
 import { STAGE_COPY } from "./stage-copy";
 
 /**
@@ -278,7 +285,8 @@ describe("OnboardingStage, the step (task 1)", () => {
     expect(root).toMatch(/^<section /);
     expect(root).toContain('aria-labelledby="stage-title"');
     expect(root).toContain("data-fog-stage");
-    expect(root).toContain('data-state="step"');
+    // The root's state is the live part's report (set before paint); the panel carries it synchronously.
+    expect(tagOf(html, "stage-panel")).toContain('data-state="step"');
     expect(root).toContain('data-phase="drift"');
     expect(root).toContain("ocw-stage");
     // The hero fog is the first child, then the glow layer, then the sr-only title.
@@ -320,7 +328,7 @@ describe("OnboardingStage, the step (task 1)", () => {
     h.messages.data = { messages: [msg({ body: "Which tools do you use?" })], lastSeq: 1 };
     h.typers = [{ kind: "agent", id: BOT }];
     const html = render();
-    expect(tagOf(html, "onboarding-stage")).toContain('data-state="typing"');
+    expect(tagOf(html, "stage-panel")).toContain('data-state="typing"');
     expect(tagOf(html, "stage-lead")).toContain("text-muted-foreground");
   });
 
@@ -353,7 +361,7 @@ describe("OnboardingStage, the non-step states (task 2)", () => {
   it("waiting: the orb, '{agent} is getting ready' and the normal body, composer enabled", () => {
     h.messages.data = { messages: [], lastSeq: 0 };
     const html = render();
-    expect(tagOf(html, "onboarding-stage")).toContain('data-state="waiting"');
+    expect(tagOf(html, "stage-panel")).toContain('data-state="waiting"');
     expect(html).toContain("ocw-fog-orb");
     expect(html).toContain("Nova is getting ready");
     expect(html).toContain("This usually takes under a minute. Wait here, or exit and come back later.");
@@ -502,21 +510,22 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
   });
 
   it("the progress line: an unlabelled progressbar on scaleX, with the structured value", () => {
-    h.messages.data = {
-      messages: [
-        anchorMsg(),
-        msg({ body: "What do you do?" }),
-        msg({ authorKind: "user", authorId: ME, body: "Accounts." }),
-        cardMsg("connect", "Connect Holded"),
-        msg({ body: "Connect it so I can read invoices." }),
-      ],
-      lastSeq: 5,
-    };
-    const html = render();
+    // The live part reports `stageView().progress` to the one top bar (35-18); the frame renders what it is given.
+    // connect floor 0.25, one answer: 0.25 + 0.35 × 0.2 = 0.32 (stage-model.test.ts proves the number).
+    const html = renderToStaticMarkup(
+      <StageFrame
+        state="step"
+        agentName="Nova"
+        copy={STAGE_COPY.en}
+        onExit={vi.fn()}
+        highest={{ current: 0 }}
+        done={false}
+        progress={0.32}
+      />,
+    );
     const bar = /<div[^>]*role="progressbar"[^>]*>/.exec(html)?.[0] ?? "";
     expect(bar).toContain('aria-label="Interview progress"');
     expect(bar).toContain('aria-valuetext="Interview in progress"');
-    // connect floor 0.25, one answer: 0.25 + 0.35 × 0.2 = 0.32.
     expect(bar).toContain('aria-valuenow="32"');
     expect(html).toMatch(/transform:scaleX\(0\.3[12]\d*\)/);
     // Nothing to read in it: only Base UI's visually hidden `role="presentation"` node (a screen-reader workaround).
@@ -614,7 +623,7 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     const question = cardMsg("question", "Pick your tool");
     h.messages.data = { messages: [anchor, question], lastSeq: 2 };
     const html = render();
-    expect(tagOf(html, "onboarding-stage")).toContain('data-state="step"');
+    expect(tagOf(html, "stage-panel")).toContain('data-state="step"');
     expect(html).toContain(`data-card-id="${question.id}"`);
   });
 });
@@ -671,10 +680,24 @@ describe("OnboardingStage, the drawer and the announcement (35-07 task 2)", () =
     expect(narrow).not.toContain("Abrir en el chat");
   });
 
-  it("the stage's View conversation is enabled once the conversation is read", () => {
+  it("View conversation is disabled until the live part reports a read conversation, then opens the drawer", () => {
     h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
-    const html = render();
+    // Before paint the live part has not reported yet: the button shows, disabled, so nothing moves when it arrives.
+    expect(tagOf(render(), "stage-conversation")).toMatch(/\sdisabled=""/);
+    const open = vi.fn();
+    const html = renderToStaticMarkup(
+      <StageFrame
+        state="step"
+        agentName="Nova"
+        copy={STAGE_COPY.en}
+        onExit={vi.fn()}
+        highest={{ current: 0 }}
+        done={false}
+        onOpenConversation={open}
+      />,
+    );
     expect(tagOf(html, "stage-conversation")).not.toMatch(/\sdisabled=""/);
+    expect(h.topBars.at(-1)?.onOpenConversation).toBe(open);
   });
 
   it("the live region holds '{agent}: {plain lead text}' for the current lead", () => {
@@ -692,28 +715,43 @@ describe("OnboardingStage, the drawer and the announcement (35-07 task 2)", () =
 
 // ------------------------------------------------------------------------------------------------ 35-10
 
-/** The stage's live part while the completion plays (§ 2.3): `StageLive` with the completion the stage observed. */
-function renderCompleting(tourNext: boolean, lang: "en" | "es" = "en") {
+/** A drawer the stage holds closed (35-18: the stage owns it, beside the top bar's button). */
+const closedDrawer = () => ({ open: false, setOpen: vi.fn(), buttonRef: { current: null } });
+
+/**
+ * The stage's live part while the completion plays (§ 2.3): `StageLive` with the completion the stage observed, inside
+ * the one `StageFrame` the stage renders around it (settle, done).
+ */
+function renderCompleting(
+  tourNext: boolean,
+  lang: "en" | "es" = "en",
+  { leaving = false, focusHeading = false } = {},
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <StageLive
-        agent={agent()}
-        conversationId={DM}
-        chatHref={`/agent/${BOT}/c/${DM}`}
-        frame={{
-          agentName: "Nova",
-          copy: STAGE_COPY[lang],
-          offline: false,
-          onExit: vi.fn(),
-          highest: { current: 0.4 },
-          done: true,
-        }}
-        lang={lang}
-        online
-        isDesktop
-        completion={{ tourNext, focusHeading: false, leaving: false }}
-      />
+      <StageFrame
+        state="completing"
+        phase="settle"
+        leaving={leaving}
+        agentName="Nova"
+        copy={STAGE_COPY[lang]}
+        onExit={vi.fn()}
+        highest={{ current: 0.4 }}
+        done
+      >
+        <StageLive
+          agent={agent()}
+          conversationId={DM}
+          chatHref={`/agent/${BOT}/c/${DM}`}
+          lang={lang}
+          online
+          isDesktop
+          drawer={closedDrawer()}
+          onChrome={vi.fn()}
+          completion={{ tourNext, focusHeading, leaving }}
+        />
+      </StageFrame>
     </QueryClientProvider>,
   );
 }
@@ -853,6 +891,16 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
   it("the leaving frame: data-leaving on the root", () => {
     vi.useRealTimers();
     h.messages.data = { messages: [msg({ body: "Here is your profile." })], lastSeq: 1 };
+    const html = renderCompleting(false, "en", { leaving: true, focusHeading: true });
+    expect(tagOf(html, "onboarding-stage")).toContain("data-leaving");
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ 35-18
+
+describe("OnboardingStage, one top bar across loading, live and error (35-18 task 2)", () => {
+  it("the live part renders inside the stage's one frame: alone it has no root and no top bar", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
     const qc = new QueryClient();
     const html = renderToStaticMarkup(
       <QueryClientProvider client={qc}>
@@ -860,21 +908,54 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
           agent={agent()}
           conversationId={DM}
           chatHref={`/agent/${BOT}/c/${DM}`}
-          frame={{
-            agentName: "Nova",
-            copy: STAGE_COPY.en,
-            offline: false,
-            onExit: vi.fn(),
-            highest: { current: 0 },
-            done: true,
-          }}
           lang="en"
           online
           isDesktop
-          completion={{ tourNext: false, focusHeading: true, leaving: true }}
+          drawer={closedDrawer()}
+          onChrome={vi.fn()}
         />
       </QueryClientProvider>,
     );
-    expect(tagOf(html, "onboarding-stage")).toContain("data-leaving");
+    expect(html).not.toContain('data-testid="onboarding-stage"');
+    expect(html).not.toContain('data-testid="stage-top-bar"');
+    expect(h.topBars).toHaveLength(0);
+    // Its own parts are all there: the panel, the step, the composer and the live region.
+    expect(tagOf(html, "stage-panel")).toContain('data-state="step"');
+    expect(html).toContain('data-testid="stage-step"');
+    expect(html).toContain('data-testid="composer-stub"');
+    expect(html).toContain('data-testid="stage-announce"');
+  });
+
+  const states = {
+    loading: () => {
+      h.row = { isPending: true, isError: false, refetch: vi.fn() };
+    },
+    live: () => {
+      h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    },
+    error: () => {
+      h.row = { isPending: false, isError: true, refetch: vi.fn() };
+    },
+  } as const;
+  for (const [name, arrange] of Object.entries(states)) {
+    it(`${name}: one top bar, the root's first element after the title, with Exit to Team chat`, () => {
+      arrange();
+      const html = render();
+      expect(h.topBars).toHaveLength(1);
+      expect(html.match(/data-testid="stage-top-bar"/g)).toHaveLength(1);
+      expect(html.match(/data-testid="stage-exit"/g)).toHaveLength(1);
+      const afterTitle = html.slice(html.indexOf("</h2>") + "</h2>".length);
+      expect(afterTitle.startsWith("<header")).toBe(true);
+      expect(afterTitle).toMatch(/^<header[^>]*data-testid="stage-top-bar"/);
+      const onExit = h.topBars[0]?.onExit as () => void;
+      onExit();
+      expect(h.push).toHaveBeenCalledWith("/chat");
+    });
+  }
+
+  it("the composer takes no focus of its own at mount: the stage's rule decides (focus free only)", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    render();
+    for (const props of h.composer) expect(props.autoFocus).toBeFalsy();
   });
 });
