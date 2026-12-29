@@ -99,6 +99,34 @@ it.each([
   60000,
 );
 
+it("permission given in the chat sends only from an account the person said, else the card shows it", async () => {
+  const send = async (n: number, text: string, account?: string, by = o.ana) =>
+    (await outlookTurn(o, by, text, true)).call(SEND, { ...MAIL, subject: `Permiso ${n}` }, account);
+  const to = "a client@example.test";
+  // Nobody said which account: no default, and the one the agent picked waits on its card.
+  expect((await send(1, `Mándalo ${to}`)).body?.error).toMatchObject({ code: "account_choice_required" });
+  for (const [n, text] of [
+    [2, `Mándalo ${to}`],
+    [3, `Mándalo ${to} desde ${STUDIO}`],
+    [4, `Mándalo ${to} desde ${STUDIO} o desde ${PERSONAL}`],
+  ] as const) {
+    const waits = await send(n, text, "personal");
+    expect(waits.body?.error, text).toMatchObject({ code: "approval_required" });
+    const id = waits.body?.error.details.approval.id as string;
+    const { view } = await ok(o.ana.who.request("GET", `/api/v1/approvals/${id}`));
+    expect(view.account).toMatchObject({ name: "personal", address: PERSONAL });
+  }
+  expect(sent()).toEqual([]);
+
+  expect(await ok(send(5, `Mándalo ${to} desde ${PERSONAL}.`, "personal"))).toMatchObject({ isError: false });
+  expect(await ok(send(6, `Mándalo ${to} desde mi correo personal`, "personal"))).toMatchObject({
+    isError: false,
+  });
+  // With one account there is nothing to choose.
+  expect(await ok(send(7, `Mándalo ${to}`, undefined, ben))).toMatchObject({ isError: false });
+  expect(sent().map((c) => c.mailbox)).toEqual([PERSONAL, PERSONAL, BEN]);
+}, 60000);
+
 it("never falls back to the other account when the named one fails or must sign in again", async () => {
   o.s.fakeComposio.control({ failingMailboxes: [PERSONAL] });
   const down = await (await outlookTurn(o, o.ana)).call(READ, {}, "personal");

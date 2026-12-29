@@ -58,6 +58,11 @@ the two new Outlook suites, Work Zone connectors, the connect cards, connector c
 sign-ins. The first round lost its database under load; those files ran again and passed. Types of the four packages,
 Biome on the changed files, 1,493 unit tests of the affected areas and `pnpm guard` passed.
 
+After joining the integration branch with point 14 (permission given in the chat), the affected parts ran again: 29
+integration files (428 tests) and 2,658 unit tests passed, with types, Biome and `pnpm guard`. That join found two
+gaps, both closed: "mark as read" skipped the card there too, and the person's message could stand for an account they
+never said.
+
 `pnpm verify` was not run (coordination rule). No real Microsoft or Composio account was used.
 
 Already failing before this work: `apps/api/src/conversation-kinds.guard.test.ts`, for

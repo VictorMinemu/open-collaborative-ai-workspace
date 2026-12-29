@@ -1,3 +1,4 @@
+import { CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import { expect } from "vitest";
 import {
   type AdvancedStack,
@@ -62,23 +63,25 @@ export async function outlookTools({ f }: OutlookFixture, a: Assistant): Promise
     .sort();
 }
 
-/** One new turn of the person with calls to their Outlook in it. */
-export async function outlookTurn({ s, f }: OutlookFixture, a: Assistant) {
-  const ev = await f.turnOf(a.who, a.dm, a.agentId, { text: "usa mi correo" });
+/** One new turn of the person with calls to their Outlook in it. `allowed`: the agent says `text` allows the call. */
+export async function outlookTurn(
+  { s, f }: OutlookFixture,
+  a: Assistant,
+  text = "usa mi correo",
+  allowed = false,
+) {
+  const ev = await f.turnOf(a.who, a.dm, a.agentId, { text });
   const [server] = (
     await s.su.query("select safe_name from app.mcp_servers where provider_toolkit='outlook'")
   ).rows as { safe_name: string }[];
   const connector = server?.safe_name;
   return {
     call: (tool: string, args: Json = {}, account?: string, eventId = ev.eventId): Promise<Res> =>
-      f.cell("/connectors/call", {
-        eventId,
-        agentId: a.agentId,
-        connector,
-        tool,
-        arguments: args,
-        ...(account ? { account } : {}),
-      }),
+      f.cell(
+        "/connectors/call",
+        { eventId, agentId: a.agentId, connector, tool, arguments: args, ...(account ? { account } : {}) },
+        allowed ? { [CHAT_CONSENT_HEADER]: `${eventId};current;once` } : {},
+      ),
     list: async (): Promise<Json> => {
       const r = await ok(f.cell("/connectors/list", { eventId: ev.eventId, agentId: a.agentId, connector }));
       return r.connectors[0];

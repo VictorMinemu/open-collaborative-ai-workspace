@@ -37,6 +37,10 @@ its memory, and asks the person only when those do not tell. A read may use the 
 bot's fixed account and an account bound to an approval keep their rules. The account that was chosen is the only one
 used: when it fails, the call fails.
 
+**Permission in the chat is not a choice of account.** With several accounts, the person's message replaces the card
+([ADR-0150](0150-permission-given-in-the-chat.md)) only when it says from which one, or answers a message of the agent
+that did, and names no other. Otherwise the card waits and shows the account the agent chose. Reads are not affected.
+
 **The account is always said.** The call's answer names it, before the service's own text. The approval card and the
 review show its name and address. The connect receipt shows the address.
 
