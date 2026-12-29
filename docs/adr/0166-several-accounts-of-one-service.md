@@ -47,7 +47,8 @@ goes that way directly.
 ## Consequences
 
 - An agent with several mailboxes needs one more call when it forgets to name one. The person sees no extra question.
-- A name is classified as a change by its words, as in ADR-0125. A read with an unusual name may ask for an account.
+- Only a tool its catalog marks read-only counts as a read, and a name that says otherwise still counts as a change.
+  A read without that mark asks for an account too.
 - Accounts connected before this change have no address until they sign in again. Their names still work.
 - Work Zone follows the same rule through the same function.
 - No migration. API and OpenClaw channel builds work across versions: every new field is optional.
