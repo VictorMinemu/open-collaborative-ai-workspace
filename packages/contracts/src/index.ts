@@ -32,6 +32,7 @@ export * from "./bot-chat";
 export * from "./bot-tasks";
 export * from "./bot-work-zone";
 export * from "./chat";
+export * from "./chat-consent";
 export * from "./chat-export";
 export * from "./chat-secret";
 export * from "./chat-widget";
