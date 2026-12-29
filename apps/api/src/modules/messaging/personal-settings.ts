@@ -7,12 +7,13 @@ import { type Deps, userRoute } from "./access";
 import { changeLink } from "./accounts";
 import { fence, lockLink } from "./leases";
 import { type Connections, trustedOrigin } from "./link-lifecycle";
-import { personalSwitch } from "./personal-state";
+import { personalLinkAllowed, personalSwitch } from "./personal-state";
+import { syncableLink } from "./personal-window";
 
 // Phase 34 (D-01, PWA-01): the organization switch "personal WhatsApp for agents", off by default, for viewers with
 // `messaging.manage`. The admin sees the switch and how many members linked, never who or anything of their links.
 // Turning it off stops every running personal worker (fenced as paused); nothing is deleted, and turning it back on
-// lets each member resume.
+// resumes each paused link whose owner may still use it.
 
 /** User-less: the owner-only link policy hides personal links from the admin, so the count reads tenant-wide. */
 function personalLinks(d: Deps, organizationId: string) {
@@ -42,6 +43,29 @@ async function pauseAll(d: Deps, c: Connections, organizationId: string) {
       })
       .catch(() => {});
   }
+}
+
+/**
+ * Phase 34 review CR-02: the switch back on resumes every paused personal link whose owner may still use personal
+ * WhatsApp (an active member with `messaging.personal`). Status only: no worker starts; the next sync window (a
+ * follow-up, a read, a send) opens it. A link the owner may not use stays paused. User-less, ids only.
+ */
+async function resumeAll(d: Deps, organizationId: string) {
+  const paused = await d.core.db.withTenant({ organizationId, userId: null }, (tx) =>
+    tx
+      .select({ id: messagingLinks.id })
+      .from(messagingLinks)
+      .where(and(eq(messagingLinks.mode, "personal"), eq(messagingLinks.status, "paused"))),
+  );
+  for (const { id } of paused)
+    await d.core.db
+      .withTenant({ organizationId, userId: null }, async (tx) => {
+        const l = await lockLink(tx, id);
+        if (l.mode !== "personal" || l.status !== "paused" || l.writer || !syncableLink(l)) return;
+        if (!(await personalLinkAllowed(d, tx, l))) return;
+        await changeLink(tx, l, { status: "connected", reason: null, revision: l.revision + 1 });
+      })
+      .catch(() => {});
 }
 
 export function registerPersonalSettings(app: App, d: Deps, c: Connections) {
@@ -94,6 +118,7 @@ export function registerPersonalSettings(app: App, d: Deps, c: Connections) {
           metadata: { enabled },
         });
         if (row.personalWhatsapp && !enabled) tenantOf(tx).afterCommit(() => pauseAll(d, c, organizationId));
+        if (!row.personalWhatsapp && enabled) tenantOf(tx).afterCommit(() => resumeAll(d, organizationId));
         return { enabled: next.personalWhatsapp, revision: next.revision };
       });
       return view(organizationId, saved);

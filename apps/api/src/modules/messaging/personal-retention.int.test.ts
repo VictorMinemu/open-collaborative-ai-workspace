@@ -261,6 +261,30 @@ describe("a fair sweep (CR-03)", () => {
   }, 120_000);
 });
 
+describe("paused links (CR-02)", () => {
+  it("syncs a paused link again when its follow-up is due, and never while the switch is off", async () => {
+    const s = get();
+    await s.su.query("delete from pgboss.job where name = 'messaging.personal.sync'");
+    await s.su.query("update app.automations set status = 'paused' where source_kind = 'personal_whatsapp'");
+    await s.su.query("update app.messaging_personal set history_state = 'idle'");
+    const on = await seedOrg();
+    const paused = await seedLink(on.org, on.user);
+    await s.su.query("update app.messaging_links set status = 'paused' where id = $1", [paused.link]);
+    await followUp(on.org, on.user, await agentOf(on.org, on.user), 30);
+    const off = await seedOrg();
+    const offLink = await seedLink(off.org, off.user);
+    await s.su.query("update app.messaging_links set status = 'paused' where id = $1", [offLink.link]);
+    await s.su.query(
+      "update app.messaging_org_settings set personal_whatsapp = false where organization_id = $1",
+      [off.org],
+    );
+    await followUp(off.org, off.user, await agentOf(off.org, off.user), 30);
+
+    await runPersonalTick(deps());
+    expect(await syncJobs()).toEqual([{ organizationId: on.org, linkId: paused.link, reason: "follow_up" }]);
+  });
+});
+
 describe("deactivation", () => {
   const stops: Array<{ id: string; revoke: boolean }> = [];
   function connections(): Connections {

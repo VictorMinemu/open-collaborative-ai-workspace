@@ -13049,7 +13049,9 @@ BEGIN
           -- is retried on its own, with the backoff above, until a window drains and it is connected again.
           (l.status='attention' AND l.reason IN ('lost','unavailable') AND l.verified_at IS NOT NULL
            AND l.key_revision > 0 AND l.claimed AND l.fingerprint IS NOT NULL)
-          OR (l.status='connected' AND (p.history_state='pending' OR (
+          -- CR-02: a paused link (switch toggled, access withdrawn once) is synced like a connected one; the API re-checks
+          -- the grain at the window and resumes it to connected once a window drains.
+          OR (l.status IN ('connected','paused') AND (p.history_state='pending' OR (
             (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
               SELECT 1 FROM app.automations a
                WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id

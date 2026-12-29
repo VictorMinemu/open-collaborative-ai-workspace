@@ -500,6 +500,8 @@ describe("disconnect and access", () => {
       expectedRevision: revision + 1,
       enabled: true,
     });
+    // CR-02: the switch back on resumes the paused link (no worker needed until the next sync window).
+    await eventually(async () => (await view(p.client))?.status === "connected");
   });
 });
 
