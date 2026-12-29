@@ -38,6 +38,8 @@ beforeEach(async () => {
   await su("delete from app.person_trust");
   await su("delete from app.person_requests");
   await su("update app.bot_policies set person_messages='always'");
+  // A personal bot answers 30 turns a day; one test never spends another's.
+  await su("delete from app.agent_usage_daily");
 });
 
 const say = (who: Who, body: string, conversationId = who.dm) =>
@@ -489,6 +491,27 @@ describe("who is who", () => {
     expect((await card(alex, id))?.sender.id).toBe(victor.id);
   });
 
+  it("never lets the model choose between two people with the same first name", async () => {
+    await su("update app.org_members set display_name='Sam Ortiz' where user_id=$1", [victor.id]);
+    try {
+      const ev = await say(alex, "Todo lo que me pida Sam, adelante");
+      expect(await tool(alex, ev, { action: "trust", person: "Sam", level: "always" })).toMatchObject({
+        code: "ambiguous_person",
+      });
+      expect(await tool(alex, ev, { action: "trust", person: "Sam Ortiz", level: "always" })).toMatchObject({
+        status: "needs_confirmation",
+      });
+      expect(await su("select 1 from app.person_trust")).toEqual([]);
+      const full = await say(alex, "Todo lo que me pida Sam Lee, adelante");
+      expect(await tool(alex, full, { action: "trust", person: "Sam Lee", level: "always" })).toMatchObject({
+        status: "trust_saved",
+      });
+      expect(await su("select person_id from app.person_trust")).toEqual([{ person_id: sam.id }]);
+    } finally {
+      await su("update app.org_members set display_name='Víctor Ruiz' where user_id=$1", [victor.id]);
+    }
+  });
+
   it("needs the person's own words once a colleague's text is in the chat", async () => {
     const { id } = await ask(sam, alex);
     await pump();
@@ -520,6 +543,18 @@ describe("who is who", () => {
     expect(await row(id)).toMatchObject({ phase: "review", hold: "confirm" });
     const mine = await ok(sam.client.request("GET", "/api/v1/coordination") as Promise<Res>);
     expect(JSON.stringify(mine)).not.toContain("4471");
+    await ok(decide(alex, id, { action: "discard" }));
+    // Said without telling the agent to send it: ready on the card, one tap away.
+    const bare = await say(alex, "El lunes a las 10", chat);
+    expect(
+      await tool(alex, bare, {
+        action: "reply",
+        requestId: id,
+        outcome: "answer",
+        message: "El lunes a las 10",
+      }),
+    ).toMatchObject({ status: "returned" });
+    expect(await row(id)).toMatchObject({ phase: "review", hold: "confirm" });
     await ok(decide(alex, id, { action: "discard" }));
     const again = await say(alex, "Dile que el lunes a las 10", chat);
     expect(
@@ -659,6 +694,18 @@ describe("who is who", () => {
     );
     const more = await say(sam, "Pregúntale a Alex otra cosa");
     expect(await tool(sam, more, { ...call, message: "¿Otra?" })).toMatchObject({ code: "limit" });
+    // The home desk has the same limit: the message is there, and nobody's agent works or posts because of it.
+    const desk = await ok(
+      sam.client.request("POST", "/api/v1/coordination", {
+        recipientId: alex.id,
+        kind: "question",
+        subject: "¿Y otra más?",
+        requestId: randomUUID(),
+        dueAt: null,
+      }) as Promise<Res>,
+      201,
+    );
+    expect(await row(desk.id)).toBeUndefined();
   });
 
   it("audits ids and codes, never a word of what was said", async () => {

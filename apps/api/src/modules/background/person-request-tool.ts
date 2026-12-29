@@ -71,6 +71,10 @@ const people = (tx: Tx): Promise<Person[]> =>
     .from(orgMembers)
     .where(isNull(orgMembers.deactivatedAt));
 
+/** Everybody else's names: a first name two people share says neither of them. */
+const othersThan = async (tx: Tx, person: Person) =>
+  (await people(tx)).filter((p) => p.userId !== person.userId).map((p) => p.displayName);
+
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** One live colleague by name, or why not. Names are resolved here; the model never handles a person's id. */
@@ -103,7 +107,7 @@ const isResult = (x: Person | TeammateToolResult): x is TeammateToolResult => "s
  */
 async function isAbout(tx: Tx, turn: Turn, own: string | null, person: Person): Promise<boolean> {
   if (!own) return false;
-  if (namesPerson(ownWords(own), person.displayName)) return true;
+  if (namesPerson(ownWords(own), person.displayName, await othersThan(tx, person))) return true;
   const [chat] = await tx
     .select({ id: agentChats.conversationId })
     .from(agentChats)
@@ -266,7 +270,9 @@ export function teammateTool(deps: RunDeps) {
       await declineWith(tx, core, row, null);
       return { status: "declined", requestId: row.id, text: "They were told no." };
     }
-    if (!goAhead(own))
+    // Words that are not an order ("on Thursday at 9:30") may still be the answer: then it waits on the card for Send.
+    const told = goAhead(own);
+    if (!told && (call.outcome === "do" || /[?¿]/u.test(ownWords(own))))
       return needsWord(
         "The person has not said to go ahead in this message. Ask them, or point to the card.",
       );
@@ -286,7 +292,7 @@ export function teammateTool(deps: RunDeps) {
     const answer = (call.message ?? "").trim();
     if (hasChatSecret(answer))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    if (!fromOwnWords(answer, own)) {
+    if (!told || !fromOwnWords(answer, own)) {
       await holdForReview(tx, core, row, answer, "confirm");
       return {
         status: "returned",
@@ -317,7 +323,7 @@ export function teammateTool(deps: RunDeps) {
     const narrows = call.level === "notify" || before === "always";
     const said =
       call.level === "always"
-        ? !!own && trustStatement(own, person.displayName)
+        ? !!own && trustStatement(own, person.displayName, await othersThan(tx, person))
         : (!!own && narrows && !turn.tainted) || (await isAbout(tx, turn, own, person));
     if (!said)
       return needsWord(

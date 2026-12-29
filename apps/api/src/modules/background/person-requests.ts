@@ -144,9 +144,12 @@ export async function sendRefusal(tx: Tx, recipientId: string): Promise<SendRefu
 export const kindOf = (kind: Kind, text: string): Kind =>
   kind === "notice" ? (asksSomething(text) ?? "notice") : kind;
 
-/** Puts a new case on its way to the recipient's agent. False = they have none, or the organization turned this off. */
+/**
+ * Puts a new case on its way to the recipient's agent, within the same limits from every surface. False = it stays on
+ * the home desk only: they have no agent, the sender reached a limit, or the organization turned this off.
+ */
 export async function relay(tx: Tx, core: Core, c: CaseRow, from: Origin | null): Promise<boolean> {
-  if ((await maximumTrust(tx)) === "off") return false;
+  if (await sendRefusal(tx, c.recipientId)) return false;
   const agent = await personalAgentOf(tx, c.recipientId);
   if (!agent) return false;
   const [row] = await tx

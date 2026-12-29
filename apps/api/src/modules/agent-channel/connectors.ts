@@ -208,6 +208,23 @@ const MESSAGES: Record<Refusal | Failure, string> = {
   timeout: "The connector did not answer in time",
 };
 
+const REQUEST_CLOSED =
+  "This request already read something only the person you work for has, so services the asker also uses are closed for it. Answer with what you have.";
+/** ADR-0151: what a colleague's request may still read, once it used something only its owner has. */
+const requestMayReach = async (
+  tx: Tx,
+  core: Core,
+  turn: Pick<AgentTurnRow, "originKind" | "originRef">,
+  serverId: string,
+  accountId: string | null,
+): Promise<boolean> =>
+  turn.originKind !== "person_request" ||
+  (!!turn.originRef &&
+    !!(await core.personRequests?.mayReach(tx, {
+      requestId: turn.originRef,
+      account: { serverId, accountId },
+    })));
+
 type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
 
@@ -928,6 +945,10 @@ export async function callConnector(
         )
           return refuse("policy_changed", flags);
         if (await turnAtCap(tx, turn.eventId, false)) return refuse("cap_reached", flags);
+        if (!(await requestMayReach(tx, core, turn, server.id, null))) {
+          await refuse("tainted", flags);
+          return { refused: "tainted", message: REQUEST_CLOSED };
+        }
         const prepared = await toolApproval.prepareApprovalForCall(tx, {
           turn,
           tool: logical,
@@ -1070,6 +1091,11 @@ export async function callConnector(
       const api = mapping?.prepared;
       if (api)
         flags = { ...flags, untrustedOutput: true, sideEffecting: flags.sideEffecting || !api.tool.readOnly };
+      // ADR-0151: a write shows its owner the exact text; a read in a service the asker also uses would not.
+      if (!flags.sideEffecting && !(await requestMayReach(tx, core, turn, server.id, chosen.accountId))) {
+        await refuse("tainted", flags);
+        return { refused: "tainted", message: REQUEST_CLOSED };
+      }
       // 07.5-11 (D-04, APPROVE-01): the approval decision on the logical tool and these arguments, before any token
       // or outbound call. With a rule, the caps first (a failed claim does not consume the grant).
       if (

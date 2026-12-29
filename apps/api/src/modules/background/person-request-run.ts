@@ -300,6 +300,16 @@ async function lastText(tx: Tx, row: PersonRequestRow, eventId: string): Promise
 }
 
 /** A run turn ended (or was lost): its answer leaves, waits for its owner, or the request goes back to them. */
+/** Whether the person who asked could use this very account of this service themselves. */
+const shared = async (
+  tx: Tx,
+  a: { serverId: string; accountId: string | null },
+  senderId: string,
+): Promise<boolean> =>
+  !!a.accountId &&
+  (await mcpServerUsable(tx, a.serverId, senderId)) &&
+  (await accountInAudience(tx, { accountId: a.accountId, userId: senderId }));
+
 async function settle(
   tx: Tx,
   { core }: RunDeps,
@@ -505,15 +515,18 @@ export function requestRuns(deps: RunDeps): Omit<PersonRequestPort, "call"> {
       if (!row || row.recipientId !== tenantOf(tx).userId) return null;
       return (await activeMember(tx, row.senderId))?.id ?? null;
     },
+    async mayReach(tx, p) {
+      const [row] = await tx
+        .select({ senderId: R.senderId, privateSource: R.privateSource })
+        .from(R)
+        .where(eq(R.id, p.requestId))
+        .limit(1);
+      if (!row) return false;
+      return !row.privateSource || (!!p.account && !(await shared(tx, p.account, row.senderId)));
+    },
     async usesAccount(tx, p) {
       const [row] = await tx.select({ senderId: R.senderId }).from(R).where(eq(R.id, p.requestId)).limit(1);
-      if (
-        row &&
-        p.accountId &&
-        (await mcpServerUsable(tx, p.serverId, row.senderId)) &&
-        (await accountInAudience(tx, { accountId: p.accountId, userId: row.senderId }))
-      )
-        return;
+      if (row && (await shared(tx, p, row.senderId))) return;
       await tx.update(R).set({ privateSource: true }).where(eq(R.id, p.requestId));
     },
     async runDone(p) {

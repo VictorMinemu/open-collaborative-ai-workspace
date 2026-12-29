@@ -5,7 +5,14 @@ import type { Core } from "../../core";
 import { agentFactsOf, BOT_TURN_KINDS, createConversationAccess, loadDirectory } from "../chat";
 import type { MemoryService } from "../memory";
 import { agentResource, createPermissionService } from "../organization";
-import { projectReadable, type ReadableSet, readableSet, readableShared, type SearchHit } from "../search";
+import {
+  outsideOrigin,
+  projectReadable,
+  type ReadableSet,
+  readableSet,
+  readableShared,
+  type SearchHit,
+} from "../search";
 import type { AgentTurnRow } from "./claim";
 import { conversationAudience, isOneHumanDm } from "./memory-files";
 
@@ -192,7 +199,7 @@ export async function hitTaints(
     union all
     select 1 from app.messages m left join app.agent_turns t
       on t.organization_id=m.organization_id and t.event_id=m.turn_event_id
-    where m.id=any(${ids(messages)}) and (m.origin_kind in ('automation_item','import') or t.tainted
+    where m.id=any(${ids(messages)}) and (${outsideOrigin} or t.tainted
       or app.transfer_untrusted(m.conversation_id,coalesce(m.thread_id,m.id)))
     limit 1`);
   return rows.rows.length > 0;

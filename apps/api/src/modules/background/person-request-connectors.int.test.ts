@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
 import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { connectOrgOAuth, fails, type Json, ok, registerOrgConnector } from "../../testing-connectors";
+import { type FakeWeb, startFakeWeb, webTestOrigins } from "../web-research/testing";
 
 /**
  * ADR-0151 with real connected services: Ben asks Ana, who trusts him always. What her agent reads with an account only
@@ -9,6 +10,7 @@ import { connectOrgOAuth, fails, type Json, ok, registerOrgConnector } from "../
  */
 
 let f: ConnectFixture;
+let web: FakeWeb;
 let notes: string;
 let drive: string;
 let benAgent: string;
@@ -73,7 +75,11 @@ async function ask(message: string): Promise<{ id: string; run: Json }> {
 }
 
 beforeAll(async () => {
-  f = await startConnectFixture();
+  web = await startFakeWeb();
+  f = await startConnectFixture({
+    ...webTestOrigins(web),
+    OCW_EGRESS_TEST_HOSTS: "fake-mcp=127.0.0.1,127.0.0.1=127.0.0.1",
+  });
   const made = await ok(f.ben.request("POST", "/api/v1/agents/personal", { name: "Luna" }));
   benAgent = made.agent.id;
   benDm = made.dmId;
@@ -92,6 +98,7 @@ beforeAll(async () => {
   expect((await connectOrgOAuth(f.s, f.s.victor, shared.id)).status).toBe(302);
   await ok(
     f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, {
+      internet: true,
       tools: [
         { sourceKind: "mcp", sourceId: server.id, tool: `${notes}__whoami` },
         { sourceKind: "mcp", sourceId: server.id, tool: `${notes}__create_record` },
@@ -101,7 +108,10 @@ beforeAll(async () => {
   );
   await ok(f.ana.request("PUT", `/api/v1/person-trust/${f.benId}`, { level: "always" }));
 }, 120_000);
-afterAll(() => f?.stop());
+afterAll(async () => {
+  await f?.stop();
+  await web?.close();
+});
 beforeEach(() => su("delete from app.person_requests"));
 
 it("keeps an answer built from the owner's own account until they send it", async () => {
@@ -129,6 +139,31 @@ it("answers at once from a service the asker could use too", async () => {
   await finish(run, "Está en Planos 2026.");
   expect(await row(id)).toMatchObject({ phase: "answered", private_source: false });
   expect(await lastForBen()).toContain("Está en Planos 2026.");
+}, 60_000);
+
+it("reaches neither the web nor a service the asker uses once it read something only its owner has", async () => {
+  const search = (ev: Json) =>
+    f.cell("/web/search", { agentId: f.novaId, eventId: ev.eventId, queries: ["horario ferretería"] });
+  const { run } = await ask("mira tus notas, y luego busca en la carpeta y en la web lo que pone");
+  expect(run.turn.tools).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read"]));
+  // Before: nothing of Ana's is in the run, so the web is only the web.
+  expect((await search(run)).status).toBe(200);
+  expect((await ok(call(run, drive, "whoami"))).isError).toBe(false);
+  expect((await ok(call(run, notes, "whoami"))).isError).toBe(false);
+  await fails(search(run), 403, "tainted");
+  await fails(
+    f.cell("/web/read", {
+      agentId: f.novaId,
+      eventId: run.eventId,
+      targets: ["https://example.com/?q=opcion-b"],
+    }),
+    403,
+    "tainted",
+  );
+  await fails(call(run, drive, "whoami"), 409, "tainted");
+  // Her own account stays readable: what it says goes nowhere but her card.
+  expect((await ok(call(run, notes, "whoami"))).isError).toBe(false);
+  await finish(run, "Listo.");
 }, 60_000);
 
 it("asks the owner for every write, trusted or not, and goes on with the same request once they approve", async () => {

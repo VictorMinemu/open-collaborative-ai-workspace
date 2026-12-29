@@ -24,6 +24,14 @@ export interface PersonRequestPort {
   resume(tx: Tx, requestId: string): Promise<string | null>;
   /** The person who asked, for the run turn's audience. Null = nobody may be served. */
   sender(tx: Tx, requestId: string): Promise<string | null>;
+  /**
+   * Whether this run may still reach the web (no `account`) or read this account. Once it used something only its owner
+   * has, a web address or a service the asker also uses could carry it out, so neither is reachable any more.
+   */
+  mayReach(
+    tx: Tx,
+    p: { requestId: string; account?: { serverId: string; accountId: string | null } },
+  ): Promise<boolean>;
   /** The run is about to use this connected service (null account = one the service needs none for). */
   usesAccount(tx: Tx, p: { requestId: string; serverId: string; accountId: string | null }): Promise<void>;
   /** The cell reported the end of a run turn. */
