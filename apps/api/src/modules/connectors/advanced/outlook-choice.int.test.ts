@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { fails, ok } from "../../../testing-connectors";
 import {
@@ -125,6 +126,56 @@ it("permission given in the chat sends only from an account the person said, els
   // With one account there is nothing to choose.
   expect(await ok(send(7, `Mándalo ${to}`, undefined, ben))).toMatchObject({ isError: false });
   expect(sent().map((c) => c.mailbox)).toEqual([PERSONAL, PERSONAL, BEN]);
+}, 60000);
+
+/** A send the agent says `text` allows, from "personal". */
+const allowedSend = async (text: string, mail: Record<string, string>) =>
+  (await outlookTurn(o, o.ana, text, true)).call(SEND, { ...MAIL, ...mail }, "personal");
+const agentSays = (body: string) => {
+  const { db, chatAgent } = o.s.stack.built.core;
+  return db.withTenant({ organizationId: o.s.orgA, userId: null }, (tx) =>
+    chatAgent.postAgentMessageIn(tx, {
+      agentId: o.ana.agentId,
+      conversationId: o.ana.dm,
+      threadRootId: null,
+      body,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+};
+
+it("an account the person said still counts when the agent writes it in the mail", async () => {
+  const waits = await allowedSend(`Mándalo desde ${STUDIO} o desde ${PERSONAL}`, {
+    subject: "Dos cuentas",
+    body: `Responde a ${STUDIO}`,
+  });
+  expect(waits.body?.error, JSON.stringify(waits.body)).toMatchObject({ code: "approval_required" });
+  expect(sent()).toEqual([]);
+}, 60000);
+
+it("a yes answers only the agent's message right before it", async () => {
+  // The cards earlier tests left waiting count towards the limit.
+  await o.s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  // An answer the person chose earlier that day named the account for something else.
+  await outlookTurn(o, o.ana, "personal");
+  await o.s.su.query(
+    `update app.messages set origin_kind = 'question_answer'
+      where id = (select id from app.messages where conversation_id = $1 and author_kind = 'user' order by seq desc limit 1)`,
+    [o.ana.dm],
+  );
+  await agentSays("Tengo listo el correo. ¿Lo envío?");
+  const older = await allowedSend("Sí, envíalo", { subject: "Respuesta antigua" });
+  expect(older.body?.error, JSON.stringify(older.body)).toMatchObject({ code: "approval_required" });
+
+  await agentSays("Lo enviaré desde personal.");
+  await agentSays("Tengo listo el otro correo. ¿Lo envío?");
+  const notLast = await allowedSend("Sí, envíalo", { subject: "No es el último" });
+  expect(notLast.body?.error, JSON.stringify(notLast.body)).toMatchObject({ code: "approval_required" });
+  expect(sent()).toEqual([]);
+
+  await agentSays("Lo enviaré desde personal. ¿Va bien?");
+  expect(await ok(allowedSend("Sí, envíalo", { subject: "Justo antes" }))).toMatchObject({ isError: false });
+  expect(sent().map((c) => c.mailbox)).toEqual([PERSONAL]);
 }, 60000);
 
 it("never falls back to the other account when the named one fails or must sign in again", async () => {

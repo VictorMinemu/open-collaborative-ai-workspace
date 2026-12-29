@@ -40,6 +40,7 @@ used: when it fails, the call fails.
 **Permission in the chat is not a choice of account.** With several accounts, the person's message replaces the card
 ([ADR-0150](0150-permission-given-in-the-chat.md)) only when it says from which one, or answers a message of the agent
 that did, and names no other. Otherwise the card waits and shows the account the agent chose. Reads are not affected.
+Only the agent's message right before theirs counts. An account they named still counts when the call carries it too.
 As in ADR-0150, the model judges what the person meant (a "not from that one", "from the other"), and the server only
 checks that the account was named and no other was. It holds no list of phrases. A misjudged sentence can only pick
 another account of the same person, and the receipt and the audit say which.

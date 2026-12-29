@@ -399,8 +399,9 @@ const says = (text: string, name: string) =>
 
 /**
  * ADR-0166: whether the person said that this action goes out from `chosen`, one of their `accounts` of the service.
- * Their own message counts first; if it names no account, what the agent showed them just before it. The text that
- * settles it must name that account and no other. Names the call itself carries (a recipient) prove nothing.
+ * Their own message counts first; if it names no account, the agent's message right before it. The text that settles it
+ * must name that account and no other. A name the call itself carries (a recipient) proves nothing for `chosen`, and
+ * never hides another account.
  */
 export async function accountNamed(
   tx: Tx,
@@ -414,13 +415,42 @@ export async function accountNamed(
     .from(messages)
     .where(eq(messages.id, p.messageId))
     .limit(1);
-  const { seen } = await evidenceFor(tx, p);
+  const [before] = await tx
+    .select({
+      body: messages.body,
+      authorKind: messages.authorKind,
+      authorId: messages.authorId,
+      editedAt: messages.editedAt,
+      card: messageCards.kind,
+    })
+    .from(messages)
+    .leftJoin(messageCards, eq(messageCards.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        lt(messages.seq, p.seq),
+        isNull(messages.deletedAt),
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(1);
+  // What the person could read, as in `evidenceFor`: a card hides its text, and an edit may be newer than the answer.
+  const read =
+    before?.authorKind === "agent" &&
+    before.authorId === p.turn.agentId &&
+    (before.card === "question" || (before.card === null && before.editedAt === null));
   const carried = fold(JSON.stringify(args) ?? "");
-  for (const text of [ownWords(message?.body ?? ""), seen.map(visibleText).join("\n")].map(fold)) {
-    const named = accounts.filter((a) =>
-      [a.label, a.address].some((n) => n && !carried.includes(fold(n)) && says(text, n)),
-    );
-    if (named.length > 0) return named.length === 1 && named[0]?.accountId === chosen;
+  for (const text of [ownWords(message?.body ?? ""), read ? visibleText(before.body) : ""].map(fold)) {
+    const namesIn = (a: (typeof accounts)[number]) =>
+      [a.label, a.address].filter((n): n is string => !!n && says(text, n));
+    const named = accounts.filter((a) => namesIn(a).length > 0);
+    const [only] = named;
+    if (only)
+      return (
+        named.length === 1 &&
+        only.accountId === chosen &&
+        namesIn(only).some((n) => !carried.includes(fold(n)))
+      );
   }
   return false;
 }
