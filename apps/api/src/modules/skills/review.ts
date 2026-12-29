@@ -718,7 +718,10 @@ export async function requestPromote(
   });
 }
 
-/** Whether the target scope already holds another skill named like `skill` (`skills_scoped_name_uq`). */
+/**
+ * Whether the target scope already holds another skill named like `skill` (`skills_scoped_name_uq`). A built-in
+ * catalog row never takes the name: the index leaves it out, and the company's own skill wins over it (ADR-0131).
+ */
 async function nameTaken(tx: Tx, skill: SkillRow, target: ReviewTarget): Promise<boolean> {
   const res = await tx.execute(sql`
     select 1 from app.skills
@@ -727,6 +730,7 @@ async function nameTaken(tx: Tx, skill: SkillRow, target: ReviewTarget): Promise
            = coalesce(${target.unit?.id ?? null}::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
        and name = ${skill.name}
        and id <> ${skill.id}::uuid
+       and catalog_key is null
      limit 1`);
   return res.rows.length > 0;
 }

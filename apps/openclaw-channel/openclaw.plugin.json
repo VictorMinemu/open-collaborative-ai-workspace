@@ -66,6 +66,8 @@
       "ocw_profile_propose",
       "ocw_skill_read",
       "ocw_context_read",
+      "ocw_whatsapp_read",
+      "ocw_whatsapp_draft",
       "ocw_connector_find",
       "ocw_skill_draft",
       "ocw_connect",

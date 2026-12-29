@@ -23,6 +23,7 @@ import {
   type CreateAutomationResponse,
   type CronSchedule,
   EventTypes,
+  followUpIssues,
   type InboundConfig,
   isCronSchedule,
   isKnownTimeZone,
@@ -418,14 +419,33 @@ export function fanOutAllowed(p: {
   triggerKind: AutomationRow["triggerKind"];
   targetKind: AutomationTargetKind;
   scheduleKind?: AutomationRow["scheduleKind"] | undefined;
+  /** Phase 34 (D-04): a follow-up opens its new chats with its owner (`dm`). */
+  sourceKind?: AutomationRow["sourceKind"] | undefined;
 }): boolean {
   return (
     p.actionKind === "agent_turn" &&
     p.triggerKind === "schedule" &&
     p.scheduleKind !== "board_date" &&
-    (p.targetKind === "channel" || p.targetKind === "board")
+    (p.targetKind === "channel" ||
+      p.targetKind === "board" ||
+      (p.targetKind === "dm" && p.sourceKind === "personal_whatsapp"))
   );
 }
+
+/** Phase 34 (D-04): a follow-up exists only by its owner's confirmation of their personal agent's proposal. */
+const followUpNeedsProposal = () =>
+  new HttpError(
+    400,
+    "follow_up_needs_proposal",
+    "Ask your personal agent for a WhatsApp follow-up; it shows you a card to confirm.",
+  );
+/** Phase 34 (D-04): a follow-up keeps its shape (every 5 to 15 minutes, a new chat per matching message). */
+const followUpShape = () =>
+  new HttpError(
+    400,
+    "follow_up_shape",
+    "A WhatsApp follow-up checks every 5 to 15 minutes and opens a new chat for each matching message.",
+  );
 
 /**
  * The settings as audit metadata (07.17 PD-17): the switch, the two caps and how many escalation targets: counts only,
@@ -988,6 +1008,8 @@ export function createAutomationService(
         ...scheduleView,
         // 07.24 (D-16): a reminder's note (its owner's own words); null for every other action.
         reminderNote: row.actionKind === "reminder" ? row.reminderNote : null,
+        // Phase 34 (D-04): a follow-up of the owner's personal WhatsApp; null for every other automation.
+        source: row.sourceKind ?? null,
         watch: row.watch,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
@@ -1104,6 +1126,14 @@ export function createAutomationService(
           },
         );
       }
+      // Phase 34 (D-04, T-34-13-02): only the `automation.create` kind's own apply of a stored proposal creates a
+      // follow-up (never a form, an edited proposal or any other caller), and only in its exact shape.
+      const sourceKind = input.source ?? null;
+      if (sourceKind) {
+        if (!opts.fromApproval || opts.fromApproval.edited || actionKind !== "agent_turn")
+          throw followUpNeedsProposal();
+        if (followUpIssues({ ...input, actionKind }).length > 0) throw followUpShape();
+      }
       const routine = opts.fromApproval
         ? await reviewedRoutine(tx, core, opts.fromApproval.approvalId, input)
         : null;
@@ -1115,6 +1145,7 @@ export function createAutomationService(
           triggerKind: trigger.kind,
           targetKind: input.target.kind,
           scheduleKind: trigger.kind === "schedule" ? trigger.schedule.kind : undefined,
+          sourceKind,
         })
       ) {
         throw fanOutNotAllowed();
@@ -1213,6 +1244,7 @@ export function createAutomationService(
             dmDelivery: delivery.dmDelivery,
             modelProvider: model?.provider ?? null,
             modelId: model?.modelId ?? null,
+            sourceKind,
             ...(watched ? { watch, ...watched } : {}),
           })
           .returning(),
@@ -1298,9 +1330,26 @@ export function createAutomationService(
               : input.trigger.kind === "schedule"
                 ? (input.trigger.schedule.kind ?? "cron")
                 : undefined,
+          sourceKind: before.sourceKind,
         })
       ) {
         throw fanOutNotAllowed();
+      }
+      // Phase 34 (D-04): a follow-up stays one (its source is fixed at creation): the resulting row is re-checked.
+      if (before.sourceKind === "personal_whatsapp") {
+        const stored = storedSchedule(before);
+        const issues = followUpIssues({
+          actionKind: before.actionKind,
+          trigger:
+            input.trigger ??
+            (stored ? { kind: "schedule", schedule: stored } : { kind: before.triggerKind as "webhook" }),
+          target: input.target ?? { kind: before.targetKind },
+          dmDelivery: input.dmDelivery ?? before.dmDelivery,
+          fanOut: { enabled: input.fanOut?.enabled ?? before.fanOutEnabled },
+          // A follow-up never becomes a watch (the contracts refuse a source on an edit, so no watch gains one).
+          watch: input.watch ?? before.watch,
+        });
+        if (issues.length > 0) throw followUpShape();
       }
       if (before.actionKind === "digest") {
         throw new HttpError(400, "bad_request", "Change the digest in its own settings");

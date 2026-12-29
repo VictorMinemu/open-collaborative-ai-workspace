@@ -5,6 +5,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
+import { endInterviewForTest } from "../../testing-onboarding";
 import { unreadAgentChatCounts } from "../chat";
 import { startTask } from "./tasks";
 
@@ -312,7 +313,7 @@ describe("tracer: a second chat with the personal agent is delivered like the DM
 
   it("agent_turns keeps the real kind and the agent chat turn gets exactly the DM turn's tools", async () => {
     // Compare two ordinary turns. The first DM remains an interview until the owner ends it.
-    await ok(sam.request("POST", `/api/v1/agents/${botId}/onboarding`, { action: "skip" }));
+    await endInterviewForTest(su, botId);
     const chatMsg = await post(chatId, "What is next?");
     const dmMsg = await post(dmId, "What is next?");
     const turns = (

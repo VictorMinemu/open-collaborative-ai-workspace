@@ -28,8 +28,9 @@ import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./
  *   `unknown_turn`, recorded by `auditUnknownTurn`).
  * - tx1, AS the turn's human: the live turn → the tool on the turn, a personal agent, a turn run for its owner and an
  *   agent not turned off (else `profile_not_allowed`, a denied claim) → the full body (`AgentChannelProfilePropose`): a
- *   section over 1,500 characters or a rendered profile over 4 KiB is `profile_too_large`, anything else (a `tainted`
- *   key included: the flag is the server's) a 400 → the agent's advisory lock and its proposals since the start of the
+ *   section over 1,500 characters or a rendered profile over 6 KiB is `profile_too_large`, a level-two heading line
+ *   inside a section (and nothing else wrong) is `profile_heading_line` (WR-08), anything else (a `tainted` key
+ *   included: the flag is the server's) a 400 → the agent's advisory lock and its proposals since the start of the
  *   day (`profile_daily_limit` at `ONBOARDING_LIMITS.profileProposalsPerDay`) → the turn's taint under its row lock →
  *   the claim (`PROFILE_PROPOSE_FLAGS`; after outside content with `outsideContent`, D-06: the person reads every line
  *   before saving) → `proposeProfile` (never applied here; a secret in it makes a blocked card). One transaction.
@@ -64,10 +65,17 @@ function metadataOf(body: ProposeEnvelope): Record<string, unknown> {
   };
 }
 
-/** The full body, or why not: a failure only of the sections' sizes is the size refusal, any other a 400. */
-function parseBody(body: unknown): AgentChannelProfilePropose | "profile_too_large" {
+/**
+ * The full body, or why not: a failure only of the sections' sizes is the size refusal, only of a level-two heading
+ * line inside a section the heading refusal (WR-08: a plugin older than the local check learns why), any other a 400.
+ */
+function parseBody(body: unknown): AgentChannelProfilePropose | "profile_too_large" | "profile_heading_line" {
   const parsed = AgentChannelProfilePropose.safeParse(body);
   if (parsed.success) return parsed.data;
+  const headings = parsed.error.issues.every(
+    (i) => i.path[0] === "sections" && i.code === "custom" && i.message === "heading line",
+  );
+  if (headings) return "profile_heading_line";
   const sizes = parsed.error.issues.every(
     (i) =>
       i.path[0] === "sections" &&
@@ -177,10 +185,10 @@ export function registerProfileProposeRoutes(scope: App, core: Core, deps: { mem
             return refuse(tx, { ...base, code: "profile_not_allowed" });
           }
 
-          // D-07: the sections' sizes are a refusal the agent can act on; any other shape (a `tainted` key: the flag is
-          // the server's, D-06) is a 400 and writes nothing.
+          // D-07: the sections' sizes, and (WR-08) a heading line inside a section, are refusals the agent can act on;
+          // any other shape (a `tainted` key: the flag is the server's, D-06) is a 400 and writes nothing.
           const body = parseBody(req.body);
-          if (body === "profile_too_large") return refuse(tx, { ...base, code: "profile_too_large" });
+          if (typeof body === "string") return refuse(tx, { ...base, code: body });
 
           // T-0726-23-D: one agent's proposals serialise here, so the daily count below is read under it and two
           // concurrent calls never both pass the cap. Every request counts, decided or not (a blocked card too).

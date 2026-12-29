@@ -13,6 +13,7 @@ import {
   registerConnector,
   startConnectorsStack,
 } from "../../testing-connectors";
+import { endInterviewForTest } from "../../testing-onboarding";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
 import { approveFixtureUse, confirmedVault } from "../../testing-vault";
 import {
@@ -118,7 +119,7 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
     novaId = created.agent.id as string;
     dm = created.dmId as string;
     // Compare two ordinary turns. The onboarding interview deliberately withholds mission proposals.
-    await ok(s.sam.request("POST", `/api/v1/agents/${novaId}/onboarding`, { action: "skip" }));
+    await endInterviewForTest(s.su, novaId);
     await s.su.query("delete from app.agent_usage_daily");
     const opened = await ok(
       s.sam.request("POST", `/api/v1/agents/${novaId}/chats`, { body: "Plan the Q1 launch" }),

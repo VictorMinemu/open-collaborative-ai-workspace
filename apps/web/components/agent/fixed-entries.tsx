@@ -9,6 +9,7 @@ import {
   Inbox,
   ListChecks,
   type LucideIcon,
+  MessageCircle,
   MessageSquareLock,
   Target,
 } from "lucide-react";
@@ -16,6 +17,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useId, useState } from "react";
 import { ConversationBadge } from "@/components/chat/conversation-badge";
+import { usePersonalStatus } from "@/components/messaging/personal/api";
 import { filesPath } from "@/lib/file-refs";
 import { useInboxTotal } from "@/lib/inbox-queries";
 import { agentRowClass } from "./agent-chat-row";
@@ -27,6 +29,8 @@ import {
   publicRepliesPath,
   scheduledPath,
   usagePath,
+  whatsappEntryVisible,
+  whatsappPath,
 } from "./model";
 
 /** One shortcut above the chat list (UI-SPEC § 1): an icon tile, a label and an optional count, linking to its page. */
@@ -47,6 +51,8 @@ export interface AgentFixedEntry {
 export function useAgentFixedEntries(agentId: string | null): readonly AgentFixedEntry[] {
   const pathname = usePathname();
   const approvals = useInboxTotal();
+  // Phase 34 (UI-SPEC § 4.1): the member's own WhatsApp page, after Follow-ups, while it is on or a link is left.
+  const whatsapp = whatsappEntryVisible(usePersonalStatus().data);
   return [
     {
       id: "approvals",
@@ -104,6 +110,18 @@ export function useAgentFixedEntries(agentId: string | null): readonly AgentFixe
             active: isEntryPath(pathname, followUpsPath(agentId)),
             testId: "agent-entry-follow-ups",
           },
+          ...(whatsapp
+            ? [
+                {
+                  id: "whatsapp",
+                  label: "WhatsApp",
+                  icon: MessageCircle,
+                  href: whatsappPath(agentId),
+                  active: pathname === whatsappPath(agentId),
+                  testId: "agent-entry-whatsapp",
+                },
+              ]
+            : []),
           {
             id: "missions",
             label: "Missions",

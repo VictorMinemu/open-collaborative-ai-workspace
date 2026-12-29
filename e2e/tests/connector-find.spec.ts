@@ -152,7 +152,10 @@ async function setup(): Promise<{ admin: APIRequestContext; ana: APIRequestConte
   return { admin, ana, anaId };
 }
 
-/** The member's only personal agent, recreated, named `name`, its interview skipped (the owner route). */
+/**
+ * The member's only personal agent, recreated and named `name`. `freshPersonalBot` already ended its interview through
+ * the e2e seed (35 D-16: the owner cannot skip it); the owner's own read confirms it is over.
+ */
 async function freshAgent(
   user: Actor,
   api: APIRequestContext,
@@ -162,9 +165,9 @@ async function freshAgent(
   const agent = await freshPersonalBot(user, userId);
   const named = await api.patch(`/api/v1/agents/${agent.id}`, { data: { name } });
   expect(named.ok(), `name ${name}: ${named.status()} ${await named.text()}`).toBe(true);
-  const skipped = await api.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()} ${await skipped.text()}`).toBe(true);
-  expect(((await skipped.json()) as { status: string | null }).status).toBe("skipped");
+  const onboarding = await api.get(`/api/v1/agents/${agent.id}/onboarding`);
+  expect(onboarding.ok(), `read the interview: ${onboarding.status()} ${await onboarding.text()}`).toBe(true);
+  expect(((await onboarding.json()) as { status: string | null }).status).toBe("skipped");
   return agent;
 }
 

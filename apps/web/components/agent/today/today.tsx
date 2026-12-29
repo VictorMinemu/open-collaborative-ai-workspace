@@ -4,6 +4,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  type NoAgent,
+  OnboardingPanel,
+  readHeroLater,
+  writeHeroLater,
+} from "@/components/agent/onboarding/onboarding-hero";
 import { Composer } from "@/components/chat/composer";
 import { PrivateAgentAvatar } from "@/components/chat/principal-avatar";
 import { useCreateAgentChat } from "@/lib/agent-queries";
@@ -15,6 +21,7 @@ import { usePermissionCheck } from "@/lib/permissions";
 import { useMe, useMembers } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
+import { cn } from "@/lib/utils";
 import { agentChatPath, followUpsPath } from "../model";
 import { useCoordinationInbox, WidgetInbox } from "../widgets/inbox";
 import {
@@ -42,8 +49,8 @@ type Props = {
   embedded?: boolean;
   tail?: readonly SuggestionTurn[];
   conversationId?: string;
-  createPersonal?: () => void;
-  unavailable?: string;
+  /** No personal agent (phase 33, D-01): the onboarding hero's case, the create's status and the one `start`. */
+  noAgent?: NoAgent;
   agent?: Pick<PersonalAgent, "name" | "id" | "avatarUrl" | "status">;
   handle?: Ref<DeskHandle>;
   onBusy?: (busy: boolean) => void;
@@ -55,6 +62,14 @@ function readHours(key: string) {
     if ([4, 12, 24, 48].includes(n)) return n;
   } catch {}
   return 24;
+}
+/** The browser's storage, or none (server render, blocked storage); `readHeroLater` treats none as "show the hero". */
+function storage(): Storage | undefined {
+  try {
+    return typeof localStorage === "undefined" ? undefined : localStorage;
+  } catch {
+    return undefined;
+  }
 }
 
 export function Today(props: Props) {
@@ -78,8 +93,7 @@ function Desk({
   embedded,
   tail,
   conversationId,
-  createPersonal,
-  unavailable,
+  noAgent,
   agent,
   handle,
   scope,
@@ -103,6 +117,16 @@ function Desk({
   const inputBar = useRef<HTMLDivElement>(null);
   const pref = `ocw.warningHours/${scope}`;
   const [hours, setHours] = useState(() => readHours(pref));
+  // "Ahora no" keeps the hero compact for 7 days per organization × person (UI-SPEC § 1.3).
+  const [collapsed, setCollapsed] = useState(() => readHeroLater(storage(), scope, new Date()));
+  const compactLink = useRef<HTMLButtonElement>(null);
+  const focusCompact = useRef(false);
+  useEffect(() => {
+    if (collapsed && focusCompact.current) {
+      focusCompact.current = false;
+      compactLink.current?.focus();
+    }
+  }, [collapsed]);
   const permitted = usePermissionCheck();
   const can = permitted("member.read") && permitted("channel.read");
   const write = permitted("channel.post");
@@ -322,7 +346,8 @@ function Desk({
         if (result) consumed.current = review.id;
       }
     } else if (
-      createPersonal &&
+      noAgent?.case === "create" &&
+      noAgent.status !== "creating" &&
       !prior?.next &&
       (/^(?:(?:quiero )?crea(?:r|me)? (?:mi|un) agente(?: personal)?|activa mi agente|create (?:my|a) (?:personal )?agent|set up my agent|crealo|create it)$/.test(
         plain(requestBody(body)),
@@ -337,7 +362,7 @@ function Desk({
         ),
         /^(?:si|yes|crealo|create it|adelante|confirmo|confirm)$/,
         async () => {
-          createPersonal();
+          noAgent.start(speak);
           return { text: speak("Estoy creando tu agente…", "I’m creating your agent…") };
         },
       );
@@ -436,128 +461,179 @@ function Desk({
       : null;
   const visible = lines.filter((l) => !l.preview);
   const risk = firstItem ? status(firstItem) : null;
+  const later = () => {
+    writeHeroLater(storage(), scope, new Date());
+    focusCompact.current = true;
+    setCollapsed(true);
+  };
+  // Today's existing blocks, in their order: the inbox status or the open request, the assistance panel, the approvals
+  // link and the follow-up links. With no agent they move into the hero panel (UI-SPEC § 1.1, O1).
+  const blocks = (
+    <>
+      {inbox.isError && can ? (
+        <p role="alert">
+          {say(
+            "No pude consultar tus encargos. Sigo aquí para ayudarte.",
+            "I couldn’t check your team requests. I’m here to help.",
+          )}
+        </p>
+      ) : can && inbox.isPending ? (
+        <p role="status" className="text-muted-foreground">
+          {say("Estoy revisando tus pendientes…", "Checking what needs your attention…")}
+        </p>
+      ) : initial ? (
+        <div className="max-w-prose space-y-2 text-base leading-relaxed wrap-anywhere">
+          {(risk === "Overdue" || risk === "Due soon") && (
+            <p className="font-medium text-amber-700 dark:text-amber-400">
+              {risk === "Overdue"
+                ? say("El plazo ya ha vencido.", "The deadline has passed.")
+                : say("Se acerca el plazo.", "The deadline is approaching.")}
+            </p>
+          )}
+          <p className="whitespace-pre-wrap">{initial.text}</p>
+          {open.length > 1 && (
+            <p className="text-sm text-muted-foreground">
+              {say(`Tienes ${open.length} asuntos abiertos.`, `You have ${open.length} open items.`)}
+            </p>
+          )}
+        </div>
+      ) : !lines.length && !noAgent && !checks.length && !approvals ? (
+        <p className="text-lg text-muted-foreground">
+          {say("¿Qué quieres resolver hoy?", "What would you like to get done today?")}
+        </p>
+      ) : null}
+      {panel}
+      {approvals > 0 && (
+        <Link
+          href="/agent/approvals"
+          className="block text-sm text-primary underline-offset-4 hover:underline"
+        >
+          {say(
+            `Tienes ${approvals} decisiones pendientes de revisión.`,
+            `You have ${approvals} decisions waiting for review.`,
+          )}
+        </Link>
+      )}
+      {checks.slice(0, 2).map((i) => (
+        <Link
+          key={i.id}
+          className="block text-sm text-primary underline-offset-4 hover:underline"
+          href={followUpsPath(i.agentId, i.id)}
+        >
+          {say("He encontrado novedades en", "I found an update for")} “{i.terms.objective}”.
+        </Link>
+      ))}
+    </>
+  );
+  const log = (
+    <div
+      role="log"
+      aria-live="polite"
+      // Inside the hero panel an empty log takes no room: it cancels the panel's gap until a line arrives.
+      className={cn("grid gap-6 text-base leading-relaxed", noAgent && "-mt-6 has-[>div:not(:empty)]:mt-0")}
+    >
+      {visible.map((line) => (
+        <div className="grid min-w-0 gap-4 whitespace-pre-wrap wrap-anywhere" key={line.id}>
+          <p className="max-w-[88%] justify-self-end rounded-2xl rounded-br-sm bg-muted px-4 py-2.5">
+            {line.user}
+          </p>
+          <p className="max-w-prose">{line.response || say("Un momento…", "One moment…")}</p>
+        </div>
+      ))}
+      <div ref={end} />
+    </div>
+  );
+  const notes = (
+    <>
+      {hint && !lines.length && (
+        <p
+          className={cn(
+            "text-sm text-muted-foreground leading-relaxed",
+            noAgent && !embedded ? "max-w-prose" : "mx-auto max-w-3xl px-5",
+          )}
+          role="status"
+        >
+          {hint}
+        </p>
+      )}
+      {constraint && (
+        <p
+          role="status"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200"
+        >
+          <strong className="block">{say("Comprueba las fechas", "Check the dates")}</strong>
+          {constraint}
+        </p>
+      )}
+    </>
+  );
   const panelContent = (
     <>
       <div
         className={
           embedded
             ? "scrollbar-thin max-h-[36dvh] overflow-auto border-t py-3"
-            : "mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-7 px-5 py-10 sm:px-7"
+            : cn(
+                "mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-7",
+                noAgent ? "px-4 py-8 sm:px-7 sm:py-10" : "px-5 py-10 sm:px-7",
+              )
         }
         data-testid={embedded ? "agent-work-dialogue" : "agent-today"}
       >
         {showBriefLink}
-        {hint && !lines.length && (
-          <p className="mx-auto max-w-3xl px-5 text-sm text-muted-foreground leading-relaxed" role="status">
-            {hint}
-          </p>
-        )}
-        {constraint && (
-          <p
-            role="status"
-            className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm leading-relaxed text-amber-900 dark:text-amber-200"
+        {/* WR-06: with no agent the hint and the date constraint sit on the hero panel, never on the fog (O1). */}
+        {!(!embedded && noAgent) && notes}
+        {!embedded && noAgent ? (
+          <OnboardingPanel
+            say={say}
+            first={first}
+            noAgent={noAgent}
+            collapsed={collapsed}
+            hasRequest={!!initial}
+            onLater={later}
+            compactRef={compactLink}
           >
-            <strong className="block">{say("Comprueba las fechas", "Check the dates")}</strong>
-            {constraint}
-          </p>
-        )}
-        {!embedded && (
-          <div className="flex min-w-0 flex-col items-start gap-4">
-            {agent && (
-              <PrivateAgentAvatar
-                name={agent.name}
-                avatarUrl={agent.avatarUrl}
-                seed={agent.id}
-                className="size-11 text-lg"
-              />
-            )}
-            <div className="min-w-0 space-y-3">
-              <h2 className="text-[26px] leading-tight font-semibold tracking-tight text-balance wrap-anywhere sm:text-[32px]">
-                {say(`Hola, ${first}`, `Hello, ${first}`)}
-              </h2>
-              {createPersonal && !lines.length && (
-                <p className="max-w-prose text-base text-muted-foreground">
-                  {say(
-                    initial
-                      ? "Si quieres, también puedo crear tu agente personal."
-                      : "Todavía no tienes agente personal. ¿Quieres que prepare uno para ti?",
-                    initial
-                      ? "I can also set up your personal agent."
-                      : "You don’t have a personal agent yet. Would you like me to set one up?",
-                  )}
-                </p>
-              )}
-              {unavailable && <p className="max-w-prose text-sm text-muted-foreground">{unavailable}</p>}
-              {inbox.isError && can ? (
-                <p role="alert">
-                  {say(
-                    "No pude consultar tus encargos. Sigo aquí para ayudarte.",
-                    "I couldn’t check your team requests. I’m here to help.",
-                  )}
-                </p>
-              ) : can && inbox.isPending ? (
-                <p role="status" className="text-muted-foreground">
-                  {say("Estoy revisando tus pendientes…", "Checking what needs your attention…")}
-                </p>
-              ) : initial ? (
-                <div className="max-w-prose space-y-2 text-base leading-relaxed wrap-anywhere">
-                  {(risk === "Overdue" || risk === "Due soon") && (
-                    <p className="font-medium text-amber-700 dark:text-amber-400">
-                      {risk === "Overdue"
-                        ? say("El plazo ya ha vencido.", "The deadline has passed.")
-                        : say("Se acerca el plazo.", "The deadline is approaching.")}
-                    </p>
-                  )}
-                  <p className="whitespace-pre-wrap">{initial.text}</p>
-                  {open.length > 1 && (
-                    <p className="text-sm text-muted-foreground">
-                      {say(`Tienes ${open.length} asuntos abiertos.`, `You have ${open.length} open items.`)}
-                    </p>
-                  )}
+            {notes}
+            <div className="min-w-0 space-y-3 empty:hidden">{blocks}</div>
+            {log}
+          </OnboardingPanel>
+        ) : (
+          <>
+            {!embedded && (
+              <div className="flex min-w-0 flex-col items-start gap-4">
+                {agent && (
+                  <PrivateAgentAvatar
+                    name={agent.name}
+                    avatarUrl={agent.avatarUrl}
+                    seed={agent.id}
+                    className="size-11 text-lg"
+                  />
+                )}
+                <div className="min-w-0 space-y-3">
+                  <h2 className="text-[26px] leading-tight font-semibold tracking-tight text-balance wrap-anywhere sm:text-[32px]">
+                    {say(`Hola, ${first}`, `Hello, ${first}`)}
+                  </h2>
+                  {blocks}
                 </div>
-              ) : !lines.length && !createPersonal && !checks.length && !approvals ? (
-                <p className="text-lg text-muted-foreground">
-                  {say("¿Qué quieres resolver hoy?", "What would you like to get done today?")}
-                </p>
-              ) : null}
-              {panel}
-              {approvals > 0 && (
-                <Link
-                  href="/agent/approvals"
-                  className="block text-sm text-primary underline-offset-4 hover:underline"
-                >
-                  {say(
-                    `Tienes ${approvals} decisiones pendientes de revisión.`,
-                    `You have ${approvals} decisions waiting for review.`,
-                  )}
-                </Link>
-              )}
-              {checks.slice(0, 2).map((i) => (
-                <Link
-                  key={i.id}
-                  className="block text-sm text-primary underline-offset-4 hover:underline"
-                  href={followUpsPath(i.agentId, i.id)}
-                >
-                  {say("He encontrado novedades en", "I found an update for")} “{i.terms.objective}”.
-                </Link>
-              ))}
-            </div>
-          </div>
+              </div>
+            )}
+            {log}
+          </>
         )}
-        <div role="log" aria-live="polite" className="grid gap-6 text-base leading-relaxed">
-          {visible.map((line) => (
-            <div className="grid min-w-0 gap-4 whitespace-pre-wrap wrap-anywhere" key={line.id}>
-              <p className="max-w-[88%] justify-self-end rounded-2xl rounded-br-sm bg-muted px-4 py-2.5">
-                {line.user}
-              </p>
-              <p className="max-w-prose">{line.response || say("Un momento…", "One moment…")}</p>
-            </div>
-          ))}
-          <div ref={end} />
-        </div>
       </div>
       {!handle && (
-        <div ref={inputBar} className="sticky bottom-0 mx-auto w-full max-w-3xl bg-background p-4">
+        <div
+          ref={inputBar}
+          className={cn(
+            "sticky bottom-0 mx-auto w-full max-w-3xl",
+            // IN-06: never transparent over the fog, so scrolled panel text never meets the composer on the fog; the
+            // panel surface fades in over the bar's top padding and the fog still shows above it.
+            noAgent
+              ? "bg-(--fog-panel) [mask-image:linear-gradient(to_bottom,transparent,black_1rem)]"
+              : "bg-background",
+            "p-4",
+          )}
+        >
           <Composer
             privateAgent
             mentions={false}

@@ -9,7 +9,7 @@ import {
   GrowthSuggestionState,
   growthText,
 } from "./learning";
-import { MemoryPath, PROFILE_SECTION_MAX } from "./memory";
+import { hasProfileControlCharacter, MemoryPath, PROFILE_SECTION_MAX } from "./memory";
 
 export const GROWTH_LIMITS = {
   daily: 5,
@@ -180,7 +180,9 @@ export type GrowthPatch = z.infer<typeof GrowthPatch>;
 export const GrowthJournal = growthText(GROWTH_LIMITS.journalBytes).refine((value) => !/[\r\n]/u.test(value));
 export type GrowthJournal = z.infer<typeof GrowthJournal>;
 export const GrowthStyle = z.strictObject({
-  howToTalkToYou: growthText(2048).refine((s) => s.length <= PROFILE_SECTION_MAX && !/^\s*#/mu.test(s)),
+  howToTalkToYou: growthText(2048).refine(
+    (s) => s.length <= PROFILE_SECTION_MAX && !/^\s*#/mu.test(s) && !hasProfileControlCharacter(s),
+  ),
   sources: GrowthSources,
 });
 export type GrowthStyle = z.infer<typeof GrowthStyle>;

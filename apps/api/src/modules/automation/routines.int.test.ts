@@ -2,19 +2,18 @@ import { randomUUID } from "node:crypto";
 import { ROUTINE_TEMPLATES, RoutineList, RoutineView } from "@ocw/contracts";
 import { expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
+import { endInterviewForTest } from "../../testing-onboarding";
 import { ok, type Res } from "../../testing-sandbox";
 
 const f = useBackground();
-it("keeps the three choices optional after Skip, enrolls once and reuses the ordinary schedule", async () => {
+it("keeps the three choices optional after the interview ends, enrolls once and reuses the ordinary schedule", async () => {
   const { s, personal } = f.get();
   const base = `/api/v1/background/${personal}/routines`;
   const list = async () => RoutineList.parse(await ok(s.sam.request("GET", base) as Promise<Res>));
   const before = await list();
   expect(before.items.map((i) => i.templateId)).toEqual(["morning", "monday", "ideas"]);
   expect(before.items.every((i) => !i.automation && !i.pendingApprovalId)).toBe(true);
-  await ok(
-    s.sam.request("POST", `/api/v1/agents/${personal}/onboarding`, { action: "skip" }) as Promise<Res>,
-  );
+  expect(await endInterviewForTest(s.su, personal)).toBe("skipped");
   expect(await list()).toEqual(before);
   for (const who of [s.alex, s.victor, s.eve]) expect((await who.request("GET", base)).status).toBe(404);
   const { instructions, cron } = ROUTINE_TEMPLATES[0];

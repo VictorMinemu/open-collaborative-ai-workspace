@@ -1,5 +1,6 @@
 import {
   messagingOutbox as deliveries,
+  messagingLinks as links,
   messagingMessages as messages,
   type Tx,
   tenantOf,
@@ -19,6 +20,7 @@ import { acquireLease, fence, type Link, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { notifyAssignment } from "./notices";
 import { enqueueDelivery } from "./outbox";
+import { expireStalePersonalLease, registerPersonalMaintenance } from "./personal-retention";
 import type { Thread } from "./routing";
 import { reconcile } from "./settlement";
 
@@ -89,6 +91,9 @@ export async function maintainAccount(core: Core, data: Account, c?: Connections
   const d = { core, perms: createPermissionService(core) };
   await core.db.withTenant({ organizationId: data.organizationId, userId: null }, async (tx) => {
     let l = await lockLink(tx, data.linkId);
+    // The org inbox's lease, thread, assignment and retention work never runs on a member's personal link;
+    // its windows and purge belong to the personal path (phase 34).
+    if (l.mode === "personal") return;
     if (l.writer && l.leaseUntil && Date.parse(l.leaseUntil) <= Date.now()) {
       await invalidate(tx, core, l.id);
       const resume =
@@ -210,7 +215,8 @@ export async function maintainAccount(core: Core, data: Account, c?: Connections
     await recoverOutbox(tx, d, l);
   });
 }
-export function registerMaintenance({ core }: Deps, c: Connections) {
+export function registerMaintenance(d: Deps, c: Connections) {
+  const { core } = d;
   core.jobs.schedule("messaging.tick", "* * * * *");
   core.jobs.work("messaging.tick", async () => {
     const due = await core.db.pool.query<{ organization_id: string; link_id: string }>(
@@ -219,9 +225,18 @@ export function registerMaintenance({ core }: Deps, c: Connections) {
     );
     for (const { organization_id: organizationId, link_id: linkId } of due.rows) {
       await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+        const [link] = await tx.select({ mode: links.mode }).from(links).where(eq(links.id, linkId));
+        if (!link) return;
+        // Personal links get only their lease expiry here (34-10 hand-off); their windows and purge run elsewhere.
+        if (link.mode === "personal") {
+          await expireStalePersonalLease(d, tx, linkId);
+          return;
+        }
         await core.jobs.sendInTx(tx, "messaging.maintain", { organizationId, linkId });
       });
     }
   });
   core.jobs.work("messaging.maintain", (data) => maintainAccount(core, data, c));
+  // Phase 34: personal links have their own tick (retention purge, follow-up sync windows) and deactivation purge.
+  registerPersonalMaintenance(d, c);
 }

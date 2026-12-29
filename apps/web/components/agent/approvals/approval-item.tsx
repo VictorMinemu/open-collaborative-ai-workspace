@@ -22,6 +22,7 @@ import {
   type LucideIcon,
   Mail,
   MailOpen,
+  MessageCircle,
   MessageCircleQuestionMark,
   NotebookPen,
   Package,
@@ -87,6 +88,8 @@ export function kindMeta(kind: string): { label: string; icon: LucideIcon } {
   // 07.27 (D-27, D-46, UI-SPEC § 6.4): a skill to save (its card) or to publish (its review sheet).
   if (kind === "skill.save" || kind === "skill.publish") return { label: "Skill", icon: Puzzle };
   if (kind.startsWith("hr.")) return { label: "HR", icon: Wallet };
+  // Phase 34 (D-03): a send to the member's own WhatsApp.
+  if (kind === "whatsapp.send") return { label: "WhatsApp", icon: MessageCircle };
   return { label: "Request", icon: Hand };
 }
 

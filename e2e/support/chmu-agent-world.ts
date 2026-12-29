@@ -37,11 +37,8 @@ export async function startAgentWorld(browser: Browser, info: TestInfo) {
   try {
     await removePersonalAgents(f.peer, f.peerId);
     const bot = await freshNamedAgent(f.peer, f.peerId, "Nova", "rose");
+    // Both are normal agents: the shared creation helpers end the interview (35-16), the owner never skips it.
     const other = await addAgent(f.peer, "Atlas", "sky");
-    for (const agent of [bot, other]) {
-      const res = await f.peer.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-      expect(res.ok()).toBe(true);
-    }
     const cell = await startCell({ autoReply: true, autoDone: true });
     try {
       const chat = await newChat(f.peer, bot.id, "Outline the launch plan");

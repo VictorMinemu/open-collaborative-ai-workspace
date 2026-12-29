@@ -466,6 +466,8 @@ export const EnvSchema = z
     OCW_MESSAGING_TARIFFS: MessagingTariffs,
     OCW_MESSAGING_TEST_URL: optionalUrl,
     OCW_MESSAGING_TELEGRAM: z.enum(["off", "on"]).default("off"),
+    /** Phase 34: personal WhatsApp workers start on demand; at most this many run at once (ADR-0136 networks). */
+    OCW_MESSAGING_PERSONAL_MAX_LIVE: z.coerce.number().int().min(1).max(1000).default(50),
     OCW_SANDBOX_URL: optionalUrl,
     /**
      * Bearer token of every sandboxd call (shared with sandboxd; `NAME` or `NAME_FILE`). Required with the URL; without

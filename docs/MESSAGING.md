@@ -124,6 +124,46 @@ There is no live pairing test in this phase.
 | Logged out, replaced or damaged session | Inspect **Linked devices** on the phone, remove the obsolete device, then re-pair only the same account through a new authorized session. |
 | Revoke access | Tandem invalidates the lease and removes local credentials. Confirm provider unlink separately. If the provider does not confirm, remove the device manually under **Linked devices**. |
 
+## Personal WhatsApp
+
+Personal WhatsApp lets a member link their own number for their personal agent only. It is separate from the shared
+inbox above and uses the same reviewed worker, broker, egress proxy and sealed credentials. See
+[ADR-0145](adr/0145-personal-whatsapp.md). Complete the release check and the server preparation above first.
+
+**Turn it on.** An administrator with `messaging.manage` opens **Settings → Messaging** and turns on **Personal
+WhatsApp for agents**. It is off on every new organization. The switch shows the risk sentences and only the number of
+linked members. Members may then link under **Settings → Connections** or during their agent's onboarding, provided
+the `messaging.personal` permission allows them. The standard role has it. A unit's or person's **Bots** module rule
+denies it like any other bots permission. Each member opts in and acknowledges the risk themselves. Administrators
+never see a member's chats, messages or number.
+
+**Linking.** On a computer the member scans a QR. On a phone they type their number and enter the pairing code in
+WhatsApp. The platform never collects or keeps phone numbers. The number typed for a pairing code is used for that
+one request only. It is not stored, logged, audited or placed in a job or URL. The QR is shown only in the member's
+own session and never stored. A number already linked in this installation, as a shared inbox or by another member,
+is refused. WhatsApp allows a limited number of linked devices per phone. A member with no free slot must remove one
+under **Linked devices** first.
+
+**What is read.** The member chooses all chats, only chosen chats (the default) or none. On linking, history is kept
+only for allowed chats and at most the chosen number of days (14 by default, 30 at most). The worker discards
+everything else before it reaches the API. Stored text expires after the member's retention of 1–30 days (14 by
+default). Expired text is unreadable before cleanup runs. Removing a chat from the allowed list deletes its stored
+messages. Sending is off by default. Each send needs the member's own approval and is never retried when the outcome is
+unknown.
+
+**Running cap.** Personal workers run only while linking, during a short sync window or for a send. Each worker stops
+about a minute after it has caught up. `OCW_MESSAGING_PERSONAL_MAX_LIVE` sets how many personal workers may run
+at once across the installation (default 50). When the cap is reached, further sync windows wait their turn. Nothing is
+lost, because WhatsApp holds messages for a linked device while it is offline. Follow-ups that find nothing new skip
+the model. Raise the cap only if the broker host has memory for it. Each worker has the shared inbox worker's limits.
+
+**Turning it off.** Turning the switch off, or denying `messaging.personal`, stops running personal workers. It also
+starts no new sync windows and makes follow-up runs skip. Nothing is deleted. Links, chat choices and unexpired
+messages remain under the member's retention, and work resumes when access returns. To remove the data, the member
+selects **Disconnect** under **Settings → Connections**. This purges their credentials, chats and messages and
+invalidates the lease. Deactivating a member purges the same data. As with any linked device, confirm the unlink on
+the phone under **Linked devices**.
+
 ## Public automation and cost
 
 Keep public instructions narrow, factual and suitable for any contact. List each approved request as a complete

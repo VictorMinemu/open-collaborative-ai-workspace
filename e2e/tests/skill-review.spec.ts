@@ -18,7 +18,7 @@ import { clearNotices, inboxItem, noticeRow } from "../support/approvals-notices
 import { waitBotReady } from "../support/automations";
 import { postAs } from "../support/chat";
 import { FAKE_SKILL_DRAFT, type FakeCellPlugin } from "../support/fake-cell-plugin";
-import { publishSkill, seedPersonalSkill, skipInterview } from "../support/skills";
+import { publishSkill, seedPersonalSkill } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { skillArchive, skillMdText } from "../support/zip-fixtures";
 import { ADMIN } from "./env";
@@ -738,8 +738,8 @@ test.describe("skill publish and review (07.27-39)", () => {
     );
 
     // Lia's personal agent drafts a skill through the fake cell: a skill save waiting for her.
+    // The shared helper returns the agent with its interview ended (D-16).
     const agent = await freshPersonalAgent(w.people.lia, w.ids.lia);
-    await skipInterview(lia, agent.id);
     let cell: FakeCellPlugin | undefined;
     let ctx: BrowserContext | undefined;
     try {

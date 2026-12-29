@@ -5,9 +5,11 @@ import {
   AgentCardProfileRefusal,
   type AgentCardProfileView,
   type AgentCardStatus,
+  hasInvisible,
   PROFILE_SECTIONS,
   type ProfileCardState,
   type ProfileSaveResponse,
+  revealInvisible,
 } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, CircleCheck, FolderOpen, Hourglass, KeyRound, Pencil, TriangleAlert } from "lucide-react";
@@ -25,7 +27,7 @@ import { clockFormat } from "@/lib/clock";
 import { filesPath } from "@/lib/file-refs";
 import { usePersonalScopeId, useProfileSave } from "@/lib/onboarding-queries";
 import { useMe, useMembers } from "@/lib/queries";
-import { formatProfileSize } from "@/lib/text-file-adapter";
+import { formatProfileSize, PROFILE_LIMIT_KB } from "@/lib/text-file-adapter";
 import { cn } from "@/lib/utils";
 import { ProfileEditDialog, type ProfileEditSaved } from "./profile-edit-dialog";
 
@@ -75,6 +77,12 @@ function effectiveState(
   const open = view.state === "pending" || view.state === "blocked" || view.state === "stale";
   return open && new Date(view.expiresAt).getTime() <= now ? "expired" : view.state;
 }
+
+/** The onboarding stage's root (not the hero's fog, which shares `data-fog-stage`). */
+const ONBOARDING_STAGE = '[data-testid="onboarding-stage"]';
+/** The onboarding stage is open (35-18): its completion moment, not a toast, confirms a Save made there. */
+const onOnboardingStage = () =>
+  typeof document !== "undefined" && document.querySelector(ONBOARDING_STAGE) !== null;
 
 export function profileShownState(
   view: Pick<AgentCardProfileView, "state" | "expiresAt" | "refusal">,
@@ -156,6 +164,12 @@ export interface ProfileCardViewProps {
   now: number;
   /** Focus lands here after a decision made in this card. */
   decidedRef?: Ref<HTMLDivElement> | undefined;
+  /**
+   * WR-02: a tainted proposal shows every line unclamped, and Save and Edit wait until the owner ticks "I've read every
+   * line of this profile" (`onReadAll`). Ignored for an untainted proposal.
+   */
+  readAll?: boolean;
+  onReadAll?: (checked: boolean) => void;
   onSave: () => void;
   onEdit: () => void;
   onNotNow: () => void;
@@ -168,14 +182,25 @@ export function ProfileCardView(props: ProfileCardViewProps) {
     props;
   const shown = profileShownState(view, now);
   const refusalId = useId();
+  const readAllId = useId();
+  const invisibleId = useId();
   const open = shown === "pending" || shown === "blocked" || shown === "stale";
-  const proposedName = view.agentName && view.agentName !== agentName ? view.agentName : null;
+  // WR-02: outside content may hide in any line, so a tainted proposal is never clamped, and Save and Edit wait for the
+  // owner's explicit "read every line"; hidden characters are revealed and block one-tap Save (Edit removes them).
+  const gated = view.tainted && open && isOwner;
+  const mustRead = gated && !props.readAll;
+  const hidden =
+    gated &&
+    (Object.values(view.sections).some((t) => typeof t === "string" && hasInvisible(t)) ||
+      (view.agentName !== null && view.agentName !== undefined && hasInvisible(view.agentName)));
+  const proposedName =
+    view.agentName && view.agentName !== agentName ? revealInvisible(view.agentName) : null;
   const disabled = busy !== null;
   const Agent = sentenceStart(agentName);
 
   const sections = PROFILE_SECTIONS.flatMap(({ key, heading }) => {
     const text = view.sections[key];
-    return text ? [{ key, heading, text }] : [];
+    return text ? [{ key, heading, text: revealInvisible(text) }] : [];
   });
 
   let refusal: ReactNode = null;
@@ -210,8 +235,27 @@ export function ProfileCardView(props: ProfileCardViewProps) {
       >
         <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 break-words">
-          This profile is {formatProfileSize(view.refusal.bytes)}, over the 4 KB limit. Shorten it with Edit,
-          then save.
+          This profile is {formatProfileSize(view.refusal.bytes)}, over the {PROFILE_LIMIT_KB} KB limit.
+          Shorten it with Edit, then save.
+        </span>
+      </div>
+    );
+  }
+
+  if (open && hidden && !refusal) {
+    refusal = (
+      <div
+        id={invisibleId}
+        role="alert"
+        data-testid="profile-card-invisible"
+        className={cn(
+          "flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-4",
+          BLOCKING,
+        )}
+      >
+        <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 break-words">
+          This profile has hidden characters, shown as ⟨U+…⟩. Remove them with Edit, then save.
         </span>
       </div>
     );
@@ -288,12 +332,39 @@ export function ProfileCardView(props: ProfileCardViewProps) {
     // DOM order Save, Edit, Not now (the phone's stack); from @[26rem] Edit sits at the start, Not now + Save at the end.
     footer = (
       <div data-testid="profile-card-actions" className={CARD_ACTIONS}>
+        {gated ? (
+          <div
+            id={readAllId}
+            data-testid="profile-card-read-gate"
+            className={cn(
+              "grid min-w-0 basis-full gap-1.5 rounded-lg border px-3 py-2 text-xs leading-4",
+              WARNING,
+            )}
+          >
+            <span className="flex min-w-0 items-start gap-2">
+              <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{Agent} wrote this after reading outside content.</span>
+            </span>
+            <label className="flex min-w-0 cursor-pointer items-center gap-2 text-[13px] text-foreground max-lg:min-h-11">
+              <input
+                type="checkbox"
+                className="size-4 shrink-0 accent-primary"
+                checked={!!props.readAll}
+                disabled={disabled}
+                onChange={(e) => props.onReadAll?.(e.target.checked)}
+              />
+              <span className="min-w-0 break-words">I've read every line of this profile</span>
+            </label>
+          </div>
+        ) : null}
         {shown === "stale" ? null : (
           <Button
             size="sm"
             className={cn(ACT, "@[26rem]:order-3")}
-            disabled={disabled || !!view.refusal}
-            aria-describedby={view.refusal ? refusalId : undefined}
+            disabled={disabled || !!view.refusal || mustRead || hidden}
+            aria-describedby={
+              view.refusal ? refusalId : hidden ? invisibleId : mustRead ? readAllId : undefined
+            }
             onClick={props.onSave}
             data-testid="profile-card-save"
           >
@@ -305,7 +376,8 @@ export function ProfileCardView(props: ProfileCardViewProps) {
           size="sm"
           variant="outline"
           className={cn(ACT, "@[26rem]:order-1")}
-          disabled={disabled}
+          disabled={disabled || mustRead}
+          aria-describedby={mustRead ? readAllId : undefined}
           onClick={props.onEdit}
           data-testid="profile-card-edit"
         >
@@ -377,7 +449,7 @@ export function ProfileCardView(props: ProfileCardViewProps) {
             <div key={s.key} className="grid min-w-0 gap-0.5">
               <dt className="text-[11.5px] text-muted-foreground">{s.heading}</dt>
               <dd className="min-w-0 text-[13.5px] leading-5">
-                <UntrustedText text={s.text} clampLines={4} />
+                <UntrustedText text={s.text} clampLines={view.tainted ? undefined : 4} />
               </dd>
             </div>
           ))}
@@ -494,6 +566,9 @@ export function ProfileCard({
   );
   const shown = profileShownState(shownView, now);
 
+  // WR-02: a tainted proposal's Save and Edit wait for the owner's explicit "read every line".
+  const [readAll, setReadAll] = useState(false);
+
   const scopeId = savedScope ?? listedScope;
   const openHref = agent && scopeId ? filesPath(agent.id, "memory", `${scopeId}/PROFILE.md`) : null;
 
@@ -532,6 +607,11 @@ export function ProfileCard({
     setSavedScope(result.scopeId);
     focusAfter.current = true;
     const next = name?.trim() ?? "";
+    // WR-02: a name with hidden characters (from outside content) is never applied.
+    if (agent && next && next !== agent.name && hasInvisible(next)) {
+      toast.success("Profile saved. The name had hidden characters, so I kept mine.");
+      return;
+    }
     if (agent && next && next !== agent.name) {
       try {
         await updateAgent.mutateAsync({ id: agent.id, body: { name: next } });
@@ -541,7 +621,8 @@ export function ProfileCard({
         // The profile is saved; the name stays as it was.
       }
     }
-    toast.success("Profile saved.");
+    // On the onboarding stage the completion moment says it ("Profile saved. Opening the chat."): no second toast.
+    if (!onOnboardingStage()) toast.success("Profile saved.");
   };
 
   const onSave = async () => {
@@ -619,6 +700,8 @@ export function ProfileCard({
         openHref={openHref}
         now={now}
         decidedRef={decidedRef}
+        readAll={readAll}
+        onReadAll={setReadAll}
         onSave={() => void onSave()}
         onEdit={() => setEditOpen(true)}
         onNotNow={() => void onNotNow()}

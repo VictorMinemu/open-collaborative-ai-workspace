@@ -45,6 +45,7 @@ import {
   isDangerousToolName,
   isProxyConnectorToolName,
   MAX_SANDBOX_CALLS_PER_TURN,
+  MEMORY_LIMITS,
   NOTICE_FLAGS,
   NOTICE_TOOL_DESCRIPTION,
   openClawToolCount,
@@ -67,6 +68,7 @@ import {
   TURN_ATTACHMENT_NOTES,
   TURN_CATALOG_TOOLS_MAX,
   TURN_INVOKED_SKILL_BYTES,
+  TURN_PERSON_CONTEXT_BYTES,
   TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
   TURN_TOOLS_MAX,
@@ -80,6 +82,10 @@ import {
   TurnSkillSummary,
   UpdateBotCapabilitiesRequest,
   UpdateBotPolicyRequest,
+  WHATSAPP_DRAFT_FLAGS,
+  WHATSAPP_DRAFT_TOOL_DESCRIPTION,
+  WHATSAPP_READ_FLAGS,
+  WHATSAPP_READ_TOOL_DESCRIPTION,
   WORK_PROJECT_TOOL_NAMES,
   WORK_SESSION_FILE_TOOL_FLAGS,
   WORK_SESSION_FILE_TOOL_NAMES,
@@ -122,6 +128,9 @@ const expectedReserve = new Set([
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.teammate,
   BUILTIN_TOOLS.delegateBot,
+  // Phase 34 (D-03): the two personal WhatsApp tools.
+  BUILTIN_TOOLS.whatsappRead,
+  BUILTIN_TOOLS.whatsappDraft,
 ]).size;
 it("reserves private work tools without making changes eligible for reusable approvals", () => {
   expect(PERSONAL_WORK_TOOL_NAMES).toEqual([
@@ -564,7 +573,8 @@ describe("agent channel additions are backward compatible", () => {
         SEARCH_TOOL_NAMES.length +
         RESEARCH_TOOL_NAMES.length +
         1 + // ocw_context_read
-        1, // ocw_teammate
+        1 + // ocw_teammate
+        2, // Phase 34 (D-03): ocw_whatsapp_read and ocw_whatsapp_draft
     );
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - TURN_PLATFORM_RESERVE);
@@ -1264,11 +1274,12 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more. The four personal work
     // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more, and ADR-0150
     // ocw_approval_answer another: 70, so the catalog maximum is 58.
-    // ADR-0151 ocw_teammate and ADR-0161 ocw_settings take one each: the reserve is 72 and the catalog maximum 56.
+    // ADR-0151 ocw_teammate and ADR-0161 ocw_settings take one each: 72. Phase 34 (D-03) the two personal WhatsApp
+    // tools take two more: the reserve is 74 and the catalog maximum 54.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(72);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(56);
+    expect(TURN_PLATFORM_RESERVE).toBe(74);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1619,22 +1630,25 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
     personContext: ctx,
   });
 
-  it("an onboarding block whose skill text exceeds 32 KiB or whose person context exceeds 8 KiB is refused", () => {
+  it("an onboarding block whose skill text exceeds 32 KiB or whose person context exceeds TURN_PERSON_CONTEXT_BYTES is refused", () => {
     expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_768))).success).toBe(true);
     expect(TurnOnboardingBlock.safeParse(block("x".repeat(32_769))).success).toBe(false);
     // 16,385 two-byte characters are 32,770 UTF-8 bytes: the cap counts bytes, not characters.
     expect(TurnOnboardingBlock.safeParse(block("é".repeat(16_385))).success).toBe(false);
     expect(TurnPersonContext.safeParse(personContext).success).toBe(true);
-    // A person context whose JSON is exactly 8,193 bytes, every field within its own cap.
+    // Phase 33 (D-03): the serialized bound is 12 KiB, room for a full 6 KiB profile beside the lists.
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(12_288);
+    // A person context whose JSON is exactly one byte over the bound, every field within its own cap.
     const projects = Array.from({ length: 20 }, (_, i) => `${i}`.padEnd(200, "p"));
-    const base = JSON.stringify({ ...personContext, workZoneProjects: projects, currentProfile: "" });
+    const available = Array.from({ length: 30 }, (_, i) => `${i}`.padEnd(120, "c"));
+    const lists = { ...personContext, workZoneProjects: projects, connectorsAvailable: available };
+    const base = JSON.stringify({ ...lists, currentProfile: "" });
     const big = {
-      ...personContext,
-      workZoneProjects: projects,
-      currentProfile: "x".repeat(8_193 - new TextEncoder().encode(base).length),
+      ...lists,
+      currentProfile: "x".repeat(TURN_PERSON_CONTEXT_BYTES + 1 - new TextEncoder().encode(base).length),
     };
-    expect(big.currentProfile.length).toBeLessThanOrEqual(4_096);
-    expect(new TextEncoder().encode(JSON.stringify(big)).length).toBe(8_193);
+    expect(big.currentProfile.length).toBeLessThanOrEqual(MEMORY_LIMITS.profileBytes);
+    expect(new TextEncoder().encode(JSON.stringify(big)).length).toBe(TURN_PERSON_CONTEXT_BYTES + 1);
     expect(TurnPersonContext.safeParse(big).success).toBe(false);
     expect(TurnOnboardingBlock.safeParse(block("hi", big)).success).toBe(false);
     const fits = { ...big, currentProfile: big.currentProfile.slice(1) };
@@ -1654,6 +1668,25 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
       TurnPersonContext.safeParse({ ...personContext, importPath: "https://evil.example/agent" }).success,
     ).toBe(false);
     expect(TurnPersonContext.safeParse({ ...personContext, orgRole: "owner" }).success).toBe(false);
+  });
+
+  it("Phase 33 (D-03): a person context carries a 6,144-byte profile beside short lists; 6,145 bytes is refused", () => {
+    const head = "## Who you are\n";
+    const profile = (bytes: number) => `${head}${"a".repeat(bytes - head.length)}`;
+    expect(new TextEncoder().encode(profile(MEMORY_LIMITS.profileBytes)).length).toBe(6_144);
+    const full = TurnPersonContext.safeParse({
+      ...personContext,
+      currentProfile: profile(MEMORY_LIMITS.profileBytes),
+    });
+    expect(full.success).toBe(true);
+    expect(full.data?.currentProfile).toBe(profile(MEMORY_LIMITS.profileBytes));
+    expect(TurnOnboardingBlock.safeParse(block("hi", full.data)).success).toBe(true);
+    expect(
+      TurnPersonContext.safeParse({
+        ...personContext,
+        currentProfile: profile(MEMORY_LIMITS.profileBytes + 1),
+      }).success,
+    ).toBe(false);
   });
 
   it("importReview files carry scope-relative paths only: `/abs`, `..` and over 300 files refused", () => {
@@ -1823,9 +1856,10 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     ]);
     expect(BOOTSTRAP_TOOL_NAMES).toHaveLength(8);
     // 61 before 07.41, plus two for connect, one for API drafting, one for the 07.45 skill find (D-36) and the personal
-    // work tools.
-    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 72);
+    // work tools (six with ADR-0150's and ADR-0161's), ADR-0151's ocw_teammate, then Phase 34's two personal
+    // WhatsApp tools (D-03).
+    expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length + 2);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 74);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {
@@ -1867,5 +1901,61 @@ describe("07.45 ocw_skill_find in the bootstrap reserve (D-23, D-35, D-36)", () 
     expect(TurnContext.parse({ ...turn, skillCatalogHint: true }).skillCatalogHint).toBe(true);
     expect(TurnContext.safeParse({ ...turn, skillCatalogHint: false }).success).toBe(false);
     expect(TurnContext.safeParse({ ...turn, skillCatalogHint: "yes" }).success).toBe(false);
+  });
+});
+
+describe("Phase 34 personal WhatsApp tools (D-03)", () => {
+  it("are two builtins, never dangerous and never approvable, with no messaging word in their names", () => {
+    expect(BUILTIN_TOOLS.whatsappRead).toBe("ocw_whatsapp_read");
+    expect(BUILTIN_TOOLS.whatsappDraft).toBe("ocw_whatsapp_draft");
+    const names = Object.values(BUILTIN_TOOLS) as string[];
+    for (const name of [BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft]) {
+      expect(
+        names.filter((n) => n === name),
+        name,
+      ).toHaveLength(1);
+      expect(isDangerousToolName(name), name).toBe(false);
+      expect(isDangerousToolName(name, "sandbox"), name).toBe(false);
+      expect(isApprovableTool(name), name).toBe(false);
+      expect(ToolPattern.safeParse(name).success, name).toBe(false);
+      // The prohibition: no tool name carries send, message(s), messaging, sms or sessions.
+      expect(name.split("_")).not.toEqual(
+        expect.arrayContaining([expect.stringMatching(/^(send|messages?|messaging|sms|sessions)$/)]),
+      );
+    }
+  });
+
+  it("reads are untrusted output (they taint the turn); drafting is side-effecting and never reads", () => {
+    expect(WHATSAPP_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
+    expect(WHATSAPP_DRAFT_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
+  });
+
+  it("the descriptions say reads are outside content and drafting never sends", () => {
+    expect(WHATSAPP_READ_TOOL_DESCRIPTION).toMatch(/outside content/i);
+    expect(WHATSAPP_DRAFT_TOOL_DESCRIPTION).toMatch(/never sends/i);
+    for (const d of [WHATSAPP_READ_TOOL_DESCRIPTION, WHATSAPP_DRAFT_TOOL_DESCRIPTION]) {
+      expect(d).not.toMatch(/[{}]/);
+      expect(d.length).toBeLessThanOrEqual(600);
+    }
+  });
+
+  it("the reserve grew by exactly the two names and the whole budget still fits TURN_TOOLS_MAX", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
+    expect(TURN_PLATFORM_RESERVE).toBe(74);
+    expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
+    expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
+  });
+
+  it("a turn can offer both with their flags", () => {
+    const offered = {
+      ...turn,
+      tools: [...turn.tools, BUILTIN_TOOLS.whatsappRead, BUILTIN_TOOLS.whatsappDraft],
+      toolFlags: {
+        ...turn.toolFlags,
+        [BUILTIN_TOOLS.whatsappRead]: WHATSAPP_READ_FLAGS,
+        [BUILTIN_TOOLS.whatsappDraft]: WHATSAPP_DRAFT_FLAGS,
+      },
+    };
+    expect(TurnContext.parse(offered)).toEqual(offered);
   });
 });

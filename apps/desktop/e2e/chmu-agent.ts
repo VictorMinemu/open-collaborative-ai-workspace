@@ -4,6 +4,7 @@ import { type APIRequestContext, type ElectronApplication, expect, type Page, te
 import { assertLocalOrigins } from "../../../e2e/support/chmu-fixtures";
 import { electronProfiles, webCaseKey } from "../../../e2e/support/chmu-matrix";
 import { expectAgentFit, expectAgentFocus, keyboardRoundTrip } from "../../../e2e/support/chmu-responsive";
+import { endInterview } from "../../../e2e/support/interview-seed";
 import { checkSharedFileWindow } from "./shared-file";
 import { installedPath } from "./support/workspace-application";
 
@@ -59,12 +60,8 @@ export async function checkAgentDesktop(app: ElectronApplication, main: Page, fi
     expect(res.ok()).toBe(true);
     const created = (await res.json()) as { agent: { id: string; name: string }; dmId: string };
     agent = { ...created.agent, dmId: created.dmId };
-    const skip = await fixture.post(api + `/api/v1/agents/${agent.id}/onboarding`, {
-      headers,
-      maxRedirects: 0,
-      data: { action: "skip" },
-    });
-    expect(skip.ok()).toBe(true);
+    // A normal agent (35 D-16: the owner cannot skip the interview): the guarded e2e seed ends it.
+    expect(await endInterview(agent.id)).toBe("skipped");
   }
   expect(agent.dmId).toBeTruthy();
   const path = `/agent/${agent.id}/c/${agent.dmId}`;

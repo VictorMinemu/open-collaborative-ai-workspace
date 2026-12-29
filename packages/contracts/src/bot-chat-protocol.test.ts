@@ -52,9 +52,9 @@ describe("private bot chat protocol", () => {
       );
   });
   it("decides the reserved read by attached ordinal, never a target id", () => {
-    // Includes four private work tools. 72: ocw_approval_answer (ADR-0150), ocw_team
-    // ate (ADR-0151) and ocw_settings (ADR-0161) take one each.
-    expect(c.TURN_PLATFORM_RESERVE).toBe(72);
+    // Includes four private work tools. 72: ocw_approval_answer (ADR-0150), ocw_teammate (ADR-0151) and ocw_settings
+    // (ADR-0161) take one each; 74 since Phase 34 (D-03): the two personal WhatsApp tools.
+    expect(c.TURN_PLATFORM_RESERVE).toBe(74);
     expect(c.CONTEXT_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
     expect(c.isApprovableTool(c.CONTEXT_READ_TOOL_NAME)).toBe(false);
     expect(c.offersContextRead({})).toBe(false);

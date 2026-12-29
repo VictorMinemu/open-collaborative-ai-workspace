@@ -13,6 +13,7 @@ import {
 import { openPersonalAgentChat } from "../support/bot-tools";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { endInterview } from "../support/interview-seed";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -63,6 +64,8 @@ async function freshBot(): Promise<{ id: string; name: string; dmId: string }> {
   });
   expect(res.ok(), "create Sam's personal bot").toBe(true);
   const body = (await res.json()) as { agent: { id: string; name: string }; dmId: string };
+  // Phase 35 (D-17): a normal agent, so the Agent section does not open the stage for its DM.
+  expect(await endInterview(body.agent.id), "Sam's personal bot is a normal agent").toBe("skipped");
   return { id: body.agent.id, name: body.agent.name, dmId: body.dmId };
 }
 

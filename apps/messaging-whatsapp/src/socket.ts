@@ -1,4 +1,5 @@
 import type { EventEmitter } from "node:events";
+import { PERSONAL_SYNC_TYPES } from "./personal";
 import { socketEndpoint, type Transport } from "./transport";
 
 // Narrow structural port reviewed against the 7.1.0 Socket, Auth and Events declarations.
@@ -31,6 +32,17 @@ export interface Peer {
   disconnect(): Promise<void>;
   destroy(): Promise<void>;
   logout(): Promise<void>;
+  /**
+   * Phase 34: link by an 8-character code typed on the member's phone. Baileys stores the code and a placeholder
+   * identity in the mutable creds; auth-state never persists either before registration.
+   */
+  requestPairingCode(phone: string, code?: string): Promise<string>;
+  /** Phase 34: ask the phone for up to 50 messages older than the given one (results arrive as ON_DEMAND history). */
+  fetchMessageHistory(
+    count: number,
+    key: { remoteJid: string; fromMe: boolean; id: string },
+    timestampMs: number,
+  ): Promise<string>;
   sendMessage(
     jid: string,
     content: { text: string; linkPreview: null },
@@ -66,7 +78,22 @@ function allowBootstrap(message: unknown) {
   const inline = message.initialHistBootstrapInlinePayload;
   return inline instanceof Uint8Array && inline.byteLength > 0 && inline.byteLength <= 256 * 1024;
 }
-function configuration(auth: AuthState, network: Transport) {
+// Phase 34 personal mode: the member's own history, filtered in personal.ts before anything leaves. The bootstrap,
+// recent and on-demand chunks only; an inline payload keeps the same bound, a downloaded archive at most 16 MiB
+// (the transport's response cap) from the reviewed media host's history path.
+function allowPersonalHistory(message: unknown) {
+  const m = message && typeof message === "object" ? (message as Record<string, unknown>) : {};
+  if (m.syncType == null || !PERSONAL_SYNC_TYPES.includes(Number(m.syncType))) return false;
+  const inline = m.initialHistBootstrapInlinePayload;
+  if (
+    inline != null &&
+    !(inline instanceof Uint8Array && inline.byteLength > 0 && inline.byteLength <= 256 * 1024)
+  )
+    return false;
+  const size = Number(String(m.fileLength ?? 0));
+  return Number.isSafeInteger(size) && size >= 0 && size <= 16 * 1024 * 1024;
+}
+function configuration(auth: AuthState, network: Transport, personal = false) {
   return {
     auth,
     logger: silent,
@@ -76,7 +103,7 @@ function configuration(auth: AuthState, network: Transport) {
     printQRInTerminal: false,
     emitOwnEvents: false,
     syncFullHistory: false,
-    shouldSyncHistoryMessage: allowBootstrap,
+    shouldSyncHistoryMessage: personal ? allowPersonalHistory : allowBootstrap,
     generateHighQualityLinkPreview: false,
     enableAutoSessionRecreation: false,
     enableRecentMessageCache: false,
@@ -98,6 +125,6 @@ export interface Candidate {
   };
   proto: { Message: { AppStateSyncKeyData: { fromObject(value: Record<string, unknown>): unknown } } };
 }
-export function makePeer(provider: Candidate, auth: AuthState, network: Transport) {
-  return provider.makeWASocket(configuration(auth, network));
+export function makePeer(provider: Candidate, auth: AuthState, network: Transport, personal = false) {
+  return provider.makeWASocket(configuration(auth, network, personal));
 }

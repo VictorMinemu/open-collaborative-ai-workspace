@@ -4,7 +4,6 @@ import { chatsOf, freshPersonalAgent, reviewScreen, send } from "../support/agen
 import { waitBotReady } from "../support/automations";
 import { cellToken } from "../support/bot-tools";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
-import { skipInterview } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN, API_URL } from "./env";
 
@@ -71,7 +70,6 @@ async function person(admin: APIRequestContext, who: Actor): Promise<Person> {
   const id = await ensureMember(admin, who, "standard");
   const agent = await freshPersonalAgent(who, id);
   const api = await apiAs(who);
-  await skipInterview(api, agent.id);
   await waitBotReady(api, agent.id);
   return { api, id, agent };
 }

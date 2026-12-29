@@ -6,6 +6,7 @@ import { AutomationDraftView } from "./automations";
 import { Id, IsoDateTime } from "./common";
 import { DELEGATE_KIND, DelegationReview } from "./delegation";
 import { MemoryProposalView } from "./memory";
+import { PersonalSendView } from "./personal-whatsapp";
 import { QuorumProgress } from "./quorum";
 import { RuntimeId } from "./session-events";
 import { ApprovalOrigin, ToolCallApprovalView } from "./tool-approvals";
@@ -68,6 +69,8 @@ export const ACTION_APPROVAL_KINDS = [
   ...MINI_APP_APPROVAL_KINDS,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  // Phase 34 (D-03): a send to the member's own WhatsApp, approved by that member.
+  "whatsapp.send",
   SETTINGS_CHANGE_KIND,
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
@@ -84,6 +87,7 @@ export const KNOWN_APPROVAL_KINDS = [
   DELEGATE_KIND,
   "work_connector.call",
   WORK_ZONE_CHANGE_KIND,
+  "whatsapp.send",
   SETTINGS_CHANGE_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
@@ -241,6 +245,14 @@ export const ApprovalWorkCall = z.strictObject({
 });
 export type ApprovalWorkCall = z.infer<typeof ApprovalWorkCall>;
 
+/**
+ * Phase 34 (D-03, UI-SPEC § 6): the `whatsapp.send` body as its owner sees it on the card and on the review: the send
+ * view plus the draft it edits (`PATCH /me/whatsapp/drafts/:id`). Composed by the API for the owner only; strict, so
+ * never a chat id, a JID or a number.
+ */
+export const WhatsAppSendCardView = PersonalSendView.extend({ draftId: Id });
+export type WhatsAppSendCardView = z.infer<typeof WhatsAppSendCardView>;
+
 /** What the approver is shown: a kind-specific view, or the generic title-and-fields view any later kind can use. */
 export const ApprovalView = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("adaptive"), review: AdaptiveReview }),
@@ -266,6 +278,8 @@ export const ApprovalView = z.discriminatedUnion("type", [
       .optional(),
     /** ADR-0129 (`work_zone.change`): the whole text of a proposed change to a session, for its owner only. */
     sessionChange: WorkZoneChangeText.optional(),
+    /** Phase 34 (`whatsapp.send`): the draft and its state, for its owner only. */
+    whatsappSend: WhatsAppSendCardView.optional(),
     /** Only for a viewer who may decide it. Absent = this kind does not say which fields are sent. */
     sent: ApprovalSent.optional(),
     /** Only for a viewer who reads the session, before and after the decision. */

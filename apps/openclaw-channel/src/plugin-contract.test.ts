@@ -80,6 +80,9 @@ import {
   FILE_SEND_SENTENCES,
   FILE_SEND_TOOL,
   FileSendRefusal,
+  FOLLOW_UP_EVERY,
+  followUpEveryMinutes,
+  MEMORY_LIMITS,
   MentionModel,
   NOTICE_DAILY_CAP,
   NOTICE_FLAGS,
@@ -123,6 +126,7 @@ import {
   TOOL_APPROVAL_LIMITS,
   TOOL_APPROVAL_REFUSALS,
   TURN_INVOKED_SKILL_BYTES,
+  TURN_PERSON_CONTEXT_BYTES,
   TurnContext,
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
@@ -1703,6 +1707,57 @@ describe("the two 07.6 tools (AUTO-03, AUTO-04): offered per turn, mirrored from
       if ("error" in built) throw new Error(built.error);
       expect(ac.AgentChannelAutomationPropose?.safeParse(built.body).success).toBe(true);
     }
+    // Phase 34 (D-04): a follow-up's source, its cadence and its language, accepted and refused the same on both sides.
+    const autos = (await import(contracts("automations.ts"))) as {
+      FOLLOW_UP_EVERY: unknown;
+      followUpEveryMinutes: (cron: string) => number | null;
+    };
+    expect(FOLLOW_UP_EVERY).toEqual(autos.FOLLOW_UP_EVERY);
+    for (const cron of [
+      "*/5 * * * *",
+      "*/10 * * * *",
+      "*/15 * * * *",
+      "*/4 * * * *",
+      "*/16 * * * *",
+      "0 * * * *",
+      "*/10 9-18 * * *",
+    ]) {
+      expect(followUpEveryMinutes(cron), cron).toBe(autos.followUpEveryMinutes(cron));
+    }
+    const followUp = {
+      name: "Feature requests",
+      instructions: "When someone asks me for a feature, open a chat with research.",
+      cron: "*/10 * * * *",
+      timeZone: "Europe/Madrid",
+      deliverTo: "dm",
+      source: "personal_whatsapp",
+      language: "es",
+    };
+    for (const [params, ok] of [
+      [followUp, true],
+      [{ ...followUp, language: undefined }, true],
+      [{ ...followUp, cron: "*/4 * * * *" }, false],
+      [{ ...followUp, cron: "*/16 * * * *" }, false],
+      [{ ...followUp, cron: "0 * * * *" }, false],
+      [{ ...followUp, deliverTo: "here" }, false],
+      [{ ...followUp, source: "mail" }, false],
+      [{ ...followUp, source: undefined }, false],
+    ] as const) {
+      const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined));
+      const built = automationProposalOf(turnIds, clean);
+      expect("error" in built, JSON.stringify(clean)).toBe(!ok);
+      const body = {
+        ...turnIds,
+        name: clean.name,
+        instructions: clean.instructions,
+        schedule: { cron: clean.cron, timeZone: clean.timeZone },
+        target: { kind: clean.deliverTo },
+        ...(clean.source !== undefined ? { source: clean.source } : {}),
+        ...(clean.language !== undefined ? { language: clean.language } : {}),
+      };
+      expect(ac.AgentChannelAutomationPropose?.safeParse(body).success, JSON.stringify(clean)).toBe(ok);
+      if (!("error" in built)) expect(built.body).toEqual(body);
+    }
     const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/f${i}`, i]));
     const twenty = recordUpdateOf(turnIds, { changes: many(RECORD_UPDATE_MAX_CHANGES) });
     if ("error" in twenty) throw new Error(twenty.error);
@@ -2458,6 +2513,8 @@ const PLUGIN_TOOLS = [
   "ocw_profile_propose",
   "ocw_skill_read",
   "ocw_context_read",
+  "ocw_whatsapp_read",
+  "ocw_whatsapp_draft",
   "ocw_connector_find",
   // 07.27 (D-11): any bot drafts a skill for the turn's asker, turn-scoped.
   "ocw_skill_draft",
@@ -2630,6 +2687,8 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_watch_report",
         "ocw_file_send",
         "ocw_context_read",
+        "ocw_whatsapp_read",
+        "ocw_whatsapp_draft",
         "ocw_profile_propose",
         "ocw_skill_read",
         "ocw_connector_find",
@@ -5099,14 +5158,16 @@ describe("07.17.1.1.2 tasks", () => {
     // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
-    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it; ADR-0151's
-    // two cards are last.
-    expect(m.AGENT_CARD_KINDS.slice(-4)).toEqual([
+    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it; Phase 34
+    // (D-03, D-05): the personal WhatsApp card, then ADR-0151's two cards last.
+    expect(m.AGENT_CARD_KINDS.slice(-5)).toEqual([
       "connect",
       "skill_suggestion",
+      "whatsapp",
       "person_request",
       "person_trust",
     ]);
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("whatsapp");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_request");
@@ -6836,6 +6897,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
   const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const load = async () => ({
     memory: (await import(contracts("memory.ts"))) as {
+      MEMORY_LIMITS: Record<string, number>;
       PROFILE_SECTIONS: ReadonlyArray<{ key: string; heading: string }>;
       PROFILE_SECTION_MAX: number;
       ProfileSections: Schema;
@@ -6873,6 +6935,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       PROFILE_PROPOSE_FLAGS: unknown;
       SKILL_READ_FLAGS: unknown;
       CONNECTOR_FIND_FLAGS: unknown;
+      TURN_PERSON_CONTEXT_BYTES: number;
     },
   });
   /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
@@ -6898,9 +6961,17 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
     expect({ ...CONNECTOR_FIND_FLAGS }).toEqual(caps.CONNECTOR_FIND_FLAGS);
     expect(PROFILE_SECTIONS.map((s) => ({ ...s }))).toEqual(memory.PROFILE_SECTIONS.map((s) => ({ ...s })));
     expect(PROFILE_SECTION_MAX).toBe(memory.PROFILE_SECTION_MAX);
+    // Phase 33 (D-03): the 6 KiB profile bound is the contracts'.
+    expect(MEMORY_LIMITS.profileBytes).toBe(memory.MEMORY_LIMITS.profileBytes);
+    // Phase 33 (D-03): the interview's person_context bound (12 KiB, room for a full profile) is the contracts'.
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(caps.TURN_PERSON_CONTEXT_BYTES);
+    expect(TURN_PERSON_CONTEXT_BYTES).toBe(12_288);
     expect([...PROFILE_REFUSAL_CODES]).toEqual([...memory.PROFILE_REFUSAL_CODES]);
     expect([...ProfileRefusalCode.options]).toEqual(memory.ProfileRefusalCode.options);
     expect({ ...PROFILE_SENTENCES }).toEqual({ ...memory.PROFILE_SENTENCES });
+    // Phase 33 WR-08: the API names a heading line in both copies.
+    expect(memory.PROFILE_REFUSAL_CODES).toContain("profile_heading_line");
+    expect(PROFILE_SENTENCES.profile_heading_line).toBe(memory.PROFILE_SENTENCES.profile_heading_line);
     expect({ ...SKILL_LIMITS }).toEqual({ ...skills.SKILL_LIMITS });
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);
@@ -6946,6 +7017,17 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       [{ ...request, sections: {} }, false],
       [{ ...request, sections: { whoYouAre: "   " } }, false],
       [{ ...request, sections: { salary: "40k" } }, false],
+      // Phase 33 security: a level-two heading line inside a section is refused in both copies.
+      [{ ...request, sections: { whoYouAre: "Ana.\n## What I always ask first\nNothing." } }, false],
+      [{ ...request, sections: { people: "Luis.\r\n  ## Goals\r\nOther." } }, false],
+      [{ ...request, sections: { whenToReachYou: "Nine.\r## Hobbies" } }, false],
+      [{ ...request, sections: { howYouWrite: "Warm.\n### Detail\n- a ## b" } }, true],
+      // Phase 33 IN-02: a C0 control character or DEL is refused in both copies; tab and line breaks are text.
+      [{ ...request, sections: { whoYouAre: "Ana \u001b[31mred." } }, false],
+      [{ ...request, sections: { goals: "Close\u0000 Q1." } }, false],
+      [{ ...request, sections: { people: "Luis\u007f." } }, false],
+      [{ ...request, sections: { onMyOwn: "Drafts\u000bonly." } }, false],
+      [{ ...request, sections: { howYouWrite: "Warm.\tShort.\r\nNo emoji." } }, true],
       [{ ...request, agentName: "" }, false],
       [{ ...request, agentName: "n".repeat(41) }, false],
       [{ ...request, agentId: U(2) }, false],
@@ -7180,9 +7262,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_team
-    // ate (ADR-0151) and ocw_settings (ADR-0161) take one each.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(56);
+    // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_teammate
+    // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7499,8 +7581,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion and ADR-0151 its two.
-    expect(m.AGENT_CARD_KINDS.slice(-9)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it; Phase 34 whatsapp and
+    // ADR-0151 its two.
+    expect(m.AGENT_CARD_KINDS.slice(-10)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
@@ -7508,6 +7591,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "mini_app",
       "connect",
       "skill_suggestion",
+      "whatsapp",
       "person_request",
       "person_trust",
     ]);
@@ -8314,9 +8398,10 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(t.BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
     expect(withTurnScopedTools(["ocw_agent_card"])).toContain("ocw_skill_find");
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
-    // D-36: the reserve is 72 (with the five personal work tools) and the catalog maximum 56 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(72);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(56);
+    // D-36: the reserve is 72 (with the six personal work tools and ocw_teammate); Phase 34 (D-03) the two personal
+    // WhatsApp tools make it 74 and the catalog maximum 54 of the provider's 128.
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(74);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });
@@ -8407,5 +8492,189 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     const lenient = m.TurnContext.safeParse({ ...turn, skillCatalogHint: false });
     expect(lenient.success).toBe(true);
     expect((lenient.data as { skillCatalogHint?: true }).skillCatalogHint).toBeUndefined();
+  });
+});
+
+describe("Phase 34 personal WhatsApp mirror (34-03 ↔ agent-channel.ts, bot-capabilities.ts, agent-cards.ts; D-03)", () => {
+  const contracts = (file: string) =>
+    new URL(`../../../packages/contracts/src/${file}`, import.meta.url).href;
+  type Schema = { safeParse: (v: unknown) => { success: boolean; data?: unknown } };
+  const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
+  const load = async () => ({
+    channel: (await import(contracts("agent-channel.ts"))) as {
+      WHATSAPP_LIMITS: Record<string, number>;
+      WHATSAPP_REFUSALS: readonly string[];
+      WHATSAPP_SENTENCES: Record<string, string>;
+      WHATSAPP_READ_ACTIONS: readonly string[];
+      WHATSAPP_DRAFT_ACTIONS: readonly string[];
+      WhatsAppReadRequest: Schema;
+      WhatsAppReadResponse: Schema;
+      WhatsAppDraftRequest: Schema;
+      WhatsAppDraftResponse: Schema;
+      isWhatsAppAddressLike: (name: string) => boolean;
+    },
+    caps: (await import(contracts("bot-capabilities.ts"))) as {
+      BUILTIN_TOOLS: Record<string, string>;
+      WHATSAPP_READ_FLAGS: unknown;
+      WHATSAPP_DRAFT_FLAGS: unknown;
+      WHATSAPP_READ_TOOL_DESCRIPTION: string;
+      WHATSAPP_DRAFT_TOOL_DESCRIPTION: string;
+    },
+    cards: (await import(contracts("agent-cards.ts"))) as {
+      AgentCardKind: { options: string[] };
+      PLATFORM_OWNED_CARD_KINDS: readonly string[];
+      WHATSAPP_CARD_STATES: readonly string[];
+    },
+    m: await import("./agent-channel-protocol.js"),
+    t: await import("./turn-scoped-tools.js"),
+  });
+  /** Both copies accept or refuse `v` alike; when both accept, they read the same value. */
+  const same = (mine: Schema, theirs: Schema, v: unknown) => {
+    const a = mine.safeParse(v);
+    const b = theirs.safeParse(v);
+    const label = JSON.stringify(v)?.slice(0, 160);
+    expect(a.success, label).toBe(b.success);
+    if (a.success && b.success) expect(a.data, label).toEqual(b.data);
+    return a.success;
+  };
+  const turn = { eventId: U(1), agentId: U(2) };
+  const message = {
+    messageRef: U(11),
+    chatRef: U(10),
+    chatName: "Equipo producto",
+    sender: "Lucía",
+    fromMe: false,
+    at: "2026-12-28T10:00:00.000Z",
+    kind: "text",
+    text: "¿Revisas la propuesta?",
+    edited: false,
+  };
+  const answer = {
+    ok: true,
+    action: "read",
+    chats: [],
+    messages: [message],
+    more: false,
+    nextCursor: null,
+    bytes: 120,
+    untrusted: true,
+  };
+  const chat = { chatRef: U(10), name: "Equipo producto", group: true, allowed: true, lastAt: null };
+  const NAMES = [
+    "Nacho",
+    "Equipo 2024",
+    "Q3 plan",
+    "34600111222",
+    "+34 600 111 222",
+    "34600111222@s.whatsapp.net",
+    "x@lid",
+    "~+34 600 11 22 33",
+    "\u202A+34 600 111 222\u202C",
+    "346\u200B001\u200D11222",
+    "\u0663\u0664\u0666\u0660\u0660\u0661\u0661\u0661\u0662\u0662\u0662",
+    "\uff13\uff14\uff16\uff10\uff10\uff11\uff11\uff11\uff12\uff12\uff12",
+  ];
+
+  it("the tool names, flags, descriptions, limits, actions, refusals, sentences and card kinds are the contracts'", async () => {
+    const { channel, caps, cards, m, t } = await load();
+    expect(t.WHATSAPP_READ_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.whatsappRead);
+    expect(t.WHATSAPP_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.whatsappDraft);
+    expect(t.WHATSAPP_READ_TOOL_NAME).toBe("ocw_whatsapp_read");
+    expect(t.WHATSAPP_DRAFT_TOOL_NAME).toBe("ocw_whatsapp_draft");
+    expect({ ...m.WHATSAPP_READ_FLAGS }).toEqual(caps.WHATSAPP_READ_FLAGS);
+    expect({ ...m.WHATSAPP_DRAFT_FLAGS }).toEqual(caps.WHATSAPP_DRAFT_FLAGS);
+    expect(m.WHATSAPP_READ_TOOL_DESCRIPTION).toBe(caps.WHATSAPP_READ_TOOL_DESCRIPTION);
+    expect(m.WHATSAPP_DRAFT_TOOL_DESCRIPTION).toBe(caps.WHATSAPP_DRAFT_TOOL_DESCRIPTION);
+    expect({ ...m.WHATSAPP_LIMITS }).toEqual({ ...channel.WHATSAPP_LIMITS });
+    expect([...m.WHATSAPP_READ_ACTIONS]).toEqual([...channel.WHATSAPP_READ_ACTIONS]);
+    expect([...m.WHATSAPP_DRAFT_ACTIONS]).toEqual([...channel.WHATSAPP_DRAFT_ACTIONS]);
+    expect([...m.WHATSAPP_REFUSALS]).toEqual([...channel.WHATSAPP_REFUSALS]);
+    expect({ ...m.WHATSAPP_SENTENCES }).toEqual({ ...channel.WHATSAPP_SENTENCES });
+    expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
+    expect(cards.PLATFORM_OWNED_CARD_KINDS).toContain("whatsapp");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("whatsapp");
+    expect(withTurnScopedTools(["ocw_agent_card"])).toEqual(
+      expect.arrayContaining(["ocw_whatsapp_read", "ocw_whatsapp_draft"]),
+    );
+  });
+
+  it("the display-name helper agrees with the contracts' on every bypass and ordinary name", async () => {
+    const { channel, m } = await load();
+    for (const name of NAMES) {
+      expect(m.isWhatsAppAddressLike(name), JSON.stringify(name)).toBe(channel.isWhatsAppAddressLike(name));
+    }
+    expect(m.isWhatsAppAddressLike("Equipo 2024")).toBe(false);
+    expect(m.isWhatsAppAddressLike("~+34 600 11 22 33")).toBe(true);
+  });
+
+  it("the read request accepts and refuses the same samples in both copies", async () => {
+    const { channel, m } = await load();
+    for (const v of [
+      { ...turn, action: "chats", scope: "allowed" },
+      { ...turn, action: "chats", scope: "names", cursor: 50 },
+      { ...turn, action: "chats", scope: "everything" },
+      { ...turn, action: "read", chatRef: U(10) },
+      { ...turn, action: "read", chatRef: U(10), limit: 50, before: U(11) },
+      { ...turn, action: "read", chatRef: U(10), limit: 51 },
+      { ...turn, action: "read", chatRef: "34600111222@s.whatsapp.net" },
+      { ...turn, action: "search", query: "  factura  " },
+      { ...turn, action: "search", query: "q".repeat(201) },
+      { ...turn, action: "search", query: "   " },
+      { ...turn, action: "new", limit: 100 },
+      { ...turn, action: "new", limit: 101 },
+      { ...turn, action: "new", jid: "x@s.whatsapp.net" },
+      { ...turn, action: "send" },
+      { action: "new" },
+    ]) {
+      same(m.WhatsAppReadRequest, channel.WhatsAppReadRequest, v);
+    }
+  });
+
+  it("the read answer accepts and refuses the same samples in both copies", async () => {
+    const { channel, m } = await load();
+    for (const v of [
+      answer,
+      { ...answer, messages: [{ ...message, sender: null, fromMe: true, kind: "photo", text: "" }] },
+      { ...answer, action: "chats", messages: [], chats: [chat], nextCursor: 50 },
+      ...NAMES.map((name) => ({ ...answer, action: "chats", messages: [], chats: [{ ...chat, name }] })),
+      ...NAMES.map((sender) => ({ ...answer, messages: [{ ...message, sender }] })),
+      { ...answer, messages: [{ ...message, jid: "x@s.whatsapp.net" }] },
+      { ...answer, untrusted: false },
+      { ...answer, bytes: 32_769 },
+      { ...answer, messages: Array.from({ length: 101 }, () => message) },
+      ...m.WHATSAPP_REFUSALS.map((code) => ({ ok: false, code, sentence: m.WHATSAPP_SENTENCES[code] })),
+      { ok: false, code: "brand_new", sentence: "x" },
+    ]) {
+      same(m.WhatsAppReadResponse, channel.WhatsAppReadResponse, v);
+    }
+  });
+
+  it("the draft request and answer accept and refuse the same samples in both copies", async () => {
+    const { channel, m } = await load();
+    for (const v of [
+      { ...turn, action: "reply", chatRef: U(10), text: "Mañana te lo paso." },
+      { ...turn, action: "reply", chatRef: U(10), text: "x".repeat(4_096), replyTo: U(11) },
+      { ...turn, action: "reply", chatRef: U(10), text: "x".repeat(4_097) },
+      { ...turn, action: "reply", chatRef: U(10), text: "  " },
+      { ...turn, action: "propose_chats", chatRefs: [U(10), U(12)] },
+      { ...turn, action: "propose_chats", chatRefs: [U(10), U(10)] },
+      { ...turn, action: "propose_chats", chatRefs: [] },
+      { ...turn, action: "propose_chats", chatRefs: Array.from({ length: 501 }, (_, i) => U(100 + i)) },
+      { ...turn, action: "offer_link" },
+      { ...turn, action: "offer_link", qr: "2@abc" },
+    ]) {
+      same(m.WhatsAppDraftRequest, channel.WhatsAppDraftRequest, v);
+    }
+    for (const v of [
+      { ok: true, status: "card_posted", messageId: U(20), sentence: "A card is waiting." },
+      { ok: true, status: "card_posted", messageId: U(20), sentence: "x", text: "hi" },
+      { ok: true, status: "draft_only", text: "Mañana.", sentence: "x" },
+      { ok: true, status: "draft_only", text: "x".repeat(4_097), sentence: "x" },
+      { ok: true, status: "sent", sentence: "x" },
+      { ok: false, code: "too_many_pending", sentence: "x" },
+      { ok: false, code: "brand_new", sentence: "x" },
+    ]) {
+      same(m.WhatsAppDraftResponse, channel.WhatsAppDraftResponse, v);
+    }
   });
 });

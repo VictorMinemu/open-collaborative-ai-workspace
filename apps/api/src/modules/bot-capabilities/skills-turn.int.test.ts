@@ -254,7 +254,10 @@ describe("the onboarding skill is never listed (D-21, T-0726-27-T)", () => {
   it("Nova's interview turn carries onboarding only in turn.onboarding; its listing is about-ocw alone", async () => {
     const [row] = await q("select id, runs from app.agent_onboarding where agent_id = $1", [novaId]);
     expect(row).toBeDefined();
-    // The real start: the job delivers the first interview turn on its anchor.
+    // The real start: the job delivers the first interview turn on its anchor. Ana's earlier DM turns in this file
+    // already counted as interview turns, and the job anchors only a run nobody has written in yet (meeting
+    // 2026-12-28), so the run reads as untouched first.
+    await s.su.query("update app.agent_onboarding set turns = 0 where id = $1", [row!.id]);
     await s.su.query(
       "update pgboss.job set start_after = now() where name = 'agent.onboarding_start' and state in ('created', 'retry')",
     );
@@ -379,10 +382,11 @@ describe("ocw_skill_find only on a personal agent's private turns for its owner 
 describe("the catalog ceiling equals the pinned TURN_CATALOG_TOOLS_MAX (D-36, T-0726-27-D)", () => {
   // 07.27-03 reserved one more slot for `ocw_skill_draft` (D-11), which 07.27-10 offers on every bot's turn; 07.41-07
   // reserved two more for `ocw_connect` and `ocw_connections` (D-01). 07.44 adds `ocw_api_draft`. The four personal
-  // work tools keep their own slots. 07.45 (D-23, D-36) reserves `ocw_skill_find`.
-  it("the reserve is 72 and the catalog ceiling 56 of the provider's 128", () => {
-    expect(TURN_PLATFORM_RESERVE).toBe(72);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(56);
+  // work tools keep their own slots (six with ADR-0150's and ADR-0161's). 07.45 (D-23, D-36) reserves `ocw_skill_find`;
+  // ADR-0151 `ocw_teammate`; Phase 34 (D-03) the two personal WhatsApp tools.
+  it("the reserve is 74 and the catalog ceiling 54 of the provider's 128", () => {
+    expect(TURN_PLATFORM_RESERVE).toBe(74);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(TURN_TOOLS_MAX).toBe(128);
   });
 

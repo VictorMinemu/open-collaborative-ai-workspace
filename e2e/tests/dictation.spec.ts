@@ -10,6 +10,7 @@ import {
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { freshChannel } from "../support/chat";
+import { syntheticMicFallback } from "../support/fake-mic";
 import {
   captureReview,
   expectNoSidewaysScroll,
@@ -42,8 +43,8 @@ import { ADMIN } from "./env";
 
 /**
  * Chromium's fake capture device. Should a runner's headless Chromium never answer `getUserMedia` (macOS did not in
- * 07.13.1.1.5-04), `syntheticMicFallback` below gives the page a tone from an oscillator instead, so the real
- * `MediaRecorder`, analyser and upload still run; the test then says so in its annotations.
+ * 07.13.1.1.5-04), the fallback in e2e/support/fake-mic.ts gives the page a tone from an oscillator instead, so the
+ * real `MediaRecorder`, analyser and upload still run; the test then says so in its annotations.
  */
 test.use({
   launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] },
@@ -82,66 +83,6 @@ let device: FakeDeviceHandle | null = null;
 let channelId = "";
 let sessionId = "";
 const contexts: BrowserContext[] = [];
-
-/**
- * Runs in the page before any script: `getUserMedia` for audio answers with Chromium's fake device, or, when that does
- * not answer within `timeoutMs` (or fails), with an oscillator's stream. A late real stream is stopped at once.
- */
-function syntheticMicFallback(timeoutMs: number): void {
-  const media = navigator.mediaDevices;
-  if (!media?.getUserMedia) return;
-  const real = media.getUserMedia.bind(media);
-  // Review IN-09: the tone is started inside the first click (a user gesture), so the autoplay policy never leaves
-  // its AudioContext suspended when it is needed from a timer later.
-  let tone: MediaStream | null = null;
-  const prepare = (): MediaStream => {
-    if (tone) return tone;
-    const audio = new AudioContext();
-    const oscillator = audio.createOscillator();
-    const gain = audio.createGain();
-    const out = audio.createMediaStreamDestination();
-    oscillator.frequency.value = 440;
-    gain.gain.value = 0.3;
-    oscillator.connect(gain).connect(out);
-    oscillator.start();
-    void audio.resume();
-    tone = out.stream;
-    return tone;
-  };
-  window.addEventListener("pointerdown", () => void prepare(), { capture: true, once: true });
-  const synthetic = (): MediaStream => {
-    (window as unknown as { __ocwSyntheticMic?: boolean }).__ocwSyntheticMic = true;
-    return prepare();
-  };
-  media.getUserMedia = (constraints?: MediaStreamConstraints) => {
-    if (!constraints?.audio) return real(constraints);
-    return new Promise<MediaStream>((resolve) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        resolve(synthetic());
-      }, timeoutMs);
-      real(constraints).then(
-        (stream) => {
-          if (settled) {
-            for (const track of stream.getTracks()) track.stop();
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          resolve(stream);
-        },
-        () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(synthetic());
-        },
-      );
-    });
-  };
-}
 
 /** A signed-in context for `user`; Dara's also grants the microphone and installs the fallback. */
 async function open(browser: Browser, user: Actor, mic: boolean): Promise<Page> {
@@ -294,6 +235,10 @@ test("the admin turns dictation on with Groq and a key of its own, which never c
   // ---- a key of its own, saved once, shown back only as its last 4 characters
   await card.getByTestId("dictation-key-source-own").click();
   await expect(card.getByTestId("dictation-key-source-own")).toHaveAttribute("aria-checked", "true");
+  // Turning the engine off keeps the sealed key (no route drops an own key): the other project's run in the same
+  // stack left one, so the admin replaces it, as a person would.
+  const replace = card.getByTestId("dictation-replace-key");
+  if ((await settingsOf(admin)).json.keys.groq.hint !== null) await replace.click();
   await card.getByTestId("dictation-api-key").fill(KEY);
   await card.getByTestId("dictation-save").click();
   await expectToast(page, "Saved");
@@ -396,16 +341,22 @@ test("in the Work Zone, Enter inserts the Spanish text without sending, and Esc 
   await textarea.focus();
   await page.keyboard.press("Enter");
   await expect(textarea).toHaveValue(TEXT_ES, { timeout: 30_000 });
-  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  // A phone's session composer is one row (c2f39743c): the mic gives its place to Send while the prompt has text, as a
+  // messenger's does; from 768 px the mic stays beside the field.
+  if (mobile) await expect(mic).toHaveCount(0);
+  else await expect(mic).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle");
   expect((await sessionAs(dara, sessionId))?.status, "the dictation sent nothing").toBe("idle");
 
-  // ---- a second recording, cancelled with Esc, leaves the text as it was
+  // ---- a second recording, cancelled with Esc, leaves the text as it was (on a phone the mic shows again only once the
+  // prompt is empty, so the text it keeps is the empty one)
+  const kept = mobile ? "" : TEXT_ES;
+  if (mobile) await textarea.fill("");
   await startRecording(page, form, mic);
   await textarea.focus();
   await page.keyboard.press("Escape");
   await expect(form.getByTestId("dictation-bar")).toHaveCount(0);
   await expect(mic).toHaveAttribute("aria-pressed", "false");
-  await expect(textarea).toHaveValue(TEXT_ES);
+  await expect(textarea).toHaveValue(kept);
   expect((await mineOf(dara)).secondsUsedToday).toBeGreaterThan(0);
 });

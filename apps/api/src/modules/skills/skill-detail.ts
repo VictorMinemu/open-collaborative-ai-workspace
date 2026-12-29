@@ -1074,12 +1074,13 @@ export async function skillAccessView(
 
 /**
  * The scopes where a skill other than `base` already has its name ("org", "unit:<id>", "project:<id>"): the rule
- * `requestPublish` refuses with `skill_name_taken`, read under the viewer's own policies as that route reads it.
+ * `requestPublish` refuses with `skill_name_taken`, read under the viewer's own policies as that route reads it. A
+ * built-in catalog row never takes a name (`skills_scoped_name_uq`, ADR-0131).
  */
 async function takenScopes(tx: Tx, base: SkillBase): Promise<Set<string>> {
   const res = await tx.execute(sql`
     select scope, scope_unit_id from app.skills
-     where name = ${base.name} and id <> ${base.id}::uuid and scope <> 'personal'`);
+     where name = ${base.name} and id <> ${base.id}::uuid and scope <> 'personal' and catalog_key is null`);
   return new Set(
     (res.rows as { scope: string; scope_unit_id: string | null }[]).map((r) =>
       r.scope === "org" ? "org" : `${r.scope}:${r.scope_unit_id}`,

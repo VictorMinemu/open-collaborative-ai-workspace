@@ -4,6 +4,7 @@ import {
   SetupRequest,
   SetupStatusResponse,
   TimeZoneUpdate,
+  TourUpdate,
 } from "@ocw/contracts";
 import { orgMembers, type TenantDb, user } from "@ocw/db";
 import { fromNodeHeaders } from "better-auth/node";
@@ -22,6 +23,7 @@ import { headersForAuth } from "./client-ip";
 import { clientFromRequest } from "./client-kind";
 import type { IdentityService } from "./service";
 import { personTimeZone, setPersonTimeZone } from "./time-zone";
+import { personTour, setPersonTour } from "./tour";
 
 const SENSITIVE_RATE = { rateLimit: { max: 30, timeWindow: "1 minute" } };
 /** RFC 5321 caps an address at 320 characters; anything longer is cut before it reaches the audit log. */
@@ -32,6 +34,11 @@ const MAX_AUDITED_EMAIL = 320;
  * `validation_error` a schema failure gets.
  */
 const TimeZoneBody = z.strictObject({ timeZone: z.string() });
+/**
+ * The wire shape of `PUT /me/tour` (Phase 35, D-11): loose on purpose, so a missing, unknown or extra field answers the
+ * one stable code `invalid_tour_state` from the contract's strict `TourUpdate` in the handler.
+ */
+const TourBody = z.looseObject({ state: z.unknown().optional() });
 
 /** What every identity route module receives (identity/index.ts). */
 export interface IdentityRouteDeps {
@@ -254,6 +261,32 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
     },
   );
 
+  // Phase 35 (D-11): how the caller left the guided tour, on their own preferences row in the current organization
+  // (`account.manage` on themselves, as the zone). Not audited: a walkthrough marker (35-RESEARCH A4). Same answer as
+  // `GET /me`.
+  app.put(
+    "/api/v1/me/tour",
+    {
+      config: { authz: "user" },
+      onRequest: identity.requireUser,
+      schema: { tags: ["identity"], body: TourBody, response: { 200: MeResponse } },
+    },
+    async (req) => {
+      const parsed = TourUpdate.safeParse(req.body);
+      if (!parsed.success) throw new HttpError(400, "invalid_tour_state", "Unknown tour state");
+      const auth = authOf(req);
+      await deps.db.withTenant(tenant(req), async (tx) => {
+        await perms.assertCan(req, tx, "account.manage", userResource(auth.userId, auth.userId));
+        await setPersonTour(tx, {
+          userId: auth.userId,
+          organizationId: auth.organizationId,
+          state: parsed.data.state,
+        });
+      });
+      return meWithTenantData(req);
+    },
+  );
+
   // ADR-0163: how the app looks for the caller. Their own row only (`account.manage` on themselves, as the zone).
   app.put(
     "/api/v1/me/appearance",
@@ -274,7 +307,7 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
 
   /**
    * `me()` reads the auth plane; what the caller holds in the organization (07.23 personal agents, D-01 R1: the Agent
-   * entry is decided on first paint; 07.24 the time zone, D-32) is tenant data, read in the caller's tenant transaction.
+   * entry is decided on first paint; 07.24 the time zone, D-32; Phase 35 the tour state, D-11) is tenant data, read in the caller's tenant transaction.
    */
   async function meWithTenantData(req: FastifyRequest): Promise<MeResponse> {
     const auth = authOf(req);
@@ -282,6 +315,7 @@ export function registerIdentityRoutes(app: App, deps: IdentityRouteDeps) {
     const tenantData = await deps.db.withTenant(tenant(req), async (tx) => ({
       personalAgents: await personalAgentsSummary(tx, perms, auth),
       timeZone: await personTimeZone(tx, auth.userId),
+      tour: await personTour(tx, auth.userId),
       appearance: { person: await personAppearance(tx, auth.userId), company: await companyAppearance(tx) },
     }));
     return { ...me, ...tenantData };

@@ -27,7 +27,7 @@ const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
 
 describe("permission vocabulary", () => {
-  it("has exactly the 115 agreed permissions", () => {
+  it("has exactly the 116 agreed permissions", () => {
     // 64 through 07.4; 07.5-01 appended `tool_approval.manage`; 07.8-30 appended the five sandbox and browser grains;
     // 07.9-01 appended `work_session.visibility` and `work_project.manage`; 07.11-01 appended `device.maintain`;
     // 07.6-01 appended the three automation grains and `record.watch`; 07.7-01 appended `agent.message` (ADR-0027);
@@ -35,13 +35,13 @@ describe("permission vocabulary", () => {
     // 07.22-01 appended `work_project.create` and `unit.subunits.manage` (ADR-0058); 07.27-02 appended the five skill
     // grains (D-15, D-18, D-27). ADR-0072 adds three local folder permissions. ADR-0070 adds four messaging permissions and ADR-0073 adds four for mini apps.
     // ADR-0074 adds three delegation permissions. ADR-0079 adds twelve Work Zone actions. 07.40-05 appends
-    // `connector.share` (ADR-0115, D-02, R-06).
-    expect(Permission.options).toHaveLength(115);
-    expect(new Set(Permission.options).size).toBe(115);
+    // `connector.share` (ADR-0115, D-02, R-06). Phase 34 (34-02, D-01) appends `messaging.personal`.
+    expect(Permission.options).toHaveLength(116);
+    expect(new Set(Permission.options).size).toBe(116);
   });
 
   it("Phase 07.40 `connector.share` is a team grain for admins and for leads on the units they lead (D-02, R-06)", () => {
-    expect(Permission.options.at(-1)).toBe("connector.share");
+    expect(Permission.options[114]).toBe("connector.share");
     expect(PERMISSION_SURFACE["connector.share"]).toBe("team");
     expect(ROLE_PERMISSIONS.admin).toContain("connector.share");
     for (const role of ["standard", "developer", "lead"] as const) {
@@ -133,11 +133,29 @@ describe("permission vocabulary", () => {
       "messaging.read",
       "messaging.reply",
     ]);
+    // Phase 34 (D-01): every role holds `messaging.personal` (their own WhatsApp), never another's transcript.
     for (const role of OrgRole.options)
       expect(ROLE_PERMISSIONS[role].filter((p) => p.startsWith("messaging."))).toEqual(
-        role === "admin" ? ["messaging.manage", "messaging.assign"] : [],
+        role === "admin"
+          ? ["messaging.personal", "messaging.manage", "messaging.assign"]
+          : ["messaging.personal"],
       );
     expect(AGENT_PERMISSIONS.filter((p) => p.startsWith("messaging."))).toEqual([]);
+  });
+
+  it("Phase 34 `messaging.personal` is a member bots grain the Bots module can take away (D-01)", () => {
+    expect(Permission.options.at(-1)).toBe("messaging.personal");
+    expect(PERMISSION_SURFACE["messaging.personal"]).toBe("bots");
+    for (const role of OrgRole.options) expect(ROLE_PERMISSIONS[role], role).toContain("messaging.personal");
+    // Not admin-only, not a bot capability, not something only a lead holds.
+    expect(NON_DELEGABLE_PERMISSIONS).not.toContain("messaging.personal");
+    expect(AGENT_PERMISSIONS).not.toContain("messaging.personal");
+    expect(LEAD_PERMISSIONS).not.toContain("messaging.personal");
+    expect(PermissionPattern.safeParse("messaging.personal").success).toBe(true);
+    expect(PERMISSION_DESCRIPTIONS["messaging.personal"]).toBe(
+      "Connect your own WhatsApp to your personal agent",
+    );
+    expect(MODULE_CATALOG.bots.patterns).toContain("messaging.personal");
   });
 
   describe("skill grains (07.27)", () => {

@@ -2,18 +2,20 @@
 
 import type { MeResponse } from "@ocw/contracts";
 import { usePathname } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeToasts } from "@/components/agent/notices/notice-toasts";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { AskMyAgentProvider } from "@/components/chat/ask-my-agent";
 import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
+import { TourLayer, tourHoldsDrawer } from "@/components/tour/tour";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { useClock } from "@/lib/clock";
 import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
+import { immersiveRoute } from "./nav";
 import { PoolAlertBanner } from "./pool-alert-banner";
 import { RightDock, RightDockProvider } from "./right-dock";
 import { ShellContext, type ShellContextValue } from "./shell-context";
@@ -35,6 +37,9 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const navigatedFromDrawer = useRef(false);
+  // Phase 35 (D-01, UI-SPEC § 1.1): the onboarding stage is immersive. Below 768 px it draws the only top bar (no
+  // MobileTopBar); at every width the right dock is hidden; from 768 px the rail stays.
+  const immersive = immersiveRoute(pathname);
   // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
   useEnsureTimeZone(me);
   // ADR-0163: what stays on screen beside Settings (sidebar, dock) follows the clock the person just chose.
@@ -74,9 +79,17 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
       mobileSectionSlot: isDesktop ? null : slot,
       mobileBarSlot: isDesktop ? null : barSlot,
       closeMobileNav: () => setMobileOpen(false),
+      openMobileNav: () => setMobileOpen(true),
     }),
     [isDesktop, slot, barSlot],
   );
+
+  // Phase 35 (D-08): while a guided-tour step shows inside the drawer, the drawer's own close requests (a press on its
+  // backdrop) are ignored; the tour closes it itself, through `closeMobileNav`, when it moves to the page or ends.
+  const onMobileNavChange = useCallback((open: boolean) => {
+    if (!open && tourHoldsDrawer()) return;
+    setMobileOpen(open);
+  }, []);
 
   return (
     <ShellContext.Provider value={ctx}>
@@ -90,6 +103,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               <OsNotifier />
               <NoticeToasts />
               <WorkProjectNotices />
+              {/* Phase 35 (D-08, D-11): the guided tour's layer, idle until a tour starts. */}
+              <TourLayer me={me} />
               {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
               clips them, instead of the page, which they would make scrollable (07.1 gate). The overlay dock (768-1279)
               is positioned against it too. */}
@@ -99,11 +114,11 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               >
                 {isDesktop ? <AppRail me={me} /> : null}
                 <div className="flex min-w-0 flex-1 flex-col">
-                  {isDesktop ? null : (
+                  {isDesktop || immersive ? null : (
                     <MobileTopBar
                       me={me}
                       open={mobileOpen}
-                      onOpenChange={setMobileOpen}
+                      onOpenChange={onMobileNavChange}
                       onSlot={setSlot}
                       onBarSlot={setBarSlot}
                     />
@@ -113,7 +128,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
                   {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
                   <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
                 </div>
-                <RightDock />
+                {immersive ? null : <RightDock />}
               </div>
               <SearchPalette />
               {/* 07.25 D-42: the shared file viewer for chat files (the dialog, or the lightbox for an image). */}

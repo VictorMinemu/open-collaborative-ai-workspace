@@ -1,3 +1,4 @@
+import { MEMORY_LIMITS } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -670,6 +671,35 @@ describe("07.26 (D-08, D-49, D-53): a turn of Nova for its owner carries PROFILE
       await su.query("update app.memory_files set outside_content = false where id in ($1, $2)", [
         profileId,
         rootId,
+      ]);
+    }
+  });
+
+  it("Phase 33 (D-03): a PROFILE.md of exactly MEMORY_LIMITS.profileBytes comes first, whole, with role 'profile'", async () => {
+    const head = "## Who you are\n";
+    const body = "Alex runs the platform team and reviews every release. ";
+    const fill = MEMORY_LIMITS.profileBytes - head.length - 1;
+    const full = `${head}${body.repeat(Math.ceil(fill / body.length)).slice(0, fill)}\n`;
+    expect(Buffer.byteLength(full, "utf8")).toBe(MEMORY_LIMITS.profileBytes);
+    await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [
+      profileId,
+      full,
+    ]);
+    try {
+      const ev = await say(alex, novaDm, novaId, "do you have all of it?");
+      const [first] = turnFiles(ev);
+      expect(first).toMatchObject({
+        scopeKind: "personal",
+        scopeId: personalScope,
+        path: "PROFILE.md",
+        role: "profile",
+        truncated: false,
+      });
+      expect(first?.content).toBe(full);
+    } finally {
+      await su.query("update app.memory_files set content = $2, bytes = octet_length($2) where id = $1", [
+        profileId,
+        PROFILE,
       ]);
     }
   });

@@ -1,8 +1,8 @@
-import type { MessagingCloseReason, MessagingFrame } from "@ocw/contracts";
+import { composeNoticeTitle, type MessagingCloseReason, type MessagingFrame } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import { type Deps, mayManageLink } from "./access";
 import { changeLink } from "./accounts";
-import { clearCredentials } from "./credentials";
+import { clearCredentials, opaque } from "./credentials";
 import { recordDelivery } from "./delivery-status";
 import type { Transport } from "./dispatch";
 import { bindIdentity } from "./fingerprint";
@@ -11,6 +11,10 @@ import { invalidate } from "./invalidate";
 import { readKeys, writeKeys } from "./key-store";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
 import { requireRetention } from "./link-lifecycle";
+import { historyDone, ingestChats, ingestPersonal, loadPersonalScope } from "./personal-ingest";
+import type { PersonalTransport } from "./personal-send";
+import { personalLinkAllowed } from "./personal-state";
+import { PersonalWindows, type WindowOptions } from "./personal-window";
 import type { PairingFrames } from "./qr";
 import type { ConnectWorker, WorkerLink } from "./worker-link";
 
@@ -20,9 +24,12 @@ type Current = Session & {
   verified: boolean;
   pairing: boolean;
   ready: boolean;
+  /** Phase 34: a member's own number (set once from the link; the mode never changes). */
+  personal: boolean;
   pending?: boolean;
   partial?: PartialBatch;
-  reason?: MessagingCloseReason | "different_account";
+  /** Phase 34: `already_linked` (the number is another account's) and `no_device_slot` are personal only. */
+  reason?: MessagingCloseReason | "different_account" | "already_linked";
 };
 function same(a: Lease, b: Lease) {
   return (
@@ -66,17 +73,77 @@ export function whatsappTransport(find: (id: string) => Session | undefined): Tr
     },
   };
 }
-export function createWhatsAppController(d: Deps, frames: PairingFrames, connect: ConnectWorker) {
+/**
+ * Phase 34-16: the same one-use prepare → submit as `whatsappTransport`, for one approved message of a member's own
+ * WhatsApp (`personal_send`, groups included). Only a verified personal session gets a slot; the slot submits once,
+ * only its own draft, only before the permit expires.
+ */
+export function personalTransport(find: (id: string) => Session | undefined): PersonalTransport {
+  return {
+    async prepare(lease, draftId) {
+      const session = find(lease.linkId);
+      if (!session || !same(lease, session.lease) || !session.port.wire.live()) return null;
+      const { wire } = session.port;
+      const prepared = await wire.request({ kind: "prepare", outboxId: draftId }, 6000).catch(() => null);
+      if (prepared?.kind !== "prepared" || !prepared.ticket) return null;
+      const ticket = prepared.ticket;
+      let used = false;
+      return {
+        async submit(permit) {
+          if (
+            used ||
+            !wire.live() ||
+            find(lease.linkId)?.port.wire !== wire ||
+            permit.outboxId !== draftId ||
+            Date.now() >= permit.expiresAt
+          )
+            return "refused";
+          used = true;
+          const result = await wire
+            .request({ kind: "personal_send", permit, ticket }, 12000)
+            .catch(() => null);
+          return result?.kind === "result" ? result.outcome : "unknown";
+        },
+      };
+    },
+  };
+}
+export function createWhatsAppController(
+  d: Deps,
+  frames: PairingFrames,
+  connect: ConnectWorker,
+  // Tests shorten the lease renewal (each renewal re-runs `validate`); production keeps 20 s.
+  renewMs = 20000,
+  // Phase 34: personal workers run in sync windows (personal-window.ts); tests shorten the timings and the cap.
+  windowOptions: Partial<WindowOptions> = {},
+) {
   const { core } = d;
   const sessions = new Map<string, Current>();
   let closing = false;
+  const windows = new PersonalWindows(
+    d,
+    {
+      start: (lease, revision) => start(lease, revision),
+      stop: (id) => stop(id, false),
+      running: (id) => sessions.has(id),
+      personalIds: () => [...sessions.values()].filter((s) => s.personal).map((s) => s.lease.linkId),
+      async request(id, frame, ms) {
+        const s = sessions.get(id);
+        if (!s?.personal || !s.ready || !s.port.wire.live()) return null;
+        return s.port.wire.request(frame, ms);
+      },
+    },
+    windowOptions,
+  );
   async function validate(tx: Tx, l: Link, checkPairing: boolean) {
     requireRetention(l);
+    if (l.provider !== "whatsapp" || !l.riskBy || !l.riskAt) throw refused();
+    // A personal link answers to its owner (personalAccess: active member, organization switch on, the resolver's
+    // messaging.personal; and the owner's own risk decision), never to the org inbox's operator ACL.
     if (
-      l.provider !== "whatsapp" ||
-      !l.riskBy ||
-      !l.riskAt ||
-      !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
+      l.mode === "personal"
+        ? !(await personalLinkAllowed(d, tx, l))
+        : !(await mayManageLink(tx, d.perms, l.id, l.riskBy))
     )
       throw refused();
     if (checkPairing) {
@@ -99,15 +166,24 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         if (l.epoch !== lease.epoch || l.writer !== lease.writer) return;
         frames.cancel(l.id);
         await invalidate(tx, core, l.id);
+        const personal = l.mode === "personal" && !!l.ownerUserId;
+        // Phase 34: WhatsApp logging a personal companion out before it was ever verified is a refused device (the
+        // phone has no free linked-device slot), not a logout of a working link.
+        const why =
+          personal && reason === "logout" && l.status === "pairing" ? "no_device_slot" : (reason ?? "lost");
         const erase =
-          reason === "logout" || reason === "different_account" || (l.status === "pairing" && !l.claimed);
+          why === "logout" ||
+          why === "different_account" ||
+          why === "already_linked" ||
+          why === "no_device_slot" ||
+          (l.status === "pairing" && !l.claimed);
         if (erase) await clearCredentials(tx, core, l.id);
         await changeLink(tx, l, {
           ...fence(l),
           automatic: false,
           revision: l.revision + 1,
           status: "attention",
-          reason: reason ?? "lost",
+          reason: why,
           ...(erase ? { generation: l.generation + 1, keyRevision: 0, claimed: false } : {}),
         });
         await core.audit.record(tx, {
@@ -115,8 +191,17 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
           resourceType: "messaging_link",
           resourceId: l.id,
           result: "denied",
-          metadata: { reason: reason ?? "lost" },
+          metadata: { reason: why },
         });
+        // The owner, and only the owner, hears that their WhatsApp dropped the device (no number, no chat).
+        if (personal && why === "logout" && l.ownerUserId && core.notices)
+          await core.notices.write(tx, {
+            userId: l.ownerUserId,
+            kind: "agent.notice",
+            title: composeNoticeTitle("agent.notice", {}),
+            body: "Your WhatsApp was unlinked on your phone. Link it again from the WhatsApp page.",
+            dedupeKey: `whatsapp-logout:${l.id}:${l.generation}`,
+          });
       })
       .catch(() => {});
   }
@@ -141,6 +226,13 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
     }
   }
   async function receive(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
+    const reply = await accept(s, f);
+    // A personal worker's accepted frames drive its window (counts, drain, history pages, idle stop).
+    if (s.personal && f.kind !== "ready" && sessions.get(s.lease.linkId) === s)
+      windows.frame(s.lease.linkId, f);
+    return reply;
+  }
+  async function accept(s: Current, f: MessagingFrame): Promise<MessagingFrame | null> {
     const { lease } = s;
     if (closing || sessions.get(lease.linkId) !== s || (!s.ready && f.kind !== "ready")) throw refused();
     if (s.partial && (f.kind === "drained" || f.kind === "syncing" || f.kind === "identity")) throw refused();
@@ -152,11 +244,23 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
           s.reason = "unavailable";
           return { kind: "ack" };
         }
-        return core.db.withTenant(lease, async (tx) => {
-          const l = await lockLease(tx, lease);
-          await validate(tx, l, s.pairing);
-          return { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
-        });
+        {
+          const l = await core.db.withTenant(lease, async (tx) => {
+            const l = await lockLease(tx, lease);
+            await validate(tx, l, s.pairing);
+            return l;
+          });
+          const start = { kind: "start" as const, revision: l.keyRevision, pairing: s.pairing };
+          if (!s.personal) return start;
+          // The pairing number crosses here, once: the pending pairing gives it up and keeps no copy.
+          const phone = s.pairing ? frames.takePhone(l.id) : undefined;
+          return {
+            ...start,
+            mode: "personal" as const,
+            scope: await loadPersonalScope(core, l),
+            ...(phone ? { phone } : {}),
+          };
+        }
       case "read":
         return { kind: "values", values: await readKeys(core, lease, f.keys) };
       case "write":
@@ -166,21 +270,32 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         await core.db.withTenant(lease, async (tx) => validate(tx, await lockLease(tx, lease), true));
         frames.publish(lease, f.value);
         break;
+      case "code":
+        if (s.verified || !s.pairing || !s.personal) throw refused();
+        await core.db.withTenant(lease, async (tx) => validate(tx, await lockLease(tx, lease), true));
+        frames.publishCode(lease, f.value);
+        break;
       case "identity": {
-        const accepted = await core.db.withTenant(lease, async (tx) => {
+        const refusal = await core.db.withTenant(lease, async (tx) => {
           const l = await lockLease(tx, lease);
           await validate(tx, l, s.pairing);
-          if (!l.keyRevision || !(await bindIdentity(tx, core, l, f.identity))) return false;
+          if (!l.keyRevision || !(await bindIdentity(tx, core, l, f.identity))) {
+            // A personal number already bound to another account (an org inbox or another member) is
+            // `already_linked`; the member is never told where.
+            const other =
+              !!l.fingerprint && l.fingerprint !== opaque(core, "identity", l.provider, f.identity);
+            return s.personal && l.keyRevision && !other ? "already_linked" : "different_account";
+          }
           await changeLink(tx, l, { enabled: true, drained: false, status: "syncing", reason: null });
           await core.audit.record(tx, {
             action: "messaging.whatsapp_verified",
             resourceType: "messaging_link",
             resourceId: l.id,
           });
-          return true;
+          return null;
         });
-        if (!accepted) {
-          s.reason = "different_account";
+        if (refusal) {
+          s.reason = refusal;
           throw refused();
         }
         s.verified = true;
@@ -219,7 +334,7 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         await reconcileMapping(core, lease, f.pn, f.lid);
         break;
       case "direct": {
-        if (!s.verified) throw refused();
+        if (!s.verified || s.personal) throw refused();
         const partial = await acceptDirectBatch(core, lease, f.items, s.partial, f.more);
         if (partial) s.partial = partial;
         else delete s.partial;
@@ -228,6 +343,19 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
       case "receipt":
         if (!s.verified) throw refused();
         await recordDelivery(core, lease, f.peer, f.providerId);
+        break;
+      case "chats":
+        if (!s.verified || !s.personal) throw refused();
+        await ingestChats(core, lease, f.items);
+        break;
+      case "personal":
+        if (!s.verified || !s.personal) throw refused();
+        await ingestPersonal(core, lease, f.items);
+        break;
+      case "history_done":
+        if (!s.verified || !s.personal) throw refused();
+        // While the window fetches history on demand, it alone sets `history_state` (a chunk is not the end).
+        if (!windows.fetching(lease.linkId)) await historyDone(core, lease, f);
         break;
       case "close":
         s.reason = f.reason;
@@ -243,6 +371,8 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
     if (!s) return false;
     sessions.delete(id);
     clearInterval(s.timer);
+    // A stop (a window's end, a disconnect, the switch-off pause) is normal: `ended()` never runs for it.
+    windows.detach(id, s.lease);
     const result = await s.port.wire.request({ kind: "stop", revoke }, 4000).catch(() => null);
     s.port.wire.close();
     return result?.kind === "stopped" && result.revoked;
@@ -266,14 +396,23 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
         port.wire.close();
         throw refused();
       }
-      const s: Current = { lease, port, pairing: link.status === "pairing", verified: false, ready: false };
+      const s: Current = {
+        lease,
+        port,
+        pairing: link.status === "pairing",
+        verified: false,
+        ready: false,
+        personal: link.mode === "personal",
+      };
       sessions.set(link.id, s);
+      if (s.personal) windows.attach(lease);
       port.wire.handle((f) => receive(s, f));
-      s.timer = setInterval(() => void renew(s), 20000).unref();
+      s.timer = setInterval(() => void renew(s), renewMs).unref();
       void port.wire.closed.then(async () => {
         clearInterval(s.timer);
         if (sessions.get(link.id) !== s) return;
         sessions.delete(link.id);
+        windows.detach(link.id, lease);
         await ended(lease, s.reason);
       });
     } catch {
@@ -283,9 +422,14 @@ export function createWhatsAppController(d: Deps, frames: PairingFrames, connect
   return {
     start,
     stop,
+    windows,
     transport: whatsappTransport((id) => {
       const s = sessions.get(id);
       return s?.partial ? undefined : s;
+    }),
+    personalTransport: personalTransport((id) => {
+      const s = sessions.get(id);
+      return s?.personal && s.verified && s.ready && !s.partial ? s : undefined;
     }),
     async close() {
       closing = true;

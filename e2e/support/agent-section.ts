@@ -7,6 +7,7 @@ import { waitBotReady, waitRun } from "./automations";
 import { cellToken, freshPersonalBot } from "./bot-tools";
 import { postAs } from "./chat";
 import { type FakeCellOptions, FakeCellPlugin, type MentionPayload } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets, unnamedControls } from "./layout";
 import { asSuperuser } from "./superuser";
 
@@ -17,9 +18,16 @@ import { asSuperuser } from "./superuser";
  * only the list's date groups are seeded as the e2e superuser (`last_activity_at`, which no API moves back in time).
  */
 
-/** The member's only personal agent, recreated (no chats from an earlier run), and its first chat (its DM). */
-export async function freshPersonalAgent(user: Actor, userId: string): Promise<{ id: string; dmId: string }> {
-  return freshPersonalBot(user, userId);
+/**
+ * The member's only personal agent, recreated (no chats from an earlier run), and its first chat (its DM). A normal
+ * agent unless `{ interview: "running" }` (see `freshPersonalBot`).
+ */
+export async function freshPersonalAgent(
+  user: Actor,
+  userId: string,
+  opts: { interview?: "running" } = {},
+): Promise<{ id: string; dmId: string }> {
+  return freshPersonalBot(user, userId, opts);
 }
 
 /** What the fake cell answers in an agent chat: the message it got, so a reply proves which message it read. */
@@ -116,25 +124,38 @@ export async function removePersonalAgents(api: APIRequestContext, userId: strin
   }
 }
 
-/** Sam's only personal agent, recreated and named `name` in `color` (the owner's `PATCH /agents/:id`). */
+/**
+ * Sam's only personal agent, recreated and named `name` in `color` (the owner's `PATCH /agents/:id`). A normal agent
+ * unless `{ interview: "running" }` (see `freshPersonalBot`).
+ */
 export async function freshNamedAgent(
   sam: APIRequestContext,
   samId: string,
   name: string,
   color: string,
+  opts: { interview?: "running" } = {},
 ): Promise<AgentRef> {
-  const agent = await freshPersonalBot(SAM, samId);
+  const agent = await freshPersonalBot(SAM, samId, opts);
   await styleAgent(sam, agent.id, name, color);
   return { ...agent, name };
 }
 
-/** Another personal agent of Sam's (under the organization's cap of 3), named and coloured. */
-export async function addAgent(sam: APIRequestContext, name: string, color: string): Promise<AgentRef> {
+/**
+ * Another personal agent of Sam's (under the organization's cap of 3), named and coloured. A normal agent: its
+ * interview is ended right after the create (`endInterview`), unless `{ interview: "running" }`.
+ */
+export async function addAgent(
+  sam: APIRequestContext,
+  name: string,
+  color: string,
+  opts: { interview?: "running" } = {},
+): Promise<AgentRef> {
   const res = await sam.post("/api/v1/agents/personal", {
     data: { name, instructions: "Answer briefly.", modelProvider: "mock", modelId: "mock-1" },
   });
   expect(res.ok(), `create agent ${name}: ${res.status()}`).toBe(true);
   const body = (await res.json()) as { agent: { id: string }; dmId: string };
+  if (opts.interview !== "running") await endInterview(body.agent.id);
   await styleAgent(sam, body.agent.id, name, color);
   return { id: body.agent.id, dmId: body.dmId, name };
 }

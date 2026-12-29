@@ -132,9 +132,6 @@ test("three expired-connection runs pause once, stale repair hides the source an
   try {
     await syntheticProvider({});
     const { id: agentId } = await freshPersonalBot(actor, userId);
-    expect((await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } })).ok()).toBe(
-      true,
-    );
     const issuer = `http://${FAKE_MCP_HOST}/mcp-oauth`;
     const server = await parsed(
       await admin.post("/api/v1/mcp-servers", {

@@ -124,6 +124,7 @@ import { registerMiniAppToolRoutes } from "./mini-apps";
 import { registerMissionTools } from "./mission-tools";
 import { registerNoticeRoutes } from "./notices";
 import { registerOnboardingTurns } from "./onboarding-turns";
+import { registerPersonalWhatsAppRoutes } from "./personal-whatsapp";
 import { registerPluginCellRoutes } from "./plugins";
 import { createCellPresence } from "./presence";
 import { registerPrivateRoutes } from "./private-routes";
@@ -141,6 +142,7 @@ import { registerSkillFindRoutes } from "./skill-find";
 import { registerSkillSuggestionCardRoutes, registerSkillSuggestionCardView } from "./skill-suggestion-card";
 import { registerSkillRoutes } from "./skills";
 import { onProcessEvent } from "./task-process-wakes";
+import { registerWhatsAppCardRoutes, registerWhatsAppCardView } from "./whatsapp-card";
 
 export { type BackgroundSubject, lockBackgroundSubject, revokeBackgroundTasks } from "./background-revoke";
 export { cancelPrivateEvents, deliverPrivateReview } from "./background-turn";
@@ -424,6 +426,8 @@ export function createAgentChannelModule(
   registerConnectCards(core, perms);
   // 07.45 (D-25): the `skill_suggestion` card's per-viewer view (07.45-16).
   registerSkillSuggestionCardView(core);
+  // Phase 34 (D-03, D-05): the owner-only whatsapp card view.
+  registerWhatsAppCardView(core);
   // 07.17.1.1.2-11 (PD-13): a background sandbox command a task waits on wakes it when sandboxd says it ended (inside
   // the event's organization transaction, after the consumer's cursor check; the browser module's pattern).
   opts.events?.onEvent("process", (tx, event) => onProcessEvent(tx, core, event));
@@ -1014,6 +1018,9 @@ export function createAgentChannelModule(
           // The turn-done signal (07.7-06, P-09): the hop a turn answers closes, and the answer returns to the asker as
           // a new turn for the same human (`agent.consult_reply.v1`).
           registerContextReadRoutes(scope, core);
+          // Phase 34 (D-03): the owner's personal agent reads and drafts in their WhatsApp (`ocw_whatsapp_read`,
+          // `ocw_whatsapp_draft`), decided per call as the turn's human, tainting, ids-and-counts audit.
+          registerPersonalWhatsAppRoutes(scope, { core, perms });
           registerTurnSteerRoutes(scope, core);
           registerChainCellRoutes(scope, { core, perms, modelLabel: opts.modelLabel, memory: opts.memory });
           // Watched-record writes (07.6-14, D-04, D-07): compare-and-set on the watched record of the turn's card thread,
@@ -1085,6 +1092,7 @@ export function createAgentChannelModule(
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });
       // 07.45 (D-25, D-26): the asker's decision on a `skill_suggestion` card item (07.45-16).
       registerSkillSuggestionCardRoutes(app, core, { perms });
+      registerWhatsAppCardRoutes(app, core);
       // 07.41 (D-02 station 7, R-03): the asker's taps on their own `connect` card (07.41-05).
       registerConnectUserRoutes(app, core, { perms });
       // 07.27 (D-60, D-21, D-31): a person's `/compact` (07.27-18) and the skills a conversation's `/` menu offers

@@ -383,7 +383,7 @@ describe("tool-call approval wire contracts (tracer)", () => {
     ).toBe(false);
     expect(ApprovalView.parse({ ...view, policy: null }).type).toBe("tool_call");
     expect(KNOWN_APPROVAL_KINDS).toEqual(
-      expect.arrayContaining(["memory.write", "tool.call", "work_zone.start"]),
+      expect.arrayContaining(["memory.write", "tool.call", "work_zone.start", "whatsapp.send"]),
     );
     expect(KNOWN_APPROVAL_KINDS[0]).toBe("memory.write");
   });

@@ -353,8 +353,11 @@ export async function postAnchor(
 
   switch (a.targetKind) {
     case "dm": {
-      // The DM, or this run's own agent chat (open key = the run id, so a retried fire finds it).
-      const conversationId = await privateChatFor(tx, deps, a, { key: run.id, tainted: run.tainted });
+      // The DM, or this run's own agent chat (open key = the run id, so a retried fire finds it). Phase 34 (D-04): a
+      // WhatsApp follow-up checks every few minutes, so its runs share one log chat (open key = the automation) and
+      // only its matching messages get chats of their own (fan-out.ts).
+      const key = a.sourceKind === "personal_whatsapp" ? `followup-log:${a.id}` : run.id;
+      const conversationId = await privateChatFor(tx, deps, a, { key, tainted: run.tainted });
       const posted = await post(conversationId, null);
       return {
         anchorMessageId: posted.messageId,

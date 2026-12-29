@@ -145,6 +145,8 @@ export function registerConversationOpenRoute(scope: App, core: Core, fanOut: Au
                 runAsUserId: automations.runAsUserId,
                 status: automations.status,
                 fanOutEnabled: automations.fanOutEnabled,
+                targetKind: automations.targetKind,
+                sourceKind: automations.sourceKind,
               })
               .from(automationRuns)
               .innerJoin(automations, eq(automations.id, automationRuns.automationId))
@@ -157,6 +159,11 @@ export function registerConversationOpenRoute(scope: App, core: Core, fanOut: Au
             const call = { ...base, target: run.automationId, metadata: callMetadata };
             if (run.status !== "active") return refuse(tx, { ...call, code: "automation_inactive" });
             if (!run.fanOutEnabled) return refuse(tx, { ...call, code: "fan_out_off" });
+            // Phase 34 (D-04): a `dm` target opens chats only for a WhatsApp follow-up (`personal_whatsapp`); every
+            // other target keeps the channel and board rules (the database check says the same).
+            if (run.targetKind === "dm" && run.sourceKind !== "personal_whatsapp") {
+              return refuse(tx, { ...call, code: "fan_out_off" });
+            }
 
             // D-05 (PD-10): a run turn that read outside content still opens, in its own target only; the claim says
             // `outsideContent: true`. Nothing else on the turn is loosened.

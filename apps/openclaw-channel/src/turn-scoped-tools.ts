@@ -100,6 +100,13 @@ export const FILE_SEND_TOOL = "ocw_file_send";
 /** Private Ask about this turns with at least one readable reference. */
 export const CONTEXT_READ_TOOL_NAME = "ocw_context_read";
 /**
+ * Phase 34 (D-03): the personal WhatsApp tools, offered by the API only on the personal agent's owner turns and the
+ * follow-up runs the owner created; never in `GET /cell`. Same values as contracts `BUILTIN_TOOLS.whatsappRead` and
+ * `BUILTIN_TOOLS.whatsappDraft` (parity: plugin-contract.test.ts), declared here without imports for the gate's sets.
+ */
+export const WHATSAPP_READ_TOOL_NAME = "ocw_whatsapp_read";
+export const WHATSAPP_DRAFT_TOOL_NAME = "ocw_whatsapp_draft";
+/**
  * 07.26 (D-06, D-36): `ocw_profile_propose`, offered only on a personal bot's turns run for its owner (it posts the
  * profile card the owner decides); never in `GET /cell`. Same value as contracts `BUILTIN_TOOLS.profilePropose`
  * (parity: plugin-contract.test.ts), declared here without imports for the gate's sets.
@@ -250,6 +257,8 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     WATCH_REPORT_TOOL,
     FILE_SEND_TOOL,
     CONTEXT_READ_TOOL_NAME,
+    WHATSAPP_READ_TOOL_NAME,
+    WHATSAPP_DRAFT_TOOL_NAME,
     ...BOOTSTRAP_TOOL_NAMES,
     DELEGATE_TOOL_NAME,
     ...MINI_APP_TOOL_NAMES,

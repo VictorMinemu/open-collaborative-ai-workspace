@@ -4,6 +4,7 @@ import { type APIRequestContext, expect, type Locator, type Page } from "@playwr
 import { shot } from "../tests/env";
 import { type Actor, apiAs, BASE_URL } from "./actors";
 import type { FakeCellPlugin } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 
 /**
  * Helpers for the bot-tools specs (03.1-13: marketplace.spec.ts, mcp-servers.spec.ts). The fake model / MCP /
@@ -75,8 +76,17 @@ export async function freshTeamBot(admin: APIRequestContext, name: string): Prom
   return ((await res.json()) as { id: string }).id;
 }
 
-/** The actor's only personal bot, recreated, and its private chat. */
-export async function freshPersonalBot(user: Actor, userId: string): Promise<{ id: string; dmId: string }> {
+/**
+ * The actor's only personal bot, recreated, and its private chat. Phase 35 (D-16, D-17): by default its interview is
+ * ended right after the create (`endInterview`, the guarded e2e seed), so the bot is a normal agent: most specs need
+ * one, and while an interview runs the Agent section opens the stage. `{ interview: "running" }` keeps the interview the
+ * create started (the interview specs, through `freshInterviewAgent`).
+ */
+export async function freshPersonalBot(
+  user: Actor,
+  userId: string,
+  opts: { interview?: "running" } = {},
+): Promise<{ id: string; dmId: string }> {
   const api = await apiAs(user);
   const listed = (await (await api.get("/api/v1/agents")).json()) as {
     agents: Array<{ id: string; scope: string; ownerUserId: string | null }>;
@@ -90,6 +100,7 @@ export async function freshPersonalBot(user: Actor, userId: string): Promise<{ i
   expect(res.ok(), "create personal bot").toBe(true);
   const body = (await res.json()) as { agent: { id: string }; dmId: string };
   await api.dispose();
+  if (opts.interview !== "running") await endInterview(body.agent.id);
   return { id: body.agent.id, dmId: body.dmId };
 }
 
