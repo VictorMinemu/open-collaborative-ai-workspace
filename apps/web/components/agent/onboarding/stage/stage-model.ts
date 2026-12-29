@@ -215,6 +215,32 @@ export function leadSize(body: string): LeadSize {
   return Array.from(visibleText(body)).length <= DISPLAY_MAX_CHARS ? "display" : "body";
 }
 
+/** The marks a question may open or close with, ignored at its edges (UI-SPEC 35, revised: `¿ ¡ ? ! . :`). */
+const EDGE_MARKS = /^[\s¿¡?!.:]+|[\s¿¡?!.:]+$/g;
+
+/** A lead or a card title as `repeatsLead` compares them: plain words only, one case, no edge marks. */
+function questionKey(text: string): string {
+  const plain = visibleText(
+    text
+      .normalize("NFKC")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d{1,9}[.)]\s+)/gm, "")
+      .replace(/\|/g, " "),
+  );
+  return plain.toLowerCase().replace(EDGE_MARKS, "");
+}
+
+/**
+ * Whether a card's visible title asks what the lead already asks (35-18, UI-SPEC § 1.4 revised): both sides with
+ * Markdown removed (as `leadSize` and the screen-reader text read it), NFKC, whitespace collapsed, trimmed, lower-cased
+ * and the edge marks `¿ ¡ ? ! . :` dropped. Plain strings only, never HTML (T-35-18-03); empty text never matches, so
+ * only an exact repeat hides a title (T-35-18-02).
+ */
+export function repeatsLead(leadBody: string, title: string): boolean {
+  const lead = questionKey(leadBody);
+  return lead !== "" && lead === questionKey(title);
+}
+
 export type StageGuard = { kind: "stay" } | { kind: "replace"; href: string };
 
 /**

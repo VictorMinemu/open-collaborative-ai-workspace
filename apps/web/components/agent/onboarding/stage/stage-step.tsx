@@ -8,7 +8,7 @@ import { Markdown } from "@/components/markdown/markdown";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { leadSize, type StageView } from "./stage-model";
+import { leadSize, repeatsLead, type StageView } from "./stage-model";
 
 /**
  * Phase 35 (D-03, UI-SPEC § 1.4, § 2.2): one interview step on the stage, in this order: at most two earlier agent
@@ -39,6 +39,16 @@ const STEP_IN = "motion-safe:animate-[ocw-stage-in_500ms_ease-out_both]";
 const LINE_IN = "motion-safe:animate-[ocw-fog-in_200ms_ease-out_both]";
 const STAGGER_MS = 100;
 const STAGGER_CAP_MS = 300;
+/**
+ * A card that repeats the lead (35-18): its own title becomes visually hidden, so the question shows once on the stage
+ * while the card keeps its accessible name (`aria-labelledby` on that title). `AgentCardView` itself is unchanged.
+ */
+const HIDE_REPEATED_TITLE = "[&_[data-testid=agent-card-title]]:sr-only";
+
+/** The title a card shows: a question card's question, else its title (as `AgentCardView` renders `agent-card-title`). */
+function visibleTitle(card: NonNullable<Message["card"]>): string {
+  return (card.kind === "question" ? card.question?.question : null) ?? card.title;
+}
 
 /** Fills `{agent}`, `{n}` and `{text}` in one pass; a value is plain text and is never re-read as a placeholder. */
 function fill(template: string, vars: Readonly<Record<string, string | number>>): string {
@@ -212,18 +222,21 @@ export function StageStep({
       ) : null}
       {view.cards.length > 0 ? (
         <div className="mt-6 flex flex-col gap-4">
-          {view.cards.map((m) =>
-            m.card ? (
+          {view.cards.map((m) => {
+            if (!m.card) return null;
+            const repeats = lead !== null && repeatsLead(lead.body, visibleTitle(m.card));
+            return (
               <div
                 key={m.id}
                 data-testid="stage-card"
-                className={cn("w-full min-w-0", STEP_IN)}
+                data-repeats-lead={repeats ? "" : undefined}
+                className={cn("w-full min-w-0", STEP_IN, repeats && HIDE_REPEATED_TITLE)}
                 style={{ animationDelay: `${delays.get(m.id) ?? 0}ms` }}
               >
                 <AgentCardView card={m.card} {...cardProps(m)} />
               </div>
-            ) : null,
-          )}
+            );
+          })}
         </div>
       ) : null}
       {running ? (

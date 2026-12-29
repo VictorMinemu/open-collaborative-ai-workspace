@@ -6,6 +6,7 @@ import {
   COMPLETION,
   leadSize,
   monotonic,
+  repeatsLead,
   type StageMessage,
   stageGuard,
   stageProgress,
@@ -435,5 +436,24 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
     const all = [...Object.values(STAGE_COPY.es), ...Object.values(STAGE_COPY.en)].join("\n");
     expect(all).not.toMatch(/está listo\. Empezamos en el chat/);
     expect(all).not.toMatch(/is ready\. Let's start in the chat/);
+  });
+});
+
+describe("repeatsLead (35-18: a question shows once)", () => {
+  it("matches the lead and a card title after normalization", () => {
+    expect(repeatsLead("**¿Qué herramientas usas cada día?**", "Qué herramientas usas cada día")).toBe(true);
+    expect(repeatsLead("¿Qué herramientas usas cada día?", "qué   HERRAMIENTAS usas\ncada día.")).toBe(true);
+    expect(repeatsLead("¡Cuéntame tu rutina!", "Cuéntame tu rutina:")).toBe(true);
+    expect(repeatsLead("Which [tool](https://example.com) do you use?", "Which tool do you use")).toBe(true);
+    // NFKC: a full-width or compatibility form is the same text.
+    expect(repeatsLead("Ｗhich tool?", "Which tool")).toBe(true);
+  });
+
+  it("keeps a different question, and never matches empty text", () => {
+    expect(repeatsLead("¿Qué herramientas usas?", "¿Con quién trabajas?")).toBe(false);
+    expect(repeatsLead("Which tool do you use?", "Which tools do you use?")).toBe(false);
+    expect(repeatsLead("", "Which tool?")).toBe(false);
+    expect(repeatsLead("Which tool?", "")).toBe(false);
+    expect(repeatsLead("¿?", "!")).toBe(false);
   });
 });

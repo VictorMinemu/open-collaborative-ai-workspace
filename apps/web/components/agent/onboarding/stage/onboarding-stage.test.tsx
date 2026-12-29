@@ -959,3 +959,51 @@ describe("OnboardingStage, one top bar across loading, live and error (35-18 tas
     for (const props of h.composer) expect(props.autoFocus).toBeFalsy();
   });
 });
+
+describe("OnboardingStage, a question that repeats the lead shows once (35-18 task 3)", () => {
+  const questionCard = (question: string) =>
+    msg({
+      body: question,
+      author: { kind: "agent", id: BOT, displayName: "Nova", avatarUrl: null },
+      card: {
+        kind: "question",
+        title: "Question",
+        platformOwned: true,
+        actions: [],
+        question: { questionId: "q1", question, options: [], askedUserId: ME, canAnswer: true },
+      } as unknown as Message["card"],
+    });
+  // As the markup escapes it: `[&_[data-testid=agent-card-title]]:sr-only`.
+  const HIDE = "[&amp;_[data-testid=agent-card-title]]:sr-only";
+
+  it("the lead keeps the question; the card's title is visually hidden, still its name", () => {
+    const lead = msg({ body: "**¿Qué herramientas usas cada día?**" });
+    const card = questionCard("Qué herramientas usas cada día");
+    h.messages.data = { messages: [lead, card], lastSeq: 2 };
+    const html = render();
+    expect(html).toContain("**¿Qué herramientas usas cada día?**");
+    const wrapper = tagOf(html, "stage-card");
+    expect(wrapper).toContain("data-repeats-lead");
+    expect(wrapper).toContain(HIDE);
+    // The card itself is the chat's own, unchanged (its title, and so its accessible name, stays in the DOM).
+    expect(h.cards.at(-1)?.card).toBe(card.card);
+  });
+
+  it("a card whose title differs keeps it visible", () => {
+    h.messages.data = {
+      messages: [msg({ body: "¿Qué herramientas usas?" }), questionCard("¿Con quién trabajas?")],
+      lastSeq: 2,
+    };
+    const wrapper = tagOf(render(), "stage-card");
+    expect(wrapper).not.toContain("data-repeats-lead");
+    expect(wrapper).not.toContain(HIDE);
+  });
+
+  it("a non-question card is compared by its title", () => {
+    h.messages.data = {
+      messages: [msg({ body: "Connect Holded." }), cardMsg("connect", "Connect Holded")],
+      lastSeq: 2,
+    };
+    expect(tagOf(render(), "stage-card")).toContain("data-repeats-lead");
+  });
+});
