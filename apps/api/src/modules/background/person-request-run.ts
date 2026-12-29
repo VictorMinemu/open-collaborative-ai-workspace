@@ -472,7 +472,7 @@ export async function requestStep(
 }
 
 /** The half of the port that follows a run turn. The tool's half is `person-request-tool.ts`. */
-export function requestRuns(deps: RunDeps): Omit<PersonRequestPort, "call"> {
+export function requestRuns(deps: RunDeps): Omit<PersonRequestPort, "call" | "waits"> {
   const { core } = deps;
   return {
     async block(tx, p): Promise<TurnPersonRequest | null> {

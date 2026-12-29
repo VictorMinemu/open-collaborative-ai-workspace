@@ -5435,6 +5435,8 @@ export const messageCards = appSchema.table(
         "skill_suggestion",
         // ADR-0151: a colleague's request.
         "person_request",
+        // ADR-0151: the receipt of a trust level set by chat.
+        "person_trust",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5482,7 +5484,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request','person_trust')`,
     ),
     check(
       "message_cards_status_check",

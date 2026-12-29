@@ -2,13 +2,14 @@ import {
   effectiveTrust,
   Id,
   type PersonMessagesPolicy,
+  type PersonTrustCardView,
   PersonTrustEntry,
   type PersonTrustLevel,
   PersonTrustList,
   PersonTrustUpdate,
 } from "@ocw/contracts";
 import { orgMembers, personTrust, type Tx, tenantOf } from "@ocw/db";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { conflict, notFound } from "../../lib/errors";
@@ -60,7 +61,14 @@ export async function setTrust(
   if (!userId || !person || person.id === userId) throw notFound("Person not found", "person_not_found");
   if (p.level === "always" && (await maximumTrust(tx)) !== "always")
     throw conflict("Your organization does not allow agents to do this without asking.", "org_limit");
-  const values = { level: p.level, setVia: p.via, updatedAt: new Date().toISOString() };
+  // Any change ends the Undo of an earlier receipt.
+  const values = {
+    level: p.level,
+    setVia: p.via,
+    previous: null,
+    receiptMessageId: null,
+    updatedAt: new Date().toISOString(),
+  };
   const [row] = await tx
     .insert(personTrust)
     .values({ organizationId, ownerId: userId, personId: person.id, ...values })
@@ -85,8 +93,35 @@ export async function setTrust(
   });
 }
 
+/** Which message tells the owner what their words changed, and the level its Undo brings back. */
+export async function keepReceipt(
+  tx: Tx,
+  p: { personId: string; messageId: string; previous: PersonTrustLevel },
+): Promise<void> {
+  await tx
+    .update(personTrust)
+    .set({ receiptMessageId: p.messageId, previous: p.previous })
+    .where(and(eq(personTrust.ownerId, tenantOf(tx).userId ?? ""), eq(personTrust.personId, p.personId)));
+}
+
+/** The receipts among these messages whose change still stands (owner-only rows: nobody else gets a view). */
+async function receiptViews(tx: Tx, messageIds: string[], viewerId: string) {
+  const rows = await tx
+    .select()
+    .from(personTrust)
+    .where(and(eq(personTrust.ownerId, viewerId), inArray(personTrust.receiptMessageId, messageIds)));
+  return new Map<string, PersonTrustCardView>(
+    rows.flatMap((r) =>
+      r.receiptMessageId ? [[r.receiptMessageId, { personId: r.personId, undo: r.previous }]] : [],
+    ),
+  );
+}
+
 export function registerPersonTrust(app: App, deps: BackgroundDeps): void {
   const { core, perms } = deps;
+  core.chatAgent.registerCardView("person_trust", {
+    viewsOf: (tx, messageIds, viewerId) => receiptViews(tx, messageIds, viewerId),
+  });
   const user = { config: { authz: "user" as const }, preHandler: [core.identity.requireUser] };
   const tags = ["background"];
   app.get(

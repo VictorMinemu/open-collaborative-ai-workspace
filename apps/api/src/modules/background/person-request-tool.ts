@@ -1,39 +1,37 @@
 import { createHash } from "node:crypto";
 import {
-  type Addressee,
-  choosesLevel,
   effectiveTrust,
   hasChatSecret,
-  isTheirAnswer,
-  namesPerson,
+  inSpanish,
+  namedIn,
   ownWords,
-  PERSON_REQUEST_FINAL,
+  PERSON_REQUEST_LIMITS,
   type PersonRequestPhase,
+  type PersonTrustLevel,
   resolveDraftRecipient,
-  saysForWhom,
-  saysNo,
   type TeammateListItem,
   type TeammateToolInput,
   type TeammateToolResult,
-  tellsToAnswer,
-  tellsToDo,
-  theirMessage,
-  trustStatement,
 } from "@ocw/contracts";
-import {
-  agentChats,
-  type agentTurns,
-  coordinationCases,
-  messages,
-  orgMembers,
-  personRequests,
-  type Tx,
-  tenantOf,
-} from "@ocw/db";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { type agentTurns, coordinationCases, orgMembers, personRequests, type Tx, tenantOf } from "@ocw/db";
+import { desc, eq, or } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
 import { orgResource } from "../organization";
-import type { RunDeps } from "./person-request-run";
+import { plainLine, type RunDeps } from "./person-request-run";
+import {
+  chatPerson,
+  colleaguesOf,
+  givesTrust,
+  isAbout,
+  isMixed,
+  isPersonTurn,
+  isPlain,
+  isTheOneMeant,
+  type Person,
+  type Said,
+  whatTheySaid,
+  wordsToSend,
+} from "./person-request-said";
 import {
   agentAnswer,
   answerWith,
@@ -45,17 +43,15 @@ import {
   sendRequest,
   startWork,
 } from "./person-requests";
-import { maximumTrust, setTrust, storedTrust } from "./person-trust";
+import { keepReceipt, maximumTrust, setTrust, storedTrust } from "./person-trust";
 
 /**
- * ADR-0151: `ocw_teammate`, decided per action from the stored turn. The model proposes; what counts as the person's
- * word is `own`, the message they typed in this very turn, never what the model says they said. Results are
- * server-written and never tell the sender how the other person set their trust.
+ * ADR-0151: `ocw_teammate`, decided per action from the stored turn. The model judges what the person meant;
+ * `person-request-said.ts` proves that it was them, whom it was about and what may leave. Results are server-written and
+ * never tell the sender how the other person set their trust.
  */
 
 type Turn = typeof agentTurns.$inferSelect;
-type Request = typeof personRequests.$inferSelect;
-type Person = { userId: string; displayName: string };
 type Code = NonNullable<TeammateToolResult["code"]>;
 
 const refused = (code: Code | null, text: string, extra: Partial<TeammateToolResult> = {}) =>
@@ -73,35 +69,33 @@ function sendKey(eventId: string, recipientId: string, text: string): string {
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
 }
 
-const people = (tx: Tx): Promise<Person[]> =>
-  tx
-    .select({ userId: orgMembers.userId, displayName: orgMembers.displayName })
-    .from(orgMembers)
-    .where(isNull(orgMembers.deactivatedAt));
-
-/** Everybody else's names: a first name two people share says neither of them. */
-const othersThan = async (tx: Tx, person: Person) =>
-  (await people(tx)).filter((p) => p.userId !== person.userId).map((p) => p.displayName);
-
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const words = (s: string) => fold(s).match(/[\p{L}\p{N}]+/gu) ?? [];
 
 /** One live colleague by name, or why not. Names are resolved here; the model never handles a person's id. */
 async function whois(tx: Tx, name: string): Promise<Person | TeammateToolResult> {
   const { userId } = tenantOf(tx);
-  const all = await people(tx);
-  const others = all.filter((p) => p.userId !== userId);
+  const others = await colleaguesOf(tx);
   const id = resolveDraftRecipient(name, others);
-  const hit = others.find((p) => p.userId === id);
+  const [near, ...more] = namedIn(name, others);
+  // "Guille" is Guillermo; "Rosa Mora" is not Rosa Gil.
+  const fits = (p: Person) =>
+    words(name).every((w) => words(p.displayName).some((full) => full.startsWith(w)));
+  const hit = others.find((p) => p.userId === id) ?? (near && !more.length && fits(near) ? near : undefined);
   if (hit) return hit;
-  if (resolveDraftRecipient(name, all) === userId)
+  const [self] = await tx
+    .select({ displayName: orgMembers.displayName, userId: orgMembers.userId })
+    .from(orgMembers)
+    .where(eq(orgMembers.userId, userId ?? ""));
+  if (self && namedIn(name, [self]).size)
     return refused("self", "That is the person you are working for. Nothing was sent.");
   const first = fold(name).split(/\s+/u)[0] ?? "";
-  const near = others
+  const similar = others
     .filter((p) => first.length > 1 && fold(p.displayName).includes(first))
     .map((p) => p.displayName.slice(0, 200))
     .sort();
-  const candidates = near.slice(0, 10);
-  return near.length > 1
+  const candidates = similar.slice(0, 10);
+  return similar.length > 1
     ? refused("ambiguous_person", "Several people match. Ask which one, by full name.", { candidates })
     : refused("unknown_person", "Nobody in the organization has that exact name. Ask who it is.", {
         candidates,
@@ -109,115 +103,7 @@ async function whois(tx: Tx, name: string): Promise<Person | TeammateToolResult>
 }
 const isResult = (x: Person | TeammateToolResult): x is TeammateToolResult => "status" in x;
 
-/** Whether this is the person's standing chat about that colleague. */
-async function isTheirChat(tx: Tx, turn: Turn, person: Person): Promise<boolean> {
-  const [chat] = await tx
-    .select({ id: agentChats.conversationId })
-    .from(agentChats)
-    .where(
-      and(
-        eq(agentChats.conversationId, turn.conversationId),
-        eq(agentChats.ownerUserId, turn.userId),
-        eq(agentChats.originKind, "person"),
-        eq(agentChats.originRef, person.userId),
-      ),
-    );
-  return !!chat;
-}
-
-/**
- * Whether the person's own message is about this colleague: it names them, or it was written in the standing chat about
- * them. Nothing else says who they mean, so a colleague's text can never point their words at somebody else.
- */
-const isAbout = async (tx: Tx, turn: Turn, own: string | null, person: Person): Promise<boolean> =>
-  !!own &&
-  (namesPerson(ownWords(own), person.displayName, await othersThan(tx, person)) ||
-    (await isTheirChat(tx, turn, person)));
-
-/** Whom the person's words are for. */
-const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee> => ({
-  name: person.displayName,
-  here: await isTheirChat(tx, turn, person),
-  others: await othersThan(tx, person),
-});
-
-/**
- * Whether the person's message can only be about this request. Its card was in front of them before they wrote, and since
- * then that colleague sent nothing else, answered nothing and took nothing back. `addressed`: the message says whom it
- * is for, by name ("tell Nacho yes"). A bare "yes, do it" or "tell them yes" answers whatever was said last, so then nobody else, the agent
- * included, may have written in that chat after the card. The colleague chooses what arrives and when, and the model
- * picks the id and what it asks: neither may decide what a "yes" was about.
- */
-async function isTheOneMeant(tx: Tx, turn: Turn, row: Request, addressed: boolean): Promise<boolean> {
-  const at = async (id: string) =>
-    (
-      await tx
-        .select({ conversationId: messages.conversationId, seq: messages.seq })
-        .from(messages)
-        .where(eq(messages.id, id))
-    )[0];
-  const card = row.cardMessageId ? await at(row.cardMessageId) : undefined;
-  const own = await at(turn.messageId);
-  if (!row.cardMessageId || !card || !own) return false;
-  const same = card.conversationId === own.conversationId;
-  // Within one chat the order is `seq`; a time is when a transaction began.
-  if (same ? card.seq >= own.seq : !addressed) return false;
-  if (!addressed) {
-    const [between] = await tx
-      .select({ id: messages.id })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, card.conversationId),
-          gt(messages.seq, card.seq),
-          lt(messages.seq, own.seq),
-          or(isNull(messages.authorId), ne(messages.authorId, turn.userId)),
-        ),
-      )
-      .limit(1);
-    if (between) return false;
-  }
-  const R = personRequests;
-  const posted = (id: string | typeof R.cardMessageId) =>
-    sql`(select w.created_at from app.messages w where w.id = ${id})`;
-  const [late] = same
-    ? []
-    : await tx
-        .select({ id: messages.id })
-        .from(messages)
-        .where(
-          and(eq(messages.id, row.cardMessageId), sql`${messages.createdAt} >= ${posted(turn.messageId)}`),
-        );
-  if (late) return false;
-  const [rival] = await tx
-    .select({ id: R.id })
-    .from(R)
-    .where(
-      or(
-        and(
-          eq(R.recipientId, row.recipientId),
-          eq(R.senderId, row.senderId),
-          ne(R.id, row.id),
-          isNotNull(R.cardMessageId),
-          or(
-            notInArray(R.phase, [...PERSON_REQUEST_FINAL]),
-            and(eq(R.phase, "noted"), sql`${posted(R.cardMessageId)} >= ${posted(row.cardMessageId)}`),
-            and(eq(R.phase, "withdrawn"), sql`${R.updatedAt} >= ${posted(row.cardMessageId)}`),
-            and(ne(R.phase, "noted"), sql`${R.updatedAt} >= ${posted(turn.messageId)}`),
-          ),
-        ),
-        // What they answered the person since.
-        and(
-          eq(R.recipientId, row.senderId),
-          eq(R.senderId, row.recipientId),
-          inArray(R.phase, ["answered", "declined"]),
-          sql`${R.updatedAt} >= ${posted(row.cardMessageId)}`,
-        ),
-      ),
-    )
-    .limit(1);
-  return !rival;
-}
+const short = (person: Person) => person.displayName.slice(0, 120);
 
 const listState = (phase: PersonRequestPhase): TeammateListItem["state"] =>
   isFinal(phase) ? (phase as "answered" | "declined" | "withdrawn" | "noted") : "open";
@@ -229,7 +115,6 @@ export function teammateTool(deps: RunDeps) {
     tx: Tx,
     turn: Turn,
     call: Extract<TeammateToolInput, { action: "send" }>,
-    own: string | null,
   ): Promise<TeammateToolResult> {
     for (const action of ["member.read", "channel.post"] as const) {
       const may = await perms.decide(tx, { kind: "user", userId: turn.userId }, action, orgResource());
@@ -237,30 +122,25 @@ export function teammateTool(deps: RunDeps) {
     }
     const person = await whois(tx, call.person);
     if (isResult(person)) return person;
-    // After outside content, the person's own words choose who hears from them and are what goes out: a text in this chat
-    // can neither pick the reader nor put its own words, or something the agent knows, in the message.
-    let { kind, message } = call;
-    if (turn.tainted) {
-      if (!own || !(await isAbout(tx, turn, own, person)))
+    // In a chat with nothing from outside the agent writes it. Otherwise a text there could pick the reader or put its own
+    // words, or something the agent knows, in the message: what goes out is the person's, to whom they named.
+    let { message } = call;
+    if (await isMixed(tx, turn)) {
+      const said = isPersonTurn(turn) ? await whatTheySaid(tx, turn) : null;
+      const own = said && wordsToSend(said, person.userId, message);
+      if (!own || own.length > PERSON_REQUEST_LIMITS.messageChars)
         return refused(
-          "say_who",
-          `Ask the person to say it in the chat, naming ${person.displayName.slice(0, 120)}. Nothing was sent.`,
+          said && isAbout(said, person.userId) ? "say_it" : "say_who",
+          `Nothing was sent. This chat holds other people's words. Call again with the exact words the person typed for ${short(person)}, or show them the text on its own line after "Para ${short(person)}:" and ask if you send it. Their yes is enough.`,
         );
-      const words = theirMessage(own, await addressee(tx, turn, person));
-      if (!words)
-        return refused(
-          "say_it",
-          "Nothing was sent. This chat holds other people's words, so only one plain sentence of the person goes out by itself. Offer your text as a draft message they can send themselves.",
-        );
-      kind = words.kind ?? kind;
-      message = words.text;
+      message = own;
     }
     if (hasChatSecret(message))
       return refused("secret", "The text looks like it holds a password or key. Remove it and try again.");
     const out = await sendRequest(tx, core, {
       requestId: sendKey(turn.eventId, person.userId, message),
       recipientId: person.userId,
-      kind,
+      kind: call.kind,
       text: message,
       from: { agentId: turn.agentId, conversationId: turn.conversationId, eventId: turn.eventId },
     });
@@ -269,11 +149,11 @@ export function teammateTool(deps: RunDeps) {
     if (out === "no_agent")
       return refused(
         "no_agent",
-        `${person.displayName.slice(0, 120)} has no agent yet. Offer a draft message the person can send themselves.`,
+        `${short(person)} has no agent yet. Offer a draft message the person can send themselves.`,
       );
     if (out === "limit")
       return refused("limit", "Too many messages to that person or today. Nothing was sent.");
-    const name = person.displayName.slice(0, 120);
+    const name = short(person);
     return {
       status: "sent",
       requestId: out.id,
@@ -326,7 +206,6 @@ export function teammateTool(deps: RunDeps) {
     tx: Tx,
     turn: Turn,
     call: Extract<TeammateToolInput, { action: "reply" }>,
-    own: string | null,
   ): Promise<TeammateToolResult> {
     const inRun = turn.originKind === "person_request";
     const row = await lockRequest(tx, core, call.requestId);
@@ -355,62 +234,60 @@ export function teammateTool(deps: RunDeps) {
     }
     if (row.phase === "working")
       return refused("closed", "You are already working on that request in its own chat.");
-    if (!own) return needsWord("Only the person can decide this, in their own message or on the card.");
+    const said = await whatTheySaid(tx, turn);
+    if (!said) return needsWord("Only the person can decide this, in their own message or on the card.");
     if (call.outcome === "needs_owner")
       return needsWord("It is already waiting for them. Ask what to answer.");
-    // Which request they mean is theirs to say too, and so is a no.
-    const [sender] = await tx
-      .select({ userId: orgMembers.userId, displayName: orgMembers.displayName })
-      .from(orgMembers)
-      .where(eq(orgMembers.userId, row.senderId));
-    if (!sender || !(await isAbout(tx, turn, own, sender)))
-      return needsWord("Ask the person whose request they mean, by name, or point to the card.");
-    const to = await addressee(tx, turn, sender);
-    const meant = await isTheOneMeant(tx, turn, row, saysForWhom(own, to.name, to.others));
-    if (!meant && call.outcome !== "answer")
+    const sender = said.colleagues.find((p) => p.userId === row.senderId);
+    if (!sender) return needsWord("Point to the card.");
+    if (call.outcome === "answer") return answer(tx, row, said, sender, call.message ?? "");
+    if (!isAbout(said, sender.userId) || !(await isTheOneMeant(tx, said, row)))
       return needsWord(
-        "Their words may be about something else that colleague sent, or this request is newer than them. Point to its card.",
+        `Their words may be about something else. Ask in one line whether they mean what ${short(sender)} asked, or point to the card.`,
       );
     if (call.outcome === "decline") {
-      if (!saysNo(own, sender.displayName))
-        return needsWord("The person has not said no in this message. Ask them, or point to the card.");
       await declineWith(tx, core, row, null);
       return { status: "declined", requestId: row.id, text: "They were told no." };
     }
-    // Words that are not an order ("on Thursday at 9:30") may still be the answer: then it waits on the card for Send.
-    if (
-      call.outcome === "do"
-        ? !tellsToDo(own, sender.displayName)
-        : !tellsToAnswer(own, to) && /[?¿]/u.test(ownWords(own))
-    )
+    if (!isPlain(said))
       return needsWord(
-        "The person has not said to go ahead in this message. Ask them, or point to the card.",
+        `Their message has a no, a condition or a question. If they want what ${short(sender)} asked done, ask once in one line, or point to the card.`,
       );
-    if (call.outcome === "do") {
-      try {
-        await startWork(tx, core, row, "chat");
-      } catch (err) {
-        if (!(err instanceof HttpError)) throw err;
-        return refused(err.code === "org_limit" ? "org_limit" : "closed", err.message);
-      }
-      return {
-        status: "started",
-        requestId: row.id,
-        text: "The work started in the chat about that person.",
-      };
+    try {
+      await startWork(tx, core, row, "chat");
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      return refused(err.code === "org_limit" ? "org_limit" : "closed", err.message);
     }
-    const answer = (call.message ?? "").trim();
-    if (hasChatSecret(answer))
+    return { status: "started", requestId: row.id, text: "The work started in the chat about that person." };
+  }
+
+  /** The person's answer: it leaves when it is their words or a draft they accepted, else it waits on the card. */
+  async function answer(
+    tx: Tx,
+    row: typeof personRequests.$inferSelect,
+    said: Said,
+    sender: Person,
+    text: string,
+  ): Promise<TeammateToolResult> {
+    if (hasChatSecret(text))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    if (!meant || !isTheirAnswer(answer, own, to)) {
-      await holdForReview(tx, core, row, answer, "confirm");
+    const own = wordsToSend(said, sender.userId, text);
+    if (!own) {
+      if (said.here !== sender.userId && !isAbout(said, sender.userId))
+        return needsWord("Ask the person whose request they mean, by name, or point to the card.");
+      if (/[?¿]/u.test(ownWords(said.said)))
+        return needsWord("The person asked something and gave no answer. Ask them, or point to the card.");
+    }
+    if (!own || !(await isTheOneMeant(tx, said, row))) {
+      await holdForReview(tx, core, row, own ?? text.trim(), "confirm");
       return {
         status: "returned",
         requestId: row.id,
         text: "The answer is on the card. It leaves when the person taps Send.",
       };
     }
-    await answerWith(tx, core, row, answer, "agent");
+    await answerWith(tx, core, row, own, "agent");
     return { status: "answered", requestId: row.id, text: "The answer was sent." };
   }
 
@@ -418,30 +295,28 @@ export function teammateTool(deps: RunDeps) {
     tx: Tx,
     turn: Turn,
     call: Extract<TeammateToolInput, { action: "trust" }>,
-    own: string | null,
   ): Promise<TeammateToolResult> {
     const person = await whois(tx, call.person);
     if (isResult(person)) return person;
-    const name = person.displayName.slice(0, 120);
+    const name = short(person);
     const maximum = await maximumTrust(tx);
     if (maximum === "off") return refused("org_off", "The organization turned these messages off.");
     if (call.level === "always" && maximum !== "always")
       return refused("org_limit", "The organization does not allow working without asking.");
-    const before = effectiveTrust(await storedTrust(tx, person.userId), "always");
-    // Working without asking needs the person's own plain statement about this person. Any other change needs a message
-    // about them that chooses that level, except that taking trust away in a chat nobody else wrote in is
-    // immediate, whatever the words.
-    const narrows = call.level === "notify" || before === "always";
-    const said =
-      call.level === "always"
-        ? !!own && trustStatement(own, person.displayName, await othersThan(tx, person))
-        : !!own &&
-          ((narrows && !turn.tainted) ||
-            (choosesLevel(own, call.level, narrows) && (await isAbout(tx, turn, own, person))));
-    if (!said)
+    const stored = await storedTrust(tx, person.userId);
+    const before = effectiveTrust(stored, "always");
+    const said = isPersonTurn(turn) ? await whatTheySaid(tx, turn) : null;
+    let given: boolean;
+    if (call.level === "always") given = !!said && (await givesTrust(tx, said, person.userId));
+    else if (call.level === "notify" || before === "always") {
+      // Taking trust away is immediate. Only in a colleague's own chat it has to be about them.
+      const here = await chatPerson(tx, turn);
+      given = isPersonTurn(turn) && (!here || (!!said && isAbout(said, person.userId)));
+    } else given = !!said && isAbout(said, person.userId);
+    if (!given)
       return needsWord(
         call.level === "always"
-          ? `Ask the person to say it plainly, for example "whatever ${name} asks me, go ahead", or to choose it in Settings or on the card.`
+          ? `Ask once, in one line: "¿Hago siempre lo que me pida ${name}, sin preguntarte?" (or the same in English). Their yes is enough. They can also use Settings.`
           : `Ask the person to say it, naming ${name}.`,
       );
     await setTrust(tx, core, {
@@ -450,6 +325,7 @@ export function teammateTool(deps: RunDeps) {
       via: "chat",
       agentId: turn.agentId,
     });
+    if (before !== call.level) await receipt(tx, turn, person, call.level, stored, said?.said ?? "");
     return {
       status: "trust_saved",
       text:
@@ -461,18 +337,52 @@ export function teammateTool(deps: RunDeps) {
     };
   }
 
-  return async (
+  /** One line in the chat with Undo, so a level the agent understood wrong is one tap away from what it was. */
+  async function receipt(
     tx: Tx,
-    p: { turn: Turn; call: TeammateToolInput; own: string | null },
-  ): Promise<TeammateToolResult> => {
-    const { turn, call, own } = p;
-    if (call.action === "reply") return reply(tx, turn, call, own);
+    turn: Turn,
+    person: Person,
+    level: PersonTrustLevel,
+    previous: PersonTrustLevel | null,
+    said: string,
+  ): Promise<void> {
+    const name = plainLine(person.displayName, 80);
+    const title = {
+      always: [`Haré lo que pida ${name} sin preguntarte`, `I'll do what ${name} asks without asking you`],
+      ask: [
+        `Te preguntaré antes de hacer lo que pida ${name}`,
+        `I'll ask you before doing what ${name} asks`,
+      ],
+      notify: [`Solo te avisaré de lo que pida ${name}`, `I'll only tell you what ${name} asks`],
+    }[level][inSpanish(said) ? 0 : 1] as string;
+    const posted = await core.chatAgent.postAgentMessageIn(tx, {
+      agentId: turn.agentId,
+      conversationId: turn.conversationId,
+      threadRootId: null,
+      body: title,
+      idempotencyKey: `person-trust:${turn.eventId}:${person.userId}:${level}`,
+      onBehalfOfUserId: turn.userId,
+      researchReport: true,
+      silent: true,
+      cardPlatformOwned: true,
+      card: { kind: "person_trust", title, summary: title, status: "succeeded", fields: [], actions: [] },
+    });
+    await keepReceipt(tx, {
+      personId: person.userId,
+      messageId: posted.messageId,
+      previous: previous ?? "ask",
+    });
+  }
+
+  return async (tx: Tx, p: { turn: Turn; call: TeammateToolInput }): Promise<TeammateToolResult> => {
+    const { turn, call } = p;
+    if (call.action === "reply") return reply(tx, turn, call);
     // Depth one (ADR-0027 stays the only way agents reach agents): a request can never cause another one.
     if (turn.originKind === "person_request")
       return refused(null, "While handling a teammate's request you can only answer that request.");
-    if (call.action === "send") return send(tx, turn, call, own);
+    if (call.action === "send") return send(tx, turn, call);
     if (call.action === "list") return list(tx);
-    return trust(tx, turn, call, own);
+    return trust(tx, turn, call);
   };
 }
 

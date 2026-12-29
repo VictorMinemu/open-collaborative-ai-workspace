@@ -448,6 +448,8 @@ export const CARD_VIEW_FIELDS = {
   skill_suggestion: "skillSuggestion",
   // ADR-0151: a colleague's request, viewed only by the person it was sent to.
   person_request: "personRequest",
+  // ADR-0151: the receipt of a trust level set by chat, viewed only by the person who set it.
+  person_trust: "personTrust",
 } as const;
 export type CardViewKind = keyof typeof CARD_VIEW_FIELDS;
 export type CardViewField = (typeof CARD_VIEW_FIELDS)[CardViewKind];

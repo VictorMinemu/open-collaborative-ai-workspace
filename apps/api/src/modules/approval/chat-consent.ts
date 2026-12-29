@@ -29,7 +29,7 @@ import {
   toolCallApprovals,
   transferOrigins,
 } from "@ocw/db";
-import { and, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { getDomain, getDomainWithoutSuffix } from "tldts";
 import type { App } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -40,6 +40,7 @@ import {
   type TargetEvidence,
   type TargetLevel,
   targetsVerified,
+  visibleText,
 } from "./consent-targets";
 
 /**
@@ -251,7 +252,15 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
     .where(eq(approvalRequests.consentMessageId, messageId));
   if ((spent?.n ?? 0) >= CHAT_CONSENT_MAX_ACTIONS) return no("used");
 
-  const read = turn.tainted || turn.memberData || turn.sessionOutputRead;
+  return {
+    ok: true,
+    proof: { turn, messageId, seq: message.seq, scope: claim.scope, outside: await outsideOf(tx, turn) },
+  };
+}
+
+/** Whether outside content reached this chat's agent. */
+export async function outsideOf(tx: Tx, turn: Turn): Promise<ConsentProof["outside"]> {
+  if (turn.tainted || turn.memberData || turn.sessionOutputRead) return "turn";
   // The model keeps what it read in earlier turns, although the mark does not carry over.
   const [before] = await tx
     .select({
@@ -259,16 +268,7 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
     })
     .from(agentTurns)
     .where(and(eq(agentTurns.conversationId, turn.conversationId), eq(agentTurns.agentId, turn.agentId)));
-  return {
-    ok: true,
-    proof: {
-      turn,
-      messageId,
-      seq: message.seq,
-      scope: claim.scope,
-      outside: read ? "turn" : before?.any ? "earlier" : "never",
-    },
-  };
+  return before?.any ? "earlier" : "never";
 }
 
 /**
@@ -304,9 +304,94 @@ export const scopeDigest = (scope: ConsentScope, kind: string): string =>
 const APPROVED_RECIPIENT_DAYS = 180;
 const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 
+/** What the agent wrote between the person's previous message and the one that gives permission, oldest first. */
+async function agentSaid(tx: Tx, p: ConsentProof, previous: number) {
+  return tx
+    .select({
+      body: messages.body,
+      // ADR-0151: a colleague's words, or an answer the agent wrote for them. They prove nothing for the owner.
+      colleague: sql<boolean>`(${messages.originKind} is not distinct from 'person_request' or exists (
+        select 1 from app.agent_turns t where t.event_id = ${messages.turnEventId} and t.origin_kind = 'person_request'))`,
+    })
+    .from(messages)
+    .leftJoin(messageCards, eq(messageCards.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        eq(messages.authorKind, "agent"),
+        eq(messages.authorId, p.turn.agentId),
+        isNull(messages.deletedAt),
+        // A card hides its message text, and an edit may be newer than the person's answer. A question shows its text.
+        or(isNull(messageCards.messageId), eq(messageCards.kind, "question")),
+        or(isNull(messages.editedAt), eq(messageCards.kind, "question")),
+        gt(messages.seq, previous),
+        lt(messages.seq, p.seq),
+      ),
+    )
+    .orderBy(messages.seq)
+    .limit(20);
+}
+
+export interface Exchange {
+  /** The message that gives permission, as typed. */
+  said: string;
+  /** Where the person's previous message stands (0 = this is the first). */
+  previous: number;
+  /** What the agent told them in between. `text` is what the page surely showed; empty for a colleague's words. */
+  shown: { text: string; asks: boolean }[];
+}
+
+/** The person's message and what it answers. */
+export async function exchangeOf(tx: Tx, p: ConsentProof): Promise<Exchange> {
+  const own = await tx
+    .select({ seq: messages.seq, body: messages.body })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, p.turn.userId),
+        lte(messages.seq, p.seq),
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(2);
+  const previous = own.find((m) => m.seq < p.seq)?.seq ?? 0;
+  return {
+    said: own.find((m) => m.seq === p.seq)?.body ?? "",
+    previous,
+    shown: (await agentSaid(tx, p, previous)).map((m) => ({
+      text: m.colleague ? "" : visibleText(m.body),
+      asks: /[?¿]/u.test(m.body),
+    })),
+  };
+}
+
+/** Whether an approval card waits in this chat since before the message, or the message already answered one. */
+export async function approvalMeant(tx: Tx, p: ConsentProof): Promise<boolean> {
+  const [hit] = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .leftJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
+    .where(
+      or(
+        eq(approvalRequests.consentMessageId, p.messageId),
+        and(
+          eq(approvalRequests.status, "pending"),
+          sql`${approvalRequests.expiresAt} > clock_timestamp()`,
+          eq(messages.conversationId, p.turn.conversationId),
+          isNull(messages.deletedAt),
+          lt(messages.seq, p.seq),
+        ),
+      ),
+    )
+    .limit(1);
+  return !!hit;
+}
+
 /** What the person wrote, saw and approved before: the only places a destination may come from. */
 async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
-  const { conversationId, userId, agentId } = p.turn;
+  const { conversationId, userId } = p.turn;
   const recent = gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
   const written = await tx
     .select({ seq: messages.seq, body: messages.body, originKind: messages.originKind })
@@ -332,24 +417,7 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
   // An answer to a question may be a choice the agent worded: the person read it, but did not write it.
   const own = written.filter((m) => m.originKind === null);
   const chosen = written.filter((m) => m.originKind !== null);
-  const seen = await tx
-    .select({ body: messages.body })
-    .from(messages)
-    .leftJoin(messageCards, eq(messageCards.messageId, messages.id))
-    .where(
-      and(
-        eq(messages.conversationId, conversationId),
-        eq(messages.authorKind, "agent"),
-        eq(messages.authorId, agentId),
-        isNull(messages.deletedAt),
-        // A card hides its message text, and an edit may be newer than the person's answer. A question shows its text.
-        or(isNull(messageCards.messageId), eq(messageCards.kind, "question")),
-        or(isNull(messages.editedAt), eq(messageCards.kind, "question")),
-        gt(messages.seq, previous),
-        lt(messages.seq, p.seq),
-      ),
-    )
-    .limit(20);
+  const seen = (await agentSaid(tx, p, previous)).filter((m) => !m.colleague);
   const people = await tx
     .select({ id: orgMembers.userId, email: orgMembers.email, name: orgMembers.displayName })
     .from(orgMembers)

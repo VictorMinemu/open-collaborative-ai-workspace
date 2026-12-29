@@ -41,10 +41,12 @@ CREATE TABLE "app"."person_trust" (
 	"person_id" uuid,
 	"level" text NOT NULL,
 	"set_via" text NOT NULL,
+	"previous" text,
+	"receipt_message_id" uuid,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "person_trust_pk" PRIMARY KEY("organization_id","owner_id","person_id"),
 	CONSTRAINT "person_trust_self_ck" CHECK (owner_id <> person_id),
-	CONSTRAINT "person_trust_level_ck" CHECK (level in ('always','ask','notify')),
+	CONSTRAINT "person_trust_level_ck" CHECK (level in ('always','ask','notify') and (previous is null or previous in ('always','ask','notify'))),
 	CONSTRAINT "person_trust_via_ck" CHECK (set_via in ('chat','card','settings'))
 );
 --> statement-breakpoint
@@ -61,7 +63,7 @@ ALTER TABLE "app"."bot_policies" ADD CONSTRAINT "bot_policies_person_messages_ch
 ALTER TABLE "app"."agent_chats" DROP CONSTRAINT "agent_chats_origin_kind_check", ADD CONSTRAINT "agent_chats_origin_kind_check" CHECK ("origin_kind" in ('human','dm','chat_open','automation','import','person'));--> statement-breakpoint
 ALTER TABLE "app"."agent_chats" DROP CONSTRAINT "agent_chats_origin_ref_check", ADD CONSTRAINT "agent_chats_origin_ref_check" CHECK ("origin_kind" not in ('chat_open','automation','import','person') or "origin_ref" is not null);--> statement-breakpoint
 ALTER TABLE "app"."agent_turns" DROP CONSTRAINT "agent_turns_origin_kind_check", ADD CONSTRAINT "agent_turns_origin_kind_check" CHECK ("origin_kind" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request'));--> statement-breakpoint
-ALTER TABLE "app"."message_cards" DROP CONSTRAINT "message_cards_kind_check", ADD CONSTRAINT "message_cards_kind_check" CHECK ("kind" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request'));--> statement-breakpoint
+ALTER TABLE "app"."message_cards" DROP CONSTRAINT "message_cards_kind_check", ADD CONSTRAINT "message_cards_kind_check" CHECK ("kind" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust'));--> statement-breakpoint
 ALTER TABLE "app"."messages" DROP CONSTRAINT "messages_origin_kind_check", ADD CONSTRAINT "messages_origin_kind_check" CHECK ("origin_kind" is null or "origin_kind" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request'));--> statement-breakpoint
 CREATE POLICY "person_request_participants" ON "app"."person_requests" AS RESTRICTIVE FOR ALL TO "ocw_app" USING (nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id) and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
  and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)) WITH CHECK (nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id) and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid

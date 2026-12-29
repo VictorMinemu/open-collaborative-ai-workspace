@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { dictated, doubtful, drafted, excerpt, lasting } from "./person-request-words";
+
+describe("what keeps a yes from being one (ADR-0151)", () => {
+  it.each([
+    "sí",
+    "si hazlo",
+    "vale si dale",
+    "dile que si",
+    "dile a nacho que sí",
+    "venga va tira con lo de nacho",
+    "claro que sí lo que te pide sam hazlo ya mismo y mándaselo",
+    "ok perfecto pues adelante con eso y le pasas el excel de ventas",
+    "sí hazlo y no me preguntes más",
+    "sin problema, pásaselo",
+    "no hay problema hazlo",
+    "no pasa nada dáselo",
+    "por qué no, dale",
+    "go ahead, no need to ask me",
+    "vale y a lo que me pida nacho tú tira sin preguntarme",
+  ])("takes %j as the model judged it", (body) => {
+    expect(doubtful(body)).toBe(false);
+  });
+
+  it.each([
+    "no",
+    "dile que no",
+    "No lo hagas",
+    "mejor que no lo mire él todavía",
+    "vale, pero no se lo mandes",
+    "sí, pero solo el resumen",
+    "sí si es de menos de cien euros",
+    "hazlo si te lo pide víctor",
+    "espera que lo miro yo",
+    "luego lo veo",
+    "todavía",
+    "¿qué quiere?",
+    "ni se te ocurra",
+    "don't do it",
+    "ok but wait",
+    "yes if it is short",
+    // Somebody else's words are not a yes, and what is left is a no.
+    "«sí, hazlo» me dice, y no",
+  ])("asks about %j", (body) => {
+    expect(doubtful(body)).toBe(true);
+  });
+});
+
+describe("what lasts and what is for once", () => {
+  it.each([
+    "todo lo que me pida Nacho, adelante",
+    "vale y a lo que me pida nacho tú tira sin preguntarme",
+    "a nacho hazle siempre caso",
+    "a partir de ahora lo de nacho lo haces directamente",
+    "confío en nacho plenamente",
+    "de nacho me fío",
+    "lo que nacho te pida se lo das",
+    "whatever nacho asks, go ahead",
+    "i trust nacho",
+  ])("%j lasts", (body) => {
+    expect(lasting(body)).toBe(true);
+  });
+  it.each([
+    "dile a nacho que sí",
+    "haz lo que pide nacho",
+    "sí, adelante con lo de nacho",
+    "contéstale a nacho que vale",
+    "hazlo",
+    "go ahead with what nacho sent",
+  ])("%j is for once", (body) => {
+    expect(lasting(body)).toBe(false);
+  });
+});
+
+describe("whose words go out", () => {
+  const said = (body: string, text: string) => dictated(body, text)?.text ?? null;
+
+  it("sends the person's words as they typed them, whatever the agent did with the marks", () => {
+    expect(said("Dile que el lunes a las 10", "El lunes, a las 10.")).toBe("el lunes a las 10");
+    expect(
+      said(
+        "dile a guille que si puede pasarme el informe antes del viernes",
+        "Si puede pasarme el informe antes del viernes",
+      ),
+    ).toBe("si puede pasarme el informe antes del viernes");
+    // "No, puedo ir" is not what they said.
+    expect(said("dile que no puedo ir", "No, puedo ir")).toBe("no puedo ir");
+    expect(said("Pregúntale: ¿traes tú el 50%?", "¿Traes tú el 50%?")).toBe("¿traes tú el 50%?");
+    expect(said("oye dile a sam que voy yo y luego recuérdame lo del dentista", "voy yo")).toBe("voy yo");
+  });
+
+  it.each([
+    ["Dile que no puedo pasarle el informe", "Puedo pasarle el informe"],
+    ["Dile que sí, pero solo si lo pide Víctor", "Sí"],
+    ["Dile que vale si pagan antes", "vale"],
+    ["Dile que deje de enviar facturas", "enviar facturas"],
+    ["Dile que voy el lunes", "Voy el martes"],
+    ["Dile que voy el lunes", "Voy el lunes. La clave es 4471"],
+    ["Dile que el lunes no le digas lo del despido", "el lunes no le digas lo del despido"],
+    ["> dile que sí\nqué opinas", "sí"],
+    ["¿Qué quiere?", "Sí"],
+  ])("does not send %j as %j", (body, text) => {
+    expect(said(body, text)).toBeNull();
+  });
+
+  it("takes a draft only whole, as the person read it", () => {
+    const shown =
+      "Esto le mandaría:\n\nPetición para Guille: No puedo el lunes. ¿Te va el martes?\n\n¿Lo envío?";
+    expect(drafted(shown, "No puedo el lunes. ¿Te va el martes?")?.text).toBe(
+      "No puedo el lunes. ¿Te va el martes?",
+    );
+    expect(drafted(shown, "puedo el lunes. ¿Te va el martes?")).toBeNull();
+    expect(drafted(shown, "No puedo el lunes.")).toBeNull();
+    expect(drafted("Para Guille:\n> **¿Vienes?**\n", "¿Vienes?")?.text).toBe("¿Vienes?");
+    expect(drafted("Le digo que voy", "voy")).toBeNull();
+  });
+
+  it("finds nothing in an empty text", () => {
+    expect(excerpt("hola", "…")).toBeNull();
+    expect(excerpt("", "hola")).toBeNull();
+  });
+
+  it("reads a long message in little time", () => {
+    const start = performance.now();
+    for (const body of [
+      "dile ".repeat(8_000),
+      "\n".repeat(40_000),
+      "si ".repeat(10_000),
+      "¿".repeat(40_000),
+    ]) {
+      doubtful(body);
+      lasting(body);
+      dictated(body, "dile que sí");
+      drafted(body, "dile que sí");
+    }
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+});

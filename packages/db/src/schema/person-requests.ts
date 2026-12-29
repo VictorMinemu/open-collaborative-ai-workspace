@@ -117,6 +117,9 @@ export const personTrust = appSchema.table(
     personId: uuid("person_id").notNull(),
     level: text("level", { enum: ["always", "ask", "notify"] }).notNull(),
     setVia: text("set_via", { enum: ["chat", "card", "settings"] }).notNull(),
+    /** Set by chat only: the level before, and the receipt in the chat that can bring it back. */
+    previous: text("previous", { enum: ["always", "ask", "notify"] }),
+    receiptMessageId: uuid("receipt_message_id"),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull().defaultNow(),
   },
   (t) => [
@@ -142,7 +145,10 @@ export const personTrust = appSchema.table(
     ),
     index("person_trust_person_idx").on(t.organizationId, t.personId),
     check("person_trust_self_ck", sql`owner_id <> person_id`),
-    check("person_trust_level_ck", sql`level in ('always','ask','notify')`),
+    check(
+      "person_trust_level_ck",
+      sql`level in ('always','ask','notify') and (previous is null or previous in ('always','ask','notify'))`,
+    ),
     check("person_trust_via_ck", sql`set_via in ('chat','card','settings')`),
   ],
 );

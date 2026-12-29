@@ -5,12 +5,12 @@ import {
   TeammateToolResult,
   type TurnToolFlags,
 } from "@ocw/contracts";
-import { agents, agentTurns, messages, type Tx } from "@ocw/db";
+import { agents, agentTurns, type Tx } from "@ocw/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { conflict, notFound } from "../../lib/errors";
 import { cellOf } from "./auth";
-import { type AgentTurnRow, auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
+import { auditUnknownTurn, claimToolCall, liveTurn } from "./claim";
 
 /**
  * ADR-0151: `POST /agent-channel/v1/teammate` (`ocw_teammate`), messages between people through their agents. The body
@@ -26,28 +26,6 @@ const TOOL = BUILTIN_TOOLS.teammate;
 const UNKNOWN_TURN = "No delivered turn of this bot has that id";
 /** Reading the list brings in colleagues' words and changes nothing. */
 const LIST_FLAGS: TurnToolFlags = { untrustedOutput: true, sideEffecting: false };
-
-/**
- * The message the person typed for this turn, or null. An answer to a question card does not count: the agent wrote
- * its options. Neither does a message another program sent in their name.
- */
-async function ownMessage(tx: Tx, turn: AgentTurnRow): Promise<string | null> {
-  if (turn.originKind !== "mention" && turn.originKind !== "reply_mode") return null;
-  const [message] = await tx
-    .select({ body: messages.body, clientKind: messages.clientKind })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.id, turn.messageId),
-        eq(messages.conversationId, turn.conversationId),
-        eq(messages.authorKind, "user"),
-        eq(messages.authorId, turn.userId),
-        isNull(messages.deletedAt),
-      ),
-    )
-    .limit(1);
-  return message && message.clientKind !== "agent" ? message.body : null;
-}
 
 export function registerTeammateRoute(scope: App, core: Core): void {
   scope.post(
@@ -117,7 +95,7 @@ export function registerTeammateRoute(scope: App, core: Core): void {
           ...(turn.tainted ? { outsideContent: true } : {}),
         });
         if (!claim.allowed || !core.personRequests) return claim.reason ?? "not_in_turn";
-        return core.personRequests.call(tx, { turn, call, own: await ownMessage(tx, turn) });
+        return core.personRequests.call(tx, { turn, call });
       });
       if (out === "unknown_turn" || out === "turn_stopped") throw notFound(UNKNOWN_TURN, "unknown_turn");
       if (typeof out === "string") throw conflict("This tool is not available on this turn.", out);

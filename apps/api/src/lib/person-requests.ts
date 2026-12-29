@@ -13,8 +13,10 @@ type Turn = typeof agentTurns.$inferSelect;
  * transaction of the person the turn belongs to: the rows are invisible to anybody else.
  */
 export interface PersonRequestPort {
-  /** One `ocw_teammate` call, already claimed. `own` is the person's own typed message of this turn, or null. */
-  call(tx: Tx, p: { turn: Turn; call: TeammateToolInput; own: string | null }): Promise<TeammateToolResult>;
+  /** One `ocw_teammate` call, already claimed. */
+  call(tx: Tx, p: { turn: Turn; call: TeammateToolInput }): Promise<TeammateToolResult>;
+  /** Whether a request of a colleague these texts name also waits for this person's word (ADR-0150's answers). */
+  waits(tx: Tx, texts: readonly string[]): Promise<boolean>;
   /** The request a run turn is about, or null when that run is no longer the live one. */
   block(
     tx: Tx,

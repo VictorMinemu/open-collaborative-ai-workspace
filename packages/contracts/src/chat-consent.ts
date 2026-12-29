@@ -83,6 +83,8 @@ export const APPROVAL_ANSWER_SENTENCES = {
   message: "The person's current message cannot answer a card. Ask them to use the card.",
   none_waiting: "No card was waiting before this message.",
   choose: "Several cards wait. Call again with the approvalId the person means, or ask which one.",
+  colleague_waits:
+    "A colleague's request waits too. Ask which of the two the person means, or point to the cards.",
   review_needed: "This request needs its review screen. Ask the person to open the card.",
   already_decided: "That card was already decided or expired.",
   failed: "The request was not applied. The card is still waiting.",

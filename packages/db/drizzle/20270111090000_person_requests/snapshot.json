@@ -67227,6 +67227,32 @@
       "table": "person_trust"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "receipt_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -119797,7 +119823,7 @@
       "table": "message_cards"
     },
     {
-      "value": "\"kind\" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request')",
+      "value": "\"kind\" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request','person_trust')",
       "name": "message_cards_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -123157,7 +123183,7 @@
       "table": "person_trust"
     },
     {
-      "value": "level in ('always','ask','notify')",
+      "value": "level in ('always','ask','notify') and (previous is null or previous in ('always','ask','notify'))",
       "name": "person_trust_level_ck",
       "entityType": "checks",
       "schema": "app",
