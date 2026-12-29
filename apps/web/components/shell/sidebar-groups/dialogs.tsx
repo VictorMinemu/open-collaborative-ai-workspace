@@ -207,18 +207,12 @@ export function DeleteGroupDialog({
   onDelete: () => void;
   onClose: () => void;
 }) {
-  const n = group.conversationIds.length;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent data-testid="group-delete-dialog" className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">Delete “{group.name}”?</DialogTitle>
-          <DialogDescription>
-            {n === 1
-              ? "Its chat goes back to its usual place."
-              : `Its ${n} chats go back to their usual place.`}{" "}
-            No chat is deleted.
-          </DialogDescription>
+          <DialogDescription>Its chats go back to their usual place. No chat is deleted.</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" className="max-lg:h-11" onClick={onClose}>

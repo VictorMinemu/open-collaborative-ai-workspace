@@ -1,7 +1,8 @@
-import { QueryClient } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "./api";
 import {
+  applySidebarUpdated,
   createSidebarLocal,
   createSidebarSync,
   type GroupChange,
@@ -132,6 +133,43 @@ describe("keeping changes", () => {
       sections: { "chat:org": false },
       groups: [],
     });
+  });
+});
+
+describe("the first read of the sidebar", () => {
+  it("starts again when a change answers before it, so the groups still arrive", async () => {
+    const { local, sync } = setup();
+    const answers: Array<(v: unknown) => void> = [];
+    const queryFn = vi.fn(({ signal: _ }: { signal: AbortSignal }) => new Promise((r) => answers.push(r)));
+    const observer = new QueryObserver(qc, { queryKey: sidebarKeys.state(OWNER), queryFn });
+    const stop = observer.subscribe(() => {});
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    local.choose(OWNER, `wz:unit:${U}`, true);
+    await sync(qc, OWNER);
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    answers[1]?.({ sections: server, groups: [] });
+    await vi.waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual({ sections: server, groups: [] }),
+    );
+    stop();
+  });
+});
+
+describe("sidebar.updated while this browser is changing groups", () => {
+  it("does not read an answer that would undo what is drawn; afterwards it does", async () => {
+    setup();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const { promise, resolve: done } = Promise.withResolvers<void>();
+    const change = new MutationObserver(qc, {
+      mutationFn: () => promise,
+      scope: { id: "sidebar-groups" },
+    }).mutate();
+    applySidebarUpdated(qc);
+    expect(invalidate).not.toHaveBeenCalled();
+    done();
+    await change;
+    applySidebarUpdated(qc);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: sidebarKeys.all });
   });
 });
 

@@ -40,7 +40,7 @@ export function AiChatsSection({ grouped = NONE }: { grouped?: ReadonlySet<strin
       .flatMap((p) => p.chats)
       .filter((c) => !grouped.has(c.id))
       .slice(0, SIDEBAR_CHATS);
-  const keep = (c: AiChatSummary) => open || c.id === activeId || unreadOf(c, false) > 0;
+  const keep = (c: AiChatSummary) => open || c.id === activeId || c.generating || unreadOf(c, false) > 0;
   const list = useAiChats(false);
   const chats = rows(list.data);
   const shared = rows(useSharedAiChats().data);

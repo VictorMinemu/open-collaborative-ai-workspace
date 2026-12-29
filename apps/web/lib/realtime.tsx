@@ -35,6 +35,7 @@ import { useRuntimeConfig } from "./config";
 import { signedInMe, useMe } from "./queries";
 import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
 import { purgeSharedViews } from "./shared-visibility";
+import { applySidebarUpdated } from "./sidebar-state";
 
 const RealtimeContext = createContext<RealtimeClient | null>(null);
 
@@ -299,7 +300,7 @@ export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
     }
     // ADR-0159: the person's sections or groups changed on one of their devices.
     case EventTypes.sidebarUpdated:
-      invalidate(BOOTSTRAP_KEYS.sidebar);
+      applySidebarUpdated(qc);
       return;
     case EventTypes.onboardingUpdated: {
       const agentId = idField(frame.data, "agentId");

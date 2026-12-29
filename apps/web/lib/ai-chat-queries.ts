@@ -174,7 +174,16 @@ export function applyAiChatUpdated(qc: QueryClient, chat: AiChatSummary): void {
       };
     });
   }
-  patchChatById(qc, chat.id, () => chat);
+  patchChatById(qc, chat.id, () => (chat.archived ? null : chat));
+  // Back from the archive (or shared again): a read by id that asked for it answered without it.
+  if (!chat.archived) {
+    void qc.invalidateQueries({
+      queryKey: aiKeys.byId,
+      predicate: (q) =>
+        q.queryKey.includes(chat.id) &&
+        !(q.state.data as ListData | undefined)?.pages.some((p) => p.chats.some((c) => c.id === chat.id)),
+    });
+  }
 }
 
 /** Rewrites (or with null takes out) one chat of the reads by id. */

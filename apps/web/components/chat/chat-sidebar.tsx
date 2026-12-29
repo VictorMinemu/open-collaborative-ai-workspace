@@ -479,7 +479,7 @@ export function ChatGroups({
     for (const c of (data?.pages ?? []).flatMap((p) => p.chats)) {
       listed.set(c.id, {
         id: c.id,
-        keep: c.id === openAiChat || unreadAiOf(c, false) > 0,
+        keep: c.id === openAiChat || c.generating || unreadAiOf(c, false) > 0,
         node: <AiChatRow key={c.id} c={c} active={c.id === openAiChat} />,
       });
     }

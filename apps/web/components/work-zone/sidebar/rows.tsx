@@ -71,7 +71,7 @@ function FoldChevron({ collapsed }: { collapsed: boolean }) {
  * arrow keys skip it (`data-row-actions`); ←/→ on the link use it. With nothing to fold, only its space.
  */
 function FoldButton({ fold, name, onToggle }: { fold: RowFold | null; name: string; onToggle: () => void }) {
-  if (!fold) return <span aria-hidden data-row-fold="" className="w-5 shrink-0 max-md:w-8" />;
+  if (!fold) return <span aria-hidden data-row-fold="" className="w-5 shrink-0 max-md:w-11" />;
   const hidden = fold.hidden > 0 ? `, ${fold.hidden} hidden` : "";
   return (
     <button
@@ -82,7 +82,7 @@ function FoldButton({ fold, name, onToggle }: { fold: RowFold | null; name: stri
       aria-expanded={!fold.collapsed}
       aria-label={`Sessions in ${name}${hidden}`}
       onClick={onToggle}
-      className="inline-flex h-8 w-5 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11 max-md:w-8"
+      className="inline-flex h-8 w-5 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11 max-md:w-11 max-md:justify-start max-md:pl-2.5"
     >
       <FoldChevron collapsed={fold.collapsed} />
     </button>
@@ -122,7 +122,7 @@ export function ProjectRow({
       className={cn(
         sectionItemClass(active),
         "max-md:h-11",
-        onToggle && "min-w-0 flex-1 pl-1",
+        onToggle && "min-w-0 flex-1 pl-1 max-md:pl-0",
         muted && !active && "text-muted-foreground",
       )}
     >
@@ -257,7 +257,7 @@ export function SessionSubRow({
         title={subRowDetail(s)}
         className={cn(
           sectionItemClass(active),
-          "h-7 gap-2 pr-2.5 pl-8 max-md:h-11",
+          "h-7 gap-2 pr-2.5 pl-8 max-md:h-11 max-md:pl-11",
           ROW_LINK_RESERVE,
           settled && !active && "text-muted-foreground",
         )}
@@ -281,7 +281,7 @@ export function SessionSubRow({
 }
 
 const MORE_CLASS =
-  "flex h-7 w-full items-center rounded-md pr-2.5 pl-8 text-left text-[12px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11";
+  "flex h-7 w-full items-center rounded-md pr-2.5 pl-8 max-md:pl-11 text-left text-[12px] text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11";
 
 /** "+N more" under a team project: opens the project page, where every session is listed. */
 export function MoreRow({
@@ -393,14 +393,14 @@ export function RepoRow({
           onClick={onToggle}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40"
         >
-          <span className="-mr-1 inline-flex w-5 shrink-0 justify-center max-md:w-8">
+          <span className="-mr-1 inline-flex w-5 shrink-0 justify-center max-md:w-10 max-md:justify-start max-md:pl-2.5">
             <FoldChevron collapsed={fold.collapsed} />
           </span>
           {name}
         </button>
       ) : (
         <>
-          {onToggle ? <span aria-hidden className="-mr-1 w-5 shrink-0 max-md:w-8" /> : null}
+          {onToggle ? <span aria-hidden className="-mr-1 w-5 shrink-0 max-md:w-10" /> : null}
           {name}
         </>
       )}

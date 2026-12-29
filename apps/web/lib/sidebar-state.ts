@@ -185,8 +185,11 @@ export function createSidebarSync(
     running.add(owner);
     const accept = async (sections: SidebarSections) => {
       // A read that began before this write must not bring the old state back.
-      await qc.cancelQueries({ queryKey: sidebarKeys.state(owner) });
-      qc.setQueryData<SidebarState>(sidebarKeys.state(owner), (prev) => prev && { ...prev, sections });
+      const queryKey = sidebarKeys.state(owner);
+      await qc.cancelQueries({ queryKey });
+      // The first read of all, stopped before it brought the groups: it starts again.
+      if (qc.getQueryData(queryKey) === undefined) void qc.refetchQueries({ queryKey });
+      else qc.setQueryData<SidebarState>(queryKey, (prev) => prev && { ...prev, sections });
     };
     try {
       if (!local.read(owner).imported) {
@@ -243,12 +246,18 @@ function useOwner(): string | null {
   return me ? `${me.organization.id}:${me.user.id}` : null;
 }
 
+const refused = (err: unknown) => isApiError(err) && err.status >= 400 && err.status < 500;
+
 function useSidebarState(owner: string | null) {
   return useQuery({
     enabled: owner !== null,
     queryKey: sidebarKeys.state(owner ?? ""),
     queryFn: ({ signal }) => api.get("/api/v1/me/sidebar", { schema: SidebarState, signal }),
-    retry: (n, err) => !(isApiError(err) && err.status >= 400 && err.status < 500) && n < 2,
+    retry: (n, err) => !refused(err) && n < 2,
+    // Every row reads this: one that mounts after a failure must not ask again, or the list would never settle.
+    retryOnMount: false,
+    refetchInterval: (q) =>
+      q.state.data === undefined && q.state.error && !refused(q.state.error) ? 30_000 : false,
     staleTime: 30_000,
     // Back online: read again, which also sends what waited.
     refetchOnReconnect: "always",
@@ -308,7 +317,7 @@ export function useSidebarSections(): SidebarSectionState {
     },
     [qc, owner],
   );
-  const ready = owner === null || mine.sections !== null || !query.isPending || query.isPaused;
+  const ready = owner === null || mine.sections !== null || query.isFetched || query.isPaused;
   return useMemo(() => ({ ready, isOpen, toggle }), [ready, isOpen, toggle]);
 }
 
@@ -326,7 +335,7 @@ export function useSidebarGroups(area: SidebarArea, agentId: string | null = nul
   return {
     groups,
     /** False while the first answer is on its way, so a grouped chat never shows in its usual place first. */
-    ready: owner === null || !query.isPending || query.isPaused,
+    ready: owner === null || query.isFetched || query.isPaused,
     /** The API answered: groups can be changed (offline or on an older API they cannot). */
     available: query.data !== undefined,
   };
@@ -376,6 +385,18 @@ export function moveTarget(
   return { beforeId: groups[at > from ? at + 1 : at]?.id ?? null };
 }
 
+const GROUP_CHANGES = "sidebar-groups";
+const changingGroups = (qc: QueryClient) =>
+  qc.isMutating({ predicate: (m) => m.options.scope?.id === GROUP_CHANGES });
+
+/**
+ * `sidebar.updated`: read again. While this browser still has group changes on their way, the answer would lack them and
+ * undo what is drawn; the last of them reads again itself.
+ */
+export function applySidebarUpdated(qc: QueryClient): void {
+  if (changingGroups(qc) === 0) void qc.invalidateQueries({ queryKey: sidebarKeys.all });
+}
+
 /** Renames, orders, deletes and fills groups: shown at once, taken back when the API refuses. */
 export function useChangeSidebarGroups() {
   const qc = useQueryClient();
@@ -400,7 +421,7 @@ export function useChangeSidebarGroups() {
       }
     },
     // One at a time, in order: the last answer is then the last state.
-    scope: { id: "sidebar-groups" },
+    scope: { id: GROUP_CHANGES },
     onMutate: async (change) => {
       await qc.cancelQueries({ queryKey: key });
       const before = qc.getQueryData<SidebarState>(key)?.groups;
@@ -409,12 +430,14 @@ export function useChangeSidebarGroups() {
     },
     onSuccess: ({ groups }) => {
       // A later change still waiting its turn is already drawn; its own answer brings the final state.
-      if (qc.isMutating({ predicate: (m) => m.options.scope?.id === "sidebar-groups" }) <= 1)
-        setGroups(groups);
+      if (changingGroups(qc) <= 1) setGroups(groups);
     },
     onError: (_err, _change, context) => {
       if (context?.before) setGroups(context.before);
-      void qc.invalidateQueries({ queryKey: key });
+    },
+    // The events of these changes were left out meanwhile (`applySidebarUpdated`).
+    onSettled: () => {
+      if (changingGroups(qc) <= 1) void qc.invalidateQueries({ queryKey: key });
     },
   });
 }
@@ -434,10 +457,13 @@ export function useCreateSidebarGroup(area: SidebarArea, agentId: string | null 
         },
         schema: CreateSidebarGroupResponse,
       }),
-    scope: { id: "sidebar-groups" },
+    scope: { id: GROUP_CHANGES },
     onSuccess: async ({ groups }) => {
       await qc.cancelQueries({ queryKey: key });
       qc.setQueryData<SidebarState>(key, (prev) => prev && { ...prev, groups });
+    },
+    onSettled: () => {
+      if (changingGroups(qc) <= 1) void qc.invalidateQueries({ queryKey: key });
     },
   });
 }
