@@ -47,11 +47,11 @@ const SCOPE_SHORT: Readonly<Record<SkillScopeKey, string>> = {
   project: "Project",
   builtin: "Built in",
   // 07.45 (D-20): a catalog skill, published by OCW.
-  ocw: "OCW",
+  ocw: "Tandem",
 };
 
 /** The publisher a catalog skill names instead of a person (07.45 D-07). */
-export const OCW_PUBLISHER = "OCW";
+export const OCW_PUBLISHER = "Tandem";
 
 /**
  * The scope's words: `chip` for the scope chip ("Team · Sales", "Project · Atlas"), `short` for tight places (the `/`
@@ -290,7 +290,7 @@ export const FINDING_SENTENCES: Readonly<Record<SkillFindingCode, string>> = {
   symlink: "is a link. Links can't be part of a skill.",
   special_file: "is a special file. Only regular files can be part of a skill.",
   path_escape: "points outside the skill.",
-  allowed_tools_unknown: "allowed-tools names a tool OCW doesn't offer: {tool}.",
+  allowed_tools_unknown: "allowed-tools names a tool Tandem doesn't offer: {tool}.",
   skill_shell_injection: "runs a shell command when it loads. Skills can't do that.",
   skill_hooks_declared: "declares hooks. Skills can't run hooks.",
   ascii_smuggling: "has hidden or direction-changing characters.",
@@ -309,7 +309,7 @@ export const FINDING_SENTENCES: Readonly<Record<SkillFindingCode, string>> = {
 
 /** The finding sentences when the tool name is not known (no placeholder is ever shown). */
 const FINDING_FALLBACKS: Partial<Record<SkillFindingCode, string>> = {
-  allowed_tools_unknown: "allowed-tools names a tool OCW doesn't offer.",
+  allowed_tools_unknown: "allowed-tools names a tool Tandem doesn't offer.",
   allowed_tools_runtime_only: "allowed-tools names a tool only Work Zone sessions use.",
 };
 
@@ -472,7 +472,7 @@ export const STORE_REFUSAL_SENTENCES: Readonly<Record<SkillStoreRefusalCode, str
   compact_busy: "Wait for the current answer to finish.",
   compact_not_allowed: "Only people who can message {agent} here can do this.",
   skill_catalog_read_only:
-    "Built-in OCW skills can't be changed. You can still install, pin or archive them.",
+    "Built-in Tandem skills can't be changed. You can still install, pin or archive them.",
   skill_pack_not_found: "This pack is not available.",
 };
 

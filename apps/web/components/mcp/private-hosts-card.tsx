@@ -143,7 +143,7 @@ export function PrivateHostsCard() {
             </p>
           ) : (
             <p id="private-hosts-hint" className="text-muted-foreground text-xs">
-              OCW's own services are always refused, even if listed.
+              Tandem's own services are always refused, even if listed.
             </p>
           )}
         </form>

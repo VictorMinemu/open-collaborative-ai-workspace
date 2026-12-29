@@ -196,7 +196,7 @@ describe("Sam connects his own ChatGPT plan by pasting the loopback address (D-0
     const q = new URL(start.authorizeUrl).searchParams;
     expect(q.get("client_id")).toBe("dynamic_agent_client");
     expect(q.get("redirect_uri")).toBe("http://127.0.0.1:1455/auth/callback");
-    expect(q.get("agent_name_hint")).toBe("Open Collaborative AI Workspace");
+    expect(q.get("agent_name_hint")).toBe("Tandem");
     hostId = q.get("ext_agent_host_id") ?? "";
     expect(hostId).toMatch(/^urn:uuid:[0-9a-f-]{36}$/u);
     const policy = (await su.query("select * from app.ai_chat_policies where organization_id = $1", [orgId]))

@@ -132,7 +132,7 @@ describe("using one", () => {
     await expect(choices.resolve(id)).rejects.toMatchObject({ code: "folder_unavailable" });
   });
 
-  it("the native picker may offer a folder outside the home folder, never the home folder, OCW's own or ~/Library", async () => {
+  it("the native picker may offer a folder outside the home folder, never the home folder, Tandem's own or ~/Library", async () => {
     const offered = await choices.offer(outside);
     expect(offered).toEqual({ folder: expect.any(String), name: "disk", project: false });
     expect(await choices.resolve(offered.folder)).toBe(outside);

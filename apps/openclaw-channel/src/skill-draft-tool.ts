@@ -41,7 +41,7 @@ export { SKILL_DRAFT_TOOL_NAME };
 
 /** Plugin-local: what the model is told about `ocw_skill_draft`. */
 export const SKILL_DRAFT_TOOL_DESCRIPTION =
-  "Create, change or undo a change of a skill for the person you work for. For a skill they already use, give its name and changes, and everything else in it stays. If it belongs to someone else, OCW changes their own copy. To go back to the version before, give its name and undo. For a new one, give a name, a description, the SKILL.md body and optional extra files. Without their permission they get a card to review. One skill per turn.";
+  "Create, change or undo a change of a skill for the person you work for. For a skill they already use, give its name and changes, and everything else in it stays. If it belongs to someone else, Tandem changes their own copy. To go back to the version before, give its name and undo. For a new one, give a name, a description, the SKILL.md body and optional extra files. Without their permission they get a card to review. One skill per turn.";
 
 export type SkillDraftToolContext = Pick<
   OpenClawPluginToolContext,

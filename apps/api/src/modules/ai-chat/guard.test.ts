@@ -234,7 +234,7 @@ it("ADR-0075 keeps bounded meeting evidence in the single, tool-free one-shot pa
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]?.role).toBe("user");
     expect(JSON.parse(String(result.messages[0]?.content))).toEqual({ ranges });
-    expect(result.instructions).toMatch(/^OCW meeting_(minutes|brief)\b/u);
+    expect(result.instructions).toMatch(/^Tandem meeting_(minutes|brief)\b/u);
     expect(result.instructions).not.toContain(text);
     expect(() => buildModelMessages({ purpose, ranges, maxContextTokens: 10 })).toThrow();
     expect(() =>

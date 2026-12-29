@@ -7,6 +7,7 @@ import {
   maskSample,
   prettyCanonicalJson,
   revealInvisible,
+  socialSiteOf,
   TOOL_APPROVAL_LIMITS,
   type ToolApproverKind,
   type ToolCallBrowserAction,
@@ -295,6 +296,7 @@ const ACTION_LABEL: Record<ToolCallBrowserAction["action"], string> = {
   press: "Press",
   scroll: "Scroll",
   open: "Open",
+  publish: "Publish",
 };
 
 const HOST_RE = /^[a-z0-9.\-[\]:]{1,260}$/;
@@ -306,8 +308,41 @@ const hostText = (v: unknown): string | null => {
 /** Page text or model output as a person sees it: masked, invisible characters revealed, one line, cut. */
 const plain = (v: string, max: number): string => cut(displayText(v.replace(/\s+/g, " ").trim()).text, max);
 
+/** ADR-0167: a card field holds this much, and a publication's text takes as many fields as it needs. */
+const FIELD_CHARS = 500;
+/** One emoji made of several ("a person" + "a laptop"): the character that joins them hides nothing. */
+const JOINED_EMOJI =
+  /(\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]?(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]?)+)/u;
+/** A publication's text as a person reads it: its own lines, hidden characters revealed. */
+const lines = (v: string): string =>
+  maskForDisplay(v.replace(/\r\n?/g, "\n").trim())
+    .text.split(JOINED_EMOJI)
+    .map((part, i) => (i % 2 === 1 ? part : revealInvisible(part)))
+    .join("");
+
+/** What is left of a card's fields once the action, the page, the session, the files and the place have theirs. */
+const TEXT_FIELDS = 7;
+
+/** `text` in parts a card field shows as they are, cut between words where one ends near. */
+function inParts(text: string): string[] {
+  const parts: string[] = [];
+  let rest = text.trim();
+  while (rest.length > FIELD_CHARS) {
+    const head = rest.slice(0, FIELD_CHARS);
+    const space = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(" "));
+    // Never between the two halves of one character.
+    const at =
+      space > FIELD_CHARS - 60 ? space : /[\uD800-\uDBFF]$/.test(head) ? FIELD_CHARS - 1 : FIELD_CHARS;
+    parts.push(rest.slice(0, at).trimEnd());
+    rest = rest.slice(at).trimStart();
+  }
+  return rest ? [...parts, rest] : parts;
+}
+
 export interface BrowserActionDisplay {
   title: string;
+  /** A publication's text does not fit whole: the card cannot decide it. */
+  cutOff: boolean;
   browser: ToolCallBrowserAction;
   /** The card and review fields in order: Action, Element, Page, Session, then Value or Option. */
   fields: { label: string; value: string }[];
@@ -343,8 +378,20 @@ export function browserActionView(
     el && (str(el.role) || str(el.name))
       ? { role: plain(str(el.role) ?? "element", 60), name: plain(str(el.name) ?? "", 200) }
       : null;
+  const publishes = action === "publish" && !opts.summary;
+  const text = str(args.value);
   const value =
-    !opts.summary && action === "type" && str(args.value) !== null ? plain(String(args.value), 500) : null;
+    opts.summary || text === null
+      ? null
+      : action === "type"
+        ? plain(text, 500)
+        : publishes
+          ? cut(lines(text), 4000)
+          : null;
+  const files = (publishes && Array.isArray(args.files) ? args.files : []).map((f: { name?: unknown }) =>
+    plain(str(f?.name) ?? "file", 300),
+  );
+  const place = publishes && str(args.place) ? plain(String(args.place), 300) : null;
   const option =
     !opts.summary && action === "select" && str(args.option) ? plain(String(args.option), 200) : null;
   const key = str(args.key) ? plain(String(args.key), 32) : null;
@@ -372,6 +419,9 @@ export function browserActionView(
     case "scroll":
       title = `Scroll on ${host}`;
       break;
+    case "publish":
+      title = `Publish on ${host}`;
+      break;
     default:
       title = named ? `Click ${named} on ${host}` : `Click on ${host}`;
   }
@@ -387,11 +437,22 @@ export function browserActionView(
     fields.push({ label: "Element", value: `${element.role} ${named ?? ""}`.trim() });
   fields.push({ label: "Page", value: host });
   fields.push({ label: "Session", value: session });
-  if (value !== null) fields.push({ label: "Value", value: value || "(empty)" });
+  let cutOff = false;
+  if (publishes) {
+    const all = inParts(lines(text ?? ""));
+    const parts = all.slice(0, TEXT_FIELDS);
+    cutOff = all.length > parts.length || files.join(", ").length > FIELD_CHARS;
+    parts.forEach((part, i) => {
+      fields.push({ label: parts.length > 1 ? `Text ${i + 1} of ${parts.length}` : "Text", value: part });
+    });
+    if (files.length > 0) fields.push({ label: "Files", value: files.join(", ") });
+    if (place) fields.push({ label: "For", value: place });
+  } else if (value !== null) fields.push({ label: "Value", value: value || "(empty)" });
   if (option !== null) fields.push({ label: "Option", value: option });
 
   return {
     title: cut(title, 200),
+    cutOff,
     browser: {
       action,
       element: opts.summary ? null : element,
@@ -401,6 +462,7 @@ export function browserActionView(
       sessionSite,
       value,
       option,
+      ...(publishes ? { publication: { files, place, warning: socialSiteOf(host)?.warning ?? null } } : {}),
     },
     fields,
   };

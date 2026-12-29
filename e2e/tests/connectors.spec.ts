@@ -741,7 +741,7 @@ test("desktop app: Connect opens the web page in the system browser, which start
     await expect(link).toHaveAttribute("target", "_blank");
     await expect(link).toHaveAttribute("href", `${BASE_URL}/settings/connections?connect=${crm.id}`);
     await expect(page.getByTestId(`connector-desktop-hint-${crm.id}`)).toHaveText(
-      "Opens your browser, where you're signed in to OCW.",
+      "Opens your browser, where you're signed in to Tandem.",
     );
 
     // The system browser (no desktop bridge) opens the link: the flow starts once and comes back Connected.

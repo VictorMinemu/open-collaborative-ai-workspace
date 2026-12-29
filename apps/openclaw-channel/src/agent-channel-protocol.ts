@@ -694,6 +694,7 @@ export const TURN_ATTACHMENT_NOTES = {
     "Can't be read as text, and this bot's sandbox is shared more widely than this conversation, so it can't be copied there.",
   tooLarge: "Too large to read.",
   readNotOffered: "Can't be read on this turn: it already has the most tools a turn can offer.",
+  recording: "A recording: ocw_attachment_read gives its automatic transcript.",
 } as const;
 
 /**
@@ -3201,7 +3202,7 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_draft_unavailable:
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
   skill_catalog_read_only:
-    "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+    "That is a built-in Tandem skill, so it can't be changed. Draft a new skill with another name instead.",
   skill_required:
     "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
   skill_change_not_found:
@@ -3455,10 +3456,10 @@ export const PROFILE_PROPOSE_TOOL_DESCRIPTION =
   'Propose your owner\'s profile (what you understood about them) as a card they review. Give one or more of the ten sections, each up to 1500 characters, and optionally a name they could give you. Nothing is saved until they save it. No line of a section may start with "## "; use plain lines or "###".';
 /** Plugin-local: what the model is told about `ocw_skill_read`. */
 export const SKILL_READ_TOOL_DESCRIPTION =
-  "Read one of the OCW skills listed in available_skills. Give the skill's name, and a file name from its file list to read more than SKILL.md.";
+  "Read one of the Tandem skills listed in available_skills. Give the skill's name, and a file name from its file list to read more than SKILL.md.";
 /** Plugin-local: what the model is told about `ocw_connector_find`. */
 export const CONNECTOR_FIND_TOOL_DESCRIPTION =
-  "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, OCW's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
+  "Search for a way to connect a service (an app or tool the person uses) by its name: your organization's connectors, Tandem's reviewed list and the public MCP registry. A card may be posted for the person to connect or propose it.";
 
 // ---------------------------------------------------------------- catalog skill find (Phase 07.45)
 
@@ -3567,11 +3568,11 @@ export const SKILL_FIND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEff
 
 /** Contracts `SKILL_CATALOG_HINT_SENTENCE` (D-27): the line after the skills listing on a turn with the hint (D-35). */
 export const SKILL_CATALOG_HINT_SENTENCE =
-  "More skills exist in the OCW catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";
+  "More skills exist in the Tandem catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";
 
 /** Plugin-local (D-27, D-28, D-32): what the model is told about `ocw_skill_find`. */
 export const SKILL_FIND_TOOL_DESCRIPTION =
-  "Find skills in the OCW catalog (built-in skills and skill packs) that the person has not installed and has not declined. Call it when a request clearly fits a role task none of the listed skills covers: once per need, and never twice for the same need in a conversation. In the interview, call it once after the profile is saved, with what the person does as roleHint. It never installs anything: the platform posts one suggestion card the person answers. reason is the one line the person sees on the card, so write it for them.";
+  "Find skills in the Tandem catalog (built-in skills and skill packs) that the person has not installed and has not declined. Call it when a request clearly fits a role task none of the listed skills covers: once per need, and never twice for the same need in a conversation. In the interview, call it once after the profile is saved, with what the person does as roleHint. It never installs anything: the platform posts one suggestion card the person answers. reason is the one line the person sees on the card, so write it for them.";
 
 // ---------------------------------------------------------------- connect by talking (Phase 07.41)
 
@@ -6113,6 +6114,10 @@ export type SandboxToolResponses = {
 export const BROWSER_LIMITS = {
   urlMaxChars: 2000,
   typeMaxChars: 2000,
+  publishMaxChars: 3000,
+  publishMaxFiles: 10,
+  publishPlaceMaxChars: 200,
+  publishMinutes: 10,
   reasonMaxChars: 200,
 } as const;
 
@@ -6177,13 +6182,24 @@ export const BROWSER_REFUSALS = [
   "signin_pending",
   "element_gone",
   "secret_field",
+  "content_changed",
+  "publish_first",
+  "no_file_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;
 export const BrowserRefusal = z.enum(BROWSER_REFUSALS);
 export type BrowserRefusal = z.infer<typeof BrowserRefusal>;
 
-export const BROWSER_ACT_ACTIONS = ["click", "type", "select", "press", "scroll"] as const;
+export const BROWSER_ACT_ACTIONS = [
+  "click",
+  "type",
+  "select",
+  "press",
+  "scroll",
+  "publish",
+  "attach",
+] as const;
 export const BROWSER_SCROLL_DIRECTIONS = ["up", "down", "left", "right"] as const;
 
 /** Same rule as contracts `BrowserUrl`: http(s), WHATWG-parsable, no user info, no control characters, ≤ 2000. */
@@ -6211,6 +6227,8 @@ export type AgentChannelBrowserAct = TurnRef & {
   key?: string;
   option?: string;
   direction?: (typeof BROWSER_SCROLL_DIRECTIONS)[number];
+  files?: string[];
+  place?: string;
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
 export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };

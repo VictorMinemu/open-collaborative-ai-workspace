@@ -65,7 +65,7 @@ export function registerTeammateTool(api: OpenClawPluginApi, deps: Deps): void {
               "Check the action and its fields: send needs person, kind and a message of up to 800 characters. reply needs requestId and outcome, and answer a message. trust needs person and level.",
             );
           const client = deps.client();
-          if (!client) return refused("unreachable", "OCW is unavailable. Nothing was sent.");
+          if (!client) return refused("unreachable", "Tandem is unavailable. Nothing was sent.");
           const { eventId, agentId } = turn;
           try {
             const result = await inToolTurn(turn, () =>
@@ -79,13 +79,13 @@ export function registerTeammateTool(api: OpenClawPluginApi, deps: Deps): void {
             if (signal?.aborted || !current()) return inactive();
             if (error instanceof AgentChannelHttpError) {
               if (error.status === 403 || error.status === 404) return inactive();
-              if (error.status === 409) return refused(error.code ?? "refused", "OCW refused this call.");
+              if (error.status === 409) return refused(error.code ?? "refused", "Tandem refused this call.");
               if (error.status === 400 || error.status === 422)
                 return refused("bad_params", "Check the action and its fields.");
             }
             return refused(
               "unconfirmed",
-              "OCW did not confirm the result. Check with list before trying again, and do not say it was sent.",
+              "Tandem did not confirm the result. Check with list before trying again, and do not say it was sent.",
             );
           }
         },

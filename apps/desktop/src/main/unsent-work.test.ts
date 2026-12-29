@@ -28,7 +28,7 @@ const page = (answer: () => Promise<unknown>) => ({
 
 afterEach(() => vi.useRealTimers());
 
-describe("the question a required update asks a window before it restarts OCW", () => {
+describe("the question a required update asks a window before it restarts Tandem", () => {
   it("text somebody typed, or a dictation, is work that would be lost", () => {
     expect(probe({ fields: [field("half a message")] })).toBe(true);
     expect(probe({ fields: [editable("half a note")] })).toBe(true);

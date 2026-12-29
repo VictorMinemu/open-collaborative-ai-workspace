@@ -405,7 +405,7 @@ if [[ -z "$URL" ]]; then
 fi
 cat <<EOF
 
-$(printf '\033[1m')Open Collaborative AI Workspace is running.$(printf '\033[0m')
+$(printf '\033[1m')Tandem is running.$(printf '\033[0m')
 
   1. Read the one-time setup token on this server:
        sudo grep '^OCW_SETUP_TOKEN=' "$DIR/.env"

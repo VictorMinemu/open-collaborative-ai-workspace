@@ -992,7 +992,7 @@ describe("real port dispatch: per-turn tool cap and active turn (D-08)", () => {
       ...over,
     }) as Parameters<typeof mapMention>[0];
 
-  it("appends OCW guidance as GroupSystemPrompt, keeping remembered data outside the system prompt", async () => {
+  it("appends Tandem guidance as GroupSystemPrompt, keeping remembered data outside the system prompt", async () => {
     const guard = createToolGuard({ client: () => null });
     const { runtime, dispatches } = fakeRuntime();
     const port = createOpenClawPort({ runtime, accountId: "default", cfg: {}, guard });
@@ -1014,7 +1014,7 @@ describe("real port dispatch: per-turn tool cap and active turn (D-08)", () => {
       extra: { GroupSystemPrompt: string; ChannelStructuredContext: unknown };
     };
     expect(ctx.extra.GroupSystemPrompt).toBe(mapped.personaPrompt);
-    expect(ctx.extra.GroupSystemPrompt).toContain("OCW (Open Collaborative AI Workspace)");
+    expect(ctx.extra.GroupSystemPrompt).toContain("You work in Tandem, where people");
     expect(ctx.extra.GroupSystemPrompt).toContain("Before asking");
     expect(ctx.extra.GroupSystemPrompt).not.toContain(note);
     expect(JSON.stringify(ctx.extra.ChannelStructuredContext)).toContain(note);
@@ -3565,7 +3565,7 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
       { ...onboarding, extra: 1 },
     ]);
     await expectSameVerdicts(m.TurnSkillSummary, caps.TurnSkillSummary, [
-      { name: "about-ocw", description: "What OCW is." },
+      { name: "about-ocw", description: "What Tandem is." },
       { name: "about-ocw", description: "x".repeat(301) },
       { name: "../x", description: "d" },
       { name: "about-ocw", description: "" },
@@ -3585,7 +3585,7 @@ describe("memory files mirror parity (07.2-07: plugin ↔ packages/contracts mem
       { ...review, files: Array.from({ length: 301 }, (_, i) => ({ path: `f${i}.md` })) },
     ]);
     const turn = { tools: [], toolFlags: {}, memory: [], now: null, maxToolCalls: 8, maxWebCalls: 5 };
-    const skills = [{ name: "about-ocw", description: "What OCW is." }];
+    const skills = [{ name: "about-ocw", description: "What Tandem is." }];
     const full = { ...turn, memoryFiles: [file, file, file], onboarding, skills, importReview: review };
     expect(caps.TurnContext.safeParse(full).success).toBe(true);
     const kept = m.TurnContext.parse(full);
@@ -7105,7 +7105,7 @@ describe("bootstrap tools mirror parity (07.26-13 ↔ memory.ts, skills.ts, conn
       name: "about-ocw",
       file: "SKILL.md",
       version: "a".repeat(64),
-      text: "# About OCW",
+      text: "# About Tandem",
       files: ["SKILL.md", "where-to-find.md"],
     };
     const answers: unknown[] = [
@@ -7692,12 +7692,12 @@ describe("07.27 turn blocks (07.27-19): the 30-line listing and the invoked skil
 
   it("a 07.26 turn renders the exact 07.26 payload", () => {
     const skills = [
-      { name: "about-ocw", description: "What OCW is and where things live." },
+      { name: "about-ocw", description: "What Tandem is and where things live." },
       { name: "connect-tools", description: "How to find and connect a tool." },
     ];
     expect(ofType(turn({ skills }), "available_skills")).toEqual([
       {
-        label: "OCW skills you can read",
+        label: "Tandem skills you can read",
         source: "ocw",
         type: "available_skills",
         payload: { text: "Read one with ocw_skill_read.", skills },

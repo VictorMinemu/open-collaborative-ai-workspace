@@ -23,9 +23,9 @@ it("never waits forever: every state that can last has a reason", () => {
   expect(at({ waitedMs: 20_000 })).toBe("The runtime is taking too long to start.");
   expect(at({ daemon: "unavailable", waitedMs: 20_000 })).toBe("The runtime does not answer.");
   expect(at({ daemon: "running", waitedMs: 60_000 })).toBe(
-    "OCW could not check the coding tools on this computer.",
+    "Tandem could not check the coding tools on this computer.",
   );
-  expect(at({ daemon: "external" })).toContain("Another OCW runtime");
+  expect(at({ daemon: "external" })).toContain("Another Tandem runtime");
 });
 
 it("keeps the reason through the short starts between failures", () => {

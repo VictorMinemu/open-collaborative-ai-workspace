@@ -20,9 +20,9 @@ During the interview, do not call `ocw_memory_save` or `ocw_memory_write`, even 
 save a stated fact right away: everything you learn goes into the profile card, so the person sees it before anything
 is stored. After Save, the `ocw-memory` rules apply again as usual.
 
-## Start from what OCW knows
+## Start from what Tandem knows
 
-Read the `person_context` block first. It tells you what OCW already knows: their name (`displayName`), time zone
+Read the `person_context` block first. It tells you what Tandem already knows: their name (`displayName`), time zone
 (`timeZone`), role in the organization (`role`), the teams they belong to and who leads each one (`units`), their Work
 Zone projects (`projects`), the connectors they have connected (`connected`) and the ones available to them
 (`available`), your own name (`agentName`), their language hint (`locale`), the link to your Import page (`importPath`)

@@ -36,7 +36,9 @@ const SHIPPED = new URL("../skills/system/about-ocw/", import.meta.url);
 async function turnIn(who: TestClient, conversationId: string, agentId: string): Promise<Json> {
   // The mock bots' daily budget is not what this suite tests.
   await s.su.query("delete from app.agent_usage_daily");
-  return s.turnOf(who, conversationId, agentId, { body: `how does OCW work? ${randomUUID().slice(0, 6)}` });
+  return s.turnOf(who, conversationId, agentId, {
+    body: `how does Tandem work? ${randomUUID().slice(0, 6)}`,
+  });
 }
 
 /** The cell's `ocw_skill_read` call for the delivered event `ev` (organization A's token by default). */

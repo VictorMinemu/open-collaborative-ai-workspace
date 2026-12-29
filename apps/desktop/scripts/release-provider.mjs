@@ -333,7 +333,7 @@ function macCommand({ root, version, publisher, policy }, name, args) {
     return;
   }
   if (tool === "/usr/bin/hdiutil") {
-    check(file === dmg && matches("create", "-format", "UDZO", "-volname", "OCW", "-srcfolder", app));
+    check(file === dmg && matches("create", "-format", "UDZO", "-volname", "Tandem", "-srcfolder", app));
     return;
   }
   if (tool === "/usr/bin/xcrun") {

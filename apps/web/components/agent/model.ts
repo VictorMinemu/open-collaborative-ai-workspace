@@ -390,8 +390,8 @@ export function originChipModel(
       return chip("Target", "From task", "From a task", opts.taskHref ?? null);
     case "workspace_mcp":
       return {
-        text: "Via OCW MCP",
-        prefix: "Via OCW MCP",
+        text: "Via Tandem MCP",
+        prefix: "Via Tandem MCP",
         name: null,
         href: null,
         icon: "Workflow",

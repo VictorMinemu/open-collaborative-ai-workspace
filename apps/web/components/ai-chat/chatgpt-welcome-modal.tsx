@@ -41,8 +41,8 @@ export function ChatgptWelcomeModal({ open, onDone }: { open: boolean; onDone():
           </span>
           <DialogTitle>You're using your ChatGPT plan here</DialogTitle>
           <DialogDescription>
-            You're using your ChatGPT plan in Open Collaborative AI Workspace. Usage counts toward your plan's
-            limits, not your organization's bill.
+            You're using your ChatGPT plan in Tandem. Usage counts toward your plan's limits, not your
+            organization's bill.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

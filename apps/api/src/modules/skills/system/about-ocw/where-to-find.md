@@ -1,4 +1,4 @@
-# Where to find things in OCW
+# Where to find things in Tandem
 
 Do it yourself when you have a tool for it: `ocw_settings` covers Human resources, the person's own notifications and time
 zone, and some company defaults. Otherwise send people to the page that does what they want. `<agent-id>` stands for an agent's own id: use a ready link you were

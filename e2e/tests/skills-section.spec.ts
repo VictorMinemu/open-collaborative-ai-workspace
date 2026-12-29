@@ -287,7 +287,7 @@ const headingOf = (group: Locator) => group.locator(":scope > h2");
 const rowOf = (scope: Page | Locator, id: string) =>
   scope.locator(`[data-testid="skill-row"][data-skill-id="${id}"]`);
 const builtinRow = (scope: Page | Locator) =>
-  scope.locator('[data-testid="skill-row"][data-scope="builtin"]').filter({ hasText: "About OCW" });
+  scope.locator('[data-testid="skill-row"][data-scope="builtin"]').filter({ hasText: "About Tandem" });
 
 async function expectRow(scope: Page | Locator, id: string, state: string, kind: string): Promise<Locator> {
   const row = rowOf(scope, id);

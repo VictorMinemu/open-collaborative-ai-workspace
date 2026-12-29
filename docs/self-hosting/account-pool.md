@@ -41,7 +41,7 @@ headless runtime), pair it, and its sessions run on the organization's accounts:
   is not signed in. The new-session dialog, a bot's Work Zone profile and the desktop app's onboarding say the same.
 - A device that still runs an older app keeps working as before (a Claude setup-token sent to the device, ChatGPT
   accounts **On a device**). Where only an update would let the pool serve it, it shows
-  **Update OCW on this device to use the account pool** until it updates: desktop apps update themselves (or from the
+  **Update Tandem on this device to use the account pool** until it updates: desktop apps update themselves (or from the
   tray), and headless servers update with one click in Settings › Devices › the server › Runtime updates, or by
   themselves at the *Automatic* level.
 - When no pool account is ready and **Use the device's own login** is on, the session runs on the device's own login,
@@ -288,7 +288,7 @@ confirmation. Quoted from ADR-0044 and ADR-0057:
 - OpenAI, Sign in with ChatGPT: a server may hold the tokens of its signed-in user, and running Codex on such a token is
   documented. Those pages say nothing about one account serving several people; the general terms above still apply.
 
-**The organization owns the accounts and the risk.** OCW does not provide accounts, does not pool across
+**The organization owns the accounts and the risk.** Tandem does not provide accounts, does not pool across
 organizations, sends only the official CLIs' own requests (Claude Code, the Agent SDK, Codex) or OpenClaw's, and never
 rotates per request. It does not claim this use is permitted by those terms: Anthropic (and possibly OpenAI) may
 suspend pool accounts without notice.

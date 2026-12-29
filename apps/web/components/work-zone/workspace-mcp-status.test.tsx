@@ -24,7 +24,7 @@ it("exposes only granted operations on the accessible phone control with no sett
   const html = renderToStaticMarkup(
     <WorkspaceMcpStatus view={{ status: "available", operations: ["chat:read", "memory:propose"] }} />,
   );
-  expect(html).toContain('aria-label="OCW tools"');
+  expect(html).toContain('aria-label="Tandem tools"');
   expect(html).toContain('aria-label="Tool availability"');
   expect(html).toContain('tabindex="-1"');
   expect(html).toContain("2 operations");
@@ -42,7 +42,7 @@ it("exposes only granted operations on the accessible phone control with no sett
   expect(html).toContain("max-sm:min-h-11");
   expect(html).not.toContain("token");
   expect(renderToStaticMarkup(<WorkspaceMcpStatus view={{ status: "unsupported" }} />)).toContain(
-    "Update the runtime to use OCW tools.",
+    "Update the runtime to use Tandem tools.",
   );
   expect(renderToStaticMarkup(<WorkspaceMcpStatus view={{ status: "unavailable" }} />)).toContain(
     "These tools are unavailable for this session.",

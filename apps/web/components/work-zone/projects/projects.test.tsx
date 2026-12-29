@@ -256,8 +256,8 @@ describe("ProjectsIndexBody", () => {
         onRemove={noop}
       />,
     );
-    expect(out).toContain('aria-label="Remove scratch from OCW"');
-    expect(out).not.toContain('aria-label="Remove notes from OCW"');
+    expect(out).toContain('aria-label="Remove scratch from Tandem"');
+    expect(out).not.toContain('aria-label="Remove notes from Tandem"');
     expect(out).toContain(`href="/work-zone/projects/${OTHER}?tab=settings"`);
     expect(text(out)).toContain("Archived Open one to restore it or delete it.");
     // Nothing archived, or an older API: no section.

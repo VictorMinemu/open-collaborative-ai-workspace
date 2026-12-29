@@ -96,7 +96,7 @@ grant consent. Do not recreate an account to bypass a refusal.
 
 Generate the intended bot token with **BotFather**. Enter it in the account's private token field only when
 connecting or rotating. Verification checks the bot identity and webhook state. If a webhook is active, ask
-its operator to review pending updates and retire that integration first. OCW never deletes it. Stop a second
+its operator to review pending updates and retire that integration first. Tandem never deletes it. Stop a second
 poller if there is a polling conflict. Rotate credentials only for the same bot. A different bot needs its own
 account. The private one-to-one text path ignores groups, bot senders and unsupported media.
 
@@ -122,7 +122,7 @@ There is no live pairing test in this phase.
 | Catching up | Wait for a verified identity and the control drain. Do not force pending replies through. |
 | Temporary disconnect | Reconnect the saved linked device. The new lease fences the old worker. |
 | Logged out, replaced or damaged session | Inspect **Linked devices** on the phone, remove the obsolete device, then re-pair only the same account through a new authorized session. |
-| Revoke access | OCW invalidates the lease and removes local credentials. Confirm provider unlink separately. If the provider does not confirm, remove the device manually under **Linked devices**. |
+| Revoke access | Tandem invalidates the lease and removes local credentials. Confirm provider unlink separately. If the provider does not confirm, remove the device manually under **Linked devices**. |
 
 ## Personal WhatsApp
 

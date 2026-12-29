@@ -109,6 +109,10 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
       mouseMoveHz: 30,
       urlMaxChars: 2000,
       typeMaxChars: 2000,
+      publishMaxChars: 3000,
+      publishMaxFiles: 10,
+      publishPlaceMaxChars: 200,
+      publishMinutes: 10,
     });
   });
 
@@ -127,7 +131,7 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
     expect(BROWSER_REFUSAL_STATUS.too_large).toBe(413);
     expect(BROWSER_REFUSAL_STATUS.service_unavailable).toBe(503);
     expect(BROWSER_REFUSAL_STATUS.secret_field).toBe(409);
-    expect(BrowserRefusal.options).toHaveLength(29);
+    expect(BrowserRefusal.options).toHaveLength(32);
   });
 
   it("the enums are exactly the agreed values", () => {
@@ -197,7 +201,7 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
   it("act takes a snapshot ref and a closed action; a selector, script, expression or js key is refused", () => {
     expect(AgentChannelBrowserAct.parse({ ...turn, action: "click", ref: "e12" }).action).toBe("click");
     expect(
-      AgentChannelBrowserAct.safeParse({ ...turn, action: "type", ref: "e3", text: "x".repeat(2000) })
+      AgentChannelBrowserAct.safeParse({ ...turn, action: "type", ref: "e3", text: "x".repeat(3000) })
         .success,
     ).toBe(true);
     expect(
@@ -214,7 +218,7 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
       { ...turn, action: "click", ref: "e1", script: "document.cookie" },
       { ...turn, action: "click", ref: "e1", expression: "1+1" },
       { ...turn, action: "click", ref: "e1", js: "x" },
-      { ...turn, action: "type", ref: "e3", text: "x".repeat(2001) },
+      { ...turn, action: "type", ref: "e3", text: "x".repeat(3001) },
       // A ref is an opaque id from the redacted snapshot, never a CSS or XPath selector.
       { ...turn, action: "click", ref: "button[name=buy]" },
       { ...turn, action: "click", ref: "//button" },
@@ -228,6 +232,23 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
     ]) {
       expect(AgentChannelBrowserAct.safeParse(bad).success, JSON.stringify(bad).slice(0, 120)).toBe(false);
     }
+  });
+
+  it("publish names its text or files, attach names an element, and no other action carries either (ADR-0167)", () => {
+    const file = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d";
+    const good = (v: object) => AgentChannelBrowserAct.safeParse({ ...turn, ...v }).success;
+    expect(good({ action: "publish", text: "x".repeat(3000), files: [file], place: "a new post" })).toBe(
+      true,
+    );
+    expect(good({ action: "publish", files: [file] })).toBe(true);
+    expect(good({ action: "attach", ref: "e4" })).toBe(true);
+    expect(good({ action: "publish", text: "  " })).toBe(false);
+    expect(good({ action: "publish", text: "x".repeat(3001) })).toBe(false);
+    expect(good({ action: "publish", files: [file, file] })).toBe(false);
+    expect(good({ action: "publish", files: ["photo.jpg"] })).toBe(false);
+    expect(good({ action: "attach" })).toBe(false);
+    expect(good({ action: "attach", ref: "e4", files: [file] })).toBe(false);
+    expect(good({ action: "click", ref: "e4", place: "a new post" })).toBe(false);
   });
 
   it("snapshot, screenshot, wait, sign-in and close are bounded strict bodies", () => {

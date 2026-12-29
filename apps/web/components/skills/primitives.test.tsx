@@ -141,7 +141,7 @@ describe("ScopeChip", () => {
       [{ scope: "company" }, "Company", "lucide-building-2"],
       [{ scope: "org" }, "Company", "lucide-building-2"],
       [{ scope: "project", projectName: "Atlas" }, "Project · Atlas", "lucide-folder-kanban"],
-      [{ scope: "builtin", owner: { name: "OCW", isViewer: false } }, "Built in", "lucide-package"],
+      [{ scope: "builtin", owner: { name: "Tandem", isViewer: false } }, "Built in", "lucide-package"],
     ];
     for (const [props, words, icon] of cases) {
       const html = renderToStaticMarkup(<ScopeChip {...props} />);
@@ -150,7 +150,7 @@ describe("ScopeChip", () => {
       expect(html).toContain(`data-scope="${props.scope}"`);
     }
     expect(
-      text(renderToStaticMarkup(<ScopeChip scope="builtin" owner={{ name: "OCW", isViewer: false }} />)),
+      text(renderToStaticMarkup(<ScopeChip scope="builtin" owner={{ name: "Tandem", isViewer: false }} />)),
     ).not.toContain("by ");
   });
 });
@@ -281,7 +281,7 @@ describe("SkillStateControl", () => {
   it("Built in reads Always on with its tooltip; Archived reads Archived", () => {
     const builtin = control({ state: "builtin" });
     expect(text(builtin)).toContain("Always on");
-    expect(text(builtin)).toContain("Built into OCW. Every agent can read it.");
+    expect(text(builtin)).toContain("Built into Tandem. Every agent can read it.");
     expect(builtin).not.toContain('data-testid="skill-install"');
     const archived = control({ state: "archived" });
     expect(text(archived)).toBe("Archived");

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  BROWSER_ACT_ACTIONS,
+  BROWSER_LIMITS,
   BROWSER_REFUSALS,
   BROWSER_TOOL_NAMES,
   type BrowserToolBodies,
@@ -115,10 +117,10 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     }
   });
 
-  it("ocw_browser_act takes refs only: its parameter keys are exactly action, ref, text, key, option, direction", () => {
+  it("ocw_browser_act takes refs only: its parameter keys are only what one action or one publication names", () => {
     const { tool } = setup();
     const keys = Object.keys(tool("ocw_browser_act").parameters.properties ?? {}).sort();
-    expect(keys).toEqual(["action", "direction", "key", "option", "ref", "text"]);
+    expect(keys).toEqual(["action", "direction", "files", "key", "option", "place", "ref", "text"]);
     for (const name of BROWSER_TOOL_NAMES) {
       const props = Object.keys(tool(name).parameters.properties ?? {});
       for (const banned of [
@@ -200,6 +202,44 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       { tool: "ocw_browser_signin", body: { ...ids, reason: "The panel needs your account." } },
       { tool: "ocw_browser_close", body: ids },
     ]);
+  });
+
+  it("publish posts the exact text and the files; what belongs to it never goes with another action (ADR-0167)", async () => {
+    const { calls, tool, begin } = setup(async () => ({
+      contextId: CTX,
+      host: "www.instagram.com",
+      signedIn: false,
+      navigated: false,
+      download: null,
+    }));
+    begin();
+    const run = async (params: Record<string, unknown>) =>
+      text(await tool("ocw_browser_act").execute("tc-1", params));
+    const file = "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d";
+    const said = await run({
+      action: "publish",
+      text: "Hola\nAna ",
+      files: [file, file],
+      place: " a new post ",
+    });
+    expect(said).toContain("nothing is posted yet");
+    expect(said).toContain("they end when it is sent");
+    await run({ action: "attach", ref: "r3", files: [file], place: "x" });
+    const sent = calls.map(({ body: { eventId: _e, agentId: _a, ...rest } }) => rest);
+    expect(sent).toEqual([
+      { action: "publish", text: "Hola\nAna ", files: [file], place: "a new post" },
+      { action: "attach", ref: "r3" },
+    ]);
+    for (const bad of [
+      { action: "publish" },
+      { action: "publish", text: " " },
+      { action: "publish", files: ["shop.jpg"] },
+      { action: "publish", text: "x".repeat(3001) },
+      { action: "type", ref: "r1", text: "x".repeat(3001) },
+      { action: "attach" },
+    ])
+      expect(await run(bad)).toContain("publish needs text");
+    expect(calls).toHaveLength(2);
   });
 
   it("ocw_browser_open refuses a non-http(s) URL locally with a fixed sentence, before any request", async () => {
@@ -389,7 +429,7 @@ describe("browser refusal sentences: an exhaustive record over the contract enum
       new URL("../../../packages/contracts/src/browser.ts", import.meta.url).href
     )) as {
       BrowserRefusal: { options: string[] };
-      BrowserActAction: { options: string[] };
+      BotBrowserAction: { options: string[] };
       BROWSER_LIMITS: Record<string, number>;
     };
     const caps = (await import(
@@ -398,10 +438,8 @@ describe("browser refusal sentences: an exhaustive record over the contract enum
     expect([...BROWSER_REFUSALS]).toEqual(contracts.BrowserRefusal.options);
     expect(Object.keys(BROWSER_REFUSAL_SENTENCE).sort()).toEqual([...BROWSER_REFUSALS].sort());
     expect([...BROWSER_TOOL_NAMES]).toEqual([...caps.BROWSER_TOOL_NAMES]);
-    expect(contracts.BrowserActAction.options).toEqual(["click", "type", "select", "press", "scroll"]);
-    for (const k of ["urlMaxChars", "typeMaxChars", "reasonMaxChars"]) {
-      expect(contracts.BROWSER_LIMITS[k]).toBeGreaterThan(0);
-    }
+    expect([...BROWSER_ACT_ACTIONS]).toEqual(contracts.BotBrowserAction.options);
+    expect(contracts.BROWSER_LIMITS).toMatchObject(BROWSER_LIMITS);
     for (const sentence of Object.values(BROWSER_REFUSAL_SENTENCE)) {
       expect(sentence.length).toBeGreaterThan(10);
       expect(sentence.length).toBeLessThan(220);

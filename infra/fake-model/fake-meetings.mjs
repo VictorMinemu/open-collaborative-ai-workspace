@@ -187,7 +187,7 @@ export function createMeetingFixtures() {
   function inference(body) {
     const purpose = body.messages?.find((m) => m.role === "system" || m.role === "developer")?.content;
     const kind =
-      typeof purpose === "string" ? /^OCW (meeting_minutes|meeting_brief)\b/u.exec(purpose)?.[1] : null;
+      typeof purpose === "string" ? /^Tandem (meeting_minutes|meeting_brief)\b/u.exec(purpose)?.[1] : null;
     if (!kind) return null;
     inferences++;
     return meetingAnswer(kind, JSON.stringify(body.messages?.at(-1)?.content));

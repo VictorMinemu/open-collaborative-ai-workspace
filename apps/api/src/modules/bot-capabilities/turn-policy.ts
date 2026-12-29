@@ -2587,6 +2587,7 @@ async function turnAttachments(
     imageModel: computed.imageModel,
     importOffered: computed.tools.includes(BUILTIN_TOOLS.sandboxImport),
     importCovered,
+    recordings: core.env.OCW_TRANSCRIBE_URL !== null,
   });
   const readable = listed.attachments.some((a) => a.access === "read");
   const offerRead =

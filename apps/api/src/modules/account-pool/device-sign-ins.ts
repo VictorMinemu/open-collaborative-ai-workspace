@@ -67,9 +67,9 @@ const MESSAGES: Record<PoolSignInErrorCode, string> = {
   expired: "The code expired before it was approved. Start again to get a new one.",
   denied: "The sign-in was denied in the browser.",
   cancelled: "Sign-in cancelled.",
-  device_offline: "The device did not answer. Check that its OCW runtime is running and try again.",
-  runtime_too_old: "Update the OCW runtime on this device first.",
-  cell_offline: "The device did not answer. Check that its OCW runtime is running and try again.",
+  device_offline: "The device did not answer. Check that its Tandem runtime is running and try again.",
+  runtime_too_old: "Update the Tandem runtime on this device first.",
+  cell_offline: "The device did not answer. Check that its Tandem runtime is running and try again.",
   unsupported: "Update Codex on this device and try again.",
   failed: "The sign-in failed. Try again.",
 };
@@ -422,7 +422,7 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
       throw conflict("This device was removed. Pair it again to sign an account in there.", "device_offline");
     }
     if (d.accountPoolVersion === null) {
-      throw conflict("Update the OCW runtime on this device first.", "not_a_service_device");
+      throw conflict("Update the Tandem runtime on this device first.", "not_a_service_device");
     }
     if (d.hostKind !== "service") {
       const userId = tenantOf(tx).userId;
@@ -437,7 +437,7 @@ export function createDeviceSignIns(core: Core, hub?: DeviceHub) {
       if (!use.allowed) throw conflict(DEVICE_NOT_ALLOWED_SENTENCE, "device_not_allowed");
     }
     if (d.status !== "online") {
-      throw conflict("This device is offline. Start its OCW runtime and try again.", "device_offline");
+      throw conflict("This device is offline. Start its Tandem runtime and try again.", "device_offline");
     }
   }
 

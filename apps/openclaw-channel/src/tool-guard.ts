@@ -965,7 +965,7 @@ export function createToolGuard(
     ledger: { id?: string; waiting?: boolean },
   ): Promise<ToolBlock | undefined> {
     const t = state.turns.get(keyOf(ctx.sessionKey));
-    if (!t) return block(`Tool ${event.toolName} blocked: no active OCW turn for this session.`);
+    if (!t) return block(`Tool ${event.toolName} blocked: no active Tandem turn for this session.`);
     const key = callKey(t, event, ctx);
     if (
       t.privateReported ||
@@ -1110,7 +1110,7 @@ export function createToolGuard(
 
     if (!selfValidated) {
       const client = deps.client();
-      if (!client) return block(`Tool ${tool} blocked: the OCW tool gate is not connected (fail closed).`);
+      if (!client) return block(`Tool ${tool} blocked: the Tandem tool gate is not connected (fail closed).`);
       let decision: Awaited<ReturnType<AgentChannelClient["authorizeToolCall"]>>;
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, timeout]) : timeout;
@@ -1142,7 +1142,7 @@ export function createToolGuard(
         log().warn?.(
           `tool gate: ${tool} for ${t.eventId} blocked, API unavailable (${error instanceof Error ? error.name : "error"})`,
         );
-        return block(`Tool ${tool} blocked: the OCW tool gate did not answer (fail closed).`);
+        return block(`Tool ${tool} blocked: the Tandem tool gate did not answer (fail closed).`);
       } finally {
         clearTimeout(timer);
       }

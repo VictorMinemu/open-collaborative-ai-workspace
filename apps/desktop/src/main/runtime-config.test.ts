@@ -242,7 +242,7 @@ describe("checkProjectsFolder: the folder picked in Runtime â€º Projects folderâ
     expect(await checkProjectsFolder(join(h, "link"), { home: h })).toEqual({ ok: true, root });
   });
 
-  it("refuses home, a parent of it, the system root, OCW state, ~/Library, a file, a read-only or missing folder", async () => {
+  it("refuses home, a parent of it, the system root, Tandem state, ~/Library, a file, a read-only or missing folder", async () => {
     const h = userHome();
     const ocw = join(h, ".ocw");
     mkdirSync(join(ocw, "p"), { recursive: true });

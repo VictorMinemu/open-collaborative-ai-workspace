@@ -1393,7 +1393,7 @@ describe("ocw-runtime add-project: projects without git", () => {
     expect(readdirSync(dir)).toEqual(["todo.md"]);
   }, 30_000);
 
-  it("the home folder and the OCW home are refused, with or without git, and nothing is registered", async () => {
+  it("the home folder and the Tandem home are refused, with or without git, and nothing is registered", async () => {
     const { home, userHome, env } = scratch();
     const atHome = await cliAsync(home, ["add-project", userHome], env);
     expect(atHome.code).toBe(1);
@@ -1401,7 +1401,7 @@ describe("ocw-runtime add-project: projects without git", () => {
     mkdirSync(home, { recursive: true });
     const atState = await cliAsync(home, ["add-project", home], env);
     expect(atState.code).toBe(1);
-    expect(atState.stderr).toContain("OCW");
+    expect(atState.stderr).toContain("Tandem");
     expect(registered(home)).toEqual([]);
     expect(existsSync(join(userHome, ".git"))).toBe(false);
   }, 30_000);

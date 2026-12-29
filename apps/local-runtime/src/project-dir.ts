@@ -59,7 +59,7 @@ export function projectDirRefusal(path: string, home: string, forbidden: string[
   if (isSameOrAncestor(p, h)) return "that folder contains your home folder; pick a project folder";
   if (SYSTEM_ROOTS.has(p) || dirname(p) === p) return "system folders cannot be projects";
   for (const f of forbidden) {
-    if (isSameOrAncestor(f, p)) return "that folder holds OCW state and cannot be a project";
+    if (isSameOrAncestor(f, p)) return "that folder holds Tandem state and cannot be a project";
   }
   if (isSameOrAncestor(`${h}${sep}Library`, p)) return "folders inside ~/Library cannot be projects";
   return null;

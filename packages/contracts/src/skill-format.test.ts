@@ -152,7 +152,7 @@ describe("parseSkillFrontmatter (D-01, D-43)", () => {
     expect(parseSkillFrontmatter(md("name: a", `description: ${"x".repeat(1024)}`)).ok).toBe(true);
     expect(parseSkillFrontmatter(`﻿${md(...base)}`).ok).toBe(true);
     const system = parseSkillFrontmatter(
-      "---\nname: about-ocw\ndescription: What OCW is.\nversion: 1\n---\n# About\n",
+      "---\nname: about-ocw\ndescription: What Tandem is.\nversion: 1\n---\n# About\n",
     );
     expect(system).toMatchObject({
       ok: true,

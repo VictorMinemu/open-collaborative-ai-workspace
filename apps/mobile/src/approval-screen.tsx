@@ -92,7 +92,7 @@ function Decide({ nav, review }: { nav: Navigation; review: Request }) {
           {choice.type === "approve" ? (
             <Copy>{"Permission · " + APPROVAL_SCOPE_LABELS[choice.scope]}</Copy>
           ) : null}
-          <Copy kind="hint">OCW will check this request again before submitting your choice.</Copy>
+          <Copy kind="hint">Tandem will check this request again before submitting your choice.</Copy>
           <Action
             label={label}
             kind={reject ? "danger" : "main"}

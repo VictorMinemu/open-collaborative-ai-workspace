@@ -304,7 +304,7 @@ describe("ImportSkillsPreview (§ 8.4)", () => {
         kind: "finding",
         finding: { code: "allowed_tools_unknown", severity: "block", path: "SKILL.md", line: 2, count: 1 },
       }),
-    ).toBe("Can't import: allowed-tools names a tool OCW doesn't offer.");
+    ).toBe("Can't import: allowed-tools names a tool Tandem doesn't offer.");
     expect(reason({ kind: "limits" })).toBe("Can't import: over 100 files or 5 MB.");
     expect(
       reason({ kind: "finding", finding: { code: "symlink", severity: "block", path: "ref/l", count: 1 } }),

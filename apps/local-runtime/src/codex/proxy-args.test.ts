@@ -25,7 +25,7 @@ describe("codexProxyArgs (07.18.1 D-07)", () => {
       "-c",
       'model_provider="ocw_pool"',
       "-c",
-      'model_providers.ocw_pool.name="OCW account pool"',
+      'model_providers.ocw_pool.name="Tandem account pool"',
       "-c",
       `model_providers.ocw_pool.base_url="${BASE}"`,
       "-c",

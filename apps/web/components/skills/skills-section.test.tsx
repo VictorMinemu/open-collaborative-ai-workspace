@@ -114,8 +114,8 @@ function row(n: number, over: RowOver = {}): SkillRowView {
 const BUILTIN = SkillRowView.parse({
   id: null,
   name: "about-ocw",
-  title: "About OCW",
-  description: "How OCW works.",
+  title: "About Tandem",
+  description: "How Tandem works.",
   scope: { kind: "builtin" },
   owner: null,
   viewer: { state: "builtin", channel: "stable", maintainer: false, canInstall: false },
@@ -397,7 +397,7 @@ describe("SkillRow (S1, N2, S2)", () => {
         VIEWER,
       ),
     ).toBe("Pipeline review, team Sales, by Luis Pérez, required by the company, archived");
-    expect(skillRowLabel(BUILTIN, VIEWER)).toBe("About OCW, built in");
+    expect(skillRowLabel(BUILTIN, VIEWER)).toBe("About Tandem, built in");
     expect(rowHtml(BUILTIN)).toContain('href="/skills/builtin/about-ocw"');
   });
 
@@ -557,7 +557,7 @@ describe("ExportDialog (§ 8.6)", () => {
     expect(html).toContain("All on this tab");
     expect(html).toContain("Up to 50 skills at a time.");
     expect(count(html, 'type="checkbox"')).toBe(51);
-    expect(html).not.toContain("About OCW");
+    expect(html).not.toContain("About Tandem");
     expect(html).toMatch(
       /data-testid="skills-export-download"[^>]*disabled=""|disabled=""[^>]*data-testid="skills-export-download"/,
     );

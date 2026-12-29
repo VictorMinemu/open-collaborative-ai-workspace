@@ -364,7 +364,7 @@ function installedExpiredPage(reply: FastifyReply) {
     .header("x-content-type-options", "nosniff")
     .type("text/html; charset=utf-8")
     .send(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>OCW</title></head><body><p>This sign-in expired. Return to OCW and try again.</p></body></html>`,
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tandem</title></head><body><p>This sign-in expired. Return to Tandem and try again.</p></body></html>`,
     );
 }
 

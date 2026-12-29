@@ -513,7 +513,7 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
       expect(about, p).toContain(`\`${p}\``);
     }
     for (const heading of [
-      "What OCW is",
+      "What Tandem is",
       "The Agent section",
       "Memory",
       "Automations and reminders",

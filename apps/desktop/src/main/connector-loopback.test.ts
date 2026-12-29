@@ -79,7 +79,7 @@ describe("connector sign-in loopback", () => {
     const r = release();
     const res = await get(port, path(flowToken, r));
     expect(res.status).toBe(200);
-    expect(res.body).toContain("Done. Return to OCW.");
+    expect(res.body).toContain("Done. Return to Tandem.");
     expect(res.body).not.toContain(r);
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.headers["referrer-policy"]).toBe("no-referrer");

@@ -25,7 +25,7 @@ const SCOPE_WORD: Readonly<Record<SlashSkillScope, string>> = {
   project: "Project",
   builtin: "Built in",
   // 07.45 (D-20): a catalog skill, published by OCW.
-  ocw: "OCW",
+  ocw: "Tandem",
 };
 
 const SKILLS_OFF_HINT = "Turn on Skills in Tools to use them here.";

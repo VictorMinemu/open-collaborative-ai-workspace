@@ -280,20 +280,33 @@ const ApprovalHost = z
   .max(260)
   .regex(/^[a-z0-9.\-[\]:]+$/);
 
-export const ToolCallBrowserAction = z.strictObject({
-  action: z.enum(["click", "type", "select", "press", "scroll", "open"]),
-  element: z.strictObject({ role: z.string().max(60), name: z.string().max(200) }).nullable(),
-  host: ApprovalHost,
-  secure: z.boolean(),
-  /** A member's sealed session is loaded for the page ("Signed in as you"). */
-  signedIn: z.boolean(),
-  /** The loaded session's site, when one is loaded (D-13 compares it with `host`). */
-  sessionSite: ApprovalHost.nullable(),
-  /** What the bot will type (type actions only). */
-  value: z.string().max(TOOL_APPROVAL_LIMITS.previewValueChars).nullable(),
-  /** The option it will choose (select actions only). */
-  option: z.string().max(200).nullable(),
-});
+export const ToolCallBrowserAction = z
+  .strictObject({
+    action: z.enum(["click", "type", "select", "press", "scroll", "open", "publish"]),
+    element: z.strictObject({ role: z.string().max(60), name: z.string().max(200) }).nullable(),
+    host: ApprovalHost,
+    secure: z.boolean(),
+    /** A member's sealed session is loaded for the page ("Signed in as you"). */
+    signedIn: z.boolean(),
+    /** The loaded session's site, when one is loaded (D-13 compares it with `host`). */
+    sessionSite: ApprovalHost.nullable(),
+    /** What the bot will type (type), or the exact text it will publish (publish, ADR-0167). */
+    value: z.string().max(4000).nullable(),
+    /** The option it will choose (select actions only). */
+    option: z.string().max(200).nullable(),
+    /** ADR-0167, publish only: the files' names, where the bot says it goes, and what the site says about automation. */
+    publication: z
+      .strictObject({
+        files: z.array(z.string().max(300)).max(10),
+        place: z.string().max(300).nullable(),
+        warning: z.string().max(300).nullable(),
+      })
+      .optional(),
+  })
+  .refine(
+    (v) => v.action === "publish" || (v.value?.length ?? 0) <= TOOL_APPROVAL_LIMITS.previewValueChars,
+    "a value that long is only a publication's",
+  );
 export type ToolCallBrowserAction = z.infer<typeof ToolCallBrowserAction>;
 
 /**

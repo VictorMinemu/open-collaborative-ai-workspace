@@ -12,6 +12,7 @@ import {
   type SandboxdContextAct,
   type SandboxdContextDownload,
   type SandboxdContextExportState,
+  type SandboxdContextFile,
   type SandboxdContextHold,
   type SandboxdContextInput,
   type SandboxdContextLock,
@@ -72,6 +73,8 @@ export const BROWSER_SWEEP_MS = 30_000;
 export const BROWSER_READY_MS: number = BROWSER_TIMEOUTS_MS.ready;
 /** Control messages a slow subscriber may have queued before it is cut off. */
 const MAX_QUEUED_CONTROLS = 32;
+/** One part of a file on its way to the agent, in base64 characters (a multiple of four). */
+const FILE_PART_CHARS = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------- frame subscribers (latest-frame-wins)
 
@@ -163,6 +166,9 @@ const AGENT_CODES: Record<string, { code: SandboxdErrorCode; status: number }> =
   limit_reached: { code: "limit_reached", status: 409 },
   element_gone: { code: "element_gone", status: 409 },
   secret_field: { code: "secret_field", status: 409 },
+  content_changed: { code: "content_changed", status: 409 },
+  publish_first: { code: "publish_first", status: 409 },
+  no_file_field: { code: "no_file_field", status: 409 },
   navigation_refused: { code: "navigation_refused", status: 422 },
   timeout: { code: "timeout", status: 504 },
   invalid_request: { code: "invalid_request", status: 400 },
@@ -274,6 +280,8 @@ export interface Browsers {
   resize(input: SandboxdContextResize): Promise<{ ok: true }>;
   input(input: SandboxdContextInput): Promise<{ accepted: number }>;
   download(input: SandboxdContextDownload): Promise<SandboxdDownloadContent>;
+  /** ADR-0167: a file of an approved publication, handed to the page's agent in parts. */
+  file(input: SandboxdContextFile): Promise<{ size: number }>;
   /** Adds a live-view subscriber; returns its unsubscribe. 404 `no_context` for another bot's or a closed context. */
   subscribe(target: SandboxdTarget, contextId: string, sink: FrameSink): Promise<() => void>;
   /** The idle rule (contexts, then containers). */
@@ -796,6 +804,24 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     },
 
     download: (input) => onContext<SandboxdDownloadContent>(input, "contextDownload", { token: input.token }),
+
+    async file(input) {
+      // The agent reads one line per request, at most 8 MiB of it. Base64 cut at a multiple of four stays base64.
+      let size = 0;
+      const total = Buffer.byteLength(input.data, "base64");
+      for (let i = 0; i < Math.max(input.data.length, 1); i += FILE_PART_CHARS) {
+        const { fileId, name, data, keep } = input;
+        ({ size } = await onContext<{ size: number }>(input, "contextFile", {
+          fileId,
+          name,
+          at: size,
+          total,
+          ...(keep ? { keep } : {}),
+          data: data.slice(i, i + FILE_PART_CHARS),
+        }));
+      }
+      return { size };
+    },
 
     async subscribe(target, contextId, sink) {
       const { bot, ctx } = contextOf(target, contextId);

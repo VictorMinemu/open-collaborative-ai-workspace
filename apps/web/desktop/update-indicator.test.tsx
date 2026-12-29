@@ -55,7 +55,7 @@ describe("the update pill", () => {
     const html = render({
       tone: "attention",
       label: "Required update",
-      detail: "v0.8.1 is a required update. OCW restarts once no session is running.",
+      detail: "v0.8.1 is a required update. Tandem restarts once no session is running.",
       restartAt: NOW + 272_000,
       primary: { action: "restart", label: "Restart now" },
       secondary: { action: "postpone", label: "Later" },
@@ -69,7 +69,7 @@ describe("the update pill", () => {
     const html = render({
       tone: "progress",
       label: "Restarting when 2 sessions finish",
-      detail: "OCW restarts after that. New prompts wait until then.",
+      detail: "Tandem restarts after that. New prompts wait until then.",
       secondary: { action: "cancelWait", label: "Cancel" },
     });
     expect(buttons(html)).toBe(1);
@@ -97,7 +97,7 @@ describe("remainingText", () => {
     const html = render({
       tone: "problem",
       label: "Update not installed",
-      detail: "The runtime did not answer, so OCW did not restart.",
+      detail: "The runtime did not answer, so Tandem did not restart.",
       restartAt: NOW + 272_000,
       choose: true,
       primary: { action: "restart", label: "Try again" },
@@ -139,16 +139,16 @@ describe("the title bar", () => {
     expect(show({ isDesktop: true, status: update.status, onStatus: update.onStatus })).toBe("");
   });
 
-  it("macOS has a bar without the OCW menu; Windows and Linux keep it", () => {
+  it("macOS has a bar without the Tandem menu; Windows and Linux keep it", () => {
     const mac = show({ ...update, platform: "darwin" });
     expect(mac).toContain('data-testid="desktop-title-bar"');
-    expect(mac).not.toContain("OCW menu");
+    expect(mac).not.toContain("Tandem menu");
     const windows = show({
       ...update,
       platform: "win32",
       showAppMenu: async () => {},
       setTitleBarTheme: async () => {},
     });
-    expect(windows).toContain("OCW menu");
+    expect(windows).toContain("Tandem menu");
   });
 });

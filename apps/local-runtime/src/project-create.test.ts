@@ -88,14 +88,14 @@ const strings = (value: unknown): string[] =>
       : [];
 
 describe("createProjectFolder: an empty project (D-04, D-06)", () => {
-  it("creates <root>/<team>/<slug> with one README commit by the fixed OCW identity on main", async () => {
+  it("creates <root>/<team>/<slug> with one README commit by the fixed Tandem identity on main", async () => {
     const creationId = randomUUID();
     const result = await create(payload(), creationId);
     const folder = join(root, "marketing", "spring-campaign");
     expect(existsSync(join(folder, ".git"))).toBe(true);
     expect(readFileSync(join(folder, "README.md"), "utf8")).toBe("# Spring campaign\n");
     expect(gitOut(folder, ["log", "--format=%an|%ae|%cn|%ce|%s"])).toBe(
-      "OCW|ocw@localhost.invalid|OCW|ocw@localhost.invalid|Create Spring campaign",
+      "Tandem|ocw@localhost.invalid|Tandem|ocw@localhost.invalid|Create Spring campaign",
     );
     expect(gitOut(folder, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("main");
     expect(gitOut(folder, ["status", "--porcelain"])).toBe("");
@@ -181,7 +181,7 @@ describe("createProjectFolder: an empty project (D-04, D-06)", () => {
     const result = await create(payload());
     const folder = join(root, result.folder);
     const log = gitOut(folder, ["log", "--format=%an|%ae|%cn|%ce"]);
-    expect(log).toBe("OCW|ocw@localhost.invalid|OCW|ocw@localhost.invalid");
+    expect(log).toBe("Tandem|ocw@localhost.invalid|Tandem|ocw@localhost.invalid");
     expect(log).not.toContain("leak@example.test");
     expect(existsSync(join(fakeHome, "hook-ran"))).toBe(false);
     const hooksDir = join(folder, ".git", "hooks");

@@ -131,7 +131,8 @@ const nameOf = (item: ConnectorFindModelItem) => line(item.name, 200, "unnamed")
 const hostOf = (item: ConnectorFindModelItem) => line(item.host, 253, "unknown host");
 const stateOf = (item: ConnectorFindModelItem) => STATE_TEXT[item.state] ?? "state not known";
 const authOf = (item: ConnectorFindModelItem) => AUTH_TEXT[item.auth] ?? AUTH_TEXT.unknown;
-const badgeOf = (item: ConnectorFindModelItem) => (item.checked === true ? "checked by OCW" : "not reviewed");
+const badgeOf = (item: ConnectorFindModelItem) =>
+  item.checked === true ? "checked by Tandem" : "not reviewed";
 
 /** The groups in D-25's order, each with its heading and the allowlisted fields of its lines. */
 const GROUPS: ReadonlyArray<{
@@ -142,7 +143,7 @@ const GROUPS: ReadonlyArray<{
   { key: "catalog", heading: "In your organization:", line: (i) => `${nameOf(i)} · ${stateOf(i)}` },
   {
     key: "directory",
-    heading: "In OCW's reviewed list:",
+    heading: "In Tandem's reviewed list:",
     line: (i) => `${nameOf(i)} · ${hostOf(i)} · ${authOf(i)} · ${badgeOf(i)}`,
   },
   {

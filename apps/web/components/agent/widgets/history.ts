@@ -56,7 +56,7 @@ export function resolveAnswer(history: readonly Message[], answer: Message, view
     else if (widget.source === "requests")
       panel = {
         source: "panel",
-        title: widget.person ?? "OCW",
+        title: widget.person ?? "Tandem",
         person: widget.person,
         days: widget.days,
         blocks: widget.views.map((view) => ({ type: "work", id: view, view })),

@@ -231,7 +231,7 @@ export function watchLine(w: LineWatch, now: number = Date.now()): { lead: strin
     case "failed":
       return {
         lead: "",
-        rest: `Last check failed ${w.checkedAt ? changedAgo(w.checkedAt, now) : "just now"}. OCW tries again at the next check.`,
+        rest: `Last check failed ${w.checkedAt ? changedAgo(w.checkedAt, now) : "just now"}. Tandem tries again at the next check.`,
       };
     case "changed":
       return {
@@ -332,7 +332,7 @@ export function watchRefusal(
       case "needs_reconnect":
         return { at: "form", text: `Connect ${ctx.connector} first.` };
       case "unreadable":
-        return { at: "form", text: `${ctx.connector} returned something OCW can't read.` };
+        return { at: "form", text: `${ctx.connector} returned something Tandem can't read.` };
       case "connector_error":
         return { at: "form", text: `${ctx.connector} didn't answer. Try again later.` };
       case "agent_not_member":

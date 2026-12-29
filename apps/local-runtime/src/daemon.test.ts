@@ -4377,7 +4377,7 @@ describe("07.13.1 app update hold (D-07): the desktop app holds every gate for i
     );
   const RESTARTING = { type: "runtime.update", runtime: "claude-code", subject: "ocw-runtime" };
 
-  it("a prompt held by the app's hold is told once the OCW runtime restarts, then failed after the release", async () => {
+  it("a prompt held by the app's hold is told once the Tandem runtime restarts, then failed after the release", async () => {
     await daemon.start();
     await server.frame("hello");
     await startSession("N");
@@ -6444,7 +6444,7 @@ describe("07.17.1 runtime self-update: the daemon updates itself over the Device
     expect(await ackOf(`start-${sessionId}`)).toMatchObject({ ok: true });
   }
 
-  it("a Codex turn running: the update waits, a new Claude Code turn is held and told the OCW runtime restarts; the exit comes after the turn", async () => {
+  it("a Codex turn running: the update waits, a new Claude Code turn is held and told the Tandem runtime restarts; the exit comes after the turn", async () => {
     const { spy, window } = handOverSpy(() => d);
     const d = await selfDaemon({ exitForUpdate: spy });
     daemon = d;
@@ -8217,7 +8217,7 @@ describe("07.18.1 the model proxy on the device (D-02, D-04, D-09, D-12, PD-04)"
     expect(ack).toMatchObject({
       ok: false,
       error:
-        "This device's app cannot run sessions through the account pool server yet. Update OCW on this device.",
+        "This device's app cannot run sessions through the account pool server yet. Update Tandem on this device.",
     });
     expect(runtime.started).toEqual([]);
     expect(JSON.stringify(server.allFrames)).not.toContain(PROXY_TOKEN);

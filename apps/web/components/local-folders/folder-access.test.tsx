@@ -57,7 +57,7 @@ it("shows the intersection while the device is offline and keeps pending changes
   expect(markup).toContain("Atlas");
   expect(markup).not.toContain("Read");
   expect(renderToStaticMarkup(<FolderGuide native={false} connected={false} />)).toContain(
-    "Open OCW on this computer",
+    "Open Tandem on this computer",
   );
 });
 it("only removes rights through the browser and refuses a new grant", async () => {

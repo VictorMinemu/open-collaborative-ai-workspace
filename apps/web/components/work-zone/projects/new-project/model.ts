@@ -370,7 +370,7 @@ export function deviceFolders(
 }
 
 export const foldersUpdateHint = (device: string) =>
-  `Update OCW on ${device} to choose a folder that already exists there.`;
+  `Update Tandem on ${device} to choose a folder that already exists there.`;
 
 /** Choosing a folder names the project after it, unless the person typed a name. */
 export function nameAfterFolder(name: string, nameTyped: boolean, folder: string): string {
@@ -405,7 +405,7 @@ export function folderListError(err: unknown, device: string): string {
     case "device_timeout":
       return `${device} didn't answer. It may be asking for permission on its screen.`;
     case "folder_denied":
-      return `${device} doesn't let OCW read this folder. Allow it in its privacy settings, or choose another one.`;
+      return `${device} doesn't let Tandem read this folder. Allow it in its privacy settings, or choose another one.`;
     case "folder_unavailable":
       return "This folder isn't there anymore.";
     case "device_offline":

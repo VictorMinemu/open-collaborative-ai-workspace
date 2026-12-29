@@ -1,5 +1,6 @@
+import { PRODUCT_NAME } from "@ocw/contracts";
 import type { ReactNode } from "react";
-import { Logo, PRODUCT_NAME } from "@/components/brand/logo";
+import { Logo } from "@/components/brand/logo";
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
   return (

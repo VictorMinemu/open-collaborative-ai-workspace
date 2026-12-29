@@ -86,7 +86,7 @@ function Requests({
     ? say(`Creados en los últimos ${days} días`, `Created in the last ${days} days`)
     : say("Todo el historial", "All time");
   return (
-    <Frame title={data.title} source={`${period} · ${say("Bandeja de OCW", "OCW inbox")}`}>
+    <Frame title={data.title} source={`${period} · ${say("Bandeja de Tandem", "Tandem inbox")}`}>
       {data.count === 0 ? (
         <p className="text-sm">{say("No hay encargos en este periodo.", "No requests in this period.")}</p>
       ) : (

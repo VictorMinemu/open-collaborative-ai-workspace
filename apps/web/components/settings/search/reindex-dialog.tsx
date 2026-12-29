@@ -62,7 +62,7 @@ export function ReindexDialog({
         <DialogHeader>
           <DialogTitle>Reindex meaning search?</DialogTitle>
           <DialogDescription>
-            OCW builds the meaning index again for {total.toLocaleString("en")} messages, cards, files and
+            Tandem builds the meaning index again for {total.toLocaleString("en")} messages, cards, files and
             memory files. Search keeps working by words and with the current index until it finishes. On a
             large workspace this can take hours.
           </DialogDescription>

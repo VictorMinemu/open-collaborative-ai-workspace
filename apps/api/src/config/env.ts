@@ -234,7 +234,7 @@ export function fastifyTrustProxy(
   if (typeof value !== "number") return value;
   return (_address, hop) => hop < value;
 }
-const DEFAULT_MAIL_FROM = "Open Collaborative AI Workspace <no-reply@localhost>";
+const DEFAULT_MAIL_FROM = "Tandem <no-reply@localhost>";
 
 /** Loopback only: a test host must never stand in for a real private or public address. */
 const isLoopback = (v: string) => {
@@ -762,6 +762,16 @@ export const EnvSchema = z
     OCW_WHISPER_MODEL: withDefault(DEFAULT_SELF_HOSTED_WHISPER_MODEL).refine(isMultilingualWhisperModel, {
       message: "must be a multilingual Whisper model (no .en, -en, distil, parakeet or moonshine)",
     }),
+    /**
+     * ADR-0164: the recording transcriber of the `transcribe` compose profile (internal network only), e.g.
+     * http://transcribe:8000. Empty = off: agents cannot read audio or video files.
+     */
+    OCW_TRANSCRIBE_URL: optionalUrl,
+    /** The longest recording it takes, in minutes; the engine reads the same variable. */
+    OCW_TRANSCRIBE_MAX_MINUTES: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z.coerce.number().int().min(1).max(90).default(60),
+    ),
     /** Dictations per member per minute (D-05). Keep the default in production; tests and the e2e raise it. */
     OCW_DICTATION_RATE_LIMIT_PER_MINUTE: z.preprocess(
       (v) => (v === "" ? undefined : v),

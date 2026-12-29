@@ -55,7 +55,7 @@ export function codexProxyArgs(baseUrl: string, folder = false): string[] {
         ]
       : []),
     `model_provider="${CODEX_PROXY_PROVIDER_ID}"`,
-    `${p}.name="OCW account pool"`,
+    `${p}.name="Tandem account pool"`,
     `${p}.base_url="${baseUrl}"`,
     `${p}.env_key="${CODEX_PROXY_TOKEN_VAR}"`,
     `${p}.wire_api="responses"`,

@@ -235,7 +235,7 @@ test("admin: reconnect, disconnect, failures and delete, at both widths and them
       await expect(dialog).toBeVisible();
       await expect(dialog).toContainText(`Disconnect ${DOCS}?`);
       await expect(dialog).toContainText(
-        `Bots stop using the organization's account on ${DOCS}. OCW also signs it out at the provider when it can.`,
+        `Bots stop using the organization's account on ${DOCS}. Tandem also signs it out at the provider when it can.`,
       );
       await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
       await bothThemes(page, `mcp-org-disconnect-${w}`);
@@ -282,7 +282,7 @@ test("admin: reconnect, disconnect, failures and delete, at both widths and them
       await expect(failure).toHaveAttribute("role", "note");
       await expect(failure).toContainText("Last sign-in failed: PKCE (S256).");
       await expect(failure).toContainText(
-        `${DOCS}'s sign-in doesn't offer PKCE (S256), which OCW requires. Use Client credentials or Organization headers.`,
+        `${DOCS}'s sign-in doesn't offer PKCE (S256), which Tandem requires. Use Client credentials or Organization headers.`,
       );
       await showRow(card);
       await failure.scrollIntoViewIfNeeded();

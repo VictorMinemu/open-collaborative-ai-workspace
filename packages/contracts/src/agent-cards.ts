@@ -190,7 +190,7 @@ export type AgentCardDecision = z.infer<typeof AgentCardDecision>;
  * action and the host already).
  */
 export const AgentCardBrowserAction = z.object({
-  action: z.enum(["click", "type", "select", "press", "scroll", "open"]),
+  action: z.enum(["click", "type", "select", "press", "scroll", "open", "publish"]),
   host: BrowserHost,
   secure: z.boolean(),
   signedIn: z.boolean(),

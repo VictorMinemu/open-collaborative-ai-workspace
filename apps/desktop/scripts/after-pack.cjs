@@ -1,8 +1,24 @@
 // electron-builder afterPack hook (runs before signing): copy the self-contained daemon
 // (dist/daemon incl. node_modules) into the app's Resources.
 const { createHash } = require("node:crypto");
-const { cpSync, existsSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+
+/**
+ * ADR-0165: the name macOS shows (Finder, Dock, menu bar, notifications, privacy settings) while the bundle stays
+ * `OCW.app`. One file per language of the app: macOS reads only the file of the person's language.
+ */
+const VISIBLE_NAME = "Tandem";
+function writeVisibleName(resources) {
+  const languages = readdirSync(resources).filter((name) => name.endsWith(".lproj"));
+  if (!languages.includes("en.lproj")) throw new Error("The packaged app has no languages");
+  for (const language of languages)
+    writeFileSync(
+      join(resources, language, "InfoPlist.strings"),
+      `"CFBundleDisplayName" = "${VISIBLE_NAME}";\n"CFBundleName" = "${VISIBLE_NAME}";\n`,
+    );
+}
+exports.writeVisibleName = writeVisibleName;
 
 exports.default = async function afterPack(context) {
   const src = join(context.packager.projectDir, "dist", "daemon");
@@ -14,6 +30,7 @@ exports.default = async function afterPack(context) {
     context.electronPlatformName === "darwin"
       ? join(context.appOutDir, app, "Contents", "Resources")
       : join(context.appOutDir, "resources");
+  if (context.electronPlatformName === "darwin") writeVisibleName(resources);
   const { stageStandalone, packagePolicy, verifyResourceManifest, applicationDigest } = await import(
     "../dist/runtime-inputs.mjs"
   );

@@ -235,7 +235,7 @@ export function Panel({
   const sources = [
     series.size ? say("Datos de tu mensaje", "From your message") : null,
     !onlyWork && data?.title,
-    data ? say("Bandeja de OCW · Por fecha de creación", "OCW inbox · By creation date") : null,
+    data ? say("Bandeja de Tandem · Por fecha de creación", "Tandem inbox · By creation date") : null,
   ].filter(Boolean);
   return (
     <Frame

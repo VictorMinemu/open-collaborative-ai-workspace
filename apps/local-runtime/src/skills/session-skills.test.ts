@@ -121,7 +121,7 @@ function makeBundle(skill: string): Bundle {
   const bytes = zip([
     {
       name: "ocw/.claude-plugin/plugin.json",
-      data: '{"name":"ocw","version":"1","description":"OCW skills"}',
+      data: '{"name":"ocw","version":"1","description":"Tandem skills"}',
     },
     {
       name: `ocw/skills/${skill}/SKILL.md`,

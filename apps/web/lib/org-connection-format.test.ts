@@ -188,7 +188,7 @@ describe("disconnect and delete copy", () => {
     expect(orgDeleteSentence("Acme")).toBe("The organization's sign-in to Acme is deleted too.");
     expect(disconnectCopy("Acme")).toEqual({
       title: "Disconnect Acme?",
-      body: "Bots stop using the organization's account on Acme. OCW also signs it out at the provider when it can.",
+      body: "Bots stop using the organization's account on Acme. Tandem also signs it out at the provider when it can.",
     });
   });
 });
