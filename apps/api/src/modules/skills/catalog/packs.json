@@ -61,7 +61,15 @@
     "title": "Content & social",
     "description": "A content calendar and the posts, articles, newsletters, case studies and scripts that fill it.",
     "roles": ["content marketer", "community manager", "social media manager", "copywriter", "editor"],
-    "skills": ["content-calendar", "blog-post", "social-posts", "newsletter", "case-study", "video-script"]
+    "skills": [
+      "content-calendar",
+      "blog-post",
+      "social-posts",
+      "social-account",
+      "newsletter",
+      "case-study",
+      "video-script"
+    ]
   },
   {
     "id": "seo-web",
