@@ -152,3 +152,31 @@ describe("what the page may ask", () => {
     expect(releasePage(v({ problem: { sentence: "x" } }))).toBe(`${RELEASES}/latest`);
   });
 });
+
+describe("a required restart that was refused", () => {
+  const schedule = { kind: "countdown", at: 1_900_000_000_000, canPostpone: true } as const;
+  it("says why and keeps the countdown and Later", () => {
+    for (const sentence of Object.values(UPDATE_SENTENCES)) {
+      const shown = at({ phase: "ready", required: true, schedule, problem: { sentence, version: "0.8.0" } });
+      expect(() => TitleBarUpdate.parse(shown)).not.toThrow();
+      expect(shown).toMatchObject({
+        tone: "attention",
+        label: "Required update",
+        restartAt: schedule.at,
+        primary: { action: "restart", label: "Try again" },
+        secondary: { action: "postpone", label: "Later" },
+      });
+      expect(shown?.detail).toContain(sentence);
+    }
+  });
+
+  it("offers the download once it cannot be postponed", () => {
+    const shown = at({
+      phase: "ready",
+      required: true,
+      schedule: { ...schedule, canPostpone: false },
+      problem: { sentence: UPDATE_SENTENCES.installFailed, version: "0.8.0" },
+    });
+    expect(shown?.secondary).toEqual({ action: "openRelease", label: "Download" });
+  });
+});

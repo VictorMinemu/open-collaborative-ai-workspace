@@ -84,9 +84,11 @@ export class RequiredSchedule {
     return true;
   }
 
-  /** The computer slept, or the person started and cancelled a restart: the notice starts over. */
-  interrupt(): void {
-    if (this.state?.kind !== "postponed") this.state = null;
+  /** A sleep, a cancelled restart, updates turned off: the notice starts over. False when none was running. */
+  interrupt(): boolean {
+    if (!this.state || this.state.kind === "postponed") return false;
+    this.state = null;
+    return true;
   }
 
   view(): RequiredScheduleView | null {

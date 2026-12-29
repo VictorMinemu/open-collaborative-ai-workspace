@@ -147,6 +147,44 @@ describe("a newer release while one waits", () => {
     expect(controller.view()).toMatchObject({ phase: "ready", version: "0.8.1", required: true });
   });
 
+  it("a restart clicked during the daily look is not lost", async () => {
+    await poll("notify");
+    updater.offered = { version: "0.8.1" };
+    let answer = (_: Awaited<ReturnType<FakeUpdater["checkForUpdates"]>>) => {};
+    updater.checkForUpdates.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await vi.advanceTimersByTimeAsync(DAY);
+    hold.mockResolvedValue({ held: false, state: "draining", running: 1, holdId: HOLD });
+    void controller.restart();
+    answer({ isUpdateAvailable: true, updateInfo: { version: "0.8.1" } });
+    await flush();
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(controller.view()).toMatchObject({ phase: "waiting", version: "0.8.0" });
+  });
+
+  it.each(["fails", "is cut by a sleep"])("a replacement that %s is tried again soon", async (how) => {
+    await poll("notify");
+    updater.offered = { version: "0.8.1" };
+    if (how === "fails") updater.downloadError = new Error("offline");
+    else updater.downloadUpdate.mockImplementationOnce(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(DAY);
+    await flush();
+    if (how !== "fails") controller.interrupt();
+    expect(controller.view().phase).toBe("idle");
+    updater.downloadError = null;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await flush();
+    expect(controller.view()).toMatchObject({ phase: "ready", version: "0.8.1" });
+    expect(controller.view().problem).toBeUndefined();
+  });
+
+  it("a download that never works is not fetched again every hour", async () => {
+    updater.downloadError = new Error("offline");
+    await poll("notify");
+    await vi.advanceTimersByTimeAsync(DAY - 60_000);
+    await flush();
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(4);
+  });
+
   it("a failed look keeps the one that is ready", async () => {
     await poll("notify");
     updater.checkError = new Error("offline");
@@ -398,6 +436,61 @@ describe("a required release", () => {
     expect(await controller.prepareQuit(true)).toBe(false);
     await poll("automatic");
     expect(quit).toHaveBeenCalledTimes(1);
+    expect(controller.view().schedule).toMatchObject({
+      kind: "countdown",
+      at: Date.now() + REQUIRED_NOTICE_MS,
+    });
+  });
+
+  it("away for half an hour: not with unsent text, nor inside the hour of Later", async () => {
+    unsent = true;
+    await poll("automatic");
+    await poll("automatic");
+    idle = 24 * 3600;
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    await flush();
+    expect(hold).not.toHaveBeenCalled();
+    unsent = false;
+    expect(controller.postpone()).toBe(true);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    await flush();
+    expect(hold).not.toHaveBeenCalled();
+  });
+
+  it("a sleep while it asks for unsent text gives the notice again", async () => {
+    let answer = () => {};
+    const deps = (controller as unknown as { deps: AppUpdateDeps }).deps;
+    deps.unsentWork = () => new Promise((resolve) => (answer = () => resolve(false)));
+    await toZero();
+    controller.interrupt();
+    answer();
+    await flush();
+    expect(hold).not.toHaveBeenCalled();
+  });
+
+  it("Later still counts while the restart is being decided", async () => {
+    let held = (_: unknown) => {};
+    hold.mockImplementationOnce(() => new Promise((resolve) => (held = resolve)));
+    await toZero();
+    expect(controller.postpone()).toBe(true);
+    held({ held: true, state: "held", running: 0, holdId: HOLD });
+    await flush();
+    expect(quit).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalled();
+    expect(controller.view().schedule).toMatchObject({ kind: "postponed" });
+  });
+
+  it("updates turned off end the countdown, and turning them on gives the whole notice", async () => {
+    await poll("notify");
+    await poll("notify");
+    await wait(REQUIRED_NOTICE_MS);
+    const changed = (controller as unknown as { deps: { onChange: ReturnType<typeof vi.fn> } }).deps.onChange;
+    changed.mockClear();
+    await poll("off");
+    expect(changed).toHaveBeenCalled();
+    expect(controller.view().schedule).toBeUndefined();
+    await poll("notify");
+    expect(hold).not.toHaveBeenCalled();
     expect(controller.view().schedule).toMatchObject({
       kind: "countdown",
       at: Date.now() + REQUIRED_NOTICE_MS,

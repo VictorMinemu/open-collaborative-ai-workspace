@@ -41,7 +41,8 @@ function requiredDetail(view: AppUpdateView): string {
 export function titleBarUpdate(view: AppUpdateView): TitleBarUpdate | null {
   const { phase, version, problem, schedule } = view;
   const resting = phase === "idle" || phase === "available" || phase === "ready" || phase === "fallback";
-  if (problem && resting)
+  // A required update that will be tried again by itself keeps its countdown and "Later" next to the reason.
+  if (problem && resting && !(view.required && schedule))
     return {
       tone: "problem",
       label: phase === "ready" ? "Update not installed" : "Update failed",
@@ -79,12 +80,14 @@ export function titleBarUpdate(view: AppUpdateView): TitleBarUpdate | null {
         };
       return {
         ...news,
-        detail: requiredDetail(view),
+        detail: problem ? `${problem.sentence} ${requiredDetail(view)}` : requiredDetail(view),
         ...(schedule && schedule.kind !== "waiting" ? { restartAt: schedule.at } : {}),
-        primary: { action: "restart", label: "Restart now" },
+        primary: { action: "restart", label: problem ? "Try again" : "Restart now" },
         ...(schedule && schedule.kind !== "postponed" && schedule.canPostpone
           ? { secondary: { action: "postpone", label: "Later" } }
-          : {}),
+          : problem
+            ? { secondary: DOWNLOAD }
+            : {}),
       };
     case "waiting":
       return {

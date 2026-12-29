@@ -74,13 +74,17 @@ hour, three times. When the countdown ends the app restarts at the first moment 
 - the level allows it: `automatic` or `notify`, reported by the runtime in this run (or the computer's own level while
   it is unpaired). The supervisor checks the level again on the final proof, before it stops the runtime.
 
-After any wait there is one more minute of notice. At `off`, or while nobody has said the level (a runtime that is
+After any wait there is one more minute of notice. The unattended restart of ADR-0046 (`automatic`, thirty minutes
+away) now also leaves unsent text and dictation alone, required update or not, and "Later" holds it off too. A sleep, or
+turning updates off and on, starts the notice over. At `off`, or while nobody has said the level (a runtime that is
 unreachable or older), the pill says "Required update" and one click applies it: the administrator's or the owner's
 level wins.
 
 ### 6. A failure says why, and is not retried in a loop
 
-A failed download or install keeps one fixed sentence with "Try again" and "Download". Just before a restart installs,
+A failed download or install keeps one fixed sentence with "Try again" and "Download". A required update that will be
+tried again shows the reason next to its countdown, so "Later" is never lost. A download that failed or was cut by a sleep
+is tried again after an hour, three times, and then daily: fetching a newer release drops the older one that was ready. Just before a restart installs,
 the app records the version it is going to; if the next start still runs an older one, the update did not install, on
 any platform. That version is then never applied by itself again in that run, required or not.
 

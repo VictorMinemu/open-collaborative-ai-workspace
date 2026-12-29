@@ -37,6 +37,9 @@ const REASK_MS = 10_000;
 const WAIT_BOUND_MS = 31 * 60_000;
 const FIRST_CHECK_FALLBACK_MS = 60_000;
 const CHECK_EVERY_MS = 24 * 60 * 60_000;
+/** A download that was cut or failed on its own is tried again after this long, this many times until one arrives. */
+const RETRY_MS = 60 * 60_000;
+const RETRIES = 3;
 const IDLE_CHECK_MS = 60_000;
 
 /** Fixed sentences: the only update text besides versions, percentages and counts that reaches a view. */
@@ -341,6 +344,7 @@ export class AppUpdateController {
   private source: "auto" | "click" = "auto";
   private firstDone = false;
   private lastAutoAt: number | null = null;
+  private retries = 0;
   private firstTimer: TimerHandle | null = null;
   private autoTimer: TimerHandle | null = null;
   private idleTimer: TimerHandle | null = null;
@@ -421,6 +425,8 @@ export class AppUpdateController {
     if (!this.firstDone) this.firstCheck();
     else if (changed) this.scheduleAuto();
     this.syncIdleTimer();
+    // Turned off while it counted down: the notice is given again if the level ever allows it.
+    if (this.level === "off" && this.schedule.interrupt()) this.deps.onChange();
     const parsed = DaemonAppUpdate.safeParse(status.appUpdate);
     if (parsed.success) this.onHoldStatus(parsed.data);
     this.tickRequired(parsed.success ? parsed.data.running : 0);
@@ -493,7 +499,15 @@ export class AppUpdateController {
     if (ready.kind !== "ready" || this.level === "off" || this.finishing || this.permission) return;
     const result = await updater.checkForUpdates().catch(() => null);
     // A restart, a sleep or a quit meanwhile keeps the update it started with.
-    if (this.stopped || this.phase !== ready || this.finishing || this.permission || this.unattendedAsking)
+    if (
+      this.stopped ||
+      this.phase !== ready ||
+      this.finishing ||
+      this.permission ||
+      this.unattendedAsking ||
+      this.pending ||
+      this.acting
+    )
       return;
     const version = this.newerVersion(result, ready.version);
     if (!version) return;
@@ -501,6 +515,7 @@ export class AppUpdateController {
     this.delivery = undefined;
     this.source = "auto";
     this.readyVersion = null;
+    this.schedule.interrupt();
     this.requiredVersion = isRequiredUpdate(result?.updateInfo, this.deps.currentVersion) ? version : null;
     await this.download(updater, version, attempt);
   }
@@ -632,6 +647,7 @@ export class AppUpdateController {
       this.attempt++;
       this.delivery = undefined;
       this.set({ kind: "idle" });
+      this.retrySoon();
     }
     this.syncIdleTimer();
   }
@@ -1000,6 +1016,15 @@ export class AppUpdateController {
     this.scheduleAuto();
   }
 
+  /** The daily look would leave a broken download, and the ready update it replaced, for a whole day. */
+  private retrySoon(): void {
+    if (this.lastAutoAt === null || this.retries >= RETRIES) return;
+    this.retries++;
+    const every = this.deps.checkEveryMs ?? CHECK_EVERY_MS;
+    this.lastAutoAt = Math.min(this.lastAutoAt, this.now() - every + RETRY_MS);
+    this.scheduleAuto();
+  }
+
   private unattendedAllowed(): boolean {
     return (
       !this.stopped &&
@@ -1082,8 +1107,14 @@ export class AppUpdateController {
     if (JSON.stringify(this.schedule.view()) !== before) this.deps.onChange();
   }
 
-  private async requiredDue(): Promise<void> {
-    if (this.unattendedAsking) return;
+  /** "Later" on a required update holds off every restart nobody asked for. */
+  private postponed(): boolean {
+    return this.enforced() && this.schedule.view()?.kind === "postponed";
+  }
+
+  /** Whether a restart now would lose text; null when a sleep came meanwhile and the question is void. */
+  private async askUnsent(): Promise<boolean | null> {
+    const epoch = this.epoch;
     this.unattendedAsking = true;
     let unsent = false;
     try {
@@ -1092,7 +1123,13 @@ export class AppUpdateController {
       // A page that does not answer has nothing left to save.
     }
     this.unattendedAsking = false;
-    if (!this.forced()) return;
+    return epoch === this.epoch ? unsent : null;
+  }
+
+  private async requiredDue(): Promise<void> {
+    if (this.unattendedAsking) return;
+    const unsent = await this.askUnsent();
+    if (unsent === null || !this.forced() || this.postponed()) return;
     if (unsent) this.schedule.wait("unsent");
     else if (!this.schedule.clear(this.now())) return this.unattendedRestart("required");
     this.deps.onChange();
@@ -1100,13 +1137,15 @@ export class AppUpdateController {
 
   /** Away ≥ 30 min and the daemon holds without draining (nothing runs): restart into the update. */
   private async idleTick(): Promise<void> {
-    if (this.unattendedAsking || !this.unattendedAllowed() || !this.away()) return;
+    const allowed = () => this.unattendedAllowed() && !this.postponed() && this.away();
+    if (this.unattendedAsking || !allowed()) return;
+    if ((await this.askUnsent()) !== false || !allowed()) return;
     await this.unattendedRestart("away");
   }
 
   /** Restarts only on an idle hold (never a drain) while `mode` still allows it. */
   private async unattendedRestart(mode: "away" | "required"): Promise<void> {
-    const allowed = () => (mode === "away" ? this.unattendedAllowed() : this.forced());
+    const allowed = () => (mode === "away" ? this.unattendedAllowed() : this.forced()) && !this.postponed();
     const present = () => mode === "away" && !this.away();
     const daemon = this.deps.daemon();
     const owner = this.deps.owner();
@@ -1170,6 +1209,7 @@ export class AppUpdateController {
       if (this.stopped || this.attempt !== attempt || this.current().kind !== "downloading") return;
     }
     this.readyVersion = version;
+    this.retries = 0;
     if (this.problem && version !== this.failedVersion) this.problem = null;
     this.set({ kind: "ready", version });
   }
@@ -1189,6 +1229,7 @@ export class AppUpdateController {
       };
     else if (this.source === "click") this.problem = { sentence };
     this.set({ kind: "idle" });
+    if (version) this.retrySoon();
   }
 
   /** The phase now (read after an await: TypeScript's narrowing from before the await no longer holds). */
