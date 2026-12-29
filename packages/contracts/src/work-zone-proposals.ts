@@ -125,6 +125,10 @@ export const WorkZoneProposalRefusal = z.enum([
   "unknown_turn",
   "not_in_turn",
   "tainted",
+  /** ADR-0180: outside content was read and nobody is there to decide the card. */
+  "unattended",
+  /** ADR-0180: a watch's own chat, where new work is never proposed (ADR-0157). */
+  "watch_chat",
   "cap_reached",
   "not_allowed",
   "prompt_not_allowed",

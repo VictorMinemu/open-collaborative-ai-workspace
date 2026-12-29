@@ -88,7 +88,6 @@ import {
   type WorkSessionToolName,
 } from "./turn-scoped-tools.js";
 // work-zone-tools.ts imports from this module too; the sentence is only called while a call runs (see the note there).
-import { workZoneTaintedSentence } from "./work-zone-tools.js";
 
 /**
  * The cell's call-time tool gate (D-08 guard 3), wired to OpenClaw's `before_tool_call` / `after_tool_call`
@@ -387,6 +386,8 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
  * anyway when its rules say so (D-08). Every `ALWAYS_SIDE_EFFECTING` tool keeps its local block.
  */
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
+  // ADR-0180: the route answers with a marked card only the person starts, or refuses and says why.
+  "ocw_start_work_zone",
   // ADR-0151: after a colleague's text the route acts only on the person's own stored message, or on the one request the
   // turn is about.
   TEAMMATE_TOOL,
@@ -456,6 +457,8 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
  * file tools too, decided by their routes).
  */
 const SESSION_OUTPUT_EXEMPT: ReadonlySet<string> = new Set([
+  // ADR-0180: a proposal after a session's output is a marked card too.
+  "ocw_start_work_zone",
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_STOP_TOOL,
   // 07.17.1.1 (D-11, PD-13): after a session read the route allows a move only for the one session the turn read
@@ -512,6 +515,7 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [TEAMMATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  ocw_start_work_zone: { untrustedOutput: false, sideEffecting: true },
   // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
   [APPROVAL_ANSWER_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [SETTINGS_TOOL]: { untrustedOutput: false, sideEffecting: true },
@@ -561,15 +565,13 @@ const BOARD_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true
  * Always side-effecting, whatever flags a turn carries: writing memory after untrusted content is exactly the
  * injection the taint rule exists for (D-08, T-03.1-07-02, T-07.2-07-02). A memory
  * proposal is not here: a person approves it before anything is written, so a tainted turn may still propose (flagged by
- * the API). A Work Zone proposal is (07.5 D-03, APPROVE-04): it would run code on a member's device, so a turn that read
- * untrusted content never proposes one, even with a person's click still to come. An automation proposal is too (07.6
- * D-02): outside content must never schedule work that runs as a person, whatever a turn's approval flag says.
+ * the API). Neither is a Work Zone proposal (ADR-0180): its route marks it, and only the person starts it from its card.
+ * An automation proposal is (07.6 D-02): outside content must never schedule work that runs as a person, whatever a turn's approval flag says.
  */
 const ALWAYS_SIDE_EFFECTING: ReadonlySet<string> = new Set([
   "ocw_app_draft",
   "ocw_memory_save",
   "ocw_memory_write",
-  "ocw_start_work_zone",
   "ocw_work_project_create",
   "ocw_work_project_update",
   "ocw_automation_propose",
@@ -1051,8 +1053,6 @@ export function createToolGuard(
     const approval =
       ALWAYS_SIDE_EFFECTING.has(tool) || WORK_SESSION_TOOLS.has(tool) ? undefined : flags.approval;
     const taintedBlock = (): ToolBlock => {
-      // 07.5-10: the proposal's refusal is the UI-SPEC sentence the model relays (R10).
-      if (tool === "ocw_start_work_zone") return block(workZoneTaintedSentence(t.requesterName));
       // 07.6: the UI-SPEC's model-facing sentence for a proposal after outside content.
       if (tool === "ocw_automation_propose") return block(automationTaintedSentence(t.requesterName));
       if (tool === "ocw_record_update") return block(recordTaintedSentence(t.requesterName));

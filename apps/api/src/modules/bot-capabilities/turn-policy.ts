@@ -1299,7 +1299,7 @@ async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind:
 }
 
 /** ADR-0157: the private chat where a watch tells its owner what it found. */
-async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
+export async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
   const [row] = await tx
     .select({ id: automations.id })
     .from(agentChats)

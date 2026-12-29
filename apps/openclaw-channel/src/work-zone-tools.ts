@@ -18,8 +18,6 @@ import {
   type WorkZoneRuntime,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
-// tool-guard.ts imports `workZoneTaintedSentence` back (its taint block for ocw_start_work_zone). Both sides use the
-// other's bindings only when a call runs, never while the modules load, so the cycle is harmless; keep it that way.
 import { type ActiveTurn, approvalLabel, type ToolGuard } from "./tool-guard.js";
 
 /**
@@ -87,9 +85,16 @@ export const WORK_ZONE_SENTENCES = {
   success: (n: Names) =>
     `I proposed a session in ${n.project ?? "that project"} on ${deviceOf(n)}. ` +
     `${capitalized(asker(n))} can start it from the card.`,
+  // Only an API older than ADR-0180 answers this one.
   tainted: (n: Names) =>
-    "I can't propose a Work Zone session after reading outside content in this turn. " +
-    `Tell ${asker(n)} to ask again in a new message.`,
+    "The workspace didn't take this proposal after outside content was read here. " +
+    `Tell ${asker(n)} they can start the session themselves in Work Zone, New session.`,
+  unattended: (n: Names) =>
+    "Nobody is here to review a session that comes from outside content, so I proposed nothing. " +
+    `Tell ${asker(n)} what you would start and where; they can ask you for it in a chat with you, or start it in Work Zone, New session.`,
+  watch_chat: (n: Names) =>
+    "Work Zone sessions are not proposed in the chat of a watch, because it is made of outside content. " +
+    `Tell ${asker(n)} to ask you in another chat, or to start it in Work Zone, New session.`,
   device_offline: (n: Names) =>
     `${capitalized(deviceOf(n))} is offline, so I can't propose a session there. ` +
     `Tell ${asker(n)} and suggest another device or trying later.`,
@@ -154,11 +159,6 @@ const NAMES_PROJECT: ReadonlySet<string> = new Set([
 function requesterOf(name: string | undefined): Names {
   const requester = approvalLabel(name);
   return requester ? { requester } : {};
-}
-
-/** The gate's refusal of a proposal on a tainted turn (tool-guard.ts), the same sentence the tool and the API give. */
-export function workZoneTaintedSentence(requesterName?: string): string {
-  return WORK_ZONE_SENTENCES.tainted(requesterOf(requesterName));
 }
 
 const REFUSAL_SET: ReadonlySet<string> = new Set(WORK_ZONE_PROPOSAL_REFUSALS);
@@ -404,11 +404,7 @@ function startTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
       const built = proposalOf(t, asParams(params));
       if ("error" in built) return answer(built.error, false, built.code);
       const { body } = built;
-      // Always side-effecting (D-03): never from a turn that read untrusted content (the gate refused it already).
-      if (t.tainted) {
-        deps.logger?.warn?.(`${name}: ${t.eventId} refused (tainted, local)`);
-        return answer(workZoneTaintedSentence(t.requesterName), false, "tainted");
-      }
+      // ADR-0180: after outside content the route decides (a card that says so, or a refusal with a way out).
       let code: string;
       try {
         const r = await client.proposeWorkZone(body, signal);

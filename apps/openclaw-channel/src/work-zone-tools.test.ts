@@ -31,6 +31,7 @@ import {
   registerWorkZoneTools,
   WORK_PROJECT_GAP_SENTENCES,
   WORK_PROJECT_NO_TARGET_NOTE,
+  WORK_ZONE_SENTENCES,
   WORK_ZONE_TOOL_NAMES,
   type WorkZoneToolContext,
 } from "./work-zone-tools.js";
@@ -399,10 +400,7 @@ describe("ocw_start_work_zone and ocw_work_zone_projects (07.5 D-03, C-01): thin
   });
 });
 
-describe("no mode, no proposal after outside content, a fixed sentence for every refusal (07.5 D-03, APPROVE-04, UI-SPEC R10)", () => {
-  const TAINTED =
-    "I can't propose a Work Zone session after reading outside content in this turn. Tell Sam Lee to ask again in a new message.";
-
+describe("no mode, a card after outside content (ADR-0180), a fixed sentence for every refusal (07.5 D-03, APPROVE-04, UI-SPEC R10)", () => {
   it("the parameter schema is closed and cannot express a permission mode, a model or full access", () => {
     const { tool } = setup();
     const t = tool("ocw_start_work_zone");
@@ -458,22 +456,34 @@ describe("no mode, no proposal after outside content, a fixed sentence for every
     expect(calls).toEqual([]);
   });
 
-  it("after outside content in the turn the proposal is refused locally with the UI-SPEC sentence; the list still works", async () => {
+  it("ADR-0180: after outside content the route decides, and each refusal names a way out that works", async () => {
     const { calls, begin, guard, tool } = setup();
     begin();
     const t = guard.activeTurn(SESSION);
     if (!t) throw new Error("no turn");
     t.tainted = true;
     const r = await tool("ocw_start_work_zone").execute("tc-1", START);
-    expect(text(r)).toBe(TAINTED);
-    expect(r.details).toMatchObject({ ok: false, code: "tainted" });
-    expect(calls).toEqual([]);
-    expect(text(await tool("ocw_work_zone_projects").execute("tc-2", {}))).toContain("billing-api");
-    expect(calls.map((c) => c.route)).toEqual(["projects"]);
+    expect(text(r)).toBe(SUCCESS);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const code of ["tainted", "unattended", "watch_chat"] as const) {
+      const sentence = WORK_ZONE_SENTENCES[code]({ requester: "Sam Lee" });
+      expect(sentence).toContain("Work Zone, New session");
+      expect(sentence).not.toMatch(/new message/);
+    }
   });
 
+  const TAINTED =
+    "The workspace didn't take this proposal after outside content was read here. Tell Sam Lee they can start the session themselves in Work Zone, New session.";
   const CASES = [
     ["tainted", TAINTED],
+    [
+      "unattended",
+      "Nobody is here to review a session that comes from outside content, so I proposed nothing. Tell Sam Lee what you would start and where; they can ask you for it in a chat with you, or start it in Work Zone, New session.",
+    ],
+    [
+      "watch_chat",
+      "Work Zone sessions are not proposed in the chat of a watch, because it is made of outside content. Tell Sam Lee to ask you in another chat, or to start it in Work Zone, New session.",
+    ],
     [
       "device_offline",
       "MacBook Pro is offline, so I can't propose a session there. Tell Sam Lee and suggest another device or trying later.",
@@ -603,7 +613,7 @@ describe("the gate and the Work Zone tools through the real entry (07.5-10, Task
     return (owned.factory as Factory)(ctx);
   };
 
-  it("neither tool is asked at /tool-calls; after a web call the gate refuses the proposal with the sentence and nothing is posted", async () => {
+  it("neither tool is asked at /tool-calls; after a web call the proposal still reaches its route (ADR-0180)", async () => {
     toolGuard.beginTurn(SESSION, {
       eventId: "evt-g1",
       agentId: BOT,
@@ -637,14 +647,8 @@ describe("the gate and the Work Zone tools through the real entry (07.5-10, Task
         { toolName: "ocw_start_work_zone", params: START, toolCallId: "tc-4" },
         ctx,
       ),
-    ).toEqual({
-      blocked: true,
-      reason:
-        "I can't propose a Work Zone session after reading outside content in this turn. Tell Sam Lee to ask again in a new message.",
-    });
-    expect(text(await ownedTool("ocw_start_work_zone").execute("tc-4", START))).toMatch(
-      /after reading outside/,
-    );
+    ).toEqual({ blocked: false });
+    expect(text(await ownedTool("ocw_start_work_zone").execute("tc-4", START))).toBe(SUCCESS);
     // The list is read-only: still allowed and answered.
     expect(
       await runner.runBeforeToolCall(
@@ -653,7 +657,7 @@ describe("the gate and the Work Zone tools through the real entry (07.5-10, Task
       ),
     ).toEqual({ blocked: false });
     expect(text(await ownedTool("ocw_work_zone_projects").execute("tc-5", {}))).toContain("billing-api");
-    expect(api.workZone.proposals).toEqual([]);
+    expect(api.workZone.proposals).toHaveLength(1);
     expect(api.toolCalls.map((c) => c.tool)).toEqual(["web_search"]);
   });
 

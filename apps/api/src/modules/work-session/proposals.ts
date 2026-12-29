@@ -103,8 +103,8 @@ export type ProposalStartOutcome =
 /** What the Agent Channel routes call (the work-session module's `proposals`). */
 export interface WorkZoneProposalService {
   /**
-   * `tainted` (07.16 D-18, PD-15): only the bot start route's fallback after outside content sets it; the
-   * `ocw_start_work_zone` route never does (its claim refuses a tainted turn).
+   * `tainted`: the turn read outside content or a session's output (07.16 D-18; ADR-0180 for `ocw_start_work_zone`), so
+   * the card says so and is the only way to start it in that turn.
    */
   propose(
     tx: Tx,
@@ -419,7 +419,10 @@ export function workZoneStartKind(deps: {
       const pending = row.status === "pending";
       const wait = await ownerWait(tx, row, p);
       return {
-        display: "exact",
+        // ADR-0180: a long order is an excerpt on the card, and one that needs a careful look is started only where all
+        // of it was read: the review, or the card once it loaded the review.
+        display:
+          !p.tainted && p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars ? "exact" : "summary",
         deviceId: p.deviceId,
         resultRoute: row.status === "applied" && p.workSessionId ? `/work-zone/${p.workSessionId}` : null,
         blocked: pending ? (await liveState(tx, perms, p)).blocked : null,
@@ -559,14 +562,14 @@ function stateOf(row: Pick<ApprovalRow, "status"> & { expired: boolean }): WorkZ
 
 /**
  * Proposes a session for the turn's human. The route has already found the live turn, required the tool in it and
- * claimed the call as side-effecting (so a tainted turn never gets here). Checks, in order, in this one transaction:
+ * claimed the call as side-effecting. Checks, in order, in this one transaction:
  * `work_session.create` → slash-command prompt → project on `deviceId` → `device.use` → online → runtime installed and
  * signed in → an identical proposal (same approval back) → at most 3 pending per (bot, human) → store, request, card.
  * A refusal stores and posts nothing and is audited with its code.
  *
- * 07.16 (D-18, PD-15): `tainted` is the bot start route's fallback after outside content (the route claimed the call
- * with `outsideContent`): the same checks for the same human; the row is stored `tainted = true`, its card carries the
- * warning notice and its audits say `tainted: true`.
+ * `tainted` (07.16 D-18, ADR-0180): the turn read outside content (the route claimed the call with `outsideContent`):
+ * the same checks for the same human; the row is stored `tainted = true`, its card carries the warning notice and its
+ * audits say `tainted: true`.
  */
 export async function proposeWorkZone(
   tx: Tx,

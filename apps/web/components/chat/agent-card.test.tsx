@@ -1057,6 +1057,35 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     ).toContain('data-testid="chat-receipt"');
   });
 
+  it("ADR-0180: an order the card cuts starts only once all of it is on screen", () => {
+    const prompt = `${"Check every invoice line. ".repeat(40)}LAST WORDS`;
+    const fields = wzCard().fields.map((f) =>
+      f.label === "Prompt" ? { ...f, value: `${prompt.slice(0, 480)}…` } : f,
+    );
+    const card = wzCard({ fields }, { display: "summary" });
+    const waiting = renderWz(card);
+    expect(waiting).not.toContain("LAST WORDS");
+    expect(buttons(waiting)).toEqual(["Dismiss"]);
+    expect(waiting).toContain("Review and start");
+
+    const review = (actionHash: string) =>
+      ({
+        id: APPROVAL_ID,
+        kind: "work_zone.start",
+        status: "pending",
+        actionHash,
+        viewerCan: ["decide"],
+        view: { type: "work_zone_proposal", prompt },
+      }) as unknown as ApprovalDetail;
+    const show = (r: ApprovalDetail) =>
+      render(card, "Fix the rounding error in invoice totals.", { me: ME, authorName: "Scout", review: r });
+    const whole = show(review("d".repeat(64)));
+    expect(whole).toContain("LAST WORDS");
+    expect(buttons(whole)).toEqual(["Start session", "Dismiss"]);
+    // Another action than the card's own is never the one that starts.
+    expect(buttons(show(review("e".repeat(64))))).toEqual(["Dismiss"]);
+  });
+
   it("ADR-0154: the prompt is open while the card waits for the person, and only folds once decided", () => {
     const long = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join("\n");
     const fields = wzCard().fields.map((f) => (f.label === "Prompt" ? { ...f, value: long } : f));
