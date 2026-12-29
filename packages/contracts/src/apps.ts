@@ -377,8 +377,11 @@ export const AppCard = z.object({
   reach: z.string(),
   rows: z.number(),
   updatedAt: z.string(),
+  /** Set only in the list of deleted apps, which their owner can bring back for a while. */
+  deletedAt: z.string().nullable().default(null),
 });
 export type AppCard = z.infer<typeof AppCard>;
+export const AppListQuery = z.object({ deleted: z.enum(["true", "false"]).default("false") });
 export const AppList = z.object({ apps: z.array(AppCard), canCreate: z.boolean() });
 export type AppList = z.infer<typeof AppList>;
 

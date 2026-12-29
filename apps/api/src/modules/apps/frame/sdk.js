@@ -292,6 +292,7 @@
     learn([event.data.me]);
     theme(event.data.theme);
     Object.freeze(ocw);
+    port.postMessage({ id: 0, op: "ready" });
     start();
   };
   addEventListener("message", hello);

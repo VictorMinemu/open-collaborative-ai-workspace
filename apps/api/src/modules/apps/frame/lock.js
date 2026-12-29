@@ -55,12 +55,17 @@
     }
     return out;
   };
+  // Fail closed: a name with a prefix or any unusual character is refused, so no reading of it can differ from the browser's.
+  const allowed = (s) => {
+    for (let i = 0; i < s.length; i++) if (lower[s[i]] === undefined) return false;
+    return !refused[nameAt(s, 0)];
+  };
   const doc = Document.prototype;
   const guard = (k, at) => {
     const native = doc[k];
     fixed(doc, k, function (a, b) {
       const name = Str(at ? b : a);
-      if (refused[nameAt(name, 0)]) throw new Err("This element is not available in a mini app: " + name);
+      if (!allowed(name)) throw new Err("This element is not available in a mini app: " + name);
       return at ? call(native, this, [a, name]) : call(native, this, [name]);
     });
   };

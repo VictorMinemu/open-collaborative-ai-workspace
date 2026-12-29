@@ -97,7 +97,12 @@ describe("a private app", () => {
     const { appId } = await make(s.ana);
     await ok(s.ana.request("POST", at(appId, "/delete")));
     await fails(s.ana.request("GET", at(appId)), 404, "app_not_found");
+    const deleted = async (as: TestClient) =>
+      ((await ok(as.request("GET", "/api/v1/apps?deleted=true"))).apps as Json[]).map((a) => a.id);
+    expect(await deleted(s.ana)).toContain(appId);
+    expect(await deleted(s.sam)).not.toContain(appId);
     await ok(s.ana.request("POST", at(appId, "/undelete")));
+    expect(await deleted(s.ana)).not.toContain(appId);
     await ok(s.ana.request("GET", at(appId)));
   });
 });

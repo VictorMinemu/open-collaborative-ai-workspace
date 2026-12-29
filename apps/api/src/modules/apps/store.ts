@@ -1,4 +1,5 @@
 import {
+  APP_LIMITS,
   type AppCard,
   type AppCollection,
   AppCollections,
@@ -73,12 +74,26 @@ export function collectionOf(open: OpenApp, key: string): AppCollection {
   return found;
 }
 
-async function cards(tx: Tx, actor: AppActor, ids?: string[]): Promise<AppCard[]> {
+async function cards(
+  tx: Tx,
+  actor: AppActor,
+  { ids, deleted = false }: { ids?: string[]; deleted?: boolean } = {},
+): Promise<AppCard[]> {
   const found = await tx
     .select({ app: apps, role, rows: appUsage.rows })
     .from(apps)
     .leftJoin(appUsage, eq(appUsage.appId, apps.id))
-    .where(and(isNull(apps.archivedAt), ids ? inArray(apps.id, ids) : undefined))
+    .where(
+      and(
+        deleted
+          ? and(
+              eq(apps.ownerId, actor.userId),
+              sql`${apps.archivedAt} > now() - make_interval(days => ${APP_LIMITS.restoreDays})`,
+            )
+          : isNull(apps.archivedAt),
+        ids ? inArray(apps.id, ids) : undefined,
+      ),
+    )
     .orderBy(desc(apps.updatedAt), apps.id);
   if (!found.length) return [];
   const shares = await tx
@@ -107,13 +122,14 @@ async function cards(tx: Tx, actor: AppActor, ids?: string[]): Promise<AppCard[]
       reach: kinds.includes("organization") ? "company" : kinds.length ? "people" : "private",
       rows: f.role ? (f.rows ?? 0) : 0,
       updatedAt: f.app.updatedAt,
+      deletedAt: f.app.archivedAt,
     };
   });
 }
 
-export const listApps = (tx: Tx, actor: AppActor) => cards(tx, actor);
+export const listApps = (tx: Tx, actor: AppActor, deleted = false) => cards(tx, actor, { deleted });
 export async function appCard(tx: Tx, actor: AppActor, id: string) {
-  const [card] = await cards(tx, actor, [id]);
+  const [card] = await cards(tx, actor, { ids: [id] });
   if (!card) throw noApp();
   return card;
 }
