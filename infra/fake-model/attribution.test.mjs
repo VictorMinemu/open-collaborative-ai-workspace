@@ -7,7 +7,7 @@ import { attributedReply, lastMessageBody, parseParticipants, parseTurnContext }
 
 /** Instructions in the P-06 shape (preamble, roster, identity rule). */
 const INSTRUCTIONS = [
-  "You are a helpful AI assistant inside Open Collaborative AI Workspace.",
+  "You are a helpful AI assistant inside Tandem.",
   "Current date: 2026-10-07 (UTC).",
   "This is a shared conversation in Autofy Labs: each person's messages arrive in <message> blocks written by the platform, and the latest turn ends with <turn_context>.",
   "Answer the people named in <turn_context>, in the language they write in. Use Markdown when it helps.",

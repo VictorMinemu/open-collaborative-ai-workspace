@@ -61,7 +61,7 @@ async function authorize({ clientId = "dynamic_agent_client", nonce = "n-1", sta
     code_challenge_method: "S256",
   });
   if (clientId === "dynamic_agent_client") {
-    q.set("agent_name_hint", "Open Collaborative AI Workspace");
+    q.set("agent_name_hint", "Tandem");
     q.set("ext_agent_host_id", "urn:uuid:00000000-0000-4000-8000-000000000001");
   }
   const res = await fetch(`${base}/api/accounts/authorize?${q}`, { redirect: "manual" });

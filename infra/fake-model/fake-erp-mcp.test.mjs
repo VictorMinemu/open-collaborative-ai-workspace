@@ -143,14 +143,14 @@ describe("fake ERP MCP (07.6-04, D-04 / A6)", () => {
     const before = (await call("get_record", { id: "SO-10442" })).structuredContent;
     const r = await call("add_note", {
       id: "SO-10442",
-      text: "Updated from OCW by Archie for Ana: delivery_date",
+      text: "Updated from Tandem by Archie for Ana: delivery_date",
     });
     assert.deepEqual(r.structuredContent, { ok: true });
     await call("add_note", { id: "SO-10442", text: "second" });
     const after = (await call("get_record", { id: "SO-10442" })).structuredContent;
     assert.equal(after.updated_at, before.updated_at);
     assert.deepEqual(erp.state.notes.get("SO-10442"), [
-      "Updated from OCW by Archie for Ana: delivery_date",
+      "Updated from Tandem by Archie for Ana: delivery_date",
       "second",
     ]);
   });
