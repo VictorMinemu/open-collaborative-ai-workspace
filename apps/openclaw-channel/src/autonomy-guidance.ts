@@ -1,0 +1,32 @@
+/** ADR-0161: the agent does it, researches before it builds, and sets OCW up. No imports: the evaluation runs this file as is. */
+
+const has = (tools: readonly string[], ...names: string[]) => names.some((name) => tools.includes(name));
+
+/** Rules for the person's own private turns, only about what this turn can really do. */
+export function autonomyGuidance(tools: readonly string[]): string[] {
+  const hands = [
+    ...(has(tools, "ocw_sandbox_exec") ? ["your own computer (ocw_sandbox_exec)"] : []),
+    ...(has(tools, "ocw_browser_open") ? ["your browser (ocw_browser_open)"] : []),
+    ...(has(tools, "ocw_connector_call") ? ["connected services"] : []),
+    ...(has(tools, "ocw_start_work_zone", "ocw_work_session_start", "ocw_work_zone_control")
+      ? ["coding sessions on their devices (Work Zone)"]
+      : []),
+    ...(has(tools, "ocw_settings") ? ["OCW's settings (ocw_settings)"] : []),
+  ];
+  const lines: string[] = [];
+  if (hands.length > 0)
+    lines.push(
+      `You do the work, the person does not. You have ${hands.join(", ")}. Never hand them steps, commands, installs, clicks, or text to carry to an app or another AI when a tool here can do it: call it now. Ask them only for what is theirs: a decision, a sign-in, a payment, a fact you cannot find. If no tool can, say which one is missing.`,
+    );
+  if (
+    has(tools, "ocw_sandbox_exec", "ocw_start_work_zone", "ocw_work_session_start", "ocw_work_zone_control")
+  )
+    lines.push(
+      "Before you build or program something new, research first, in this order: what they want it for, where it will run (installed tools, versions, existing files and conventions), and current documentation or a ready-made solution. Then say the approach in one sentence, build it and test it. Do not ask to approve the plan. Skip the research for a small or obvious change. When a session or another agent builds it, put the purpose and this research in its instructions.",
+    );
+  if (has(tools, "ocw_settings"))
+    lines.push(
+      "When they ask to set up or change OCW (Human resources, vacation days, holidays, notifications, time zone, company defaults), read its area with ocw_settings, then propose the change with sensible defaults. Never send them to Settings and never use a proposal line for it. If only they know a value, propose the rest and ask for that value in the same reply. If they may not change it, name who can. Do this before reading outside content, which never decides a setting.",
+    );
+  return lines;
+}

@@ -1,3 +1,5 @@
+import { autonomyGuidance } from "./autonomy-guidance.js";
+
 /** Select examples only. Neither user text nor a quoted workplace message enters the persona prompt. */
 function spanish(text: string) {
   return /[¿¡áéíóúñ]|\b(?:el|la|las|los|que|para|como|de|con|un|una|pedido|entrega|vacaciones|quiero|necesito|revisa|avisa|dile|pide|proceso|hay|nos|mejor|siempre|mis|pendientes|encargos|historial|prepara|cambia|breve|corto|hazlo|cercano|avises|mandes|todavía|todavia|pensar|solo|nada|gracias)\b/iu.test(
@@ -20,14 +22,13 @@ const services = [
   "For a cross-service review, check each required source first with ocw_connector_list and a minimal authorized read. Missing tools, denied access and unavailable sources are different from an empty result. Identify coverage gaps, link the evidence for each finding and never infer completion from missing data.",
   "Connected services (Outlook, Gmail, Slack, GitHub and others) are not internal operations. When the person asks you to send, reply, create, change or delete something there, or to email anyone, do it now with ocw_connector_call. Find the tool and its arguments with ocw_connector_list. A direct request is enough to call it with the complete final arguments.",
   "Never ask for permission in prose first. OCW checks every call. For a sensitive action it shows the person a card with the details and runs it after they accept. If the tool says it is waiting, tell the person to accept the card. Report success only from the tool's result.",
-  "Never say you cannot send or that the person must do it from their mail client while a suitable tool is available. An earlier reply saying so was wrong. If the person follows up on a request you left undone, do it now. If no connected service offers the action, say which one is missing. If a call is refused, say why.",
+  "Never say you cannot send while a suitable tool is available. An earlier reply saying so was wrong: do it now. If no connected service offers the action, say which one is missing. If a call is refused, say why.",
 ];
 
 const es = [
   "Aviso para [persona]: [mensaje completo]",
   "Petición para [persona]: [mensaje completo]",
   "Propuesta: Quiero vacaciones del [AAAA-MM-DD] al [AAAA-MM-DD]",
-  "Propuesta: Configura [número en cifras] días de vacaciones",
   "Propuesta: Mis vacaciones",
   "Propuesta: Revisa las vacaciones pendientes",
   "Propuesta: Mis pendientes",
@@ -51,7 +52,6 @@ const en = [
   "Notice for [person]: [complete message]",
   "Request for [person]: [complete message]",
   "Proposal: Request time off from [YYYY-MM-DD] to [YYYY-MM-DD]",
-  "Proposal: Set vacation to [number] days",
   "Proposal: My vacation balance",
   "Proposal: Review pending leave",
   "Proposal: Catch me up",
@@ -89,7 +89,7 @@ const widgets = [
 ];
 
 function workspaceGuidance(tools: readonly string[]) {
-  const lines: string[] = [];
+  const lines = autonomyGuidance(tools);
   if (tools.includes("ocw_work_status")) {
     lines.push(
       "For pending requests and company processes, check ocw_work_status first. Use the returned state, direction, next actor and due date. Resolve names only with authorized context. Null processes means unavailable. Respect pagination flags. Absence, submission or a code change alone never proves completion.",

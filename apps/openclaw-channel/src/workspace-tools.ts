@@ -9,6 +9,7 @@ import type { ToolGuard } from "./tool-guard.js";
 import { inToolTurn } from "./turn-auth.js";
 import {
   AUTOMATION_MANAGE_TOOL,
+  SETTINGS_TOOL,
   WORK_STATUS_TOOL,
   WORK_ZONE_CONTROL_TOOL,
   WORK_ZONE_SESSIONS_TOOL,
@@ -22,11 +23,20 @@ import {
   managementParameters,
   sessionsInput,
   sessionsParameters,
+  settingsInput,
+  settingsParameters,
 } from "./workspace-protocol.js";
 
 type Deps = { guard: ToolGuard; client: () => AgentChannelClient | null };
 type Result = Awaited<
-  ReturnType<AgentChannelClient["automationManage" | "workStatus" | "workZoneSessions" | "workZoneControl"]>
+  ReturnType<
+    AgentChannelClient[
+      | "automationManage"
+      | "workStatus"
+      | "workZoneSessions"
+      | "workZoneControl"
+      | "settings"]
+  >
 >;
 const refused = (code: string, text: string) => ({
   content: [{ type: "text" as const, text }],
@@ -49,7 +59,9 @@ const invalid = (name: string) =>
       ? "This tool takes no arguments."
       : name === WORK_ZONE_SESSIONS_TOOL || name === WORK_ZONE_CONTROL_TOOL
         ? "Check the action and its fields. Use the workSessionId, promptId and version of the latest read."
-        : "Check the action and its fields. Use the saved automationId and latest version for a change.",
+        : name === SETTINGS_TOOL
+          ? "Check the action and its fields: read takes area, change takes changes with op, id when the read says needsId, and values."
+          : "Check the action and its fields. Use the saved automationId and latest version for a change.",
   );
 
 function render(reply: Result) {
@@ -123,6 +135,11 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
               return refused(
                 "tainted",
                 "Manage schedules only on a fresh owner turn, before reading outside content.",
+              );
+            if (name === SETTINGS_TOOL && turn.tainted)
+              return refused(
+                "tainted",
+                "Settings change only on a fresh owner turn, before reading outside content.",
               );
             const client = deps.client();
             if (!client) return refused("unreachable", "OCW is unavailable. No request was sent.");
@@ -208,5 +225,22 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
       return reply;
     },
     controlParameters,
+  );
+  add(
+    SETTINGS_TOOL,
+    "OCW settings",
+    "Set OCW up for the person. read an area first (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults): it returns the current values, what is missing, who can change it and the exact op, id and values of each change; search finds a person or channel by name when a list is cut. change proposes 1 to 10 changes of one area together. The person sees them before and after on one card and nothing is applied until they approve. After they approve, read again and propose what is still missing.",
+    settingsInput,
+    async (client, origin, input, signal) => {
+      const reply = await client.settings({ ...input, ...origin }, signal);
+      if (
+        reply.ok &&
+        (reply.action !== input.action ||
+          (reply.action === "read" && input.action === "read" && reply.settings.area !== input.area))
+      )
+        throw new Error("Unexpected settings answer");
+      return reply;
+    },
+    settingsParameters,
   );
 }
