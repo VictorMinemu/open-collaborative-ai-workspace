@@ -329,6 +329,10 @@ describe("a no that names somebody else", () => {
     ["a field nobody knows", { forward: "Ana" }],
     ["an existing thread", { thread_id: "18c2f0a9" }],
     ["a numbered list", { list: 1234 }],
+    ["everybody in the thread", { reply_all: true }],
+    ["a nested name", { forward: { name: "Ana" } }],
+    ["a named list", { list: { name: "todos" } }],
+    ["a bare name", { name: "Ana" }],
   ])("asks when the call also reaches %s", (_, extra) => {
     expect(corrects({ ...luis, ...extra })).toBe(false);
   });
@@ -344,6 +348,13 @@ describe("a no that names somebody else", () => {
     expect(corrects({ ...luis, to: ANA_HOME.email }, "no, a Ana no", declined)).toBe(false);
     expect(corrects(luis, undefined, declined)).toBe(false);
     expect(corrects(luis, `no, mejor a ${LUIS.email}`, declined)).toBe(true);
+  });
+  it("counts no name when only the address says whose it was", () => {
+    const old = { email: "a.l@x.example", names: ["a.l"], derived: true };
+    const check = (to: string, message: string) =>
+      correctsTargets({ to }, [{ to: old.email }], message, [old, ANA_HOME, LUIS]);
+    expect(check(ANA_HOME.email, "no, a Ana no")).toBe(false);
+    expect(check(LUIS.email, `no, mejor a ${LUIS.email}`)).toBe(true);
   });
   it("finds a declined address in any field", () => {
     for (const declined of [{ contacts: [LUIS.email] }, { roles: { [LUIS.email]: "writer" } }])

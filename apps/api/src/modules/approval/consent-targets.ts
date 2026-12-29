@@ -12,7 +12,12 @@ export interface TargetEvidence {
   /** What the agent showed them between their previous message and the one that gives permission. */
   seen: readonly string[];
   /** Members and recipients the person approved before. An address counts when the person used one of its names. */
-  people: readonly { email: string; names: readonly string[] }[];
+  people: readonly {
+    email: string;
+    names: readonly string[];
+    /** Not a member: the only name known is the one in the address, which may be nobody's. */
+    derived?: boolean;
+  }[];
 }
 
 /**
@@ -143,6 +148,8 @@ interface Leaf {
   value: string;
 }
 
+const snake = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+
 function* leaves(value: unknown, key = "", inside = ""): Generator<Leaf> {
   if (typeof value === "string" || typeof value === "number") yield { key, inside, value: String(value) };
   else if (Array.isArray(value)) for (const v of value) yield* leaves(v, key, inside);
@@ -150,7 +157,7 @@ function* leaves(value: unknown, key = "", inside = ""): Generator<Leaf> {
     for (const [k, v] of Object.entries(value)) {
       // A key can carry an address too ({"ana@x.es": "writer"}).
       if (/[@/]|\.\p{L}/u.test(k)) yield { key, inside, value: k };
-      yield* leaves(v, k.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase(), `${inside}_${key}`);
+      yield* leaves(v, snake(k), `${inside}_${key}`);
     }
 }
 
@@ -331,19 +338,25 @@ export function correctsTargets(
   const refused = new Set(declined.flatMap((d) => [...emailsIn(d)]));
   if (!refused.size || [...emailsIn(args)].some((email) => refused.has(email))) return false;
   let recipients = 0;
-  for (const { key, inside, value } of leaves(args)) {
-    if (!value.trim() || ownAccount(key, value)) continue;
-    const within = DESTINATION_KEY.test(inside);
-    if (NAMES_DESTINATION.test(key) || within) {
-      const { emails } = addressesIn(value);
-      if (!emails.length || /[^\s,;<>]/.test(straight(value).replace(EMAIL, " "))) return false;
-      recipients += emails.length;
-    } else if (!CONTENT_KEY.test(key) && !TEXT_FORMAT.test(value.trim())) return false;
+  for (const [name, field] of Object.entries(args ?? {})) {
+    if (field === null || field === undefined || field === false) continue;
+    const key = snake(name);
+    // Flat texts only: a switch (reply_all) or a nested object can reach people no field here shows.
+    for (const value of [field].flat()) {
+      if (typeof value !== "string") return false;
+      if (!value.trim() || ownAccount(key, value)) continue;
+      if (NAMES_DESTINATION.test(key)) {
+        const { emails } = addressesIn(value);
+        if (!emails.length || /[^\s,;<>]/.test(straight(value).replace(EMAIL, " "))) return false;
+        recipients += emails.length;
+      } else if (LABEL_KEY.test(key) || !(CONTENT_KEY.test(key) || TEXT_FORMAT.test(value.trim())))
+        return false;
+    }
   }
   if (!recipients) return false;
   // Whose address was declined decides which names are theirs. Unknown: only an address written in full counts.
   const theirs = people.filter((p) => refused.has(exact(p.email)));
-  const known = [...refused].every((email) => theirs.some((p) => exact(p.email) === email));
+  const known = [...refused].every((email) => theirs.some((p) => !p.derived && exact(p.email) === email));
   const names = new Set(theirs.flatMap((p) => p.names.flatMap(wordsOf)));
   const others = known ? people.filter((p) => !p.names.flatMap(wordsOf).some((w) => names.has(w))) : [];
   return targetsVerified(args, { own: [message], seen: [], people: others }, "strict");

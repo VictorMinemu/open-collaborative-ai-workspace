@@ -378,7 +378,7 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
     seen: [...seen, ...chosen].map((m) => m.body),
     people: [
       ...people.flatMap((m) => (m.email ? [{ email: m.email, names: [m.name] }] : [])),
-      ...[...approved].map((email) => ({ email, names: [email.split("@")[0] ?? ""] })),
+      ...[...approved].map((email) => ({ email, names: [email.split("@")[0] ?? ""], derived: true })),
     ],
   };
 }
