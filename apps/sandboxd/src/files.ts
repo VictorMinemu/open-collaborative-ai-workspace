@@ -195,14 +195,30 @@ function decodeContent(content: string, encoding: "utf8" | "base64"): Buffer {
 export function createFiles(deps: FilesDeps): Files {
   const { sandboxes, quota } = deps;
 
+  /**
+   * `run` answers `not_found` only when the exec was never created: the container stopped or went away after
+   * `workspace` found it. Nothing ran, so it is safe to look again and run once more, even for a write. Going away twice
+   * is the service failing: passed on, `not_found` would read as "this bot has no files" and empty the page (ADR-0155).
+   */
+  async function runOnce(target: SandboxdTarget, cmd: string[], opts?: RunOptions): Promise<RunResult> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const handle = await sandboxes.workspace(target);
+      try {
+        return await sandboxes.run(handle, cmd, opts);
+      } catch (err) {
+        if (!(err instanceof SandboxdFailure && err.code === "not_found")) throw err;
+      }
+    }
+    throw new SandboxdFailure("docker_unavailable", 503, "the sandbox stopped while its files were read");
+  }
+
   async function helper(
     target: SandboxdTarget,
     args: string[],
     opts?: RunOptions,
     failure: FailureMap = helperFailure,
   ): Promise<RunResult> {
-    const handle = await sandboxes.workspace(target);
-    const res = await sandboxes.run(handle, [OCW_FILES, ...args], opts);
+    const res = await runOnce(target, [OCW_FILES, ...args], opts);
     if (res.exitCode !== HELPER_EXIT.ok) throw failure(res.exitCode);
     return res;
   }
