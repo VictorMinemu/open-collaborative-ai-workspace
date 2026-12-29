@@ -252,8 +252,14 @@ describe("child sessions (ADR-0158)", () => {
         metadata: expect.objectContaining({ parentSessionId: parent.id, childSessionId: child.id }),
       }),
     ]);
-    const listed = await owner.request("GET", `/api/v1/work-sessions/${child.id}`);
-    expect(listed.body!.session).toMatchObject({ parentSessionId: parent.id });
+    // The child waits on its parent, never on the person; the parent, which answered last, does wait on them.
+    const seen = async (id: string) =>
+      (await owner.request("GET", `/api/v1/work-sessions/${id}`)).body!.session;
+    expect(await seen(child.id)).toMatchObject({
+      parentSessionId: parent.id,
+      attention: { lastTurnEndedAt: null },
+    });
+    expect(await seen(parent.id)).toMatchObject({ attention: { lastTurnEndedAt: expect.any(String) } });
   });
 
   it("writes to a child, and stops one without waking the parent", async () => {

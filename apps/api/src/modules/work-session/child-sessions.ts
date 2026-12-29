@@ -601,7 +601,7 @@ async function answerText(tx: Tx, child: SessionRow, p: Prompt, stays: boolean):
     !stays && outcome === "failed" && child.lastError ? scrubHostPaths(redactSecrets(child.lastError)) : null;
   return [
     `“${child.title}” ${outcome}.`,
-    ...(child.worktree && child.branch ? [`Its changes are on the branch \`${child.branch}\`.`] : []),
+    ...(child.worktree && child.branch ? [`It worked on the branch \`${child.branch}\`.`] : []),
     ...(error ? [`Error: ${error}`] : []),
     "",
     answer ?? "It left no answer.",
