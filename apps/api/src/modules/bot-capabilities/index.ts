@@ -27,6 +27,7 @@ export {
   taskPolicyFor,
 } from "./capabilities";
 export { loadAllGrants, loadCatalog, loadGrants, replaceGrants } from "./catalog";
+export { grantsInEffect } from "./connected-tools";
 export {
   crossSiteFor,
   MEMBER_DATA_SITES_MAX,
