@@ -6,7 +6,7 @@ import {
   type BrowserSignInStep,
   type BrowserSignInView,
 } from "@ocw/contracts";
-import { Eye, EyeOff, KeyRound, Smartphone } from "lucide-react";
+import { Eye, EyeOff, KeyRound, LockKeyhole, Smartphone } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,16 @@ const FALLBACK: Record<Field["kind"], string> = {
 };
 /** Digits only by what the site says: a phone then shows its number pad. A backup code has letters. */
 const DIGITS = /digit|d[ií]gito|cifras|chiffres|\b[4-8][- ]?(stellig|number)/i;
+
+/**
+ * The address an answer goes to: the step's own, which the server checks again right before it writes. Never the card's
+ * site, which may have sent the sign-in to another address.
+ */
+function hostOf(origin: string): string | null {
+  if (!URL.canParse(origin)) return null;
+  const url = new URL(origin);
+  return url.protocol === "https:" ? url.host : null;
+}
 
 /** What the card asks, in the platform's words. */
 export function stepTitle(step: BrowserSignInStep): string {
@@ -65,6 +75,7 @@ export function SignInSteps({
   openPage,
 }: {
   state: SignInStepState;
+  /** The card's site. */
   host: string;
   botName: string;
   /** The card's own actions are running (Not now, opening the live view). */
@@ -86,7 +97,8 @@ export function SignInSteps({
     );
   }
   const { step } = view;
-  if (!step) return <Unread openPage={openPage} />;
+  const at = step ? hostOf(step.origin) : null;
+  if (!step || !at) return <Unread openPage={openPage} />;
   const busy = answering || view.busy;
   const props = { view, step, busy, disabled: disabled || busy, answer };
   return (
@@ -108,6 +120,22 @@ export function SignInSteps({
           />
         ) : null}
       </div>
+      {at !== host ? (
+        <div
+          data-testid="signin-elsewhere"
+          className="grid min-w-0 gap-1.5 rounded-lg bg-amber-100/70 px-3 py-2 text-[13px] leading-5 dark:bg-amber-400/10"
+        >
+          <span>
+            <span className="break-all">{host}</span> sent the sign-in to another address. Check that you know
+            it:
+          </span>
+          {/* Whole, never truncated: the end of an address is what says whose it is. */}
+          <span data-testid="signin-at" className="flex min-w-0 items-start gap-1 font-mono font-semibold">
+            <LockKeyhole aria-hidden className="mt-1 size-3 shrink-0" />
+            <span className="min-w-0 break-all">{at}</span>
+          </span>
+        </div>
+      ) : null}
       {step.error || view.note || error ? (
         <div
           role="alert"
@@ -120,7 +148,7 @@ export function SignInSteps({
             NOTES[view.note]
           ) : (
             <>
-              <span className="font-medium">{host} didn’t accept it</span>
+              <span className="break-words font-medium">{at} didn’t accept it</span>
               <UntrustedText text={`“${step.error}”`} clampLines={3} />
             </>
           )}
@@ -131,7 +159,7 @@ export function SignInSteps({
       ) : step.kind === "approval" ? (
         <Approval {...props} />
       ) : (
-        <Fields key={view.stepNo} {...props} username={username} botName={botName} host={host} />
+        <Fields key={view.stepNo} {...props} username={username} botName={botName} host={at} />
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
         {openPage(true)}
@@ -174,7 +202,11 @@ function Fields({
   username,
   botName,
   host,
-}: StepProps & { username: { current: string }; botName: string; host: string }) {
+}: StepProps & {
+  username: { current: string };
+  botName: string /** Where the answer goes. */;
+  host: string;
+}) {
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const [save, setSave] = useState(view.save);
@@ -262,7 +294,8 @@ function Fields({
         </label>
       ) : null}
       <p data-testid="signin-assurance" className="text-muted-foreground text-xs leading-4">
-        It goes encrypted to {host} and nowhere else. {botName} never sees it.
+        It goes encrypted to <span className="break-all">{host}</span> and nowhere else. {botName} never sees
+        it.
       </p>
       <Button
         type="submit"

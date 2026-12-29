@@ -208,6 +208,18 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(html).not.toMatch(/value="[^"]+"/);
   });
 
+  it("names the exact address the answer goes to, and says so when it is not the card's site", () => {
+    expect(mine(view({}))).not.toContain('data-testid="signin-elsewhere"');
+    const html = mine(view({ origin: "https://login.provider.test", error: "Wrong password" }));
+    expect(text(html)).toContain(`${HOST} sent the sign-in to another address. Check that you know it:`);
+    expect(html).toMatch(/data-testid="signin-at[^"]*"[^>]*>[\s\S]*?login\.provider\.test/);
+    expect(text(html)).toContain("It goes encrypted to login.provider.test and nowhere else.");
+    expect(text(html)).toContain("login.provider.test didn’t accept it");
+    expect(text(html)).not.toContain(`encrypted to ${HOST}`);
+    // An origin the card can't name is never asked for here.
+    expect(mine(view({ origin: "http://panel.fake.test" }))).not.toContain("<input");
+  });
+
   it("a choice lists the site's options; a phone approval shows the number and that it goes on by itself", () => {
     const choice = mine(
       view({

@@ -32,7 +32,7 @@ const BOT = "Scout";
 const QUIET = "Quiet";
 const PANEL = "panel.fake.test";
 const STATUS = "status.fake.test";
-const INVOICES = "invoices.fake.test";
+const INVOICES = "fake-invoices.test";
 
 let admin: APIRequestContext;
 let samApi: APIRequestContext;

@@ -151,9 +151,10 @@ export async function signInThroughBot(
   // A fresh page for this turn: an earlier page in this DM would be locked to its own site.
   await t.cell.browser(m, "ocw_browser_close", {});
   expect(await t.cell.browser(m, "ocw_browser_open", { url: `https://${host}/` })).toBe(`opened ${host}`);
-  expect(await t.cell.browser(m, "ocw_browser_signin", { reason: "It needs your account." })).toBe(
-    `sign-in requested for ${host}`,
-  );
+  // The fake site shows no form the reader knows: the card for the live view (ADR-0152's `manual`).
+  expect(
+    await t.cell.browser(m, "ocw_browser_signin", { reason: "It needs your account.", manual: true }),
+  ).toBe(`sign-in requested for ${host}`);
   await t.cell.reply(m, `Please sign in to ${host}.`);
   const contextId = await openContextOf(t.member, t.botId, host, `/chat/dm/${t.dmId}`);
   await take(t.page, contextId);
