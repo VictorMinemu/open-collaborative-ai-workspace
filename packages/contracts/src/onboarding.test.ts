@@ -5,6 +5,7 @@ import {
   isProfileCommand,
   ONBOARDING_ANCHOR_TEXT,
   ONBOARDING_ANCHOR_TITLES,
+  ONBOARDING_INTERVIEW_REQUIRED,
   ONBOARDING_LIMITS,
   ONBOARDING_STATUSES,
   ONBOARDING_TRIGGERS,
@@ -62,6 +63,12 @@ describe("the profile command (D-11, D-35)", () => {
 });
 
 describe("onboarding state and actions (D-01, D-02, D-60)", () => {
+  it("the owner's refused skip answers one closed code, and the contract still parses skip (35 D-16)", () => {
+    expect(ONBOARDING_INTERVIEW_REQUIRED).toBe("interview_required");
+    // Kept so an older client gets the closed 409 rather than a 400.
+    expect(OnboardingActionRequest.safeParse({ action: "skip" }).success).toBe(true);
+  });
+
   it("OnboardingActionRequest accepts locale 'es-ES' and refuses 'en_US!' and a 40-char tag", () => {
     expect(OnboardingActionRequest.parse({ action: "start", locale: "es-ES" })).toEqual({
       action: "start",
