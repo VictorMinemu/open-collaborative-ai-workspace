@@ -259,7 +259,6 @@ test("Claude pool: a member's session moves to the next account when the first o
     const claude = (await openSurface(s, "model")).getByRole("group", { name: "Claude Code", exact: true });
     await expect(claude.getByTestId("model-agent-note")).toHaveText("No pool account is ready");
     await expect(claude.getByTestId("model-option")).toHaveCount(0);
-    await blur(s);
     await captureReview(s, `0722-new-session-account-problem-${tag}`);
     await closeSurface(s, "model");
     await axeBothThemes(s, '[data-testid="new-session-dialog"]');
