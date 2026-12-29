@@ -9,6 +9,7 @@ import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { clearPendingApprovals } from "../support/approvals";
 import { freshTeamBot } from "../support/bot-tools";
+import { mentionOf as turnOf } from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { type CardActionPayload, FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
@@ -92,13 +93,8 @@ async function signIn(browser: Parameters<typeof openAs>[0], who: typeof SAM, pr
   return s.page;
 }
 
-async function mentionOf(messageId: string): Promise<MentionPayload> {
-  const ev = await cell.waitFor(
-    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId,
-    30_000,
-  );
-  return ev.data as unknown as MentionPayload;
-}
+/** The turn of one message; the turns before it end first, as the real bot's do. */
+const mentionOf = (messageId: string): Promise<MentionPayload> => turnOf(cell, messageId);
 
 /** Sam's saved session for Scout on the site (sealed secret + row), once per run; 07.8-21 builds the real path. */
 async function samSession(): Promise<string> {
