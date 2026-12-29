@@ -478,7 +478,7 @@ test("Escape cancels, a list that changes mid-drag stays still, and the edges sc
     // ---- Tab reaches a row's ⋯ although it shows only on hover or focus
     await rowOf(nav, "wz:personal", repos["invoice-bot"]).getByTestId("repo-toggle").focus();
     await page.keyboard.press("Tab");
-    const dots = rowOf(nav, "wz:personal", repos["invoice-bot"]).getByTestId("row-order-menu").first();
+    const dots = rowOf(nav, "wz:personal", repos["invoice-bot"]).getByTestId("repo-actions");
     await expect(dots).toBeFocused();
     await expect(dots).toHaveCSS("opacity", "1");
 

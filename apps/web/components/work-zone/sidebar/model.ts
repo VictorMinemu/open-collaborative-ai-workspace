@@ -7,7 +7,13 @@ import {
   type WorkProjectMembership,
   type WorkSession,
 } from "@ocw/contracts";
-import { sharedByText, sharedWithText } from "../projects/project-labels";
+import {
+  NOT_SHAREABLE,
+  notMineToShareText,
+  SHARED_BY_PROJECT,
+  sharedByText,
+  sharedWithText,
+} from "../projects/project-labels";
 import { inOrder, type SortableList } from "./order";
 
 /**
@@ -261,6 +267,8 @@ export interface UnitSectionModel {
   expanded: boolean;
 }
 
+export type RepoShare = { kind: "own" } | { kind: "blocked"; reason: string };
+
 export interface RepoRowModel {
   projectId: string;
   name: string;
@@ -268,6 +276,8 @@ export interface RepoRowModel {
   hiddenProject: boolean;
   /** ADR-0127: "Shared by Ana Ruiz" or "Shared with 2"; null when only the viewer uses it. */
   sharing: string | null;
+  /** Its menu's Share: offered on a folder of the viewer's own computer, elsewhere the reason it is not. */
+  share?: RepoShare;
   live: number;
   sessions: WorkSession[];
   more: number;
@@ -335,6 +345,20 @@ export interface SidebarModel {
 
 const folderSharing = (r: PersonalRepo) =>
   r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
+
+/** The API says whose computer it is (`sharedWith` = the viewer's own) and decides every grant again. */
+const folderShare = (r: PersonalRepo): RepoShare =>
+  r.sharedBy
+    ? { kind: "blocked", reason: notMineToShareText(r.sharedBy) }
+    : r.sharedWith !== undefined
+      ? { kind: "own" }
+      : { kind: "blocked", reason: NOT_SHAREABLE };
+
+/** A repository known only from its sessions: its team project decides, or it is temporary or gone. */
+const sessionFolderShare = (sessions: readonly WorkSession[]): RepoShare => ({
+  kind: "blocked",
+  reason: sessions.some((s) => s.teamProject || s.teamProjectHidden) ? SHARED_BY_PROJECT : NOT_SHAREABLE,
+});
 
 interface SubRows {
   sessions: WorkSession[];
@@ -626,9 +650,17 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   sections.sort((a, b) => Number(b.viewerIsMember) - Number(a.viewerIsMember) || byName(a.title, b.title));
 
   // ---- Personal: the index's personal repositories plus the repositories of the sessions placed by (b)
-  const repoNames = new Map<string, { name: string; hiddenProject: boolean; sharing: string | null }>();
+  const repoNames = new Map<
+    string,
+    { name: string; hiddenProject: boolean; sharing: string | null; share: RepoShare }
+  >();
   for (const r of personalRepos)
-    repoNames.set(r.projectId, { name: r.name, hiddenProject: false, sharing: folderSharing(r) });
+    repoNames.set(r.projectId, {
+      name: r.name,
+      hiddenProject: false,
+      sharing: folderSharing(r),
+      share: folderShare(r),
+    });
   for (const [projectId, sessions] of byRepo) {
     if (repoNames.has(projectId)) continue;
     const first = sessions[0] as WorkSession;
@@ -636,6 +668,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
       name: first.projectName,
       hiddenProject: sessions.some((s) => s.teamProjectHidden === true),
       sharing: null,
+      share: sessionFolderShare(sessions),
     });
   }
   const latestActive = (sessions: readonly WorkSession[]) =>
@@ -653,6 +686,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
         name: meta.name,
         hiddenProject: meta.hiddenProject,
         sharing: meta.sharing,
+        share: meta.share,
         live: liveCount(all),
         sessions: rows.sessions,
         more: rows.more,
@@ -822,12 +856,25 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
       (a, b) => prefixFirst(a, b, (s) => fields(s).some(starts)) || time(b.updatedAt) - time(a.updatedAt),
     );
 
-  const repoMeta = new Map<string, { name: string; hiddenProject: boolean; sharing: string | null }>();
+  const repoMeta = new Map<
+    string,
+    { name: string; hiddenProject: boolean; sharing: string | null; share: RepoShare }
+  >();
   for (const r of input.index?.personalRepos ?? [])
-    repoMeta.set(r.projectId, { name: r.name, hiddenProject: false, sharing: folderSharing(r) });
+    repoMeta.set(r.projectId, {
+      name: r.name,
+      hiddenProject: false,
+      sharing: folderSharing(r),
+      share: folderShare(r),
+    });
   for (const s of input.sessions) {
     if (s.teamProjectHidden === true && !repoMeta.has(s.projectId))
-      repoMeta.set(s.projectId, { name: s.projectName, hiddenProject: true, sharing: null });
+      repoMeta.set(s.projectId, {
+        name: s.projectName,
+        hiddenProject: true,
+        sharing: null,
+        share: sessionFolderShare([s]),
+      });
   }
   const repos = [...repoMeta.entries()]
     .filter(([, meta]) => has(meta.name))
@@ -838,6 +885,7 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
         name: meta.name,
         hiddenProject: meta.hiddenProject,
         sharing: meta.sharing,
+        share: meta.share,
         live: live((s) => s.projectId === projectId),
         sessions: [],
         more: 0,

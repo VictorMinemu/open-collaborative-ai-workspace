@@ -274,6 +274,18 @@ describe("RepoRow", () => {
     expect(html(<RepoRow repo={repoRow()} />)).not.toContain("repo-shared");
   });
 
+  it("has a named menu, on touch too, that the arrow keys skip; none without a way to share (ADR-0127)", () => {
+    const own = repoRow({ share: { kind: "own" } });
+    const out = html(<RepoRow repo={own} onShare={() => undefined} />);
+    const dots = out.match(/<button[^>]*data-testid="repo-actions"[^>]*>/)?.[0] ?? "";
+    expect(dots).toContain('aria-label="Project actions for scratch"');
+    expect(dots).toContain('aria-haspopup="menu"');
+    expect(dots).toContain("data-row-actions");
+    expect(dots).toContain("max-md:size-11");
+    expect(dots).toContain("[@media(hover:none)]:opacity-100");
+    expect(html(<RepoRow repo={own} />)).not.toContain("repo-actions");
+  });
+
   it("carries the fixed hint, and nothing else, when its project is hidden from the viewer", () => {
     expect(HIDDEN_PROJECT_HINT).toBe("Linked to a project you can't open");
     const out = html(<RepoRow repo={repoRow({ hiddenProject: true })} />);

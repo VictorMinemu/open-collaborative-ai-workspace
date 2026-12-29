@@ -202,6 +202,21 @@ describe("empty states", () => {
     expect(html).toMatch(/data-testid="visibility-option-project"[\s\S]*?>Default</);
   });
 
+  it("leads the owner of a personal project to sharing it (ADR-0127); nobody else", () => {
+    const v = view({
+      projectDefault: null,
+      project: { kind: "personal", deviceName: "Ana's MacBook", name: "scratch" },
+      teams: [],
+    });
+    const own = render(modelFromView(v, ANA, null, true, true), { onShareProject: () => undefined });
+    expect(own).toContain("Share the project to add a team");
+    expect(own).toMatch(/<button[^>]*>(<span[^>]*>)?Share scratch…/);
+    expect(render(modelFromView(v, LEO, null))).not.toContain("Share scratch…");
+    expect(render(modelFromView(view(), ANA, null), { onShareProject: () => undefined })).not.toContain(
+      "Share C",
+    );
+  });
+
   it("disables Teams on a team project without teams; editors get Add teams (UI-SPEC § 8)", () => {
     const v = view({ teams: [] });
     const editor = render(modelFromView(v, ANA, null));

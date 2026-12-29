@@ -3,7 +3,7 @@
 import type { WorkSession } from "@ocw/contracts";
 import { ChevronRight, CloudOff, FolderGit2, FolderKanban, Hand, Plus, Users } from "lucide-react";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
 import { Tooltip } from "@/components/ui/tooltip";
 import { sessionLabels } from "@/lib/session-visibility";
@@ -11,9 +11,15 @@ import { cn } from "@/lib/utils";
 import { projectHref } from "@/lib/work-zone-routes";
 import { useSessionFolderLabel } from "../../local-folders/folder-status-provider";
 import { RUNTIMES } from "../meta";
-import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
+import {
+  opensRowMenu,
+  ROW_LINK_RESERVE,
+  ROW_SLOT_STEP_ASIDE,
+  SessionRowActions,
+} from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import { needsApproval, type ProjectRowModel, type RepoRowModel, type RowFold, rowStatusText } from "./model";
+import { RepoMenu } from "./repo-menu";
 import { RowOrderMenu, useOrderItems } from "./sortable";
 
 /**
@@ -373,6 +379,7 @@ export function RepoRow({
   repo,
   muted = false,
   onNewSession,
+  onShare,
   onToggle,
   list,
 }: {
@@ -387,11 +394,17 @@ export function RepoRow({
   onNewSession?: (() => void) | undefined;
   /** The list it can be moved in (ADR-0170); absent in search results. */
   list?: string;
+  /** Opens "Share {repo}" (ADR-0127) from the repository's menu, which says why when the viewer can't share it. */
+  onShare?: (() => void) | undefined;
 }) {
   const plus = onNewSession !== undefined && !repo.hiddenProject;
   const arrange = useOrderItems(list, repo.projectId, repo.name);
   const label = `New session in ${repo.name}`;
   const { fold } = repo;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const share = onShare && repo.share ? { state: repo.share, onShare } : null;
+  const menu = share || arrange ? { share, arrange } : null;
   const name = (
     <>
       <FolderGit2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -406,13 +419,32 @@ export function RepoRow({
     </>
   );
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: shortcuts to the menu its ⋯ button opens
     <div
+      ref={rowRef}
+      onContextMenu={
+        menu
+          ? (e) => {
+              e.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
+      onKeyDown={
+        menu
+          ? (e) => {
+              if (!opensRowMenu(e, rowRef.current)) return;
+              e.preventDefault();
+              setMenuOpen(true);
+            }
+          : undefined
+      }
       data-testid={`repo-row-${repo.projectId}`}
       title={repo.hiddenProject ? HIDDEN_PROJECT_HINT : undefined}
       className={cn(
         "flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13.5px] text-sidebar-foreground max-md:h-11",
         muted && "text-muted-foreground",
-        (plus || arrange) && "group/repo relative",
+        (plus || menu) && "group/repo relative",
         onToggle && "pl-0",
       )}
     >
@@ -441,13 +473,19 @@ export function RepoRow({
           <Users className="size-3.5 text-muted-foreground" />
         </span>
       ) : null}
-      <LiveCount n={repo.live} testId="repo-live-count" />
-      <RowOrderMenu
-        items={arrange}
-        name={repo.name}
-        // No width at rest, never `display: none`: Tab from the row before it must find it (the focus hides it on the way).
-        className="pointer-fine:-ml-2 pointer-fine:w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover/repo:ml-0 pointer-fine:group-hover/repo:w-6 pointer-fine:group-hover/repo:opacity-100 pointer-fine:group-has-[:focus-visible]/repo:ml-0 pointer-fine:group-has-[:focus-visible]/repo:w-6 pointer-fine:group-has-[:focus-visible]/repo:opacity-100 pointer-fine:data-popup-open:ml-0 pointer-fine:data-popup-open:w-6 pointer-fine:data-popup-open:opacity-100"
-      />
+      {menu ? (
+        // As in a project's row, with a pointer the menu takes the live count's place, so the name keeps its width.
+        <span className="relative inline-flex h-full min-w-6 shrink-0 items-center justify-end gap-1">
+          <LiveCount
+            n={repo.live}
+            testId="repo-live-count"
+            className="pointer-fine:group-hover/repo:invisible pointer-fine:group-has-[:focus-visible]/repo:invisible"
+          />
+          <RepoMenu repo={repo} {...menu} open={menuOpen} onOpenChange={setMenuOpen} />
+        </span>
+      ) : (
+        <LiveCount n={repo.live} testId="repo-live-count" />
+      )}
       {plus ? (
         <Tooltip content={label}>
           <button

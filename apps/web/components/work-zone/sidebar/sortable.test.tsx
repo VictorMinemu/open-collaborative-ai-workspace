@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { ProjectRowModel } from "./model";
+import type { ProjectRowModel, RepoRowModel } from "./model";
 import type { SortableList } from "./order";
-import { ProjectRow } from "./rows";
+import { ProjectRow, RepoRow } from "./rows";
 import { listNoun, SidebarOrderProvider, SortableRow } from "./sortable";
 
 vi.mock("next/link", () => ({
@@ -74,6 +74,37 @@ describe("a row that can be moved", () => {
     expect(plain).not.toContain("Arrange");
     expect(plain).not.toContain("data-sort-list");
   });
+});
+
+it("a personal repository has one menu for sharing it and for its place in the order (ADR-0127, ADR-0170)", () => {
+  const repo: RepoRowModel = {
+    projectId: A,
+    name: "scratch",
+    hiddenProject: false,
+    sharing: null,
+    share: { kind: "own" },
+    live: 0,
+    sessions: [],
+    more: 0,
+    expanded: false,
+    fold: null,
+  };
+  const menus = (shown: string[], onShare?: () => void) =>
+    renderToStaticMarkup(
+      <SidebarOrderProvider
+        nav={null}
+        lists={new Map([["wz:personal", { key: "wz:personal", shown, rest: [], manual: false }]])}
+        saved={() => undefined}
+        save={() => {}}
+        onDragging={() => {}}
+      >
+        <RepoRow repo={repo} list="wz:personal" onShare={onShare} />
+      </SidebarOrderProvider>,
+    ).match(/aria-haspopup="menu"/g)?.length ?? 0;
+  expect(menus([A, B], () => {})).toBe(1);
+  expect(menus([A, B])).toBe(1);
+  expect(menus([A], () => {})).toBe(1);
+  expect(menus([A])).toBe(0);
 });
 
 it("names what a list holds", () => {
