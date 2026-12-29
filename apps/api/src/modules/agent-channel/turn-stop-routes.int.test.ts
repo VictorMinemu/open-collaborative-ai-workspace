@@ -502,6 +502,11 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
   // ADR-0161: a stopped turn neither reads nor changes a setting.
   "POST /settings": { body: (t) => ({ ...turn(t), action: "read", area: "me" }), expected: UNKNOWN },
+  // ADR-0173: a stopped turn neither reads nor changes a mini app or its rows.
+  "POST /apps": {
+    body: (t) => ({ ...turn(t), tool: "ocw_apps", call: { action: "list" } }),
+    expected: UNKNOWN,
+  },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
   "POST /reminders": {
     body: (t) => ({
