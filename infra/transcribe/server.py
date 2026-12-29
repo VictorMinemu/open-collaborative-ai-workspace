@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_FILE = "cohere-transcribe-2.0-nano-Q8_0.gguf"
-MAX_BODY = 210 * 1024 * 1024
+MAX_BODY = 101 * 1024 * 1024
 BLOCK = 256 * 1024
 STATUS_OF = {"too_long": 413, "unreadable": 422}
 
@@ -37,7 +37,7 @@ def whole(name: str, default: int, low: int, high: int) -> int:
 
 class Settings:
     def __init__(self) -> None:
-        self.max_seconds = whole("OCW_TRANSCRIBE_MAX_MINUTES", 60, 1, 240) * 60
+        self.max_seconds = whole("OCW_TRANSCRIBE_MAX_MINUTES", 60, 1, 90) * 60
         self.threads = whole("OCW_TRANSCRIBE_THREADS", 2, 1, 64)
         # A machine that cannot keep up with the recording itself is too slow for this.
         self.deadline = self.max_seconds + 120

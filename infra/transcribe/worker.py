@@ -43,10 +43,23 @@ def pcm_of(data: bytes, max_seconds: int) -> bytearray:
             if container.duration and container.duration / av.time_base > max_seconds:
                 raise Refused("too_long")
             stream = container.streams.audio[0]
-            resampler = av.AudioResampler(format="flt", layout="mono", rate=RATE)
+            resampler, shape = None, None
 
             def add(frame) -> None:
-                for out in resampler.resample(frame):
+                """`None` ends a run of frames. A file joined from several parts can change its format on the way, and
+                a resampler takes only one."""
+                nonlocal resampler, shape
+                now = frame and (frame.format.name, frame.layout.name, frame.sample_rate)
+                if resampler and now != shape:
+                    keep(resampler.resample(None))
+                    resampler = None
+                if frame:
+                    resampler = resampler or av.AudioResampler(format="flt", layout="mono", rate=RATE)
+                    shape = now
+                    keep(resampler.resample(frame))
+
+            def keep(frames) -> None:
+                for out in frames:
                     pcm.extend(memoryview(out.planes[0])[: out.samples * SAMPLE_BYTES])
                 if len(pcm) > limit:
                     raise Refused("too_long")
