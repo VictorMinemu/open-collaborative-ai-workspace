@@ -2883,9 +2883,19 @@ function OrdinaryAgentCard({
         {article}
       </SkillReceipt>
     );
+  // ADR-0166: the account is always said, only to the person whose account it is.
+  const owned = viewerId !== null && link?.requestedForUserId === viewerId && link.display === "exact";
+  const used = owned && link.account && "name" in link.account ? accountName(link.account) : null;
   return link && consent && isReceipt(link) ? (
     <ChatReceipt
       title={mail?.action ?? automation?.title ?? card.title}
+      note={
+        used ? (
+          <p data-testid="chat-receipt-account" className="wrap-anywhere">
+            With your account {used}
+          </p>
+        ) : null
+      }
       running={link.status === "approved"}
       messageHref={reportLinkFor?.(consent.messageId)}
       openHref={result}
