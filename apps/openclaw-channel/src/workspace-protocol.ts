@@ -302,3 +302,27 @@ export const AgentChannelWorkZoneControlResponse = z.union([
   z.strictObject({ ok, action: operation, status: z.literal("proposed"), approvalId: uuid }),
   z.strictObject({ ok, action: z.literal("interrupt"), status: z.literal("requested") }),
 ]);
+
+// ADR-0150: the person's message answers a waiting card (contracts `chat-consent.ts`).
+export const answerInput = z.strictObject({
+  outcome: z.enum(["approved", "denied"]),
+  approvalId: uuid.optional(),
+});
+export type AgentChannelApprovalAnswer = z.infer<typeof answerInput> & { eventId: string; agentId: string };
+const cardTitle = z.string().max(200);
+export const AgentChannelApprovalAnswerResponse = z.union([
+  refused.extend({
+    sentence: z.string().min(1).max(300),
+    waiting: z
+      .array(z.strictObject({ approvalId: uuid, title: cardTitle }))
+      .max(10)
+      .optional(),
+  }),
+  z.strictObject({
+    ok,
+    approvalId: uuid,
+    title: cardTitle,
+    status: z.enum(["running", "applied", "denied"]),
+    resultRoute: z.string().max(300).nullable(),
+  }),
+]);
