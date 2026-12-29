@@ -22,6 +22,7 @@ import type { Deps } from "./access";
 import type { Link } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { listChatNames } from "./personal-read";
+import { closePurgedSends, draftsToPurge } from "./personal-send";
 import { personalAccess } from "./personal-state";
 import type { PersonalRef } from "./personal-window";
 
@@ -170,9 +171,12 @@ export async function saveScope(
   await tx
     .delete(messagingPersonalMessages)
     .where(and(eq(messagingPersonalMessages.linkId, l.id), inArray(messagingPersonalMessages.chatId, gone)));
+  const purged = await draftsToPurge(tx, l.id, inArray(messagingPersonalDrafts.chatId, gone));
   await tx
     .delete(messagingPersonalDrafts)
     .where(and(eq(messagingPersonalDrafts.linkId, l.id), inArray(messagingPersonalDrafts.chatId, gone)));
+  // Their open send cards close now, in this transaction (not after the 60 minutes), and leave the pending cap.
+  await closePurgedSends(tx, core, purged);
   await tx.delete(messagingPersonalCursors).where(inArray(messagingPersonalCursors.chatId, gone));
   await tx
     .update(messagingPersonal)

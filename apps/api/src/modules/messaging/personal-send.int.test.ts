@@ -792,3 +792,107 @@ describe("hidden characters", () => {
     expect(worker.sends.filter((f) => f.permit.outboxId === queued.draft.id)).toHaveLength(0);
   });
 });
+
+describe("drafts purged with their cards", () => {
+  // Finding 2 of the 34 security review: a purge that deletes drafts closes their pending `whatsapp.send` requests in
+  // the same transaction (`closeGone`, audited `approval.closed`, the card mirrored), so a gone draft never waits on
+  // the owner's chat for its 60 minutes nor counts toward the 10 pending per agent and owner.
+  const pendingSends = async () =>
+    Number(
+      (
+        await s.su.query(
+          "select count(*)::int as n from app.approval_requests where kind = 'whatsapp.send' and status = 'pending' and expires_at > now() and requested_by_agent_id = $1 and requested_for_user_id = $2",
+          [s.botId, s.samId],
+        )
+      ).rows[0]?.n,
+    );
+  async function closedAsGone(approval: { id: string; card_message_id: string | null }) {
+    expect(await approvalOf((await approvalRow(approval.id)).resource_id)).toMatchObject({
+      status: "failed",
+      result_code: "draft_gone",
+    });
+    const card = await s.su.query("select status from app.message_cards where message_id = $1", [
+      approval.card_message_id,
+    ]);
+    expect(card.rows[0]?.status).toBe("failed");
+    const audit = await s.su.query(
+      "select metadata from app.audit_events where action = 'approval.closed' and resource_id = $1",
+      [approval.id],
+    );
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]?.metadata).toMatchObject({ resultCode: "draft_gone" });
+  }
+  const approvalRow = async (id: string) =>
+    (await s.su.query("select * from app.approval_requests where id = $1", [id])).rows[0] as {
+      resource_id: string;
+    };
+  const settingsRevision = async () =>
+    Number(
+      (await s.su.query("select revision from app.messaging_personal where link_id = $1", [link.linkId]))
+        .rows[0]?.revision,
+    );
+
+  it("closes the card at once when its chat leaves the scope", async () => {
+    await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+    const kept = await proposed("canary-kept for the team", chats.team);
+    const removed = await proposed("canary-removed for Ana", chats.ana);
+    const before = await pendingSends();
+    const saved = await s.sam.request("PUT", "/api/v1/me/whatsapp/scope", {
+      expectedRevision: await settingsRevision(),
+      mode: "chosen",
+      chats: [chats.team, chats.nameless],
+    });
+    expect(saved.status).toBe(200);
+    expect(await draftById(removed.draft.id)).toBeUndefined();
+    await closedAsGone(removed.approval);
+    // Every pending request whose draft went with the chat is closed (this suite's earlier ones too): none is left
+    // pointing at a deleted draft.
+    const orphans = await s.su.query(
+      `select count(*)::int as n from app.approval_requests a where a.kind = 'whatsapp.send' and a.status = 'pending'
+         and a.requested_for_user_id = $1 and not exists (select 1 from app.messaging_personal_drafts d where d.id = a.resource_id)`,
+      [s.samId],
+    );
+    expect(orphans.rows[0]?.n).toBe(0);
+    expect(await pendingSends()).toBeLessThan(before);
+    // The draft of a chat still allowed keeps its card.
+    expect((await approvalOf(kept.draft.id)).status).toBe("pending");
+    const restored = await s.sam.request("PUT", "/api/v1/me/whatsapp/scope", {
+      expectedRevision: await settingsRevision(),
+      mode: "chosen",
+      chats: [chats.team, chats.ana, chats.nameless],
+    });
+    expect(restored.status).toBe(200);
+    expect((await decide(kept.approval.id, kept.approval.action_hash, "denied")).status).toBe(200);
+  });
+
+  it("closes every open card at disconnect", async () => {
+    await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+    // Room under the cap: the earlier tests' leftovers read as expired (still pending, so the purge closes them too).
+    await s.su.query(
+      "update app.approval_requests set expires_at = now() - interval '1 second' where kind = 'whatsapp.send' and status = 'pending' and requested_for_user_id = $1",
+      [s.samId],
+    );
+    const open = [
+      await proposed("canary-gone one", chats.team),
+      await proposed("canary-gone two", chats.ana),
+    ];
+    expect(await pendingSends()).toBe(2);
+    const me = (await ok(s.sam.request("GET", "/api/v1/me/whatsapp") as Promise<Res>)) as {
+      link: { revision: number };
+    };
+    const done = await s.sam.request("POST", "/api/v1/me/whatsapp/disconnect", {
+      expectedRevision: me.link.revision,
+    });
+    expect(done.status).toBe(200);
+    for (const o of open) {
+      expect(await draftById(o.draft.id)).toBeUndefined();
+      await closedAsGone(o.approval);
+    }
+    expect(await pendingSends()).toBe(0);
+    const left = await s.su.query(
+      "select count(*)::int as n from app.approval_requests where kind = 'whatsapp.send' and status = 'pending' and requested_for_user_id = $1",
+      [s.samId],
+    );
+    expect(left.rows[0]?.n).toBe(0);
+  });
+});

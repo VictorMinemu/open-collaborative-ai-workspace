@@ -22,7 +22,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, isNull, not, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, not, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -391,6 +391,40 @@ function sendKind(d: Deps): ApprovalKind {
 export function createPersonalSend(d: Deps, approvals: ApprovalService) {
   approvals.register(sendKind(d));
   services.set(d.core, approvals);
+}
+
+/**
+ * The drafts a purge is about to delete (a chat leaving the scope, a disconnect), read in the owner's transaction:
+ * the link's drafts, narrowed by `also`. Pass them to `closePurgedSends` once they are deleted.
+ */
+export async function draftsToPurge(tx: Tx, linkId: string, also?: SQL) {
+  const rows = await tx
+    .select({ id: messagingPersonalDrafts.id })
+    .from(messagingPersonalDrafts)
+    .where(and(eq(messagingPersonalDrafts.linkId, linkId), also));
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Closes the pending `whatsapp.send` requests of drafts a purge just deleted, in the same transaction, through the
+ * approval service's `closeGone` (`draft_gone`, audited `approval.closed` with ids only, the card mirrored as failed):
+ * a gone draft no longer waits on the owner's chat for its 60 minutes nor counts toward the pending cap.
+ */
+export async function closePurgedSends(tx: Tx, core: Core, draftIds: readonly string[]) {
+  const approvals = services.get(core);
+  if (!approvals || !draftIds.length) return [];
+  const rows = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(
+      and(
+        eq(approvalRequests.kind, WHATSAPP_SEND_KIND),
+        inArray(approvalRequests.resourceId, [...draftIds]),
+        eq(approvalRequests.status, "pending"),
+      ),
+    );
+  if (!rows.length) return [];
+  return approvals.closeGone(tx, { ids: rows.map((r) => r.id) });
 }
 
 /** Where a request's card goes: the drafting turn's conversation, in reply to the owner's message. */

@@ -30,6 +30,7 @@ import { acquireLease, fence, type Link } from "./leases";
 import { type Connections, requireRetention, trustedOrigin } from "./link-lifecycle";
 import { admitPairCode, PAIR_CODE_LIMITS, PAIR_QR_LIMITS } from "./personal-pair-limits";
 import { listChats, saveScope, saveSettings } from "./personal-scope";
+import { closePurgedSends, draftsToPurge } from "./personal-send";
 import { loadPersonalLink, personalAccess, personalStatus } from "./personal-state";
 import { PersonalBusy } from "./personal-window";
 import type { PairingMethod } from "./qr";
@@ -458,9 +459,12 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
         });
         await invalidate(tx, core, l.id);
         await clearCredentials(tx, core, l.id);
+        const purged = await draftsToPurge(tx, l.id);
         await tx.execute(
           sql`select link_id from app.purge_personal_whatsapp_of(${organizationId}::uuid, ${userId}::uuid)`,
         );
+        // The purged drafts' open send cards close in this transaction and leave the pending cap.
+        await closePurgedSends(tx, core, purged);
         await core.audit.record(tx, {
           action: "messaging.personal_disconnected",
           resourceType: "messaging_link",
