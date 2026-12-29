@@ -1,5 +1,6 @@
 "use client";
 
+import { Id } from "@ocw/contracts";
 import { type DragEvent, useState } from "react";
 
 /**
@@ -13,7 +14,16 @@ export const CHAT_DRAG = "application/x-ocw-sidebar-chat";
 export const GROUPED_DRAG = "application/x-ocw-sidebar-grouped";
 export const GROUP_DRAG = "application/x-ocw-sidebar-group";
 
-export function startDrag(e: DragEvent, data: Record<string, string>): void {
+/** What the last drag of this page carries. Another page can set the same types, so a drop is checked against it. */
+let started: Readonly<Record<string, string>> = {};
+
+/** The id a drop brings, only when it is a stable id and the drag began in this page; else null. */
+export function droppedId(type: string, value: string): string | null {
+  return started[type] === value && Id.safeParse(value).success ? value : null;
+}
+
+export function startDrag(e: Pick<DragEvent, "dataTransfer">, data: Record<string, string>): void {
+  started = data;
   for (const [type, value] of Object.entries(data)) e.dataTransfer.setData(type, value);
   e.dataTransfer.effectAllowed = "copyMove";
 }
@@ -39,7 +49,7 @@ export function useDropPlace(types: readonly string[], onDrop: (type: string, id
         const type = taken(e);
         if (!type) return;
         e.preventDefault();
-        const id = e.dataTransfer.getData(type);
+        const id = droppedId(type, e.dataTransfer.getData(type));
         if (id) onDrop(type, id);
       },
     },
