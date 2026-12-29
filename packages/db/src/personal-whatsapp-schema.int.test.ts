@@ -558,6 +558,37 @@ describe("personal WhatsApp schema", () => {
     expect(rows).toEqual([{ body: null }, { body: null }]);
   });
 
+  it("prunes key receipts of personal links only, never an organization link's (WR-05)", async () => {
+    const shared = (
+      await mig.query(
+        `insert into app.messaging_links(organization_id,created_by,provider,mode,label,retention_days,retention_by,
+          retention_revision,retention_at,risk_by,risk_at,generation)
+         values ($1,$2,'whatsapp','shared','Inbox',14,$2,1,now(),$2,now(),2) returning id`,
+        [org, admin],
+      )
+    ).rows[0].id as string;
+    for (const [generation, revision] of [
+      [1, 1],
+      [2, 1],
+      [2, 2],
+    ])
+      await mig.query(
+        "insert into app.messaging_key_receipts(organization_id,link_id,generation,operation,revision,digest) values ($1,$2,$3,$4,$5,'d')",
+        [org, shared, generation, randomUUID(), revision],
+      );
+    const pruned = await as<{ n: number }>(org, null, "select app.prune_messaging_key_receipts($1, 0) as n", [
+      shared,
+    ]);
+    expect(Number(pruned.rows[0]?.n)).toBe(0);
+    expect(
+      (
+        await mig.query("select count(*)::int as n from app.messaging_key_receipts where link_id = $1", [
+          shared,
+        ])
+      ).rows[0].n,
+    ).toBe(3);
+  });
+
   it("settles drafts stuck before or during their one attempt, erasing their text, never resending (WR-01)", async () => {
     const user = await newMember();
     const s = await seed(user);

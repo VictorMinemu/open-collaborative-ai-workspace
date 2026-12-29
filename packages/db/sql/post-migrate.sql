@@ -13174,7 +13174,9 @@ BEGIN
     v_generation integer;
     v_count integer;
   BEGIN
-    SELECT l.generation INTO v_generation FROM app.messaging_links l WHERE l.organization_id = v_org AND l.id = p_link;
+    -- Phase 34 review WR-05: personal links only. Organization links keep ADR-0070's receipt per batch.
+    SELECT l.generation INTO v_generation FROM app.messaging_links l
+     WHERE l.organization_id = v_org AND l.id = p_link AND l.mode = 'personal';
     IF v_generation IS NULL THEN RETURN 0; END IF;
     WITH keep AS (
       SELECT r.operation FROM app.messaging_key_receipts r
