@@ -355,6 +355,26 @@ describe("the whatsapp.send approval", () => {
     expect((await draftById(draft.id)).state).toBe("queued");
   });
 
+  it("carries the WhatsApp notice on every send card, even when the drafting turn read nothing itself", async () => {
+    // The reply answers a WhatsApp chat whatever this one turn read (an earlier turn, a follow-up run): the owner is
+    // always told it was drafted after reading WhatsApp, on the stored card and on the live view. (This suite opens
+    // many turns: today's counter is reset so the bot's daily limit does not swallow the later mentions.)
+    await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+    const { event, draft, approval } = await proposed("canary-notice see you", chats.ana, "Reply to Ana");
+    expect(draft.tainted).toBe(true);
+    expect((await sendView(approval.id)).view.tainted).toBe(true);
+    const { rows } = await s.su.query("select card_warnings from app.approval_requests where id = $1", [
+      approval.id,
+    ]);
+    expect(rows[0]?.card_warnings).toEqual(["Drafted after reading WhatsApp messages"]);
+    // A draft stored as untainted (before this rule) still shows the notice.
+    await s.su.query("update app.messaging_personal_drafts set tainted = false where id = $1", [draft.id]);
+    expect((await sendView(approval.id)).view.tainted).toBe(true);
+    await s.su.query("update app.messaging_personal_drafts set tainted = true where id = $1", [draft.id]);
+    expect((await decide(approval.id, approval.action_hash, "denied")).status).toBe(200);
+    await s.done(event);
+  });
+
   it("erases the text when the owner discards it, and when the request expires", async () => {
     const discarded = await proposed("canary-discard me");
     expect((await decide(discarded.approval.id, discarded.approval.action_hash, "denied")).status).toBe(200);

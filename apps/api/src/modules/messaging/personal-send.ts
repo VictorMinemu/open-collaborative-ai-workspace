@@ -267,7 +267,8 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
       group: !!chat?.group,
       body: shown ? draft.body : null,
       digest: draft.digest,
-      tainted: draft.tainted,
+      // Every draft answers a WhatsApp chat (rows stored untainted before that rule included).
+      tainted: true,
       edited: draft.edited,
       state,
       reason,
@@ -346,7 +347,7 @@ function sendKind(d: Deps): ApprovalKind {
       const lang = await languageOf(tx, draft.agentId, draft.ownerUserId);
       return {
         inlineDecision: false,
-        warnings: draft.tainted ? [COPY[lang].tainted] : [],
+        warnings: [COPY[lang].tainted],
         card: {
           kind: "approval",
           title: "WhatsApp",
@@ -502,7 +503,9 @@ export async function proposePersonalSend(
       eventId: turn.eventId,
       body: input.text,
       digest,
-      tainted: turn.tainted,
+      // A reply to a WhatsApp chat answers outside content whatever this one turn read (an earlier turn, a follow-up
+      // run): every send draft is tainted, so its card always carries the "drafted after reading WhatsApp" notice.
+      tainted: true,
     })
     .returning({ id: messagingPersonalDrafts.id });
   if (!draft) throw new Error("personal draft insert returned no row");
