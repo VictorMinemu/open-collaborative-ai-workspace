@@ -2,13 +2,14 @@
 
 import type { MeResponse } from "@ocw/contracts";
 import { usePathname } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoticeToasts } from "@/components/agent/notices/notice-toasts";
 import { LiveViewProvider } from "@/components/browser/live-view-provider";
 import { AskMyAgentProvider } from "@/components/chat/ask-my-agent";
 import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
+import { TourLayer, tourHoldsDrawer } from "@/components/tour/tour";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
@@ -71,9 +72,17 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
       mobileSectionSlot: isDesktop ? null : slot,
       mobileBarSlot: isDesktop ? null : barSlot,
       closeMobileNav: () => setMobileOpen(false),
+      openMobileNav: () => setMobileOpen(true),
     }),
     [isDesktop, slot, barSlot],
   );
+
+  // Phase 35 (D-08): while a guided-tour step shows inside the drawer, the drawer's own close requests (a press on its
+  // backdrop) are ignored; the tour closes it itself, through `closeMobileNav`, when it moves to the page or ends.
+  const onMobileNavChange = useCallback((open: boolean) => {
+    if (!open && tourHoldsDrawer()) return;
+    setMobileOpen(open);
+  }, []);
 
   return (
     <ShellContext.Provider value={ctx}>
@@ -87,6 +96,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               <OsNotifier />
               <NoticeToasts />
               <WorkProjectNotices />
+              {/* Phase 35 (D-08, D-11): the guided tour's layer, idle until a tour starts. */}
+              <TourLayer me={me} />
               {/* `relative`: absolutely positioned descendants (every `sr-only` text) resolve against the shell, which
               clips them, instead of the page, which they would make scrollable (07.1 gate). The overlay dock (768-1279)
               is positioned against it too. */}
@@ -100,7 +111,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
                     <MobileTopBar
                       me={me}
                       open={mobileOpen}
-                      onOpenChange={setMobileOpen}
+                      onOpenChange={onMobileNavChange}
                       onSlot={setSlot}
                       onBarSlot={setBarSlot}
                     />

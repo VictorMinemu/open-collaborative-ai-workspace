@@ -31,7 +31,15 @@ export function RailContent({
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
   const toggleLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
+      {/* Phase 35 (D-08, UI-SPEC § 4.2): the drawer is modal and makes the page inert, so the guided tour renders its
+      layer here, inside the drawer, for its drawer steps. Empty (and hidden) whenever no tour step shows. */}
+      {onNavigate ? (
+        <div
+          data-tour-slot=""
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden empty:hidden *:pointer-events-auto"
+        />
+      ) : null}
       <div className={cn("flex shrink-0 items-center gap-1 px-2.5 py-2", collapsed && "flex-col px-2")}>
         <WorkspaceSwitcher me={me} collapsed={collapsed} />
         {onNavigate ? <SheetCloseButton aria-label="Close navigation" className="static shrink-0" /> : null}

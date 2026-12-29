@@ -1,11 +1,12 @@
 "use client";
 
-import type { MeResponse, UpdateNotificationPrefsRequest } from "@ocw/contracts";
+import { connectLanguage, type MeResponse, type UpdateNotificationPrefsRequest } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   BellOff,
   ChevronsUpDown,
+  Compass,
   LogOut,
   Monitor,
   Moon,
@@ -18,6 +19,8 @@ import {
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
+import { startTour } from "@/components/tour/tour-model";
+import { TOUR_COPY } from "@/components/tour/tour-steps";
 import { UserAvatar } from "@/components/ui/avatar";
 import {
   DropdownMenu,
@@ -137,6 +140,10 @@ export function UserMenu({
         <DropdownMenuItem onClick={() => router.push("/settings")}>
           <Settings /> Settings
         </DropdownMenuItem>
+        {/* Phase 35 (D-11, UI-SPEC § 4.1): the guided tour again, in the browser's language. */}
+        <DropdownMenuItem data-testid="user-menu-tour" onClick={() => startTour("menu")}>
+          <Compass /> {TOUR_COPY[browserLanguage()].menuItem}
+        </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
           data-testid="sign-out"
@@ -151,6 +158,11 @@ export function UserMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/** The tour's language: `connectLanguage(navigator.language)`; English where there is no navigator (the server). */
+function browserLanguage() {
+  return connectLanguage(typeof navigator === "undefined" ? null : navigator.language);
 }
 
 /** The member's status (fetched only while the menu is open: the content mounts on open). */
