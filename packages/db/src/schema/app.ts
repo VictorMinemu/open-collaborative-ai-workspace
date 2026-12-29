@@ -4326,7 +4326,8 @@ export const notices = appSchema.table(
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
  * null = not set yet, the web sets it from the browser on first use). The daily digest is off by default, at 09:00 in
- * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency).
+ * that zone; `last_digest_on` is the local date of the last digest composed (the sweep's idempotency). Phase 35 (D-11):
+ * `tour_state` and `tour_at` say how and when the person left the guided tour (both null until then, set together).
  */
 export const personPreferences = appSchema.table(
   "person_preferences",
@@ -4338,6 +4339,9 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** Phase 35 (D-11): how the person left the guided tour; null until they finish or skip it. */
+    tourState: text("tour_state", { enum: ["done", "skipped"] }),
+    tourAt: ts("tour_at"),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
@@ -4347,6 +4351,11 @@ export const personPreferences = appSchema.table(
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
+    check(
+      "person_preferences_tour_state_check",
+      sql`${t.tourState} is null or ${t.tourState} in ('done', 'skipped')`,
+    ),
+    check("person_preferences_tour_pair_check", sql`(${t.tourState} is null) = (${t.tourAt} is null)`),
   ],
 );
 
