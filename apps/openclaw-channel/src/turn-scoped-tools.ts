@@ -89,6 +89,8 @@ export const REACT_TOOL = "ocw_react";
  * `GET /cell`. Same value as the mirror's `NOTICE_TOOL` (agent-channel-protocol.ts), declared here without imports.
  */
 export const NOTICE_TOOL = "ocw_notice";
+/** ADR-0157: `ocw_watch_report`, offered only on a watch's run; never in `GET /cell`. */
+export const WATCH_REPORT_TOOL = "ocw_watch_report";
 /**
  * 07.25 (D-06, D-46): `ocw_file_send`, offered by 07.25-16 on every turn of a bot that may post in the conversation
  * (personal and team, also after outside content, never on the HR-locked turn); never in `GET /cell`. Same value as the mirror's `FILE_SEND_TOOL` (agent-channel-protocol.ts), declared here without
@@ -162,11 +164,19 @@ export const WORK_STATUS_TOOL = "ocw_work_status";
 /** ADR-0129: the owner's existing Work Zone sessions, read and governed. */
 export const WORK_ZONE_SESSIONS_TOOL = "ocw_work_zone_read";
 export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
+/** ADR-0150: the person's message answers a card that was already waiting. */
+export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
+/** ADR-0151: messages between people through their agents. Same value as contracts `BUILTIN_TOOLS.teammate`. */
+export const TEAMMATE_TOOL = "ocw_teammate";
+/** ADR-0161: the person's, HR's and the company's settings, read and proposed. */
+export const SETTINGS_TOOL = "ocw_settings";
 export const PERSONAL_WORK_TOOL_NAMES = [
   AUTOMATION_MANAGE_TOOL,
   WORK_STATUS_TOOL,
   WORK_ZONE_SESSIONS_TOOL,
   WORK_ZONE_CONTROL_TOOL,
+  APPROVAL_ANSWER_TOOL,
+  SETTINGS_TOOL,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for
@@ -244,6 +254,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ASK_TOOL,
     REACT_TOOL,
     NOTICE_TOOL,
+    WATCH_REPORT_TOOL,
     FILE_SEND_TOOL,
     CONTEXT_READ_TOOL_NAME,
     WHATSAPP_READ_TOOL_NAME,
@@ -253,6 +264,7 @@ export function withTurnScopedTools(tools: readonly string[] | undefined): strin
     ...MINI_APP_TOOL_NAMES,
     ...REMINDER_TOOL_NAMES,
     ...PERSONAL_WORK_TOOL_NAMES,
+    TEAMMATE_TOOL,
     ...TASK_TOOL_NAMES,
     "ocw_local_folder",
     ...BACKGROUND_TOOLS,

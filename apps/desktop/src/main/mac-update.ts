@@ -25,8 +25,6 @@ import {
   constants as fsConstants,
   lstatSync,
   readFileSync,
-  renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rm, unlink } from "node:fs/promises";
@@ -54,6 +52,7 @@ import {
 } from "./mac-swap";
 import { selectedReleaseCache } from "./release-proof";
 import { UPDATE_VERSION } from "./update-channel";
+import { writePrivateFileSync } from "./write-private-file";
 
 export { BUNDLE_ID, type RunTool, runTool } from "./mac-swap";
 
@@ -587,19 +586,7 @@ export function recordInstallFailure(userData: string, version: string, now: () 
     at: new Date(now()).toISOString(),
   });
   if (!parsed.success) return;
-  const file = join(userData, RESULT_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(parsed.data)}\n`, { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
-  } catch {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // nothing more to do
-    }
-  }
+  writePrivateFileSync(join(userData, RESULT_FILE), `${JSON.stringify(parsed.data)}\n`);
 }
 
 const OLD_BUNDLE = /^\.OCW\.app\.old-\d{1,16}$/;

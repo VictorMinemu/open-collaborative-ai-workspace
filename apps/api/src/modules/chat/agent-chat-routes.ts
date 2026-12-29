@@ -2,9 +2,7 @@ import {
   AgentChatListQuery,
   AgentChatListResponse,
   AgentChatSummary,
-  agreedDeadline,
-  CoordinationBrief,
-  CoordinationEvent,
+  type CoordinationBrief,
   CreateAgentChatRequest,
   CreateAgentChatResponse,
   type FileRef,
@@ -15,11 +13,12 @@ import {
   UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
-import { coordinationCases, preparationGrants } from "@ocw/db";
+import { preparationGrants } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
 import { badRequest, conflict, notFound } from "../../lib/errors";
+import type { ObjectStorage } from "../artifact";
 import { AuthzDeniedError, agentResource, type ChannelFacts, type PermissionService } from "../organization";
 import {
   getAgentChat,
@@ -28,7 +27,9 @@ import {
   readAllAgentChats,
   updateAgentChat,
 } from "./agent-chat-list";
+import { copyStagedUploads } from "./agent-chat-staged";
 import { agentChatOf, agentChatSummary, createAgentChat, heuristicChatTitle } from "./agent-chats";
+import { caseChatKey, readCaseBrief } from "./case-brief";
 import { agentFactsOf, type DirectoryEntry, loadDirectory } from "./directory";
 import type { ResolvedFileRef } from "./file-refs";
 import type { ChatRouteCtx } from "./index";
@@ -124,10 +125,29 @@ export function registerAgentChatRoutes(
     postHumanMessageIn: PostHumanMessageIn;
     moveReadCursor: MoveReadCursor;
     questions: QuestionFilePosting;
+    /** Object storage (null when not configured): files staged in the agent's DM are copied with it. */
+    storage: ObjectStorage | null;
   },
 ): void {
-  const { core, deps, access, perms, postHumanMessageIn, moveReadCursor, questions } = ctx;
+  const { core, deps, access, perms, postHumanMessageIn, moveReadCursor, questions, storage } = ctx;
   const tags = ["chat"];
+
+  /** Runs `post`; when it fails, removes the objects it copied (their rows rolled back with it). Ids never logged. */
+  async function dropOnFailure<T>(keys: string[], post: () => Promise<T>): Promise<T> {
+    try {
+      return await post();
+    } catch (err) {
+      if (storage && keys.length > 0) {
+        await storage.remove(keys.splice(0)).catch((e: unknown) => {
+          core.log.warn(
+            { err: { name: (e as Error)?.name } },
+            "could not remove the copies of a new chat's files",
+          );
+        });
+      }
+      throw err;
+    }
+  }
 
   app.post(
     "/agents/:id/chats",
@@ -144,108 +164,118 @@ export function registerAgentChatRoutes(
     async (req) => {
       // 07.25-29 (D-30): a question about a file decides the file before anything is written.
       const file = await questions.questionFile(req, req.body.fileRef);
-      const created = await questions.withQuestionFile(file, () =>
-        core.db.withTenant(tenant(req), async (tx) => {
-          const me = authOf(req).userId;
-          const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
-          if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
+      // Quick 261228-grd: objects written for the files staged in the agent's DM, removed if the create fails.
+      const stagedKeys: string[] = [];
+      const created = await dropOnFailure(stagedKeys, () =>
+        questions.withQuestionFile(file, () =>
+          core.db.withTenant(tenant(req), async (tx) => {
+            const me = authOf(req).userId;
+            const bot = await ownPersonalAgent(req, tx, perms, req.params.id);
+            if (bot.status === "disabled") throw conflict("This agent is switched off", "agent_off");
 
-          assertSafeChatText(req.body.body);
-          // Per-owner agent keys serialize a manual open racing an opted-in preparation.
-          const ref = req.body.caseRef;
-          const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
-            ...(ref ? { openKey: `coordination:${ref.id.toLowerCase()}:${ref.version}`, tainted: true } : {}),
-            agentId: bot.id,
-            ownerUserId: me,
-            title: heuristicChatTitle(req.body.body),
-            titleSource: "pending",
-            emoji: "chat",
-            originKind: "human",
-          });
-          const { conv, facts } = await access.readable(req, tx, conversationId, {
-            kinds: ["agent_chat"],
-            notFoundMessage: "Conversation not found",
-          });
-          let brief: CoordinationBrief | undefined;
-          if (ref) {
-            await perms.assertCan(req, tx, "member.read");
-            await perms.assertCan(req, tx, "channel.read");
-            if (ref.preparationId) {
-              // Lock in the same order as preparation delivery. Stop or replacement must serialize
-              // with this admission. The final recorded request is eligible even at zero quota.
-              const [grant] = await tx
-                .select({ briefs: preparationGrants.briefs })
-                .from(preparationGrants)
-                .where(
-                  and(
-                    eq(preparationGrants.id, ref.preparationId),
-                    eq(preparationGrants.ownerUserId, me),
-                    eq(preparationGrants.agentId, bot.id),
-                    isNull(preparationGrants.revokedAt),
-                    sql`${preparationGrants.expiresAt} > clock_timestamp()`,
-                  ),
-                )
-                .for("share");
-              if (!grant?.briefs.some((b) => b.caseId === ref.id && b.version === ref.version))
-                throw conflict("This request is outside the current preparation window.");
-            }
-            const [item] = await tx
-              .select()
-              .from(coordinationCases)
-              .where(eq(coordinationCases.id, ref.id))
-              .for("share");
-            if (!item || (item.recipientId !== me && item.senderId !== me)) throw notFound();
-            if (
-              item.version !== ref.version ||
-              (ref.preparationId &&
-                (item.recipientId !== me || item.kind !== "request" || item.state !== "requested"))
-            )
-              throw conflict("Review the latest update first.");
-            const events = CoordinationEvent.array().parse(item.events);
-            brief = CoordinationBrief.parse({
-              subject: item.subject,
-              state: item.state,
-              direction: item.senderId === me ? "outgoing" : "incoming",
-              dueAt: agreedDeadline(events, item.dueAt),
-              updates: events.slice(-6).map((e) => ({
-                by: e.actorId === me ? "me" : "teammate",
-                action: e.action,
-                note: e.proposedDueAt
-                  ? `Proposed date: ${e.proposedDueAt}. ${e.note}`.slice(0, 1200)
-                  : e.note,
-              })),
+            assertSafeChatText(req.body.body);
+            // Per-owner agent keys serialize a manual open racing an opted-in preparation.
+            const ref = req.body.caseRef;
+            const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
+              ...(ref
+                ? { openKey: caseChatKey(ref), tainted: true }
+                : // The same send again (its answer was lost while the API restarted) finds its own chat.
+                  req.body.clientMessageId
+                  ? { openKey: `client:${req.body.clientMessageId}` }
+                  : {}),
+              agentId: bot.id,
+              ownerUserId: me,
+              title: heuristicChatTitle(req.body.body),
+              titleSource: "pending",
+              emoji: "chat",
+              originKind: "human",
             });
-            if (fresh)
-              await core.audit.record(tx, {
-                action: "coordination.prepare",
-                resourceType: "coordination_case",
-                resourceId: item.id,
-                agentId: bot.id,
-                metadata: {
-                  version: item.version,
-                  conversationId,
-                  ...(ref.preparationId ? { preparationId: ref.preparationId } : {}),
-                },
-              });
-          }
-          const message = await postHumanMessageIn(
-            req,
-            tx,
-            conv,
-            facts,
-            ref ? { ...req.body, clientMessageId: conversationId } : req.body,
-            file,
-            brief,
-          );
-          const row = await agentChatOf(tx, conversationId);
-          if (!row) throw new Error("agent chat vanished during its creation");
-          // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the
-          // agent's turn is known; the list (`GET /agents/:id/chats`) and `agent_chat.updated` tell running turns.
-          return {
-            chat: agentChatSummary(row, { pinnedAt: null, unread: false, running: false }),
-            message,
-          };
-        }),
+            const { conv, facts } = await access.readable(req, tx, conversationId, {
+              kinds: ["agent_chat"],
+              notFoundMessage: "Conversation not found",
+            });
+            let brief: CoordinationBrief | undefined;
+            if (ref) {
+              await perms.assertCan(req, tx, "member.read");
+              await perms.assertCan(req, tx, "channel.read");
+              if (ref.preparationId) {
+                // Lock in the same order as preparation delivery. Stop or replacement must serialize
+                // with this admission. The final recorded request is eligible even at zero quota.
+                const [grant] = await tx
+                  .select({ briefs: preparationGrants.briefs })
+                  .from(preparationGrants)
+                  .where(
+                    and(
+                      eq(preparationGrants.id, ref.preparationId),
+                      eq(preparationGrants.ownerUserId, me),
+                      eq(preparationGrants.agentId, bot.id),
+                      isNull(preparationGrants.revokedAt),
+                      sql`${preparationGrants.expiresAt} > clock_timestamp()`,
+                    ),
+                  )
+                  .for("share");
+                if (!grant?.briefs.some((b) => b.caseId === ref.id && b.version === ref.version))
+                  throw conflict("This request is outside the current preparation window.");
+              }
+              const { item, brief: prepared } = await readCaseBrief(tx, me, ref);
+              if (
+                ref.preparationId &&
+                (item.recipientId !== me || item.kind !== "request" || item.state !== "requested")
+              )
+                throw conflict("Review the latest update first.");
+              brief = prepared;
+              if (fresh)
+                await core.audit.record(tx, {
+                  action: "coordination.prepare",
+                  resourceType: "coordination_case",
+                  resourceId: item.id,
+                  agentId: bot.id,
+                  metadata: {
+                    version: item.version,
+                    conversationId,
+                    ...(ref.preparationId ? { preparationId: ref.preparationId } : {}),
+                  },
+                });
+            }
+            // Files staged in the agent's DM become this chat's own copies before the message links them.
+            // On a repeated send the message and its copies already exist.
+            const body = !req.body.attachmentIds?.length
+              ? req.body
+              : !fresh
+                ? { ...req.body, attachmentIds: undefined }
+                : {
+                    ...req.body,
+                    attachmentIds: await copyStagedUploads(
+                      tx,
+                      { db: core.db, storage },
+                      {
+                        agentId: bot.id,
+                        ownerUserId: me,
+                        conversationId,
+                        attachmentIds: req.body.attachmentIds,
+                      },
+                      stagedKeys,
+                    ),
+                  };
+            const message = await postHumanMessageIn(
+              req,
+              tx,
+              conv,
+              facts,
+              ref ? { ...body, clientMessageId: conversationId } : body,
+              file,
+              brief,
+            );
+            const row = await agentChatOf(tx, conversationId);
+            if (!row) throw new Error("agent chat vanished during its creation");
+            // The owner just wrote the only message: nothing unread, not pinned. The response is answered before the
+            // agent's turn is known; the list (`GET /agents/:id/chats`) and `agent_chat.updated` tell running turns.
+            return {
+              chat: agentChatSummary(row, { pinnedAt: null, unread: false, running: false }),
+              message,
+            };
+          }),
+        ),
       );
       return { ...created, message: await questions.posterView(req, file, created.message) };
     },
@@ -271,6 +301,7 @@ export function registerAgentChatRoutes(
           ownerUserId: authOf(req).userId,
           archived: req.query.archived,
           cursor: req.query.cursor,
+          ids: req.query.ids,
         });
       }),
   );

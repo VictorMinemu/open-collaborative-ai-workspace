@@ -312,8 +312,17 @@ const ProviderPool = z.object({
 });
 
 /** Settings › Account pool (D-10). */
-export const AccountPoolView = z.object({ claude: ProviderPool, chatgpt: ProviderPool });
+export const AccountPoolView = z.object({
+  claude: ProviderPool,
+  chatgpt: ProviderPool,
+  /** ADR-0156: something here (or an API key) can name the members' chats. Absent from an older server. */
+  namesChats: z.boolean().optional(),
+});
 export type AccountPoolView = z.infer<typeof AccountPoolView>;
+
+/** Shown to admins while `namesChats` is false. */
+export const CHATS_UNNAMED_TEXT =
+  "Chats can't get an automatic name yet. Add a ChatGPT account for the Work Zone or for bots. Until then a chat is called by its first message, and it is named as soon as there is an account.";
 
 // ---- admin requests (strict; `provider.manage` only, PD-19) ----
 

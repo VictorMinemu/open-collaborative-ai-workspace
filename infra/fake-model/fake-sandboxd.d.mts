@@ -33,6 +33,8 @@ export interface FakeBrowserContextStats {
   viewers: number;
   /** Takeover input events per `type`; payloads are dropped on arrival. */
   inputs: Partial<Record<string, number>>;
+  /** ADR-0152: sign-in answers written into the page; never what they were. */
+  fills?: number;
 }
 
 export interface FakeSandboxdStats {

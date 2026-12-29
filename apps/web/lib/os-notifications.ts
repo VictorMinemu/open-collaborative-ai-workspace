@@ -6,6 +6,7 @@ import {
   type WorkAlertNotice,
   type WorkSessionFollowEvent,
 } from "@ocw/contracts";
+import { wallTimeText } from "./clock";
 import { permalinkPath } from "./permalink";
 
 /**
@@ -260,7 +261,12 @@ export const DND_PRESETS: ReadonlyArray<{ id: DndPreset; label: string }> = [
   { id: "30m", label: "30 minutes" },
   { id: "1h", label: "1 hour" },
   { id: "2h", label: "2 hours" },
-  { id: "tomorrow", label: "Until tomorrow, 09:00" },
+  {
+    id: "tomorrow",
+    get label() {
+      return `Until tomorrow, ${wallTimeText("09:00")}`;
+    },
+  },
 ];
 
 /** When a preset ends, as an ISO instant ("tomorrow" is 09:00 tomorrow in the member's local time). */
@@ -274,7 +280,7 @@ export function dndPresetUntil(preset: DndPreset, now = new Date()): string {
 }
 
 const hhmm = (d: Date) =>
-  `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  wallTimeText(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`);
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 

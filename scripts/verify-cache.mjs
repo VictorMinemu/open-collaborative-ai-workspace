@@ -12,6 +12,12 @@
 // Fail-closed rule: any dynamic `import(expr)`, unresolved relative/workspace import, symlink, repo
 // directory walk or cross-workspace/source filesystem read outside hashed assets marks that test
 // uncacheable so it always runs. Only a clean pass with >= 1 assertion and 0 failures is ever stored.
+//
+// Integration tests of `apps/api` also get a `base`: the same inputs without the import graph, for passes that rest on the
+// code a test really used (`used-code-store.mjs`).
+//
+// One cache serves every worktree (`shared-cache.mjs`): each test file keeps the keys of its last passing versions, so
+// branches never evict each other. Nothing is stored or reused while node_modules does not match the lockfile.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
@@ -25,9 +31,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
+import { sharedCacheDir } from "./shared-cache.mjs";
 import { fileNeedsIsolation } from "./vitest/isolated-files.mjs";
 
-const CACHE_VERSION = 3;
+/** The file format. */
+const CACHE_VERSION = 4;
+/** What a key covers; raising it discards every stored pass. */
+const KEY_VERSION = 3;
+/** Passing versions kept per test file, across all branches and worktrees. */
+const MAX_KEYS_PER_FILE = 16;
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "out", ".turbo", ".cache", "coverage", ".git"]);
 const ASSET_EXTS = new Set([
   ".sql",
@@ -72,7 +84,7 @@ const PKG_TEST_FIELDS = [
   "pnpm",
 ];
 
-export const verifyCacheDir = (root) => join(root, ".cache", "ocw-verify");
+export const verifyCacheDir = (root) => sharedCacheDir(root, "ocw-verify");
 export const verifyCachePath = (root) => join(verifyCacheDir(root), `results-v${CACHE_VERSION}.json`);
 
 const toPosix = (p) => p.replaceAll("\\", "/");
@@ -82,7 +94,6 @@ const hmacSha256 = (key, data) => createHmac("sha256", key).update(data).digest(
 function removeLegacyCacheFiles(root) {
   const dir = verifyCacheDir(root);
   if (!existsSync(dir)) return;
-  const current = `results-v${CACHE_VERSION}.json`;
   let entries;
   try {
     entries = readdirSync(dir);
@@ -90,7 +101,8 @@ function removeLegacyCacheFiles(root) {
     return;
   }
   for (const name of entries) {
-    if (name !== current && /^results-v\d+\.json$/.test(name)) {
+    // Only older formats: a newer one belongs to a worktree that is ahead of this one.
+    if (Number(/^results-v(\d+)\.json$/.exec(name)?.[1] ?? CACHE_VERSION) < CACHE_VERSION) {
       try {
         unlinkSync(join(dir, name));
       } catch {}
@@ -399,7 +411,7 @@ function hashDirectoryTree(root, relDir, fileHashes, filterFn = null) {
 
 function computeGlobalState(root, fileHashes, envSalt) {
   const parts = {};
-  parts.runtime = `${CACHE_VERSION}:${process.version}:${process.platform}:${process.arch}`;
+  parts.runtime = `${KEY_VERSION}:${process.version}:${process.platform}:${process.arch}`;
   parts["package.json"] = hashPackageJson(root, "package.json", fileHashes);
 
   // Only files that can affect how Vitest discovers, transforms or isolates every project.
@@ -439,9 +451,24 @@ function computeGlobalState(root, fileHashes, envSalt) {
 }
 
 /**
+ * Whether node_modules holds what pnpm-lock.yaml says (pnpm keeps the installed lockfile, without the leading document
+ * about its own configuration). A pass on other versions must never be stored under this lockfile, nor shared.
+ */
+export function dependenciesInstalled(root) {
+  if (!existsSync(join(root, "node_modules"))) return true;
+  try {
+    const installed = readFileSync(join(root, "node_modules/.pnpm/lock.yaml"), "utf8");
+    return installed !== "" && readFileSync(join(root, "pnpm-lock.yaml"), "utf8").endsWith(installed);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Computes fail-closed cache keys for every discovered test file under `root`.
  * Uses Tarjan SCC condensation so shared subgraphs (e.g. `apps/api/src/app.ts`) are hashed once.
- * Returns `{ globalHash, meta, entries: Map<relPath, { project, key, uncacheableReason }> }`.
+ * Returns `{ globalHash, meta, tree, entries: Map<relPath, { project, key, base, uncacheableReason }> }`; `tree` reads the
+ * files these keys were made of.
  */
 export function computeTestFingerprints(
   root,
@@ -471,6 +498,17 @@ export function computeTestFingerprints(
       `scripts/vitest/integration-workers.ts\0${hashFile(root, "scripts/vitest/integration-workers.ts", fileHashes)}\n`,
     )
     .digest("hex");
+  /** What makes a test's database besides its migrations. */
+  const migratorHash = [
+    "packages/db/src/migrate.ts",
+    "packages/db/sql/bootstrap.sql",
+    "packages/db/package.json",
+    "packages/db/tsconfig.json",
+    "scripts/used-database.mjs",
+    "scripts/vitest/used-database-recorder.mjs",
+  ]
+    .map((rel) => hashFile(root, rel, fileHashes))
+    .join();
   const installScriptHash = hashFile(root, "scripts/install.sh", fileHashes);
 
   const workspaceAssetsCache = new Map();
@@ -498,6 +536,13 @@ export function computeTestFingerprints(
     workspaceAssetsCache.set(ws, hash);
     return hash;
   };
+
+  // Migrations run in the process that starts the test servers, where nothing is recorded. The database they make is
+  // compared by what is in it (`used-database.mjs`); this names it.
+  const databaseKey = createHash("sha256")
+    .update(`${globalState.parts["pnpm-lock.yaml"]}\0${integrationRuntimeHash}\0${dbAssetsHash}\0`)
+    .update(hashDirectoryTree(root, "packages/db/src", fileHashes, (r) => !r.includes(".test.")))
+    .digest("hex");
 
   const testFileSet = new Set(testFiles.map((t) => t.file));
   const getFileInfo = (rel) => {
@@ -693,35 +738,49 @@ export function computeTestFingerprints(
   }
 
   const entries = new Map();
+  const installed = dependenciesInstalled(root);
   for (const { file, project } of testFiles) {
     const rootInfo = getFileInfo(file);
     let uncacheableReason = null;
-    if (rootInfo.walksRepoDirs) uncacheableReason = "test-walks-dirs";
+    if (!installed) uncacheableReason = "dependencies-not-installed";
+    else if (rootInfo.walksRepoDirs) uncacheableReason = "test-walks-dirs";
     else if (rootInfo.readsCrossWorkspaceOrSource) uncacheableReason = "test-reads-external-or-source";
 
     const sum = sccSummary[sccOf.get(file)];
     if (!uncacheableReason && sum.error) uncacheableReason = sum.error;
 
     if (uncacheableReason) {
-      entries.set(file, { project, key: null, uncacheableReason });
+      entries.set(file, { project, key: null, base: null, uncacheableReason });
       continue;
     }
 
-    const h = createHash("sha256");
-    h.update(`project:${project}\0global:${globalHash}\0graph:${sum.graphHash}\n`);
     const isInt = project === "integration";
-    if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
-    if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
-    if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
-    if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
-    for (const ws of [...sum.workspaces].sort()) {
-      h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
-    }
-    entries.set(file, { project, key: h.digest("hex"), uncacheableReason: null });
+    const keyOf = (first, { withDb = true } = {}) => {
+      const h = createHash("sha256");
+      h.update(`project:${project}\0global:${globalHash}\0${first}\n`);
+      if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
+      if (withDb && (isInt || sum.touchesDb)) h.update(`db:${dbAssetsHash}\n`);
+      if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
+      if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
+      for (const ws of [...sum.workspaces].sort()) {
+        if (withDb || ws !== "packages/db") h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
+      }
+      return h.digest("hex");
+    };
+    const key = keyOf(`graph:${sum.graphHash}`);
+    // The recorder sees neither other processes nor files read by path.
+    const seesAll =
+      isInt &&
+      file.startsWith("apps/api/") &&
+      rootInfo.optionalFileRefs.length === 0 &&
+      !rootInfo.specifiers.some((s) => /^(?:node:)?(?:fs|child_process|worker_threads)(?:\/|$)/.test(s));
+    const base = seesAll ? keyOf(`used:${migratorHash}`, { withDb: false }) : null;
+    entries.set(file, { project, key, base, uncacheableReason: null });
   }
 
   const meta = {
     envSalt,
+    installed,
     globalHash,
     globalParts: globalState.parts,
     dbAssetsHash,
@@ -730,7 +789,14 @@ export function computeTestFingerprints(
     wsAssets: Object.fromEntries(workspaceAssetsCache),
   };
 
-  return { globalHash, meta, entries };
+  const tree = {
+    read: (rel) => readFileSync(join(root, rel), "utf8"),
+    hash: (rel) => (existsSync(join(root, rel)) ? hashFile(root, rel, fileHashes) : null),
+    resolve: (from, spec) => resolveSpecifier(from, spec).file ?? null,
+    list: (dir) => walkFiles(root, dir),
+    databaseKey,
+  };
+  return { globalHash, meta, tree, entries };
 }
 
 export function loadVerifyCacheState(root) {
@@ -785,6 +851,10 @@ export function saveVerifyCache(root, passedMap, meta = null) {
 
 function summarizeInvalidationReasons(state, meta) {
   const reasons = [];
+  if (!meta.installed) {
+    reasons.push("node_modules does not match pnpm-lock.yaml: run `pnpm install`");
+    return reasons;
+  }
   if (state.status === "missing" || (state.status === "ok" && !state.meta.globalHash)) {
     reasons.push("no prior cache (cold)");
     return reasons;
@@ -835,7 +905,7 @@ export function planCachedTests(root, { noCache = false } = {}) {
   const state = loadVerifyCacheState(root);
   const envSalt = state.meta?.envSalt ?? randomBytes(32).toString("base64url");
   const testFiles = discoverTestFiles(root);
-  const { entries, meta } = computeTestFingerprints(root, testFiles, envSalt);
+  const { entries, meta, tree } = computeTestFingerprints(root, testFiles, envSalt);
   if (noCache) {
     return {
       toRun: testFiles.map((t) => t.file),
@@ -844,6 +914,7 @@ export function planCachedTests(root, { noCache = false } = {}) {
       entries,
       cached: new Map(),
       meta,
+      tree,
       reasons: ["--no-cache requested"],
     };
   }
@@ -856,55 +927,69 @@ export function planCachedTests(root, { noCache = false } = {}) {
     if (!info.key) {
       toRun.push(file);
       uncacheable.push({ file, reason: info.uncacheableReason });
-    } else if (cached.get(file) === info.key) {
+    } else if (cached.get(file)?.includes(info.key)) {
       reused.push(file);
     } else {
       toRun.push(file);
     }
   }
   const reasons = summarizeInvalidationReasons(state, meta);
-  return { toRun, reused, uncacheable, entries, cached, meta, reasons };
+  return { toRun, reused, uncacheable, entries, cached, meta, tree, reasons };
 }
 
-/**
- * Records ONLY cleanly passed test files from a Vitest JSON report into the cache.
- * A file is stored iff `status === "passed"`, it ran at least one test, and none failed.
- */
-export function recordPassedFromVitestReport(root, reportPath, entries, existingCache, meta = null) {
-  if (!existsSync(reportPath)) return 0;
-  let report;
-  try {
-    report = JSON.parse(readFileSync(reportPath, "utf8"));
-  } catch {
-    return 0;
-  }
-  if (!Array.isArray(report?.testResults)) return 0;
-
-  // A different batch may have finished since this one started. Re-read under the
-  // writer lock, retaining only exact input matches. A forced run starts empty.
-  const latest = existingCache === null ? null : loadVerifyCacheState(root);
-  const next = new Map();
-  for (const [file, info] of entries) {
-    if (info.key && latest?.passed.get(file) === info.key) {
-      next.set(file, info.key);
-    }
-  }
-
-  let stored = 0;
-  for (const r of report.testResults) {
+/** Files that ran at least one test and failed none, and whose key is still the one the run started with. */
+export function passedFiles(root, results, entries, current = entries) {
+  const passed = new Set();
+  for (const r of results) {
     if (typeof r?.name !== "string") continue;
     const rel = toPosix(relative(root, r.name));
-    next.delete(rel);
-    if (r.status !== "passed") continue;
+    const key = entries.get(rel)?.key;
+    if (!key || r.status !== "passed" || current.get(rel)?.key !== key) continue;
     const assertions = Array.isArray(r.assertionResults) ? r.assertionResults : [];
     if (!assertions.some((a) => a?.status === "passed")) continue;
     if (assertions.some((a) => a?.status === "failed")) continue;
-    const info = entries.get(rel);
-    if (info?.key) {
-      next.set(rel, info.key);
-      stored += 1;
-    }
+    passed.add(rel);
   }
+  return passed;
+}
+
+/**
+ * Records ONLY cleanly passed test files into the cache and forgets the version of a file that failed.
+ * `forced` also forgets every version of this tree that `results` does not show passing (`--no-cache`).
+ * `current` (the fingerprints now) skips files edited since `entries` was computed: the run may have read either version.
+ * Other worktrees' versions always stay. Call it under the results lock. Returns how many passes were stored.
+ */
+export function recordResults(root, results, entries, meta, { forced = false, current = entries } = {}) {
+  const latest = loadVerifyCacheState(root);
+  // Keys made with another salt (the cache was reset meanwhile) would never match again.
+  if (latest.meta && meta && latest.meta.envSalt !== meta.envSalt) return 0;
+  const next = latest.passed;
+  const forget = (file, key) => {
+    const keys = (next.get(file) ?? []).filter((k) => k !== key);
+    if (keys.length > 0) next.set(file, keys);
+    else next.delete(file);
+  };
+  if (forced) for (const [file, info] of entries) if (info.key) forget(file, info.key);
+
+  for (const r of results) {
+    if (typeof r?.name !== "string") continue;
+    const rel = toPosix(relative(root, r.name));
+    const key = entries.get(rel)?.key;
+    if (key) forget(rel, key);
+  }
+  const passed = passedFiles(root, results, entries, current);
+  for (const rel of passed)
+    next.set(rel, [...(next.get(rel) ?? []), entries.get(rel).key].slice(-MAX_KEYS_PER_FILE));
   saveVerifyCache(root, next, meta);
-  return stored;
+  return passed.size;
+}
+
+/** The results in a Vitest JSON report, or null when there is no readable one. */
+export function readVitestReport(reportPath) {
+  try {
+    const results = JSON.parse(readFileSync(reportPath, "utf8"))?.testResults;
+    return Array.isArray(results) ? results : null;
+  } catch {
+    return null;
+  }
 }

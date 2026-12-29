@@ -73,6 +73,8 @@ export const EnrollArgs = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("start"), deviceName: MachineName, intent: ActionIntent }),
   z.strictObject({ action: z.literal("status") }),
   z.strictObject({ action: z.literal("cancel") }),
+  /** Forget a pairing the workspace no longer accepts. Main asks for a native confirmation first. */
+  z.strictObject({ action: z.literal("again") }),
 ]);
 export type EnrollArgs = z.infer<typeof EnrollArgs>;
 
@@ -97,15 +99,64 @@ export const EnrollResult = z
     }),
     z.strictObject({ state: z.literal("working") }),
     z.strictObject({ state: z.literal("locked") }),
+    /** The workspace no longer accepts this computer: only `again` moves on from here. */
+    z.strictObject({ state: z.literal("removed") }),
     z.strictObject({ state: z.literal("complete") }),
   ])
   .refine((view) => !("intent" in view) || (view.intent === "new") === (view.targetId === undefined));
 export type EnrollResult = z.infer<typeof EnrollResult>;
 
+/** What the page may ask of the code on screen. Main takes the code and the address from its own request. */
+export const PairingCodeArgs = z.enum(["copy", "open"]);
+export type PairingCodeArgs = z.infer<typeof PairingCodeArgs>;
+
 export const FinishArgs = z.object({ skipPairing: z.boolean() }).strict();
 
 /** `setBadgeCount(n)`: the unread mention count for the dock/taskbar badge, a whole number 0–9999 (0 clears). */
 export const SetBadgeCountArgs = z.number().int().min(0).max(9999);
+
+/** `showAppMenu({ x, y })`: where, in the window's CSS pixels, the title bar's menu opens (Windows and Linux). */
+export const ShowAppMenuArgs = z.strictObject({
+  x: z.number().int().min(0).max(16384),
+  y: z.number().int().min(0).max(16384),
+});
+
+/** `setTitleBarTheme(theme)`: recolours the native window buttons to the page's resolved theme. */
+export const TitleBarThemeArgs = z.enum(["light", "dark"]);
+
+/** ADR-0162: what the title bar may ask of the app update. Main also checks that its current view offers it. */
+export const TitleBarUpdateActionArgs = z.enum([
+  "check",
+  "restart",
+  "cancelWait",
+  "postpone",
+  "openRelease",
+  "moveToApplications",
+]);
+export type TitleBarUpdateAction = z.infer<typeof TitleBarUpdateActionArgs>;
+
+const TitleBarUpdateButton = z.strictObject({
+  action: TitleBarUpdateActionArgs,
+  label: z.string().min(1).max(64),
+});
+
+/**
+ * ADR-0162: the app update as the title bar shows it, or null while there is nothing to do. Every word is chosen by the
+ * main process (title-bar-update.ts); never an address, a path or an updater's own error.
+ */
+export const TitleBarUpdate = z.strictObject({
+  tone: z.enum(["info", "progress", "attention", "problem"]),
+  label: z.string().min(1).max(64),
+  detail: z.string().min(1).max(256),
+  percent: z.number().int().min(0).max(100).optional(),
+  /** Epoch milliseconds: when a required update restarts the app, if nothing is running. */
+  restartAt: z.number().int().positive().optional(),
+  /** Two real alternatives: the click opens them instead of running the first one. */
+  choose: z.literal(true).optional(),
+  primary: TitleBarUpdateButton.optional(),
+  secondary: TitleBarUpdateButton.optional(),
+});
+export type TitleBarUpdate = z.infer<typeof TitleBarUpdate>;
 
 /** A ChatGPT loopback flow token: 32 random bytes, base64url (43 characters). */
 export const ChatgptFlowToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
@@ -278,6 +329,8 @@ export type AppUpdateHoldAnswer = z.infer<typeof AppUpdateHoldAnswer>;
 export const DaemonStatusPayload = z.object({
   paired: z.boolean(),
   connected: z.boolean(),
+  /** The workspace keeps refusing this device's proof (absent on older daemons). A hint, never proof. */
+  refused: z.boolean().optional().catch(undefined),
   deviceName: z.string().optional(),
   projects: z.number().optional(),
   runtimes: z.array(RuntimeInfo).optional(),
@@ -356,6 +409,10 @@ export interface DesktopStatus {
   paired: boolean;
   daemon: "running" | "starting" | "stopped" | "restarting" | "external" | "locked" | "unavailable";
   deviceName: string | null;
+  /** This installation's paired device. An id only. */
+  deviceId?: string;
+  /** The workspace no longer accepts this computer; the person can pair it again. */
+  pairAgain?: true;
   projects: number;
   activeSessions: number;
   runtimes: RuntimeInfo[];
@@ -375,6 +432,8 @@ export interface DesktopStatus {
 export type OnboardingStatus = DesktopStatus & {
   /** Fixed sentences, versions, percentages, counts and the checked release URL only; never a path. */
   appUpdate?: OnboardingUpdate;
+  /** Why the runtime is not ready (`runtimeProblem`); the window offers Retry with it. */
+  runtimeProblem?: string;
 };
 
 /**

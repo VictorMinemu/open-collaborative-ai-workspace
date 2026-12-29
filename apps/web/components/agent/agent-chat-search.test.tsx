@@ -353,8 +353,8 @@ describe("highlightRuns (T-07.23-29-01)", () => {
 
 describe("browsing the archive (U-4)", () => {
   it("adds a final Archived group with every archived chat when the query is empty and Include archived is on", () => {
+    // Archived chats are part of a search from the start (ADR-0156).
     agentSearch.open(AGENT);
-    agentSearch.setArchived(true);
     const out = list({
       active: [chat(1)],
       archived: [chat(2, { archived: true }), chat(3, { archived: true, lastActivityAt: local(2025, 1, 2) })],
@@ -368,6 +368,7 @@ describe("browsing the archive (U-4)", () => {
 
   it("shows no Archived group with Include archived off", () => {
     agentSearch.open(AGENT);
+    agentSearch.setArchived(false);
     const out = list({ active: [chat(1)], archived: [chat(2, { archived: true })] });
     expect(groupsOf(out)).toEqual(["today"]);
   });
@@ -440,7 +441,7 @@ describe("Escape and × (UI-SPEC § 4.5 Close)", () => {
     searching("acme", true);
     agentSearch.close();
     agentSearch.open(AGENT);
-    expect(agentSearch.get()).toMatchObject({ open: true, q: "", debounced: "", archived: false });
+    expect(agentSearch.get()).toMatchObject({ open: true, q: "", debounced: "", archived: true });
   });
 });
 

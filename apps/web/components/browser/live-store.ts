@@ -250,8 +250,15 @@ export function showsFrames(state: LiveUiState): boolean {
 }
 
 /** Take control renders only with `viewerCan.control`, while nobody holds the page (UI-SPEC §1.4 Controls). */
-export function canTake(v: Pick<LiveView, "viewerCan">, state: LiveUiState): boolean {
-  return !!v.viewerCan?.control && (state === "live" || state === "idle" || state === "paused");
+export function canTake(v: Pick<LiveView, "viewerCan" | "server">, state: LiveUiState): boolean {
+  return (
+    !!v.viewerCan?.control &&
+    (state === "live" ||
+      state === "idle" ||
+      state === "paused" ||
+      // ADR-0153: the page waits for this person, whose own connection dropped.
+      (state === "private" && v.server?.resumable === true))
+  );
 }
 
 /** Expand is offered while the page may still show something. */
@@ -333,7 +340,14 @@ export function activityWordsOf(
         review: null,
       };
     case "reconnecting":
-      return { icon: null, text: "Connection lost. Reconnecting…", review: null };
+      return {
+        icon: null,
+        text:
+          s?.state === "controlling" && s.controller === "self"
+            ? "Connection lost. Reconnecting… You keep control."
+            : "Connection lost. Reconnecting…",
+        review: null,
+      };
     default:
       return null;
   }
@@ -361,14 +375,15 @@ export function refusalSentence(
 
 // ---------------------------------------------------------------- the idle lease (UI-SPEC §1.3)
 
-/** The warning shows during the lease's last minute (9 of 10 minutes without input). */
-export const LEASE_WARN_MS = (BROWSER_LIMITS.takeoverMinutes - BROWSER_LIMITS.takeoverWarnMinutes) * 60_000;
-export const LEASE_MS = BROWSER_LIMITS.takeoverMinutes * 60_000;
+/** The warning shows during the last five minutes of the hour without input (ADR-0153). */
+export const LEASE_WARN_MS =
+  (BROWSER_LIMITS.openViewIdleMinutes - BROWSER_LIMITS.openViewWarnMinutes) * 60_000;
+export const LEASE_MS = BROWSER_LIMITS.openViewIdleMinutes * 60_000;
 
 /**
  * The lease deadline on this tab's clock. A `lease` frame whose `expiresAt` changed is a renewal (take, keep, input):
- * the server just set it 10 minutes ahead, so the deadline is now + 10 min whatever the two clocks say. A frame with the
- * same `expiresAt` (the server's 9-minute warning) keeps the deadline.
+ * the server just set it an hour ahead, so the deadline is now + 1 h whatever the two clocks say. A frame with the same
+ * `expiresAt` (the server's warning) keeps the deadline.
  */
 export function nextLeaseDeadline(
   prev: { expiresAt: string | null; deadline: number | null },
@@ -386,6 +401,15 @@ export function leaseWarning(deadline: number | null, nowMs: number): number | n
   if (left > LEASE_WARN_MS) return null;
   return Math.max(0, Math.ceil(left / 1000));
 }
+
+/** The time left as the warning says it: "4:59 min", then "59 s". */
+export function timeLeft(seconds: number): string {
+  if (seconds < 60) return `${seconds} s`;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} min`;
+}
+
+/** The notice of a person who came back after their control had ended. */
+export const CONTROL_LOST = "The connection was down too long, so your control ended.";
 
 // ---------------------------------------------------------------- the small window's corners (UI-SPEC §1.1)
 

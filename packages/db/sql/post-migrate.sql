@@ -3457,6 +3457,7 @@ CREATE POLICY message_context_refs_owner_backstop ON app.message_context_refs AS
 REVOKE TRUNCATE ON app.message_context_refs FROM ocw_app;
 
 -- A pre-tenant tick discovers only ids. The worker rechecks under the chat lock as the author.
+-- Replaced at the end of this file where the schema knows lost turns (ADR-0156).
 CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
 RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -4610,7 +4611,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
  IF OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL AND (OLD.private_generation IS NOT NULL OR EXISTS(
    SELECT FROM app.browser_sessions s WHERE s.organization_id=OLD.organization_id AND s.id=OLD.session_id
-     AND s.profile_id IS NOT NULL)) THEN
+     AND (s.profile_id IS NOT NULL OR s.pending))) THEN
    NEW.private_close_pending := true;
  END IF;
  RETURN NEW;
@@ -4624,7 +4625,7 @@ CREATE TRIGGER track_private_close BEFORE UPDATE OF closed_at ON app.browser_con
 CREATE OR REPLACE FUNCTION app.end_derived_contexts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
- IF OLD.profile_id IS NOT NULL THEN
+ IF OLD.profile_id IS NOT NULL OR OLD.pending THEN
    UPDATE app.browser_contexts SET state='ended',end_reason='access_lost',closed_at=clock_timestamp(),
      paused_for=NULL,held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,
      private_close_pending=true
@@ -4637,6 +4638,32 @@ REVOKE ALL ON FUNCTION app.end_derived_contexts() FROM PUBLIC,ocw_app,ocw_auth;
 DROP TRIGGER IF EXISTS end_derived_contexts ON app.browser_sessions;
 CREATE TRIGGER end_derived_contexts BEFORE DELETE ON app.browser_sessions
  FOR EACH ROW EXECUTE FUNCTION app.end_derived_contexts();
+
+-- ADR-0152: a sign-in request that ends, on any path, keeps nothing of what the person was typing. Its step goes, its
+-- sealed draft goes, and its placeholder session goes, which first closes the page (`end_derived_contexts`): a page where
+-- something was typed never stays open for a sign-in that did not succeed. A success has already moved the page to the
+-- site's own session, so no placeholder is left to close it. Never touches a session that is not a placeholder.
+CREATE OR REPLACE FUNCTION app.end_signin_request() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF OLD.status NOT IN ('waiting','signing_in') OR NEW.status IN ('waiting','signing_in') THEN RETURN NULL; END IF;
+   UPDATE app.browser_signin_requests SET step=NULL,claimed_at=NULL
+    WHERE organization_id=OLD.organization_id AND id=OLD.id;
+ END IF;
+ DELETE FROM app.browser_sessions s
+  WHERE s.organization_id=OLD.organization_id AND s.pending AND s.user_id=OLD.requester_user_id
+    AND s.id=CASE WHEN TG_OP='UPDATE' THEN NEW.session_id ELSE OLD.session_id END;
+ DELETE FROM app.secrets x
+  WHERE x.organization_id=OLD.organization_id AND x.kind='signin_profile' AND x.created_by=OLD.requester_user_id
+    AND x.id=CASE WHEN TG_OP='UPDATE' THEN NEW.draft_secret_id ELSE OLD.draft_secret_id END;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.end_signin_request() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS end_signin_request ON app.browser_signin_requests;
+CREATE TRIGGER end_signin_request AFTER UPDATE OF status OR DELETE ON app.browser_signin_requests
+ FOR EACH ROW EXECUTE FUNCTION app.end_signin_request();
 
 -- Internal only. The preceding triggers retire the page and its lease before
 -- foreign keys can detach the session. No ordinary member sign-in is touched.
@@ -9522,6 +9549,23 @@ $fn$;
 REVOKE ALL ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() TO ocw_app;
 
+-- ADR-0154: closes the notice of a request to the owner of a device once it is answered, withdrawn or expired, whoever
+-- ended it. Returns the notice and its owner for their live update.
+CREATE OR REPLACE FUNCTION app.resolve_host_request_notice(p_id uuid)
+RETURNS TABLE(notice_id uuid, user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  UPDATE app.notices n
+     SET state='done', done_at=now(), snoozed_until=NULL, updated_at=now()
+    FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.id=p_id
+     AND r.state<>'pending' AND n.organization_id=r.organization_id AND n.kind='work_session.host_request'
+     AND n.state<>'done' AND n.link_kind='device_requests' AND n.link_ref_id=r.device_id
+     AND n.dedupe_key='device_requests:'||r.id::text
+  RETURNING n.id, n.user_id
+$fn$;
+REVOKE ALL ON FUNCTION app.resolve_host_request_notice(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.resolve_host_request_notice(uuid) TO ocw_app;
+
 -- An owner can record or retry exactly one decision for the original revision.
 -- The caller checks current device.use in this same transaction before committing.
 -- Only server-internal routing keys cross this boundary. No private intent leaves it.
@@ -9598,7 +9642,10 @@ BEGIN
          AND (item.first_prompt_id IS NULL OR EXISTS (
            SELECT FROM app.work_prompts p WHERE p.organization_id=org AND p.work_session_id=s.id
              AND p.id=item.first_prompt_id AND p.author_user_id=actor AND p.author_agent_id IS NULL
-             AND p.proposed_by_agent_id IS NULL))
+             -- ADR-0154: a prompt a bot proposed only when this request is that bot's own proposal for this person.
+             AND (p.proposed_by_agent_id IS NULL OR EXISTS (
+               SELECT FROM app.work_zone_proposals wz WHERE wz.organization_id=org AND wz.admission_id=p_id
+                 AND wz.agent_id=p.proposed_by_agent_id AND wz.requested_for_user_id=actor))))
     ) THEN RETURN; END IF;
     next_state := 'activated';
   ELSIF p_step='claim' AND item.state='accepted' THEN
@@ -9949,6 +9996,66 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
 $fn$;
 REVOKE ALL ON FUNCTION app.work_session_consent(uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.work_session_consent(uuid,uuid) TO ocw_app;
+
+-- ADR-0158: a session moves to another agent between turns. The owner of the host consented per agent (ADR-0085), so an
+-- activated admission follows only onto the owner's live standing grant for the new agent and the same requester. An
+-- approval of one start, or a grandfathered session, covers the agent it named and no other. `allowed` says whether the
+-- consent holds, `ceiling` its highest mode (null = no host consent is involved). With `p_mode` the row also takes the
+-- mode decided for the new agent, never above that ceiling: delivery compares a first start with exactly that mode.
+-- `work_session_consent` decides again on every use; this never extends a deadline or creates an admission.
+CREATE OR REPLACE FUNCTION app.switch_work_admission(p_session uuid,p_runtime text,p_mode text)
+RETURNS TABLE(allowed boolean, ceiling text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  a app.work_session_admissions%ROWTYPE;
+  g record;
+  modes CONSTANT text[] := ARRAY['plan','default','acceptEdits','auto','fullAccess'];
+BEGIN
+  IF p_runtime IS NULL OR p_runtime NOT IN ('claude-code','codex') OR p_mode<>ALL(modes) OR NOT EXISTS (
+    SELECT FROM app.work_sessions s
+     WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+       AND s.started_by_agent_id IS NULL AND s.folder_preparation_id IS NULL AND s.status<>'archived'
+       AND (nullif(current_setting('app.user_id',true),'') IS NULL
+         OR app.work_session_access(p_session,nullif(current_setting('app.user_id',true),'')::uuid)
+           && ARRAY['creator','creator_left','device_owner','viewer','admin']::text[])
+     FOR UPDATE OF s
+  ) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT * INTO a FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.session_id=p_session
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT true, NULL::text;
+    RETURN;
+  END IF;
+  IF a.state<>'activated' OR a.activated_session_id IS DISTINCT FROM p_session OR a.grant_id IS NULL THEN
+    RETURN QUERY SELECT a.runtime=p_runtime AND a.state='activated', a.permission_mode;
+    RETURN;
+  END IF;
+  -- A session assigned to somebody else keeps its first requester here, and only that person may start it afresh.
+  IF EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=a.organization_id AND s.id=p_session
+               AND s.created_by<>a.requester_id) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT h.id,h.revision,h.max_mode INTO g
+    FROM app._work_host_authority(a.project_id,p_runtime,a.requester_id) h
+   ORDER BY array_position(modes,h.max_mode) DESC, h.id
+   LIMIT 1;
+  IF NOT FOUND OR array_position(modes,p_mode)>array_position(modes,g.max_mode) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  UPDATE app.work_session_admissions r
+     SET runtime=p_runtime, permission_mode=coalesce(p_mode,r.permission_mode), grant_id=g.id,
+         grant_revision=g.revision, updated_at=clock_timestamp()
+   WHERE r.organization_id=a.organization_id AND r.session_id=a.session_id;
+  RETURN QUERY SELECT true, g.max_mode;
+END $fn$;
+REVOKE ALL ON FUNCTION app.switch_work_admission(uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.switch_work_admission(uuid,text,text) TO ocw_app;
 
 -- The signed socket's system transaction can compare the exact admission for an outstanding
 -- command. It cannot list drafts, read input, or choose a different requester or grant.
@@ -13284,3 +13391,149 @@ BEGIN
        ~ '[[:digit:]]([[:space:]+().-]*[[:digit:]]){6,}');
 END
 $personal_whatsapp$;
+
+-- ADR-0156 lost turns and owed titles. Last, and guarded: some upgrade tests install this file on an earlier schema
+-- without the columns (the `due_bot_chat_queues` above then stays).
+DO $lost_turns$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.agent_turns')
+                   AND attname='lost_at' AND NOT attisdropped) THEN RETURN; END IF;
+
+  -- A lost turn no longer holds its chat's queue. The grants of the first definition stay.
+  CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
+  RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT q.organization_id, q.agent_id, q.conversation_id
+    FROM app.bot_chat_queue q
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND q.state IN ('queued','steering')
+      AND ((q.state = 'steering' AND q.steer_requested_at <= c.at - interval '2 minutes')
+        OR q.created_at <= c.at - interval '24 hours'
+        OR (q.state = 'queued' AND NOT EXISTS (
+          SELECT 1 FROM app.agent_turns t
+          WHERE t.organization_id = q.organization_id AND t.agent_id = q.agent_id
+            AND t.conversation_id = q.conversation_id AND t.private_kind IS NULL
+            AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+            AND t.created_at > c.at - interval '30 minutes')))
+    GROUP BY q.organization_id, q.agent_id, q.conversation_id
+    ORDER BY min(q.updated_at), q.conversation_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+
+  -- ADR-0156. Private-chat turns nobody has reported done, minutes after they were sent: ids and their age only, for a
+  -- pre-tenant tick. Whether the cell still works on one is the caller's question (its signs of life are in Redis).
+  -- `answered` = the agent already wrote in the chat after the turn began.
+  CREATE OR REPLACE FUNCTION app.silent_agent_turns(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 500)
+  RETURNS TABLE (organization_id uuid, event_id uuid, stale boolean, answered boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT t.organization_id, t.event_id, t.created_at <= c.at - interval '30 minutes',
+      EXISTS (SELECT 1 FROM app.messages m
+        WHERE m.organization_id = t.organization_id AND m.conversation_id = t.conversation_id
+          AND m.author_kind = 'agent' AND m.author_id = t.agent_id AND m.created_at > t.created_at)
+    FROM app.agent_turns t
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+      AND t.private_kind IS NULL AND t.task_id IS NULL
+      AND t.conversation_kind IN ('dm', 'agent_chat')
+      AND t.created_at <= c.at - interval '3 minutes'
+      AND t.created_at > c.at - interval '24 hours'
+    ORDER BY t.created_at DESC
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.silent_agent_turns(timestamptz, integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.silent_agent_turns(timestamptz, integer) TO ocw_app;
+
+  -- ADR-0156. The chats whose title is still owed and due, for a pre-tenant tick: ids only.
+  CREATE OR REPLACE FUNCTION app.owed_agent_chat_titles(p_limit integer DEFAULT 20)
+  RETURNS TABLE (organization_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT c.organization_id, c.conversation_id
+    FROM app.agent_chats c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND c.title_retry_at <= now() AND c.title_source IN ('pending', 'auto')
+      AND c.last_activity_at > now() - interval '90 days'
+    ORDER BY c.title_retry_at
+    LIMIT least(greatest(p_limit, 1), 200)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.owed_agent_chat_titles(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
+END
+$lost_turns$;
+
+-- A person's sidebar (ADR-0159): what they keep open and their groups of chats are theirs alone, by the RESTRICTIVE
+-- shape of the Work Zone preference on each row's own `user_id`: an admin, another member and a session without a user
+-- read 0 rows and cannot write one. FK cascades (a deleted organization, agent, conversation or group) are not subject
+-- to it. TRUNCATE ignores RLS: the app role never truncates them. Guarded: some upgrade tests install this file on an
+-- earlier schema.
+DO $sidebar$
+DECLARE t text;
+BEGIN
+  IF to_regclass('app.sidebar_sections') IS NULL THEN RETURN; END IF;
+  FOREACH t IN ARRAY ARRAY['sidebar_sections', 'sidebar_groups', 'sidebar_group_items'] LOOP
+    EXECUTE format('REVOKE TRUNCATE ON app.%I FROM ocw_app', t);
+    EXECUTE format('DROP POLICY IF EXISTS personal_owner_only ON app.%I', t);
+    EXECUTE format(
+      'CREATE POLICY personal_owner_only ON app.%I AS RESTRICTIVE FOR ALL
+         USING (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)
+         WITH CHECK (user_id = nullif(current_setting(''app.user_id'', true), '''')::uuid)', t);
+  END LOOP;
+END
+$sidebar$;
+
+-- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
+-- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
+DO $appearance$
+BEGIN
+  IF to_regclass('app.organization_appearance') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.organization_appearance FROM ocw_app;
+END
+$appearance$;
+
+-- ADR-0161: a proposed settings change is the person's own, whoever administers the organization.
+DO $settings_proposals$
+BEGIN
+  IF to_regclass('app.settings_proposals') IS NULL THEN RETURN; END IF;
+  DROP POLICY IF EXISTS settings_proposals_owner_only ON app.settings_proposals;
+  CREATE POLICY settings_proposals_owner_only ON app.settings_proposals AS RESTRICTIVE FOR ALL
+   USING (requested_by = nullif(current_setting('app.user_id', true), '')::uuid)
+   WITH CHECK (requested_by = nullif(current_setting('app.user_id', true), '')::uuid);
+  REVOKE TRUNCATE ON app.settings_proposals FROM ocw_app;
+END
+$settings_proposals$;
+
+-- ADR-0152: the open pages whose state the API keeps up to date (ids only, keyset-paged by page). It then exports and
+-- seals each inside its owner's own withTenant() transaction. Last, and guarded: some upgrade tests install this file on
+-- an earlier schema without the column.
+DO $signed_in_pages$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.browser_sessions')
+                   AND attname='pending' AND NOT attisdropped) THEN RETURN; END IF;
+
+  CREATE OR REPLACE FUNCTION app.browser_signed_in_pages(p_after uuid, p_limit integer)
+  RETURNS TABLE (organization_id uuid, user_id uuid, context_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+   SELECT c.organization_id,s.user_id,c.id FROM app.browser_contexts c
+   JOIN app.browser_sessions s ON s.organization_id=c.organization_id AND s.id=c.session_id
+   WHERE c.closed_at IS NULL AND c.private_generation IS NULL AND NOT s.pending AND s.profile_id IS NULL
+     AND s.expires_at>clock_timestamp() AND (p_after IS NULL OR c.id>p_after)
+   ORDER BY c.id LIMIT least(greatest(p_limit,1),500)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.browser_signed_in_pages(uuid,integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
+END
+$signed_in_pages$;
+
+-- ADR-0157: the memory of a watch. TRUNCATE ignores RLS. Last, and only where the schema has the table: upgrade paths
+-- run this file on older schemas.
+DO $watches$
+BEGIN
+  IF to_regclass('app.automation_watch_items') IS NOT NULL THEN
+    REVOKE TRUNCATE ON app.automation_watch_items FROM ocw_app;
+  END IF;
+END
+$watches$;

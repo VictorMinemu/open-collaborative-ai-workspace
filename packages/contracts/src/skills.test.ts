@@ -383,6 +383,9 @@ describe("store skills (07.27)", () => {
       "sandbox_unavailable",
       "skill_draft_unavailable",
       "skill_catalog_read_only",
+      "skill_required",
+      "skill_change_not_found",
+      "skill_nothing_to_undo",
     ]);
     expect(SkillRefusalCode.options).toEqual([...SKILL_REFUSAL_CODES]);
     expect(Object.keys(SKILL_SENTENCES)).toEqual([...SKILL_REFUSAL_CODES]);
@@ -410,6 +413,12 @@ describe("store skills (07.27)", () => {
         "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
       skill_catalog_read_only:
         "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+      skill_required:
+        "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
+      skill_change_not_found:
+        "The text to replace is not in that file exactly once, so nothing changed. Read the skill and copy the exact text, or leave find out to add the text at the end.",
+      skill_nothing_to_undo:
+        "There is no earlier version of that skill to go back to. If it was just created, the person can undo it on its receipt in the chat.",
     });
   });
 

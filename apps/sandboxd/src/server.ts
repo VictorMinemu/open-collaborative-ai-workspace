@@ -61,6 +61,7 @@ export const IMPLEMENTED_OPS = [
   "contextLock",
   "contextTakeover",
   "contextPrivate",
+  "contextSignIn",
   "contextResize",
   "contextFrames",
   "contextInput",
@@ -126,6 +127,7 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   contextLock: "none",
   contextTakeover: "run",
   contextPrivate: "run",
+  contextSignIn: "run",
   contextResize: "run",
   contextFrames: "none",
   contextInput: "run",
@@ -341,6 +343,7 @@ export function createServer(options: ServerOptions): http.Server {
     contextLock: (input) => b().lock(input),
     contextTakeover: (input) => b().takeover(input),
     contextPrivate: (input) => b().privateOperation(input),
+    contextSignIn: (input) => b().signIn(input),
     contextResize: (input) => b().resize(input),
     // A stream route: answered by `streamFrames` below, never through this JSON path.
     contextFrames: () => noBrowser(),

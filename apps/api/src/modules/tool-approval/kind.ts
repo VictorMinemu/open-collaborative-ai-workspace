@@ -38,6 +38,7 @@ import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
 import { createConversationAccess } from "../chat";
 import { MESSAGE_ACTION_KINDS } from "../chat/readable-kinds";
+import { accountName } from "../connectors";
 import {
   loadPrincipalFacts,
   loadPrincipalFactsMany,
@@ -49,6 +50,7 @@ import {
 import { adaptiveMarker, adaptiveReviewState, lockAdaptiveReview } from "./adaptive-review";
 import { apiApprovalVersion, governed, lockReviewSources } from "./binding";
 import { cardDisplayOf, composeToolCallCard } from "./card";
+import { recognised } from "./chat-permission";
 import { remember, reusableScopes } from "./consents";
 import { type FolderApprovalPort, storedFolderAction } from "./folder";
 import { ORGANIZATION_LABEL, resolveFor } from "./policies";
@@ -102,7 +104,8 @@ async function boundAccount(
   if (!exact || viewerId !== t.requestedForUserId) return { other: true };
   const [account] = await tx
     .select({
-      name: connectorAccounts.label,
+      label: connectorAccounts.label,
+      address: connectorAccounts.accountLabel,
       isDefault: connectorAccounts.isDefault,
       custody: connectorAccounts.custody,
     })
@@ -121,7 +124,12 @@ async function boundAccount(
     .limit(1);
   if (!account) return { removed: true };
   if (account.custody === "bot") return;
-  return { name: account.name, isDefault: account.custody === "member" && account.isDefault };
+  // The address only of the viewer's own account (ADR-0166): a shared one is named by its label alone.
+  const own = account.custody === "member";
+  return {
+    ...accountName({ label: account.label, address: own ? account.address : null }),
+    isDefault: own && account.isDefault,
+  };
 }
 
 export type ToolCallRow = typeof toolCallApprovals.$inferSelect;
@@ -997,6 +1005,14 @@ export function createToolCallKind(deps: ToolCallKindDeps): ApprovalKind {
         // 07.8-20 (R8, T-07.8-20-03): the page's host and scheme for the card's Page field, never an element or value.
         ...(isBrowserActionTool(t.tool) ? { browser: cardBrowserOf(parseArgs(t)) } : {}),
       };
+    },
+
+    // ADR-0150: a yes in words needs the whole call on the card, or one the API recognises. After outside content, both.
+    async answerable(tx, row, { outside }) {
+      const t = await loadToolCall(tx, row);
+      if (!t) return false;
+      const exact = (await cardDisplayOf(tx, t)).display === "exact";
+      return outside ? exact && (await recognised(tx, t)) : exact || (await recognised(tx, t));
     },
 
     // W-1 (ADR-0026 amended 2026-10-15): a decider's note may quote the call's values, which audit never carries; the

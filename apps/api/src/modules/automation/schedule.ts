@@ -129,8 +129,12 @@ export function nextInstant(s: AutomationSchedule, after: Date): Date | null {
     return at.getTime() > after.getTime() ? at : null;
   }
   const next = nextRunAfter(gridOf(s), after);
-  if (s.endsOn !== undefined && localWallTime(next, s.timeZone).slice(0, 10) > s.endsOn) return null;
-  return next;
+  return endsBefore(s, next) ? null : next;
+}
+
+/** Whether the schedule's end date (inclusive, in its own zone) is already past at `at`. */
+export function endsBefore(s: Exclude<AutomationSchedule, { kind: "once" }>, at: Date): boolean {
+  return s.endsOn !== undefined && localWallTime(at, s.timeZone).slice(0, 10) > s.endsOn;
 }
 
 /** Why a schedule with no next instant ended: a once ran (or was missed by more than 6 hours); a grid passed its end. */

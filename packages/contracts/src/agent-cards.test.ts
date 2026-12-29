@@ -74,8 +74,11 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "connect",
     // 07.45 (D-25): the skill suggestion card joins after it.
     "skill_suggestion",
-    // Phase 34 (D-03, D-05): the personal WhatsApp card joins last.
+    // Phase 34 (D-03, D-05): the personal WhatsApp card joins after it.
     "whatsapp",
+    // ADR-0151: a colleague's request and the line about trust join last.
+    "person_request",
+    "person_trust",
   ];
   const POSTABLE = [
     "work_zone",
@@ -139,10 +142,22 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
     // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect, 07.45 skill_suggestion after it,
-    // and Phase 34 whatsapp last.
-    expect(AgentCardKind.options.slice(-11, -8)).toEqual(["profile", "connector_offer", "connector_setup"]);
-    expect(AgentCardKind.options.slice(-3)).toEqual(["connect", "skill_suggestion", "whatsapp"]);
-    expect(PLATFORM_OWNED_CARD_KINDS.slice(-3)).toEqual(["connect", "skill_suggestion", "whatsapp"]);
+    // Phase 34 whatsapp, then ADR-0151 person_request and person_trust last.
+    expect(AgentCardKind.options.slice(-13, -10)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.slice(-5)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "whatsapp",
+      "person_request",
+      "person_trust",
+    ]);
+    expect(PLATFORM_OWNED_CARD_KINDS.slice(-5)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "whatsapp",
+      "person_request",
+      "person_trust",
+    ]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -300,11 +315,11 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    // 07.41 appended connect after it, 07.45 skill_suggestion and Phase 34 whatsapp, so skill_draft is eighth from
-    // the end.
-    expect(AgentCardKind.options.at(-8)).toBe("skill_draft");
+    // 07.41 appended connect after it, 07.45 skill_suggestion, Phase 34 whatsapp and ADR-0151 two more, so
+    // skill_draft is tenth from the end.
+    expect(AgentCardKind.options.at(-10)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-8)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-10)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
@@ -451,8 +466,8 @@ describe("07.45 skill suggestion card (D-25)", () => {
     platformOwned: true,
   };
 
-  it("is platform-owned and last before Phase 34's whatsapp: an agent can never post it", () => {
-    expect(AgentCardKind.options.at(-2)).toBe("skill_suggestion");
+  it("is platform-owned: an agent can never post it", () => {
+    expect(AgentCardKind.options).toContain("skill_suggestion");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_suggestion");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_suggestion" }).success).toBe(false);
   });
@@ -511,9 +526,9 @@ describe("Phase 34 whatsapp card (D-03, D-05)", () => {
     platformOwned: true,
   };
 
-  it("is a platform-owned kind, last: an agent can never post or forge it", () => {
+  it("is a platform-owned kind, before ADR-0151's two: an agent can never post or forge it", () => {
     expect(AgentCardKind.options).toContain("whatsapp");
-    expect(AgentCardKind.options.at(-1)).toBe("whatsapp");
+    expect(AgentCardKind.options.at(-3)).toBe("whatsapp");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("whatsapp");
     expect(AgentCardInput.safeParse({ ...input, kind: "whatsapp" }).success).toBe(false);
   });

@@ -55,12 +55,23 @@ export const Channels = {
    * focuses) one window per file.
    */
   openFileWindow: "ocw:open-file-window",
+  /** Windows and Linux: the drawn title bar opens the application menu and recolours the native window buttons. */
+  showAppMenu: "ocw:show-app-menu",
+  setTitleBarTheme: "ocw:set-title-bar-theme",
+  /** ADR-0162: the app update in the main window's title bar: its state, its changes, and one of its actions. */
+  appUpdate: "ocw:app-update",
+  appUpdateChanged: "ocw:app-update-changed",
+  appUpdateAction: "ocw:app-update-action",
   // window.ocwOnboarding (bundled local page)
   onboardingDefaults: "ocw-onboarding:defaults",
   onboardingStatus: "ocw-onboarding:status",
   onboardingCheckServer: "ocw-onboarding:check-server",
   onboardingEnroll: "ocw-onboarding:enroll",
+  /** Copy the waiting pairing code, or open its review in the browser (`PairingCodeArgs`). */
+  onboardingPairingCode: "ocw-onboarding:pairing-code",
   onboardingFinish: "ocw-onboarding:finish",
   /** 07.13.1 (D-09): the app update's actions (`UpdateActionArgs`), from the onboarding window only. */
   onboardingUpdateAction: "ocw-onboarding:update-action",
+  /** Retry a local runtime that did not start, from the onboarding window only. */
+  onboardingRetryRuntime: "ocw-onboarding:retry-runtime",
 } as const;

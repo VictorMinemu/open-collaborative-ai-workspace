@@ -548,7 +548,11 @@ describe("tracer: without the admin's flag a tainted start becomes a proposal a 
     expect(decided.status, JSON.stringify(decided.body)).toBe(200);
     expect(ApprovalSummary.parse(decided.body).status).toBe("applied");
 
-    const { proposal } = await proposalOf(eventId);
+    // ADR-0154: asking again in the same chat answers with the card that still waits, so the proposal is found by it.
+    const [proposal] = await rowsOf(
+      "select p.work_session_id from app.work_zone_proposals p join app.approval_requests a on a.resource_id = p.id where a.id = $1",
+      [approvalId],
+    );
     const workSessionId = proposal!.work_session_id as string;
     expect(workSessionId).toBeTruthy();
     // The person's session: not started by a bot, not tainted (only its first prompt is).

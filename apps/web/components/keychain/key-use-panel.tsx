@@ -17,6 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { dateTimeText } from "@/lib/clock";
 import { submitUse, useKeyUses } from "@/lib/key-use-queries";
 import { type PrivateChange, PrivateConfirmation } from "./private-confirmation";
 
@@ -32,7 +33,7 @@ const results = {
   unknown: "Outcome unknown",
   failed: "Failed",
 } as const;
-const date = (value: string) => new Date(value).toLocaleString();
+const date = (value: string) => dateTimeText(new Date(value));
 export function UseSummary({ row }: { row: KeyUseRequest | KeyUseGrant }) {
   return (
     <div className="min-w-0 space-y-1 break-words text-sm">

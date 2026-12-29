@@ -11,6 +11,7 @@ import {
 } from "./chat";
 import { Id, IsoDateTime } from "./common";
 import { BRIEF_REQUEST } from "./coordination";
+import { ChatIdsFilter } from "./sidebar";
 
 export { AGENT_COLOR_LABELS, AGENT_COLORS, AgentColor, defaultAgentColor } from "./agent-colors";
 
@@ -103,6 +104,7 @@ export const ORIGIN_DEFAULT_EMOJI = {
   notice: "bell",
   chat_open: "sparkles",
   import: "inbox",
+  person: "people",
 } as const satisfies Record<string, AgentChatEmojiKey>;
 
 // ---------------------------------------------------------------- chats (R3, D-04, D-05)
@@ -127,6 +129,8 @@ export const AgentChatOriginKind = z.enum([
   "automation",
   // 07.26 (D-52): an assistant import's chat (ref = the import id); the chat is created tainted.
   "import",
+  // ADR-0151: the standing chat with this agent about one colleague (ref = their user id); created tainted.
+  "person",
 ]);
 export type AgentChatOriginKind = z.infer<typeof AgentChatOriginKind>;
 
@@ -166,6 +170,8 @@ const ArchivedFlag = z
 export const AgentChatListQuery = z.object({
   archived: ArchivedFlag,
   cursor: z.string().max(200).optional(),
+  /** ADR-0159: only these chats (a personal group's), unpaged, in `chats`. */
+  ids: ChatIdsFilter.optional(),
 });
 export type AgentChatListQuery = z.infer<typeof AgentChatListQuery>;
 

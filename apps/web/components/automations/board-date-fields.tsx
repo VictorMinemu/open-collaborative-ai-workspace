@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useTargetOptions } from "@/lib/automation-queries";
+import { wallTimeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { TimeZoneField } from "./schedule-builder";
 import { conversationOptionLabel } from "./target-picker";
@@ -109,7 +110,7 @@ export function boardDatePreview(i: {
 }): string {
   const when = i.offsetDays === 0 ? "today" : i.offsetDays === 1 ? "tomorrow" : `in ${i.offsetDays} days`;
   const does = i.reminder ? "reminds you once for each card" : "runs once for each card";
-  return `Every day at ${i.time}, ${i.agent} checks «${i.board}» for cards whose «${i.field}» is ${when} and ${does}.`;
+  return `Every day at ${wallTimeText(i.time)}, ${i.agent} checks «${i.board}» for cards whose «${i.field}» is ${when} and ${does}.`;
 }
 
 type Conversation = AutomationTargetOptions["conversations"][number];

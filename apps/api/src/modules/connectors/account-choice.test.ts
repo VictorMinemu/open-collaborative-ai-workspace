@@ -503,3 +503,56 @@ describe("accountChoiceTie: the candidates a choice card may offer (07.41-22)", 
     expect(accountChoiceTie({ candidates: [] })).toEqual([]);
   });
 });
+
+/** ADR-0166: a change never goes out from an account nobody named; the model names one and calls again. */
+describe("pickAccount: a call that changes something (mustName)", () => {
+  const studio = cand("studio@shop.test", "owner", { isDefault: true });
+  const personal = cand("personal", "owner", { address: "ana@outlook.test" });
+  const company = cand("Company", "company");
+
+  it("refuses with the names when several accounts could be meant, the default included", () => {
+    expect(pickAccount({ candidates: [studio, personal], mustName: true })).toEqual({
+      refused: "account_choice_required",
+      accounts: ["personal", "studio@shop.test"],
+      nameIt: true,
+    });
+    expect(pickAccount({ candidates: [studio, company], mustName: true })).toMatchObject({ nameIt: true });
+  });
+
+  it("counts an account that must sign in again: it may be the one the person means", () => {
+    const expired = { ...personal, status: "needs_reconnect" as const };
+    expect(pickAccount({ candidates: [studio, expired], mustName: true })).toMatchObject({ nameIt: true });
+  });
+
+  it("needs no name with one account, for a bound approval or once the person chose", () => {
+    expect(chosen(pickAccount({ candidates: [studio], mustName: true }))).toBe(studio.accountId);
+    const all = [studio, personal];
+    expect(chosen(pickAccount({ candidates: all, boundAccountId: personal.accountId, mustName: true }))).toBe(
+      personal.accountId,
+    );
+    expect(
+      chosen(pickAccount({ candidates: all, chosenAccountId: personal.accountId, mustName: true })),
+    ).toBe(personal.accountId);
+  });
+
+  it("a read keeps the default", () => {
+    expect(chosen(pickAccount({ candidates: [studio, personal] }))).toBe(studio.accountId);
+  });
+
+  it.each(["ana@outlook.test", " Ana@Outlook.test "])(
+    "finds an own account by its address (%s)",
+    (address) => {
+      expect(chosen(pickAccount({ candidates: [studio, personal], requestedLabel: address }))).toBe(
+        personal.accountId,
+      );
+    },
+  );
+
+  it("the same mailbox connected twice is a tie, never the first one found", () => {
+    const twice = cand("work", "owner", { address: "ana@outlook.test" });
+    expect(pickAccount({ candidates: [personal, twice], requestedLabel: "ana@outlook.test" })).toMatchObject({
+      refused: "account_choice_required",
+      accounts: ["personal", "work"],
+    });
+  });
+});

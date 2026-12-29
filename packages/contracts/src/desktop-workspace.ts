@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { browserLivePath } from "./browser";
 import type { ConnectorLoopbackCommand } from "./connectors";
 import { WorkspaceTransferRequest } from "./desktop-transfer";
+import { workLivePath } from "./work-browser";
 
 export {
   WORKSPACE_CHUNK_BYTES,
@@ -59,10 +61,37 @@ export interface WorkspaceReply {
   data: unknown;
 }
 const connection = { id: z.uuid() };
+/**
+ * ADR-0153: a live view of a bot's page or of a Work Zone session's page. A kind and an id, never a URL: main builds
+ * the address and proves the session itself.
+ */
+export const WorkspaceLiveTarget = z.strictObject({
+  kind: z.enum(["browser", "work_browser"]),
+  id: z.uuid(),
+});
+export type WorkspaceLiveTarget = z.infer<typeof WorkspaceLiveTarget>;
+const LIVE_ROUTE =
+  /^\/api\/v1\/live\/(?:browser|work-browser)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The API path of a live view. */
+export const workspaceLivePath = (t: WorkspaceLiveTarget): string =>
+  t.kind === "browser" ? browserLivePath(t.id) : workLivePath(t.id);
+/** True for exactly the two live view paths: no query, no other route. */
+export const isWorkspaceLivePath = (path: string): boolean => LIVE_ROUTE.test(path);
+/** The live views one window may hold open at once. */
+export const WORKSPACE_LIVE_MAX = 4;
+/** The largest live frame main hands to a window (an uncompressed 1280×800 page is far below it as JPEG). */
+export const WORKSPACE_LIVE_FRAME_BYTES = 4 * 1024 * 1024;
 export const WorkspaceSocketCommand = z.discriminatedUnion("op", [
-  z.strictObject({ ...connection, op: z.literal("open"), viewer: WorkspaceViewer }),
+  // Without `live`, the workspace's realtime connection.
+  z.strictObject({
+    ...connection,
+    op: z.literal("open"),
+    viewer: WorkspaceViewer,
+    live: WorkspaceLiveTarget.optional(),
+  }),
   z.strictObject({ ...connection, op: z.literal("send"), data: z.string().min(1).max(65536) }),
-  z.strictObject({ ...connection, op: z.literal("close") }),
+  // `lost`: the window gave a silent live connection up, which is not a person closing the view.
+  z.strictObject({ ...connection, op: z.literal("close"), lost: z.literal(true).optional() }),
 ]);
 export type WorkspaceSocketCommand = z.infer<typeof WorkspaceSocketCommand>;
 export const WorkspaceSocketEvent = z.discriminatedUnion("op", [
@@ -72,6 +101,19 @@ export const WorkspaceSocketEvent = z.discriminatedUnion("op", [
     ...connection,
     op: z.literal("close"),
     code: z.union([z.literal(1006), z.literal(4401)]),
+  }),
+  // Live views only: one JPEG frame, and their final close codes (`ended`, `no_permission`).
+  z.strictObject({
+    ...connection,
+    op: z.literal("frame"),
+    data: z
+      .instanceof(Uint8Array)
+      .refine((v) => v.byteLength > 0 && v.byteLength <= WORKSPACE_LIVE_FRAME_BYTES),
+  }),
+  z.strictObject({
+    ...connection,
+    op: z.literal("ended"),
+    code: z.union([z.literal(1000), z.literal(4403)]),
   }),
 ]);
 export type WorkspaceSocketEvent = z.infer<typeof WorkspaceSocketEvent>;

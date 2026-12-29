@@ -9,6 +9,7 @@ import {
   type ModelRef,
   Weekday,
 } from "@ocw/contracts";
+import { clockFormat } from "@/lib/clock";
 
 /**
  * The digest form (07.6-16, AUTO-05; D-05, D-07; UI-SPEC Surface 6, R6) as plain data: what a first digest starts
@@ -233,7 +234,7 @@ export function summaryNotice(model: Pick<AiModelOption, "group"> | undefined): 
 
 /** `Mon, Oct 12, 8:00 AM` in the digest's zone (the time the person picked reads back as picked). */
 export function formatNext(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
+  return clockFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",

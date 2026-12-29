@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { dateTimeText } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
 import { type ProfileOperation, submitProfile } from "@/lib/signin-profiles";
 import { type PrivateChange, PrivateConfirmation } from "./private-confirmation";
@@ -94,7 +95,7 @@ export function ProfileFields({
           <br />
           {mode.item.origin}
           <br />
-          Expires {new Date(mode.item.expiresAt).toLocaleString()}
+          Expires {dateTimeText(new Date(mode.item.expiresAt))}
         </p>
       )}
       {creating && shared ? (
@@ -313,7 +314,7 @@ export async function reviewProfile(mode: ProfileDialogMode, data: FormData, sha
     if (!input.success) throw new Error("Enter a new username and password.");
     return prepare(
       { kind: "replace", id: mode.item.id, input: input.data },
-      `Replace the sign-in for ${mode.item.origin} and end its active sessions? Access expires ${new Date(expiresAt ?? mode.item.expiresAt).toLocaleString()}.${factorSummary}`,
+      `Replace the sign-in for ${mode.item.origin} and end its active sessions? Access expires ${dateTimeText(new Date(expiresAt ?? mode.item.expiresAt))}.${factorSummary}`,
     );
   }
   if (shared && !recipientIds.length) throw new Error("Select the people who can use this sign-in.");
@@ -330,7 +331,7 @@ export async function reviewProfile(mode: ProfileDialogMode, data: FormData, sha
     );
   return prepare(
     { kind: "create", input: parsed.data },
-    `Save ${parsed.data.origin} ${shared ? `for ${recipientIds.length} selected people` : "for your use only"} until ${new Date(parsed.data.expiresAt).toLocaleString()}?${factorSummary}`,
+    `Save ${parsed.data.origin} ${shared ? `for ${recipientIds.length} selected people` : "for your use only"} until ${dateTimeText(new Date(parsed.data.expiresAt))}?${factorSummary}`,
   );
 }
 

@@ -20,6 +20,26 @@ const scheme = "ocw-app";
 
 export const LOGIN = `${origin}/login`;
 
+/**
+ * Whether a navigation that is starting ends the workspace document, and with it the lease. Electron emits
+ * did-start-navigation before will-navigate. A main-frame http(s) navigation (the workspace itself is ocw-app:) is always
+ * refused there and never commits: installedActions hands it to the system browser (ADR-0116). Ending the lease
+ * first denied that handoff and left the window without a transport. Anything else still ends it.
+ */
+export function endsWorkspaceDocument(
+  event: { url: string; isMainFrame: boolean; isSameDocument: boolean },
+  current: string,
+): boolean {
+  if (!event.isMainFrame) return false;
+  if (event.isSameDocument && event.url === LOGIN && current === LOGIN) return false;
+  try {
+    const { protocol } = new URL(event.url);
+    return protocol !== "https:" && protocol !== "http:";
+  } catch {
+    return true;
+  }
+}
+
 export function registerWorkspaceScheme() {
   protocol.registerSchemesAsPrivileged([
     {
@@ -265,11 +285,7 @@ export function createInstalledWindow(input: WorkspaceWindow) {
           } as Electron.IpcMainInvokeEvent),
         );
       contents.on("did-start-navigation", (event) => {
-        if (
-          !event.isMainFrame ||
-          (event.isSameDocument && event.url === LOGIN && contents.getURL() === LOGIN)
-        )
-          return;
+        if (!endsWorkspaceDocument(event, contents.getURL())) return;
         committed = false;
         secure.navigate();
       });

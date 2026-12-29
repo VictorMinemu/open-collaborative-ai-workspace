@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import { useUpdateAgent } from "@/lib/bots-queries";
 import { decideCard, refreshCard } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { filesPath } from "@/lib/file-refs";
 import { usePersonalScopeId, useProfileSave } from "@/lib/onboarding-queries";
 import { useMe, useMembers } from "@/lib/queries";
@@ -58,7 +59,7 @@ const ACT = "max-sm:w-full max-lg:h-11";
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",

@@ -9,8 +9,10 @@ export const messageVersion = sql`1 + coalesce((select max(v.version) from app.m
   where v.organization_id = m.organization_id and v.message_id = m.id), 0)`;
 
 export const liveMessage = sql`m.deleted_at is null and m.status in ('sent','completed')`;
+/** Messages that are always other people's or services' words, whoever's chat they are in (ADR-0151: a colleague's). */
+export const outsideOrigin = sql`coalesce(m.origin_kind in ('automation_item','import','person_request'),false)`;
 /** Preserve the origin of the exact body selected, even if the source changes before the answer is sent. */
-export const messageOutside = sql`(coalesce(m.origin_kind in ('automation_item','import'),false) or
+export const messageOutside = sql`(${outsideOrigin} or
   app.transfer_untrusted(m.conversation_id,coalesce(m.thread_id,m.id)) or
   exists(select 1 from app.agent_turns t where t.organization_id=m.organization_id
     and t.event_id=m.turn_event_id and t.tainted))`;

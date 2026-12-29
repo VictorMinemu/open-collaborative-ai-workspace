@@ -27,7 +27,10 @@ import {
   BrowserRefusal,
   BrowserSessionItem,
   BrowserSessionList,
+  BrowserSignInAnswer,
   BrowserSignInStatus,
+  BrowserSignInStep,
+  BrowserSignInView,
   BrowserTabView,
   ConversationBrowserItem,
   ConversationBrowserList,
@@ -87,6 +90,7 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
   it("names every limit once", () => {
     expect(BROWSER_LIMITS).toEqual({
       fps: 8,
+      controlFps: 20,
       frameWidth: 960,
       frameHeight: 600,
       expandedWidth: 1280,
@@ -95,8 +99,10 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
       idleStopMinutes: 5,
       holdMinutes: 15,
       approvalPendingMinutes: 15,
-      takeoverWarnMinutes: 9,
       takeoverMinutes: 10,
+      openViewIdleMinutes: 60,
+      openViewWarnMinutes: 55,
+      resumeGraceSeconds: 120,
       pasteMaxChars: 1000,
       reasonMaxChars: 200,
       sessionMaxDaysDefault: 30,
@@ -120,7 +126,8 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
     expect(BROWSER_REFUSAL_STATUS.element_gone).toBe(409);
     expect(BROWSER_REFUSAL_STATUS.too_large).toBe(413);
     expect(BROWSER_REFUSAL_STATUS.service_unavailable).toBe(503);
-    expect(BrowserRefusal.options).toHaveLength(28);
+    expect(BROWSER_REFUSAL_STATUS.secret_field).toBe(409);
+    expect(BrowserRefusal.options).toHaveLength(29);
   });
 
   it("the enums are exactly the agreed values", () => {
@@ -300,11 +307,29 @@ describe("Agent Channel browser bodies (P-07: no script, selector, DOM or cookie
       }).success,
     ).toBe(false);
     expect(AgentChannelBrowserWaitResponse.parse({ ...base, ok: true }).ok).toBe(true);
-    expect(AgentChannelBrowserSignInResponse.parse({ posted: true, host: "panel.autofy.app" }).posted).toBe(
-      true,
-    );
+    expect(
+      AgentChannelBrowserSignInResponse.parse({ posted: true, status: "posted", host: "panel.autofy.app" })
+        .posted,
+    ).toBe(true);
     expect(AgentChannelBrowserCloseResponse.parse({ closed: true })).toEqual({ closed: true });
     expect(AgentChannelBrowserOpenResponse.safeParse({ ...base, host: "https://x/" }).success).toBe(false);
+  });
+
+  it("ADR-0152: an answer names known fields only, one step at a time, and a step never carries a value", () => {
+    const submit = { action: "submit", stepNo: 1, values: { username: "ana", password: "x" }, save: true };
+    expect(BrowserSignInAnswer.safeParse(submit).success).toBe(true);
+    for (const bad of [
+      { ...submit, values: {} },
+      { ...submit, values: { cookie: "x" } },
+      { ...submit, values: { password: "" } },
+      { ...submit, values: { password: "x".repeat(4097) } },
+      { ...submit, stepNo: 0 },
+      { ...submit, origin: "https://evil.test" },
+      { action: "choose", stepNo: 1, optionId: "o13" },
+    ])
+      expect(BrowserSignInAnswer.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(schemaKeys(BrowserSignInView)).not.toEqual(expect.arrayContaining(["value"]));
+    expect(schemaKeys(BrowserSignInStep)).not.toEqual(expect.arrayContaining(["value"]));
   });
 
   it("no exported schema of browser.ts has a key for page script, DOM, cookies, storage or HAR", () => {
@@ -645,16 +670,27 @@ describe("07.8-26: the sign-in card's names and the conversation's open pages (U
 });
 
 describe("modelAcceptsImages (07.8-14, D-14)", () => {
-  it("known image families read images; unknown and subscription models fail closed", () => {
+  it("known image families read images; unknown models fail closed", () => {
     expect(modelAcceptsImages("anthropic", "claude-sonnet-5-5")).toBe(true);
     expect(modelAcceptsImages("openai", "gpt-5-mini")).toBe(true);
+    expect(modelAcceptsImages("openai", "gpt-6-astra")).toBe(true);
+    expect(modelAcceptsImages("openrouter", "openai/gpt-6-sol")).toBe(true);
     expect(modelAcceptsImages("openai", "gpt-4.1")).toBe(true);
     expect(modelAcceptsImages("openrouter", "anthropic/claude-sonnet-5.5")).toBe(true);
     expect(modelAcceptsImages("mock", "mock-1")).toBe(true);
     expect(modelAcceptsImages("openai", "text-embedding-3-small")).toBe(false);
     expect(modelAcceptsImages("openai-compatible", "llama-3.1-70b")).toBe(false);
-    expect(modelAcceptsImages("openai-codex", "gpt-5-codex")).toBe(false);
     expect(modelAcceptsImages("openrouter", "meta-llama/llama-3.1-8b")).toBe(false);
+  });
+
+  it("ChatGPT-plan models read images exactly where OpenClaw 2026.9.7's catalog declares image input", () => {
+    for (const id of ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4-nano"])
+      expect(modelAcceptsImages("openai-codex", id)).toBe(true);
+    expect(modelAcceptsImages("openai-codex", "GPT-6-Astra")).toBe(true);
+    // Not in that catalog: OpenClaw would drop the image, so the bot is told it cannot see images.
+    expect(modelAcceptsImages("openai-codex", "gpt-5-codex")).toBe(false);
+    expect(modelAcceptsImages("openai-codex", "gpt-5.3")).toBe(false);
+    expect(modelAcceptsImages("openai-codex", "gpt-60")).toBe(false);
   });
 });
 

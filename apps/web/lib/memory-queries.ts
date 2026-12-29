@@ -30,6 +30,7 @@ import {
 import { useMemo } from "react";
 import { api, isApiError } from "./api";
 import { fileKeys } from "./file-query-keys";
+import { keptQuery } from "./kept-query";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -75,15 +76,18 @@ export function useMemoryFiles(scopeId: string | null) {
   return useQuery({ ...filesQuery(scopeId ?? ""), enabled: !!scopeId });
 }
 
-/** Every readable scope's file list (metadata only), for the tree and the phone's "{n} files" line. */
+/**
+ * Every readable scope's file list (metadata only), for the tree and the phone's "{n} files" line. A failed refresh keeps
+ * the lists it has: `failed` names the scopes that never answered, and `isError` that there is one.
+ */
 export function useMemoryFilesByScope(scopeIds: readonly string[]) {
   const qc = useQueryClient();
   // `combine` output is structurally shared, so `lists` keeps its identity until a list really changes.
-  const { lists, isError } = useQueries({
+  const { lists, failures } = useQueries({
     queries: scopeIds.map((id) => filesQuery(id)),
     combine: (results) => ({
-      lists: results.map((r) => r.data?.files),
-      isError: results.some((r) => r.isError),
+      lists: results.map((r) => keptQuery(r).data?.files),
+      failures: results.map((r) => keptQuery(r).failed),
     }),
   });
   const files = useMemo(() => {
@@ -95,7 +99,8 @@ export function useMemoryFilesByScope(scopeIds: readonly string[]) {
     return m;
   }, [lists, scopeIds]);
   const refetch = () => qc.invalidateQueries({ queryKey: ["memory", "files"] });
-  return { files, isError, refetch };
+  const failed = useMemo(() => scopeIds.filter((_, i) => failures[i]), [failures, scopeIds]);
+  return { files, failed, isError: failed.length > 0, refetch };
 }
 
 export function useMemoryIndex(scopeId: string, folder: string) {

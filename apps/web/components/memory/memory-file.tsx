@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip } from "@/components/ui/tooltip";
 import { errorMessage, isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useMemoryDraft } from "@/lib/memory-draft";
 import { actorLabel } from "@/lib/memory-edit";
 import { useMemoryFile } from "@/lib/memory-queries";
@@ -625,7 +626,7 @@ function Breadcrumb({
 }
 
 const fullDate = (iso: string) =>
-  new Date(iso).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
+  dateTimeText(new Date(iso), "en", { dateStyle: "medium", timeStyle: "short" });
 
 function MetaRow({
   file,

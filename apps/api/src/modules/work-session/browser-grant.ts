@@ -255,7 +255,7 @@ function isBrowserToolName(tool: string): boolean {
 }
 
 /** An approval of the browser: a browser part, or a browser tool's name. */
-function isBrowserRequest(request: { tool: string; browser?: unknown }): boolean {
+export function isBrowserRequest(request: { tool: string; browser?: unknown }): boolean {
   return browserRequestOf(request.browser) !== null || isBrowserToolName(request.tool);
 }
 

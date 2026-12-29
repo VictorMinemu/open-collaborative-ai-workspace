@@ -18,10 +18,12 @@ import {
   SUBQUESTION_STATES,
   TASK_RESEARCH_DEPTHS,
 } from "./bot-tasks";
-import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
+import { BrowserEndReason, BrowserHost, BrowserSignInStatus, BrowserSignInStepKind } from "./browser";
+import { ApprovalConsent } from "./chat-consent";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
+import { PersonRequestCardView, PersonTrustCardView } from "./person-requests";
 import { WorkProjectCardView, WorkProjectUpdateCardView } from "./project-tools";
 import { QuestionView } from "./questions";
 import { SkillDraftCardView, SkillPackId } from "./skill-store";
@@ -92,6 +94,10 @@ export const AgentCardKind = z.enum([
   // Phase 34 (D-03, D-05): the platform-owned personal WhatsApp card (offer, link and chat choice), posted only by the
   // API for the owner; agents never post it.
   "whatsapp",
+  // ADR-0151: a colleague's request to the card's owner, decided there; agents never post it.
+  "person_request",
+  // ADR-0151: the receipt of a trust level the person set by chat, with its Undo.
+  "person_trust",
 ]);
 export type AgentCardKind = z.infer<typeof AgentCardKind>;
 
@@ -218,11 +224,14 @@ export const AgentCardApprovalLink = z.object({
   display: z.enum(["exact", "summary", "review_only"]).optional(),
   /** When a pending request expires (the card's timer). */
   expiresAt: IsoDateTime.optional(),
-  /** A grant's use window end (`decided_at + 15 min`); "Not used" is derived from `approved` and `useBy < now`. */
+  /**
+   * A grant's use window end (`decided_at + 15 min`); "Not used" is derived from `approved` and `useBy < now`. A Work
+   * Zone start waiting for the device's owner (ADR-0154): until when they can allow it.
+   */
   useBy: IsoDateTime.nullable().optional(),
   /** When the grant was consumed at dispatch ("Used"). */
   usedAt: IsoDateTime.nullable().optional(),
-  /** The approver label ("Waiting for a lead of Sales"). */
+  /** The approver label ("Waiting for a lead of Sales"); the device's owner while a Work Zone start waits for them. */
   waitingFor: z.string().max(200).nullable().optional(),
   /** How many of the card's leading fields are the ACTION section (the rest are the values). */
   actionFields: z.number().int().min(0).max(3).optional(),
@@ -239,6 +248,8 @@ export const AgentCardApprovalLink = z.object({
    * "Created with changes" (`automation.create` only; absent on every other card).
    */
   edited: z.boolean().optional(),
+  /** ADR-0150: the requester's own message that approved it in the chat; the card is then a quiet receipt. */
+  consent: ApprovalConsent.optional(),
 });
 export type AgentCardApprovalLink = z.infer<typeof AgentCardApprovalLink>;
 
@@ -266,6 +277,14 @@ export const AgentCardBrowserSignInLink = z.object({
   requesterName: z.string().max(200).optional(),
   /** 07.8-26 (additive): when the sign-in was decided (signed in, skipped, expired, stopped): "Signed in by … · {time}". */
   decidedAt: IsoDateTime.nullable().optional(),
+  /**
+   * ADR-0152 (additive): the step the page is at, so the requester's card fetches it (`BrowserSignInView`). Its kind only:
+   * the site's words and the fields never travel in a card.
+   */
+  step: z
+    .strictObject({ no: z.number().int().positive(), kind: BrowserSignInStepKind })
+    .nullable()
+    .optional(),
 });
 export type AgentCardBrowserSignInLink = z.infer<typeof AgentCardBrowserSignInLink>;
 
@@ -642,6 +661,10 @@ const CardShape = z.object({
    * registry), never by an agent; absent on every other card.
    */
   skillSuggestion: AgentCardSkillSuggestion.nullable().optional(),
+  /** ADR-0151: the `person_request` card's view for its recipient, composed by the API; null for anyone else. */
+  personRequest: PersonRequestCardView.nullable().optional(),
+  /** ADR-0151: the `person_trust` receipt's view for its owner, composed by the API; null for anyone else. */
+  personTrust: PersonTrustCardView.nullable().optional(),
   /**
    * Phase 34 (D-03, D-05): the `whatsapp` card's view, composed for its owner by the API (the 07.26 card view
    * registry), never by an agent; absent on every other card.
@@ -703,6 +726,9 @@ export const PLATFORM_OWNED_CARD_KINDS = [
   "skill_suggestion",
   // Phase 34 (D-03, D-05): the personal WhatsApp card.
   "whatsapp",
+  // ADR-0151: a colleague's request.
+  "person_request",
+  "person_trust",
 ] as const satisfies readonly AgentCardKind[];
 
 export const AgentCardInput = CardShape.pick({

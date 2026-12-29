@@ -1,4 +1,4 @@
-import { leaseSharedServer, type SharedSet, shareServers, startAllOrNone } from "@ocw/db/testing";
+import { leaseSharedServer, type SharedSet, shareServers, startAllOrNone, testPort } from "@ocw/db/testing";
 import { RedisContainer } from "@testcontainers/redis";
 import { createClient } from "redis";
 
@@ -15,16 +15,17 @@ export interface TestRedis {
   stop(): Promise<unknown>;
 }
 
-export const newTestRedis = () => new RedisContainer("redis:8");
+export const newTestRedis = async () => new RedisContainer("redis:8").withExposedPorts(await testPort(6379));
+export const startRedisContainer = async () => (await newTestRedis()).start();
 
 /** The worker slot's shared Redis, emptied; a container of its own outside the integration run's global setup. */
 export async function startTestRedis(): Promise<TestRedis> {
-  return (await leaseTestRedis()) ?? newTestRedis().start();
+  return (await leaseTestRedis()) ?? startRedisContainer();
 }
 
 /** Starts `count` Redis servers once per integration run; `leaseTestRedis` hands them out. */
 export async function startSharedTestRedis(count: number): Promise<SharedSet> {
-  return shareServers(await startAllOrNone(Array.from({ length: count }, () => newTestRedis().start())));
+  return shareServers(await startAllOrNone(Array.from({ length: count }, () => startRedisContainer())));
 }
 
 /**

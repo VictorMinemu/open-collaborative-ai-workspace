@@ -13,7 +13,9 @@ import {
   AgentChannelBrowserSnapshotResponse,
   AgentChannelBrowserWait,
   AgentChannelBrowserWaitResponse,
+  BROWSER_KEY_RE,
   BROWSER_LIMITS,
+  BROWSER_MOVING_KEY_RE,
   BROWSER_REFUSAL_STATUS,
   BROWSER_TIMEOUTS_MS,
   type BrowserDownload,
@@ -37,6 +39,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { inSite } from "../../lib/site";
 import { audienceOf } from "../ai-chat";
 import { createObjectStorage } from "../artifact";
 import {
@@ -47,8 +50,10 @@ import {
   stickyMemberData,
 } from "../bot-capabilities";
 import {
+  askedFor,
   auditClosed,
   type BrowserContextRecord,
+  beginSignIn,
   closeContext,
   closeOrganizationContexts,
   contextFor,
@@ -58,10 +63,10 @@ import {
   type LoadedSession,
   loadedSessionActive,
   loadSessionFor,
+  lockOf,
   openContextOf,
   type RoutedDownload,
   releaseHold,
-  requestSignIn,
   resealSession,
   routeDownload,
   sessionLoadedFor,
@@ -153,8 +158,9 @@ const ENSURE_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOpen;
 const OP_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOp;
 const DEFAULT_WAIT_MS = 30_000;
 const SNAPSHOT_TEXT_MAX = 32_000;
-/** sandboxd's key names (`SandboxdContextAct.key`): checked before the decision, so a bad key is never counted. */
-const KEY_RE = /^[A-Za-z0-9+]{1,32}$/;
+/** Only these take text (or a node marked `editable`): checked before the decision, so that what the bot meant to type
+ * anywhere else is on no card (ADR-0152). */
+const TEXT_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/i;
 
 /** Codes only the browser has (the shared ones read as the sandbox's). */
 const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
@@ -166,6 +172,7 @@ const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
   paused: "A person is in control of this browser",
   no_context: "There is no open page: open one first",
   element_gone: "That element is no longer on the page: take a new snapshot",
+  secret_field: "Only the person's sign-in card fills a password or a code",
   navigation_refused: "That page is outside what this browser may open",
   screenshot_unavailable: "Screenshots are not available for this bot",
   signin_not_allowed: "Sign-in is not available here",
@@ -197,6 +204,7 @@ function refusalOfSandboxd(code: SandboxdErrorCode): ConfinedCallRefusal {
     case "paused":
     case "no_context":
     case "element_gone":
+    case "secret_field":
     case "navigation_refused":
     case "killed":
     case "timeout":
@@ -225,6 +233,8 @@ const LooseNode = z.object({
   name: z.string().max(200),
   value: z.string().max(2000).nullable(),
   redacted: z.boolean(),
+  secret: z.literal(true).optional(),
+  editable: z.literal(true).optional(),
   depth: z.number().int().min(0).max(256),
 });
 /** sandboxd's snapshot WITHOUT the contract's redaction refinement: the API decides a leaked value itself. */
@@ -234,6 +244,7 @@ const LooseSnapshot = z.object({
   nodes: z.array(LooseNode).max(600),
   text: z.string().max(SNAPSHOT_TEXT_MAX),
   truncated: z.boolean(),
+  keysSecret: z.literal(true).optional(),
 });
 type LooseSnapshot = z.infer<typeof LooseSnapshot>;
 type Node = z.infer<typeof LooseNode>;
@@ -252,6 +263,8 @@ export interface PassedSnapshot {
   nodes: Node[];
   text: string;
   truncated: boolean;
+  /** A key pressed now would land in a password or code field, or in a frame. */
+  keysSecret: boolean;
   /** Nodes flagged `redacted` that carried another value (each replaced by `[redacted]`). */
   leaked: number;
 }
@@ -291,7 +304,15 @@ export function secondPass(s: LooseSnapshot): PassedSnapshot {
     }
     text += text ? `\n${line}` : line;
   }
-  return { host: s.host, title: scrub(s.title).slice(0, 200), nodes, text, truncated, leaked };
+  return {
+    host: s.host,
+    title: scrub(s.title).slice(0, 200),
+    nodes,
+    text,
+    truncated,
+    keysSecret: s.keysSecret === true,
+    leaked,
+  };
 }
 
 /**
@@ -594,14 +615,16 @@ async function decide<X>(
     const prepared = await prepare(tx, live);
     // Closing a signed-in page reads nothing of it (07.8-28): no member data, and the conversation is not made sticky.
     const turn =
-      prepared.context?.sessionId && tool !== CLOSE
+      prepared.context?.sessionId && !prepared.context.signInPending && tool !== CLOSE
         ? await markMemberData(tx, live, prepared.context.sessionSite)
         : live;
     // The page closed after the precheck (a crash, the bot's own close in a parallel call): refused before the claim,
     // so the budget is not used for a call that cannot run.
+    // Signing in is what an ended session needs, so that call may still run on its page (ADR-0152).
     const invalidSession =
       prepared.context?.sessionId &&
       tool !== CLOSE &&
+      tool !== SIGNIN &&
       !(await loadedSessionActive(tx, core, prepared.context.sessionId));
     const decision: SandboxDecision =
       invalidSession || (!prepared.context && !opts.create && b.available)
@@ -635,7 +658,9 @@ async function decide<X>(
         turn,
         host: opts.create.host,
         secure: opts.create.secure,
-        session: loaded ? { id: loaded.sessionId, siteKey: loaded.siteKey } : null,
+        session: loaded
+          ? { id: loaded.sessionId, siteKey: loaded.siteKey, linkedHosts: loaded.linkedHosts }
+          : null,
       });
       if (!made) throw browserRefusal("no_trigger");
       context = made.context;
@@ -883,6 +908,10 @@ async function conclude<X, Raw, R>(
   return result.value;
 }
 
+/** ADR-0152: from the first value the platform wrote until the sign-in ends, only signing in and closing reach a page. */
+const signInRuns = (context: LoadedContext | null, tool: BrowserToolName) =>
+  context?.signInPending === true && tool !== SIGNIN && tool !== CLOSE;
+
 /** A context of this call, required: the open one of the turn's (bot, conversation, member). */
 async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Promise<LoadedContext | null> {
   if (!b.available) return b.context;
@@ -890,6 +919,8 @@ async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Prom
   if (b.context && takeoverActive(b.context)) {
     await refuseEarly(core, b, tool, "paused", { host: b.context.host });
   }
+  if (signInRuns(b.context, tool))
+    await refuseEarly(core, b, tool, "signin_pending", { host: b.context?.host ?? null });
   return b.context;
 }
 
@@ -904,7 +935,7 @@ const freshContext = (tx: Tx, turn: AgentTurnRow) => openContextOf(tx, tripleOf(
 /**
  * Opens the context in sandboxd, site-locked to the member's session's host while one is loaded (D-13), with the
  * session's storage state when this call loaded it (07.8-21; the plaintext lives only in this request). A page opened
- * without a session by a turn that has member data (sticky, WINDOWS #292) is locked to the host it opens (`lockTo`),
+ * without a session by a turn that has member data (sticky, WINDOWS #292) is locked to `lockTo`,
  * so a link or redirect to another host stops at the lock and asks the requester like a signed-in page does.
  */
 async function openInSandboxd(
@@ -918,16 +949,16 @@ async function openInSandboxd(
 ): Promise<void> {
   const locked =
     !!context.sessionId && !!context.sessionSite && SiteHost.safeParse(context.sessionSite).success;
-  const siteLock = locked
-    ? (context.sessionSite as string)
+  const lock = locked
+    ? { site: context.sessionSite as string, linkedHosts: context.linkedHosts }
     : lockTo && SiteHost.safeParse(lockTo).success
-      ? lockTo
+      ? { site: lockTo, linkedHosts: [] }
       : null;
   const input = {
     target,
     contextId: context.id,
     viewport: VIEWPORT,
-    ...(siteLock ? { memberId: context.requestedForUserId, siteLock } : {}),
+    ...(lock ? { memberId: context.requestedForUserId, ...lockOf(lock) } : {}),
     ...(locked && loaded && loaded.sessionId === context.sessionId ? { storageState: loaded.state } : {}),
   };
   try {
@@ -1003,6 +1034,7 @@ async function resealAfter(
 ): Promise<void> {
   if (!client || !context.sessionId) return;
   const sessionId = context.sessionId;
+  const startedAt = Date.now();
   try {
     const { storageState } = await client.call(
       "contextExportState",
@@ -1010,7 +1042,7 @@ async function resealAfter(
       { timeoutMs: OP_TIMEOUT_MS },
     );
     await core.db.withTenant(b.tenant, (tx) =>
-      resealSession(tx, core, { userId: b.tenant.userId, sessionId, state: storageState }),
+      resealSession(tx, core, { userId: b.tenant.userId, sessionId, state: storageState, startedAt }),
     );
   } catch (err) {
     core.log.warn(
@@ -1056,6 +1088,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       if (b.available && b.context && takeoverActive(b.context)) {
         await refuseEarly(core, b, OPEN, "paused", { host: to.host });
       }
+      if (b.available && signInRuns(b.context, OPEN))
+        await refuseEarly(core, b, OPEN, "signin_pending", { host: to.host });
       const d = await decide(
         core,
         deps,
@@ -1093,7 +1127,12 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
             },
             context,
             host: to.host,
-            extra: { crossSite: crossSite || blockedGrant !== null, base },
+            extra: {
+              crossSite: crossSite || blockedGrant !== null,
+              base,
+              // Never wider than the site whose data this conversation holds.
+              lockTo: sticky?.sites.find((site) => inSite(site, to.host)) ?? to.host,
+            },
           };
         },
         {
@@ -1113,6 +1152,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       );
       const target = targetOf(b, d.turn.agentId);
       const allowCrossSite = d.prepared.extra.crossSite && d.decision.claim.approvalId !== null;
+      // The one host the requester said yes to: where a redirect stopped, or the address itself.
+      const { navigateTo } = d.prepared.args;
+      const approvedHost = typeof navigateTo === "string" ? navigateTo : to.host;
       const run = await runInSandboxd(
         core,
         deps.client,
@@ -1126,7 +1168,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
                 target,
                 contextId: d.context.id,
                 url: body.url,
-                ...(allowCrossSite ? { allowCrossSite: true } : {}),
+                ...(allowCrossSite ? { allowCrossSite: true, crossSiteHost: approvedHost } : {}),
               },
               { timeoutMs: OP_TIMEOUT_MS },
             );
@@ -1135,8 +1177,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
               .call("contextClose", { target, contextId: d.replaced.id }, { timeoutMs: OP_TIMEOUT_MS })
               .catch(() => {});
           }
-          // Member data without a session on the page (WINDOWS #292): lock it to the host it opens.
-          const lockTo = d.turn.memberData ? to.host : null;
+          // Member data without a session on the page (WINDOWS #292): lock it to that data's site, else to this host.
+          const lockTo = d.turn.memberData ? d.prepared.extra.lockTo : null;
           if (d.created) {
             await openInSandboxd(client, target, d.context, ensure, box, d.loaded, lockTo);
             return navigate();
@@ -1144,10 +1186,33 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           try {
             return await navigate();
           } catch (err) {
-            // sandboxd lost the context (its browser restarted): open it again, then navigate. A page whose session
-            // was not loaded by this call cannot be reopened with it: it reopens site-locked, signed out.
+            // sandboxd lost the context (its browser restarted): open it again with this very page's sealed session,
+            // then navigate. Reopened signed out, the next seal would have replaced the good state with an empty one
+            // (ADR-0152). One that cannot be loaded any more ends the page: the next open starts a clean one.
             if (!isNoContext(err)) throw err;
-            await openInSandboxd(client, target, d.context, ensure, box, null, lockTo);
+            const { sessionId } = d.context;
+            const again = sessionId
+              ? await core.db.withTenant(b.tenant, async (tx) =>
+                  (await memberSessionAllowed(tx, d.turn))
+                    ? loadSessionFor(tx, core, {
+                        userId: d.turn.userId,
+                        agentId: d.turn.agentId,
+                        host: to.host,
+                        sessionId,
+                      })
+                    : null,
+                )
+              : null;
+            if (sessionId && (!again || again === "expired")) throw err;
+            await openInSandboxd(
+              client,
+              target,
+              d.context,
+              ensure,
+              box,
+              again === "expired" ? null : again,
+              lockTo,
+            );
             return navigate();
           }
         },
@@ -1173,6 +1238,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         finish: async (tx, nav) => {
           const host = validHost(nav.host) ?? to.host;
           await updateHost(tx, d.context.id, host, nav.secure);
+          if (!d.created) await askedFor(tx, d.context.id, to.host);
           if (d.decision.claim.approvalId) await releaseHold(tx, d.context.id);
           return {
             response: {
@@ -1281,7 +1347,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
   scope.post("/browser/act", route(AgentChannelBrowserAct, AgentChannelBrowserActResponse), async (req) => {
     const body = req.body;
     const deps = callDeps(ACT);
-    if (body.key !== undefined && !KEY_RE.test(body.key)) {
+    if (body.key !== undefined && !BROWSER_KEY_RE.test(body.key)) {
       throw new HttpError(400, "validation_error", "key must be a key name such as Enter, Tab or a");
     }
     const b = await begin(core, deps, cellOf(req), body, ACT);
@@ -1289,14 +1355,21 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
     // The element the action names, read from a fresh snapshot (only for an available call on an open context).
     let element: { role: string; name: string } | null = null;
     let pageHost: string | null = context0?.host ?? null;
+    // Only what this action uses: a text sent with a click would reach the card unchecked.
+    const said = {
+      ...(body.action === "type" && body.text !== undefined ? { text: body.text } : {}),
+      ...(body.action === "press" && body.key !== undefined ? { key: body.key } : {}),
+      ...(body.action === "select" && body.option !== undefined ? { option: body.option } : {}),
+    };
     const actInput = (host: string | null) => ({
       host,
       action: body.action,
       elementName: element?.name ?? null,
-      key: body.key ?? null,
-      option: body.option ?? null,
+      key: said.key ?? null,
+      option: said.option ?? null,
     });
-    if (b.available && context0 && body.ref !== undefined) {
+    const pressesText = body.action === "press" && !BROWSER_MOVING_KEY_RE.test(body.key ?? "");
+    if (b.available && context0 && (body.ref !== undefined || pressesText)) {
       if (!deps.client) await refuseEarly(core, b, ACT, "service_unavailable", actInput(pageHost));
       let snap: PassedSnapshot | null = null;
       let early: ConfinedCallRefusal | null = null;
@@ -1316,7 +1389,15 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       if (early) await refuseEarly(core, b, ACT, early, actInput(pageHost));
       pageHost = validHost(snap?.host) ?? pageHost;
       const node = snap?.nodes.find((n) => n.ref === body.ref);
-      if (!node) await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
+      if (!node && body.ref !== undefined)
+        await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
+      // ADR-0152: before the decision, so that what the bot wanted to type is on no card and in no record.
+      const picks = body.action === "click" && /option/i.test(node?.role ?? "");
+      const writes = body.action === "type" || body.action === "select" || pressesText || picks;
+      if (writes && (body.ref === undefined ? snap?.keysSecret : node?.secret))
+        await refuseEarly(core, b, ACT, "secret_field", { ...actInput(pageHost), key: null, option: null });
+      if (body.action === "type" && node && !TEXT_ROLES.test(node.role) && !node.editable)
+        throw new HttpError(400, "validation_error", "That element takes no text: name the field itself");
       element = node ? { role: node.role, name: node.name } : null;
     }
     const d = await decide(core, deps, b, ACT, async (tx, turn) => {
@@ -1333,9 +1414,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         signedIn,
         ...(context?.sessionSite ? { sessionSite: context.sessionSite } : {}),
         ...(body.ref !== undefined ? { ref: body.ref, element } : {}),
-        ...(body.text !== undefined ? { value: body.text } : {}),
-        ...(body.key !== undefined ? { key: body.key } : {}),
-        ...(body.option !== undefined ? { option: body.option } : {}),
+        ...(said.text !== undefined ? { value: said.text } : {}),
+        ...(said.key !== undefined ? { key: said.key } : {}),
+        ...(said.option !== undefined ? { option: said.option } : {}),
         ...(body.direction !== undefined ? { direction: body.direction } : {}),
       };
       const crossGrant = memberData ? await crossSiteGrant(tx, turn, ACT, base) : null;
@@ -1363,11 +1444,11 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           contextId: d.context.id,
           action: body.action,
           ...(body.ref !== undefined ? { ref: body.ref } : {}),
-          ...(body.text !== undefined ? { text: body.text } : {}),
-          ...(body.key !== undefined ? { key: body.key } : {}),
-          ...(body.option !== undefined ? { option: body.option } : {}),
+          ...said,
           ...(body.direction !== undefined ? { direction: body.direction } : {}),
-          ...(allowCrossSite ? { allowCrossSite: true } : {}),
+          ...(allowCrossSite && typeof d.prepared.args.navigateTo === "string"
+            ? { allowCrossSite: true, crossSiteHost: d.prepared.args.navigateTo }
+            : {}),
         },
         { timeoutMs: OP_TIMEOUT_MS },
       );
@@ -1612,37 +1693,36 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         };
       });
       const target = targetOf(b, d.turn.agentId);
-      // R9: sandboxd keeps the page open while the card waits (best effort; the API's hold is the record).
+      // ADR-0152: the platform reads what the page asks, uses the member's saved sign-in for it, or posts the card.
       const run = await runInSandboxd(core, deps.client, target, false, async (client) => {
-        await client
-          .call(
-            "contextHold",
-            { target, contextId: d.context.id, hold: true, reason: "signin" },
-            { timeoutMs: OP_TIMEOUT_MS },
-          )
-          .catch((err: unknown) =>
-            core.log.warn(
-              { contextId: d.context.id, error: (err as Error | undefined)?.name ?? "Error" },
-              "sandboxd did not confirm the sign-in hold",
-            ),
-          );
-        return true;
+        const begun = await beginSignIn(
+          { core, client, watchClient: rootDeps.client },
+          {
+            organizationId: b.cell.organizationId,
+            turn: d.turn,
+            context: d.context,
+            reason: body.reason,
+            manual: body.manual === true,
+          },
+        );
+        if ("refused" in begun) throw new LocalRefusal(begun.refused);
+        return begun;
       });
       return conclude(core, b, d, SIGNIN, run, {
         client: deps.client,
         auditAction: null,
-        finish: async (tx) => {
-          const asked = await requestSignIn(tx, core, {
-            turn: d.turn,
-            context: d.context,
-            reason: body.reason,
-          });
-          if ("refused" in asked) throw new LocalRefusal(asked.refused);
+        finish: async (tx, begun) => {
+          const { status, host } = begun;
+          // The page has the member's account in it from now on.
+          if (status === "signed_in") {
+            const context = await freshContext(tx, d.turn);
+            await markMemberData(tx, d.turn, context?.sessionSite ?? null);
+          }
           return {
-            response: { posted: true as const, host: asked.host },
-            audit: { host: asked.host, requestId: asked.requestId },
-            stepInput: { host: asked.host },
-            host: asked.host,
+            response: { posted: status === "posted", status, host },
+            audit: { host, outcome: status, ...(begun.requestId ? { requestId: begun.requestId } : {}) },
+            stepInput: { host },
+            host,
           };
         },
       });

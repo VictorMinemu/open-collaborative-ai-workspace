@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { restoreLocalFolders } from "./daemon-launch";
 import type { OwnerProbe, VerifiedDaemon } from "./pidfile";
-import { backoffDelay, DaemonSupervisor } from "./supervisor";
+import { backoffDelay, DaemonSupervisor, type SupervisorDeps } from "./supervisor";
 
 class FakeChild extends EventEmitter {
   constructor(readonly pid: number | undefined) {
@@ -30,7 +30,7 @@ function running(owner = original): OwnerProbe {
     report: { paired: true, connected: true, sessions: [{ sessionId: "same-turn" }] },
   };
 }
-function harness(initial: OwnerProbe = { state: "absent" }) {
+function harness(initial: OwnerProbe = { state: "absent" }, more: Partial<SupervisorDeps> = {}) {
   let current = initial;
   let now = 0;
   let nextPid = 100;
@@ -69,6 +69,7 @@ function harness(initial: OwnerProbe = { state: "absent" }) {
   });
   const sup = new DaemonSupervisor(
     {
+      ...more,
       ownership: { probe, claim, retire },
       requestStop,
       holdIdle,
@@ -462,6 +463,42 @@ describe("deliberate shutdown", () => {
         await h.sup.stopForInstall({ instanceId: original.instanceId, holdId: "mine" }, () => true, true),
       ).toBe(level === "automatic");
       expect(h.requestStop).toHaveBeenCalledTimes(Number(level === "automatic"));
+      // ADR-0162: a required update also at `notify`, never at `off` or an unknown level.
+      if (level === "automatic") return;
+      expect(
+        await h.sup.stopForInstall(
+          { instanceId: original.instanceId, holdId: "mine" },
+          () => true,
+          "required",
+        ),
+      ).toBe(level === "notify");
+    },
+  );
+  it.each([
+    ["automatic", undefined, true],
+    ["notify", undefined, true],
+    ["off", undefined, false],
+    [null, undefined, false],
+    ["automatic", "off", false],
+  ] as const)(
+    "a required update on an unpaired computer follows its own level (%s, reported %s)",
+    async (own, reported, installs) => {
+      const h = harness(running(), { unpairedLevel: () => own });
+      await h.sup.start();
+      const fresh = running();
+      if (fresh.state !== "running") throw Error();
+      h.set({
+        ...fresh,
+        report: {
+          ...fresh.report,
+          ...(reported ? { runtimeUpdates: { effectiveLevel: reported } } : {}),
+          appUpdate: { state: "held", running: 0, holdId: "mine" },
+        },
+      });
+      const hold = { instanceId: original.instanceId, holdId: "mine" };
+      // An ordinary automatic install still needs the runtime's own word.
+      expect(await h.sup.stopForInstall(hold, () => true, true)).toBe(false);
+      expect(await h.sup.stopForInstall(hold, () => true, "required")).toBe(installs);
     },
   );
   it("does not retire a stopped owner when authorization changes during discovery", async () => {
@@ -473,6 +510,59 @@ describe("deliberate shutdown", () => {
     });
     expect(await h.sup.stopForInstall(null, () => valid)).toBe(false);
     expect(h.retire).not.toHaveBeenCalled();
+  });
+  it("lets an update install when the runtime fails on every start", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    expect(h.sup.waitingToRestart).toBe(true);
+    expect(h.sup.failures).toBe(1);
+    expect(await h.sup.stopForInstall(null)).toBe(true);
+    expect(h.sup.state).toBe("stopped");
+    await h.advance(60_000);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("never counts a live or starting runtime as failed, and resumes when the proof does not hold", async () => {
+    const h = harness();
+    await h.sup.start();
+    expect(h.sup.waitingToRestart).toBe(false);
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    h.children[0]!.exit(1);
+    h.set(running());
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    expect(h.retire).not.toHaveBeenCalled();
+    // Somebody else's live runtime was found: it is supervised, not replaced.
+    expect(h.sup.state).toBe("running");
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("starts again after a refused install of a failing runtime", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    expect(await h.sup.stopForInstall(null, () => false)).toBe(false);
+    expect(h.sup.waitingToRestart).toBe(true);
+    let valid = true;
+    h.probe.mockImplementationOnce(async () => {
+      valid = false;
+      return { state: "absent" };
+    });
+    expect(await h.sup.stopForInstall(null, () => valid)).toBe(false);
+    expect(h.retire).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+  it("retries at once and counts from zero, without a second process", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    await h.advance(1000);
+    h.children[1]!.exit(1);
+    expect(h.sup.failures).toBe(2);
+    await h.sup.retry();
+    expect(h.sup.failures).toBe(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    expect(h.timers.size).toBe(0);
+    await h.sup.retry();
+    expect(h.spawn).toHaveBeenCalledTimes(3);
   });
   it("never installs from a stale hold or an unknown owner", async () => {
     const h = harness(running());

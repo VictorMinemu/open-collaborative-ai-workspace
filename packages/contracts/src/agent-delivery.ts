@@ -103,7 +103,7 @@ export function reviewedPair(
     return null;
   return { last, prior };
 }
-export function needsDraftClarification(body: string, kind?: "notice" | "request") {
+export function needsDraftClarification(body: string, kind?: "notice" | "question" | "request") {
   const s = normalized(body);
   const stop =
     /\b(?:no (?:le )?(?:avises|mandes|envies|hagas|publiques|pidas|digas|encargues|notifiques)|(?:do not|don't|don’t) (?:send|ask|tell|notify|publish)|solo (?:un )?borrador|sin enviar|draft only|just draft)\b/.test(
@@ -130,7 +130,7 @@ export function needsDraftClarification(body: string, kind?: "notice" | "request
   );
 }
 export const draftLabel =
-  /^(?:Propuesta|Proposal|(?:Aviso para|Petición para|Notice for|Request for) [^:\n]+):/iu;
+  /^(?:Propuesta|Proposal|(?:Aviso para|Pregunta para|Petición para|Notice for|Question for|Request for) [^:\n]+):/iu;
 export function reviewAgentDraft(
   messages: readonly AgentDraftTurn[],
   user: string,
@@ -143,13 +143,18 @@ export function reviewAgentDraft(
   const { last, prior } = pair;
   const lines = last.body.trim().split(/\r?\n/);
   if (lines.filter((l) => draftLabel.test(l.trim())).length !== 1) return null;
-  const match = /^(Aviso para|Petición para|Notice for|Request for) ([^:]{1,120}): (.{1,800})$/iu.exec(
-    lines.at(-1) ?? "",
-  );
+  const match =
+    /^(Aviso para|Pregunta para|Petición para|Notice for|Question for|Request for) ([^:]{1,120}): (.{1,800})$/iu.exec(
+      lines.at(-1) ?? "",
+    );
   if (!match || /[\p{Cc}\p{Cf}]/u.test(match[0]) || hasChatSecret(match[0])) return null;
   const recipient = match[2]!.trim(),
     subject = match[3]!.trim();
   if (!recipient || !subject || /\[[^\]]+\]/u.test(match[0])) return null;
-  const kind = /^(?:aviso|notice)/iu.test(match[1]!) ? ("notice" as const) : ("request" as const);
+  const kind = /^(?:aviso|notice)/iu.test(match[1]!)
+    ? ("notice" as const)
+    : /^(?:pregunta|question)/iu.test(match[1]!)
+      ? ("question" as const)
+      : ("request" as const);
   return { id: last.id, recipient, subject, kind, clarify: needsDraftClarification(prior.body, kind) };
 }

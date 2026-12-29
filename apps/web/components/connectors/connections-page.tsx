@@ -3,7 +3,8 @@
 import { type ConnectLanguage, connectLanguage, type PersonalWhatsAppStatus } from "@ocw/contracts";
 import { ChevronRight, Link2, MessageCircle } from "lucide-react";
 import Link from "next/link";
-import { Suspense, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { pickAgent, readLastAgent, whatsappEntryVisible, whatsappPath } from "@/components/agent/model";
 import { StatusPill } from "@/components/chat/agent-card";
 import { usePersonalStatus } from "@/components/messaging/personal/api";
@@ -12,19 +13,24 @@ import { PERSONAL_WA_COPY } from "@/components/messaging/personal-copy";
 import { ModuleOff, ModuleSkeleton, useModule } from "@/components/shell/module-gate";
 import { PageHeader } from "@/components/shell/page-header";
 import { buttonVariants } from "@/components/ui/button";
+import { ADVANCED_SETTINGS_HREF } from "@/lib/advanced-queries";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { useConnectors, useShares } from "@/lib/connector-queries";
 import { cn } from "@/lib/utils";
-import { AdvancedConnectionsSettings } from "./advanced-connections-settings";
 import { ConnectionsSettings } from "./connections-settings";
 
 /**
  * Settings › Connections with the Bots module (ADR-0024). Connecting is part of Bots (`connector.connect`), but
  * withdrawing never is (WINDOWS #196): with Bots off the page still opens while the member has a connection or an
  * allowed conversation, in the withdrawal view (Disconnect and Revoke only); with nothing left it is the module's off
- * state, like every other Bots page.
+ * state, like every other Bots page. The company-wide advanced connections setup lives in Settings › MCP servers
+ * (admins only); old `#advanced` links to this page are forwarded there.
  */
 export function ConnectionsPage() {
+  const router = useRouter();
+  useEffect(() => {
+    if (location.hash === "#advanced") router.replace(ADVANCED_SETTINGS_HREF);
+  }, [router]);
   const status = useModule("bots");
   const off = status === "off";
   const connectors = useConnectors(off);
@@ -49,7 +55,6 @@ export function ConnectionsPage() {
         <Suspense fallback={null}>
           <WhatsAppConnections />
           <ConnectionsSettings />
-          {!off ? <AdvancedConnectionsSettings /> : null}
         </Suspense>
       </div>
     </>

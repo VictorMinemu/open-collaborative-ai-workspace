@@ -9,7 +9,16 @@ import { contextBridge, ipcRenderer } from "electron";
 import { Channels } from "../shared/channels";
 import { SessionEditorInput } from "../shared/ipc";
 
-type Listener = (status: unknown) => void;
+type Listener = (value: unknown) => void;
+
+function subscribe(channel: string, callback: Listener): () => void {
+  if (typeof callback !== "function") throw new TypeError("A listener must be a function");
+  const listener = (_event: Electron.IpcRendererEvent, value: unknown) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
 
 function editorBridge() {
   if (
@@ -98,8 +107,48 @@ function editorBridge() {
   };
 }
 
+/**
+ * The main window draws its own title bar (window-chrome.ts). Every platform shows the app update in it (ADR-0162):
+ * a finished view to draw, and one action of a closed list to send back. Windows and Linux also get the OCW menu and
+ * the native buttons' colours.
+ */
+function titleBarBridge() {
+  const menu = process.platform === "win32" || process.platform === "linux";
+  if (
+    process.isMainFrame !== true ||
+    (!menu && process.platform !== "darwin") ||
+    !process.argv.includes("--ocw-main-window") ||
+    process.argv.includes("--ocw-detached-window")
+  )
+    return {};
+  return {
+    appUpdate: (): Promise<unknown> => ipcRenderer.invoke(Channels.appUpdate),
+    appUpdateAction: (action: unknown): Promise<void> =>
+      typeof action === "string"
+        ? ipcRenderer.invoke(Channels.appUpdateAction, action)
+        : Promise.reject(new TypeError("appUpdateAction expects an action")),
+    /** Subscribe to the title bar's app update; returns an unsubscribe function. */
+    onAppUpdate: (callback: Listener) => subscribe(Channels.appUpdateChanged, callback),
+    ...(menu
+      ? {
+          showAppMenu: (at: unknown): Promise<void> => {
+            const { x, y } = (at ?? {}) as { x?: unknown; y?: unknown };
+            return typeof x === "number" && typeof y === "number"
+              ? ipcRenderer.invoke(Channels.showAppMenu, { x: Math.round(x), y: Math.round(y) })
+              : Promise.reject(new TypeError("showAppMenu expects { x, y }"));
+          },
+          setTitleBarTheme: (theme: unknown): Promise<void> =>
+            theme === "light" || theme === "dark"
+              ? ipcRenderer.invoke(Channels.setTitleBarTheme, theme)
+              : Promise.resolve(),
+        }
+      : {}),
+  };
+}
+
 const api = Object.freeze({
   ...editorBridge(),
+  ...titleBarBridge(),
   ...folderBridge(process.isMainFrame === true, process.argv, (channel, ...args) =>
     ipcRenderer.invoke(channel, ...args),
   ),
@@ -151,14 +200,7 @@ const api = Object.freeze({
       ? ipcRenderer.invoke(Channels.openFileWindow, args)
       : Promise.reject(new TypeError("openFileWindow expects a file locator")),
   /** Subscribe to status changes; returns an unsubscribe function. */
-  onStatus: (callback: Listener): (() => void) => {
-    if (typeof callback !== "function") throw new TypeError("onStatus expects a function");
-    const listener = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status);
-    ipcRenderer.on(Channels.statusChanged, listener);
-    return () => {
-      ipcRenderer.removeListener(Channels.statusChanged, listener);
-    };
-  },
+  onStatus: (callback: Listener): (() => void) => subscribe(Channels.statusChanged, callback),
 });
 
 if (process.isMainFrame === true) contextBridge.exposeInMainWorld("ocwDesktop", api);

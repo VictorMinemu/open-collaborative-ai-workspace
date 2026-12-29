@@ -43,6 +43,7 @@ it("admits the complete actions inbox without expanding arbitrary kind filters",
     "work_connector.call",
     "work_zone.change",
     "whatsapp.send",
+    "settings.change",
   ];
   expect(query(actions.join(",")).data?.kinds).toEqual(actions);
   for (const invalid of [

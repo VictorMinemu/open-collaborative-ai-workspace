@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { nextPendingHref } from "@/components/approvals/approval-review";
 import type * as ButtonModule from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { agentKeys } from "@/lib/agent-queries";
 import type * as ApiModule from "@/lib/api";
 import { ApiRequestError, api } from "@/lib/api";
 import { approvalKeys, useDecideApproval } from "@/lib/approval-queries";
@@ -344,7 +345,7 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
       const out = render({ data: { items: [row], total: 1, byConversation: {} } });
       expect(out).toContain("Turn on advanced connections");
       expect(out).toContain("2 people waiting");
-      expect(out).toContain(pointer?.route ?? "/settings/connections#advanced");
+      expect(out).toContain(pointer?.route ?? "/settings/mcp-servers#advanced");
       expect(out).not.toMatch(/Hidden|Go to message|>Approve<|>Deny</);
     }
   });
@@ -533,6 +534,21 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     }
   });
 
+  it("an HR item goes to the page that decides it, in the server's words, and is never decided here", () => {
+    const headline = {
+      title: "Payments to confirm · December 2026",
+      context: "Check who gets paid and how much.",
+      requester: "HR",
+      tags: [],
+      open: { label: "Open the month", target: "/hr/month?period=2026-12" },
+    };
+    const one = itemOf(render({ data: list([item(1, "open", { kind: "hr.month_confirm", headline })]) }), 1);
+    expect(tagOf(one, "approval-item-open")).toContain('href="/hr/month?period=2026-12"');
+    expect(one).toContain("Open the month");
+    expect(one).not.toContain("Review request");
+    expect(one).not.toContain("approval-item-approve");
+  });
+
   it("an inline kind the client doesn't know stays Open (never upgraded)", () => {
     const out = render({ data: list([item(1, "inline", { kind: "custom.thing" })]) });
     expect(tagOf(out, "approval-item-open")).toContain(`href="/approvals/${id(1)}"`);
@@ -591,6 +607,36 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
     const two = itemOf(out, 2);
     expect(two).not.toContain("approval-item-go");
     expect(two).not.toContain("approval-item-where");
+  });
+
+  it("a request in a chat with your agent can be put away with its chat; never from the first chat or a channel (ADR-0156)", () => {
+    const where = { kind: "agent_chat", name: "Supplier contract" } as const;
+    const inChat = toolCall(1, pointerOf(1, where));
+    const seed = (dmId: string | null) => (qc: QueryClient) =>
+      qc.setQueryData(agentKeys.personal, {
+        bots: [
+          {
+            id: AGENT,
+            name: "Nova",
+            avatarUrl: null,
+            color: "emerald",
+            status: "ready",
+            dmId,
+            unreadChats: 0,
+          },
+        ],
+        max: 3,
+        canCreate: true,
+      });
+    const out = render({ data: list([inChat]) }, seed(null));
+    expect(out).toContain('data-testid="approval-item-archive"');
+    expect(out).toContain("Archive chat");
+    // Every decision stays where it was.
+    expect(out).toContain('data-testid="approval-item-deny"');
+    const chatId = inChat.pointer?.conversationId ?? "";
+    expect(render({ data: list([inChat]) }, seed(chatId))).not.toContain("approval-item-archive");
+    const channel = toolCall(1, pointerOf(1, { kind: "channel", name: "ops" }));
+    expect(render({ data: list([channel]) }, seed(null))).not.toContain("approval-item-archive");
   });
 
   it("D-36: an item in a conversation the viewer can't read stays decidable and reveals nothing about it", () => {

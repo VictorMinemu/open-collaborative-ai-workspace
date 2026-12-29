@@ -42,6 +42,12 @@ export interface RealtimeClientOptions {
   /** Injected constructor (browser global by default; pass `ws` in Node). */
   WebSocket?: WebSocketCtor;
   pingIntervalMs?: number;
+  /** No frame at all this long after a ping: the connection is dead, whatever the socket says. Default 10 s. */
+  pongTimeoutMs?: number;
+  /** A socket or a token that is not there after this long is given up and tried again. Default 15 s. */
+  connectTimeoutMs?: number;
+  /** A `sub` the server neither answered nor refused after this long is sent again. Default 15 s. */
+  subscribeTimeoutMs?: number;
   backoffBaseMs?: number;
   backoffMaxMs?: number;
   /** Called for `err` frames (e.g. forbidden topic). */
@@ -52,6 +58,12 @@ export interface RealtimeClientOptions {
    * means signed out and stops the client; any other rejection counts as a failed attempt (backoff).
    */
   getToken?: (opts: { force: boolean }) => Promise<string>;
+  /**
+   * For a client without `getToken` (the installed app, whose main process holds the proof): asked when the server
+   * closes the socket as unauthorized. Only `false` stops the client; true or a rejection means the session was not
+   * refused, so it reconnects with backoff. Without it such a close stops the client.
+   */
+  verifySession?: () => Promise<boolean>;
 }
 
 type ResyncListener = (resume: (lastSeq: number) => void) => void;
@@ -76,9 +88,17 @@ interface TopicState {
   awaitingCursor: symbol | false;
   /** Listeners that show this conversation (RT-04): while > 0 the `sub` carries `presence: true`. */
   presence: number;
+  /** Sends the `sub` again: after a transient refusal, or when nobody answered the last one. */
+  retry: ReturnType<typeof setTimeout> | null;
+  /** Transient refusals in a row, for the backoff; reset by `subscribed`. */
+  refusals: number;
 }
 
 const OPEN = 1;
+/** Refusals of a topic that say nothing about access: asked again on the same socket. */
+const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set(["subscribe_failed"]);
+/** A probe after waking up waits less than an ordinary ping: somebody is looking at the screen. */
+const WAKE_PONG_MS = 4_000;
 
 /**
  * One socket, many topics. Durable frames are de-duplicated by (topic, seq) and delivered in order; a gap
@@ -89,13 +109,19 @@ export class RealtimeClient {
   readonly status: StoreApi<ConnectionState>;
   /** Who is here now per subscribed `conv`/`ws` topic (RT-04): topic → conn → member. */
   readonly presence: StoreApi<PresenceSnapshot>;
-  private readonly opts: Required<Omit<RealtimeClientOptions, "onError" | "WebSocket" | "getToken">> &
-    Pick<RealtimeClientOptions, "onError" | "getToken">;
+  private readonly opts: Required<
+    Omit<RealtimeClientOptions, "onError" | "WebSocket" | "getToken" | "verifySession">
+  > &
+    Pick<RealtimeClientOptions, "onError" | "getToken" | "verifySession">;
   private readonly Ctor: WebSocketCtor;
   private ws: WebSocketLike | null = null;
   private topics = new Map<string, TopicState>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  /** Runs from a ping until any frame arrives. */
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Runs while a token or a socket is on its way. */
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = true;
   /** Bumped on every open() and close(): a token that resolves for an older attempt is ignored. */
   private generation = 0;
@@ -108,6 +134,8 @@ export class RealtimeClient {
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   /** The socket was dropped because the browser reported no network (`setNetwork(false)`); undone by `setNetwork(true)`. */
   private offline = false;
+  /** The client stopped because it was told the session is over; `wake()` asks once more. */
+  private refused = false;
 
   constructor(options: RealtimeClientOptions) {
     const Ctor = options.WebSocket ?? (globalThis as { WebSocket?: WebSocketCtor }).WebSocket;
@@ -116,10 +144,14 @@ export class RealtimeClient {
     this.opts = {
       url: options.url,
       pingIntervalMs: options.pingIntervalMs ?? 25_000,
+      pongTimeoutMs: options.pongTimeoutMs ?? 10_000,
+      connectTimeoutMs: options.connectTimeoutMs ?? 15_000,
+      subscribeTimeoutMs: options.subscribeTimeoutMs ?? 15_000,
       backoffBaseMs: options.backoffBaseMs ?? 1000,
       backoffMaxMs: options.backoffMaxMs ?? 30_000,
       onError: options.onError,
       getToken: options.getToken,
+      verifySession: options.verifySession,
     };
     this.status = createStore<ConnectionState>(() => ({ status: "idle", attempt: 0, lastError: null }));
     this.presence = createStore<PresenceSnapshot>(() => ({ topics: {} }));
@@ -134,6 +166,7 @@ export class RealtimeClient {
   close(): void {
     this.stopped = true;
     this.offline = false;
+    this.refused = false;
     this.generation++;
     this.clearTimers();
     if (this.presenceTimer) clearTimeout(this.presenceTimer);
@@ -141,10 +174,7 @@ export class RealtimeClient {
     const ws = this.ws;
     this.ws = null;
     ws?.close(1000, "client closed");
-    for (const t of this.topics.values()) {
-      t.subscribed = false;
-      t.awaitingCursor = false;
-    }
+    this.suspendTopics();
     this.clearPresence();
     this.status.setState({ status: "closed" });
   }
@@ -168,11 +198,7 @@ export class RealtimeClient {
         ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
         ws.close(1000, "offline");
       }
-      for (const t of this.topics.values()) {
-        t.subscribed = false;
-        t.replaying = false;
-        t.awaitingCursor = false;
-      }
+      this.suspendTopics();
       this.clearPresence();
       this.status.setState({ status: "closed" });
       return;
@@ -188,6 +214,29 @@ export class RealtimeClient {
       this.reconnectTimer = null;
       this.open();
     }
+  }
+
+  /**
+   * The person is back (the tab is visible, the window focused, the computer awake). A waiting reconnect runs now. An
+   * open socket is asked for a sign of life with a short deadline, because after a sleep it can look open for minutes.
+   * A client that stopped because its session was refused asks once more. A client the app closed stays closed.
+   */
+  wake(): void {
+    if (this.offline) return;
+    if (this.stopped) {
+      if (!this.refused) return;
+      this.refused = false;
+      this.stopped = false;
+      this.open();
+      return;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.open();
+      return;
+    }
+    if (this.ws?.readyState === OPEN) this.probe(Math.min(WAKE_PONG_MS, this.opts.pongTimeoutMs));
   }
 
   lastSeq(topic: string): number {
@@ -230,6 +279,8 @@ export class RealtimeClient {
         replaying: false,
         awaitingCursor: false,
         presence: 0,
+        retry: null,
+        refusals: 0,
       };
       this.topics.set(topic, state);
     } else if (opts.afterSeq !== undefined && opts.afterSeq > state.lastSeq) {
@@ -263,6 +314,7 @@ export class RealtimeClient {
       const leftPresence = opts.presence === true && --s.presence === 0;
       if (s.listeners.size === 0) {
         this.topics.delete(topic);
+        this.clearRetry(s);
         this.send({ op: "unsub", topic });
         this.dropPresence(topic);
       } else if (leftPresence) {
@@ -323,17 +375,24 @@ export class RealtimeClient {
       this.construct();
       return;
     }
+    // A token request that hangs (a proxy holding it during a restart) must not hold the connection with it.
+    this.startConnectTimer(() => {
+      this.generation++;
+      this.status.setState({ lastError: "token timeout" });
+      this.scheduleReconnect();
+    });
     getToken({ force }).then(
       (token) => {
         if (this.stopped || generation !== this.generation) return;
+        this.clearConnectTimer();
         this.construct([WS_PROTOCOL, `${WS_AUTH_PROTOCOL_PREFIX}${token}`]);
       },
       (err: unknown) => {
         if (this.stopped || generation !== this.generation) return;
+        this.clearConnectTimer();
         if ((err as { status?: unknown } | null)?.status === 401) {
           // Signed out: there is no session to fetch a token for.
-          this.stopped = true;
-          this.status.setState({ status: "closed", lastError: "unauthorized" });
+          this.refuse("unauthorized");
           return;
         }
         this.status.setState({ lastError: "token unavailable" });
@@ -352,17 +411,24 @@ export class RealtimeClient {
       return;
     }
     this.ws = ws;
+    this.startConnectTimer(() => this.drop("connect timeout"));
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      this.clearConnectTimer();
       this.status.setState({ status: "open", attempt: 0, lastError: null });
       // A new server connection starts online: report away first, so every join below is stored as away.
       this.sentPresence = "online";
       if (this.desiredPresence === "away") this.flushPresence();
       for (const topic of this.topics.keys()) this.sendSub(topic);
-      this.pingTimer = setInterval(() => this.send({ op: "ping" }), this.opts.pingIntervalMs);
+      if (this.pingTimer) clearInterval(this.pingTimer);
+      this.pingTimer = setInterval(() => this.probe(this.opts.pongTimeoutMs), this.opts.pingIntervalMs);
     };
     ws.onmessage = (ev) => {
-      if (this.ws === ws) this.onMessage(ev.data);
+      if (this.ws !== ws) return;
+      // Any frame proves the connection, not only a pong: a busy stream may put many frames before it.
+      if (this.pongTimer) clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+      this.onMessage(ev.data);
     };
     ws.onerror = () => {
       if (this.ws !== ws) return;
@@ -372,11 +438,7 @@ export class RealtimeClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.clearTimers();
-      for (const t of this.topics.values()) {
-        t.subscribed = false;
-        t.replaying = false;
-        t.awaitingCursor = false;
-      }
+      this.suspendTopics();
       // Nobody is "here" for us while we are disconnected; the next `subscribed` brings a fresh snapshot.
       this.clearPresence();
       if (this.stopped) return;
@@ -389,12 +451,94 @@ export class RealtimeClient {
         return;
       }
       if (ev.code === 4401 || ev.code === 1008) {
-        this.stopped = true;
-        this.status.setState({ status: "closed", lastError: ev.reason ?? "unauthorized" });
+        const verify = this.opts.verifySession;
+        if (!verify) {
+          this.refuse(ev.reason ?? "unauthorized");
+          return;
+        }
+        // The installed app says 4401 for more than an ended session. Ask before giving up for good.
+        const generation = ++this.generation;
+        this.status.setState({ status: "reconnecting", lastError: ev.reason ?? "unauthorized" });
+        const again = (signedIn: boolean) => {
+          if (this.stopped || generation !== this.generation) return;
+          this.clearConnectTimer();
+          if (signedIn) this.scheduleReconnect();
+          else this.refuse("unauthorized");
+        };
+        this.startConnectTimer(() => again(true));
+        verify().then(again, () => again(true));
         return;
       }
       this.scheduleReconnect();
     };
+  }
+
+  /** The session is over (or the server says so): stop until the app signs in again or the person comes back. */
+  private refuse(reason: string): void {
+    this.stopped = true;
+    this.refused = true;
+    this.status.setState({ status: "closed", lastError: reason });
+  }
+
+  /** Gives up on the current socket without waiting for its close event, which a dead network never sends. */
+  private drop(reason: string): void {
+    const ws = this.ws;
+    if (!ws) return;
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    this.ws = null;
+    ws.close(1000, reason);
+    this.clearTimers();
+    this.suspendTopics();
+    this.clearPresence();
+    this.status.setState({ lastError: reason });
+    if (!this.stopped) this.scheduleReconnect();
+  }
+
+  /** Ping, and drop the socket unless something arrives within `deadline`. An earlier, closer deadline stands. */
+  private probe(deadline: number): void {
+    if (!this.send({ op: "ping" })) return;
+    if (this.pongTimer) return;
+    this.pongTimer = setTimeout(() => {
+      this.pongTimer = null;
+      this.drop("no answer");
+    }, deadline);
+  }
+
+  private startConnectTimer(onTimeout: () => void): void {
+    this.clearConnectTimer();
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (!this.stopped) onTimeout();
+    }, this.opts.connectTimeoutMs);
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+  }
+
+  /** No socket: every topic keeps its cursor and is subscribed again on the next one. */
+  private suspendTopics(): void {
+    for (const t of this.topics.values()) {
+      t.subscribed = false;
+      t.replaying = false;
+      t.awaitingCursor = false;
+      t.refusals = 0;
+      this.clearRetry(t);
+    }
+  }
+
+  private clearRetry(s: TopicState): void {
+    if (s.retry) clearTimeout(s.retry);
+    s.retry = null;
+  }
+
+  private retrySub(topic: string, s: TopicState, delay: number): void {
+    this.clearRetry(s);
+    s.retry = setTimeout(() => {
+      s.retry = null;
+      if (this.topics.get(topic) === s && s.pendingSub) this.sendSub(topic);
+    }, delay);
   }
 
   private scheduleReconnect(): void {
@@ -410,8 +554,11 @@ export class RealtimeClient {
   private clearTimers(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
+    if (this.pongTimer) clearTimeout(this.pongTimer);
+    this.clearConnectTimer();
     this.reconnectTimer = null;
     this.pingTimer = null;
+    this.pongTimer = null;
   }
 
   /** Sends the desired state when the current socket was told something else (no-op while disconnected). */
@@ -450,6 +597,7 @@ export class RealtimeClient {
     if (this.send(frame)) {
       s.subscribed = true;
       s.pendingSub = true;
+      this.retrySub(topic, s, this.opts.subscribeTimeoutMs);
     }
   }
 
@@ -457,8 +605,24 @@ export class RealtimeClient {
     const s = this.topics.get(frame.topic);
     if (!s) return;
     this.topics.delete(frame.topic);
+    this.clearRetry(s);
     this.dropPresence(frame.topic);
     for (const cb of s.onRevoked) cb(frame);
+  }
+
+  /**
+   * The server answered a `sub` with an error, so it holds no subscription for us. A transient one is asked again on
+   * this socket, with backoff; a denial waits for the next connection.
+   */
+  private refusedSub(topic: string, s: TopicState, transient: boolean): void {
+    s.replaying = false;
+    if (!transient) {
+      this.clearRetry(s);
+      return;
+    }
+    s.pendingSub = true;
+    const delay = 1_000 + backoffDelay(s.refusals++, this.opts.backoffBaseMs, this.opts.backoffMaxMs);
+    this.retrySub(topic, s, delay);
   }
 
   private send(frame: ClientFrame): boolean {
@@ -510,6 +674,8 @@ export class RealtimeClient {
           s.pendingSub = false;
           s.subscribed = true;
           s.replaying = false;
+          s.refusals = 0;
+          this.clearRetry(s);
           // Buffered live events can postdate the HTTP read. Replay from that read,
           // never from a later server head which would skip the buffered interval.
           if (s.awaitingCursor && parsed.topic.startsWith("ws:") && s.onResync.size) return;
@@ -536,6 +702,7 @@ export class RealtimeClient {
       case "err":
         if (parsed.topic) {
           const s = this.topics.get(parsed.topic);
+          if (s?.pendingSub) this.refusedSub(parsed.topic, s, TRANSIENT_REFUSALS.has(parsed.code));
           if (parsed.code === "forbidden" && parsed.topic.startsWith("ws:") && s?.pendingSub)
             this.revoke({ op: "revoked", topic: parsed.topic, reason: "forbidden" });
           else for (const cb of s?.onInterrupted ?? []) cb();

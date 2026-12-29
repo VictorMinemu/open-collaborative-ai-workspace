@@ -63,6 +63,7 @@ import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useCardRootEditor } from "@/lib/board-manage-queries";
 import { applyBoardFrame, boardAfterSeq, findCard, resyncBoard, useBoard } from "@/lib/board-queries";
 import { channelAccessDenied, checkChannelAccess } from "@/lib/channel-access-check";
+import { holdUnanswered, useChatPending, waitsBehind } from "@/lib/chat-outbox";
 import {
   applyMessage,
   applyMessageDeleted,
@@ -224,7 +225,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
   const directory = useOrgDirectory();
   const { typers, touch, clear, stopTurn } = useTypers();
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const [pending, setPending] = useChatPending(channelId);
   const launch = useChatLaunch(
     channel?.isMember && !channel.archivedAt && !isBoard && channel.id === channelId
       ? { kind: "channel", conversationId: channel.id }
@@ -239,9 +240,6 @@ export function ChannelView({ channelId }: { channelId: string }) {
   const join = useChannelAction("join");
   const leave = useChannelAction("leave");
   const archive = useChannelAction("archive");
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per channel
-  useEffect(() => setPending([]), [channelId]);
 
   // ---------------------------------------------------------------- permalink window (CHAT-14)
   const win = usePermalinkWindow({
@@ -494,6 +492,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
   );
   const deliver = useCallback(
     async (p: PendingMessage) => {
+      if (waitsBehind(channelId, p)) return;
       try {
         const msg = await postMessage(channelId, {
           body: p.body,
@@ -511,6 +510,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
           markRead(qc, channelId, msg.seq);
         }
       } catch (err) {
+        if (holdUnanswered(channelId, p, err)) return;
         if (
           p.restoreQuote &&
           isApiError(err) &&
@@ -529,7 +529,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
         toast.error(errorMessage(err));
       }
     },
-    [channelId, qc],
+    [channelId, qc, setPending],
   );
 
   const send = useCallback(
@@ -559,7 +559,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
       setPending((prev) => [...prev, p]);
       void deliver(p);
     },
-    [deliver, scroll, detached, jumpToLatest],
+    [deliver, scroll, detached, jumpToLatest, setPending],
   );
 
   const retry = useCallback(
@@ -570,7 +570,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
       );
       void deliver({ ...p, failed: false });
     },
-    [deliver],
+    [deliver, setPending],
   );
 
   // ---------------------------------------------------------------- threads (URL state)

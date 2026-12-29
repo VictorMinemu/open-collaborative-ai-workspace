@@ -297,13 +297,16 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     const plain = (await send(s.sam, chatId, `plain question ${randomUUID().slice(0, 6)}`)).ev!;
     expect(plain.turn.invokedSkill).toBeUndefined();
     // A skill invocation never inherits interactive-only tools, even with an unrestricted manifest.
-    const interactive = new Set<string>(["ocw_mission_propose", ...PERSONAL_WORK_TOOL_NAMES]);
+    const interactive = new Set<string>(["ocw_mission_propose", "ocw_teammate", ...PERSONAL_WORK_TOOL_NAMES]);
     for (const tool of interactive) expect(plain.turn.tools).toContain(tool);
     const offered = (plain.turn.tools as string[]).filter((tool) => !interactive.has(tool));
 
     // ocw_memory_read (only if offered) plus every reserved platform tool; every other tool is gone.
     const narrow = (await send(s.sam, chatId, "/narrow-memory summarise")).ev!;
-    const expected = offered.filter((t) => t === "ocw_memory_read" || PLATFORM_RESERVE_TOOLS.has(t));
+    // Starting research needs both web tools, which this skill does not name: it goes with them.
+    expect(offered).toEqual(expect.arrayContaining(["ocw_web_search", "ocw_web_read", "ocw_research_start"]));
+    const reserve = (t: string) => t !== "ocw_research_start" && PLATFORM_RESERVE_TOOLS.has(t);
+    const expected = offered.filter((t) => t === "ocw_memory_read" || reserve(t));
     expect(narrow.turn.tools).toEqual(expected);
     expect(Object.keys(narrow.turn.toolFlags).sort()).toEqual([...expected].sort());
     expect(offered.length).toBeGreaterThan(expected.length);
@@ -324,7 +327,7 @@ describe("tracer: / and /name in bot conversations (D-21, D-25, D-31, D-55)", ()
     expect(offered).not.toContain("ocw_board_card");
     const board = (await send(s.sam, chatId, "/board-only move it")).ev!;
     expect(board.turn.tools).not.toContain("ocw_board_card");
-    expect(board.turn.tools).toEqual(offered.filter((t) => PLATFORM_RESERVE_TOOLS.has(t)));
+    expect(board.turn.tools).toEqual(offered.filter(reserve));
   });
 
   it("the same command in a channel where Mia reads answers state refused and the turn runs without it", async () => {

@@ -12,6 +12,7 @@ import { createContext, Fragment, type ReactNode, useContext, useState } from "r
 import { AgentCardView } from "@/components/chat/agent-card";
 import { MessageAttachments } from "@/components/chat/attachments/attachment-grid";
 import { Lightbox } from "@/components/chat/attachments/lightbox";
+import { ChatName } from "@/components/chat/chat-name";
 import { BotBadge, PrincipalAvatar } from "@/components/chat/principal-avatar";
 import { Markdown } from "@/components/markdown/markdown";
 import { ReviewedFiles } from "@/components/sharing/reviewed-files";
@@ -101,12 +102,14 @@ export function AiMessage({
     <div
       data-testid="ai-message"
       data-role="assistant"
+      data-chat-row="ai"
       data-status={message.status}
       data-message-id={message.id}
       aria-busy={streaming}
       className="group/answer grid min-w-0 gap-1.5"
     >
-      <div data-testid="ai-message-text" className={text ? "min-w-0" : "hidden"}>
+      {text ? <ChatName>AI</ChatName> : null}
+      <div data-testid="ai-message-text" data-chat-body="said" className={text ? "min-w-0" : "hidden"}>
         {text ? (
           <Markdown text={text} variant="document" streaming={streaming} className="text-[15px] leading-7" />
         ) : null}
@@ -172,13 +175,22 @@ function NoticeRow({ message, text }: { message: Message; text: string }) {
   );
 }
 
-/** An agent persona's message (06-10, 06-11): avatar, name and Bot badge, the text through the shared renderer. */
+/**
+ * An agent persona's message (06-10, 06-11): avatar, name and Bot badge, the text through the shared renderer, then the
+ * files it attached (ADR-0141: `ocw_file_send`, `ocw_sandbox_share`), several per message. A file opens the shared
+ * viewer from its card (⋯ menu and Download beside it), an image the lightbox. The viewer's Ask posts nowhere here: an
+ * AI chat's prompts go through its own composer.
+ */
 function PersonaTurn({ message, text }: { message: Message; text: string }) {
   const name = message.author?.displayName ?? "Agent";
+  const [lightbox, setLightbox] = useState<number | null>(null);
+  const files = message.deletedAt ? [] : (message.attachments ?? []);
+  const images = files.filter((a) => a.isImage && a.previewUrl);
   return (
     <div
       data-testid="ai-message"
       data-role="persona"
+      data-chat-row="persona"
       data-status={message.status}
       data-message-id={message.id}
       data-author-id={message.authorId ?? undefined}
@@ -193,7 +205,7 @@ function PersonaTurn({ message, text }: { message: Message; text: string }) {
           className="size-8 text-[12px]"
         />
       </span>
-      <div className="grid min-w-0 gap-1">
+      <div data-chat-body={message.card ? "plain" : "said"} className="grid min-w-0 gap-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span data-testid="ai-message-author" className="truncate font-semibold text-[13.5px]">
             {name}
@@ -214,7 +226,17 @@ function PersonaTurn({ message, text }: { message: Message; text: string }) {
         ) : text ? (
           <Markdown text={text} variant="chat" className="min-w-0 break-words" />
         ) : null}
+        {files.length > 0 ? (
+          <MessageAttachments
+            attachments={files}
+            onOpenImage={setLightbox}
+            viewer={{ conversationId: message.conversationId, canPost: false }}
+          />
+        ) : null}
       </div>
+      {lightbox !== null ? (
+        <Lightbox images={images} index={lightbox} onClose={() => setLightbox(null)} />
+      ) : null}
     </div>
   );
 }
@@ -293,6 +315,8 @@ function UserTurn({ message, text }: { message: Message; text: string }) {
     <div
       data-testid="ai-message"
       data-role="user"
+      data-chat-row="turn"
+      data-chat-own={mine || undefined}
       data-status={message.status}
       data-message-id={message.id}
       data-author-id={message.authorId ?? undefined}
@@ -320,9 +344,11 @@ function UserTurn({ message, text }: { message: Message; text: string }) {
             {name}
           </span>
         </div>
-      ) : null}
+      ) : (
+        <ChatName>You</ChatName>
+      )}
       {files.length > 0 ? (
-        <div className={cn("flex w-full", mine ? "justify-end" : "justify-start")}>
+        <div data-chat-files="" className={cn("flex w-full", mine ? "justify-end" : "justify-start")}>
           {/* Shrinks to the column on phones so a wide preview never overflows the turn. */}
           <div className={cn("min-w-0 max-w-full [&>div]:mt-0", mine && "[&>div]:items-end")}>
             <MessageAttachments attachments={files} onOpenImage={setLightbox} />
@@ -330,7 +356,10 @@ function UserTurn({ message, text }: { message: Message; text: string }) {
         </div>
       ) : null}
       {text ? (
-        <div className="max-w-full whitespace-pre-wrap break-words rounded-[20px] bg-muted px-4 py-2.5 text-[15px] leading-6">
+        <div
+          data-chat-body="said"
+          className="max-w-full whitespace-pre-wrap break-words rounded-[20px] bg-muted px-4 py-2.5 text-[15px] leading-6"
+        >
           {text}
         </div>
       ) : null}

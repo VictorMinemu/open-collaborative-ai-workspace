@@ -50,7 +50,7 @@ export async function noticeDestination(request: Request, seen: Notice) {
     case "account_pool":
       return "/settings/account-pool";
     case "advanced_connections":
-      return "/settings/connections#advanced";
+      return "/settings/mcp-servers#advanced";
     case "connector":
       return "/settings/connections?connector=" + ref.serverId;
     case "connector_proposal":
@@ -61,6 +61,8 @@ export async function noticeDestination(request: Request, seen: Notice) {
       return "/skills/" + ref.skillId + (current.kind === "skill.review_decided" ? "?tab=versions" : "");
     case "skill_review":
       return "/agent/approvals?review=" + ref.reviewId;
+    case "device_requests":
+      return "/settings/devices";
     case "scheduled":
       return `/agent/${ref.agentId}/scheduled`;
     case "follow_up":

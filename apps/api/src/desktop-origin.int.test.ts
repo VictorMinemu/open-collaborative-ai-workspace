@@ -80,20 +80,30 @@ async function desktop() {
 function upgrade(
   cookie: string,
   token?: string,
-  options: { origin?: string; topic?: string; authorization?: string; secondToken?: string } = {},
+  options: {
+    origin?: string;
+    topic?: string;
+    authorization?: string;
+    secondToken?: string;
+    path?: string;
+  } = {},
 ): Promise<number | string> {
   return new Promise((resolve, reject) => {
     const protocols: string[] = [WS_PROTOCOL];
     if (token) protocols.push(WS_AUTH_PROTOCOL_PREFIX + token);
     if (options.secondToken) protocols.push(WS_AUTH_PROTOCOL_PREFIX + options.secondToken);
-    const socket = new WebSocket(`${stack.baseUrl.replace(/^http/, "ws")}/ws`, protocols, {
-      origin: options.origin ?? origin,
-      headers: {
-        ...(cookie ? { cookie } : {}),
-        ...(options.authorization ? { authorization: options.authorization } : {}),
+    const socket = new WebSocket(
+      `${stack.baseUrl.replace(/^http/, "ws")}${options.path ?? "/ws"}`,
+      protocols,
+      {
+        origin: options.origin ?? origin,
+        headers: {
+          ...(cookie ? { cookie } : {}),
+          ...(options.authorization ? { authorization: options.authorization } : {}),
+        },
+        handshakeTimeout: 5000,
       },
-      handshakeTimeout: 5000,
-    });
+    );
     const timer = setTimeout(() => {
       socket.terminate();
       reject(new Error("No upgrade decision"));
@@ -433,6 +443,30 @@ describe("installed workspace authentication", () => {
     for (const value of ["null", `${origin}/login`, `${origin}.invalid`, "https://foreign.invalid"])
       expect(await upgrade(cookie, jwt, { origin: value })).toBe(403);
     expect(await upgrade("", jwt, { origin: WEB_ORIGIN })).toBe(101);
+  });
+  // ADR-0153: the installed app opens the same two live views as the web, with the same proof as its /ws.
+  it("opens exactly the two live views, with the same proof as /ws", async () => {
+    const first = await desktop();
+    const second = await desktop();
+    const jwt = await first.token();
+    const cookie = first.cookieHeader;
+    for (const base of ["/api/v1/live/browser", "/api/v1/live/work-browser"]) {
+      const path = `${base}/${randomUUID()}`;
+      expect(await upgrade(cookie, jwt, { path }), path).toBe(101);
+      // No cookie, another session's cookie, another member's token, no token, a second proof: refused.
+      expect(await upgrade("", jwt, { path })).toBe(401);
+      expect(await upgrade(second.cookieHeader, jwt, { path })).toBe(401);
+      expect(await upgrade(cookie, await other.token(), { path })).toBe(401);
+      expect(await upgrade(cookie, undefined, { path })).toBe(401);
+      expect(await upgrade(cookie, jwt, { path, secondToken: await other.token() })).toBe(401);
+      for (const value of ["null", `${origin}.invalid`, "https://foreign.invalid"])
+        expect(await upgrade(cookie, jwt, { path, origin: value })).toBe(403);
+      // Nothing beside the route itself.
+      for (const near of [`${path}?x=1`, `${path}/`, `${base}/nope`, base])
+        expect([403, 404], near).toContain(await upgrade(cookie, jwt, { path: near }));
+      // It is a socket, not a request the installed origin may make.
+      expect((await first.request("POST", path, {})).status).toBe(403);
+    }
   });
   it("rechecks the exact live session after upgrade and before the first subscription", async () => {
     const client = await desktop();

@@ -14,6 +14,8 @@ import {
   MessagePage,
   type Notice,
   type NoticeList,
+  PersonRequestCardView,
+  type PersonRequestDecision,
   type PinnedMessageList,
   type QuestionAnswerRequest,
   QuestionAnswerResponse,
@@ -103,7 +105,8 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
  * card view registry) and read only through `GET /cards/:id`; realtime events carry none of them. 07.27 (D-11, R11):
  * the `skill_draft` card's view (its asker's alone) joins them. 07.41 (D-03, T-07.41-08-01): the `connect` card's view
  * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it. 07.45 (D-25): the
- * `skill_suggestion` card's view (each item's live state for its reader) joins them.
+ * `skill_suggestion` card's view (each item's live state for its reader) joins them. ADR-0151: the
+ * `person_request` and `person_trust` cards' views (their owner's alone) join them.
  */
 export const PER_VIEWER_CARD_KINDS = [
   "profile",
@@ -116,6 +119,8 @@ export const PER_VIEWER_CARD_KINDS = [
   "skill_suggestion",
   // Phase 34 (D-05): the owner-only personal WhatsApp card.
   "whatsapp",
+  "person_request",
+  "person_trust",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -130,6 +135,8 @@ const VIEW_FIELD = {
   connect: "connect",
   skill_suggestion: "skillSuggestion",
   whatsapp: "whatsapp",
+  person_request: "personRequest",
+  person_trust: "personTrust",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>
@@ -146,6 +153,17 @@ export function keepViewerView(shown: AgentCard, viewer: AgentCard | undefined):
   if (!field || !viewer || viewer.kind !== shown.kind || shown[field] != null) return shown;
   const view = viewer[field];
   return view == null ? shown : { ...shown, [field]: view };
+}
+
+/**
+ * Whether this copy is the viewer's own read. mergeMessage retains `viewerCan` on a live update, so a card that changes
+ * by itself and lives in its viewer's view (the sign-in widget, a colleague's request) also needs that view, or it
+ * would stay as it was.
+ */
+export function hasViewerCopy(card: AgentCard): boolean {
+  if (card.viewerCan === undefined) return false;
+  if (card.kind === "connect") return card.connect != null;
+  return card.kind !== "person_request" || card.personRequest != null;
 }
 
 export type MiniAppCardKind = "mini_app" | "mini_app_draft";
@@ -184,9 +202,7 @@ const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
 export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   const qc = useQueryClient();
   const passive = isMiniAppCard(card.kind);
-  // mergeMessage retains viewerCan on a live update. A connect card still needs the
-  // viewer's widget from the new version before it can replace the waiting state.
-  const known = card.viewerCan !== undefined && (card.kind !== "connect" || card.connect != null);
+  const known = hasViewerCopy(card);
   const viewer = useQuery({
     queryKey: cardKeys.card(messageId),
     queryFn: ({ signal }) => api.get(`/api/v1/cards/${messageId}`, { schema: AgentCardSchema, signal }),
@@ -206,7 +222,11 @@ export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   // Keyed by the live copy's version: one re-read per update, never a loop (the read writes the viewer copy).
   const staleVersion = stale ? card.version : null;
   useEffect(() => {
-    if (staleVersion !== null) void refreshCard(qc, messageId);
+    if (staleVersion === null) return;
+    // A read already on its way (after a decision) may answer with the version before this one: it is not waited for.
+    void qc.cancelQueries({ queryKey: cardKeys.card(messageId), exact: true }).then(() => {
+      void refreshCard(qc, messageId);
+    });
   }, [qc, messageId, staleVersion]);
   const shown = shownCard(card, cached);
   return viewFieldOf(card.kind) ? keepViewerView(shown, cached) : shown;
@@ -301,6 +321,22 @@ export function useSkillSuggestionAction(messageId: string) {
       }),
     onSuccess: (res) => {
       if (res.installedSkillIds.length > 0) void qc.invalidateQueries({ queryKey: ["skills"] });
+    },
+    onSettled: () => refreshCard(qc, messageId),
+  });
+}
+
+/**
+ * ADR-0151: the recipient's decision on a colleague's request (do it, always for this person, no, an answer, send or
+ * discard). Not optimistic: the card is read again after every act, refused or not, and so is the trust list.
+ */
+export function usePersonRequestDecision(messageId: string, requestId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: PersonRequestDecision) =>
+      api.post(`/api/v1/person-requests/${requestId}/decision`, { body, schema: PersonRequestCardView }),
+    onSuccess: (_, d) => {
+      if (d.action === "always") void qc.invalidateQueries({ queryKey: ["person-trust"] });
     },
     onSettled: () => refreshCard(qc, messageId),
   });

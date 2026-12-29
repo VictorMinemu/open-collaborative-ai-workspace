@@ -59,12 +59,21 @@ export function intentFor(text: string, people: readonly Person[]): Intent | nul
   if (/^(?:ask|tell) (?:me|my|the|your|a|if|whether|how|what|why|who|when|where)\b/iu.test(normalized))
     return null;
   const match =
-    /^(av[ií]sa(?:le|r|rle)? a|notifica(?:r)? a|dile a|decirle a|comun[ií]cale a|tell|notify|p[ií]dele a|pide a|pedir(?:le)? a|ask)\s+(.+)$/iu.exec(
+    /^(av[ií]sa(?:le|r|rle)? a|notifica(?:r)? a|dile a|decirle a|comun[ií]cale a|tell|notify|p[ií]dele a|pide a|pedir(?:le)? a|preg[uú]nta(?:r|rle|le)? a|ask)\s+(.+)$/iu.exec(
       normalized,
     );
   if (!match?.[1] || !match[2]) return null;
   const body = match[2];
-  const kind = /^(?:ask|p)/iu.test(match[1]) ? "request" : "notice";
+  const asks = /^(?:ask|p)/iu.test(match[1]);
+  // "Ask Ana to check it" is a task; "ask Ana when it arrives" and "pregúntale a Ana" want an answer (ADR-0151).
+  const kindOf = (rest: string) =>
+    !asks
+      ? "notice"
+      : /^preg/iu.test(match[1] ?? "") ||
+          (/^ask$/iu.test(match[1] ?? "") &&
+            /^(?:if|whether|what|when|where|who|which|why|how)\b|\?$/iu.test(rest))
+        ? "question"
+        : "request";
   const matches = people
     .flatMap((person) => {
       const name = person.displayName.trim();
@@ -78,12 +87,17 @@ export function intentFor(text: string, people: readonly Person[]): Intent | nul
     })
     .sort((a, b) => b.length - a.length);
   const best = matches[0];
-  if (!best || best.length === matches[1]?.length) return { kind, recipientId: "", subject: body };
+  if (!best || best.length === matches[1]?.length)
+    return { kind: kindOf(body), recipientId: "", subject: body };
   const rest = body
     .slice(best.length)
     .replace(/^[\s,:]+/u, "")
     .replace(/^(?:de que|que|de|to|that|about)\s+/iu, "");
-  return { kind, recipientId: best.id, subject: rest.replace(/^./u, (letter) => letter.toUpperCase()) };
+  return {
+    kind: kindOf(rest),
+    recipientId: best.id,
+    subject: rest.replace(/^./u, (letter) => letter.toUpperCase()),
+  };
 }
 
 export function attention(c: CoordinationCase, viewer: string, now: number, hours: number) {
@@ -92,6 +106,7 @@ export function attention(c: CoordinationCase, viewer: string, now: number, hour
     case "delivered":
       return mine ? "For your information" : "Delivered";
     case "requested":
+      if (c.kind === "question") return mine ? "Question for you" : "Waiting for an answer";
       return mine ? "Request for you" : "Waiting for acceptance";
     case "alternative":
       return mine ? "Alternative proposed" : "Review alternative";
@@ -111,6 +126,8 @@ export function attention(c: CoordinationCase, viewer: string, now: number, hour
       return "Acknowledged";
     case "verified":
       return "Verified";
+    case "answered":
+      return "Answered";
     case "declined":
       return "Declined";
     case "withdrawn":
@@ -118,7 +135,7 @@ export function attention(c: CoordinationCase, viewer: string, now: number, hour
   }
 }
 export const finished = (c: CoordinationCase) =>
-  ["declined", "withdrawn", "verified", "acknowledged"].includes(c.state);
+  ["declined", "withdrawn", "verified", "acknowledged", "answered"].includes(c.state);
 export function coverage(rows: readonly CoordinationCase[], id: string) {
   const own = rows.filter((c) => c.recipientId === id);
   return {

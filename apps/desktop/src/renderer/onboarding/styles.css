@@ -1,12 +1,12 @@
-/* Onboarding + offline pages. Tokens mirror apps/web/app/globals.css (.dark). */
+/* Onboarding + offline pages. Tokens mirror apps/web/app/globals.css; light or dark follows the computer. */
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   --background: oklch(0.155 0.004 285.8);
   --foreground: oklch(0.96 0.002 286);
   --card: oklch(0.185 0.005 285.8);
   --muted-foreground: oklch(0.68 0.012 286);
-  --primary: oklch(0.64 0.19 278);
-  --primary-hover: oklch(0.69 0.18 278);
+  --primary: oklch(0.565 0.19 278);
+  --primary-hover: oklch(0.53 0.19 278);
   --primary-foreground: oklch(0.99 0 0);
   --brand-soft: oklch(0.29 0.07 278);
   --brand-soft-foreground: oklch(0.82 0.1 278);
@@ -16,18 +16,50 @@
   --border: oklch(1 0 0 / 9%);
   --input: oklch(1 0 0 / 13%);
   --ring: oklch(0.64 0.19 278);
+  --placeholder: oklch(0.68 0.012 286);
+  --field: oklch(1 0 0 / 4%);
+  --hover: oklch(1 0 0 / 5%);
+  --alert-foreground: oklch(0.86 0.08 22);
+  --brand-soft-hover: oklch(0.33 0.08 278);
+  --card-shadow: 0 1px 0 oklch(1 0 0 / 4%) inset, 0 8px 24px oklch(0 0 0 / 25%);
   --radius: 0.625rem;
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.21 0.006 285.885);
+    --card: oklch(1 0 0);
+    --muted-foreground: oklch(0.52 0.014 285.938);
+    --primary: oklch(0.52 0.22 277);
+    --primary-hover: oklch(0.47 0.22 277);
+    --primary-foreground: oklch(0.985 0 0);
+    --brand-soft: oklch(0.95 0.035 280);
+    --brand-soft-foreground: oklch(0.45 0.2 277);
+    --destructive: oklch(0.55 0.21 25);
+    --success: oklch(0.52 0.13 155);
+    --warning: oklch(0.52 0.12 65);
+    --border: oklch(0.92 0.004 286.32);
+    --input: oklch(0.88 0.006 286);
+    --ring: oklch(0.52 0.22 277);
+    --placeholder: oklch(0.52 0.014 285.938);
+    --field: oklch(1 0 0);
+    --hover: oklch(0.967 0.001 286.375);
+    --alert-foreground: oklch(0.45 0.17 25);
+    --brand-soft-hover: oklch(0.92 0.05 280);
+    --card-shadow: 0 1px 2px oklch(0 0 0 / 5%);
+  }
 }
 
 * {
   box-sizing: border-box;
 }
 
-[hidden],
-.step[hidden] {
-  display: none;
+/* Above every component's own display (.btn, .field), or a hidden button would still show. */
+[hidden] {
+  display: none !important;
 }
 
 html,
@@ -41,8 +73,7 @@ body {
   font-size: 14px;
   line-height: 1.5;
   color: var(--foreground);
-  background:
-    radial-gradient(120% 60% at 50% -10%, oklch(0.32 0.1 278 / 55%), transparent 60%), var(--background);
+  background: var(--background);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -73,7 +104,6 @@ body {
 
 .logo {
   border-radius: 10px;
-  box-shadow: 0 6px 24px oklch(0.52 0.22 277 / 35%);
 }
 
 .brand-name {
@@ -111,7 +141,7 @@ body {
 }
 
 .steps li.done {
-  background: oklch(0.64 0.19 278 / 55%);
+  background: color-mix(in oklch, var(--ring) 55%, transparent);
 }
 
 .sr {
@@ -161,12 +191,10 @@ h1 {
   gap: 16px;
   padding: 20px;
   margin: 0;
-  background: color-mix(in oklch, var(--card) 88%, transparent);
+  background: var(--card);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 4px);
-  box-shadow:
-    0 1px 0 oklch(1 0 0 / 4%) inset,
-    0 12px 40px oklch(0 0 0 / 35%);
+  box-shadow: var(--card-shadow);
 }
 
 .field {
@@ -190,7 +218,7 @@ h1 {
   padding: 0 12px;
   font: inherit;
   color: var(--foreground);
-  background: oklch(1 0 0 / 4%);
+  background: var(--field);
   border: 1px solid var(--input);
   border-radius: var(--radius);
   outline: none;
@@ -201,12 +229,13 @@ h1 {
 }
 
 .input::placeholder {
-  color: oklch(0.68 0.012 286 / 60%);
+  color: var(--placeholder);
+  opacity: 1;
 }
 
 .input:focus-visible {
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px oklch(0.64 0.19 278 / 30%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 30%, transparent);
 }
 
 .input[aria-invalid="true"] {
@@ -218,8 +247,21 @@ h1 {
   font-size: 13px;
 }
 
+.pair-code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.pair-code-row .btn {
+  flex: none;
+  height: auto;
+  min-width: 84px;
+}
+
 .pair-code {
   display: block;
+  flex: 1;
+  min-width: 0;
   padding: 8px 12px;
   font-family: var(--mono);
   font-size: 22px;
@@ -308,16 +350,13 @@ h1 {
 
 .btn:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px oklch(0.64 0.19 278 / 35%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 35%, transparent);
 }
 
 .btn.primary {
   width: 100%;
   color: var(--primary-foreground);
   background: var(--primary);
-  box-shadow:
-    0 1px 0 oklch(1 0 0 / 18%) inset,
-    0 6px 20px oklch(0.52 0.22 277 / 30%);
 }
 
 .btn.primary:hover {
@@ -331,7 +370,7 @@ h1 {
 }
 
 .btn.ghost:hover {
-  background: oklch(1 0 0 / 5%);
+  background: var(--hover);
 }
 
 .btn.link {
@@ -379,11 +418,34 @@ h1 {
 .alert {
   padding: 10px 12px;
   font-size: 13px;
-  color: oklch(0.86 0.08 22);
-  background: oklch(0.66 0.2 22 / 12%);
-  border: 1px solid oklch(0.66 0.2 22 / 35%);
+  color: var(--alert-foreground);
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--destructive) 35%, transparent);
   border-radius: var(--radius);
   user-select: text;
+}
+
+.runtime-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.runtime-problem p {
+  margin: 0;
+}
+
+.runtime-problem .btn {
+  flex: none;
+}
+
+/* Kept in the page while empty, so the reason is announced when it appears. */
+.runtime-problem[data-shown="false"] {
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
 
 .success-mark {
@@ -394,8 +456,8 @@ h1 {
   margin-top: 8px;
   border-radius: 50%;
   color: var(--success);
-  background: oklch(0.72 0.16 155 / 14%);
-  border: 1px solid oklch(0.72 0.16 155 / 35%);
+  background: color-mix(in oklch, var(--success) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--success) 35%, transparent);
 }
 
 .checklist {
@@ -438,7 +500,7 @@ h1 {
 [data-tone="ok"] .dot {
   background: var(--success);
   opacity: 1;
-  box-shadow: 0 0 0 3px oklch(0.72 0.16 155 / 18%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--success) 18%, transparent);
 }
 
 [data-tone="warn"] .dot {
@@ -505,7 +567,6 @@ h1 {
   background: var(--primary);
   border: 1px solid transparent;
   border-radius: var(--radius);
-  box-shadow: 0 1px 0 oklch(1 0 0 / 18%) inset;
   cursor: pointer;
   outline: none;
   transition:
@@ -522,7 +583,7 @@ h1 {
 }
 
 .update-button:focus-visible {
-  box-shadow: 0 0 0 3px oklch(0.64 0.19 278 / 45%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 45%, transparent);
 }
 
 .update-button.secondary {
@@ -533,11 +594,11 @@ h1 {
 }
 
 .update-button.secondary:hover {
-  background: oklch(1 0 0 / 5%);
+  background: var(--hover);
 }
 
 .update-button.secondary:focus-visible {
-  box-shadow: 0 0 0 3px oklch(0.64 0.19 278 / 45%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 45%, transparent);
 }
 
 .update-button[disabled] {
@@ -578,11 +639,11 @@ h1 {
 }
 
 .update-link:hover {
-  background: oklch(0.33 0.08 278);
+  background: var(--brand-soft-hover);
 }
 
 .update-link:focus-visible {
-  box-shadow: 0 0 0 3px oklch(0.64 0.19 278 / 45%);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 45%, transparent);
 }
 
 .update-link svg {
@@ -631,5 +692,5 @@ h1 {
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 6px;
-  background: oklch(1 0 0 / 6%);
+  background: var(--hover);
 }

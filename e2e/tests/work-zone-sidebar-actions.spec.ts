@@ -8,6 +8,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { closeSurface, newSessionDialog, openSurface } from "../support/new-session";
+import { unfoldWorkZone } from "../support/sidebar";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { shareDevice } from "../support/work-zone-projects";
@@ -88,6 +89,7 @@ async function openSidebar(page: Page, mobile: boolean): Promise<Locator> {
   const list = page.getByTestId("session-list");
   if (mobile && !(await list.isVisible())) await page.getByTestId("mobile-nav-trigger").click();
   await expect(list).toBeVisible();
+  await unfoldWorkZone(page);
   return list;
 }
 

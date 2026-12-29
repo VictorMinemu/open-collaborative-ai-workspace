@@ -62,6 +62,8 @@ export const worldScript = (active) => `(() => {
     factsOf(list) { return list.map(facts); },
     focusFacts() { const el = focused(); return el ? facts(el) : null; },
     anyMarked() { return marked.size > 0; },
+    // A value the platform wrote for the person (ADR-0152) is redacted like one they typed.
+    mark(el) { if (editable(el)) marked.add(el); },
   };
 })();`;
 

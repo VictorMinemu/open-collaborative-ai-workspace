@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { MUTABLE_NOTICE_KINDS, NoticeKind, WorkSessionDetail } from "@ocw/contracts";
 import { checkSchema, createTenantDb, localMigrations, type TenantDb } from "@ocw/db";
 import { bootstrapRoles, JOB_QUEUE_NAMES, MIGRATIONS_DIR, runMigrations } from "@ocw/db/migrate";
-import { POSTGRES_TEST_IMAGE, startAllOrNone } from "@ocw/db/testing";
+import { POSTGRES_TEST_IMAGE, startAllOrNone, testPort } from "@ocw/db/testing";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -234,6 +234,28 @@ const PERSONAL_WHATSAPP_BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
   `../../../packages/db/drizzle/${PERSONAL_WHATSAPP_BACKFILL}/migration.sql`,
 );
+/** ADR-0150: the message that approved a request (three columns, a check and the replay index). */
+const CHAT_CONSENT = "20270110090000_chat_consent";
+/** ADR-0151: messages between people through their agents, and trust per person. */
+const PERSON_REQUESTS = "20270111090000_person_requests";
+/** ADR-0152: the steps of a sign-in card and browser state that lasts (columns, indexes and checks). */
+const BROWSER_SIGNIN_CARDS = "20270112090000_browser_signin_cards";
+/** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
+const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
+/** ADR-0153: the id of a browser takeover lease (one nullable column). */
+const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
+/** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
+const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0157: watch settings on automations and proposals, and what a watch already told its owner. */
+const AUTOMATION_WATCH = "20270117090000_automation_watch";
+/** ADR-0158: a session's waiting switch to another runtime and its parent session. */
+const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
+/** ADR-0159: a person's open sidebar sections and groups of chats (three new tables). */
+const SIDEBAR_STATE = "20270119090000_sidebar_state";
+/** ADR-0163: how the app looks, for a person (six nullable columns) and for a company (one table). */
+const APPEARANCE = "20270120090000_appearance";
+/** ADR-0161: settings the owner's agent proposes to change. */
+const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -377,6 +399,17 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_FOLLOW_UPS,
   PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
   PERSON_TOUR,
+  CHAT_CONSENT,
+  PERSON_REQUESTS,
+  BROWSER_SIGNIN_CARDS,
+  CHAT_TITLES_LOST_TURNS,
+  TAKEOVER_LEASE_ID,
+  PROPOSAL_HOST_REQUESTS,
+  AUTOMATION_WATCH,
+  RUNTIME_SWITCH,
+  SIDEBAR_STATE,
+  APPEARANCE,
+  SETTINGS_PROPOSALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -660,7 +693,15 @@ type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
 // Hash on the server so a failed comparison never prints participant content.
 async function checkoutFacts(prior: pg.Pool, org: string) {
   const existing = {
-    work_sessions: ["offline_since", "completed_at", "queue_revision", "connector_generation"],
+    work_sessions: [
+      "offline_since",
+      "completed_at",
+      "queue_revision",
+      "connector_generation",
+      // ADR-0158: null on every upgraded row.
+      "pending_runtime",
+      "parent_session_id",
+    ],
     work_zone_policies: [
       "completed_archive_days",
       "artifact_storage_mode",
@@ -679,6 +720,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "version",
       "priority",
       "run_next",
+      // ADR-0158: null on every upgraded row.
+      "source_session_id",
     ],
     work_approvals: [
       "attempt_id",
@@ -851,7 +894,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const ns = await c.query("select to_regnamespace('pgboss') is not null as installed");
       if (!ns.rows[0].installed) return null;
       const { rows } = await c.query<{ name: string }>(
-        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name",
+        `select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate "C"`,
       );
       return rows.map((r) => r.name);
     } finally {
@@ -865,6 +908,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         .withDatabase("ocw")
         .withUsername("postgres")
         .withPassword("postgres")
+        .withExposedPorts(await testPort(5432))
         .start(),
       startTestRedis(),
     ]);
@@ -2631,6 +2675,17 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_FOLLOW_UPS,
         PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
         PERSON_TOUR,
+        CHAT_CONSENT,
+        PERSON_REQUESTS,
+        BROWSER_SIGNIN_CARDS,
+        CHAT_TITLES_LOST_TURNS,
+        TAKEOVER_LEASE_ID,
+        PROPOSAL_HOST_REQUESTS,
+        AUTOMATION_WATCH,
+        RUNTIME_SWITCH,
+        SIDEBAR_STATE,
+        APPEARANCE,
+        SETTINGS_PROPOSALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

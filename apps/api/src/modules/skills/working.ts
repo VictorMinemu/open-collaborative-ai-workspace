@@ -28,6 +28,7 @@ import {
   KNOWN_OCW_TOOLS,
   loadSkillDraft,
   payloadOf,
+  prepareStoredDraft,
   SKILL_SAVE_KIND,
   skillMdOf,
 } from "./drafts";
@@ -800,7 +801,12 @@ export async function loadDraftIntoWorkingCopy(
     ? pair.candidate.files.flatMap((f) =>
         f.kind === "text" && f.text !== undefined ? [{ path: f.path, text: f.text }] : [],
       )
-    : [{ path: SKILL_MD, text: skillMdOf(payload) }, ...payload.files];
+    : payload.keep
+      ? ((await prepareStoredDraft(tx, ctx, payload))?.prepared.files.flatMap((f) =>
+          f.kind === "text" ? [{ path: f.path, text: f.text ?? "" }] : [],
+        ) ?? [])
+      : [{ path: SKILL_MD, text: skillMdOf(payload) }, ...payload.files];
+  if (texts.length === 0) throw notFound();
   for (const f of texts) {
     const text = normalizeSkillText(f.text);
     tree.set(f.path, {

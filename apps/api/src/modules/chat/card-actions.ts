@@ -663,6 +663,8 @@ export async function mirrorCardDecision(
      * decision locks its streams in the order a message post does (conversation, `user:`, cell; 07.5-16).
      */
     beforeCardAction?: () => Promise<void>;
+    /** ADR-0150: false when the agent already knows, so its card action starts no turn. */
+    followUp?: boolean;
   } & Pick<
     CardAction,
     "turnUserId" | "decidedBy" | "grant" | "tainted" | "memberData" | "sessionOutputRead" | "resultCode"
@@ -701,6 +703,7 @@ export async function mirrorCardDecision(
     });
   }
   await a.beforeCardAction?.();
+  if (a.followUp === false) return;
   await deps.chatAgent.emitCardAction(
     tx,
     {
@@ -744,6 +747,50 @@ export async function mirrorCardUsed(
     )
     .returning({ messageId: messageCards.messageId });
   if (after) await announceCardMessage(tx, deps, a.messageId);
+}
+
+/**
+ * Ends the platform-owned card of an approved action that waited for someone else (ADR-0154): `running` → its outcome, a
+ * version bump and `message.updated` to every reader, then the bot hears the code as a card action (`mirrorCardDecision`'s
+ * order). Once: any other card state is left as it is. Called by the approval module only, approval row locked first.
+ */
+export async function mirrorCardSettled(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "chatAgent">,
+  a: {
+    messageId: string;
+    status: "succeeded" | "failed";
+    deciderUserId: string;
+    beforeCardAction: () => Promise<void>;
+  } & Required<Pick<CardAction, "resultCode">> &
+    Pick<CardAction, "decidedBy">,
+): Promise<void> {
+  const [after] = await tx
+    .update(messageCards)
+    .set({ status: a.status, version: sql`${messageCards.version} + 1`, updatedAt: sql`now()` })
+    .where(
+      and(
+        eq(messageCards.messageId, a.messageId),
+        eq(messageCards.platformOwned, true),
+        eq(messageCards.status, "running"),
+        eq(messageCards.decision, "approved"),
+      ),
+    )
+    .returning({ messageId: messageCards.messageId });
+  if (after) await announceCardMessage(tx, deps, a.messageId);
+  await a.beforeCardAction();
+  if (!after) return;
+  await deps.chatAgent.emitCardAction(
+    tx,
+    {
+      messageId: a.messageId,
+      outcome: "approved",
+      actorUserId: a.deciderUserId,
+      ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}),
+      resultCode: a.resultCode,
+    },
+    tenantOf(tx).afterCommit,
+  );
 }
 
 /**

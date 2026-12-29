@@ -2,11 +2,12 @@
 
 import type { Attachment, LearningInput } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, type SetStateAction, useCallback, useRef, useState } from "react";
+import { type RefObject, type SetStateAction, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { errorMessage, isApiError } from "@/lib/api";
 import { appendContext, askContextBody } from "@/lib/ask-context-store";
 import type { useBotQueue } from "@/lib/bot-queue-queries";
+import { holdUnanswered, useChatPending, waitsBehind } from "@/lib/chat-outbox";
 import { applyMessage, chatKeys, postMessage, setReadHold } from "@/lib/chat-queries";
 import type { AskContext } from "@/lib/open-context";
 import { checkChatIntent } from "@/lib/secret-preflight";
@@ -88,7 +89,8 @@ export function useDirectChatSend({
 }: DirectChatSendOptions) {
   const qc = useQueryClient();
   const { afterPost, setFull } = queue;
-  const [pending, setPending] = useState<PendingMessage[]>([]);
+  // The tab's outbox: a message the server never answered waits there and goes again by itself.
+  const [pending, setPending] = useChatPending(conversationId);
   // Read when a message is sent: the surface may define its scroll step and quote after this call (its scroll depends
   // on `pending`), and a send always sees the values of the latest render.
   const latest = useRef({ beforeSend, extras });
@@ -96,6 +98,7 @@ export function useDirectChatSend({
 
   const deliver = useCallback(
     async (p: PendingMessage, shortcut: SendShortcut = null) => {
+      if (waitsBehind(conversationId, p)) return;
       try {
         const msg = await postMessage(conversationId, {
           body: p.body,
@@ -113,6 +116,7 @@ export function useDirectChatSend({
         setReadHold(conversationId, null);
         markReadNow(msg.seq);
       } catch (err) {
+        if (holdUnanswered(conversationId, p, err)) return;
         const context = latest.current.extras?.context;
         const refusal = sendRefusal(err, { hasQuote: !!p.restoreQuote });
         if (refusal.kind === "restore-quote") {
@@ -144,7 +148,7 @@ export function useDirectChatSend({
         toast.error(errorMessage(err));
       }
     },
-    [conversationId, qc, markReadNow, afterPost, setFull, composerApi],
+    [conversationId, qc, markReadNow, afterPost, setFull, composerApi, setPending],
   );
 
   const send = useCallback(
@@ -183,7 +187,7 @@ export function useDirectChatSend({
       setPending((prev) => [...prev, p]);
       void deliver(p, shortcut);
     },
-    [deliver],
+    [deliver, setPending],
   );
 
   const retry = useCallback(
@@ -194,7 +198,7 @@ export function useDirectChatSend({
       );
       void deliver({ ...p, failed: false });
     },
-    [deliver],
+    [deliver, setPending],
   );
 
   return { pending, send, retry };

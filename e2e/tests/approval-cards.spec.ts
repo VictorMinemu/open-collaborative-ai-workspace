@@ -838,7 +838,7 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     await expect(card.getByTestId("agent-card-wz-for")).toHaveText(`Sam Lee · proposed by ${BOT}`);
     await expect(card.getByTestId("agent-card-wz-prompt")).toContainText("Fix the rounding error");
     await expect(card.getByTestId("agent-card-wz-mode-line")).toHaveText(
-      "Asks before it changes files or runs commands. Bots never choose Full access.",
+      "It runs as you. Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     await expect(card).not.toContainText("Full access is");
     await expect(card.getByTestId("agent-card-open")).toBeVisible();
@@ -857,16 +857,9 @@ test("a Work Zone proposal card: Sam starts it from the card, and the session cr
     await reveal(card);
     await captureReview(sam.page, `work-zone-proposal-card-${w}`);
 
-    // ---- Start from the card: confirm first, Cancel focused
+    // ---- Start from the card: one press, no confirmation (ADR-0154)
     await card.getByTestId("agent-card-start").click();
-    const dialog = sam.page.getByTestId("agent-card-confirm");
-    await expect(dialog).toContainText("Start this session?");
-    await expect(dialog).toContainText(
-      `Claude Code runs ${BOT}'s prompt in ${PROJECT} on ${DEVICE}, as you. It starts on Ask first: it asks before it changes files or runs commands.`,
-    );
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-    await expect(dialog.getByTestId("agent-card-note-input")).toHaveCount(0);
-    await dialog.getByTestId("agent-card-confirm-submit").click();
+    await expect(sam.page.getByTestId("agent-card-confirm")).toHaveCount(0);
     await expect(toast(sam.page, `Session started on ${DEVICE}`)).toBeVisible({ timeout: 30_000 });
     await expect(card.getByTestId("agent-card-status")).toHaveText("Started");
     await expect(card.getByTestId("agent-card-decision")).toContainText("Started by Sam Lee");

@@ -5,8 +5,10 @@ import type {
 } from "openclaw/plugin-sdk/channel-core";
 import { ZodError } from "zod";
 import {
+  AgentChannelSkillChange,
   AgentChannelSkillDraft,
   type AgentChannelSkillDraftResponse,
+  SKILL_CHANGE_LIMITS,
   SKILL_SENTENCES,
   type SkillRefusalCode,
   STORE_SKILL_LIMITS,
@@ -25,8 +27,9 @@ import { SKILL_DRAFT_TOOL_NAME } from "./turn-scoped-tools.js";
  *   - one draft per turn: a second call of the same turn is refused here (`one_per_turn`) before any request; the slot
  *     is taken while the call runs and kept once a card was posted (or the API answered its own turn or daily limit),
  *   - it posts (`POST /agent-channel/v1/skills/draft`) only the trusted turn's event and the model's closed draft
- *     fields (skillId, name, title, description, body, files, changelog), checked here with the mirror's schema; any
- *     other key (the model's own eventId included) or an invalid draft is refused and nothing is sent,
+ *     fields (skillId, name, title, description, body, files, changelog; ADR-0160: or name with changes or undo),
+ *     checked here with the mirror's schema; any other key (the model's own eventId included) or an invalid draft is
+ *     refused and nothing is sent,
  *   - the route decides everything else: the tool on the turn, the asker, the maintainer of an updated skill, the
  *     scanner (secrets block the card), 1 a turn and 10 a day, taint (allowed, the draft is flagged, D-12;
  *     tool-guard.ts `ROUTE_DECIDES_TAINT`) and the ids-only audit,
@@ -38,7 +41,7 @@ export { SKILL_DRAFT_TOOL_NAME };
 
 /** Plugin-local: what the model is told about `ocw_skill_draft`. */
 export const SKILL_DRAFT_TOOL_DESCRIPTION =
-  "Draft a skill for the person you work for, as a card they review and save. Give a name, a description, the SKILL.md body and optional extra files. Nothing is saved until they save it. One draft per turn.";
+  "Create, change or undo a change of a skill for the person you work for. For a skill they already use, give its name and changes, and everything else in it stays. If it belongs to someone else, OCW changes their own copy. To go back to the version before, give its name and undo. For a new one, give a name, a description, the SKILL.md body and optional extra files. Without their permission they get a card to review. One skill per turn.";
 
 export type SkillDraftToolContext = Pick<
   OpenClawPluginToolContext,
@@ -60,6 +63,8 @@ export type SkillDraftToolResult = {
     draftId?: string;
     messageId?: string;
     state?: "pending" | "blocked";
+    /** What the person should hear besides that it is done or waiting. */
+    note?: string;
   };
 };
 
@@ -78,8 +83,9 @@ export const SKILL_DRAFT_TOOL_SENTENCES = {
   unreachable: "The workspace could not be reached, so the draft may not have been posted.",
   unreadable: "The workspace answered in a form I can't read, so I can't tell whether the draft was posted.",
   extra_keys:
-    "That tool only takes skillId, name, title, description, body, files and changelog. The draft always goes to the person you work for.",
-  bad_draft: `The draft is not valid: name is a lowercase skill name, description 1 to ${STORE_SKILL_LIMITS.descriptionMax} characters, body the SKILL.md text up to 64 KB, at most ${STORE_SKILL_LIMITS.draftFiles} extra files with paths such as references/tone.md (never SKILL.md), changelog ${STORE_SKILL_LIMITS.changelogMin} to ${STORE_SKILL_LIMITS.changelogMax} characters.`,
+    "That tool only takes skillId, name, title, description, body, files, changes, undo and changelog. The draft always goes to the person you work for.",
+  copy: "That skill belongs to someone else, so this is the person's own copy with the change. It applies to them only, and the original stays as it was.",
+  bad_draft: `The draft is not valid: name is a lowercase skill name, description 1 to ${STORE_SKILL_LIMITS.descriptionMax} characters, body the SKILL.md text up to 64 KB, at most ${STORE_SKILL_LIMITS.draftFiles} extra files with paths such as references/tone.md (never SKILL.md), changelog ${STORE_SKILL_LIMITS.changelogMin} to ${STORE_SKILL_LIMITS.changelogMax} characters. To change a skill they already use, give only its name, up to ${SKILL_CHANGE_LIMITS.edits} changes and a changelog.`,
   one_per_turn: SKILL_SENTENCES.skill_draft_turn_limit,
 } as const;
 
@@ -96,6 +102,8 @@ const KEYS: ReadonlySet<string> = new Set([
   "description",
   "body",
   "files",
+  "changes",
+  "undo",
   "changelog",
 ]);
 
@@ -108,13 +116,14 @@ const asParams = (params: unknown): Record<string, unknown> | undefined =>
 export function skillDraftOf(
   t: { eventId: string },
   params: unknown,
-): { body: AgentChannelSkillDraft } | { error: string; code: string } {
+): { body: AgentChannelSkillDraft | AgentChannelSkillChange } | { error: string; code: string } {
   const p = asParams(params);
   if (!p) return { error: SKILL_DRAFT_TOOL_SENTENCES.bad_draft, code: "bad_draft" };
   if (Object.keys(p).some((k) => !KEYS.has(k))) {
     return { error: SKILL_DRAFT_TOOL_SENTENCES.extra_keys, code: "extra_keys" };
   }
-  const body = AgentChannelSkillDraft.safeParse({ ...p, eventId: t.eventId });
+  const schema = "changes" in p || "undo" in p ? AgentChannelSkillChange : AgentChannelSkillDraft;
+  const body = schema.safeParse({ ...p, eventId: t.eventId });
   if (!body.success) return { error: SKILL_DRAFT_TOOL_SENTENCES.bad_draft, code: "bad_draft" };
   return { body: body.data };
 }
@@ -157,7 +166,14 @@ export function renderSkillDraft(
 ): SkillDraftToolResult {
   if (!r.ok) return renderRefusal(r.code, r.sentence);
   const text = r.state === "blocked" ? SKILL_DRAFT_TOOL_SENTENCES.blocked : skillDraftPostedSentence(asker);
-  return answer(text, { ok: true, draftId: r.draftId, messageId: r.messageId, state: r.state });
+  const note = r.copy ? SKILL_DRAFT_TOOL_SENTENCES.copy : undefined;
+  return answer(note ? `${text} ${note}` : text, {
+    ok: true,
+    draftId: r.draftId,
+    messageId: r.messageId,
+    state: r.state,
+    ...(note ? { note } : {}),
+  });
 }
 
 /** What a failed request tells the model: a refusal body, an ended turn, an answer it cannot read, or unreachable. */
@@ -231,14 +247,44 @@ const PARAMETERS = {
         required: ["path", "text"],
       },
     },
+    changes: {
+      type: "array",
+      minItems: 1,
+      maxItems: SKILL_CHANGE_LIMITS.edits,
+      description:
+        "What to change in a skill the person already uses. Leave out description, body and files.",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          file: {
+            type: "string",
+            pattern: PATH_PATTERN,
+            description: "The file to change. Leave out for SKILL.md.",
+          },
+          find: {
+            type: "string",
+            description:
+              "The exact text to replace, copied from the skill. It must appear once. Leave out to add text at the end.",
+          },
+          text: { type: "string", description: "The new text. Empty removes what find matched." },
+        },
+        required: ["text"],
+      },
+    },
+    undo: {
+      type: "boolean",
+      description: "true to go back to the version before the last change. Give only the name.",
+    },
     changelog: {
       type: "string",
       minLength: STORE_SKILL_LIMITS.changelogMin,
       maxLength: STORE_SKILL_LIMITS.changelogMax,
-      description: "For an update, one line on what changed.",
+      description:
+        "For a change, one line on what changed, in the person's language. They read it on the receipt.",
     },
   },
-  required: ["name", "description", "body"],
+  required: ["name"],
 } as const;
 
 /** The tool for one OpenClaw tool context (the registered factory; exported for the tests and the registration). */

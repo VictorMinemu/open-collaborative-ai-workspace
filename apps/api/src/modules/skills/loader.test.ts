@@ -385,6 +385,7 @@ const APP_SEGMENTS = [
   "approvals",
   "bots",
   "chat",
+  "hr",
   "memory",
   "search",
   "settings",

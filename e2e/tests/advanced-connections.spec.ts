@@ -141,7 +141,9 @@ test("an admin turns advanced connections on and the member signs in from the or
     nav.check();
     await reviewAdvanced(member.page, "receipt", CONNECT_CARD);
 
+    // Old links to Settings › Connections forward to the admin section at the bottom of Settings › MCP servers.
     await page.goto(`${BASE_URL}/settings/connections#advanced`);
+    await expect(page).toHaveURL(/\/settings\/mcp-servers#advanced$/);
     const settings = page.locator("#advanced");
     await expect(settings).toContainText(CONNECT_COPY.en.advanced_settings_disclosure);
     await expect(settings).toContainText(CONNECT_COPY.en.advanced_disclosure);

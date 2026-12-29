@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
+import { clockFormat } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 
 /**
@@ -48,7 +49,7 @@ const PER_GROUP = 5;
 /** One action of the card: full width below 640, 44 px below 1024. */
 const ACTION = "max-sm:w-full max-lg:h-11";
 
-const proposedFmt = new Intl.DateTimeFormat("en", {
+const proposedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",

@@ -124,6 +124,8 @@ export async function listScheduled(
       endReason: dto.endReason ?? null,
       status: row.status,
       canCancel: row.endedAt === null,
+      watch: row.watch,
+      version: row.version,
       model: dto.model ?? null,
       lastRun: dto.lastRun,
     });

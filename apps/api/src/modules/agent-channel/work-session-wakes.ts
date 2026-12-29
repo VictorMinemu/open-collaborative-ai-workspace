@@ -8,6 +8,7 @@ import {
   cellTopic,
   isFlatKind,
   type ModelRef,
+  type PromptStatus,
   redactSecrets,
   WORK_SESSION_CARD_LABELS,
   WorkSessionChanges,
@@ -95,6 +96,8 @@ import { WORK_SESSION_ORIGIN_KINDS } from "./work-session-calls";
 export const WAKE_LIMIT_NOTICE = "Wake-up limit reached for today.";
 export const WAKE_CANNOT_POST_NOTICE = "The bot can't post here any more.";
 const APPROVAL_SENTENCE = "The bot can't approve it; mention one of the people listed.";
+/** ADR-0160: the person is in this chat, and what they answer here can be given to the session. */
+const ASK_SENTENCE = "Tell the person exactly what it asks for and ask whether to allow it.";
 
 /** Why a decided wake was not delivered (`bot.work_session_wake_skipped`). */
 export type WakeSkipReason =
@@ -128,6 +131,7 @@ export function wakeSummary(p: {
   queued: number;
   changedFiles: number;
   pendingApprovals: number;
+  followed?: boolean;
 }): string {
   const where = `Work Zone session in ${redactSecrets(p.projectName).slice(0, NAME_MAX) || "the repository"}`;
   const changes = p.changedFiles > 0 ? ` ${plural(p.changedFiles, "file", "files")} changed.` : "";
@@ -137,7 +141,7 @@ export function wakeSummary(p: {
       text = `${where} finished turn ${p.turn}; ${p.queued > 0 ? `${plural(p.queued, "prompt is", "prompts are")} queued` : "nothing is queued"}.${changes}`;
       break;
     case "waiting_approval":
-      text = `${where} is waiting for ${plural(p.pendingApprovals, "approval", "approvals")}. ${APPROVAL_SENTENCE}`;
+      text = `${where} is waiting for ${plural(p.pendingApprovals, "approval", "approvals")}. ${p.followed ? ASK_SENTENCE : APPROVAL_SENTENCE}`;
       break;
     case "failed":
       text = `${where} failed${p.turn > 0 ? ` during turn ${p.turn}` : ""}.${changes}`;
@@ -184,6 +188,55 @@ export function wakeTransition(p: {
     case "running":
       return null;
   }
+}
+
+/** ADR-0160: a prompt the assistant sent for its person, or the turn it joined. */
+export interface AskedPrompt {
+  id: string;
+  status: PromptStatus;
+}
+
+/**
+ * ADR-0160: what the person's chat hears of a session their assistant only follows: how the last thing they asked for
+ * ended, and what stops it while it is under way. Their own prompts, their own stops and the end of the session are
+ * their doing, so they wake nobody. `asked` in the queue's order.
+ */
+export function followTransition(p: {
+  status: WorkSessionStatus;
+  asked: readonly AskedPrompt[];
+  lastWokenPromptId: string | null;
+}): WorkSessionTransition | null {
+  if (p.status === "archived") return null;
+  const open = p.asked.some(
+    (a) => a.status === "queued" || a.status === "dispatched" || a.status === "running",
+  );
+  if (open) {
+    if (p.status === "failed" || p.status === "completed") return "failed";
+    if (p.status === "host_offline") return "offline";
+    return p.status === "waiting_approval" &&
+      p.asked.some((a) => a.status === "dispatched" || a.status === "running")
+      ? "waiting_approval"
+      : null;
+  }
+  const last = lastAsked(p.asked);
+  if (!last || last.id === p.lastWokenPromptId) return null;
+  return last.status === "failed" ? "failed" : "turn_done";
+}
+
+const lastAsked = (asked: readonly AskedPrompt[]) =>
+  asked.filter((a) => a.status === "completed" || a.status === "failed").at(-1) ?? null;
+
+/** The prompts of the session the agent sent for its person; one that joined a running turn counts as that turn. */
+async function askedPrompts(tx: Tx, p: { sessionId: string; agentId: string }): Promise<AskedPrompt[]> {
+  const turns = tx
+    .select({ id: sql<string>`coalesce(${workPrompts.steeredInto}, ${workPrompts.id})` })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.workSessionId, p.sessionId), eq(workPrompts.proposedByAgentId, p.agentId)));
+  return tx
+    .select({ id: workPrompts.id, status: workPrompts.status })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.workSessionId, p.sessionId), inArray(workPrompts.id, turns)))
+    .orderBy(asc(workPrompts.position), asc(workPrompts.createdAt));
 }
 
 /**
@@ -405,17 +458,27 @@ async function decide(
     }
   }
 
-  const lastDonePromptId = lastDone?.id ?? null;
-  const transition = wakeTransition({
-    status: s.status,
-    queued,
-    lastDonePromptId,
-    // A reservation still pending (WR-09) names a wake that may not have happened: it does not hide a finished turn.
-    lastWokenPromptId: bot.lastWokenStatus?.startsWith(PENDING) ? null : bot.lastWokenPromptId,
-    stoppedByAgent: bot.stoppedByAgent,
-  });
+  // ADR-0160: not the agent's own session, only one its person asked it about.
+  const followed = s.startedByAgentId === null;
+  const asked = followed ? await askedPrompts(tx, { sessionId: s.id, agentId: bot.agentId }) : [];
+  const lastDonePromptId = (followed ? lastAsked(asked) : lastDone)?.id ?? null;
+  // A reservation still pending (WR-09) names a wake that may not have happened: it does not hide a finished turn.
+  const lastWokenPromptId = bot.lastWokenStatus?.startsWith(PENDING) ? null : bot.lastWokenPromptId;
+  const transition = followed
+    ? followTransition({ status: s.status, asked, lastWokenPromptId })
+    : wakeTransition({
+        status: s.status,
+        queued,
+        lastDonePromptId,
+        lastWokenPromptId,
+        stoppedByAgent: bot.stoppedByAgent,
+      });
   if (!transition) return null;
-  const wakeKey = wakeStateKey(s.status, approvals.at(-1)?.id ?? null);
+  // How a prompt ended is one fact whatever the session does next.
+  const wakeKey =
+    followed && transition !== "waiting_approval"
+      ? `asked:${transition}`
+      : wakeStateKey(s.status, approvals.at(-1)?.id ?? null);
   const eventId = wakeEventId(s.id, wakeKey, lastDonePromptId);
   const samePrompt = bot.lastWokenPromptId === lastDonePromptId;
   // Idempotent across retries and repeated jobs (E8): the same (state key, last finished prompt) wakes once.
@@ -522,6 +585,7 @@ async function decide(
     queued,
     changedFiles: changes?.success ? changes.data.files.length : 0,
     pendingApprovals: approvals.length,
+    followed,
   });
   // D-10: who can decide the pending approvals (sponsor first, then the device's owner); the bot never can.
   const deciders =
@@ -808,7 +872,7 @@ async function deliver(tx: Tx, core: Core, deps: WorkSessionWakesDeps, w: WakePl
     .where(
       and(
         eq(agentToolCalls.agentId, agent.id),
-        eq(agentToolCalls.tool, BUILTIN_TOOLS.workSessionRead),
+        inArray(agentToolCalls.tool, [BUILTIN_TOOLS.workSessionRead, BUILTIN_TOOLS.workZoneSessions]),
         eq(agentToolCalls.target, w.session.id),
         eq(agentToolCalls.decision, "allowed"),
         eq(agentTurns.conversationId, conv.id),

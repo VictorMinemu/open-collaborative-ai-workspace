@@ -245,7 +245,12 @@ describe("tracer: a linked image reaches the device as base64 while the database
       text: "just text",
       deliverResults: true,
       permissionMode: "default",
-      sessionTools: { rename: false, namingRules: null, settle: true },
+      sessionTools: {
+        rename: false,
+        namingRules: null,
+        settle: true,
+        children: { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }] },
+      },
     });
     const row = await commandRow(main, cmd.id);
     // The stored command retains the full author and execution grant, without device-only fields.

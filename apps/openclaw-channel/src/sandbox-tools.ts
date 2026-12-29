@@ -572,8 +572,9 @@ const SANDBOX_SPECS = [
     name: "ocw_sandbox_share",
     label: "Share a file",
     description:
-      "Share a file of your sandbox's /workspace in this conversation: it becomes an attachment everyone here can " +
-      "open. Only do it when the person asked for the file.",
+      "Share a file of your sandbox's /workspace in this conversation: it becomes an attachment of your reply that " +
+      "everyone here can open and download. Call it once per file (up to 10 in one reply). Only do it when the person " +
+      "asked for the file.",
     parameters: {
       type: "object",
       additionalProperties: false,

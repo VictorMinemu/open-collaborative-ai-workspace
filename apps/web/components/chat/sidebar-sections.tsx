@@ -3,11 +3,12 @@
 import { badgeStyle, type ChannelSummary, type ChannelUnit } from "@ocw/contracts";
 import { BellOff, Plus } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
+import { GroupableRow } from "@/components/shell/sidebar-groups";
 import { SidebarSectionHeader } from "@/components/shell/sidebar-section-header";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useReadHold } from "@/lib/chat-queries";
+import { useSidebarSections } from "@/lib/sidebar-state";
 import { cn } from "@/lib/utils";
 import { ChannelIcon, isUnread } from "./channel-icon";
 import { ConversationBadge } from "./conversation-badge";
@@ -39,10 +40,10 @@ export function MutedIcon() {
 /**
  * The channel part of the chat sidebar (CHAT-02, D-08): an Organization section, then one collapsible section per
  * department (the member's own first), team and project channels nested inside their department with a sub-label.
- * Never deeper than two levels (PRD §13: no infinite visual hierarchies). Collapse state lives in localStorage.
+ * Never deeper than two levels (PRD §13: no infinite visual hierarchies). What is open is the
+ * person's own, on every device (ADR-0159).
  */
 
-export const SECTIONS_STORAGE_KEY = "ocw.chat.sections.collapsed";
 const ORG_KEY = "org";
 
 export type SidebarChannel = ChannelSummary & { subLabel: string | null };
@@ -104,66 +105,44 @@ export function groupChannelsByUnit(
   return org ? [org, ...units] : units;
 }
 
-/** Collapsed section keys, persisted in localStorage (survives reloads, per browser). */
-export function useCollapsedSections(): [ReadonlySet<string>, (key: string) => void] {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => {
-    try {
-      const raw = JSON.parse(window.localStorage.getItem(SECTIONS_STORAGE_KEY) ?? "[]");
-      if (Array.isArray(raw)) setCollapsed(new Set(raw.filter((k): k is string => typeof k === "string")));
-    } catch {
-      // A corrupt value just means nothing is collapsed.
-    }
-  }, []);
-  const toggle = useCallback((key: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      try {
-        window.localStorage.setItem(SECTIONS_STORAGE_KEY, JSON.stringify([...next]));
-      } catch {
-        // Private mode / quota: the state still applies for this page.
-      }
-      return next;
-    });
-  }, []);
-  return [collapsed, toggle];
-}
+/** Whether a channel has something new for the member (a muted one only with a mention, CHAT-10). */
+export const channelHasNews = (c: ChannelSummary) => rowBadge(c, isUnread(c)).style !== "none";
 
-function ChannelRow({ c, active }: { c: SidebarChannel; active: boolean }) {
+export function ChannelRow({ c, active }: { c: SidebarChannel; active: boolean }) {
   const held = useReadHold(c.id) !== null;
   const { input, style } = rowBadge(c, (!active || held) && isUnread(c));
   const unread = style !== "none";
   return (
-    <Link
-      href={`/chat/${c.id}`}
-      data-testid="channel-link"
-      data-channel-name={c.name}
-      data-joined={c.isMember ? undefined : "false"}
-      data-unread={unread || undefined}
-      data-muted={c.muted || undefined}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        sectionItemClass(active),
-        unread && "font-semibold text-foreground",
-        !c.isMember && !active && "text-muted-foreground",
-        c.muted && !active && style !== "mention" && "opacity-60",
-      )}
-    >
-      <ChannelIcon channel={c} className={active ? "" : "text-muted-foreground"} />
-      <span className="min-w-0 flex-1 truncate">{c.name}</span>
-      {c.subLabel ? (
-        <span
-          data-testid="channel-sublabel"
-          className="max-w-[45%] shrink-0 truncate rounded-[4px] bg-muted/80 px-1 py-px font-medium text-[10.5px] text-muted-foreground leading-tight"
-        >
-          {c.subLabel}
-        </span>
-      ) : null}
-      {c.muted ? <MutedIcon /> : null}
-      <ConversationBadge {...input} className={c.muted ? "ml-1" : undefined} />
-    </Link>
+    <GroupableRow button chat={{ id: c.id, title: c.name ?? "" }}>
+      <Link
+        href={`/chat/${c.id}`}
+        data-testid="channel-link"
+        data-channel-name={c.name}
+        data-joined={c.isMember ? undefined : "false"}
+        data-unread={unread || undefined}
+        data-muted={c.muted || undefined}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          sectionItemClass(active),
+          unread && "font-semibold text-foreground",
+          !c.isMember && !active && "text-muted-foreground",
+          c.muted && !active && style !== "mention" && "opacity-60",
+        )}
+      >
+        <ChannelIcon channel={c} className={active ? "" : "text-muted-foreground"} />
+        <span className="min-w-0 flex-1 truncate">{c.name}</span>
+        {c.subLabel ? (
+          <span
+            data-testid="channel-sublabel"
+            className="max-w-[45%] shrink-0 truncate rounded-[4px] bg-muted/80 px-1 py-px font-medium text-[10.5px] text-muted-foreground leading-tight"
+          >
+            {c.subLabel}
+          </span>
+        ) : null}
+        {c.muted ? <MutedIcon /> : null}
+        <ConversationBadge {...input} className={c.muted ? "ml-1" : undefined} />
+      </Link>
+    </GroupableRow>
   );
 }
 
@@ -184,15 +163,16 @@ export function SidebarSections({
   onCreate?: (unitId: string | null) => void;
   canPlace?: (unitId: string | null) => boolean;
 }) {
-  const [collapsed, toggle] = useCollapsedSections();
+  const { isOpen, toggle } = useSidebarSections();
   const sections = groupChannelsByUnit(channels, memberUnitIds);
   return (
     <div className="grid grid-cols-1 gap-3">
       {sections.map((s) => {
-        const isCollapsed = collapsed.has(s.key);
+        const key = s.unit ? `chat:unit:${s.key}` : "chat:org";
+        const isCollapsed = !isOpen(key);
         // A collapsed section keeps what has a badge (a muted channel only with a mention, CHAT-10).
         const shown = isCollapsed
-          ? s.channels.filter((c) => c.id === activeId || rowBadge(c, isUnread(c)).style !== "none")
+          ? s.channels.filter((c) => c.id === activeId || channelHasNews(c))
           : s.channels;
         const hidden = s.channels.length - shown.length;
         const unitId = s.unit?.id ?? null;
@@ -212,7 +192,7 @@ export function SidebarSections({
               title={s.title}
               expanded={!isCollapsed}
               hidden={hidden}
-              onToggle={() => toggle(s.key)}
+              onToggle={() => toggle(key)}
               action={
                 onCreate && (canPlace?.(unitId) ?? true) ? (
                   <Tooltip content={s.unit ? `Create a channel in ${s.title}` : "Create a channel"}>

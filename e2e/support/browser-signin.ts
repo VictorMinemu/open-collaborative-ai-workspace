@@ -125,6 +125,34 @@ export async function handBack(page: Page): Promise<void> {
   });
 }
 
+const answered = new WeakSet<object>();
+const running = new WeakMap<FakeCellPlugin, MentionPayload[]>();
+/**
+ * The mention the API delivers for `messageId`. A private chat runs one turn at a time (ADR-0069): the turns this cell had
+ * before are reported done first, as the real bot does, and so is the one every ended sign-in gives it to go on with.
+ */
+export async function mentionOf(cell: FakeCellPlugin, messageId: string): Promise<MentionPayload> {
+  for (const m of running.get(cell) ?? []) await cell.turnDone(m, "replied");
+  running.set(cell, []);
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const ev = await cell.waitFor(
+      (e) =>
+        (e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId) ||
+        (e.type === "agent.card_action.v1" && !answered.has(e)),
+      Math.max(0, deadline - Date.now()),
+    );
+    const m = ev.data as unknown as MentionPayload;
+    if (ev.type === "agent.mention.v1") {
+      running.set(cell, [m]);
+      return m;
+    }
+    answered.add(ev);
+    await cell.reply(m, "Continuing.");
+    await cell.turnDone(m, "replied");
+  }
+}
+
 export interface SignInTurn {
   cell: FakeCellPlugin;
   /** The mention the API delivers for `messageId`. */
@@ -151,9 +179,10 @@ export async function signInThroughBot(
   // A fresh page for this turn: an earlier page in this DM would be locked to its own site.
   await t.cell.browser(m, "ocw_browser_close", {});
   expect(await t.cell.browser(m, "ocw_browser_open", { url: `https://${host}/` })).toBe(`opened ${host}`);
-  expect(await t.cell.browser(m, "ocw_browser_signin", { reason: "It needs your account." })).toBe(
-    `sign-in requested for ${host}`,
-  );
+  // The fake site shows no form the reader knows: the card for the live view (ADR-0152's `manual`).
+  expect(
+    await t.cell.browser(m, "ocw_browser_signin", { reason: "It needs your account.", manual: true }),
+  ).toBe(`sign-in requested for ${host}`);
   await t.cell.reply(m, `Please sign in to ${host}.`);
   const contextId = await openContextOf(t.member, t.botId, host, `/chat/dm/${t.dmId}`);
   await take(t.page, contextId);

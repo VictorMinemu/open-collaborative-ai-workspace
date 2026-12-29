@@ -5,10 +5,11 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import { startAllOrNone, startTestDatabase, type TestDatabase, testPort } from "@ocw/db/testing";
+import type { StartedRedisContainer } from "@testcontainers/redis";
 import { GenericContainer, type StartedTestContainer, Wait } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startRedisContainer } from "../testing-redis";
 import { createOpenBaoSecretStore, OpenBaoError } from "./openbao";
 import {
   createChainedSecretStore,
@@ -83,7 +84,7 @@ async function failure(fn: () => Promise<unknown>): Promise<Error> {
 beforeAll(async () => {
   bao = await new GenericContainer(OPENBAO_IMAGE)
     .withEnvironment({ BAO_DEV_ROOT_TOKEN_ID: ROOT_TOKEN, BAO_DEV_LISTEN_ADDRESS: "0.0.0.0:8200" })
-    .withExposedPorts(8200)
+    .withExposedPorts(await testPort(8200))
     .withWaitStrategy(Wait.forHttp("/v1/sys/health", 8200).forStatusCode(200))
     .start();
   addr = `http://127.0.0.1:${bao.getMappedPort(8200)}`;
@@ -263,7 +264,7 @@ describe("API boot with secrets in OpenBao (main.ts → loadConfig)", () => {
   let redis: StartedRedisContainer;
 
   beforeAll(async () => {
-    [tdb, redis] = await startAllOrNone([startTestDatabase(), new RedisContainer("redis:8").start()]);
+    [tdb, redis] = await startAllOrNone([startTestDatabase(), startRedisContainer()]);
   }, 180_000);
   afterAll(async () => {
     await Promise.allSettled([tdb?.stop(), redis?.stop()]);

@@ -140,8 +140,18 @@ describe("broker browser primitives (D-07, D-13, P-10, P-18, T-07.8-01-03)", () 
         contextId: ID,
         url: "https://evil.example/x",
         allowCrossSite: true,
+        crossSiteHost: "evil.example",
       }).allowCrossSite,
     ).toBe(true);
+    expect(
+      SandboxdContextNavigate.safeParse({
+        target,
+        contextId: ID,
+        url: "https://evil.example/x",
+        allowCrossSite: true,
+      }).success,
+      "an approval names its host",
+    ).toBe(false);
     expect(
       SandboxdContextNavigate.safeParse({ target, contextId: ID, url: "javascript:alert(1)" }).success,
     ).toBe(false);

@@ -74,7 +74,7 @@ import {
   SESSION_TITLE_MAX_WORDS,
   type SessionSettingsPatch,
   WorkBrowserTool,
-  type WorkSessionTool,
+  WorkSessionTool,
 } from "@ocw/contracts";
 import type { SessionBrowserTools } from "../browser/manager.js";
 import {
@@ -99,6 +99,7 @@ import {
 } from "../runtime.js";
 import {
   canonicalSessionTool,
+  childCompletedSummary,
   notAvailableResult,
   sessionToolStartedSummary,
 } from "../session-tools/tools.js";
@@ -698,11 +699,11 @@ export class FakeRuntime implements AgentRuntime {
   }
 
   /**
-   * 07.13.1.1 (D-07), 07.13.1.1.2 (D-06): the prompt's `session rename|settle <json>` lines, in order, through the
+   * 07.13.1.1 (D-07), 07.13.1.1.2 (D-06): the prompt's `session <tool> <json>` lines, in order, through the
    * session's `ocw_session` tools. The timeline and the answer carry the result's first line only, never the arguments.
    */
   private async runSessionLines(s: FakeSession, prompt: PromptPayload): Promise<void> {
-    const directive = /^session\s+(rename|settle)(?:\s|$)/;
+    const directive = /^session\s+(rename|settle|start_child|children|message_child|stop_child)(?:\s|$)/;
     const lines = prompt.text
       .split("\n")
       .map((l) => l.trim())
@@ -711,7 +712,7 @@ export class FakeRuntime implements AgentRuntime {
     const out: string[] = [];
     for (const [i, line] of lines.entries()) {
       if (s.aborted) return;
-      const tool: WorkSessionTool = directive.exec(line)?.[1] === "settle" ? "settle" : "rename";
+      const tool = WorkSessionTool.parse(directive.exec(line)?.[1]);
       const raw = line.replace(directive, "").trim();
       let args: unknown = {};
       if (raw) {
@@ -729,7 +730,8 @@ export class FakeRuntime implements AgentRuntime {
         summary: sessionToolStartedSummary(tool),
       });
       const result = s.sessionTools ? await s.sessionTools.call(tool, args) : notAvailableResult(tool);
-      const summary = (result.content[0]?.text ?? "").split("\n", 1)[0] ?? "";
+      const first = (result.content[0]?.text ?? "").split("\n", 1)[0] ?? "";
+      const summary = childCompletedSummary(canonicalSessionTool(tool), !result.isError, first) ?? first;
       this.emit(s, { type: "tool.completed", toolUseId, ok: !result.isError, summary });
       out.push(`- ${summary}`);
     }

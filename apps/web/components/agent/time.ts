@@ -1,10 +1,5 @@
-import {
-  type AutomationSchedule,
-  scheduleSummary as cronSentence,
-  isCronSchedule,
-  isKnownTimeZone,
-  onceInstant,
-} from "@ocw/contracts";
+import { type AutomationSchedule, isCronSchedule, isKnownTimeZone, onceInstant } from "@ocw/contracts";
+import { cronText, wallTimeText } from "@/lib/clock";
 
 /**
  * Time in the person's zone (07.24 D-07, D-18; UI-SPEC § 6.2, § 6.3, § 10.3). Snoozes, reminders and the notice list
@@ -193,7 +188,7 @@ export function noticeTime(
   const today = inPersonZone(now, zone);
   const daysAgo = daysBetween(at, today);
   if (daysAgo === 0) {
-    const time = `${pad(at.hour)}:${pad(at.minute)}`;
+    const time = wallTimeText(`${pad(at.hour)}:${pad(at.minute)}`);
     return browserZone !== undefined && browserZone !== zone ? `${time} (${zoneCity(zone)})` : time;
   }
   if (daysAgo === 1) return "Yesterday";
@@ -213,7 +208,7 @@ export function untilText(
   const at = inPersonZone(instant, opts.timeZone);
   const today = inPersonZone(opts.now, opts.timeZone);
   if (at.year === today.year && at.month === today.month && at.day === today.day) return day;
-  return `${day}, ${String(at.hour).padStart(2, "0")}:${String(at.minute).padStart(2, "0")}`;
+  return `${day}, ${wallTimeText(`${pad(at.hour)}:${pad(at.minute)}`)}`;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -263,7 +258,7 @@ export interface ScheduleSummaryOptions {
 /**
  * A schedule in words (07.24 D-13, D-14, D-17, D-18; UI-SPEC § 7.3, § 8.5), shared by the automations list, the
  * Scheduled page and the editor: a once reads "Once on Tue 16 Dec, 09:00" in the person's zone (whatever zone it was set
- * in); a repeating schedule is the contracts' cron sentence (`cronSentence`, the run card's words) plus " · until 31 Dec"
+ * in); a repeating schedule is the contracts' cron sentence (`cronText`, the run card's words) plus " · until 31 Dec"
  * with an end day; a board date reads "5 days before «Inspection date» · Inspections" ("1 day before", "On «…»" at 0),
  * plus its end day. Dates carry the year only when it is not this year in the person's zone.
  */
@@ -281,9 +276,9 @@ export function scheduleSummary(schedule: AutomationSchedule, opts: ScheduleSumm
     const day = localDateOf(at, zone);
     const p = inPersonZone(at, zone);
     const city = opts.browserZone !== undefined && opts.browserZone !== zone ? ` (${zoneCity(zone)})` : "";
-    return `Once on ${calendarDayLabel(day, year)}, ${pad(p.hour)}:${pad(p.minute)}${city}`;
+    return `Once on ${calendarDayLabel(day, year)}, ${wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`)}${city}`;
   }
-  if (isCronSchedule(schedule)) return `${cronSentence(schedule.cron)}${until(schedule.endsOn)}`;
+  if (isCronSchedule(schedule)) return `${cronText(schedule.cron)}${until(schedule.endsOn)}`;
   const field = `«${opts.fieldLabel ?? schedule.fieldKey}»`;
   const n = schedule.offsetDays;
   const when = n === 0 ? `On ${field}` : `${n} ${n === 1 ? "day" : "days"} before ${field}`;

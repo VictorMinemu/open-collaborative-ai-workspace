@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAiModels } from "@/lib/ai-chat-queries";
 import { api } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { action, field, lost, meetings, useMeetingRequest } from "./meeting-request";
 
 export const sourceOf = ({ serverId, account, version }: MeetingAccount): MeetingSource => ({
@@ -155,7 +156,7 @@ export function RecordingPicker({
             <div className="min-w-0 flex-1 basis-44 [overflow-wrap:anywhere]">
               <p className="font-medium">{item.title}</p>
               <p className="text-muted-foreground text-sm">
-                {new Date(item.recordedAt).toLocaleString()} · {recordingStatus(item.status)}
+                {dateTimeText(new Date(item.recordedAt))} · {recordingStatus(item.status)}
               </p>
             </div>
             {item.status === "ready" && (

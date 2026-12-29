@@ -2,6 +2,7 @@
 import type { ExternalMcpScope, McpAccess, McpConsent, OcwMcpTarget } from "@ocw/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { McpOperations, targetName } from "./external-mcp-options";
 
 export type AccessView = Extract<McpAccess, { status: "configured" }>;
@@ -91,7 +92,7 @@ export function ExternalMcpConsent({
       </label>
       {expiresAt ? (
         <p role="status" className="text-sm">
-          Expires <time dateTime={expiresAt}>{new Date(expiresAt).toLocaleString()}</time>
+          Expires <time dateTime={expiresAt}>{dateTimeText(new Date(expiresAt))}</time>
         </p>
       ) : null}
       <p className="text-muted-foreground text-sm">

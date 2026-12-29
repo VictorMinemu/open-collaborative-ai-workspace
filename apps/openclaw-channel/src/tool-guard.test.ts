@@ -1497,16 +1497,25 @@ describe("confined sandbox and browser tools (07.8 D-11 F-7, P-06, P-07)", () =>
     expect(SANDBOX_LIMITS.callsPerTurn).toBe(contracts.MAX_SANDBOX_CALLS_PER_TURN);
   });
 
-  it("ocw_sandbox_share is side-effecting: after taint it is refused with the 07.4 tainted sentence", async () => {
+  it("ADR-0141: ocw_sandbox_share reaches its route after taint (the file lands in the turn's own reply)", async () => {
     const fake = fakeClient();
     const g = createToolGuard({ client: () => fake.client });
     begin(g);
     expect(await g.beforeToolCall(call("ocw_sandbox_share", { path: "a" }), ctx())).toBeUndefined();
     expect(await g.beforeToolCall(call("ocw_sandbox_read", { path: "a" }), ctx())).toBeUndefined();
-    expect(await g.beforeToolCall(call("ocw_sandbox_share", { path: "a" }), ctx())).toEqual({
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+    // Several files after outside content: each one goes to /sandbox/share, which decides and audits it.
+    expect(await g.beforeToolCall(call("ocw_sandbox_share", { path: "a" }), ctx())).toBeUndefined();
+    expect(await g.beforeToolCall(call("ocw_sandbox_share", { path: "b" }), ctx())).toBeUndefined();
+    // After a Work Zone session's output it is still refused here (07.16 D-20).
+    const t = g.activeTurn(SESSION);
+    if (!t) throw new Error("no turn");
+    t.sessionOutputRead = true;
+    expect(await g.beforeToolCall(call("ocw_sandbox_share", { path: "c" }), ctx())).toEqual({
       block: true,
       blockReason: "This turn read web or tool content, so it can no longer run tools that change things.",
     });
+    t.sessionOutputRead = false;
     // Reads and confined writes stay allowed on a tainted turn (nothing leaves the sandbox).
     expect(await g.beforeToolCall(call("ocw_sandbox_write", { path: "a" }), ctx())).toBeUndefined();
     expect(

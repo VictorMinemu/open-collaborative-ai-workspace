@@ -16,10 +16,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api, isApiError } from "@/lib/api";
 import { approvalKeys } from "@/lib/approval-queries";
 import { useAgents } from "@/lib/bots-queries";
+import { clockFormat } from "@/lib/clock";
 import { useDesktop } from "@/lib/desktop";
 import { shortToolName } from "./tool-call-view";
 
-const DATE = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+const DATE = clockFormat("en", { dateStyle: "medium", timeStyle: "short" });
 
 export function ApprovalDeviceAlerts({ desktop }: { desktop: boolean }) {
   return (

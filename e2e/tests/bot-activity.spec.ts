@@ -357,7 +357,7 @@ test("07.8-21: Scout asks Sam to sign in; the step says â€œAsked you to sign inâ
   await page.goto(`${BASE_URL}/chat/dm/${dmId}`);
   await expect(page.getByTestId("composer")).toBeVisible();
 
-  const host = "invoices.fake.test";
+  const host = "fake-invoices.test";
   const asked = await postAs(samApi, dmId, `Read my invoices ${widthOf(project)}`);
   const m = await mentionOf(asked.id);
   // A fresh page for this turn (an earlier test's page in this DM would carry its own sign-in).
@@ -365,6 +365,7 @@ test("07.8-21: Scout asks Sam to sign in; the step says â€œAsked you to sign inâ
   expect(await cell.browser(m, "ocw_browser_open", { url: `https://${host}/invoices?page=2` })).toBe(
     `opened ${host}`,
   );
+  await fakeSandboxd().signInFlow(host, [{ kind: "credentials" }]);
   expect(await cell.browser(m, "ocw_browser_signin", { reason: "The invoices need your account." })).toBe(
     `sign-in requested for ${host}`,
   );

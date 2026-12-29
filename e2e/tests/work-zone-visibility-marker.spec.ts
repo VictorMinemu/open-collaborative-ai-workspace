@@ -7,6 +7,7 @@ import {
   expectTouchTargets,
   unnamedControls,
 } from "../support/layout";
+import { unfoldWorkZone } from "../support/sidebar";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { removeTeamProject } from "../support/work-zone-projects";
@@ -184,6 +185,7 @@ test("Work Zone sidebar: a quiet marker only where the audience differs, rows gr
     expect(byId.get(sessionIds[0] as string)).toMatchObject({ kind: "project", differsFromDefault: false });
 
     await signIn(page);
+    await unfoldWorkZone(page);
     await page.goto("/work-zone");
     if (mobile) await page.getByTestId("mobile-nav-trigger").click();
     const list = page.getByTestId("session-list");
