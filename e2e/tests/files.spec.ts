@@ -1001,6 +1001,8 @@ test.describe("loading and error screens", () => {
       if (mobile) {
         await expect(levelRow(page, "uploads", "root", "")).toBeVisible();
       } else {
+        // Only Uploads starts open: the skeleton of a closed root is one step away.
+        await expandByKey(page, treeNode(page, "memory", "root", ""));
         await expect(
           page.locator('[data-testid="files-tree-row"][data-root="memory"][data-kind="status"]'),
         ).toBeVisible();
