@@ -234,7 +234,7 @@ const DraftBody = z
 const Digest = z.string().regex(/^[0-9a-f]{64}$/);
 
 /** The `whatsapp.send` card body, owner only (UI-SPEC § 6). */
-export const PersonalRecipientWarning = z.enum(["self_named", "same_name"]);
+export const PersonalRecipientWarning = z.enum(["self_named", "group_named", "name_changed", "same_name"]);
 export type PersonalRecipientWarning = z.infer<typeof PersonalRecipientWarning>;
 export const PersonalSendView = z.strictObject({
   chatName: z.string().max(100).nullable(),
@@ -248,10 +248,12 @@ export const PersonalSendView = z.strictObject({
   reason: z.string().max(48).nullable(),
   /**
    * 34 security review, finding 1: what the owner must know about the recipient shown, bound into the approval hash.
-   * `self_named`: the name is the one the other person chose for themselves (or of unknown origin), not the member's
-   * contact name or a group's subject. `same_name`: another chat of the same WhatsApp reads the same once normalized.
+   * Only the member's own contact name needs none. `self_named`: a one-to-one chat named by the other person (a push
+   * name) or of unknown origin. `group_named`: a group, whose name any member sets. `name_changed`: a group's name
+   * changed since the owner last sent to it. `same_name`: another chat of the same WhatsApp has the same name once
+   * normalized (`nameSkeleton`).
    */
-  recipientWarnings: z.array(PersonalRecipientWarning).max(2),
+  recipientWarnings: z.array(PersonalRecipientWarning).max(4),
 });
 export type PersonalSendView = z.infer<typeof PersonalSendView>;
 /**

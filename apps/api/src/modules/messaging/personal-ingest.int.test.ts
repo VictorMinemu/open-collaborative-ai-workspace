@@ -568,7 +568,7 @@ describe("hardening", () => {
         { jid: older, group: false, name: "Laura", lastAt: null },
       ],
     });
-    // The member's own names do replace them.
+    // The member's own contact name replaces them, and so does a group's new subject (kept visible, see below).
     await peer.emit({
       kind: "chats",
       items: [
@@ -590,6 +590,37 @@ describe("hardening", () => {
       items: [{ jid: nameless, group: false, name: "Laura", nameSource: "push", lastAt: null }],
     });
     expect((await rows())[h(nameless)]).toEqual(["Laura", "push"]);
+    // A group's subject is set by its members: a new subject replaces the shown name, but the one stored before is
+    // kept, so the send card can say the name changed (follow-up of finding 1); renamed back, nothing is left.
+    const previous = async () =>
+      (
+        await s.su.query(
+          "select previous_name from app.messaging_personal_chats where link_id = $1 and handle = $2",
+          [link.linkId, h(group)],
+        )
+      ).rows[0]?.previous_name;
+    expect(await previous()).toBe("Team");
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: group, group: true, name: "Team 2028", nameSource: "subject", lastAt: null }],
+    });
+    // Two renames in a row keep the name the member knew first.
+    expect(await previous()).toBe("Team");
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: group, group: true, name: "Team", nameSource: "subject", lastAt: null }],
+    });
+    expect(await previous()).toBeNull();
+    // The member renaming their own contact is not a change to warn about.
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: work, group: false, name: "Nacho", nameSource: "contact", lastAt: null }],
+    });
+    const contact = await s.su.query(
+      "select name, previous_name from app.messaging_personal_chats where link_id = $1 and handle = $2",
+      [link.linkId, h(work)],
+    );
+    expect(contact.rows[0]).toEqual({ name: "Nacho", previous_name: null });
   });
 
   it("drops history older than the member's history window, whatever the worker sends (IN-01)", async () => {

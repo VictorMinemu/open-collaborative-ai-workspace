@@ -221,8 +221,9 @@ export class PersonalFilter {
   }
   /**
    * Names, group flag and last activity of every chat in a history set: never message text. Each name says where it
-   * came from: the conversation's own `name` is the member's contact name (a group's is its subject); a display name,
-   * a push name (`notify`) or a username was chosen by the other person (`push`).
+   * came from: the conversation's own `name` is the member's contact name (`contact`), or for a group its subject
+   * (`subject`, which any group member can set); a display name, a push name (`notify`) or a username was chosen by
+   * the other person (`push`). The API trusts only `contact`.
    */
   summariseChats(value: unknown): PersonalChat[] {
     const set = fields(value);

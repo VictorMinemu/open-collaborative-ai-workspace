@@ -91,9 +91,10 @@ export const PersonalText = z
 export type PersonalText = z.infer<typeof PersonalText>;
 /** A chat name for the picker: never message text. */
 /**
- * Where a personal chat's name came from (34 security review, finding 1): the member's own `contact` name or a group's
- * `subject`, both set on the member's side, or `push`, the name the other person chose for themselves (a push name, a
- * username). A push name never replaces a name the API already holds, and a send card to it says so.
+ * Where a personal chat's name came from (34 security review, finding 1): `contact`, the member's own name for the
+ * contact (the only source that is the member's own); `subject`, a group's subject, which any member of the group can
+ * set; or `push`, the name the other person chose for themselves (a push name, a username). A push name never replaces
+ * a name the API already holds; a send card warns about every source but `contact`.
  */
 export const PersonalNameSource = z.enum(["contact", "subject", "push"]);
 export type PersonalNameSource = z.infer<typeof PersonalNameSource>;

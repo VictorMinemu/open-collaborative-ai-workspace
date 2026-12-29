@@ -103,6 +103,7 @@ export * from "./mini-app-view";
 export * from "./model-prices";
 export * from "./model-proxy";
 export * from "./module-access";
+export * from "./name-skeleton";
 export * from "./native-notices";
 export * from "./notices";
 export * from "./notifications";

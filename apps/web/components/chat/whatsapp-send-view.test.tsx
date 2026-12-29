@@ -180,6 +180,24 @@ describe("pending (UI-SPEC § 6)", () => {
     );
   });
 
+  it("warns that a group's name is set by its members and that it changed", () => {
+    const html = body("pending", { view: view({ recipientWarnings: ["group_named", "name_changed"] }) });
+    expect(html).toContain(es["send.recipientGroupNamed"]);
+    expect(html).toContain(es["send.recipientRenamed"]);
+    expect(PERSONAL_WA_COPY.en["send.recipientGroupNamed"]).toBe(
+      "A group's name is set by its members. Check who is in this group before you send.",
+    );
+    expect(PERSONAL_WA_COPY.en["send.recipientRenamed"]).toBe(
+      "This group's name changed since you last sent to it. Check it's still the group you mean.",
+    );
+    expect(es["send.recipientGroupNamed"]).toBe(
+      "El nombre de un grupo lo ponen sus miembros. Comprueba quién está en este grupo antes de enviar.",
+    );
+    expect(es["send.recipientRenamed"]).toBe(
+      "El nombre de este grupo ha cambiado desde la última vez que le enviaste. Comprueba que sigue siendo el grupo que quieres.",
+    );
+  });
+
   it("offers no action to a reader who may not decide", () => {
     expect(labels(body("pending", { canDecide: false }))).toEqual([]);
   });

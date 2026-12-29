@@ -238,6 +238,10 @@ const EN = {
     "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
   "send.recipientSameName":
     "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
+  "send.recipientGroupNamed":
+    "A group's name is set by its members. Check who is in this group before you send.",
+  "send.recipientRenamed":
+    "This group's name changed since you last sent to it. Check it's still the group you mean.",
   "send.pill.pending": "Pending",
   "send.pill.sending": "Sending",
   "send.pill.sent": "Sent",
@@ -508,6 +512,10 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
     "Este nombre puede ser el que la persona eligió para sí misma, no uno de tus contactos. Comprueba quién es antes de enviar.",
   "send.recipientSameName":
     "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
+  "send.recipientGroupNamed":
+    "El nombre de un grupo lo ponen sus miembros. Comprueba quién está en este grupo antes de enviar.",
+  "send.recipientRenamed":
+    "El nombre de este grupo ha cambiado desde la última vez que le enviaste. Comprueba que sigue siendo el grupo que quieres.",
   "send.pill.pending": "Pendiente",
   "send.pill.sending": "Enviando",
   "send.pill.sent": "Enviado",

@@ -182,15 +182,20 @@ async function ownerTx<T>(core: Core, lease: Lease, fn: (tx: Tx, l: Owned) => Pr
 /**
  * The name a known chat keeps (34 security review, finding 1). A name the other person chose for themselves (`push`,
  * or a worker that does not say) only fills a chat without one: it never replaces a stored name, so nobody renames
- * themselves "Laura" to be shown as the member's Laura. The member's own names (`contact`, a group's `subject`)
- * replace it. The source travels with the name to the send card.
+ * themselves "Laura" to be shown as the member's Laura. The member's own contact name replaces it. A group's new
+ * subject (set by any group member) replaces it too, but never silently: the name the member knew before stays in
+ * `previousName` (the first one, over several renames) until a subject brings it back or the member sends to the
+ * group with the change shown (`name_changed` on the send card). The source travels with the name to the send card.
  */
 function nextName(row: ChatRow, chat: PersonalChat) {
   const incoming = storedName(chat.name);
   const kept = storedName(row.name);
   const theirs = !chat.nameSource || chat.nameSource === "push";
-  if (incoming && (!theirs || !kept)) return { name: incoming, nameSource: chat.nameSource ?? null };
-  return { name: kept, nameSource: kept ? row.nameSource : null };
+  if (!incoming || (theirs && kept)) return { name: kept, nameSource: kept ? row.nameSource : null };
+  let previousName = row.previousName;
+  if (chat.nameSource === "subject" && kept && incoming !== kept) previousName ??= kept;
+  if (previousName === incoming) previousName = null;
+  return { name: incoming, nameSource: chat.nameSource ?? null, previousName };
 }
 
 /** Chat names for the picker. Upserts names and last activity; never marks a chat as allowed. */

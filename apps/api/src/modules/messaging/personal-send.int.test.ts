@@ -216,7 +216,8 @@ describe("the whatsapp.send approval", () => {
       edited: false,
       state: "pending",
       reason: null,
-      recipientWarnings: [],
+      // A group's name is set by its members: never the owner's own.
+      recipientWarnings: ["group_named"],
     });
     // Nobody else learns it exists: another member, an admin and the agent's cell.
     for (const who of [s.alex, s.victor]) {
@@ -512,9 +513,9 @@ describe("live conditions", () => {
       // A name of unknown origin (stored before the source was kept) warns the same way.
       await setChat(chats.ana, "Ana", null);
       expect((await sendView(clean.approval.id)).view.recipientWarnings).toEqual(["self_named"]);
-      // Another chat of the link that reads the same once normalized.
+      // Another chat of the link that reads the same once normalized (Cyrillic А and а, an accent, case, spaces).
       await setChat(chats.ana, "Ana", "contact");
-      await setChat(chats.hidden, "  ÁNA ", "contact");
+      await setChat(chats.hidden, "  \u0410N\u0430\u0301 ", "contact");
       expect((await sendView(clean.approval.id)).view.recipientWarnings).toEqual(["same_name"]);
       // A draft made while both hold: the card is posted with both warnings and can be sent as shown.
       await setChat(chats.ana, "Ana", "push");
@@ -532,13 +533,52 @@ describe("live conditions", () => {
       // Once the warning goes away, the hash the owner reviewed (with it) no longer holds either.
       await setChat(chats.hidden, "Private", "contact");
       expect((await decide(warned.approval.id, detail.actionHash)).status).toBe(409);
-      await setChat(chats.hidden, "  ÁNA ", "contact");
+      await setChat(chats.hidden, "  \u0410N\u0430\u0301 ", "contact");
       expect((await decide(warned.approval.id, detail.actionHash)).status).toBe(200);
     } finally {
       await setChat(chats.ana, "Ana", "contact");
       await setChat(chats.hidden, "Private", "contact");
     }
     expect((await decide(clean.approval.id, clean.approval.action_hash, "denied")).status).toBe(200);
+  });
+
+  it("warns that a group's name is set by its members, and when it changed, bound into the hash", async () => {
+    // Follow-up of finding 1: only a contact name counts as the owner's own. A group subject is set by any member,
+    // and a new subject is kept visible as name_changed until the owner sends to the group with that warning shown.
+    await s.su.query("update app.agent_usage_daily set turns = 0 where agent_id = $1", [s.botId]);
+    const group = await proposed("canary-group hello", chats.team);
+    expect((await sendView(group.approval.id)).view.recipientWarnings).toEqual(["group_named"]);
+    try {
+      await s.su.query(
+        "update app.messaging_personal_chats set previous_name = 'Equipo antiguo' where id = $1",
+        [chats.team],
+      );
+      const renamed = await sendView(group.approval.id);
+      expect(renamed.view).toMatchObject({
+        chatName: "Equipo producto",
+        state: "pending",
+        recipientWarnings: ["group_named", "name_changed"],
+      });
+      expect(JSON.stringify(renamed.view)).not.toContain("Equipo antiguo");
+      const changed = await decide(group.approval.id, group.approval.action_hash);
+      expect(changed.status).toBe(409);
+      expect(codeOf(changed)).toBe("approval_action_changed");
+      // A card made while the change shows can be sent as shown; sending acknowledges it.
+      const shown = await proposed("canary-group renamed", chats.team);
+      const detail = await sendView(shown.approval.id);
+      expect(detail.view.recipientWarnings).toEqual(["group_named", "name_changed"]);
+      expect((await decide(shown.approval.id, detail.actionHash)).status).toBe(200);
+      const after = await s.su.query("select previous_name from app.messaging_personal_chats where id = $1", [
+        chats.team,
+      ]);
+      expect(after.rows[0]?.previous_name).toBeNull();
+      expect((await sendView(group.approval.id)).view.recipientWarnings).toEqual(["group_named"]);
+    } finally {
+      await s.su.query("update app.messaging_personal_chats set previous_name = null where id = $1", [
+        chats.team,
+      ]);
+    }
+    expect((await decide(group.approval.id, group.approval.action_hash, "denied")).status).toBe(200);
   });
 
   it("answers draft_only, with no card and no draft row, while sending after approval is off", async () => {

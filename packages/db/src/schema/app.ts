@@ -13858,10 +13858,16 @@ export const messagingPersonalChats = appSchema.table(
     isGroup: boolean("is_group").notNull().default(false),
     name: text("name"),
     /**
-     * Where `name` came from (34 security review, finding 1): the member's `contact` name, a group's `subject`, or
-     * `push` (chosen by the other person). Null for a chat without a name and for names stored before the column.
+     * Where `name` came from (34 security review, finding 1): the member's `contact` name (the only one that is the
+     * member's own), a group's `subject` (set by any group member), or `push` (chosen by the other person). Null for a
+     * chat without a name and for names stored before the column.
      */
     nameSource: text("name_source", { enum: ["contact", "subject", "push"] }),
+    /**
+     * The name the member knew before a group's subject changed it, until they send to the group with the change shown
+     * (the send card's `name_changed` warning) or the subject changes back. Null otherwise.
+     */
+    previousName: text("previous_name"),
     allowed: boolean("allowed").notNull().default(false),
     allowedAt: ts("allowed_at"),
     lastAt: ts("last_at"),
@@ -13888,6 +13894,10 @@ export const messagingPersonalChats = appSchema.table(
       "messaging_personal_chat_name_source_check",
       // No tie to `name`: post-migrate's CR-04 clean-up may clear a name and leaves the source as it is.
       sql`${t.nameSource} is null or ${t.nameSource} in ('contact', 'subject', 'push')`,
+    ),
+    check(
+      "messaging_personal_chat_previous_name_check",
+      sql`${t.previousName} is null or char_length(${t.previousName}) between 1 and 100`,
     ),
   ],
 );

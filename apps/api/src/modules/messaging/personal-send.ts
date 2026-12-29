@@ -3,6 +3,7 @@ import {
   connectLanguage,
   hasHiddenCharacters,
   Id,
+  nameSkeleton,
   PersonalDraftEdit,
   type PersonalPermit,
   type PersonalRecipientWarning,
@@ -23,7 +24,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, inArray, isNull, not, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, not, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -77,6 +78,8 @@ const COPY = {
     note: "Check",
     self_named:
       "This name may be the one the person chose for themselves, not one from your contacts. Check who this is before you send.",
+    group_named: "A group's name is set by its members. Check who is in this group before you send.",
+    name_changed: "This group's name changed since you last sent to it. Check it's still the group you mean.",
     same_name:
       "Another of your WhatsApp chats has the same name. Check this is the right one before you send.",
   },
@@ -88,6 +91,10 @@ const COPY = {
     note: "Comprueba",
     self_named:
       "Este nombre puede ser el que la persona eligió para sí misma, no uno de tus contactos. Comprueba quién es antes de enviar.",
+    group_named:
+      "El nombre de un grupo lo ponen sus miembros. Comprueba quién está en este grupo antes de enviar.",
+    name_changed:
+      "El nombre de este grupo ha cambiado desde la última vez que le enviaste. Comprueba que sigue siendo el grupo que quieres.",
     same_name:
       "Otro de tus chats de WhatsApp tiene el mismo nombre. Comprueba que es el correcto antes de enviar.",
   },
@@ -137,40 +144,46 @@ async function recipientOf(tx: Tx, chatId: string) {
   return (await recipient(tx, chatId)).label;
 }
 
-/** A name as two chats are compared: NFKC, case and accents folded, spaces collapsed (`app.unaccent`, as search). */
-const nameKey = (name: SQL | string) =>
-  sql`lower(app.unaccent(regexp_replace(btrim(normalize(${name}::text, NFKC)), '\\s+', ' ', 'g')))`;
+/** At most this many other chats of the link are compared for `same_name` (a miss only loses a warning). */
+const SAME_NAME_SCAN = 20_000;
 
 /**
- * The recipient as the owner sees it and what they must know about it (34 security review, finding 1), decided live
- * in the owner's transaction: `self_named` when the name is not the member's contact name or a group's subject (a
- * push name the other person chose, or a name stored before its source was kept), `same_name` when another chat of
- * the same link reads the same once normalized. Both are bound into the approval hash with the label, so a card can
- * never be decided on a view without them.
+ * The recipient as the owner sees it and what they must know about it (34 security review, finding 1 and its
+ * follow-up), decided live in the owner's transaction. Only the member's own contact name needs no warning:
+ * - `self_named`: a one-to-one chat named by a push name the other person chose, or by a name stored before its source
+ *   was kept;
+ * - `group_named`: a group, whose subject any of its members can set;
+ * - `name_changed`: a group's subject changed since the owner last sent to it (`previous_name`);
+ * - `same_name`: another chat of the same link has the same name once folded by `nameSkeleton` (NFKC, case, marks,
+ *   spaces and a small reviewed table of Latin look-alikes; not full UTS #39). Compared here, in the API, over the
+ *   owner's own chat names, never in SQL.
+ * All of them are bound into the approval hash with the label, so a card can never be decided on a view without them.
  */
 async function recipient(tx: Tx, chatId: string) {
   const c = messagingPersonalChats;
   const [chat] = await tx
-    .select({ name: c.name, nameSource: c.nameSource, linkId: c.linkId })
+    .select({
+      name: c.name,
+      nameSource: c.nameSource,
+      previousName: c.previousName,
+      isGroup: c.isGroup,
+      linkId: c.linkId,
+    })
     .from(c)
     .where(eq(c.id, chatId));
   const label = recipientLabel(chat?.name ?? null);
   const warnings: PersonalRecipientWarning[] = [];
   if (!chat || !label) return { label: null, warnings };
-  if (chat.nameSource !== "contact" && chat.nameSource !== "subject") warnings.push("self_named");
-  const [twin] = await tx
-    .select({ id: c.id })
+  if (chat.isGroup) warnings.push("group_named");
+  else if (chat.nameSource !== "contact") warnings.push("self_named");
+  if (chat.isGroup && chat.previousName && chat.previousName !== chat.name) warnings.push("name_changed");
+  const key = nameSkeleton(label);
+  const others = await tx
+    .select({ name: c.name })
     .from(c)
-    .where(
-      and(
-        eq(c.linkId, chat.linkId),
-        not(eq(c.id, chatId)),
-        sql`${c.name} is not null`,
-        sql`${nameKey(sql`${c.name}`)} = ${nameKey(label)}`,
-      ),
-    )
-    .limit(1);
-  if (twin) warnings.push("same_name");
+    .where(and(eq(c.linkId, chat.linkId), not(eq(c.id, chatId)), isNotNull(c.name)))
+    .limit(SAME_NAME_SCAN);
+  if (key && others.some((o) => o.name && nameSkeleton(o.name) === key)) warnings.push("same_name");
   return { label, warnings };
 }
 
@@ -424,6 +437,13 @@ function sendKind(d: Deps): ApprovalKind {
         .update(messagingPersonalDrafts)
         .set({ state: "queued", updatedAt: sql`now()` })
         .where(and(eq(messagingPersonalDrafts.id, draft.id), eq(messagingPersonalDrafts.state, "pending")));
+      // The owner approved with the group's rename shown (bound into the hash): from now on it is the name they know.
+      await tx
+        .update(messagingPersonalChats)
+        .set({ previousName: null })
+        .where(
+          and(eq(messagingPersonalChats.id, draft.chatId), isNotNull(messagingPersonalChats.previousName)),
+        );
       await core.jobs.sendInTx(tx, PERSONAL_SEND_JOB, {
         organizationId: draft.organizationId,
         userId: draft.ownerUserId,

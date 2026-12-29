@@ -148,6 +148,13 @@ const BLOCKED: Record<string, PersonalWaCopyKey> = {
   org_off: "send.blockedOrgOff",
   not_enabled: "send.blockedOrgOff",
 };
+/** The server's recipient warnings (34 security review, finding 1), each in the copy's words. */
+const RECIPIENT_WARNING: Record<WhatsAppSendCardView["recipientWarnings"][number], PersonalWaCopyKey> = {
+  self_named: "send.recipientSelfNamed",
+  group_named: "send.recipientGroupNamed",
+  name_changed: "send.recipientRenamed",
+  same_name: "send.recipientSameName",
+};
 const blockedKey = (reason: string | null): PersonalWaCopyKey =>
   (reason && BLOCKED[reason]) || "send.blockedDisconnected";
 
@@ -265,7 +272,7 @@ export function WhatsAppSendBody({
             {warnings.map((w) => (
               <p key={w} className="flex items-start gap-2">
                 <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <span>{c[w === "self_named" ? "send.recipientSelfNamed" : "send.recipientSameName"]}</span>
+                <span>{c[RECIPIENT_WARNING[w]]}</span>
               </p>
             ))}
           </div>
