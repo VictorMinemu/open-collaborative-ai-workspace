@@ -247,35 +247,51 @@ async function linked(chats: number, setup: Setup = {}) {
     inline,
     closed,
     worker,
-    notify: (directPath: string | undefined, given: Record<string, unknown> = {}) =>
-      socket
-        .upsertMessage(
-          proto.WebMessageInfo.fromObject({
-            key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: true, id: randomUUID() },
-            messageTimestamp: at,
-            message: {
-              protocolMessage: {
-                type: 5,
-                historySyncNotification: {
-                  syncType: 3,
-                  progress: 100,
-                  directPath,
-                  mediaKey,
-                  fileLength: archive.length,
-                  ...given,
+    /** Someone else's message the release fails to handle, with a name that imitates a notice of the phone. */
+    spoof: () =>
+      config?.logger.error(
+        {
+          error: new Error("bad"),
+          node: `<message id='A1' from='34600000001@s.whatsapp.net' notify='x' category='peer' y=''/>`,
+        },
+        RELEASE_LINES.handling,
+      ),
+    notify: (directPath: string | undefined, given: Record<string, unknown> = {}, id = randomUUID()) => {
+      socket.ws.emit("frame", {
+        tag: "message",
+        attrs: { id, category: "peer", from: `${PHONE}@s.whatsapp.net` },
+      });
+      return (
+        socket
+          .upsertMessage(
+            proto.WebMessageInfo.fromObject({
+              key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: true, id },
+              messageTimestamp: at,
+              message: {
+                protocolMessage: {
+                  type: 5,
+                  historySyncNotification: {
+                    syncType: 3,
+                    progress: 100,
+                    directPath,
+                    mediaKey,
+                    fileLength: archive.length,
+                    ...given,
+                  },
                 },
               },
-            },
-          }),
-          "notify",
-        )
-        // As the release's own receive loop does with whatever fails while it handles a message.
-        .catch((error: unknown) =>
-          config?.logger.error(
-            { error, node: `<message id='1' category='peer' from='${PHONE}@s.whatsapp.net'/>` },
-            RELEASE_LINES.handling,
-          ),
-        ),
+            }),
+            "notify",
+          )
+          // As the release's own receive loop does with whatever fails while it handles a message.
+          .catch((error: unknown) =>
+            config?.logger.error(
+              { error, node: `<message id='${id}' category='peer' from='${PHONE}@s.whatsapp.net'/>` },
+              RELEASE_LINES.handling,
+            ),
+          )
+      );
+    },
     async end() {
       socket.ws.socket = null;
       await worker.stop(false);
@@ -388,6 +404,19 @@ it("a refused notice without conversations is counted and loses nothing", async 
     void s.notify("/v/t62.7114-24/x_n.enc?ccb=11-4", { syncType: 4 });
     await expect.poll(() => words(s.frames), { timeout: 4000 }).toMatchObject({ notice_other: 1 });
     expect(s.frames.some((f) => f.kind === "history_done")).toBe(false);
+  } finally {
+    await s.end();
+  }
+});
+
+it("another person's message cannot pass for a lost history of the phone", async () => {
+  const s = await linked(3);
+  try {
+    s.spoof();
+    void s.notify("/v/t62.7114-24/x_n.enc?ccb=11-4");
+    await expect.poll(() => words(s.frames), { timeout: 8000 }).toMatchObject({ history_set: 1 });
+    expect(Object.keys(words(s.frames)).filter((w) => w.startsWith("failed"))).toEqual([]);
+    expect(s.frames).not.toContainEqual(unavailable);
   } finally {
     await s.end();
   }

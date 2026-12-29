@@ -61,8 +61,8 @@ export function releaseLog(watch: PersonalWatch): ReleaseLog {
       if (message === RELEASE_LINES.decrypting) watch.trace("undecrypted");
       if (message !== RELEASE_LINES.handling) return;
       const { error, node } = fields(context);
-      // Only the member's own phone sends peer messages: history notices and keys.
-      if (typeof node !== "string" || !/^<message [^>]*category='peer'/.test(node)) return;
+      // The line prints the message unescaped, with a name its sender chose, so its text proves nothing by itself.
+      if (typeof node !== "string" || !watch.fromPhone(node)) return;
       watch.trace(failure(error));
       watch.historyLost();
     },

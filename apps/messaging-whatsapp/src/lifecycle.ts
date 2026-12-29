@@ -54,7 +54,7 @@ export async function startSession(opts: SessionOptions) {
   const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing, !!opts.personal);
   // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
   const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
-  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, { trace, historyLost });
+  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, { trace, historyLost, fromPhone });
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
   if (opts.personal) delete opts.personal.phone;
@@ -104,6 +104,8 @@ export async function startSession(opts: SessionOptions) {
     clearTimeout(syncTimer);
     clearTimeout(namesTimer);
     clearTimeout(traceTimer);
+    peer.ws.off("frame", seePhone);
+    phoneIds.clear();
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
     listeners.clear();
     aliases.clear();
@@ -128,6 +130,25 @@ export async function startSession(opts: SessionOptions) {
       return revoked;
     })();
     return shutdown;
+  }
+  // The ids of the peer messages (history notices and keys) of the member's own phone, read from the frame itself.
+  // They are random and end-to-end between the member's devices, so nobody else's message can carry one.
+  const phoneIds = new Set<string>();
+  function seePhone(frame: unknown) {
+    const { tag, attrs } = fields(frame);
+    const { id, from, category } = fields(attrs);
+    if (tag !== "message" || category !== "peer" || typeof from !== "string" || typeof id !== "string")
+      return;
+    const origin = jid(from.replace(/:\d+@/, "@"));
+    if (!origin || !self(peer).includes(origin) || !/^[A-Za-z0-9_.:-]{8,128}$/.test(id)) return;
+    const [oldest] = phoneIds;
+    if (phoneIds.size >= 256 && oldest !== undefined) phoneIds.delete(oldest);
+    phoneIds.add(id);
+  }
+  if (filter) peer.ws.prependListener("frame", seePhone);
+  function fromPhone(line: string) {
+    for (const id of phoneIds) if (line.includes(` id='${id}'`)) return phoneIds.delete(id);
+    return false;
   }
   /** Counts of fixed words, sent together so that a busy phone does not become a stream of frames. */
   function trace(event: PersonalTrace, n = 1) {

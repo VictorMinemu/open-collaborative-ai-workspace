@@ -103,6 +103,8 @@ const CHAT_NOTICES: readonly number[] = [0, 2, 3];
 /** What the session wants to know about a personal socket. The org inbox passes none. */
 export interface PersonalWatch {
   trace(event: PersonalTrace): void;
+  /** Whether a printed message is one the session saw arrive from the member's own phone. */
+  fromPhone(line: string): boolean;
   /** A history that had chats was refused or could not be read. */
   historyLost(): void;
 }
@@ -118,7 +120,7 @@ function allowPersonalHistory(message: unknown, network: Transport, watch: Perso
   if (CHAT_NOTICES.includes(Number(m.syncType ?? -1))) watch.historyLost();
   return false;
 }
-const unwatched: PersonalWatch = { trace: ignore, historyLost: ignore };
+const unwatched: PersonalWatch = { trace: ignore, historyLost: ignore, fromPhone: () => false };
 function configuration(
   auth: AuthState,
   network: Transport,
