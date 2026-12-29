@@ -206,6 +206,7 @@ import {
   settleInterrupts,
   transitionIdentity,
 } from "./prompt-identity";
+import type { ProposalStarts } from "./proposal-starts";
 import { publishQueue, queueOrder, waitingFor } from "./queue-order";
 import { canDeliverResults, enqueueResults } from "./results";
 import { resumeScratchDeletes, scratchRecap } from "./scratch";
@@ -704,6 +705,9 @@ export class WorkSessionService implements DeviceSessionHandler {
       });
     });
   }
+
+  /** ADR-0154: the proposals behind private requests to a device's owner (null without approvals). */
+  proposalStarts: ProposalStarts | null = null;
 
   /** 07.18: the account pool `createWorkSession` selects from (null = no pool: the device's own login). */
   get pool(): AccountPoolPort | null {
