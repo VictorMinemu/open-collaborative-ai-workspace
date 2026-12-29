@@ -128,7 +128,7 @@ There is no live pairing test in this phase.
 
 Personal WhatsApp lets a member link their own number for their personal agent only. It is separate from the shared
 inbox above and uses the same reviewed worker, broker, egress proxy and sealed credentials. See
-[ADR-0143](adr/0143-personal-whatsapp.md). Complete the release check and the server preparation above first.
+[ADR-0145](adr/0145-personal-whatsapp.md). Complete the release check and the server preparation above first.
 
 **Turn it on.** An administrator with `messaging.manage` opens **Settings → Messaging** and turns on **Personal
 WhatsApp for agents**. It is off on every new organization. The switch shows the risk sentences and only the number of

@@ -18,7 +18,7 @@ on both projects after the 33-11 toast-clearance fix.
 
 ## Server-side read scope for the interview (code review WR-05)
 
-ADR-0142 Decision 3 states the interview reads only the scope stated per source (sent mail, not received; calendar a
+ADR-0146 Decision 3 states the interview reads only the scope stated per source (sent mail, not received; calendar a
 few weeks around today; messages the person wrote; titles of edited documents; their own tasks). Today that is
 guidance in the `onboarding` skill only: `ocw_connector_call` returns whatever the connector exposes, received mail and
 third-party calendar descriptions included. The skill and `docs/STATUS.md` now say so plainly (the accepted ADR is not

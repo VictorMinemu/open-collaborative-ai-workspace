@@ -212,7 +212,7 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
       "skill_draft",
       // 07.45-16: the skill suggestion card projects each item's live state per viewer.
       "skill_suggestion",
-      // Phase 34 (ADR-0143): the personal WhatsApp card projects its live state for the owner only.
+      // Phase 34 (ADR-0145): the personal WhatsApp card projects its live state for the owner only.
       "whatsapp",
       "work_project",
       "work_project_update",

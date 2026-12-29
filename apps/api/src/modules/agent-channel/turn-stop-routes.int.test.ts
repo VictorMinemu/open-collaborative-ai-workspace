@@ -622,7 +622,7 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     expected: { status: 200, code: "turn_stopped" },
   },
 
-  // Phase 34 (ADR-0143): a stopped turn reads no WhatsApp chat and posts no card or draft (the locked turn is gone).
+  // Phase 34 (ADR-0145): a stopped turn reads no WhatsApp chat and posts no card or draft (the locked turn is gone).
   "POST /whatsapp/read": {
     body: (t) => ({ ...turn(t), action: "chats", scope: "names" }),
     expected: UNKNOWN,

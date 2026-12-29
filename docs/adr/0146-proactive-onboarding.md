@@ -1,4 +1,4 @@
-# ADR-0142 · Proactive onboarding: one-tap setup and an interview that reads before it asks
+# ADR-0146 · Proactive onboarding: one-tap setup and an interview that reads before it asks
 
 **Status** Accepted. Supersedes parts of [ADR-0062](0062-bootstrap-and-connect.md) § 1 and § 2 (the question and turn
 caps, the profile's sections and size, and the out-of-scope lines on writing style and check-ins).

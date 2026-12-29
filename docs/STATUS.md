@@ -1176,7 +1176,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   The original AI chat can receive the reviewed result without generating another answer. Storage
   requires explicit activation and trusted HTTPS. Signed desktop and physical qualification remain open.
 
-- **33 Proactive onboarding** ([ADR-0142](adr/0142-proactive-onboarding.md)). A person without an agent sets up
+- **33 Proactive onboarding** ([ADR-0146](adr/0146-proactive-onboarding.md)). A person without an agent sets up
   their Alter in one tap from an animated onboarding screen on My Alter; "Not now" keeps a compact link for seven days.
   The agent then interviews them for up to fourteen questions, starting from their tools and real work, and proposes a
   ten-section profile of up to 6 KB that they confirm on the card. The read scope per source (sent mail, not received;
@@ -1186,7 +1186,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   desktop (1440) and mobile (390) and the cached `pnpm verify` passed; the visual review of the screenshots, a Chrome
   performance trace of the fog at 360 px and a live-model interview still need a person's check.
 
-- **34 Personal WhatsApp for Alter** ([ADR-0143](adr/0143-personal-whatsapp.md)). When an organization turns it on, a
+- **34 Personal WhatsApp for Alter** ([ADR-0145](adr/0145-personal-whatsapp.md)). When an organization turns it on, a
   member links their own WhatsApp for their personal agent, by QR or by pairing code, without the number being kept.
   The agent reads only the chats the member chooses, drafts replies and sends one only after the member approves it; it
   can open a follow-up chat when a message matches a rule the member confirmed. Verified locally only: the personal

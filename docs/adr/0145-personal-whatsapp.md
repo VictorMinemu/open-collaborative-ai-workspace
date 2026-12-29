@@ -1,4 +1,4 @@
-# ADR-0143 · Personal WhatsApp for the personal agent
+# ADR-0145 · Personal WhatsApp for the personal agent
 
 **Status** Accepted. Stands beside [ADR-0070](0070-messaging-channels.md), which is not changed.
 
@@ -92,7 +92,7 @@ fallback, one always-on worker per member, and one key receipt and one audit row
    agent chat with the member through the fan-out path ([ADR-0039](0039-automation-fan-out-and-team-mentions.md)),
    deduplicated by a hashed key, where the agent may work as a long task
    ([ADR-0042](0042-long-running-bot-tasks.md)). No new realtime trigger.
-10. **Onboarding step 8 only when the switch is on.** The interview of [ADR-0142](0142-proactive-onboarding.md) gains a
+10. **Onboarding step 8 only when the switch is on.** The interview of [ADR-0146](0146-proactive-onboarding.md) gains a
     WhatsApp step after the voices step only when the organization switch is on and the member may use it: it explains
     the scope options and the risk, posts the link card (the QR or code only in the member's own session), learns the
     member's WhatsApp voice from their own sent messages in allowed chats and may propose follow-ups. With the switch off

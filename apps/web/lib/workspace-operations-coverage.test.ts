@@ -41,7 +41,7 @@ const UNRESOLVED: Record<string, string[]> = {
     `POST /api/v1/messaging/accounts/${ID}/qr`,
     "POST /api/v1/me/whatsapp/qr",
   ],
-  // Phase 34 personal WhatsApp (ADR-0143): the member's own routes, built by `url(PERSONAL_ROUTES.*)` and `chatsUrl`.
+  // Phase 34 personal WhatsApp (ADR-0145): the member's own routes, built by `url(PERSONAL_ROUTES.*)` and `chatsUrl`.
   "components/messaging/personal/api.ts :: url(PERSONAL_ROUTES.status)": ["GET /api/v1/me/whatsapp"],
   "components/messaging/personal/api.ts :: url(route)": [
     "POST /api/v1/me/whatsapp/link",

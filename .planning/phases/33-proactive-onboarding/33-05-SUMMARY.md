@@ -6,15 +6,15 @@ tags: [adr, onboarding, agents-md]
 status: complete
 requires: []
 provides:
-  - "ADR-0142: the decision record of Phase 33 (supersedes parts of ADR-0062 § 1 and § 2)"
-  - "AGENTS.md 'Agent section and agent chats' row: PROFILE.md 6 KiB, ten sections, link to ADR-0142"
+  - "ADR-0146: the decision record of Phase 33 (supersedes parts of ADR-0062 § 1 and § 2)"
+  - "AGENTS.md 'Agent section and agent chats' row: PROFILE.md 6 KiB, ten sections, link to ADR-0146"
 affects: [33-11]
 tech-stack:
   added: []
   patterns: ["supersede-by-link: new ADR names the replaced lines, accepted ADR untouched"]
 key-files:
   created:
-    - docs/adr/0142-proactive-onboarding.md
+    - docs/adr/0146-proactive-onboarding.md
   modified:
     - AGENTS.md
 decisions:
@@ -28,9 +28,9 @@ actuals:
   commits: 3
 ---
 
-# Phase 33 Plan 05: ADR-0142 and the AGENTS.md row Summary
+# Phase 33 Plan 05: ADR-0146 and the AGENTS.md row Summary
 
-ADR-0142 records the one-tap entry screen, the CSS fog, interview v2 with the consented read under unchanged taint
+ADR-0146 records the one-tap entry screen, the CSS fog, interview v2 with the consented read under unchanged taint
 rules, the ten-section 6 KiB profile, the 12 KiB `person_context` and the 14/60 limits, superseding exactly those parts
 of ADR-0062 § 1 and § 2 by link; the AGENTS.md row now says 6 KiB and ten sections.
 
@@ -38,7 +38,7 @@ of ADR-0062 § 1 and § 2 by link; the AGENTS.md row now says 6 KiB and ten sect
 
 | Task | Name | Commit | Files |
 | ---- | ---- | ------ | ----- |
-| 1 | ADR-0142 Proactive onboarding | 40a7801ba | docs/adr/0142-proactive-onboarding.md |
+| 1 | ADR-0146 Proactive onboarding | 40a7801ba | docs/adr/0146-proactive-onboarding.md |
 | 2 | AGENTS.md row says 6 KiB and ten sections | ccce94acc | AGENTS.md |
 
 ## Verification
@@ -62,5 +62,5 @@ out).
 
 ## Self-Check: PASSED
 
-- FOUND: docs/adr/0142-proactive-onboarding.md
+- FOUND: docs/adr/0146-proactive-onboarding.md
 - FOUND: 40a7801ba, ccce94acc

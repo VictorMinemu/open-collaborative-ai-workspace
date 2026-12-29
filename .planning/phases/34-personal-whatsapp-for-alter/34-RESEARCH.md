@@ -108,7 +108,7 @@ Suggested IDs, one per locked decision, so every plan maps to something:
 | PWA-03 | Personal-agent-only tools (list, read, search, draft), tainting reads, ids-and-counts audit, a send only through the one-use hash-bound `whatsapp.send` approval, read-only by default. | §4 |
 | PWA-04 | Member-confirmed follow-up automations (5–15 min, per-chat cursor, one new agent chat per matching message via fan-out, hashed dedupe key). | §5 |
 | PWA-05 | Onboarding step 8 present only when the switch is on; link card, chat picker, fixed D-06 risk copy, mobile and desktop. | §6 |
-| PWA-06 | Proof: worker synthetic tests, real-PostgreSQL RLS and cross-tenant tests on every new path, retention purge, approval-gated send, web and e2e at 390 and 1440, ADR-0143, AGENTS.md row (≤ 200 lines), human live-pairing check. | Validation Architecture |
+| PWA-06 | Proof: worker synthetic tests, real-PostgreSQL RLS and cross-tenant tests on every new path, retention purge, approval-gated send, web and e2e at 390 and 1440, ADR-0145, AGENTS.md row (≤ 200 lines), human live-pairing check. | Validation Architecture |
 </phase_requirements>
 
 ## Project Constraints (from CLAUDE.md and AGENTS.md)
@@ -288,7 +288,7 @@ apps/api/src/modules/automation/runner.ts                # source precondition (
 apps/openclaw-channel/src/whatsapp-tools.ts              # plugin mirror
 apps/sandboxd/src/messaging.ts                            # createBotNetwork
 apps/web/components/messaging/personal-*.tsx              # link card, picker, settings section
-docs/adr/0143-personal-whatsapp-for-the-personal-agent.md
+docs/adr/0145-personal-whatsapp-for-the-personal-agent.md
 ```
 
 ### §1 Reusing the 07.34 worker in personal mode
@@ -357,7 +357,7 @@ docs/adr/0143-personal-whatsapp-for-the-personal-agent.md
   `YYYYMMDDHHMMSS_snake_name/` with `migration.sql` + `snapshot.json`. The latest on this branch and on `staging` is
   `20270101095500_grandfathered_admissions`; `main` is older (last `20261220165127_legacy_device_approvals`), so chain
   after the staging head: **`20270102090000_personal_whatsapp`** (re-check the head at execution time; Phase 33 adds
-  none: ADR-0142 "Nothing is migrated in the database").
+  none: ADR-0146 "Nothing is migrated in the database").
 - drizzle-kit never emits FORCE RLS. `post-migrate.sql` gives every `app` table with `organization_id` ENABLE + FORCE
   RLS and the PERMISSIVE `tenant_isolation` policy automatically (lines 31-51). Owner policies, grants, REVOKEs and
   SECURITY DEFINER functions are added by hand in `post-migrate.sql` (idempotent `DROP POLICY IF EXISTS … CREATE`).
@@ -823,7 +823,7 @@ a SECURITY DEFINER function, so it is not blocked by that term.)
 | Old Approach | Current Approach | When Changed | Impact |
 |--------------|------------------|--------------|--------|
 | Baileys downloads from fixed `mmg.whatsapp.net` | 7.1.0 routes downloads to the `media_conn` host | Baileys 7.1.0 (comment "Pre-Stage-11 it lived in messages-send.ts") | Possible guard refusals (Pitfall 6) |
-| ADR-0070: discard all history | Personal mode: bounded history of allowed chats only | This phase (ADR-0143) | ADR-0143 must state the delta explicitly; ADR-0070 unchanged |
+| ADR-0070: discard all history | Personal mode: bounded history of allowed chats only | This phase (ADR-0145) | ADR-0145 must state the delta explicitly; ADR-0070 unchanged |
 | Fan-out only into channels and boards | Fan-out also into new agent chats (personal DM source) | This phase | Migration on `automations_fan_out_check` |
 
 ## Assumptions Log
@@ -857,11 +857,11 @@ a SECURITY DEFINER function, so it is not blocked by that term.)
 7. **Mobile linking.** → QR on desktop only in this phase; on a phone viewport, explain and hand off. Baileys 7.1.0 has
    `requestPairingCode(phoneNumber)` [VERIFIED: lib/Socket/socket.js:1039], but it needs the member's number typed
    into OCW and a new frame; propose it as a follow-up phase.
-8. **Per-batch key audit.** → Skip for personal links; prune old receipts (Pitfall 3). Record in ADR-0143.
+8. **Per-batch key audit.** → Skip for personal links; prune old receipts (Pitfall 3). Record in ADR-0145.
 9. **Search.** → Stored `tsvector` (`simple`, unaccented) + GIN on `messaging_personal_messages`, restricted to allowed
    chats and unexpired rows.
 10. **Voice step.** → In step 8, after linking, the agent reads the member's own `fromMe` messages through
-    `ocw_whatsapp_read` and proposes "WhatsApp work / personal" voices into the profile card (ADR-0142 `howYouWrite`);
+    `ocw_whatsapp_read` and proposes "WhatsApp work / personal" voices into the profile card (ADR-0146 `howYouWrite`);
     never quotes a real message (skill rule already says so).
 11. **ADR number.** → `0143` (0141 exists on another branch, 0142 is Phase 33) [VERIFIED: `git log --all -- 'docs/adr/014*'`].
 
@@ -975,7 +975,7 @@ the phone and from OCW. These cannot be synthetic (same as 07.34).
 - `apps/openclaw-channel/src/{context-read-tool,turn-scoped-tools,agent-channel-protocol}.ts`
 - `apps/web/components/messaging/whatsapp.tsx`, `components/connectors/connections-page.tsx`
 - Installed Baileys 7.1.0: `lib/Utils/history.js`, `lib/Utils/messages-media.js`, `lib/Utils/process-message.js`, `lib/Socket/{socket,chats,messages-recv}.js`, `lib/Defaults/index.js`
-- ADR-0070, ADR-0136, ADR-0129, ADR-0039, ADR-0142, `docs/MESSAGING.md`, `.planning/research/AGENT-ONBOARDING-IDEAL.md` § 6
+- ADR-0070, ADR-0136, ADR-0129, ADR-0039, ADR-0146, `docs/MESSAGING.md`, `.planning/research/AGENT-ONBOARDING-IDEAL.md` § 6
 - Context7 `/whiskeysockets/baileys` v7.1.0: `docs/concepts/events.mdx`, `docs/advanced/history-sync.mdx`, `docs/messaging/chat-management.mdx`, `docs/api-reference/type-aliases/SocketConfig.mdx`
 
 ### Secondary (MEDIUM)

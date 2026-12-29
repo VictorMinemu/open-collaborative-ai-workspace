@@ -233,7 +233,7 @@ services:
       OCW_MESSAGING_URL: ${OCW_MESSAGING_URL:-}
       OCW_MESSAGING_TELEGRAM: ${OCW_MESSAGING_TELEGRAM:-off}
       OCW_MESSAGING_TARIFFS: ${OCW_MESSAGING_TARIFFS:-}
-      # Personal WhatsApp workers running at once across the installation (ADR-0143); default 50.
+      # Personal WhatsApp workers running at once across the installation (ADR-0145); default 50.
       OCW_MESSAGING_PERSONAL_MAX_LIVE: ${OCW_MESSAGING_PERSONAL_MAX_LIVE:-50}
       # Job workers (07.6, ADR-0028): empty = on. `off` makes a replica answer requests only; keep at least one on, or
       # no schedule, mailbox poll or watched-record check runs (docs/self-hosting/automations.md).

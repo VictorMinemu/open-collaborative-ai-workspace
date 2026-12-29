@@ -125,7 +125,7 @@ not refuse these calls (the decision taken).
   the agent to ask each call for the narrowest data and never to use received mail or other people's text in the
   hypotheses or the profile.
 - The phase 33 entry in `docs/STATUS.md` says the scope is guidance only.
-- ADR-0142 is accepted, so it was not edited.
+- ADR-0146 is accepted, so it was not edited.
 - The deferred item "Server-side read scope for the interview" covers interview-turn tagging and pinned connector
   queries, for example `in:sent`.
 

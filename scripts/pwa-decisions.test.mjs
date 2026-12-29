@@ -46,7 +46,7 @@ test("the ADR stands beside ADR-0070 and names every Phase 34 decision", () => {
     "`personal_whatsapp`",
     "`app.prune_messaging_key_receipts`",
     "ADR-0136",
-    "ADR-0142",
+    "ADR-0146",
   ])
     assert.ok(doc.includes(item), item);
   for (const rule of [

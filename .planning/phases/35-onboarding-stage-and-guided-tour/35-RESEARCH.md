@@ -69,7 +69,7 @@
 - Contracts first: new shapes are Zod in `packages/contracts`, apps derive types. No duplicated DTOs.
 - Tests colocated, failing first. Web unit tests run in the `web` Vitest project with `environment: "node"` and `renderToStaticMarkup` (no DOM) [VERIFIED: vitest.config.ts:13-17, 74-77]. API integration tests hit real ephemeral PostgreSQL, never DB mocks. Every org-scoped query path needs a cross-tenant test.
 - Never remove existing UI or behaviour as a side effect (Developer Profile: regressions are the top trigger). The chat path of the interview must keep working unchanged.
-- ADR for every architectural decision; never edit an accepted ADR (0142 and 0143 stay as they are). Next free number: 0144 (last files are `0142-proactive-onboarding.md`, `0143-personal-whatsapp.md`).
+- ADR for every architectural decision; never edit an accepted ADR (0142 and 0143 stay as they are). Next free number: 0144 (last files are `0146-proactive-onboarding.md`, `0145-personal-whatsapp.md`).
 - `apps/web/AGENTS.md`: this Next.js (16.3.6) differs from training data; read `node_modules/next/dist/docs/` before using any Next API not already in the code. The recommended route needs no new Next API (it reuses the existing optional catch-all).
 - Local checks only; `pnpm verify:changed` while iterating, cached `pnpm verify` before the final commit; never `--no-cache` unless asked. Commit with a pathspec (shared tree).
 

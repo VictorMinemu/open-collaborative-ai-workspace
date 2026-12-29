@@ -146,7 +146,7 @@ files_reviewed_list:
   - apps/web/lib/workspace-operations-coverage.test.ts
   - compose.yaml
   - docs/MESSAGING.md
-  - docs/adr/0143-personal-whatsapp.md
+  - docs/adr/0145-personal-whatsapp.md
   - e2e/support/messaging-control.ts
   - e2e/support/messaging-profiles.ts
   - e2e/support/personal-whatsapp.ts
@@ -261,7 +261,7 @@ if ((l.status !== "connected" && l.status !== "paused" && !resumable) || !verifi
 
 **File:** `apps/api/src/modules/messaging/personal-settings.ts:41`; `apps/api/src/modules/messaging/personal-window.ts:278`; `packages/db/sql/post-migrate.sql:13032`; `apps/api/src/modules/messaging/personal-retention.ts:54`; `apps/api/src/modules/automation/runner.ts:456`
 **Issue:** Turning the org switch off pauses every running worker (`status: "paused"`). A window closed as `denied`
-(grain removed, switch off) is also set to `paused`. The module comment and ADR-0143 §6 say turning the switch back on
+(grain removed, switch off) is also set to `paused`. The module comment and ADR-0145 §6 say turning the switch back on
 lets members resume, but:
 
 - the sweep's SQL (`l.status='connected'`) and the tick (`link.status !== "connected"`) never enqueue a paused link;
@@ -300,7 +300,7 @@ Throttle `history_state='pending'` links the same way, for example
 ### CR-04: Phone numbers reach the database in plain text as chat and sender names
 
 **File:** `apps/messaging-whatsapp/src/personal.ts:168, 184-190, 224, 232`; `packages/contracts/src/messaging-link.ts:62-68, 93-103`; `apps/api/src/modules/messaging/personal-ingest.ts:129, 185, 317`
-**Issue:** ADR-0143 §5 says "columns hold opaque handles, never a phone number or a WhatsApp address in plain text". The
+**Issue:** ADR-0145 §5 says "columns hold opaque handles, never a phone number or a WhatsApp address in plain text". The
 worker sends these names after only clipping and removing control characters:
 
 - a contact's `name`/`notify`, the chat `name`/`displayName`, and a first-seen live chat's name (all from the remote
@@ -353,7 +353,7 @@ party, and it is part of the approval's hash, so the owner approves a send to so
 
 **File:** `apps/api/src/modules/messaging/personal-routes.ts:101-136, 222-229`; `apps/api/src/modules/messaging/whatsapp.ts:380-421`
 **Issue:** `pair()` calls `worker.start` straight away, skipping `PersonalWindows.#open`, so the cap check
-(`live() >= maxLive`) never runs for pairings. ADR-0143 §6 says the installation runs at most that many personal workers
+(`live() >= maxLive`) never runs for pairings. ADR-0145 §6 says the installation runs at most that many personal workers
 at once. `POST /me/whatsapp/pair` also has only the default route limits: a member can loop `pair` → `pair/cancel` and
 make sandboxd create and destroy a container and network on every call. `pair-code` has 5 per 10 min; QR has nothing.
 **Fix:** Reserve a slot for pairings through the window manager (expose a `reservePairing(linkId)` that applies the
@@ -366,14 +366,14 @@ same synchronous check and add), and answer 503 `busy` at the cap. Give `/me/wha
 **Issue:** Disconnect is documented as complete (D-02), but `purge_personal_whatsapp_of` resets only `suggested`,
 `history_state` and `last_sync_at`. The re-link branch of `POST /link` refreshes `scope`, `suggestRequested` and the risk
 acknowledgement, but not `allow_send`, `retention_days` or `history_days`. A member who disconnects and links a different
-number therefore starts with sending already on and the old windows. ADR-0143 §8 says sending is off by default.
+number therefore starts with sending already on and the old windows. ADR-0145 §8 says sending is off by default.
 **Fix:** Reset `allow_send = false` in `purge_personal_whatsapp_of` (it runs for disconnect and deactivation). Have the
 re-link branch apply the request's `historyDays`/`retentionDays`, as the new-link branch does.
 
 ### WR-05: `app.prune_messaging_key_receipts` can delete an organization link's receipts
 
 **File:** `packages/db/sql/post-migrate.sql:13105-13129`
-**Issue:** The SECURITY DEFINER function prunes the receipts of any link in the caller's tenant. ADR-0143 §6 says org
+**Issue:** The SECURITY DEFINER function prunes the receipts of any link in the caller's tenant. ADR-0145 §6 says org
 links keep ADR-0070's receipt per batch, and the app role cannot delete them directly (append-only), but this function
 skips that guard for any `p_link`. Only the `l.mode === "personal"` branch in `key-store.ts` calls it today. That is the
 only thing protecting org receipts from deletion.

@@ -101,7 +101,7 @@ carries none.
 
 **File:** `apps/web/components/chat/profile-card.tsx:379`, `apps/api/src/modules/memory/profile-kind.ts:126-144`,
 `apps/api/src/modules/skills/system/onboarding/SKILL.md:61-68,103-104`
-**Issue:** ADR-0142 keeps `ocw_profile_propose` allowed after outside content because "the person reads every line".
+**Issue:** ADR-0146 keeps `ocw_profile_propose` allowed after outside content because "the person reads every line".
 In v2 the interview reads mail, calendar, chat and documents before it proposes, so almost every proposal is tainted.
 Invitations and calendar entries also hold text written by other people. Two facts weaken the premise:
 
@@ -147,9 +147,9 @@ boundaries as one open question that lists the chips as examples. Make line 36 m
 
 ### WR-05 (Medium, WARNING, security/docs): the per-source read scope is prompt-only, but the ADR states it as a decision
 
-**File:** `docs/adr/0142-proactive-onboarding.md` (Decision 3, second bullet),
+**File:** `docs/adr/0146-proactive-onboarding.md` (Decision 3, second bullet),
 `apps/api/src/modules/skills/system/onboarding/SKILL.md:61-64`
-**Issue:** ADR-0142 says "The read covers only the scope stated per source … (sent mail, not received …)". Nothing on the
+**Issue:** ADR-0146 says "The read covers only the scope stated per source … (sent mail, not received …)". Nothing on the
 server enforces it. `ocw_connector_call` reaches whatever the connector exposes (received mail included), and calendar
 events carry third-party descriptions. Received mail is the main prompt-injection channel, and only the model's
 compliance keeps it out of the hypotheses and the profile (see WR-02).

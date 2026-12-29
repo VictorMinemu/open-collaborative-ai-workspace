@@ -12868,7 +12868,7 @@ END
 $grandfathered$;
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- Phase 34 personal WhatsApp (ADR-0143). Last, and guarded: some upgrade tests install this file, or its part
+-- Phase 34 personal WhatsApp (ADR-0145). Last, and guarded: some upgrade tests install this file, or its part
 -- before a split marker, on an earlier schema without `messaging_links.owner_user_id` or the personal tables. Every
 -- phase 34 change therefore lives here and the ADR-0070 section above keeps its earlier text; on a phase 34 schema
 -- this block replaces that section's `messaging_operators` policy and `messaging_monotone()` with their phase 34
@@ -13155,7 +13155,7 @@ BEGIN
       RETURNING c.address_id)
     DELETE FROM app.secrets s WHERE s.organization_id = p_org AND s.id IN (SELECT address_id FROM chats);
     DELETE FROM app.messaging_personal_aliases a WHERE a.organization_id = p_org AND a.owner_user_id = p_user;
-    -- Phase 34 review WR-04: sending after approval is off again (ADR-0143 §8), so the next number never inherits it.
+    -- Phase 34 review WR-04: sending after approval is off again (ADR-0145 §8), so the next number never inherits it.
     UPDATE app.messaging_personal p SET suggested = NULL, history_state = 'idle', last_sync_at = NULL,
            allow_send = false, sync_attempt_at = NULL, sync_failures = 0, updated_at = now()
      WHERE p.organization_id = p_org AND p.link_id = v_link;
@@ -13266,7 +13266,7 @@ BEGIN
   REVOKE ALL ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.personal_sender(uuid, text, text, uuid, text, boolean) TO ocw_app;
 
-  -- Phase 34 review CR-04 (ADR-0143 §5): a chat or sender name is chosen by the other party, and an unsaved contact
+  -- Phase 34 review CR-04 (ADR-0145 §5): a chat or sender name is chosen by the other party, and an unsaved contact
   -- often shows its number. The API stores NULL for a name that carries a WhatsApp address or seven or more digits
   -- (personal-ingest.ts `storedName`, the tool contract's `isWhatsAppAddressLike`); this clears rows stored before
   -- that check, with the same normalization as far as SQL allows (NFKC, common format characters dropped).

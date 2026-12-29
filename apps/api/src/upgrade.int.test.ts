@@ -218,7 +218,7 @@ const PROJECT_REMOVAL = "20270101094000_project_removal";
 const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 /** ADR-0140: a grandfathered admission (a column and its check) and the audit index of its two marks. */
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
-/** ADR-0143: personal WhatsApp tables and the Bots-off deny backfill for `messaging.personal`. */
+/** ADR-0145: personal WhatsApp tables and the Bots-off deny backfill for `messaging.personal`. */
 const PERSONAL_WHATSAPP = "20270102090000_personal_whatsapp";
 const PERSONAL_WHATSAPP_BACKFILL = "20270102091000_personal_whatsapp_bots_off_backfill";
 /** 34-01 security follow-up: a group sender's phone id → lid mapping per link (opaque handles) and its sender index. */

@@ -113,7 +113,7 @@ Víctor: "y sobre todo que incite a dictar, ya que la gente da mucho más contex
 - `.planning/phases/33-proactive-onboarding/33-CONTEXT.md`, `33-UI-SPEC.md`, `33-*-SUMMARY.md`: interview flow, fog, hero, profile card.
 - `.planning/phases/34-personal-whatsapp-for-alter/34-UI-SPEC.md`, `34-14/17/18/19-SUMMARY.md`: WhatsApp link card and onboarding step 8.
 - `.planning/research/AGENT-ONBOARDING-IDEAL.md`: the researched onboarding flow.
-- `docs/adr/0142-proactive-onboarding.md`, `docs/adr/0143-personal-whatsapp.md`, ADR-0059/0062 (agent section, agent chats).
+- `docs/adr/0146-proactive-onboarding.md`, `docs/adr/0145-personal-whatsapp.md`, ADR-0059/0062 (agent section, agent chats).
 - `apps/web/components/agent/onboarding/*`, `apps/web/components/chat/private-bot-chat-view.tsx`, `apps/web/components/agent/agent-empty-state.tsx`, `apps/web/lib/onboarding-queries.ts`, `apps/api/src/modules/skills/system/onboarding/SKILL.md`.
 - `packages/contracts/src/onboarding.ts`, `packages/contracts/src/module-access.ts`.
 </canonical_refs>

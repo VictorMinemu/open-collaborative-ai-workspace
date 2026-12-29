@@ -32,7 +32,7 @@ function owned(l: Link): Owned {
   return l as Owned;
 }
 /**
- * A chat or sender name as it may be stored (ADR-0143 §5: no phone number or WhatsApp address in plain text). The
+ * A chat or sender name as it may be stored (ADR-0145 §5: no phone number or WhatsApp address in plain text). The
  * remote party chooses these names, and an unsaved contact often shows its number, so a name the tool contract would
  * refuse (a JID, or seven or more digits after normalization) is stored as NULL; the read model then shows "Chat".
  */

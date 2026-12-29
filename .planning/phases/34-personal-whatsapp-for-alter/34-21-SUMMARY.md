@@ -73,7 +73,7 @@ The personal WhatsApp spec and the three ADR-0070 messaging specs passed togethe
 ## Task 2: STATUS entry and cached verify
 
 - RED: the new `pwa-decisions` test failed with "exactly one STATUS bullet for Phase 34" (b4b7c6e8b). GREEN: the entry is in place and the test passes 7/7 (abc0afd40).
-- `grep -n "34 Personal WhatsApp for Alter" docs/STATUS.md` prints one line linking `[ADR-0143](adr/0143-personal-whatsapp.md)`.
+- `grep -n "34 Personal WhatsApp for Alter" docs/STATUS.md` prints one line linking `[ADR-0145](adr/0145-personal-whatsapp.md)`.
 - **Verify run 1:** lint failed on two errors.
   - My test's formatting.
   - `noThenProperty` in `personal-window.int.test.ts:322`. The fetch fake's `then` field is now `after` (25c5f4116). `personal-window` and `personal-scope` integration tests: 16/16.

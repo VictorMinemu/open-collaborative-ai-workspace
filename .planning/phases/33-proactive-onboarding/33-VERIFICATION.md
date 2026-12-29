@@ -50,8 +50,8 @@ saw.
 | 5 | PON-03 runtime: a real model follows the flow | ⚠️ PRESENT_BEHAVIOR_UNVERIFIED | Only the fake cell was exercised (human check 3) |
 | 6 | PON-04: ten sections in D-03 order, 6 KiB in every consumer, `person_context` 12 KiB, secret refusal and server size checks unchanged | ✓ VERIFIED | `packages/contracts/src/memory.ts:535-546` (D-03 order), `profileBytes: 6_144`; plugin mirror `agent-channel-protocol.ts:229,2584`, `TURN_PERSON_CONTEXT_BYTES = 12_288` in contracts and mirror; `profile-tool.ts` schema from `PROFILE_SECTIONS`; API `memory/files.ts:119,201`, `memory/profile.ts:139,160` from `MEMORY_LIMITS.profileBytes`; web `text-file-adapter.ts:633` `PROFILE_LIMIT_KB`, `profile-card.tsx` from `PROFILE_SECTIONS`. No "4 KB"/"seven sections" left in sources. Tests run here: `profile-propose.int`, `profile.int` (6,145 → 422, 6,144 saves), `person-context.int` (≤ 12 KiB with full profile, no email/foreign id), `bot-capabilities/memory.int`, `outside-content.int`, `plugin-contract`, `profile-tool` all pass |
 | 7 | PON-05: up to 14 questions and 60 turns | ✓ VERIFIED | `onboarding.ts` `maxQuestions: 14`, `maxTurns: 60`; API `agent/onboarding.ts:460` `row.turns >= ONBOARDING_LIMITS.maxTurns`; `onboarding.int.test.ts:226` "the last interview turn still carries blocks; the next carries none" (turn_limit audit) passes |
-| 8 | PON-06: ADR-0142 supersedes parts of ADR-0062 § 1 and § 2, ADR-0062 untouched, AGENTS.md row states 6 KiB and ten sections | ✓ VERIFIED | `docs/adr/0142-proactive-onboarding.md` Status line supersedes parts of 0062 § 1/§ 2; `git log -- docs/adr/0062-bootstrap-and-connect.md` shows only 3055349ed (07.26); `AGENTS.md:46` "(6 KiB, ten sections…)" + 0142 link; AGENTS.md 199 lines |
-| 9 | PON-07: unit, integration, Playwright specs, review screenshots, cached `pnpm verify`, STATUS entry | ✓ VERIFIED | Specs exist and cover desktop/mobile, light/dark, 360–1440, reduced motion, cap, offline; 26 `0033-*` screenshots present; cached `pnpm verify` exit 0 on feeed4bbc (reported, accepted as given context, not re-run per instructions); `docs/STATUS.md:1179` entry links ADR-0142 |
+| 8 | PON-06: ADR-0146 supersedes parts of ADR-0062 § 1 and § 2, ADR-0062 untouched, AGENTS.md row states 6 KiB and ten sections | ✓ VERIFIED | `docs/adr/0146-proactive-onboarding.md` Status line supersedes parts of 0062 § 1/§ 2; `git log -- docs/adr/0062-bootstrap-and-connect.md` shows only 3055349ed (07.26); `AGENTS.md:46` "(6 KiB, ten sections…)" + 0142 link; AGENTS.md 199 lines |
+| 9 | PON-07: unit, integration, Playwright specs, review screenshots, cached `pnpm verify`, STATUS entry | ✓ VERIFIED | Specs exist and cover desktop/mobile, light/dark, 360–1440, reduced motion, cap, offline; 26 `0033-*` screenshots present; cached `pnpm verify` exit 0 on feeed4bbc (reported, accepted as given context, not re-run per instructions); `docs/STATUS.md:1179` entry links ADR-0146 |
 
 **Score:** 7/9 truths verified (2 present, behavior-unverified; both are the requested human checks)
 
@@ -74,7 +74,7 @@ saw.
 | `apps/web/components/chat/private-bot-chat-view.tsx` | ✓ VERIFIED | `trayFog` only when strip is `running` |
 | `apps/web/components/chat/profile-card.tsx`, `lib/text-file-adapter.ts` | ✓ VERIFIED | ten sections, `PROFILE_LIMIT_KB` |
 | `apps/web/app/globals.css` | ✓ VERIFIED | tokens light/dark, marked fog block |
-| `docs/adr/0142-proactive-onboarding.md`, `AGENTS.md`, `docs/STATUS.md` | ✓ VERIFIED | |
+| `docs/adr/0146-proactive-onboarding.md`, `AGENTS.md`, `docs/STATUS.md` | ✓ VERIFIED | |
 | `e2e/tests/proactive-onboarding.spec.ts`, `e2e/tests/onboarding.spec.ts` | ✓ VERIFIED | |
 
 ### Key Link Verification

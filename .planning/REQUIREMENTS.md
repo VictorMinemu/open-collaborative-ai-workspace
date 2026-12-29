@@ -817,7 +817,7 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **PON-03**: The onboarding skill v2 asks about expectations first, then tools, connects what the person names, reads only with their stated scope, forms and checks hypotheses, covers day-to-day, voice per channel and audience and the last questions, proposes the profile, and after Save offers one real result, at most three first tasks, the skill suggestion and a day-7 check-in; no messaging-channel step.
 - [ ] **PON-04**: The profile has ten sections (adds "People you work with", "How you write", "When I reach out") in the D-03 order, up to 6 KiB in every consumer (contracts, plugin mirror, memory module, web card and editor), with `person_context` raised to 12 KiB so a full profile rides whole; secret refusal and server-side size checks unchanged.
 - [ ] **PON-05**: The interview allows up to 14 questions and 60 turns (`ONBOARDING_LIMITS`).
-- [ ] **PON-06**: ADR-0142 supersedes the relevant parts of ADR-0062 § 1 and § 2 (ADR-0062 untouched); the AGENTS.md row states 6 KiB and ten sections.
+- [ ] **PON-06**: ADR-0146 supersedes the relevant parts of ADR-0062 § 1 and § 2 (ADR-0062 untouched); the AGENTS.md row states 6 KiB and ten sections.
 - [ ] **PON-07**: Proof: unit, integration and Playwright specs (desktop and mobile, light and dark, 360 to 1440, reduced motion, cap, offline), review screenshots, the cached `pnpm verify` on the combined tree, and the STATUS entry.
 
 ### Personal WhatsApp for Alter (PWA) — added 2026-12-28 by the owner
@@ -846,7 +846,7 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **POS-08**: Coachmarks with no new dependency: a spotlight cutout, a popover from 768 px and a bottom card below, inside the open drawer on phones; focus kept inside, Escape skips, arrows move, Back, Next, Skip and Done; instant under reduced motion; taken again from the user menu's "Ver tutorial".
 - [ ] **POS-09**: Fixed tour steps in Spanish and English, filtered by `visibleNavItems` (the rule NavList uses) and by the anchor being on the page; the step count stays true when a step is dropped.
 - [ ] **POS-10**: Visual and accessibility bar: phase 33's fog tokens plus `--fog-glow` and `--tour-scrim`, the four font sizes, contrast proofs on the fog, axe serious or critical findings fail on every stage state and tour step, 360, 768 and 1440 in light and dark, reduced motion, and a 60 fps trace at 360 × 640 with 4× CPU throttling.
-- [ ] **POS-11**: Records and proof: an ADR (ADR-0142 and ADR-0143 untouched), the Agent section row of AGENTS.md updated (the file stays under 200 lines), the existing specs updated, browser specs on desktop and mobile with `0035-*` screenshots outside the repository, the cached `pnpm verify` and the STATUS entry; the screenshot review and the Chrome trace are a recorded human check.
+- [ ] **POS-11**: Records and proof: an ADR (ADR-0146 and ADR-0145 untouched), the Agent section row of AGENTS.md updated (the file stays under 200 lines), the existing specs updated, browser specs on desktop and mobile with `0035-*` screenshots outside the repository, the cached `pnpm verify` and the STATUS entry; the screenshot review and the Chrome trace are a recorded human check.
 - [ ] **POS-12**: The interview cannot be skipped by its owner; enforced on the server (D-16 to D-18): no skip control on the stage, the strip or the composer; the owner's `POST /agents/:id/onboarding { action: "skip" }` answers 409 `interview_required`, leaves the row unchanged and commits one `onboarding.skip_refused` audit (ids and status only); answering "prefiero no decirlo", the system ends (60 turns, 14 idle days) and the `/perfil` restart stay; while the interview runs, the agent's Agent section routes other than the stage and the interview conversation open the stage, and the dock, chat window and quick chat show a notice with "Seguir la entrevista", with the rest of the product usable; agents from before the interview keep their one-time offer and its decline; tests that need a normal agent seed the onboarding row in the ephemeral database through one shared e2e helper and one API test helper (guarded superuser path), never a production flag or route.
 - [ ] **POS-13**: Voice first on the stage when dictation is available (D-19): availability is the composer's one `useDictation` rule (ADR-0052: `dictation.use`, the organization's engine, a browser that records), never a second rule; the answer area leads with "Responder hablando" / "Answer by voice" and its line, recording and transcribing are the existing dictation flow, the transcript lands in the box for review and nothing is sent unseen; "Prefiero escribir" / "I'd rather type" is remembered for the rest of the interview; with no dictation there is no mic, no voice copy and no dead button; the onboarding skill gains one neutral line welcoming long, spoken-style answers that never mentions dictation.
 
@@ -1432,24 +1432,24 @@ Phase 1 (the thin part is recorded by the SLICE named in the note) and the mappe
 | SKP-11 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-12 | Phase 07.45 | Complete | ADR-0131 |
 | SKP-13 | Phase 07.45 | Complete | ADR-0131 |
-| PON-01 | Phase 33 | Pending | ADR-0142 |
-| PON-02 | Phase 33 | Pending | ADR-0142 |
-| PON-03 | Phase 33 | Pending | ADR-0142 |
-| PON-04 | Phase 33 | Pending | ADR-0142 |
-| PON-05 | Phase 33 | Pending | ADR-0142 |
-| PON-06 | Phase 33 | Pending | ADR-0142 |
-| PON-07 | Phase 33 | Pending | ADR-0142 |
-| PWA-01 | Phase 34 | Pending | ADR-0143 |
-| PWA-02 | Phase 34 | Pending | ADR-0143 |
-| PWA-03 | Phase 34 | Pending | ADR-0143 |
-| PWA-04 | Phase 34 | Pending | ADR-0143 |
-| PWA-05 | Phase 34 | Pending | ADR-0143 |
-| PWA-06 | Phase 34 | Pending | ADR-0143 |
-| PWA-07 | Phase 34 | Pending | ADR-0143 |
-| PWA-08 | Phase 34 | Pending | ADR-0143 |
-| PWA-09 | Phase 34 | Pending | ADR-0143 |
-| PWA-10 | Phase 34 | Pending | ADR-0143 |
-| PWA-11 | Phase 34 | Pending | ADR-0143 |
+| PON-01 | Phase 33 | Pending | ADR-0146 |
+| PON-02 | Phase 33 | Pending | ADR-0146 |
+| PON-03 | Phase 33 | Pending | ADR-0146 |
+| PON-04 | Phase 33 | Pending | ADR-0146 |
+| PON-05 | Phase 33 | Pending | ADR-0146 |
+| PON-06 | Phase 33 | Pending | ADR-0146 |
+| PON-07 | Phase 33 | Pending | ADR-0146 |
+| PWA-01 | Phase 34 | Pending | ADR-0145 |
+| PWA-02 | Phase 34 | Pending | ADR-0145 |
+| PWA-03 | Phase 34 | Pending | ADR-0145 |
+| PWA-04 | Phase 34 | Pending | ADR-0145 |
+| PWA-05 | Phase 34 | Pending | ADR-0145 |
+| PWA-06 | Phase 34 | Pending | ADR-0145 |
+| PWA-07 | Phase 34 | Pending | ADR-0145 |
+| PWA-08 | Phase 34 | Pending | ADR-0145 |
+| PWA-09 | Phase 34 | Pending | ADR-0145 |
+| PWA-10 | Phase 34 | Pending | ADR-0145 |
+| PWA-11 | Phase 34 | Pending | ADR-0145 |
 | POS-01 | Phase 35 | Pending | ADR-0144 |
 | POS-02 | Phase 35 | Pending | ADR-0144 |
 | POS-03 | Phase 35 | Pending | ADR-0144 |

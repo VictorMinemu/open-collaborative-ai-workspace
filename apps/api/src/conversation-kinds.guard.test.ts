@@ -59,7 +59,7 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
   {
     file: "apps/api/src/modules/agent-channel/conversations-open.ts",
     reason:
-      "`dm` here is an automation target kind: only a WhatsApp follow-up opens chats in it (ADR-0143, Phase 34 D-04)",
+      "`dm` here is an automation target kind: only a WhatsApp follow-up opens chats in it (ADR-0145, Phase 34 D-04)",
   },
   {
     file: "apps/api/src/modules/agent-channel/http-requests.ts",
@@ -101,7 +101,7 @@ const ALLOWLIST: ReadonlyArray<Readonly<Record<"file" | "reason", string>>> = [
   {
     file: "apps/api/src/modules/automation/fan-out.ts",
     reason:
-      "`dm` here is an automation target kind: a WhatsApp follow-up opens its agent chats there (ADR-0143, D-04)",
+      "`dm` here is an automation target kind: a WhatsApp follow-up opens its agent chats there (ADR-0145, D-04)",
   },
   {
     file: "apps/api/src/modules/automation/service.ts",

@@ -10,7 +10,7 @@ provides:
   - "Browser proof of phase 33 on desktop (1440) and mobile (390) against this tree's isolated stack"
   - "26 0033-* review screenshots outside the repository"
   - "Cached pnpm verify passing on the combined tree"
-  - "docs/STATUS.md entry 33 Proactive onboarding linking ADR-0142"
+  - "docs/STATUS.md entry 33 Proactive onboarding linking ADR-0146"
 affects: ["phase 33 verification (human visual review, performance trace, live interview)"]
 tech-stack:
   added: []
@@ -200,4 +200,4 @@ outside the repository (T-33-11-03).
 
 - FOUND commits: f0a79a21f, db935a6c3, f5c007ec5, feeed4bbc, 473121001
 - FOUND: apps/web/hooks/use-toast-clearance.test.ts, .planning/phases/33-proactive-onboarding/deferred-items.md
-- FOUND: 26 `0033-*` screenshots; one "33 Proactive onboarding" line in docs/STATUS.md linking ADR-0142
+- FOUND: 26 `0033-*` screenshots; one "33 Proactive onboarding" line in docs/STATUS.md linking ADR-0146
