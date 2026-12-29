@@ -191,6 +191,8 @@ class EgressDocker implements Docker {
   imageId: string | null = "sha256:one";
   /** Networks Docker refuses to connect the proxy to. */
   refused = new Set<string>();
+  /** Docker has no address pool left: only a network that names its subnet can be made (ADR-0136). */
+  poolsUsedUp = false;
   created = 0;
   policyFile: string | null = null;
   execs = new Map<string, { cmd: string[]; user: string; stdin: Buffer; exit: number | null }>();
@@ -227,13 +229,21 @@ class EgressDocker implements Docker {
       );
     }
     if (method === "POST" && path === "/networks/create") {
-      const b = body as { Name: string; Labels: Record<string, string>; Internal: boolean };
+      const b = body as {
+        Name: string;
+        Labels: Record<string, string>;
+        Internal: boolean;
+        IPAM?: { Config: Array<{ Subnet: string }> };
+      };
+      const subnet = b.IPAM?.Config[0]?.Subnet;
+      if (this.poolsUsedUp && !subnet)
+        return json(400, { message: "all predefined address pools have been fully subnetted" });
       this.networks.set(b.Name, {
         Id: `net${++this.seq}`,
         Name: b.Name,
         Labels: b.Labels,
         Internal: b.Internal,
-        subnet: "172.30.0.0/24",
+        subnet: subnet ?? "172.30.0.0/24",
       });
       return json(201);
     }
@@ -406,6 +416,17 @@ describe("createEgress", () => {
     // Every bot network of the namespace is refused (B's too, though the proxy is not on it); never the control one.
     expect(f.botNetworks).toEqual(["10.1.0.0/24", "10.2.0.0/24", "10.3.0.0/24"]);
     expect(f.ownAddresses).toEqual(expect.arrayContaining(["10.1.0.2", "10.2.0.2", "172.30.0.2"]));
+  });
+
+  it("a new installation starts its proxy on a server whose Docker address pools are used up", async () => {
+    const { docker, egress } = setup();
+    docker.poolsUsedUp = true;
+    await egress.ensure();
+    expect(docker.container?.Running).toBe(true);
+    const outbound = docker.networks.get(egressNames(NS).network);
+    expect(outbound?.subnet).toMatch(/^198\.1[89]\.\d+\.\d+\/28$/);
+    expect(outbound?.Internal).toBe(false);
+    egress.close();
   });
 
   it("is never attached to a network that is not this bot's network of that kind", async () => {

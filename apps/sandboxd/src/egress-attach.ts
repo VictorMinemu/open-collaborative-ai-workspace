@@ -1,6 +1,7 @@
 import type { Duplex } from "node:stream";
 import { SANDBOXD_LABELS, type SandboxdOrgPolicy, type SandboxdTarget } from "@ocw/contracts";
 import { type Docker, DockerUnavailableError, demux } from "./docker";
+import { createBotNetwork } from "./networks.ts";
 import type { SandboxdEventInput } from "./sandboxes";
 import { SandboxdFailure } from "./sandboxes";
 import {
@@ -352,7 +353,7 @@ export function createEgress(options: EgressOptions): Egress {
       return;
     }
     if (res.status !== 404) throw dockerDown("cannot inspect the egress network");
-    const created = await call("POST", "/networks/create", spec);
+    const created = await createBotNetwork(call, spec);
     if (created.status !== 201 && created.status !== 409)
       throw dockerDown("cannot create the egress network");
   }

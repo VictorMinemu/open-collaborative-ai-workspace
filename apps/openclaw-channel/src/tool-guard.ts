@@ -76,6 +76,8 @@ import {
   TASK_TOOL_NAMES,
   TEAMMATE_TOOL,
   WATCH_REPORT_TOOL,
+  WHATSAPP_DRAFT_TOOL_NAME,
+  WHATSAPP_READ_TOOL_NAME,
   WORK_SESSION_DOWNLOAD_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_START_TOOL,
@@ -332,6 +334,10 @@ const SELF_VALIDATED_TOOLS: ReadonlySet<string> = new Set([
   // message) and the file, claims the call and audits it; never `/tool-calls` (it would count twice, and the name and
   // the content would leave the cell for a decision the route makes anyway).
   FILE_SEND_TOOL,
+  // Phase 34 (D-03): `/whatsapp/read` and `/whatsapp/draft` re-decide the turn, the tool on it, the owner, the link and
+  // their own caps, claim the call and audit it. `/tool-calls` does not know them and would refuse them `policy_changed`.
+  WHATSAPP_READ_TOOL_NAME,
+  WHATSAPP_DRAFT_TOOL_NAME,
   // 07.24 (D-19): `/reminders`, `/reminders/list` and `/reminders/cancel` re-decide the turn, the tool on it, the
   // personal bot, the owner turn, the cap of 100 and created vs proposed, claim the call and audit it; never
   // `/tool-calls` (it would count twice).
@@ -417,6 +423,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // 07.25 (D-06): the route allows sending a file on a tainted turn (it lands in the turn's own reply, like posting a
   // message; never a target the model names) and claims with `outsideContent`.
   FILE_SEND_TOOL,
+  // Phase 34 (D-03): a draft always follows a read, which taints. It sends nothing: the owner approves the exact text and
+  // chat on the `whatsapp.send` card, and the route claims with `outsideContent`.
+  WHATSAPP_DRAFT_TOOL_NAME,
   // ADR-0141: sharing a sandbox file lands in the turn's own reply too (the route claims it with `outsideContent`); the
   // route still refuses it after a Work Zone session read.
   "ocw_sandbox_share",

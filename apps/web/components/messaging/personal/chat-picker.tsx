@@ -350,6 +350,7 @@ export function ChatPickerView({
   query,
   loading,
   failed,
+  historyMissing = false,
   hasMore,
   changed,
   conflict,
@@ -374,6 +375,8 @@ export function ChatPickerView({
   query: string;
   loading: boolean;
   failed: boolean;
+  /** The phone sent no history: an empty list is not one still syncing. */
+  historyMissing?: boolean;
   hasMore: boolean;
   changed: boolean;
   conflict: boolean;
@@ -498,8 +501,12 @@ export function ChatPickerView({
             </div>
           ) : (
             <div className="grid gap-1 px-2 py-8 text-center">
-              <p className="font-semibold text-sm">{c["picker.emptyHeading"]}</p>
-              <p className="text-muted-foreground text-sm leading-5">{c["picker.emptyBody"]}</p>
+              <p className="font-semibold text-sm">
+                {c[historyMissing ? "picker.noHistoryHeading" : "picker.emptyHeading"]}
+              </p>
+              <p className="text-muted-foreground text-sm leading-5">
+                {c[historyMissing ? "picker.noHistoryBody" : "picker.emptyBody"]}
+              </p>
             </div>
           )
         ) : null}
@@ -654,6 +661,7 @@ export function ChatPicker({
       query={query}
       loading={base === null || (filter !== "chosen" && server.loading)}
       failed={baseFailed || (filter !== "chosen" && server.failed)}
+      historyMissing={status.data?.link?.historyState === "unavailable"}
       hasMore={filter !== "chosen" && server.hasMore}
       changed={changed}
       conflict={conflict || stale}

@@ -351,7 +351,11 @@ it("personal mode accepts the bootstrap, recent and on-demand history within the
     expect(accept({ syncType })).toBe(true);
     expect(accept({ syncType, fileLength: 1024 })).toBe(true);
     expect(accept({ syncType, fileLength: 64 * 1024 * 1024 })).toBe(false);
-    expect(accept({ syncType, initialHistBootstrapInlinePayload: Buffer.alloc(256 * 1024 + 1) })).toBe(false);
+    // The phone sends a small account's first chunk inline with no fixed bound: only the archive bound applies.
+    expect(accept({ syncType, initialHistBootstrapInlinePayload: Buffer.alloc(256 * 1024 + 1) })).toBe(true);
+    expect(accept({ syncType, initialHistBootstrapInlinePayload: Buffer.alloc(16 * 1024 * 1024 + 1) })).toBe(
+      false,
+    );
   }
   for (const syncType of [1, 2, 4, 5, 7]) expect(accept({ syncType })).toBe(false);
   expect(accept({})).toBe(false);
@@ -362,23 +366,46 @@ it("personal mode accepts the bootstrap, recent and on-demand history within the
   await org.worker.stop(false);
 });
 
-it("transport allows the history download path on the reviewed media host only in personal mode", async () => {
+it("transport allows a history archive only in personal mode, by the exact path the phone announced (ADR-0170)", async () => {
   const { allowData } = await import("./transport");
-  const history =
-    "https://mmg.whatsapp.net/v/t62.7114-24/12345_67890_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
-  expect(allowData(history, true)).toBe(true);
-  expect(allowData(history)).toBe(false);
-  expect(allowData("https://mmg.whatsapp.net/mms/md-app-state/x.enc", true)).toBe(true);
+  const mmg = "https://mmg.whatsapp.net";
+  const path = "/v/t62.7114-24/12345_67890_n.enc?ccb=11-4&oh=01_Q5&oe=6789ABCD&_nc_sid=5e03e0";
+  const archives = new Set([path]);
+  expect(allowData(mmg + path, archives)).toBe(true);
+  expect(allowData(mmg + path)).toBe(false);
+  expect(allowData(`${mmg}/mms/md-app-state/x.enc`, archives)).toBe(true);
   for (const url of [
-    "https://media-mad1-1.cdn.whatsapp.net/v/t62.7114-24/12345_67890_n.enc",
-    "https://mmg.whatsapp.net/v/t62.7118-24/12345_67890_n.enc",
-    "https://mmg.whatsapp.net/v/t62.7114-24/../x.enc",
-    "https://mmg.whatsapp.net/v/t62.7114-24/%2e%2e/x.enc",
-    "http://mmg.whatsapp.net/v/t62.7114-24/x.enc",
-    "https://mmg.whatsapp.net:8443/v/t62.7114-24/x.enc",
-    "https://mmg.whatsapp.net/mms/image/x.enc",
+    `https://media-mad1-1.cdn.whatsapp.net${path}`,
+    `http://mmg.whatsapp.net${path}`,
+    `https://mmg.whatsapp.net:8443${path}`,
+    `${mmg}${path}&x=1`,
+    `${mmg}/v/t62.7114-24/another_n.enc`,
+    `${mmg}/mms/image/x.enc`,
   ])
-    expect(allowData(url, true)).toBe(false);
+    expect(allowData(url, archives), url).toBe(false);
+
+  const personal = createTransport("http://172.19.0.2:3128", true);
+  for (const good of [path, "/o1/v/t24/f2/m269/AQOfixture-name_1?ccb=9-4&oe=6789ABCD"])
+    expect(personal.allowArchive(good), good).toBe(true);
+  for (const bad of [
+    undefined,
+    "",
+    "//evil.example/x.enc",
+    "/v/../x.enc",
+    "/v/./x.enc",
+    "/v/%2e%2e/x.enc",
+    "/v//x.enc",
+    "@evil.example/x.enc",
+    "/v/x.enc#y",
+    "/v/x .enc",
+    "/v\\x.enc",
+    `/v/${"x".repeat(2048)}`,
+  ])
+    expect(personal.allowArchive(bad), String(bad)).toBe(false);
+  await personal.close();
+  const org = createTransport("http://172.19.0.2:3128");
+  expect(org.allowArchive(path)).toBe(false);
+  await org.close();
 });
 
 it("personal history waits for the verified identity, then forwards names, allowed recent messages and counts", async () => {
