@@ -260,6 +260,8 @@ const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
 const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_source";
 /** Follow-up of that finding: the name a group had before its subject changed (one nullable column and its check). */
 const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previous_name";
+/** ADR-0168: whether a device's standing permission came from its owner or from sharing the server. */
+const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -416,6 +418,7 @@ const HEAD_ONLY = [
   SETTINGS_PROPOSALS,
   PERSONAL_WHATSAPP_NAME_SOURCE,
   PERSONAL_WHATSAPP_PREVIOUS_NAME,
+  SHARED_HOST_GRANTS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2694,6 +2697,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SETTINGS_PROPOSALS,
         PERSONAL_WHATSAPP_NAME_SOURCE,
         PERSONAL_WHATSAPP_PREVIOUS_NAME,
+        SHARED_HOST_GRANTS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

@@ -18,13 +18,18 @@ had a standing permission, because nothing says that one is needed.
 
 - **Sharing a service device is the owner's yes for its team projects.** It applies when all of these hold: the device
   is a server (`host_kind = 'service'`) with its current signed identity, its owner shared it (with the company or with
-  named people or units), and the folder is linked to a team project that is not archived.
+  named people or units), the folder is linked to a team project that is not archived, and that link is the owner's
+  own act: they linked it, or the folder was created from the workspace on that server, which the owner allows
+  separately. A folder of the server that somebody else linked keeps asking its owner.
 - **Every other check is unchanged and comes first:** project access, `device.use`, the role, the sharing's mode limit,
   the workspace policy and the device's own opt-in. Somebody outside the project gets what they got before.
 - **It is recorded as ADR-0085's ordinary standing permission.** The first start by somebody else writes one per agent
   (`app.ensure_shared_host_grants`), in the owner's name, audited as `work_host_grant.created` by the system with
   `source: "shared_server"`. Admissions, delivery, agent switching and withdrawal use it like any other. Its mode is the
   highest one because it grants none: the sharing's limit and the policies decide the mode on every turn.
+- **It ends with its reason.** The row says where it came from (`source = 'shared_server'`). Unlinking the folder, no
+  longer sharing the server or turning it into a personal computer makes it worthless at once, for new starts and for
+  the next message of its sessions. A permission the owner gave themselves is not affected.
 - **The owner keeps the last word.** They see it in Settings › Devices and may revoke it, which stops its sessions as
   today. A permission they revoked, capped at a lower mode or limited to one team is never written over, also after the
   device gets a new key: the next start asks them.
@@ -34,8 +39,8 @@ had a standing permission, because nothing says that one is needed.
 
 - Members work on the team's server without waiting for its owner. A request that was already waiting stays with the
   owner; the person can simply start again.
-- Whoever may link a folder of a shared server to a team project, or assign a team to it, now decides who can start
-  there. Both were already audited and need `work_project.manage`.
+- Whoever may assign a team to such a project now decides who can start there. It was already audited and needs
+  `work_project.manage`.
 - An owner who wants to approve each start on a server stops sharing it, or revokes the project's permission.
-- No migration: the function is part of `post-migrate.sql`. An older API ignores the rows it did not write and reads
-  them as permissions the owner gave.
+- One additive column, `work_host_grants.source`; earlier permissions are the owner's own. An older API reads the rows
+  written for a shared server as permissions the owner gave.

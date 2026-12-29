@@ -36,6 +36,10 @@ beforeAll(async () => {
   const host = await invite(stack, admin, "host@example.test", "Host", "developer");
   core = await workSessionCore(stack, admin, su, host.client);
   await shareDevice(host.client, core.deviceId, core.requester.userId);
+  await su.query("update app.work_project_repos set linked_by=$2 where project_id=$1", [
+    core.projectId,
+    core.host.userId,
+  ]);
 }, 180_000);
 afterAll(async () => {
   await core?.device.close();
@@ -150,21 +154,49 @@ it("sharing alone never answers for a personal computer, nor over a lower limit 
   });
 });
 
-it("a service folder outside every team project still asks its owner", async () => {
+it("ends with its reason: a folder unlinked, or linked by someone else, asks its owner again", async () => {
   await withDevice("shared=true,host_kind='service'", async () => {
+    const starts = async () => {
+      const r = await core.requester.client.request("POST", create, input());
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const command = await core.device.command("session.start", String(r.body!.id));
+      core.device.ack(command.id);
+    };
+    await starts();
     const { rows } = await su.query(
-      "delete from app.work_project_repos where project_id=$1 returning organization_id,unit_id,project_id,device_id,linked_by",
+      "delete from app.work_project_repos where project_id=$1 returning organization_id,unit_id,project_id,device_id",
       [core.projectId],
     );
+    const link = (by: string) =>
+      su.query(
+        `insert into app.work_project_repos (organization_id,unit_id,project_id,device_id,linked_by)
+         values ($1,$2,$3,$4,$5) on conflict (project_id) do update set linked_by=excluded.linked_by`,
+        [rows[0].organization_id, rows[0].unit_id, rows[0].project_id, rows[0].device_id, by],
+      );
     try {
       await asks(core.requester.client);
-      expect(await standing()).toEqual([]);
-    } finally {
-      const r = rows[0];
+      // Whoever manages a team project cannot answer for the server's owner by linking one of its folders.
+      await link(core.requester.userId);
+      await asks(core.requester.client);
+      // Unless the company created that folder there, which the server's owner allows separately.
       await su.query(
-        "insert into app.work_project_repos (organization_id,unit_id,project_id,device_id,linked_by) values ($1,$2,$3,$4,$5)",
-        [r.organization_id, r.unit_id, r.project_id, r.device_id, r.linked_by],
+        `insert into app.work_project_creations
+           (organization_id,requested_by,parent_unit_id,device_id,name,slug,source,state,unit_id,project_id,expires_at)
+         values ($1,$2,$3,$4,'Created here','created-here','empty','done',$3,$5,now())`,
+        [rows[0].organization_id, core.requester.userId, rows[0].unit_id, core.deviceId, core.projectId],
       );
+      await starts();
+      await su.query("delete from app.work_project_creations where project_id=$1", [core.projectId]);
+      await asks(core.requester.client);
+      await link(core.host.userId);
+      await starts();
+    } finally {
+      await link(core.host.userId);
     }
+    // A permission the owner gave themselves does not depend on any of it.
+    await su.query("update app.work_host_grants set source='owner' where device_id=$1", [core.deviceId]);
+    await link(core.requester.userId);
+    await starts();
+    await link(core.host.userId);
   });
 });
