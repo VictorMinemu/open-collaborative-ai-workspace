@@ -45,6 +45,7 @@ import {
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   type IpcMainInvokeEvent,
@@ -86,6 +87,7 @@ import {
   type OnboardingStatus,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairingCodeArgs,
   type PublicProject,
   parseArgs,
   QuickChatOpenInAppArgs,
@@ -1680,6 +1682,15 @@ function registerIpc(): void {
       publishStatus();
     });
     return parseArgs(EnrollResult, enrollment.handle(args));
+  });
+  // The page names an action only. Opening the review never approves it: a signed-in person does, in the browser.
+  handle(Channels.onboardingPairingCode, fromOnboarding, async (arg) => {
+    const action = parseArgs(PairingCodeArgs, arg);
+    const approval = enrollment?.approval();
+    if (!approval) return false;
+    if (action === "copy") await clipboard.writeText(approval.userCode);
+    else await shell.openExternal(approval.url);
+    return true;
   });
   // 07.13.1 (D-09, T-07.13.1-06-01/02): the update panel's buttons run the menu's action, from a closed list and the
   // onboarding page only. Its release link stays an <a> the window-open guard checks, so it is not an action.

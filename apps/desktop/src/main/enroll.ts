@@ -222,6 +222,16 @@ export class DesktopEnrollment {
     return this.view();
   }
 
+  /** The code on screen and the page where its owner reviews it, from this app's own request; null when none waits. */
+  approval(): { userCode: string; url: string } | null {
+    const view = this.view();
+    const { webUrl } = this.store.config;
+    if (view.state !== "waiting" || !webUrl) return null;
+    const url = new URL("/settings/devices", webUrl);
+    url.searchParams.set("pair", view.userCode);
+    return { userCode: view.userCode, url: url.href };
+  }
+
   settled() {
     return this.pending;
   }

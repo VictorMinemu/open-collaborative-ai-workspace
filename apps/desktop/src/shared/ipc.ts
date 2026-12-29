@@ -102,6 +102,10 @@ export const EnrollResult = z
   .refine((view) => !("intent" in view) || (view.intent === "new") === (view.targetId === undefined));
 export type EnrollResult = z.infer<typeof EnrollResult>;
 
+/** What the page may ask of the code on screen. Main takes the code and the address from its own request. */
+export const PairingCodeArgs = z.enum(["copy", "open"]);
+export type PairingCodeArgs = z.infer<typeof PairingCodeArgs>;
+
 export const FinishArgs = z.object({ skipPairing: z.boolean() }).strict();
 
 /** `setBadgeCount(n)`: the unread mention count for the dock/taskbar badge, a whole number 0–9999 (0 clears). */

@@ -63,6 +63,8 @@ export const Channels = {
   onboardingStatus: "ocw-onboarding:status",
   onboardingCheckServer: "ocw-onboarding:check-server",
   onboardingEnroll: "ocw-onboarding:enroll",
+  /** Copy the waiting pairing code, or open its review in the browser (`PairingCodeArgs`). */
+  onboardingPairingCode: "ocw-onboarding:pairing-code",
   onboardingFinish: "ocw-onboarding:finish",
   /** 07.13.1 (D-09): the app update's actions (`UpdateActionArgs`), from the onboarding window only. */
   onboardingUpdateAction: "ocw-onboarding:update-action",

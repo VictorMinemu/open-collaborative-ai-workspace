@@ -311,7 +311,8 @@ describe("PairCodeField", () => {
     expect(empty).toContain('placeholder="XXXX-XXXX"');
     expect(empty).toContain('autoComplete="off"');
     expect(empty).toContain('spellCheck="false"');
-    expect(empty).toContain('maxLength="9"');
+    // A pasted code may carry spaces around it; a cap at the code's own length would cut its last symbols.
+    expect(empty).toContain('maxLength="32"');
     expect(empty).toMatch(
       /data-testid="pair-code-continue"[^>]*disabled|disabled[^>]*data-testid="pair-code-continue"/,
     );

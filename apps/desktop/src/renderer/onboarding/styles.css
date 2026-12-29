@@ -25,9 +25,9 @@
   box-sizing: border-box;
 }
 
-[hidden],
-.step[hidden] {
-  display: none;
+/* Above every component's own display (.btn, .field), or a hidden button would still show. */
+[hidden] {
+  display: none !important;
 }
 
 html,
@@ -218,8 +218,21 @@ h1 {
   font-size: 13px;
 }
 
+.pair-code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.pair-code-row .btn {
+  flex: none;
+  height: auto;
+  min-width: 84px;
+}
+
 .pair-code {
   display: block;
+  flex: 1;
+  min-width: 0;
   padding: 8px 12px;
   font-family: var(--mono);
   font-size: 22px;
