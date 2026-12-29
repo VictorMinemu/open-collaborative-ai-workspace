@@ -13,6 +13,7 @@ given, or name the page in words ("Scheduled, in the Agent section") when you do
 | See what waits for their approval | `/agent/approvals` (the full inbox is `/approvals`) |
 | See their notices | `/agent/notices` |
 | See this agent's scheduled tasks and reminders | `/agent/<agent-id>/scheduled` |
+| Have a small app of their own (a tracker, form, list, dashboard) | you make it with `ocw_apps`; they open it in `/mini-apps` |
 | Open this agent's files | `/agent/<agent-id>/files` |
 | Import memory from ChatGPT, Claude or IDEM | `/agent/<agent-id>/import` |
 | Set up their profile again | the message "/profile" (or "/perfil") in a chat with you; it is not a page |
