@@ -115,7 +115,10 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(button).toHaveCSS("opacity", "1");
     await page.mouse.move(1400, 880);
     await expect(button).toHaveCSS("opacity", "0");
+    // From the row: its one-tap Archive (ADR-0156), then its options.
     await link.focus();
+    await page.keyboard.press("Tab");
+    await expect(second.getByTestId("agent-row-archive-button")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(button).toBeFocused();
     await expect(button).toHaveCSS("opacity", "1");
