@@ -19,6 +19,11 @@ import {
   openBridgeLink,
   startBridgePrompt,
 } from "../../testing-work-connectors";
+import { createAppTools } from "../apps/agent";
+import { createWorkApps } from "../apps/work-zone";
+import type { WorkPromptPrincipal } from "../connectors";
+import { createPermissionService } from "../organization";
+import { usableApps } from "./grant";
 
 /**
  * ADR-0173, plan 36-03: a Work Zone session makes, changes and fills the mini apps of whoever wrote its prompt, over a
@@ -309,6 +314,85 @@ describe("mini apps from a Work Zone session", () => {
     const again = await send();
     expect(again.status === "ok" ? again.isError : true, JSON.stringify(again)).toBe(true);
     expect(await titles(appId)).toEqual(["Once"]);
+  });
+
+  it("marks the session by a refusal too, which names what somebody else wrote", async () => {
+    const appId = await make(ana);
+    await shareWith(ana, appId, benId);
+    const lease = await start();
+    const refused = await call(lease, DATA, { action: "add", appId, collection: "ideas", rows: [{}] });
+    expect(refused).toMatchObject({ status: "ok", isError: true });
+    expect(refused.text).toMatch(/^Other people wrote part of this/);
+    expect(await taintOf(lease)).toBe(true);
+    // Of an app they cannot see nothing is said, so there is nothing to mark.
+    const other = await start();
+    const hidden = await call(other, DATA, { ...add(await make(ana), "x") });
+    expect(hidden).toMatchObject({ isError: true });
+    expect(await taintOf(other)).toBe(false);
+  });
+
+  it("leaves out the one tool a rule of the organization denies the author, also in a turn that had it", async () => {
+    const appId = await make(ben);
+    const lease = await start();
+    const [rule] = await query(
+      `insert into app.permission_rules (organization_id, subject_kind, subject_id, permission, tool, effect)
+       values ($1, 'user', $2, 'bot.tool.use', 'ocw_app_data', 'deny') returning id`,
+      [s.orgA, benId],
+    );
+    try {
+      expect(await call(lease, DATA, add(appId, "Denied"))).toMatchObject({ status: "denied" });
+      expect(await call(lease, APPS, { action: "list" })).toMatchObject({ status: "ok", isError: false });
+      const { grant } = grantOf(await startBridgePrompt(s, host, ben));
+      expect(grant.tools.map((t) => t.name)).toEqual([APPS]);
+    } finally {
+      await query("delete from app.permission_rules where id = $1", [rule!.id]);
+    }
+    expect(await titles(appId)).toEqual([]);
+  });
+
+  it("follows the author's own agent, and no other bot, person or rule against that agent", async () => {
+    const { core, approvals } = s.stack.built;
+    const perms = createPermissionService(core);
+    const ctx = { core, perms, approvals, storage: null };
+    const apps = createWorkApps(ctx, createAppTools(ctx));
+    const agent = async (as: TestClient) => {
+      const { agent } = await ok(as.request("POST", "/api/v1/agents/personal", {}));
+      await query("update app.agents set status = 'ready' where id = $1", [agent.id]);
+      return agent.id as string;
+    };
+    const [his, hers] = [await agent(ben), await agent(ana)];
+    const offered = (sponsorAgentId: string | null, requesterUserId = benId) =>
+      core.db.withTenant({ organizationId: s.orgA, userId: benId }, async (tx) =>
+        (
+          await usableApps(
+            tx,
+            {
+              ...({} as WorkPromptPrincipal),
+              organizationId: s.orgA,
+              authorUserId: benId,
+              requesterUserId,
+              sponsorAgentId,
+              tainted: false,
+            },
+            apps,
+            perms,
+          )
+        ).map((t) => t.name),
+      );
+    expect(await offered(null)).toEqual([APPS, DATA]);
+    expect(await offered(his)).toEqual([APPS, DATA]);
+    expect(await offered(hers)).toEqual([]);
+    expect(await offered(his, fixture().anaId)).toEqual([]);
+    const [rule] = await query(
+      `insert into app.permission_rules (organization_id, subject_kind, subject_id, permission, tool, effect)
+       values ($1, 'agent', $2, 'bot.tool.use', 'ocw_apps', 'deny') returning id`,
+      [s.orgA, his],
+    );
+    expect(await offered(his)).toEqual([DATA]);
+    expect(await offered(null)).toEqual([APPS, DATA]);
+    await query("delete from app.permission_rules where id = $1", [rule!.id]);
+    await query("update app.agents set status = 'disabled' where id = $1", [his]);
+    expect(await offered(his)).toEqual([]);
   });
 
   it("offers nothing where mini apps are turned off for the person, and refuses a call that was already granted", async () => {

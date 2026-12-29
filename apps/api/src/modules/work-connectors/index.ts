@@ -8,7 +8,7 @@ import { requesterRules } from "./approval-hold";
 import { workConnectorCallKind } from "./approval-kind";
 import { runWorkConnectorCall } from "./call";
 import { createDeviceConnectors, type DeviceConnectorsFactory } from "./device-calls";
-import { mintConnectorGrant } from "./grant";
+import { mintConnectorGrant, usableApps } from "./grant";
 import { closeLostCalls } from "./ledger";
 import { registerWorkConnectorRoutes } from "./routes";
 
@@ -52,7 +52,7 @@ export function createWorkConnectorsModule(
               principal,
               { calls, perms, approvals },
               requester,
-              (await apps?.offered(tx, principal)) ?? [],
+              await usableApps(tx, principal, apps, perms),
             ),
         );
       },

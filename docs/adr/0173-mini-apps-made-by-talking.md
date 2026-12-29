@@ -99,8 +99,9 @@ its content, and cannot give it to themselves.
 - The agent shares only with whom the person's own message names (ADR-0150), and only to see or use the app. A card asks
   first when nobody or more than one person answers to that name, when somebody could change the app, when the whole
   company would have it at once, and after outside content.
-- **What other people write in an app is outside content.** Reading it taints the turn. After that the agent changes
-  nothing in an app others use, rows included, and deletes nothing. It keeps working in an app only its owner uses.
+- **What other people write in an app is outside content.** Reading it taints the turn, and so does a refusal that names
+  its fields. After that the agent changes nothing in an app others use, rows included, and deletes nothing. It keeps
+  working in an app only its owner uses.
 - The database remembers where an app's words come from, in two marks that are never cleared: one for the page, name and
   description, one for the rows and reported problems. Anyone but the owner sets them by writing, and so does the
   owner's agent when it saves after outside content. The page writes rows, so a marked page marks its rows. An app of
@@ -109,6 +110,7 @@ its content, and cannot give it to themselves.
 - Work Zone sessions get the same operations through the existing connector bridge (ADR-0117), as the person who wrote
   the prompt. The two tools are the first of its grant, need no connected service, and are recorded and audited like any
   other call, without the words. Installed daemons show them without an update.
+  - The organization's rules for each of the two tools hold here as in the chat, for the author and for the bot.
   - Only the author's own prompts have them. A bot's session has them when the bot is the author's own personal agent and
     the author asked. A colleague's prompt sponsored by somebody else has none.
   - Plan mode reads and never changes. An action the API does not know counts as a change.

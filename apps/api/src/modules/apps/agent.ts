@@ -7,6 +7,7 @@ import {
   AppsCall,
   type AppToolName,
   type AppToolReply,
+  Id,
 } from "@ocw/contracts";
 import { apps, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
@@ -410,7 +411,16 @@ export function createAppTools(ctx: Apps): AppTools {
       return { ok: true, code: null, text, outside };
     } catch (error) {
       if (!(error instanceof HttpError) || error.statusCode >= 500) throw error;
-      return { ok: false, code: error.code.slice(0, 64), text: error.message, outside: false };
+      // What is wrong with a call names fields and choices, which may be somebody else's words. The rest are our sentences.
+      const { success, data: appId } = Id.safeParse((input as { appId?: unknown } | null)?.appId);
+      const outside =
+        error.statusCode === 422 &&
+        success &&
+        (await openApp(tx, appId).then(
+          async () => (await strangers(tx, appId, actor.userId)).data,
+          () => false,
+        ));
+      return { ok: false, code: error.code.slice(0, 64), text: error.message, outside };
     }
   };
 }

@@ -43,6 +43,7 @@ import {
   isReadOnly,
   MINI_APPS_SERVICE_ID,
   type UsableTool,
+  usableApps,
   usableTools,
   verdictsOf,
 } from "./grant";
@@ -410,9 +411,11 @@ async function decideAndRun(
     allowed: boolean,
     stop: Stop,
   ): Promise<Stopped | null> {
-    if (!entry?.app || !(await deps.apps?.offered(tx, principal))?.length) return stop({ status: "denied" });
+    const app = entry?.app;
+    const usable = app ? await usableApps(tx, principal, deps.apps, deps.perms) : [];
+    if (!entry || !app || !usable.some(({ tool }) => tool === app)) return stop({ status: "denied" });
     if (!entry.readOnly && principal.permissionMode === "plan") return stop(refusal("plan_mode"));
-    const reply = await deps.apps!.run(tx, principal, entry.app, args, allowed);
+    const reply = await deps.apps!.run(tx, principal, app, args, allowed);
     if (reply.code === "outside_content" && !allowed) return null;
     if (reply.outside) await deps.sessions.taintConnectorSession(tx, principal);
     return stop(appResponse(reply));

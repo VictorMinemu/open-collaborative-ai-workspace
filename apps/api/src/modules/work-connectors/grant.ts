@@ -13,7 +13,7 @@ import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ApprovalService } from "../approval";
-import type { WorkApps } from "../apps";
+import type { WorkApps, WorkAppTool } from "../apps";
 import {
   effectiveTools,
   findBot,
@@ -180,6 +180,35 @@ async function botAllows(
   );
 }
 
+/** The mini app tools of a prompt (ADR-0173), with the same rules of the organization as in the person's own chat. */
+export async function usableApps(
+  tx: Tx,
+  principal: WorkPromptPrincipal,
+  apps: Pick<WorkApps, "offered"> | null | undefined,
+  perms: GrantDeps["perms"],
+): Promise<readonly WorkAppTool[]> {
+  const offered = (await apps?.offered(tx, principal)) ?? [];
+  const allowed = await perms.filterFor(
+    tx,
+    { kind: "user", userId: principal.authorUserId },
+    [...offered],
+    "bot.tool.use",
+    ({ tool }) => ({ ...orgResource(), tool }),
+  );
+  const agentId = principal.sponsorAgentId;
+  if (!agentId || !allowed.length) return allowed;
+  const bot = await findBot(tx, agentId);
+  if (!bot || bot.status === "disabled") return [];
+  const resource = agentResource(await loadBotFacts(tx, bot), principal.requesterUserId);
+  return perms.filterFor(
+    tx,
+    { kind: "agent", agentId, onBehalfOfUserId: principal.requesterUserId },
+    allowed,
+    "bot.tool.use",
+    ({ tool }) => ({ ...resource, tool }),
+  );
+}
+
 /**
  * 07.41 review MD-05, ADR-0117 §5: a public-list server was reviewed by nobody. The model gets the catalog's name, the
  * tool's identifier and the structure of its schema, and the tool counts as one that changes something. Decided from
@@ -302,7 +331,7 @@ export async function mintConnectorGrant(
   principal: WorkPromptPrincipal,
   deps: GrantDeps,
   requester: readonly StoredPolicy[],
-  own: Awaited<ReturnType<WorkApps["offered"]>> = [],
+  own: readonly WorkAppTool[] = [],
 ): Promise<MintedGrant> {
   const usable = await usableTools(tx, principal, deps.perms);
   const verdictOf = await verdictsOf(tx, principal, usable, requester, deps);

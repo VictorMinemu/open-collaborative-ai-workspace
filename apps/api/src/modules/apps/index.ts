@@ -40,4 +40,4 @@ export function createAppsModule(
 
 export type { AppTools } from "./agent";
 export type { AppActor, Apps } from "./context";
-export type { WorkApps } from "./work-zone";
+export type { WorkApps, WorkAppTool } from "./work-zone";
