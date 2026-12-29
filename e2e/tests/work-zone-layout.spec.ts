@@ -17,7 +17,7 @@ import {
   showOptions,
   workingControl,
 } from "../support/session-controls";
-import { unfoldWorkZone } from "../support/sidebar";
+import { resetWorkZone, unfoldWorkZone } from "../support/sidebar";
 import { grantSessionAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, API_URL, shot } from "./env";
@@ -147,6 +147,8 @@ test("Work Zone layout (ref-4): sidebar rows and groups, collapsible turns, chan
     sessionIds.push(sessionId);
 
     await signIn(page);
+    // The sections a person folds follow them to every device (ADR-0159): start from a known sidebar.
+    await resetWorkZone(page);
     await page.goto(`/work-zone/${sessionId}`);
     const view = page.getByTestId("session-view");
     await expect(view).toBeVisible();
