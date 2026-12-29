@@ -716,7 +716,7 @@ describe("the skill page (D-06, D-16, D-62; T-0727-11-I, -I3)", () => {
   it("GET /skills/builtin/about-ocw answers read-only facts; builtin/onboarding is 404", async () => {
     const about = await ok(page(s.ana, "/builtin/about-ocw"));
     expect(about.name).toBe("about-ocw");
-    expect(about.title).toBe("About OCW");
+    expect(about.title).toBe("About Tandem");
     expect(about.description.length).toBeGreaterThan(0);
     expect(about.files).toEqual(["SKILL.md", "where-to-find.md"]);
     expect(about.body).not.toMatch(/^---/);

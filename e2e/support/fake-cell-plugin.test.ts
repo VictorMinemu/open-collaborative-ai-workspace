@@ -3088,7 +3088,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
       turn: {
         tools: [],
         onboarding: ONBOARDING_BLOCK,
-        skills: [{ name: "about-ocw", description: "What OCW is and how to use it." }],
+        skills: [{ name: "about-ocw", description: "What Tandem is and how to use it." }],
         importReview: {
           importId: IMPORT_ID,
           sourceLabel: "ChatGPT",
@@ -3124,7 +3124,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
             name: "about-ocw",
             file: "SKILL.md",
             version: SKILL_VERSION,
-            text: "# About OCW",
+            text: "# About Tandem",
             files: ["SKILL.md", "chats.md"],
           },
         ];
@@ -3237,7 +3237,7 @@ describe("FakeCellPlugin 07.26 tools, blocks and the interview hook (07.26-17, D
       expect(await call("ocw_profile_propose", { sections: {} })).toEqual([
         "Tool ocw_profile_propose: refused (bad_args)",
       ]);
-      expect(await call("ocw_skill_read", { name: "About OCW" })).toEqual([
+      expect(await call("ocw_skill_read", { name: "About Tandem" })).toEqual([
         "Tool ocw_skill_read: refused (bad_args)",
       ]);
       const without = { turn: { tools: ["web_search"] } };
@@ -3646,7 +3646,7 @@ describe("FakeCellPlugin skill drafts, compaction and invoked skills (07.27-20, 
         tools: [],
         skills: [
           { name: "brand-voice", description: "How we sound.", required: true },
-          { name: "about-ocw", description: "What OCW is." },
+          { name: "about-ocw", description: "What Tandem is." },
         ],
         moreInstalled: 4,
         invokedSkill: { name: "canary-personal", version: "1.0.0", text: "# Canary" },

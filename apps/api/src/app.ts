@@ -534,7 +534,7 @@ export async function buildApp(
   });
   await app.register(swagger, {
     openapi: {
-      info: { title: "Open Collaborative AI Workspace API", version: API_VERSION },
+      info: { title: "Tandem API", version: API_VERSION },
       components: {
         securitySchemes: {
           session: { type: "apiKey", in: "cookie", name: "ocw.session_token" },

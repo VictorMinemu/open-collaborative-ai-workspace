@@ -2,7 +2,7 @@
 
 Use **Settings › Devices › Local folders** on the computer that holds the files. A folder starts private. You can let a named bot request a limited set of operations, send a saved snapshot to an isolated Work Zone server, or do both. Each choice has its own approval. The workspace owns session history, permission decisions and audit. The original computer keeps the location, file identities, publication journal and recovery copies.
 
-Use a disposable example with synthetic text for a first rehearsal. Keep personal files, production repositories and credentials out of it. Save files in open editors before reviewing or sending them. OCW sees saved bytes. It cannot inspect unsaved buffers.
+Use a disposable example with synthetic text for a first rehearsal. Keep personal files, production repositories and credentials out of it. Save files in open editors before reviewing or sending them. Tandem sees saved bytes. It cannot inspect unsaved buffers.
 
 ## Check the installation
 
@@ -79,12 +79,12 @@ The first staging claim expires within 15 minutes. Active authority is renewed e
 | Waiting for server to stop | Restore connectivity to the original service. The daemon reconciles the durable reservation and verifies every supervised descendant has exited before recording Stop. An empty UI, expired lease, old receipt, stopped prompt or transport acknowledgement cannot unlock the folder. A returned result may arrive before Stop and stays private until both conditions hold. |
 | Unresolved process group or unavailable replacement | Keep the generation closed to new work. Restore the original service, pairing and private storage through the supported installation procedure. A replacement with a different device ID cannot certify an old generation. Escalate the identifiers if the original evidence is lost. No time-based release is safe. |
 | Return failed | Preserve staging and retry the return from the same service. **Stop and discard** is an explicit loss of unreturned changes and still requires verified Stop. Choose it only after the owner has decided to abandon the return. |
-| Editor conflict | Save the editor buffer, then **Compare again**. Choose **Keep local** or **Save a copy** with a fresh relative name. OCW refuses an occupied target. Inspect the copy before deciding whether to merge it manually. |
+| Editor conflict | Save the editor buffer, then **Compare again**. Choose **Keep local** or **Save a copy** with a fresh relative name. Tandem refuses an occupied target. Inspect the copy before deciding whether to merge it manually. |
 | Partial Apply or missing receipt | Reconnect the original source and wait for reconciliation. Check each saved file and the receipt. Completed records stay completed. Retry only unresolved entries after a new comparison and confirmation. |
 | Late editor save | Choose **View recovery copies** on the original computer. Find the earlier file version or late save and use **Save a copy** with an unused name. Keep both copies until the user verifies them. |
 | Expired result | The workspace retires access and schedules cleanup of the exact server object and generation. Do not reuse or alter the private storage. Inspect local recovery separately. A fresh session starts from a new saved snapshot. |
 
-A conditional replacement first moves the old file to private recovery. The public name can be vacant for a short interval. If another editor creates a file during that interval, OCW preserves the new occupant and keeps the displaced version available. An editor with the old file still open can write into recovery later.
+A conditional replacement first moves the old file to private recovery. The public name can be vacant for a short interval. If another editor creates a file during that interval, Tandem preserves the new occupant and keeps the displaced version available. An editor with the old file still open can write into recovery later.
 
 For a fault rehearsal, interrupt only the test service's connection after choosing **Return changes**. Check that the folder remains in use. Restore the same connection, verify release and open the retained review. Save a competing edit to `note.txt` before applying. Keep an editor open on `move.txt` while selecting the rename alone. Save from that editor after publication, then use **View recovery copies** to preserve the late save at a new name. Check the local edit and renamed file independently.
 

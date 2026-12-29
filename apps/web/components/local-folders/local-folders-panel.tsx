@@ -31,7 +31,7 @@ export function FolderGuide({ native, connected }: { native: boolean; connected:
         ? connected
           ? "You choose what each bot can see. Sending a snapshot to a server is a separate step."
           : "Reconnect to add a folder or increase access. You can still remove permissions."
-        : "Open OCW on this computer to add a folder. You can remove permissions here."}
+        : "Open Tandem on this computer to add a folder. You can remove permissions here."}
     </p>
   );
 }

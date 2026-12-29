@@ -255,9 +255,9 @@ export const ocwChannelPlugin = createChatChannelPlugin<ResolvedOcwAccount>({
     id: CHANNEL_ID,
     meta: {
       id: CHANNEL_ID,
-      label: "Open Collaborative AI Workspace",
-      selectionLabel: "OCW Agent Channel",
-      blurb: "Bots of an Open Collaborative AI Workspace organization, via the Agent Channel API.",
+      label: "Tandem",
+      selectionLabel: "Tandem Agent Channel",
+      blurb: "Bots of a Tandem organization, via the Agent Channel API.",
       docsPath: "/channels/ocw",
       markdownCapable: true,
     },

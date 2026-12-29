@@ -22,7 +22,7 @@ public final class OCWPrivacySubscriber: ExpoAppDelegateSubscriber {
       cover.backgroundColor = .systemBackground
       cover.isUserInteractionEnabled = true
       cover.isAccessibilityElement = true
-      cover.accessibilityLabel = "OCW"
+      cover.accessibilityLabel = "Tandem"
       cover.accessibilityViewIsModal = true
       window.addSubview(cover)
       Self.covers.append(cover)

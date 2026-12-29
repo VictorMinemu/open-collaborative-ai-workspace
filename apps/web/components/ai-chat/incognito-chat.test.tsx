@@ -21,7 +21,7 @@ it("discloses the processor, model, retention and local lifetime before an expli
   for (const s of [
     "This chat ends 30 minutes after you start.",
     "Leaving or hiding it clears the text.",
-    "OCW keeps a record that the session existed and records usage.",
+    "Tandem keeps a record that the session existed and records usage.",
     "It does not keep the messages or add them to memory.",
     "test-1",
     "No content retained",

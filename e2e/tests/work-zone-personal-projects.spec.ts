@@ -469,11 +469,11 @@ test("Personal projects: Personal is the default in a team too, and a project ca
 
     // ---- and a personal one can be removed as well
     await page.goto(`${BASE_URL}/work-zone/projects`);
-    const remove = page.getByRole("button", { name: `Remove ${folder} from OCW` });
+    const remove = page.getByRole("button", { name: `Remove ${folder} from Tandem` });
     await remove.scrollIntoViewIfNeeded();
     await dialogShot(page, `delete-personal-row-${tag}`);
     await remove.click();
-    await expect(confirm).toContainText(`Remove ${folder} from OCW?`);
+    await expect(confirm).toContainText(`Remove ${folder} from Tandem?`);
     await dialogShot(page, `delete-personal-confirm-${tag}`);
     await confirm.getByTestId("confirm-delete").click();
     await expect(remove).toHaveCount(0, { timeout: 15_000 });

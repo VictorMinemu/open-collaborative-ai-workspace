@@ -51,7 +51,7 @@ const DONE_PAGE = `<!doctype html>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,sans-serif;color:#18181b;background:#fafafa}
 main{max-width:22rem;padding:1.5rem;text-align:center}h1{font-size:1.125rem;margin:0 0 .25rem}p{margin:0;color:#52525b}
 @media (prefers-color-scheme:dark){body{color:#fafafa;background:#0f0f12}p{color:#a1a1aa}}</style></head>
-<body><main><h1>Signed in</h1><p>You can close this tab and go back to the OCW app.</p></main></body></html>
+<body><main><h1>Signed in</h1><p>You can close this tab and go back to the Tandem app.</p></main></body></html>
 `;
 
 const SECURITY_HEADERS = {

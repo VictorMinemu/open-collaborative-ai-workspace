@@ -85,8 +85,8 @@ async function render() {
     fontLayoutCache: false,
     info: {
       Title: "Conversation",
-      Creator: "OCW",
-      Producer: "OCW",
+      Creator: "Tandem",
+      Producer: "Tandem",
       CreationDate: new Date(0),
       ModDate: new Date(0),
     },

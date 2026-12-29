@@ -93,7 +93,7 @@ export async function writeDaemonProjectsRoot(ocwHome: string, dir: string): Pro
 export type ProjectsFolderCheck = { ok: true; root: string } | { ok: false; error: string };
 
 const FOLDER_FORBIDDEN =
-  "That folder cannot hold projects: pick a dedicated folder, not your home folder, a system folder, OCW state or ~/Library.";
+  "That folder cannot hold projects: pick a dedicated folder, not your home folder, a system folder, Tandem state or ~/Library.";
 
 /**
  * 07.22 (D-04, T-07.22-05-01): whether a picked folder may be the projects folder, the daemon's rule

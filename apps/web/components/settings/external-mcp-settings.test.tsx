@@ -65,7 +65,7 @@ it("keeps outbound setup separate and exposes no enabling control without an ins
   const off = renderToStaticMarkup(
     <ExternalMcpPolicyView settings={{ status: "off" }} onUpdate={async () => {}} />,
   );
-  expect(off).toContain("External access to OCW");
+  expect(off).toContain("External access to Tandem");
   expect(off).toContain("Off");
   expect(off).toContain("operator");
   expect(off).not.toMatch(/button|<input|client secret/i);

@@ -141,7 +141,7 @@ export function sendRefusal(reply: FastifyReply, refusal: ProxyRefusal): Fastify
 
 /** The sentence of every authentication refusal: the CLI shows it as an auth error, so the turn fails visibly (D-05). */
 const NOT_AUTHORIZED =
-  "This Work Zone session's credential is not valid any more. Start or resume the session from OCW.";
+  "This Work Zone session's credential is not valid any more. Start or resume the session from Tandem.";
 
 /** A caller whose credential, device and session (or catalog) checks passed; no account opened. */
 export interface ProxyIdentity {

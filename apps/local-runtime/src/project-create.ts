@@ -35,7 +35,7 @@ export class ProjectCreateError extends Error {
 }
 
 /** Who commits a new project's first commit: a fixed identity, so no person's or server's e-mail leaks (D-06). */
-const COMMIT_IDENTITY = { name: "OCW", email: "ocw@localhost.invalid" } as const;
+const COMMIT_IDENTITY = { name: "Tandem", email: "ocw@localhost.invalid" } as const;
 
 /** The platform's null device: an empty global git config and a hooks folder that holds nothing. */
 export const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";

@@ -1672,7 +1672,10 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
   });
 
   it("skills lists at most 30 summaries (20 at 07.26, 30 since 07.27 D-22)", () => {
-    const skill = (i: number) => ({ name: `skill-${i}`, description: "What OCW is and where things are." });
+    const skill = (i: number) => ({
+      name: `skill-${i}`,
+      description: "What Tandem is and where things are.",
+    });
     const thirty = Array.from({ length: 30 }, (_, i) => skill(i));
     expect(TurnContext.safeParse({ ...turn, skills: thirty }).success).toBe(true);
     expect(TurnContext.safeParse({ ...turn, skills: [...thirty, skill(30)] }).success).toBe(false);
@@ -1691,7 +1694,7 @@ describe("07.26 bootstrap tools and turn blocks (D-22, D-36, D-53)", () => {
     const full = {
       ...turn,
       onboarding: block("# Onboarding"),
-      skills: [{ name: "about-ocw", description: "What OCW is." }],
+      skills: [{ name: "about-ocw", description: "What Tandem is." }],
       importReview: { importId: ID, sourceLabel: "ChatGPT", files: [{ path: "imported/chatgpt/memory.md" }] },
     };
     expect(TurnContext.parse(full)).toEqual(full);

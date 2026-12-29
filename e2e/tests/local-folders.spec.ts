@@ -98,7 +98,7 @@ test("owner and peer follow the real server handoff without a native bridge", as
       await page.keyboard.press("Enter");
       await expect(panel.getByRole("button", { name: "Edit access" })).toBeVisible();
       await expect(panel.getByRole("button", { name: "Add folder" })).toHaveCount(0);
-      await expect(panel.getByText(/Open OCW on this computer/)).toBeVisible();
+      await expect(panel.getByText(/Open Tandem on this computer/)).toBeVisible();
     };
     await details();
     const edit = panel.getByRole("button", { name: "Edit access" });

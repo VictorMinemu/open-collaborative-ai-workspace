@@ -39,14 +39,14 @@ export function ApprovalPushControl({ onPermission }: { onPermission?: () => voi
   const active = status.data?.enabled === true;
   const hint =
     supported === false
-      ? "Use a browser that supports push over HTTPS. On iPhone or iPad, add OCW to your Home Screen and open it there."
+      ? "Use a browser that supports push over HTTPS. On iPhone or iPad, add Tandem to your Home Screen and open it there."
       : denied
         ? "Allow notifications for this site in your browser settings."
         : status.isError
           ? "Couldn’t check this device. Try again."
           : active
-            ? "This device receives an alert even when OCW is closed. Approval details stay private."
-            : "Get a private alert on this device even when OCW is closed. Answering closes it everywhere.";
+            ? "This device receives an alert even when Tandem is closed. Approval details stay private."
+            : "Get a private alert on this device even when Tandem is closed. Answering closes it everywhere.";
   return (
     <div className="flex flex-wrap items-center justify-between gap-3" data-testid="approval-push-control">
       <div className="min-w-0 flex-1 basis-52">

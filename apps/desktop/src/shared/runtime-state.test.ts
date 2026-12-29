@@ -57,7 +57,7 @@ describe("protected runtime startup", () => {
 describe("onboardingRuntimeState", () => {
   it("the copied sentences equal the contracts constants byte for byte", () => {
     expect(ORG_ACCOUNT_POOL_TEXT).toBe("Org account pool");
-    expect(UPDATE_FOR_POOL_TEXT).toBe("Update OCW on this device to use the account pool");
+    expect(UPDATE_FOR_POOL_TEXT).toBe("Update Tandem on this device to use the account pool");
     expect(NO_POOL_ACCOUNT_TEXT).toBe("No pool account is ready");
   });
 
@@ -76,7 +76,7 @@ describe("onboardingRuntimeState", () => {
     for (const loggedIn of [false, true])
       expect(onboardingRuntimeState({ ...claude, loggedIn }, { source: "update_needed" })).toEqual({
         tone: "warn",
-        text: "Update OCW on this device to use the account pool",
+        text: "Update Tandem on this device to use the account pool",
       });
   });
 

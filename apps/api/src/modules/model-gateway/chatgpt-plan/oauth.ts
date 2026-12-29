@@ -17,7 +17,7 @@ export const CHATGPT_RESOURCE = "https://api.openai.com/v1";
 export const DEFAULT_CHATGPT_AUTH_BASE_URL = "https://auth.openai.com";
 /** First sign-in registers a per-user client through dynamic registration (an `oaiapp_…` id comes back). */
 export const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
-export const AGENT_NAME_HINT = "Open Collaborative AI Workspace";
+export const AGENT_NAME_HINT = "Tandem";
 
 const HTTP_TIMEOUT_MS = 10_000;
 const DISCOVERY_TTL_MS = 3_600_000;

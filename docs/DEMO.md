@@ -183,7 +183,7 @@ Locally: `bash scripts/e2e-isolated.sh realtime-latency --project=desktop`. The 
 ## Account and access
 
 - **Profile and security** — Settings › Profile (name, avatar, status) and Settings › Security (change
-  password, active sessions with a device label such as *Chrome on macOS* or *OCW desktop*, sign out a
+  password, active sessions with a device label such as *Chrome on macOS* or *Desktop app on macOS*, sign out a
   session or every other session).
 - **Password reset** — without SMTP an admin creates a one-time reset link from Settings › Members (row
   menu › *Create password reset link*) and hands it over. Set `OCW_SMTP_URL` (e.g.
@@ -578,8 +578,8 @@ Verifications and in ADR-0025 › Validation). On an instance with HTTPS (`pnpm 
 1. **A real provider (research A3).** Register a real MCP server per member (a pre-registered client, or the client
    metadata URL where the provider supports it). Connect two people; ask the same bot in each DM and check each answer
    comes from that person's own account. Leave it an hour (or past the token's lifetime) and ask again: it must answer
-   without a reconnect (silent refresh). Disconnect one person and check at the provider that OCW's access is gone.
-2. **Reconnect after a revoke.** Revoke OCW's access at the provider for one person, then ask the bot: the card must
+   without a reconnect (silent refresh). Disconnect one person and check at the provider that Tandem's access is gone.
+2. **Reconnect after a revoke.** Revoke Tandem's access at the provider for one person, then ask the bot: the card must
    read **Reconnect your {connector} account**, the bot must say the sign-in stopped working, and Settings ›
    Connections must show *Access revoked* with **Reconnect**.
 3. **A phone.** Do steps 2 and 4 above from a phone: the card, the provider's sign-in, **Back to chat** and the share
@@ -847,7 +847,7 @@ in `.planning/phases/07.12-headless-work-zone-server/07.12-VALIDATION.md` › Ma
 Phase 07.17.1 (ADR-0040). A headless server's runtime updates itself from the workspace it is paired with, without SSH
 ([SERVER.md › Updates](SERVER.md#updates)):
 
-- **One click.** Settings › Devices › the server's card › Runtime updates: the **OCW runtime** row shows "0.3.1 ·
+- **One click.** Settings › Devices › the server's card › Runtime updates: the **Tandem runtime** row shows "0.3.1 ·
   <build>" and what the workspace serves. When they differ: "{version} available" and **Update** (device owner and
   admins). Desktop devices show "Updates with the desktop app"; a server on an older runtime shows the install command
   to run once.
@@ -856,7 +856,7 @@ Phase 07.17.1 (ADR-0040). A headless server's runtime updates itself from the wo
   works.
 - **Never cuts a turn.** The new version is downloaded, checked (SHA-256) and installed beside the running one. Then
   the update waits ("Waiting for sessions to finish") until no turn runs on the server, switches, and the service
-  manager restarts it. A prompt sent meanwhile says "Restarting the OCW runtime on this device… your turn starts when it
+  manager restarts it. A prompt sent meanwhile says "Restarting the Tandem runtime on this device… your turn starts when it
   is back" and runs after the restart.
 - **Recorded.** History shows each run (Downloading… → Installing… → Restarting… → Succeeded or Failed, from → to
   builds, By you or Automatic); the audit log has the request, start and result with the builds and no path.
@@ -867,7 +867,7 @@ Manual-Only Verifications, where the full steps are):
 
 0. **Once from v0.3.0.** Deploy this build. On Server-1 re-run the install command from Settings › Devices › Add a
    device › Server, then `ocw-runtime service restart` when no session runs (v0.3.0 has no self-update code).
-1. **Up to date.** The OCW runtime row shows "0.3.1 · <build>" and Up to date.
+1. **Up to date.** The Tandem runtime row shows "0.3.1 · <build>" and Up to date.
 2. **One click.** Make it behind (a later workspace build, or point `~/.ocw/runtime/current` at the previous
    `versions/<build>` and restart). Press **Update** with no session running: Downloading… → Installing… →
    Restarting…, back online within about 30 s, Up to date; History says Succeeded, By you.
@@ -985,7 +985,7 @@ why an OAuth sign-in fails before anything is saved:
   (**Member sign-in**, **Member key**).
 - **Test sign-in.** Runs the checks in order (this workspace's address, sign-in information, sign-in server identity,
   secure endpoints, PKCE, client registration, token) and names the first one that fails, with one fix line. It never
-  registers OCW at the provider and never saves anything.
+  registers Tandem at the provider and never saves anything.
 - **Connect once.** An **Organization sign-in** server's row has **Connect**: an admin signs in once, the row reads
   *Connected as … · by … · just now*, and every member's bots use that account wherever organization tools are allowed.
   **Reconnect** and **Disconnect** live on the same row. **Client credentials** connect on Save.
@@ -1009,7 +1009,7 @@ The demo has no real provider: the automated tests use the fake OAuth MCP server
    `OCW_PUBLIC_API_URL`, the client metadata URL behind Cloudflare, or a pre-registered client) and repeat from 1.
    Note what fixed it.
 4. **Disconnect.** Press **Disconnect** on the row and confirm. Ask the bot again as the member: it must say an admin
-   has to connect the server, and the provider must no longer list OCW's access.
+   has to connect the server, and the provider must no longer list Tandem's access.
 5. **Client credentials** (if a provider gives you a client ID and secret): the same with **Authentication › Client
    credentials**: Test sign-in, Save (the row turns *Ready* with *Client …*), a member's bot uses a tool, Disconnect.
 

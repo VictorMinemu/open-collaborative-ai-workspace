@@ -35,7 +35,7 @@ const tags = ["watched-records"];
 const PREVIEW_REFUSALS: Record<string, { status: number; message: string }> = {
   record_not_found: { status: 404, message: "No record with that id in this connector." },
   not_connected: { status: 409, message: "Connect (or reconnect) your account to this connector first." },
-  unreadable: { status: 502, message: "The connector's answer isn't a record OCW can read." },
+  unreadable: { status: 502, message: "The connector's answer isn't a record Tandem can read." },
 };
 
 /**

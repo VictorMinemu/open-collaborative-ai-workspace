@@ -233,8 +233,8 @@ export async function reviews(ctx: Context): Promise<Reply> {
             ctx.refreshHr();
             return {
               text: say(
-                `Decisión registrada para ${r.displayName}. Estado de la aprobación en OCW · ${receipt.status}.`,
-                `Decision recorded for ${r.displayName}. OCW approval status · ${receipt.status}.`,
+                `Decisión registrada para ${r.displayName}. Estado de la aprobación en Tandem · ${receipt.status}.`,
+                `Decision recorded for ${r.displayName}. Tandem approval status · ${receipt.status}.`,
               ),
             };
           },

@@ -23,19 +23,19 @@ export interface RuntimeProblemInputs {
 export function runtimeProblem(p: RuntimeProblemInputs): string | null {
   switch (p.daemon) {
     case "external":
-      return "Another OCW runtime is already running on this computer. Stop it, then retry.";
+      return "Another Tandem runtime is already running on this computer. Stop it, then retry.";
     case "restarting":
     case "starting":
       if (p.failures >= 2)
         return p.lastExit === "blocked"
-          ? "The runtime could not be started. Check that security software is not blocking OCW, then retry."
-          : `The runtime closes right after it starts${typeof p.lastExit === "number" ? ` (code ${p.lastExit})` : ""}. Retry, or install the latest OCW.`;
+          ? "The runtime could not be started. Check that security software is not blocking Tandem, then retry."
+          : `The runtime closes right after it starts${typeof p.lastExit === "number" ? ` (code ${p.lastExit})` : ""}. Retry, or install the latest Tandem.`;
       return p.waitedMs >= START_PATIENCE_MS ? "The runtime is taking too long to start." : null;
     case "unavailable":
       return p.waitedMs >= START_PATIENCE_MS ? "The runtime does not answer." : null;
     case "running":
       return !p.toolsKnown && p.waitedMs >= TOOLS_PATIENCE_MS
-        ? "OCW could not check the coding tools on this computer."
+        ? "Tandem could not check the coding tools on this computer."
         : null;
     default:
       return null;

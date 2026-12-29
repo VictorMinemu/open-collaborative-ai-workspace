@@ -15,8 +15,8 @@ import { registerFull } from "./register-full.js";
 
 export default defineChannelPluginEntry({
   id: "ocw",
-  name: "Open Collaborative AI Workspace",
-  description: "Agent Channel API bridge: OCW bots as OpenClaw agents (tool-gated)",
+  name: "Tandem",
+  description: "Agent Channel API bridge: Tandem bots as OpenClaw agents (tool-gated)",
   plugin: ocwChannelPlugin,
   setRuntime: setOcwRuntime,
   registerFull,

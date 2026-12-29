@@ -207,7 +207,7 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
   skill_draft_unavailable:
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
   skill_catalog_read_only:
-    "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+    "That is a built-in Tandem skill, so it can't be changed. Draft a new skill with another name instead.",
   skill_required:
     "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
   skill_change_not_found:
@@ -456,4 +456,4 @@ export type AgentChannelSkillFindResponse = z.infer<typeof AgentChannelSkillFind
 
 /** D-27: the line the plugin adds after the skills listing when the turn carries `skillCatalogHint` (D-35). */
 export const SKILL_CATALOG_HINT_SENTENCE =
-  "More skills exist in the OCW catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";
+  "More skills exist in the Tandem catalog; when a request clearly fits a role task none of the listed skills covers, call `ocw_skill_find` once.";

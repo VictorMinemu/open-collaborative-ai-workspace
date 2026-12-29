@@ -275,7 +275,7 @@ describe("units, caps, Full access and revocation (Task 2, ADR-0012 §2)", () =>
       }>
     ).find((p) => p.name === "ocw-team")!.id;
     const team = await createTeamProject(stack, admin, {
-      name: "OCW",
+      name: "Tandem",
       members: [{ userId: adminId }, { userId: samId }, { userId: danaId }],
     });
     await linkRepo(stack, {

@@ -210,7 +210,7 @@ describe("tracer: Ana asks Nova for Holded and gets one offer card with the vend
   let ev: Json;
   let result: Json;
 
-  it("catalog empty: the registry's lookalikes and the directory's Holded, merged by URL, at most 5 per group; one platform-owned connector_offer card, propose, the Checked by OCW candidate first and selected", async () => {
+  it("catalog empty: the registry's lookalikes and the directory's Holded, merged by URL, at most 5 per group; one platform-owned connector_offer card, propose, the Checked by Tandem candidate first and selected", async () => {
     registry.control({ reset: true });
     ev = await turnOf(ana, novaDm, novaId);
     result = await findOk(ev);

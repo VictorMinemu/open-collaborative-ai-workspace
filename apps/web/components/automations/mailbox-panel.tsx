@@ -274,7 +274,7 @@ export function MailboxPanel({
           ) : null}
         </p>
         <p className="text-muted-foreground text-xs">
-          OCW only reads new mail that arrives after you save. It never marks, moves or deletes messages.
+          Tandem only reads new mail that arrives after you save. It never marks, moves or deletes messages.
         </p>
       </div>
 

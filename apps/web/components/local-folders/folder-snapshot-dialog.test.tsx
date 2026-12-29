@@ -73,7 +73,7 @@ it("labels both choices and explains why the server and the native picker can be
   ])
     expect(markup).toContain(text);
   expect(markup).not.toContain("Share with a bot");
-  expect(renderToStaticMarkup(<SnapshotGuidance />)).toContain("Open OCW");
+  expect(renderToStaticMarkup(<SnapshotGuidance />)).toContain("Open Tandem");
 });
 
 it("makes the scroll container a named tab stop when the preview replaces the inputs", () => {

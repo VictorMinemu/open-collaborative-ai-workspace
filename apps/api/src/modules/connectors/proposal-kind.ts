@@ -109,7 +109,7 @@ function hintChip(hint: ConnectorProposalAuthHint | undefined): string {
 }
 
 const SOURCE_LABEL: Readonly<Record<ProposalRow["source"], string>> = {
-  directory: "Checked by OCW",
+  directory: "Checked by Tandem",
   registry: "Not reviewed",
   url: "From a URL",
 };
@@ -313,7 +313,7 @@ export function createConnectorAddKind(deps: {
             500,
           ),
         },
-        { label: "What OCW saw", value: hintSentence(storedHint(p.authHint) ?? undefined) },
+        { label: "What Tandem saw", value: hintSentence(storedHint(p.authHint) ?? undefined) },
       ];
       const note = p.note?.trim();
       if (note) fields.push({ label: "Why", value: clip(note, 500) });

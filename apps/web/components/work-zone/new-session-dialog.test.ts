@@ -361,7 +361,7 @@ describe("runtimeCardState with the account source (PD-17)", () => {
         runtimeCardState({ ...signedOut, loggedIn }, "supported", ask, { source: "update_needed" }),
       ).toEqual({
         ready: false,
-        note: "Update OCW on this device to use the account pool",
+        note: "Update Tandem on this device to use the account pool",
         tone: "warning",
       });
     }

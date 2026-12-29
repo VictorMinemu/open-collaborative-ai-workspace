@@ -74,7 +74,7 @@ export const STOP_SETTLE_MS = 5_000;
 
 /** The answers a request gets when this device will not run it (the ack's error text). */
 export const SELF_UPDATE_REFUSALS = {
-  busy: "an update of the OCW runtime is already running",
+  busy: "an update of the Tandem runtime is already running",
   not_installed: RUNTIME_SELF_BLOCK_SENTENCES.not_installed,
   not_supervised: RUNTIME_SELF_BLOCK_SENTENCES.not_supervised,
   node_too_old: RUNTIME_SELF_BLOCK_SENTENCES.node_too_old,

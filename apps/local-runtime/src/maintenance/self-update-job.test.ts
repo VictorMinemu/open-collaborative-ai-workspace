@@ -652,7 +652,7 @@ describe("SelfUpdate: requests the device refuses (07.17.1, D-05, PD-11)", () =>
       reason: SELF_UPDATE_REFUSALS.busy,
     });
     expect(await r.su.request("automatic")).toEqual({ accepted: false, reason: SELF_UPDATE_REFUSALS.busy });
-    expect(SELF_UPDATE_REFUSALS.busy).toBe("an update of the OCW runtime is already running");
+    expect(SELF_UPDATE_REFUSALS.busy).toBe("an update of the Tandem runtime is already running");
   });
 
   it.each([

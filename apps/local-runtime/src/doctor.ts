@@ -742,7 +742,7 @@ async function checkCodingRuntime(ctx: Context, id: RuntimeId): Promise<Finding>
   if (state === "update_needed") {
     return warn(
       `${label} ${version}: ${runtimeAccountStateText(state)}`,
-      "Install the latest OCW for this device (the install command in Settings › Devices), then restart the runtime",
+      "Install the latest Tandem for this device (the install command in Settings › Devices), then restart the runtime",
     );
   }
   // Review clients IN-04: no pool account is ready and the policy allows no fallback: a start would be refused, even

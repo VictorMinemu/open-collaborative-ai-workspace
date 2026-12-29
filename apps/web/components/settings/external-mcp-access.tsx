@@ -44,8 +44,8 @@ export function ExternalMcpAccessView({
   }, [withdrawn, busy]);
   const selected = view.status === "configured" ? view.clients.find((c) => c.id === pending?.clientId) : null;
   return (
-    <section aria-label="Connected OCW clients" className="grid min-w-0 gap-4">
-      <h2 className="font-semibold text-lg">Connected OCW clients</h2>
+    <section aria-label="Connected Tandem clients" className="grid min-w-0 gap-4">
+      <h2 className="font-semibold text-lg">Connected Tandem clients</h2>
       {view.status === "off" ? (
         <p className="text-muted-foreground text-sm">External access is off for this installation.</p>
       ) : (

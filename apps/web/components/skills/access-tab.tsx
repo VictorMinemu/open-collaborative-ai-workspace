@@ -36,7 +36,7 @@ export const ACCESS_TAB_COPY = {
   maintainedCompany: (owner: string) => `Maintained by ${owner} and admins.`,
   maintainedProject: (owner: string) =>
     `Maintained by ${owner}, the project's creator and the people who manage it.`,
-  maintainedOcw: "Published by OCW. Admins can require it or archive it.",
+  maintainedOcw: "Published by Tandem. Admins can require it or archive it.",
   grantsCount: (n: number) => `${n} of ${STORE_SKILL_LIMITS.shareGrantees}`,
   share: "Share…",
   noGrants: "Not shared. Share it to offer it to people or teams.",

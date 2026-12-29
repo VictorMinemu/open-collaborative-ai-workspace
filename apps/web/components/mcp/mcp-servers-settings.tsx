@@ -311,8 +311,8 @@ export function McpServersSettings() {
 
       <p className="flex items-start gap-1.5 text-muted-foreground text-xs">
         <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden />
-        OCW encrypts headers and sends them only to your agents’ runtime. You can’t view saved values. Every
-        tool call is checked and audited.
+        Tandem encrypts headers and sends them only to your agents’ runtime. You can’t view saved values.
+        Every tool call is checked and audited.
       </p>
     </>
   );
@@ -736,8 +736,8 @@ function ServerCard({
         >
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
           <span>
-            {server.name} doesn't allow automatic registration. Register OCW at the provider with the redirect
-            URI and enter its client ID in Edit.
+            {server.name} doesn't allow automatic registration. Register Tandem at the provider with the
+            redirect URI and enter its client ID in Edit.
           </span>
         </p>
       ) : null}
@@ -750,9 +750,9 @@ function ServerCard({
         >
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
           <span>
-            Members can't sign in to {server.name}: its sign-in doesn't follow the MCP authorization spec OCW
-            needs (protected resource metadata and PKCE). Switch it to "Each member's own key" in Edit, or ask
-            the provider.
+            Members can't sign in to {server.name}: its sign-in doesn't follow the MCP authorization spec
+            Tandem needs (protected resource metadata and PKCE). Switch it to "Each member's own key" in Edit,
+            or ask the provider.
           </span>
         </p>
       ) : null}

@@ -134,7 +134,7 @@ describe("the form", () => {
       draft: { ...EMPTY_DRAFT, name: "Garden", existing: true },
     });
     expect(old).not.toContain('data-testid="new-project-folder"');
-    expect(text(old)).toContain("Update OCW on Old Mac to choose a folder that already exists there.");
+    expect(text(old)).toContain("Update Tandem on Old Mac to choose a folder that already exists there.");
     expect(text(old)).toContain("Creates «Personal / garden» on Old Mac");
     const shared = form({ personal: false, deviceId: server.deviceId });
     expect(shared).not.toContain("new-project-folder");
@@ -283,7 +283,7 @@ describe("model", () => {
   it("a list that didn't load has a fixed sentence, never the server's words", () => {
     const of = (code: string) => folderListError(new ApiRequestError(409, code, "/Users/ana/secret"), "Mac");
     expect(of("device_timeout")).toContain("It may be asking for permission on its screen.");
-    expect(of("folder_denied")).toContain("doesn't let OCW read this folder");
+    expect(of("folder_denied")).toContain("doesn't let Tandem read this folder");
     for (const c of [
       "folder_unavailable",
       "device_offline",

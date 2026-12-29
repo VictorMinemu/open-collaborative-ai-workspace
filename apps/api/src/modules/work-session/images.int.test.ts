@@ -601,7 +601,7 @@ describe("access: only the session's controllers upload, only its readers see (D
     // is what refuses her, as fellow members of a team project the `ocw` repo is linked to. Dana keeps her device grant
     // and joins the project too, so linking the repo leaves her a reader.
     const { unitId } = await createTeamProject(stack, admin, {
-      name: "OCW",
+      name: "Tandem",
       members: [{ userId: adminId }, { userId: danaId }, { userId: patId }, { userId: rileyId }],
     });
     await linkRepo(stack, { organizationId: orgId, unitId, projectId, deviceId, linkedBy: adminId });

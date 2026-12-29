@@ -36,7 +36,7 @@ import {
 } from "./oauth";
 
 /** The client name the instance presents to authorization servers (CIMD and dynamic registration). */
-export const CONNECTOR_CLIENT_NAME = "Open Collaborative AI Workspace";
+export const CONNECTOR_CLIENT_NAME = "Tandem";
 
 /**
  * A started sign-in lives this long, single use (GETDEL), bound to the user, organization and connector. 07.41 review
@@ -196,9 +196,9 @@ export type FlowRecord = z.infer<typeof FlowRecord>;
 const MESSAGES: Record<ConnectorErrorCode, string> = {
   https_required: "Member sign-in needs HTTPS on this workspace.",
   discovery_failed: "Couldn't reach this connector's sign-in.",
-  pkce_unsupported: "This connector's sign-in doesn't meet OCW's security requirements.",
+  pkce_unsupported: "This connector's sign-in doesn't meet Tandem's security requirements.",
   needs_client: "This connector isn't ready for sign-in yet. An admin has to finish setting it up.",
-  egress_refused: "This connector's sign-in points to an address OCW won't contact.",
+  egress_refused: "This connector's sign-in points to an address Tandem won't contact.",
   flow_expired: "That sign-in took too long or was already used.",
   session_mismatch: "This sign-in was started from another account.",
   access_denied: "Access was not allowed.",

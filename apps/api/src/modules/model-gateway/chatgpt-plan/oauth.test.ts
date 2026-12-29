@@ -60,7 +60,7 @@ describe("startSignIn", () => {
     expect(s.verifier.length).toBeGreaterThanOrEqual(43);
     expect(s.verifier.length).toBeLessThanOrEqual(128);
     expect(s.state).not.toBe(s.nonce);
-    expect(q.get("agent_name_hint")).toBe("Open Collaborative AI Workspace");
+    expect(q.get("agent_name_hint")).toBe("Tandem");
     expect(q.get("ext_agent_host_id")).toBe(HOST);
   });
 

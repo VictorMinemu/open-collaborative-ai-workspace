@@ -63,7 +63,7 @@ export type ProjectsRootRefusal = "forbidden" | "not_directory" | "not_writable"
 /** The fixed sentence for each refusal; none names a path (they may be pasted into support channels). */
 export const PROJECTS_ROOT_REFUSAL_SENTENCES: Readonly<Record<ProjectsRootRefusal, string>> = {
   forbidden:
-    "That folder cannot hold projects: pick a dedicated folder, not your home folder, a system folder, OCW state or ~/Library.",
+    "That folder cannot hold projects: pick a dedicated folder, not your home folder, a system folder, Tandem state or ~/Library.",
   not_directory: "That path is not a folder: pick a folder for projects.",
   not_writable: "This device cannot write to that folder: pick a folder its user can write to.",
   missing: "That folder does not exist, and neither does the folder that would hold it.",

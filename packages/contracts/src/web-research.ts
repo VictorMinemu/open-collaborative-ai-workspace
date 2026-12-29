@@ -289,7 +289,7 @@ export const WebResearchSettingsPatch = z
   );
 export type WebResearchSettingsPatch = z.infer<typeof WebResearchSettingsPatch>;
 export const WEB_DEFERRED_GROUPS = [
-  { id: "direct_more", label: "INE, EUR-Lex, Wikidata, CENDOJ", reason: "No search API OCW can use yet." },
+  { id: "direct_more", label: "INE, EUR-Lex, Wikidata, CENDOJ", reason: "No search API Tandem can use yet." },
   {
     id: "free_keys",
     label: "Keenable, Linkup, Exa, Tavily, Firecrawl, You.com",

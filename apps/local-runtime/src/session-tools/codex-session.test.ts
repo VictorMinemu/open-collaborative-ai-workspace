@@ -489,7 +489,7 @@ describe("CodexEventMapper: ocw_session calls (the synthetic 0.172.0 fixture)", 
   });
 });
 
-describe("the Codex shims run under the daemon's own OCW home (07.13.1.1 IN-07)", () => {
+describe("the Codex shims run under the daemon's own Tandem home (07.13.1.1 IN-07)", () => {
   it("a daemon with a home other than the env's hands its runtimes a shim on that home", async () => {
     const home = scratch("ocw-in07-");
     let ctx: RuntimeFactoryContext | null = null;
