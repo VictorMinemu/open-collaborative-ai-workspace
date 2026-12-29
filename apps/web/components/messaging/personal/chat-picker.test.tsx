@@ -13,6 +13,7 @@ import {
   debounced,
   diffScope,
   initialChosen,
+  listedRows,
   loadBaseline,
   PICK_LIMIT,
   PurgeConfirmBody,
@@ -124,6 +125,22 @@ describe("listing", () => {
     const failed = view({ rows: [], failed: true, hasMore: false });
     expect(failed).toContain(es["picker.loadError"]);
     expect(failed).toContain('role="alert"');
+  });
+
+  it("lists no row until the saved chats are read, so a saved chat never shows unticked and no early tick is lost", () => {
+    // The server's page (one request) usually lands before the baseline (the status, then every saved chat).
+    const page = [row(1, { allowed: true, hasMessages: true }), row(2, { allowed: true }), row(3)];
+    const known = new Map(page.map((r) => [r.id, r]));
+    expect(listedRows(false, "all", "", page, known, new Set())).toEqual([]);
+    expect(listedRows(false, "chosen", "", page, known, new Set([id(1)]))).toEqual([]);
+    // In that state the list is the spinner, not the empty state.
+    const waiting = view({ rows: [], loading: true, hasMore: false });
+    expect(waiting).toContain('role="status"');
+    expect(waiting).not.toContain(es["picker.emptyHeading"]);
+    // Once the baseline is read, the rows are the usual ones, with the saved chats ticked.
+    const ready = listedRows(true, "all", "", page, known, new Set([id(1), id(2)]));
+    expect(ready).toEqual(page);
+    expect(listedRows(true, "chosen", "", page, known, new Set([id(2)]))).toEqual([page[1]]);
   });
 });
 

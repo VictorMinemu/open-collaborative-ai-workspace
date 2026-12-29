@@ -316,7 +316,11 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await page.getByTestId("whatsapp-choose-chats").click();
       const picker = pickerDialog(page);
       await expect(picker).toBeVisible();
-      await picker.getByRole("checkbox", { name: /Fixture chat/ }).uncheck();
+      // Both saved chats read ticked (the picker lists rows only once it has read them), then one is unticked.
+      const chatBox = picker.getByRole("checkbox", { name: /Fixture chat/ });
+      await expect(chatBox).toBeChecked();
+      await expect(picker.getByRole("checkbox", { name: /Fixture group/ })).toBeChecked();
+      await chatBox.uncheck();
       await button(picker, "Save (1)").click();
       const confirm = page.getByRole("dialog", { name: "Remove 1 chats?" });
       await expect(confirm).toBeVisible();

@@ -178,6 +178,15 @@ export function visibleRows(
     .filter((r): r is ChatRow => !!r && (!q || (r.name ?? "").toLocaleLowerCase().includes(q)));
 }
 
+/**
+ * The rows the list shows: none until the saved chats (the baseline) are read, so the list shows its spinner. The
+ * server's page usually answers first; listed then, a saved chat would read unticked and a tick made in that moment
+ * would be replaced when the baseline lands.
+ */
+export function listedRows(baselineRead: boolean, ...rest: Parameters<typeof visibleRows>): ChatRow[] {
+  return baselineRead ? visibleRows(...rest) : [];
+}
+
 export type SaveResult = "saved" | "kept" | "changed" | "failed" | "unchanged";
 /**
  * Saves the full set. When a removed chat is known to hold messages, a dry run counts what would be purged and
@@ -606,7 +615,7 @@ export function ChatPicker({
   const changed = !!base && (diff.added.length > 0 || diff.removed.length > 0);
   // Changed elsewhere since the baseline was read: show the conflict and require a review before Save.
   const stale = !!base && scopeStale(revision, base.revision);
-  const rows = visibleRows(filter, query, server.rows, known, chosen);
+  const rows = listedRows(!!base, filter, query, server.rows, known, chosen);
 
   const onSave = async () => {
     if (!base || stale || conflict) return;
