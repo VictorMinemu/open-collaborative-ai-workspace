@@ -10,8 +10,8 @@ import { skipInterview } from "../support/skills";
  * The phone case is the spike the plan asked for first (35-RESEARCH Pitfall 1, A2): the nav drawer is a modal Base UI
  * Dialog that makes the page inert, so the tour renders its layer inside the drawer, and the coachmark there must hold
  * focus, keep Tab inside itself, pass axe with no `aria-hidden-focus`, and swallow taps on its dimmed area. The tour's
- * outcome is the server's (`PUT /me/tour`), read back from `GET /me`. Plan 08 extends this spec (spotlight, scroll,
- * status line, focus return, browser Back).
+ * outcome is the server's (`PUT /me/tour`), read back from `GET /me`. Plan 08 added the spotlight geometry, the end
+ * status line, focus return, browser Back and the re-run from another page.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -69,6 +69,13 @@ async function expectSpotlightAround(page: Page, testId: string): Promise<void> 
     .toBe("around");
 }
 
+/** 35-08 (UI-SPEC § 4.4): the status line says how the tour ended and the user-menu trigger that launched it has focus. */
+async function expectEnded(page: Page, sentence: string): Promise<void> {
+  await expect(page.getByTestId("tour-status")).toHaveText(sentence);
+  await expect(page.getByRole("status").filter({ hasText: sentence })).toHaveCount(1);
+  await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeFocused();
+}
+
 /** Phone, the spike: step 1 inside the modal drawer holds focus, passes axe and swallows taps; Esc stores skipped. */
 async function phoneFirstStep(browser: Browser, project: string): Promise<void> {
   const { api } = await samWithAgent();
@@ -122,6 +129,8 @@ async function phoneFirstStep(browser: Browser, project: string): Promise<void> 
     await expect(page.locator(COACHMARK)).toHaveCount(0);
     await expect(drawer).toBeHidden();
     await expect.poll(() => storedTour(api)).toBe("skipped");
+    // ---- 35-08: the end is announced, and focus goes back to the top bar's user menu that launched it
+    await expectEnded(page, "Tour skipped. You can take it again from your user menu.");
   } finally {
     await sam.context.close();
     await api.dispose();
@@ -184,6 +193,7 @@ async function phoneWalk(browser: Browser, project: string): Promise<void> {
     await card.getByTestId("tour-done").click();
     await expect(card).toHaveCount(0);
     await expect.poll(() => storedTour(api)).toBe("done");
+    await expectEnded(page, "Tour finished.");
   } finally {
     await sam.context.close();
     await api.dispose();
@@ -238,6 +248,8 @@ async function desktopFirstStep(browser: Browser, project: string): Promise<void
     await page.keyboard.press("Escape");
     await expect(card).toHaveCount(0);
     await expect.poll(() => storedTour(api)).toBe("skipped");
+    // ---- 35-08: the end is announced, and focus goes back to the rail's user menu that launched it
+    await expectEnded(page, "Tour skipped. You can take it again from your user menu.");
   } finally {
     await sam.context.close();
     await api.dispose();
@@ -269,6 +281,7 @@ async function desktopWalk(browser: Browser, project: string): Promise<void> {
     await card.getByTestId("tour-done").click();
     await expect(card).toHaveCount(0);
     await expect.poll(() => storedTour(api)).toBe("done");
+    await expectEnded(page, "Tour finished.");
   } finally {
     await sam.context.close();
     await api.dispose();
@@ -289,4 +302,45 @@ test("the tour walks to its last step across the drawer and the page; Done store
   test.setTimeout(120_000);
   if (info.project.name === "mobile") await phoneWalk(browser, info.project.name);
   else await desktopWalk(browser, info.project.name);
+});
+
+/**
+ * 35-08 (UI-SPEC § 4.1, § 4.4): a re-run from a page without the tour's Agent entries (Settings) first goes to `/agent`
+ * and starts at step 1; browser Back during the tour ends it as skipped.
+ */
+async function reRunFromSettings(browser: Browser, project: string): Promise<void> {
+  const { api } = await samWithAgent();
+  const sam = await openAs(browser, SAM, project);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/settings/profile`);
+    await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeVisible();
+    await takeTheTour(page);
+
+    await expect(page).toHaveURL(/\/agent(?:[/?#]|$)/);
+    const card = page.locator(project === "mobile" ? IN_DRAWER : COACHMARK);
+    await expect(card).toHaveAttribute("data-step", "alter");
+    await expect(card).toContainText(/^1 of \d/);
+    await expect(card.getByTestId("tour-next")).toBeFocused();
+    await expectSpotlightAround(page, "nav-agent");
+
+    // ---- Back during the tour: the tour ends as skipped, on the page Back went to
+    await page.goBack();
+    await expect(page.locator(COACHMARK)).toHaveCount(0);
+    await expect(page).toHaveURL(/\/settings\/profile/);
+    await expect.poll(() => storedTour(api)).toBe("skipped");
+    await expect(page.getByTestId("tour-status")).toHaveText(
+      "Tour skipped. You can take it again from your user menu.",
+    );
+  } finally {
+    await sam.context.close();
+    await api.dispose();
+  }
+}
+
+test("a re-run from Settings starts on /agent at step 1, and browser Back ends it as skipped", async ({
+  browser,
+}, info) => {
+  test.setTimeout(120_000);
+  await reRunFromSettings(browser, info.project.name);
 });
