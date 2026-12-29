@@ -5,7 +5,7 @@ CREATE TABLE "app"."app_service_grants" (
 	"server_id" uuid,
 	"account_id" uuid NOT NULL,
 	"tools" text[] NOT NULL,
-	"author_id" uuid NOT NULL,
+	"author_ids" uuid[] NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "app_service_grants_pkey" PRIMARY KEY("organization_id","app_id","user_id","server_id"),
 	CONSTRAINT "app_service_grants_tools_ck" CHECK (cardinality("tools") between 1 and 20)

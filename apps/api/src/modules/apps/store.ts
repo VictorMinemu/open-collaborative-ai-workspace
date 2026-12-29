@@ -91,6 +91,14 @@ export async function namedServices(tx: Tx, { services }: { services: AppService
   const names = new Map(rows.map((r) => [r.id, r.name]));
   return services.map(({ key, serverId }) => ({ key, name: names.get(serverId) ?? key }));
 }
+/** Everybody who wrote its page. Each version starts from the one before, so all of them count, also after a restore. */
+export async function authorsOf(tx: Tx, appId: string) {
+  const rows = await tx
+    .selectDistinct({ id: appVersions.authorId })
+    .from(appVersions)
+    .where(eq(appVersions.appId, appId));
+  return rows.map((r) => r.id);
+}
 export type OpenApp = Awaited<ReturnType<typeof openApp>>;
 
 export async function editableApp(tx: Tx, appId: string) {

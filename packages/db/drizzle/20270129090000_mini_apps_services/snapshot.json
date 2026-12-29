@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "3cc83ba7-94b3-452b-b55a-726b71d56b27",
+  "id": "636294b8-7664-49e0-a687-443eecf02195",
   "prevIds": [
     "2ad589d0-b58f-4257-940e-ea8ccdce5f48"
   ],
@@ -10363,11 +10363,11 @@
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
-      "dimensions": 0,
+      "dimensions": 1,
       "default": null,
       "generated": null,
       "identity": null,
-      "name": "author_id",
+      "name": "author_ids",
       "entityType": "columns",
       "schema": "app",
       "table": "app_service_grants"

@@ -13,8 +13,10 @@ import { conflict, notFound } from "../../lib/errors";
 import {
   type AppActor,
   assertGrain,
+  authorsOf,
   invalid,
   namedServices,
+  people as namesOf,
   type OpenApp,
   openApp,
   strangers,
@@ -70,13 +72,13 @@ const own = (actor: AppActor, appId: string, serverId: string) =>
 
 /** For people. A name such as `create_ticket` reads as words. */
 const titleOf = ({ tool }: UsableTool) => tool.title || humanizeKey(tool.name);
-/** For these tools, and for a page by its author then or by themselves: anybody else may have changed what it does. */
+/** For these tools, and a page nobody new has written in: whoever did may have changed what it does. */
 const covers = (
   grant: typeof appServiceGrants.$inferSelect,
-  { version }: OpenApp,
+  authors: readonly string[],
   { userId }: AppActor,
   tool: string,
-) => grant.tools.includes(tool) && (version.authorId === grant.authorId || version.authorId === userId);
+) => grant.tools.includes(tool) && authors.every((id) => id === userId || grant.authorIds.includes(id));
 const kindOf = ({ audienceKind }: AccountCandidate) =>
   audienceKind === "owner" ? "own" : audienceKind === "company" ? "company" : "shared";
 
@@ -94,6 +96,7 @@ async function viewOf(
   { perms, calls }: AppServices,
   actor: AppActor,
   open: OpenApp,
+  authors: readonly string[],
   service: AppService,
   name: string,
 ): Promise<AppServiceView> {
@@ -127,17 +130,24 @@ async function viewOf(
       usable: a.status === "connected",
     })),
     allowed: account ? { accountId: account.accountId, label: account.label } : null,
-    asksAgain: Boolean(grant && account && !rows.every(({ tool }) => covers(grant, open, actor, tool.name))),
+    asksAgain: Boolean(
+      grant && account && !rows.every(({ tool }) => covers(grant, authors, actor, tool.name)),
+    ),
   };
 }
 
 export async function viewServices(tx: Tx, ctx: AppServices, actor: AppActor, appId: string) {
   const open = await openApp(tx, appId);
   const names = await namedServices(tx, open);
+  const authors = await authorsOf(tx, appId);
   const services: AppServiceView[] = [];
   for (const [i, service] of open.services.entries())
-    services.push(await viewOf(tx, ctx, actor, open, service, names[i]!.name));
-  return { services };
+    services.push(await viewOf(tx, ctx, actor, open, authors, service, names[i]!.name));
+  const writers = await namesOf(
+    tx,
+    authors.filter((id) => id !== actor.userId),
+  );
+  return { versionId: open.version.id, writtenBy: [...writers.values()].map((p) => p.name).sort(), services };
 }
 
 /** The person lets the app use one account of theirs for exactly the tools they were shown. */
@@ -147,14 +157,19 @@ export async function allowService(
   actor: AppActor,
   appId: string,
   key: string,
-  { accountId, tools }: AppServiceAllow,
+  { versionId, accountId, tools }: AppServiceAllow,
 ) {
   const open = await openApp(tx, appId);
   const service = serviceOf(open, key);
-  const view = await viewOf(tx, ctx, actor, open, service, key);
+  const authorIds = await authorsOf(tx, appId);
+  const view = await viewOf(tx, ctx, actor, open, authorIds, service, key);
   const shown = new Set(tools);
-  if (view.tools.length !== shown.size || !view.tools.every((t) => shown.has(t.name)))
-    throw conflict("The app asks for something else now. Look at it again.", "app_changed");
+  if (
+    open.version.id !== versionId ||
+    view.tools.length !== shown.size ||
+    !view.tools.every((t) => shown.has(t.name))
+  )
+    throw conflict("The app changed just now. Look at it again.", "app_changed");
   if (!view.accounts.some((a) => a.id === accountId))
     throw notFound("This account is not available any more.", "account_not_found");
   await tx
@@ -166,7 +181,7 @@ export async function allowService(
       serverId: service.serverId,
       accountId,
       tools,
-      authorId: open.version.authorId,
+      authorIds,
     })
     .onConflictDoUpdate({
       target: [
@@ -175,7 +190,7 @@ export async function allowService(
         appServiceGrants.userId,
         appServiceGrants.serverId,
       ],
-      set: { accountId, tools, authorId: open.version.authorId, createdAt: sql`now()` },
+      set: { accountId, tools, authorIds, createdAt: sql`now()` },
     });
   await ctx.core.audit.record(tx, {
     action: "app.service_allowed",
@@ -271,7 +286,8 @@ export async function callService(
       .select()
       .from(appServiceGrants)
       .where(own(actor, appId, service.serverId));
-    if (!grant || !covers(grant, open, actor, tool.name)) return reply({ status: "allow" });
+    if (!grant || !covers(grant, await authorsOf(tx, appId), actor, tool.name))
+      return reply({ status: "allow" });
     const pick = await calls.resolveCallAccount(tx, {
       principal,
       server,

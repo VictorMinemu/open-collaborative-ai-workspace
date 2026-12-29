@@ -63,5 +63,5 @@ export {
 } from "./context";
 export { rowChanged } from "./live";
 export { fold } from "./share-kind";
-export { assertGrain, namedServices, type OpenApp, openApp, strangers } from "./store";
+export { assertGrain, authorsOf, namedServices, type OpenApp, openApp, people, strangers } from "./store";
 export type { WorkApps, WorkAppTool } from "./work-zone";

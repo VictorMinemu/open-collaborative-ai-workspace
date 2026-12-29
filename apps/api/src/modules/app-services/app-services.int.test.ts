@@ -57,6 +57,8 @@ async function make(extra: Json = { services: uses() }, people = [benId, cleoId]
   return appId as string;
 }
 const path = (appId: string, rest = "") => `/api/v1/apps/${appId}/services${rest}`;
+const versionOf = async (who: TestClient, appId: string) =>
+  (await ok(who.request("GET", path(appId)))).versionId as string;
 const view = async (who: TestClient, appId: string) =>
   (await ok(who.request("GET", path(appId)))).services[0] as Json;
 const call = (who: TestClient, appId: string, tool: string, args: Json = {}, confirm?: string, key = "crm") =>
@@ -68,9 +70,11 @@ const call = (who: TestClient, appId: string, tool: string, args: Json = {}, con
     }),
   );
 async function allow(who: TestClient, appId: string, key = "crm") {
-  const shown = ((await ok(who.request("GET", path(appId)))).services as Json[]).find((v) => v.key === key)!;
+  const { versionId, services } = await ok(who.request("GET", path(appId)));
+  const shown = (services as Json[]).find((v) => v.key === key)!;
   return ok(
     who.request("POST", path(appId, `/${key}/allow`), {
+      versionId,
       accountId: shown.accounts[0].id,
       tools: shown.tools.map((t: Json) => t.name),
     }),
@@ -204,7 +208,11 @@ describe("a call", () => {
     // Nobody allows something they were not shown.
     const { accounts } = await view(ben, appId);
     await fails(
-      ben.request("POST", path(appId, "/crm/allow"), { accountId: accounts[0].id, tools: ["whoami"] }),
+      ben.request("POST", path(appId, "/crm/allow"), {
+        versionId: await versionOf(ben, appId),
+        accountId: accounts[0].id,
+        tools: ["whoami"],
+      }),
       409,
       "app_changed",
     );
@@ -222,12 +230,29 @@ describe("a call", () => {
         shares: [{ kind: "person", id: cleoId, role: "edit" }],
       }),
     );
+    const seen = await ok(ben.request("GET", path(appId)));
     await save(cleo);
+    // Nor does a dialog that was open meanwhile count for what it did not show, or Ana's save hide who came before.
+    await fails(
+      ben.request("POST", path(appId, "/crm/allow"), {
+        versionId: seen.versionId,
+        accountId: seen.services[0].accounts[0].id,
+        tools: crmTools,
+      }),
+      409,
+      "app_changed",
+    );
+    await save(ana);
+    expect((await ok(ben.request("GET", path(appId)))).writtenBy).toEqual(["Ana Prieto", "Cleo Marin"]);
     const before = await upstream();
     expect((await call(ben, appId, "whoami")).status).toBe("allow");
     expect(await view(ben, appId)).toMatchObject({ allowed: { label: expect.any(String) }, asksAgain: true });
     expect(await upstream()).toBe(before);
     await allow(ben, appId);
+    expect((await call(ben, appId, "whoami")).status).toBe("ok");
+    // Somebody he allowed goes back to an old version, or saves on top: nobody new.
+    const { versions } = await ok(ana.request("GET", `/api/v1/apps/${appId}/versions`));
+    await ok(ana.request("POST", `/api/v1/apps/${appId}/versions/${versions.at(-1).id}/restore`));
     expect((await call(ben, appId, "whoami")).status).toBe("ok");
     // A page of their own is their own word.
     await ok(
@@ -244,12 +269,22 @@ describe("a call", () => {
     const appId = await make();
     const theirs = (await view(ana, appId)).accounts[0].id;
     await fails(
-      ben.request("POST", path(appId, "/crm/allow"), { accountId: theirs, tools: crmTools }),
+      ben.request("POST", path(appId, "/crm/allow"), {
+        versionId: await versionOf(ben, appId),
+        accountId: theirs,
+        tools: crmTools,
+      }),
       404,
       "account_not_found",
     );
     const second = await connectSecondAccount(s, ben, crm.id, "Office");
-    await ok(ben.request("POST", path(appId, "/crm/allow"), { accountId: second.id, tools: crmTools }));
+    await ok(
+      ben.request("POST", path(appId, "/crm/allow"), {
+        versionId: await versionOf(ben, appId),
+        accountId: second.id,
+        tools: crmTools,
+      }),
+    );
     expect((await view(ben, appId)).allowed).toEqual({ accountId: second.id, label: "Office" });
     await call(ben, appId, "whoami");
     expect((await called(appId))[0]!.metadata.accountId).toBe(second.id);

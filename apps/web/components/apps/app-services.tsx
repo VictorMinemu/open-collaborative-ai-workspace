@@ -30,6 +30,10 @@ import { useAllowService, useAppServices, useStopService } from "@/lib/app-queri
  */
 
 const CONNECTIONS = "/settings/connections";
+const inWords = (names: string[]) =>
+  names.length > 3
+    ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
+    : names.join(", ").replace(/, ([^,]*)$/, " and $1");
 const whose = (kind: string) =>
   kind === "own" ? "yours" : kind === "company" ? "your company's" : "shared with you";
 
@@ -88,12 +92,19 @@ export function AllowServiceDialog({
   const name = service?.name ?? "this service";
   const none = service && (service.tools.length === 0 || accounts.length === 0);
   const submit = () => {
-    if (!service || !account) return;
-    allow.mutateAsync({ key, accountId: account.id, tools: service.tools.map((t) => t.name) }).then(
-      () => done(true),
-      // What it asks for changed: the person sees it as it is now.
-      () => void services.refetch(),
-    );
+    if (!services.data || !service || !account) return;
+    allow
+      .mutateAsync({
+        key,
+        versionId: services.data.versionId,
+        accountId: account.id,
+        tools: service.tools.map((t) => t.name),
+      })
+      .then(
+        () => done(true),
+        // What it asks for changed: the person sees it as it is now.
+        () => void services.refetch(),
+      );
   };
   return (
     <Dialog open onOpenChange={(open) => !open && !allow.isPending && done()}>
@@ -146,6 +157,12 @@ export function AllowServiceDialog({
                 </p>
               ) : null}
               <Tools tools={service.tools} />
+              {services.data?.writtenBy.length ? (
+                <p className="text-muted-foreground text-sm [overflow-wrap:anywhere]">
+                  Made by {inWords(services.data.writtenBy)}. Tandem asks you again if somebody else changes
+                  it.
+                </p>
+              ) : null}
               {shared ? (
                 <p className="text-muted-foreground text-sm">
                   Other people use this app too. What it reads with your account can end up where they see it.

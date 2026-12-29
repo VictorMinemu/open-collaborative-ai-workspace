@@ -429,8 +429,8 @@ export type AppUnshare = z.infer<typeof AppUnshare>;
 export const AppFileUpload = z.strictObject({ name: z.string().trim().min(1).max(255) });
 export const AppTransfer = z.strictObject({ userId: Id });
 
-/** What the person allows after seeing it: these tools, with this account of theirs. */
-export const AppServiceAllow = z.strictObject({ accountId: Id, tools: serviceTools });
+/** What the person allows after seeing it: these tools of this version, with this account of theirs. */
+export const AppServiceAllow = z.strictObject({ versionId: Id, accountId: Id, tools: serviceTools });
 export type AppServiceAllow = z.infer<typeof AppServiceAllow>;
 export const AppServiceCall = z.strictObject({
   tool: AppServiceTool,
@@ -594,11 +594,16 @@ export const AppServiceView = z.object({
   accounts: z.array(AppServiceAccount),
   /** The account they allowed. */
   allowed: z.object({ accountId: Id, label: z.string() }).nullable(),
-  /** The app asks for more than they allowed, or somebody else changed its page since. It waits for them. */
+  /** The app asks for more than they allowed, or somebody new changed its page since. It waits for them. */
   asksAgain: z.boolean().default(false),
 });
 export type AppServiceView = z.infer<typeof AppServiceView>;
-export const AppServiceViews = z.object({ services: z.array(AppServiceView) });
+export const AppServiceViews = z.object({
+  versionId: Id,
+  /** The other people who wrote its page, whose word an allowance takes. */
+  writtenBy: z.array(z.string()),
+  services: z.array(AppServiceView),
+});
 export type AppServiceViews = z.infer<typeof AppServiceViews>;
 
 /** `status`: `ok`, `allow` (ask the person first), `confirm` (show them this call first) or `refused`. */
