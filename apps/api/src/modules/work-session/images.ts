@@ -25,7 +25,7 @@ import {
 import type { DeviceCommandRow } from "../device";
 import { AuthzDeniedError, createPermissionService, type ResourceFacts } from "../organization";
 import { sessionFacts } from "./facts";
-import { decideWorkSessionFileAccess } from "./file-authority";
+import { ATTACH_RIGHTS, decideWorkSessionFileAccess } from "./file-authority";
 import { UUID_RE } from "./states";
 
 /**
@@ -113,7 +113,7 @@ export function createWorkSessionAttachmentScope(core: Core): AttachmentScope {
       const { session, facts } = await readable(req, tx, conversationId, notFoundMessage);
       if (session.status === "archived") throw conflict("This session is archived", "session_archived");
       // Completing an upload may cross a slow storage operation. Ignore the request memo on both sides.
-      for (const permission of [G.PROMPT, G.FILES_SHARE, "attachment.upload"] as const) {
+      for (const permission of ATTACH_RIGHTS) {
         const decision = await perms.decide(
           tx,
           { kind: "user", userId: authOf(req).userId },

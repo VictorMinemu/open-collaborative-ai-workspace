@@ -22,6 +22,7 @@ import { permalinkPath } from "@/lib/permalink";
 import { useOfferContext } from "@/lib/use-open-context";
 import { AskMyAgentItem } from "./ask-my-agent";
 import { DropZone } from "./attachments/drop-zone";
+import { attachRefusal } from "./attachments/files";
 import { CardEditDialog } from "./board/card-edit-dialog";
 import { isCardAuthor, menuColumns } from "./board/card-menu";
 import { CardStrip, cardRootView } from "./board/card-strip";
@@ -237,6 +238,7 @@ function ThreadBody({
         conversationLabel="this thread"
         enabled={canPost && filesConfig.data?.enabled === true}
         hint={attachmentLimitsHint(filesConfig.data)}
+        refusal={canPost ? attachRefusal(filesConfig.data) : null}
         onFiles={(files) => composerApi.current?.addFiles(files)}
       >
         <div

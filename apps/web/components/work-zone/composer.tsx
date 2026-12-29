@@ -146,6 +146,7 @@ export function Composer({
   interrupted = false,
   canConfigure = false,
   canPrompt = false,
+  attachRefusal = null,
   canSteer = false,
   canReplace = false,
   canQueue = false,
@@ -171,6 +172,8 @@ export function Composer({
   canConfigure?: boolean;
   /** The viewer may prompt the session (`work_session.prompt`): attaching files needs it too. */
   canPrompt?: boolean;
+  /** Why this viewer attaches nothing here (`sessionAttachRefusal`); null when they may. */
+  attachRefusal?: string | null;
   canSteer?: boolean;
   canReplace?: boolean;
   canQueue?: boolean;
@@ -253,7 +256,7 @@ export function Composer({
     current: inputCurrent(),
     leftProject: mentions.leftProject,
     waiting: willQueue,
-    canUpload: filesConfig.data?.enabled === true,
+    canUpload: filesConfig.data?.enabled === true && attachRefusal === null,
     folder,
     folderActive: snapshot?.phase === "executing",
   });
@@ -536,6 +539,7 @@ export function Composer({
     const files = pastedFiles(e.clipboardData);
     if (!canAttach || !mentions.current()) {
       if (files.length || !actions.editable) e.preventDefault();
+      if (files.length && attachRefusal && !checkingRights && !interrupted) toast.error(attachRefusal);
       return;
     }
     if (files.length === 0) return;

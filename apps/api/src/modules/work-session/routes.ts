@@ -215,6 +215,8 @@ const SESSION_VIEWER_CAN = [
   "work_session.files_view",
   "work_session.files_request",
   "work_session.files_share",
+  // ADR-0170: may attach files to their own prompts; reported only together with `work_session.prompt`.
+  "attachment.upload",
   "work_session.terminal_view",
   "work_session.configure",
   "work_session.interrupt",
@@ -931,7 +933,10 @@ export function registerWorkSessionRoutes(
         const found = source.dto;
         const facts = await sessionFacts(tx, actor, found);
         await assertReadable(req, tx, facts);
-        const rights = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const held = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const rights = held.includes("work_session.prompt")
+          ? held
+          : held.filter((right) => right !== "attachment.upload");
         const viewerCan = source.folderReserved
           ? rights.filter(
               (right) =>
@@ -940,6 +945,7 @@ export function registerWorkSessionRoutes(
                 right !== "work_session.files_view" &&
                 right !== "work_session.files_request" &&
                 right !== "work_session.files_share" &&
+                right !== "attachment.upload" &&
                 right !== "work_session.visibility" &&
                 right !== "work_session.archive",
             )

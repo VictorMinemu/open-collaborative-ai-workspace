@@ -78,9 +78,8 @@ async function openSession(
 ) {
   const samId = await ensureMember(s.adminApi, SAM, "developer");
   const sender = await userIdOf(s.adminApi);
-  for (const action of [G.FILES_VIEW, G.FILES_SHARE, ...(opts.queue ? [G.QUEUE] : [])]) {
-    s.rules.push(await grantSessionAction(s.adminApi, sender, action));
-  }
+  // ADR-0170: the sender attaches and sees their own files with no file rule; only Sam needs one, to see them.
+  if (opts.queue) s.rules.push(await grantSessionAction(s.adminApi, sender, G.QUEUE));
   s.rules.push(await grantSessionAction(s.adminApi, samId, G.FILES_VIEW));
   s.device = await startFakeDevice(s.adminApi, { name: `E2E ${opts.name}`, projectName: opts.name });
   const grant = await s.adminApi.put(`/api/v1/devices/${s.device.deviceId}/grants/user/${samId}`, {
@@ -227,12 +226,62 @@ async function addFiles(page: Page, files: FileSpec[], mobile: boolean) {
   }
 }
 
+/** What a drag of one file carries. */
+const fileDrag = (page: Page) =>
+  page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["x"], "notes.txt", { type: "text/plain" }));
+    return data;
+  });
+
 /** Opens the Queue: the side panel on a wide screen, the sheet on a phone. */
 async function openQueue(page: Page, mobile: boolean) {
   if (mobile) await openPhonePanel(page, "queue");
   else await page.getByTestId("tab-queue").click();
   await expect(page.getByTestId("queue-panel")).toBeVisible();
 }
+
+test("Work Zone files: who may not attach is told why on a paste and a drop, and no paperclip is offered", async ({
+  page,
+  browser,
+}, info) => {
+  test.setTimeout(180_000);
+  const tag = info.project.name === "mobile" ? "390" : "1440";
+  const s: Setup = { adminApi: await apiAs(ADMIN), rules: [], device: null, sessionId: null, sam: null };
+  try {
+    await openSession(page, browser, info.project.name, s, {
+      name: `img-denied-${tag}`,
+      runtime: "claude-code",
+      mode: "plan",
+    });
+    const denied = await s.adminApi.post("/api/v1/permission-rules", {
+      data: {
+        subjectKind: "user",
+        subjectId: await userIdOf(s.adminApi),
+        scopeUnitId: null,
+        permission: "attachment.upload",
+        effect: "deny",
+      },
+    });
+    expect(denied.ok(), await denied.text()).toBe(true);
+    s.rules.push(((await denied.json()) as { id: string }).id);
+    await page.reload();
+    await expect(page.getByTestId("composer")).toBeEnabled({ timeout: 20_000 });
+    await inOptions(page, async () => {
+      await expect(page.getByTestId("attach")).toHaveCount(0);
+    });
+    const reason = "You don't have permission to attach files. Ask an administrator.";
+    await pasteFiles(page.getByTestId("composer"), [image("shot.png", [79, 70, 229])]);
+    await expect(page.getByText(reason).first()).toBeVisible();
+    await expect(page.getByTestId("attachment-item")).toHaveCount(0);
+    await page.getByTestId("drop-zone").dispatchEvent("dragenter", { dataTransfer: await fileDrag(page) });
+    await expect(page.getByTestId("drop-zone-overlay")).toContainText(reason);
+    await expectNoSeriousA11y(page, '[data-testid="composer-form"]');
+    await bothThemes(page, `wz-images-not-allowed-${tag}`);
+  } finally {
+    await teardown(s);
+  }
+});
 
 test("Work Zone files: drop or pick any file, a key refused in place, queued thumbnails and files for everyone, the device lists both, no files with a / command", async ({
   page,

@@ -4,7 +4,7 @@ import { Menu } from "@base-ui/react/menu";
 import {
   CODEX_SANDBOX_UNAVAILABLE_MESSAGE,
   type Permission,
-  WORK_PROMPT_MAX_IMAGES,
+  WORK_PROMPT_MAX_ATTACHMENTS,
   type WorkApproval,
   type WorkSession,
   type WorkSessionAssign,
@@ -74,6 +74,7 @@ import { Composer, type ComposerApi } from "./composer";
 import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
 import { EventStream } from "./event-stream";
 import { FullAccessBadge } from "./full-access-badge";
+import { sessionAttachRefusal } from "./image-gate";
 import {
   hostAvailable,
   isParked,
@@ -506,18 +507,21 @@ function LoadedSession({
   // the approval banner's decisions (a hovered toast never times out, so it kept "Allow for session" covered).
   const dock = useRef<HTMLDivElement>(null);
   useToastClearance(dock);
-  // Images dropped on the session pane go to the composer's tray (06.1); off where the paperclip is hidden.
+  // Files dropped on the session pane go to the composer's tray (06.1); off where the paperclip is hidden.
   const composer = useRef<ComposerApi | null>(null);
   const filesConfig = useAttachmentsConfig();
   const snapshot = useFolderStatus().bySession.get(session.id);
   const canPrompt =
     viewerCan.includes("work_session.prompt") && (!snapshot || snapshot.phase === "executing");
-  const canDrop =
-    session.id !== session.projectId &&
-    !snapshot &&
-    filesConfig.data?.enabled === true &&
-    canPrompt &&
-    session.status !== "archived";
+  const attachRefusal = sessionAttachRefusal({
+    archived: session.status === "archived",
+    folder: session.id === session.projectId || !!snapshot,
+    canPrompt,
+    canUpload: viewerCan.includes("attachment.upload"),
+    online,
+    config: filesConfig.data,
+  });
+  const canDrop = filesConfig.data?.enabled === true && attachRefusal === null;
 
   const pending = state.approvals.filter((a) => a.status === "pending");
   // 07.42-17: the banner asks one question at a time, the runtime's own or a connector call's.
@@ -844,7 +848,9 @@ function LoadedSession({
           <DropZone
             conversationLabel={session.title}
             enabled={canDrop}
-            hint={`Images only · up to ${WORK_PROMPT_MAX_IMAGES}`}
+            hint={`Any file · up to ${WORK_PROMPT_MAX_ATTACHMENTS}`}
+            // While the rights are being read again nobody is told they lack them.
+            refusal={rightsReady ? attachRefusal : null}
             onFiles={(files) => composer.current?.addFiles(files)}
             className="relative min-w-0"
           >
@@ -1007,6 +1013,7 @@ function LoadedSession({
                   interrupted={interrupted}
                   canConfigure={online && viewerCan.includes("work_session.configure")}
                   canPrompt={write.canPrompt}
+                  attachRefusal={attachRefusal}
                   target={target}
                   canQueue={write.canQueue}
                   canSteer={canSteer}

@@ -3038,7 +3038,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       const filesForPrompt = await attachmentRowsForWorkPrompt(tx, next.id);
       if (
         filesForPrompt.length &&
-        !(await stillShareable(
+        !(await stillAttachable(
           tx,
           next,
           filesForPrompt.map((file) => file.id),
@@ -5118,7 +5118,7 @@ export class WorkSessionService implements DeviceSessionHandler {
             !count ||
             files.length !== count ||
             images.some((id) => !files.some((file) => file.id === id)) ||
-            !(await stillShareable(
+            !(await stillAttachable(
               tx,
               prompt,
               files.map((file) => file.id),
@@ -7266,11 +7266,11 @@ export function sharedPrompt(payload: unknown) {
   return parsed.success ? { ...parsed.data, originDeviceId: null } : {};
 }
 
-async function stillShareable(tx: Tx, prompt: PromptRow, fileIds: string[]) {
+async function stillAttachable(tx: Tx, prompt: PromptRow, fileIds: string[]) {
   const allowed = await allowedPromptFiles(
     tx,
     { kind: "user", userId: prompt.authorUserId },
-    WORK_SESSION_GRAINS.FILES_SHARE,
+    "attach",
     prompt.workSessionId,
     fileIds,
   );

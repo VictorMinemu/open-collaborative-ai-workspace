@@ -147,8 +147,8 @@ beforeAll(async () => {
     "developer",
   ));
 
-  for (const user of [setup.user.id, danaId])
-    await grantSessionActions(admin, user, [G.FILES_VIEW, G.FILES_SHARE]);
+  // Seeing everyone's files; attaching one's own needs no rule (ADR-0170).
+  for (const user of [setup.user.id, danaId]) await grantSessionActions(admin, user, [G.FILES_VIEW]);
   const paired = await pairDevice(stack, admin, "Víctor's MacBook");
   ({ device, projectId } = await connectWithProject(
     stack,

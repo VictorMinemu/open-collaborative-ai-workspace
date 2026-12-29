@@ -607,7 +607,12 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
     }
   });
   const detail = await peer.request("GET", path);
-  expect(detail.body!.viewerCan).toEqual([G.PROMPT, "work_session.configure", "work_session.interrupt"]);
+  expect(detail.body!.viewerCan).toEqual([
+    G.PROMPT,
+    "attachment.upload",
+    "work_session.configure",
+    "work_session.interrupt",
+  ]);
   // Configuration still requires the daemon's catalog. Full access also needs local opt-in.
   const configure = () => peer.request("PATCH", `${path}/settings`, { model: "sonnet" });
   expect((await configure()).status).toBe(403);
