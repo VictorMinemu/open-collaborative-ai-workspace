@@ -331,7 +331,8 @@ export async function queueOrDeliver(
     hasContext,
   });
   await publishQueueChanged(tx, core, p);
-  if (!running) tenantOf(tx).afterCommit(() => dispatchQueueHead(core, p));
+  // Always look again: the running turn may have ended before this row could be seen, and its own drain is over by then.
+  tenantOf(tx).afterCommit(() => dispatchQueueHead(core, p));
 }
 
 export function liveQueue(tx: Tx, p: QueueKey) {
