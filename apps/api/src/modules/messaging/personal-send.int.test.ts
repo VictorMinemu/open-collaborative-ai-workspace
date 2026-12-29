@@ -598,6 +598,16 @@ describe("the send job", () => {
 
   it("refuses with nothing sent when no worker becomes ready, and ignores a draft past queued", async () => {
     const late = await approved("canary-no-worker hi", chats.ana);
+    // WR-01: a queued draft its one job never moved stops reading as sending (the card stops polling).
+    expect((await sendView(late.approval.id)).view.state).toBe("sending");
+    await s.su.query(
+      "update app.messaging_personal_drafts set updated_at = now() - interval '20 minutes' where id = $1",
+      [late.draft.id],
+    );
+    expect((await sendView(late.approval.id)).view.state).toBe("refused");
+    await s.su.query("update app.messaging_personal_drafts set updated_at = now() where id = $1", [
+      late.draft.id,
+    ]);
     await personalSend.runPersonalSend(
       d(),
       ports({
@@ -624,6 +634,28 @@ describe("the send job", () => {
     expect((await draftById(attempting.draft.id)).state).toBe("attempting");
     expect(sendsOf(attempting.draft.id)).toHaveLength(0);
     expect(await sentAudits(attempting.draft.id)).toHaveLength(0);
+
+    // WR-01: the purge settles an attempt that never recorded its outcome (unknown) and a draft its job never moved
+    // (refused), erasing both texts; neither is resent.
+    const stuck = (
+      await s.su.query(
+        `insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,state,
+           body,digest,updated_at)
+         select organization_id,link_id,chat_id,owner_user_id,agent_id,gen_random_uuid(),'queued','Text',digest,
+           now()-interval '20 minutes' from app.messaging_personal_drafts where id = $1 returning id`,
+        [attempting.draft.id],
+      )
+    ).rows[0].id as string;
+    await s.su.query(
+      "update app.messaging_personal_drafts set attempted_at = now() - interval '10 minutes' where id = $1",
+      [attempting.draft.id],
+    );
+    await s.su.query("select * from app.purge_expired_personal_messages()");
+    expect(await draftById(attempting.draft.id)).toMatchObject({ state: "unknown", body: null });
+    expect((await sendView(attempting.approval.id)).view.state).toBe("unconfirmed");
+    expect(await draftById(stuck)).toMatchObject({ state: "refused", body: null });
+    await personalSend.runPersonalSend(d(), ports().ports, { ...attempting.job, draftId: stuck });
+    expect(sendsOf(stuck)).toHaveLength(0);
   });
 });
 

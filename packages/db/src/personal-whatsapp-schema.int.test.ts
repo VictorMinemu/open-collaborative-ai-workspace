@@ -558,6 +558,46 @@ describe("personal WhatsApp schema", () => {
     expect(rows).toEqual([{ body: null }, { body: null }]);
   });
 
+  it("settles drafts stuck before or during their one attempt, erasing their text, never resending (WR-01)", async () => {
+    const user = await newMember();
+    const s = await seed(user);
+    const draft = async (state: string, set: string) => {
+      const id = (
+        await mig.query(
+          "insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,body,digest) values ($1,$2,$3,$4,$5,$6,'Text',$7) returning id",
+          [org, s.link, s.chat, user, agent, randomUUID(), hex("d")],
+        )
+      ).rows[0].id as string;
+      await mig.query(`update app.messaging_personal_drafts set state = $2, ${set} where id = $1`, [
+        id,
+        state,
+      ]);
+      return id;
+    };
+    const ids = {
+      oldAttempt: await draft(
+        "attempting",
+        "attempt_id = gen_random_uuid(), attempted_at = now() - interval '10 minutes'",
+      ),
+      newAttempt: await draft(
+        "attempting",
+        "attempt_id = gen_random_uuid(), attempted_at = now() - interval '1 minute'",
+      ),
+      oldQueued: await draft("queued", "updated_at = now() - interval '20 minutes'"),
+      newQueued: await draft("queued", "updated_at = now() - interval '1 minute'"),
+    };
+    await as(org, null, "select * from app.purge_expired_personal_messages()");
+    const { rows } = await mig.query<{ id: string; state: string; body: string | null }>(
+      "select id, state, body from app.messaging_personal_drafts where id = any($1::uuid[])",
+      [Object.values(ids)],
+    );
+    const byId = new Map(rows.map((r) => [r.id, { state: r.state, body: r.body }]));
+    expect(byId.get(ids.oldAttempt)).toEqual({ state: "unknown", body: null });
+    expect(byId.get(ids.newAttempt)).toEqual({ state: "attempting", body: "Text" });
+    expect(byId.get(ids.oldQueued)).toEqual({ state: "refused", body: null });
+    expect(byId.get(ids.newQueued)).toEqual({ state: "queued", body: "Text" });
+  });
+
   it("clears stored chat and sender names that carry a phone number or an address on upgrade (CR-04)", async () => {
     const user = await newMember();
     const s = await seed(user);

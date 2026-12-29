@@ -56,6 +56,8 @@ export const PERSONAL_SEND_JOB = "messaging.personal.send" as const;
 const READY_MS = 60_000;
 /** An attempt with no recorded outcome after this long reads as unconfirmed (it is never retried). */
 const STALE_ATTEMPT_MS = 5 * 60_000;
+/** WR-01: an approved draft its one job never moved (the job is not retried) was never sent; the purge refuses it. */
+const STALE_QUEUED_MS = 10 * 60_000;
 /** Link states a send may go out on. */
 const SENDABLE = new Set<string>(["connected", "syncing"]);
 
@@ -223,7 +225,7 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
       state = "discarded";
       break;
     case "queued":
-      state = "sending";
+      state = Date.now() - Date.parse(draft.updatedAt) > STALE_QUEUED_MS ? "refused" : "sending";
       break;
     case "attempting":
       state =

@@ -13072,8 +13072,18 @@ BEGIN
   CREATE OR REPLACE FUNCTION app.purge_expired_personal_messages()
   RETURNS TABLE(messages integer, drafts integer)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DECLARE v_messages integer; v_drafts integer;
+  DECLARE v_messages integer; v_drafts integer; v_settled integer;
   BEGIN
+    -- Phase 34 review WR-01: the send job runs once (no retries). An attempt that never recorded its outcome (the API
+    -- restarted mid-send) becomes unknown after 5 minutes, and a draft approved but never moved by its job (queued for
+    -- 10 minutes) was never sent and becomes refused. Neither is ever resent; both lose their text.
+    WITH settled AS (
+      UPDATE app.messaging_personal_drafts d
+         SET state = CASE WHEN d.state='attempting' THEN 'unknown' ELSE 'refused' END, body=NULL, updated_at=now()
+       WHERE (d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
+          OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes')
+      RETURNING 1)
+    SELECT count(*)::int INTO v_settled FROM settled;
     WITH gone AS (
       DELETE FROM app.messaging_personal_messages m
        WHERE m.id IN (SELECT x.id FROM app.messaging_personal_messages x WHERE x.expires_at <= now()
@@ -13086,7 +13096,7 @@ BEGIN
          AND d.created_at < now()-interval '60 minutes'
       RETURNING 1)
     SELECT count(*)::int INTO v_drafts FROM erased;
-    RETURN QUERY SELECT v_messages, v_drafts;
+    RETURN QUERY SELECT v_messages, v_drafts + v_settled;
   END
   $fn$;
   REVOKE ALL ON FUNCTION app.purge_expired_personal_messages() FROM PUBLIC;
