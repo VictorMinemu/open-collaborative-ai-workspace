@@ -155,7 +155,7 @@ describe("status pills", () => {
     const wz = (s: ApprovalSummary["status"]) => pillOf("work_zone.start", s).label;
     expect(
       ["pending", "approved", "applied", "denied", "failed", "expired"].map((s) => wz(s as never)),
-    ).toEqual(["Proposed", "Starting…", "Started", "Dismissed", "Failed", "Expired"]);
+    ).toEqual(["Proposed", "Waiting for owner", "Started", "Dismissed", "Failed", "Expired"]);
     expect(pillOf("tool.call", "applied").label).toBe("Used");
     expect(pillOf("tool.call", "approved", iso(60_000)).label).toBe("Approved");
     expect(pillOf("tool.call", "approved", iso(-60_000)).label).toBe("Not used");

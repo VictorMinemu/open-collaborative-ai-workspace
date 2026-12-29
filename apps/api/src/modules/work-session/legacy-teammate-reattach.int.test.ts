@@ -7,7 +7,6 @@ import { FakeDevice } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
 import { deviceBarrier, grantSessionActions, workSessionCore } from "../../testing-work-session-core";
 import { invite, settled } from "../../testing-workzone";
-import { expireAdmissions } from "./admission";
 
 /** Release gate box 3 (docs/self-hosting/upgrade-0.6.8-to-0.7.md): a teammate's session created on 0.6.8, on
  * someone else's server. It has no admission (ADR-0085 predates it), no recorded checkout and a provider thread.
@@ -245,7 +244,7 @@ it("an expired request nobody answered comes back once the session predates the 
     [id],
   );
   await su.query("commit");
-  await expireAdmissions(stack.built.core);
+  await stack.built.workSession.expireAdmissions();
   expect(await row(id)).toEqual({ status: "host_offline", thread: `rt-${id}`, request: "expired" });
   await reconnect();
   expect(await row(id)).toEqual({ status: "host_offline", thread: `rt-${id}`, request: "expired" });

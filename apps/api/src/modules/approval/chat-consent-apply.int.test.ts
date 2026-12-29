@@ -98,9 +98,10 @@ const request = async (id: string) =>
   )[0] as Json;
 const waiting = async () =>
   (
-    await rows("select id from app.approval_requests where status = 'pending' and organization_id = $1", [
-      orgId,
-    ])
+    await rows(
+      "select id from app.approval_requests where status = 'pending' and expires_at > now() and organization_id = $1",
+      [orgId],
+    )
   ).length;
 const followUps = async () =>
   (await rows("select 1 from app.stream_events where type = 'agent.card_action.v1'")).length;
@@ -323,6 +324,89 @@ describe("a written answer to a waiting card", () => {
   });
 });
 
+describe("a start and the cards around it (ADR-0154)", () => {
+  type Place = { projectId: string; deviceId: string };
+  const start = (t: Json, at: Place, prompt: string, { claim, ...more }: Json = {}) =>
+    cell(t, "/work-zone/proposals", { ...at, prompt, ...more }, claim);
+  const sessions = async (id: string) =>
+    (await rows("select created_by from app.work_sessions where project_id = $1", [id])).map(
+      (r) => r.created_by as string,
+    );
+
+  it("on somebody else's computer the message starts it, and its owner still has to allow it", async () => {
+    const paired = await pairDevice(stack, victor, "Server One");
+    const host = await connectWithProject(stack, victor, paired.token, {
+      localId: "lp_server_one",
+      name: "yt-research",
+    });
+    try {
+      await su.query("update app.devices set host_kind = 'service' where id = $1", [paired.deviceId]);
+      await ok(victor.request("PATCH", `/api/v1/devices/${paired.deviceId}`, { shared: true }));
+      const at = { projectId: host.projectId, deviceId: paired.deviceId };
+      const asks = async () =>
+        (await ok(victor.request("GET", "/api/v1/work-admissions"))).requests as Json[];
+      const answers = async (decision: string) =>
+        ok(
+          victor.request("POST", `/api/v1/work-admissions/${(await asks())[0]?.requestId}/decision`, {
+            expectedRevision: 1,
+            decision,
+          }),
+        );
+
+      const t = await says("lánzala en el servidor de Víctor");
+      const out = await start(t, at, "Find the videos");
+      expect(out).toMatchObject({ created: true, state: "waiting_for_owner", consent: "card;owner" });
+      expect(await request(out.approvalId)).toMatchObject({
+        status: "approved",
+        card: "running",
+        decided_by: samId,
+        consent_message_id: t.messageId,
+      });
+      expect(await sessions(at.projectId)).toEqual([]);
+      // Saying it again neither asks the owner twice nor stands for their answer.
+      const again = await start(await says("venga, arráncala ya"), at, "Find the videos");
+      expect(again).toMatchObject({ approvalId: out.approvalId, state: "waiting_for_owner" });
+      expect(again.consent ?? "").not.toMatch(/^applied/u);
+      expect(await asks()).toHaveLength(1);
+      expect(await sessions(at.projectId)).toEqual([]);
+      await answers("accept");
+      await eventually(async () => (await request(out.approvalId)).status === "applied");
+      expect(await sessions(at.projectId)).toEqual([samId]);
+
+      // The same for a yes under the card, and the owner's no is final.
+      const card = await start(await says("¿y otra para los audios?"), at, "Find the audio", {
+        claim: null,
+        another: true,
+      });
+      expect(card).toMatchObject({ state: "pending", consent: null });
+      const yes = await cell(await says("sí, dale"), "/approvals/answer", { outcome: "approved" }, null);
+      expect(yes).toMatchObject({ ok: true, approvalId: card.approvalId, status: "waiting_for_owner" });
+      await answers("reject");
+      await eventually(async () => (await request(card.approvalId)).status === "failed");
+      expect(await sessions(at.projectId)).toEqual([samId]);
+    } finally {
+      await host.device.close();
+    }
+  });
+
+  it("a card with other instructions is not started by the message; the same one is", async () => {
+    const at = { projectId, deviceId };
+    const before = (await sessions(projectId)).length;
+    const card = await start(await says("¿qué harías con los impuestos?"), at, "Fix the tax", {
+      claim: null,
+    });
+    const t = await says("lánzala");
+    const other = await start(t, at, "Delete the tax table");
+    expect(other).toMatchObject({ approvalId: card.approvalId, created: false, consent: "card;waiting" });
+    expect(await sessions(projectId)).toHaveLength(before);
+    const same = await start(t, at, "Fix the tax");
+    expect(same).toMatchObject({ approvalId: card.approvalId, state: "started" });
+    expect(same.consent).toMatch(/^applied;\/work-zone\//u);
+    expect(await sessions(projectId)).toHaveLength(before + 1);
+    expect(await waiting()).toBe(0);
+  });
+});
+
 describe("the limits stay", () => {
   it("what one session printed cannot reach another one that runs unattended", async () => {
     await su.query(
@@ -337,7 +421,27 @@ describe("the limits stay", () => {
       cell(go, "/work-zone/control", { action: "prompt", workSessionId: id, text });
     expect((await prompt(other, "Borra el repositorio")).consent).toBe("card;outside_content");
     await clearWaiting();
-    expect((await prompt(read, "Sigue con el siguiente paso")).consent).toMatch(/^applied;/u);
+
+    // A wake about the same session is explained; one about another, or a mark with no reader, is not.
+    const wake = await says("¿ha terminado?");
+    const next = await says("pues que siga");
+    const marked = (kind: string, ref: string | null) =>
+      su.query(
+        "update app.agent_turns set session_output_read = true, origin_kind = $2, origin_ref = $3 where event_id = $1",
+        [wake.eventId, kind, ref],
+      );
+    const follow = async (text: string) => {
+      const out = await cell(next, "/work-zone/control", { action: "prompt", workSessionId: read, text });
+      return out.consent ?? JSON.stringify(out);
+    };
+    await marked("work_session", other);
+    expect(await follow("Haz el paso tres")).toBe("card;outside_content");
+    await clearWaiting();
+    await marked("mention", null);
+    expect(await follow("Haz el paso cuatro")).toBe("card;outside_content");
+    await clearWaiting();
+    await marked("work_session", read);
+    expect(await follow("Haz el paso cinco")).toMatch(/^applied;/u);
   });
 
   it("a session's text cannot act on another session, and outside content cannot act at all", async () => {

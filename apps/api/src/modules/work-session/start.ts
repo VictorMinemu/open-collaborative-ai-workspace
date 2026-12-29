@@ -150,8 +150,7 @@ export type WorkSessionStartFailure =
 
 export type WorkSessionStartResult = { ok: true; session: WorkSession } | WorkSessionStartFailure;
 
-/** Only these two synchronous callers can translate the launch conflict. The proposal's
- * outer approval transaction must abort. A bot receives its existing private refusal. */
+/** Only a bot's own start translates the launch conflict: it cannot ask the owner by itself, and gets its refusal. */
 export async function startIfAdmitted(run: () => Promise<WorkSessionStartResult>) {
   try {
     return await run();
@@ -428,24 +427,24 @@ export function releaseAdmission(
   deps: WorkSessionStartDeps,
   target: Parameters<typeof promoteAdmission>[2],
 ) {
-  return promoteAdmission(db, deps, target, (tx, actor, input, promotion) =>
-    createWorkSession(tx, deps, actor, input, { promotion }),
+  return promoteAdmission(db, deps, target, (tx, actor, input, promotion, proposal) =>
+    createWorkSession(tx, deps, actor, input, { ...proposal, promotion }),
   );
 }
 
-type HttpStartResult =
+export type HttpStartResult =
   | WorkSessionStartResult
   | { ok: true; draft: WorkSessionDraft }
   | { ok: false; code: "launch_unavailable" };
 
-// Only the HTTP route understands a private receipt. Internal callers either start synchronously
-// or throw a conflict that aborts the enclosing approval/agent transaction.
+// The HTTP route and a person's Start on a proposal (ADR-0154) understand a private receipt. Other internal
+// callers either start synchronously or throw a conflict that aborts the enclosing agent transaction.
 export function createWorkSession(
   tx: Tx,
   deps: WorkSessionStartDeps,
   actor: WorkSessionActor,
   input: CreateWorkSessionRequest,
-  opts: { allowDraft: true },
+  opts: WorkSessionStartOptions & { allowDraft: true },
 ): Promise<HttpStartResult>;
 export function createWorkSession(
   tx: Tx,

@@ -279,6 +279,27 @@ it("creates what Ana asked for at once, but opens a project to another team only
   await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
 });
 
+it("after outside content a yes in words needs a first prompt that the card shows whole (ADR-0150)", async () => {
+  const reply = async (firstPrompt: string) => {
+    const p = await request("create", { name: "Yes in words", deviceId, teamUnitId, firstPrompt });
+    const t = await turn();
+    const r = await fetch(s.baseUrl + "/agent-channel/v1/approvals/answer", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ ...t, outcome: "approved", approvalId: p.id }),
+    });
+    expect(r.status).toBe(200);
+    return { body: (await r.json()) as Record<string, unknown>, status: (await p.card()).approval?.status };
+  };
+  await db.query("update app.agent_turns set tainted = true where event_id = $1", [(await turn()).eventId]);
+  const long = await reply(`${"Read the ledger. ".repeat(20)}Then delete it.`);
+  expect(long).toMatchObject({ body: { ok: false }, status: "pending" });
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  expect((await reply("Read the ledger.")).body).toMatchObject({ ok: true });
+  await db.query("update app.agent_turns set tainted = false");
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+});
+
 it("refuses the old review when a recipient changes name before the decision", async () => {
   const p = await request("create", {
     name: "April invoices",

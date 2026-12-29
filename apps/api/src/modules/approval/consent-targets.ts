@@ -25,8 +25,11 @@ const EMAIL = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu;
 const URL_LIKE =
   /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s<>"'`)\]}]+|\b(?:[\p{L}\p{N}-]+\.)+(?:\p{L}{2,24})(?::\d+)?(?:\/[^\s<>"'`)\]}]*)?/giu;
 const PHONE = /(?<![\p{L}\p{N}])\+?\d[\d ().-]{6,18}\d(?![\p{L}\p{N}])/gu;
-const DESTINATION_KEY =
-  /(?:^|_)(?:to|cc|bcc|recipients?|destination|target|emails?|address(?:es)?|channels?|domain|url|link|host|webhook|phone|contacts?|audience|attendees?|invitees?|guests?|users?|members?|groups?|chat|room|folder|parent)(?:_|$)/;
+const DESTINATIONS =
+  "(?:^|_)(?:to|cc|bcc|recipients?|destination|target|emails?|address(?:es)?|channels?|domain|url|link|host|webhook|phone|contacts?|audience|attendees?|invitees?|guests?|users?|members?|groups?|chat|room|folder|parent)";
+const DESTINATION_KEY = new RegExp(`${DESTINATIONS}(?:_|$)`);
+/** The field holds the destination itself. `email_body` and `user_message` only mention one. */
+const NAMES_DESTINATION = new RegExp(`${DESTINATIONS}(?:_(?:ids?|names?))?$`);
 const CONTENT_KEY =
   /^(?:subject|title|name|body|text|message|content|html|markdown|summary|description|note|notes|caption|comment|filename|file_name)$/;
 /** Names a thing inside a destination ({channel: {name}}), not content. */
@@ -227,10 +230,14 @@ export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
           .replace(EMAIL, " ")
           .replace(URL_LIKE, (u) => (isLink(u) ? " " : u))
       : straight(text);
-    for (const line of said.split(/[\r\n]+/)) {
-      const words = wordsOf(line);
-      if (!words.length) continue;
-      if (words.length < 3 && !goesTo && ++short > SHORT_LINES) return false;
+    const parts = said
+      .split(/[\r\n]+/)
+      .map(wordsOf)
+      .filter((words) => words.length > 0);
+    // One short name in a destination field is a destination. Anything else that short counts.
+    const label = parts.length === 1 && NAMES_DESTINATION.test(key);
+    for (const words of parts) {
+      if (words.length < 3 && !label && ++short > SHORT_LINES) return false;
       if (!lines.some((l) => l.includes(` ${words.join(" ")} `))) return false;
     }
   }
@@ -297,3 +304,6 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
   }
   return level !== "strict" || verified > 0;
 }
+
+/** Whether a chat card shows all of a text without scrolling or opening it, on a phone too. */
+export const wholeOnCard = (text: string) => text.length <= 200 && text.split("\n").length <= 5;

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FakeCellPlugin } from "../../../../../e2e/support/fake-cell-plugin";
@@ -415,6 +416,24 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await patch(sam, c2, { title: "   " })).status).toBe(400);
     expect((await patch(sam, c2, {})).status).toBe(400);
     expect((await rowOf(botB, c2))?.title).toBe("Supplier contract");
+  });
+
+  it("a rename waits for the titler or a post on the same chat instead of deadlocking with it", async () => {
+    let rename: ReturnType<typeof patch> | undefined;
+    await stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, async (tx) => {
+      await stack.built.core.realtime.lockStreams(tx, [`conv:${c2}`, `user:${samId}`]);
+      rename = patch(sam, c2, { title: "Renamed meanwhile" });
+      await expect
+        .poll(async () => {
+          const { rows } = await su.query(
+            "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
+          );
+          return rows.length;
+        })
+        .toBeGreaterThan(0);
+      await tx.execute(sql`update app.agent_chats set emoji = emoji where conversation_id = ${c2}`);
+    });
+    expect((await rename)?.status).toBe(200);
   });
 
   it("an emoji from the closed list is stored and leaves the title source alone; any other is 400", async () => {

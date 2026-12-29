@@ -44,6 +44,15 @@ export const CARD_REASONS: Record<string, string> = {
   failed: "it could not be applied, and the card says what to check",
 };
 
+export const OWNER_WAIT_TEXT =
+  "The person's message started it, and it now waits for the owner of that device to allow it. It starts by itself when they do. Say so in one short sentence. Nothing is running yet, and the person has nothing to accept.";
+/** Outcomes that are not about a card the person still has to accept. */
+export const NEXT_STEPS: Record<string, string> = {
+  owner: OWNER_WAIT_TEXT,
+  waiting:
+    "A card for this project was already waiting and nothing has started. If the person's message means that card, call ocw_approval_answer with approved now. If they asked for a different session, call this tool again with another: true.",
+};
+
 const ROUTE = /^\/[\w\-./?=&#%]{1,299}$/u;
 
 /** The sentences for an applied proposal, whose tool would otherwise say that a card is waiting. */
@@ -64,6 +73,8 @@ function told(name: string, result: Result, outcome: string | null): Result {
           details: { ok: true, allowedByMessage: true },
         }
       : result;
+  const next = verdict === "card" && detail ? NEXT_STEPS[detail] : undefined;
+  if (next) return { ...result, content: [{ type: "text", text: next }] };
   const why = verdict === "card" && detail ? CARD_REASONS[detail] : undefined;
   return why
     ? {

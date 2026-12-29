@@ -171,6 +171,8 @@ describe("tracer: a lead publishes a template, a member starts their own agent f
       template_version: 1,
     });
     expect(row.capabilities).toMatchObject({ internet: false, memory: true, dailyLimit: 20 });
+    // ADR-0155: a template made without internet gets no browser either; its sandbox has its own egress rules.
+    expect(row.capabilities).toMatchObject({ sandbox: true, browser: false });
     const [dm] = (
       await su.query("select kind, dm_key from app.conversations where id = $1", [res.dmConversationId])
     ).rows;

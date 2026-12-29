@@ -23,7 +23,7 @@ import {
 import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
-import type { ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
+import { type ApprovalKind, type ApprovalRow, type ApprovalService, wholeOnCard } from "../approval";
 import { orgResource, unitResource } from "../organization";
 import {
   composeWorkProjectCard,
@@ -224,10 +224,13 @@ function projectKind(deps: Deps, kind: "work_project.create" | "work_project.upd
     },
     // ADR-0150: these open a project or a folder to more people, so the person sees which first.
     needsCard: async (tx, row) => givesAccess((await load(tx, row)).action),
-    // The card names a repository by its host only.
+    // The card names a repository by its host only, and scrolls a long prompt.
     async answerable(tx, row, { outside }) {
       const { action } = await load(tx, row);
-      return !outside || !(givesAccess(action) || (action.kind === "work_project" && action.gitUrl));
+      if (!outside) return true;
+      return action.kind === "work_project" && !givesAccess(action) && !action.gitUrl
+        ? wholeOnCard(action.firstPrompt ?? "")
+        : false;
     },
     async canDecide(tx, userId, row) {
       if (userId !== row.requestedForUserId) return false;

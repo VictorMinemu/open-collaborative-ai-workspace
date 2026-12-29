@@ -1,7 +1,7 @@
 // node --test scripts/used-code.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyzeModule, usedFacts } from "./used-code.mjs";
+import { analyzeModule, tableDigests, usedFacts } from "./used-code.mjs";
 
 const FILE = "apps/api/src/sample.ts";
 const BASE = `
@@ -115,4 +115,42 @@ test("public method names and imports are reported apart, so the caller can judg
   );
   assert.equal(quiet.inert, true);
   assert.deepEqual(quiet.imports, ["./a", "./b"]);
+});
+
+test("a table definition counts with its table: its name and columns, not its indexes, checks and enum values", async () => {
+  const schema = "packages/db/src/schema/app.ts";
+  const source = `
+import { sql, text } from "drizzle";
+const KINDS = ["a", "b"];
+const title = () => text("title").default("none");
+export const notes = appSchema.table(
+  "notes",
+  { kind: text("kind", { enum: KINDS }), title: title(), owner: text("owner").references(() => people.id) },
+  (t) => [index("notes_idx").on(t.kind)],
+);
+export const people = appSchema.table("people", { id: text("id") });
+export function label() { return 1; }
+`;
+  const digests = async (from, to, options) => {
+    assert.ok(source.includes(from), from);
+    return tableDigests(await analyzeModule(schema, source.replace(from, to)), options);
+  };
+  const changed = async (from, to, options) => {
+    const [before, after] = [await digests(from, from, options), await digests(from, to, options)];
+    return [...before.keys()].filter((name) => before.get(name) !== after.get(name));
+  };
+  assert.deepEqual(await changed('text("id")', 'text("id").notNull()'), ["app.people"]);
+  assert.deepEqual(await changed("=> people.id", "=> people.key"), ["app.notes"]);
+  assert.deepEqual(await changed('"notes_idx"', '"notes_kind_idx"'), []);
+  assert.deepEqual(await changed('["a", "b"]', '["a"]'), []);
+  assert.deepEqual(await changed('["a", "b"]', '["a"]', { enums: true }), ["app.notes"]);
+
+  // No code use of the module speaks for a table; the database does.
+  const use = { ran: ["notes/0", "title/0", "label/0"], reads: ["notes", "label"] };
+  const facts = async (from, to) =>
+    usedFacts(await analyzeModule(schema, source.replace(from, to)), use).digest;
+  assert.equal(await facts('text("id")', 'text("key")'), await facts("", ""));
+  assert.notEqual(await facts("return 1", "return 2"), await facts("", ""));
+  // A helper function runs on load, whatever the test does.
+  assert.notEqual(await facts('default("none")', 'default("")'), await facts("", ""));
 });

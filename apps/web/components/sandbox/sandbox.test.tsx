@@ -1,4 +1,4 @@
-import type { SandboxStatusView } from "@ocw/contracts";
+import type { Agent, SandboxStatusView } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FileText, Folder } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
@@ -18,7 +18,7 @@ import {
   sandboxFileContext,
 } from "./sandbox-file-preview";
 import { presentState, SandboxStatusCard } from "./sandbox-status-card";
-import { sandboxTabVisible } from "./sandbox-tab";
+import { SandboxTab, sandboxTabVisible } from "./sandbox-tab";
 import { checkFiles } from "./upload-dialog";
 
 type Props = Record<string, unknown>;
@@ -224,8 +224,18 @@ describe("SandboxStatusCard", () => {
     const absent = card({ state: "absent", runtime: null, lastActiveAt: null });
     expect(absent).toContain('aria-label="Status: Not started yet"');
     expect(absent).toContain("No sandbox yet. It's created the first time Scout needs it.");
+    expect(absent).toContain("own isolated computer, where it creates files and runs programs");
     // Nothing runs yet: no isolation is claimed.
     expect(absent).not.toContain('data-testid="sandbox-isolation"');
+  });
+
+  it("switched off: says by whom and where to turn it on, and offers no Stop or Restart", () => {
+    const bot = card({ blocked: "bot_off" });
+    expect(bot).toContain("The sandbox is turned off for Scout. Turn it on in its settings. Files are kept.");
+    expect(bot).not.toContain('data-testid="sandbox-restart"');
+    expect(card({ state: "stopped", blocked: "org_off" })).toContain(
+      "Sandboxes are off in your organization. An admin can turn them on in Settings › Sandbox & Browser.",
+    );
   });
 
   it("a stop reason names the stronger cause of a stopped sandbox", () => {
@@ -244,6 +254,39 @@ describe("SandboxStatusCard", () => {
   it("puts Stop and Restart in their own 44 px row on phones", () => {
     const out = card({}, "row");
     expect(out).toMatch(/data-testid="sandbox-restart"[^>]*class="[^"]*h-11 flex-1/);
+  });
+});
+
+describe("SandboxTab while the service fails (2026-12-28, point 8)", () => {
+  const agent = { id: "0b5f0d8e-6c1e-4d6b-9a52-0d6f1c1d2e3f", name: "Scout", status: "ready" } as Agent;
+  type StatusQuery = Parameters<typeof SandboxTab>[0]["status"];
+  const tab = (q: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <SandboxTab
+          agent={agent}
+          status={{ errorUpdateCount: 1, refetch: vi.fn(), ...q } as unknown as StatusQuery}
+        />
+      </QueryClientProvider>,
+    );
+
+  it("keeps the tab when a refresh of the status fails", () => {
+    const html = tab({ data: status(), isError: true, isPending: false, error: new Error("down") });
+    expect(html).toContain('data-testid="sandbox-status"');
+    expect(html).not.toContain('data-testid="sandbox-error"');
+  });
+
+  it("a status that never arrived stays an error while it is read again", () => {
+    for (const again of [false, true]) {
+      const html = tab({
+        data: undefined,
+        isError: !again,
+        isPending: again,
+        error: again ? null : new Error("down"),
+      });
+      expect(html).toContain('data-testid="sandbox-error"');
+      expect(html).toContain("own isolated computer, where it creates files and runs programs");
+    }
   });
 });
 
@@ -319,6 +362,13 @@ describe("sandboxTabVisible", () => {
         orgOff: true,
         capsSettled: true,
       }),
+    ).toBe(true);
+  });
+
+  it("a failed refresh does not take the tab away", () => {
+    const stale = { ...ok("running"), isSuccess: false, isError: true };
+    expect(
+      sandboxTabVisible({ asked: false, status: stale, refused: false, orgOff: false, capsSettled: true }),
     ).toBe(true);
   });
 });

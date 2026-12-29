@@ -45,6 +45,7 @@ import {
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   type IpcMainInvokeEvent,
@@ -86,6 +87,7 @@ import {
   type OnboardingStatus,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairingCodeArgs,
   type PublicProject,
   parseArgs,
   QuickChatOpenInAppArgs,
@@ -98,6 +100,7 @@ import {
   UpdateActionArgs,
 } from "../shared/ipc";
 import { ProjectPathError, validateProjectDir } from "../shared/project-path";
+import { runtimeProblem } from "../shared/runtime-problem";
 import { pairingMenuItems, protectedRuntimeState } from "../shared/runtime-state";
 import { runtimeUpdateLines, runtimeUpdatesMenuModel } from "../shared/runtime-updates";
 import { type DaemonProcessState, deriveStatus, sameStatus } from "../shared/status";
@@ -134,6 +137,7 @@ import {
 } from "./control-client";
 import {
   buildDaemonEnv,
+  daemonStdio,
   folderRestoreState,
   ocwHomeDir,
   prepareDesktopLaunch,
@@ -276,6 +280,11 @@ let appUpdateChromeKey = "";
  */
 let recordedDaemonPid = 0;
 let polling = false;
+/** For the onboarding window's reason and Retry (`runtimeProblem`): since when the runtime is in its state, and how the
+ * last start ended. */
+let runtimeSince = Date.now();
+let runtimeExit: number | "blocked" | null = null;
+let runtimeProblemShown: string | null = null;
 let quitting = false;
 let cleanedUp = false;
 
@@ -456,7 +465,7 @@ function spawnDaemon(instanceId: string): ChildProcess {
       env,
       detached: true,
       windowsHide: true,
-      stdio: ["ignore", out, out, identity ? "pipe" : "ignore", "pipe"],
+      stdio: daemonStdio(out, identity !== null),
     });
     folderPipe?.close();
     invalidateFolderContext();
@@ -549,8 +558,15 @@ function computeStatus(): DesktopStatus {
     daemon: gate.start ? daemonState() : store.storageState() === "locked" ? "locked" : "unavailable",
     report: gate.start ? lastReport : null,
     localFullAccess,
+    deviceId: store.config.deviceId,
   });
-  if (gate.label) return { ...current, state: "offline", label: gate.label };
+  if (gate.label)
+    return {
+      ...current,
+      state: "offline",
+      label: gate.label,
+      ...(runtimeStorageState() === "revoked" ? { pairAgain: true as const } : {}),
+    };
   if (powerStatus.parkedOwner && supervisor.instanceId === powerStatus.parkedOwner && gate.start && !paused)
     return { ...current, state: "offline", label: "Runtime offline" };
   return current;
@@ -564,6 +580,11 @@ function publishStatus(): void {
     ((supervisor.state !== "starting" && !folderPipe.matches(supervisor.instanceId)) || !storageGate().start)
   )
     folderPipe.close();
+  const problem = currentRuntimeProblem();
+  if (problem !== runtimeProblemShown) {
+    runtimeProblemShown = problem;
+    sendOnboardingStatus();
+  }
   const next = computeStatus();
   const updatesKey = JSON.stringify([
     folderMenuState(),
@@ -572,6 +593,11 @@ function publishStatus(): void {
   ]);
   const statusChanged = !sameStatus(status, next);
   if (!statusChanged && updatesKey === updatesChromeKey) return;
+  if (next.pairAgain && !status?.pairAgain && !resetting)
+    notify(
+      "This computer needs pairing again",
+      "Your workspace no longer recognizes it. Open the OCW menu and choose “Pair this computer again…”.",
+    );
   status = next;
   updatesChromeKey = updatesKey;
   if (statusChanged) {
@@ -587,7 +613,34 @@ function publishStatus(): void {
 function onboardingStatus(): OnboardingStatus {
   const s = status ?? computeStatus();
   const line = appUpdate ? onboardingUpdateView(appUpdate.view()) : undefined;
-  return line ? { ...s, appUpdate: line } : s;
+  const problem = currentRuntimeProblem();
+  return { ...s, ...(line ? { appUpdate: line } : {}), ...(problem ? { runtimeProblem: problem } : {}) };
+}
+
+function currentRuntimeProblem(): string | null {
+  if (paused || stoppedByUser || resetting || quitting || !storageGate().start) return null;
+  return runtimeProblem({
+    daemon: daemonState(),
+    failures: supervisor.failures,
+    lastExit: runtimeExit,
+    waitedMs: Date.now() - runtimeSince,
+    toolsKnown: !!lastReport?.runtimes,
+  });
+}
+
+/** "Retry" in the onboarding window: only a new start or a new question, never a stop. */
+async function retryRuntime(): Promise<void> {
+  if (lifecycleAction || quitting || resetting || paused || stoppedByUser || !storageGate().start) return;
+  runtimeSince = Date.now();
+  runtimeExit = null;
+  await starting;
+  await supervisor.retry();
+  await pollStatus();
+}
+
+/** The workspace no longer accepts this computer: refused now, or a removal already on record. */
+function removedFromWorkspace(): boolean {
+  return store.storageState() === "revoked" || computeStatus().pairAgain === true;
 }
 
 function sendOnboardingStatus(): void {
@@ -768,6 +821,9 @@ function appDaemonKind(): DaemonKind {
   if (lifecycleAction || resetting || enrollment?.busy || externalDaemon) return "external_install";
   if (supervisor.state === "running" && storageGate().start) return "ours";
   if (supervisor.state === "stopped" && storageGate().start) return paused ? "paused" : "stopped";
+  // It fails on every start and none is running now: the update that repairs it must be able to install.
+  // `stopForInstall` proves again that no runtime owns this installation.
+  if (supervisor.waitingToRestart && storageGate().start) return "stopped";
   return "external_install";
 }
 
@@ -1671,6 +1727,12 @@ function registerIpc(): void {
       }
     }
     if (resetting || !active()) return { state: "locked" };
+    if (!enrollment?.busy && removedFromWorkspace()) {
+      if (args.action !== "again") return { state: "removed" };
+      await unpair(true);
+      if (resetting || !active()) return { state: "locked" };
+      if (removedFromWorkspace()) return { state: "removed" };
+    }
     enrollment ??= new DesktopEnrollment(store, async () => {
       if (!paused && !stoppedByUser && !quitting) {
         await starting;
@@ -1679,12 +1741,25 @@ function registerIpc(): void {
       }
       publishStatus();
     });
-    return parseArgs(EnrollResult, enrollment.handle(args));
+    return parseArgs(EnrollResult, enrollment.handle(args.action === "again" ? { action: "status" } : args));
+  });
+  // The page names an action only. Opening the review never approves it: a signed-in person does, in the browser.
+  handle(Channels.onboardingPairingCode, fromOnboarding, async (arg) => {
+    const action = parseArgs(PairingCodeArgs, arg);
+    const approval = enrollment?.approval();
+    if (!approval) return false;
+    if (action === "copy") await clipboard.writeText(approval.userCode);
+    else await shell.openExternal(approval.url);
+    return true;
   });
   // 07.13.1 (D-09, T-07.13.1-06-01/02): the update panel's buttons run the menu's action, from a closed list and the
   // onboarding page only. Its release link stays an <a> the window-open guard checks, so it is not an action.
   handle(Channels.onboardingUpdateAction, fromOnboarding, (arg) => {
     runUpdateAction(parseArgs(UpdateActionArgs, arg));
+  });
+  handle(Channels.onboardingRetryRuntime, fromOnboarding, async (arg) => {
+    parseArgs(NoArgs, arg);
+    await retryRuntime();
   });
   handle(Channels.onboardingFinish, fromOnboarding, async (arg, _event, active) => {
     const { skipPairing } = parseArgs(FinishArgs, arg);
@@ -1735,15 +1810,17 @@ function changeRuntime(action: "pause" | "stop" | "start", instanceId: string | 
   refreshChrome();
 }
 
-async function unpair(): Promise<void> {
+async function unpair(again = false): Promise<void> {
   if (resetting) return;
   const { response } = await dialog.showMessageBox({
     type: "question",
-    buttons: ["Unpair", "Cancel"],
+    buttons: [again ? "Pair again" : "Unpair", "Cancel"],
     defaultId: 1,
     cancelId: 1,
-    message: "Unpair this computer?",
-    detail: "The local runtime stops accepting Work Zone sessions until you pair it again.",
+    message: again ? "Pair this computer again?" : "Unpair this computer?",
+    detail: again
+      ? "OCW forgets the old pairing and asks for a new code. The files on this computer stay as they are."
+      : "The local runtime stops accepting Work Zone sessions until you pair it again.",
   });
   if (response !== 0 || resetting) return;
   resetting = true;
@@ -2033,11 +2110,16 @@ function runtimeItems(s: DesktopStatus): MenuItemConstructorOptions[] {
     { label: `${statusDot(s)}  ${s.label}`, enabled: false },
     ...(s.deviceName ? [{ label: `This device: ${s.deviceName}`, enabled: false }] : []),
     { type: "separator" },
-    ...pairingMenuItems(state, s.state, {
-      onboard: openOnboarding,
-      unpair: () => void unpair(),
-      retry: () => void startDaemon(),
-    }),
+    ...pairingMenuItems(
+      state,
+      s.state,
+      {
+        onboard: openOnboarding,
+        unpair: () => void unpair(),
+        retry: () => void startDaemon(),
+      },
+      s.pairAgain,
+    ),
     { label: "Open workspace", accelerator: "CmdOrCtrl+O", click: () => openMain() },
     ...quickChatItems(),
     { label: "Add project…", click: () => void addProjectFlow() },
@@ -2144,6 +2226,7 @@ function refreshChrome(): void {
 function accountItems(s: DesktopStatus): MenuItemConstructorOptions[] {
   return [
     { label: "Server and pairing…", click: () => openOnboarding() },
+    ...(s.pairAgain ? [{ label: "Pair this computer again…", click: () => openOnboarding() }] : []),
     ...(s.paired ? [{ label: "Unpair this computer…", click: () => void unpair() }] : []),
   ];
 }
@@ -2279,11 +2362,18 @@ async function main(): Promise<void> {
   supervisor.on("state", () => {
     powerStatus.parkedOwner = undefined;
     externalDaemon = supervisor.state === "external";
+    runtimeSince = Date.now();
     lastReport = supervisor.report;
     publishStatus();
   });
   supervisor.on("restart-scheduled", (ms: number) => log(`daemon exited; restarting in ${ms} ms`));
-  supervisor.on("spawn-error", () => log("daemon failed to spawn"));
+  supervisor.on("spawn-error", () => {
+    runtimeExit = "blocked";
+    log("daemon failed to spawn");
+  });
+  supervisor.on("exit", ({ code }: { code: number | null }) => {
+    if (code !== null) runtimeExit = code;
+  });
   const closePower = bindPower(powerMonitor, supervisor, {
     enabled: () =>
       !quitting && !resetting && !paused && !stoppedByUser && !lifecycleAction && !externalDaemon,

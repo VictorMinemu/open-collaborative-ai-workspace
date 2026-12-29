@@ -886,7 +886,7 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(textOf(html, "agent-card-wz-for")).toBe("Ana Pérez · proposed by Scout");
     expect(html).toContain("Fix the rounding error in invoice totals.");
     expect(textOf(html, "agent-card-wz-mode-line")).toBe(
-      "Asks before it changes files or runs commands. Bots never choose Full access.",
+      "It runs as you. Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     expect(html).not.toContain("Full access</");
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
@@ -934,10 +934,82 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
   });
 
-  it("approved and applying: Starting…, no buttons", () => {
-    const html = renderWz(wzCard({ status: "running" }, { status: "approved" }));
-    expect(html).toContain('aria-label="Status: Starting…"');
+  it("ADR-0154: a start the device's owner still has to allow says who, until when, and leaves nothing to press", () => {
+    const html = renderWz(
+      wzCard(
+        {
+          status: "running",
+          viewerCan: [],
+          decision: {
+            outcome: "approved",
+            ...SAM_DECIDED,
+            by: { ...SAM_DECIDED.by, displayName: "Ana Pérez" },
+          },
+        },
+        { status: "approved", waitingFor: "Víctor Ruiz", useBy: in24h() },
+      ),
+    );
+    expect(html).toContain('aria-label="Status: Waiting for owner"');
+    expect(textOf(html, "agent-card-wz-waiting")).toMatch(
+      /^Waiting for Víctor Ruiz to allow it on MacBook Pro\. The session starts by itself when they do\. Expires in /,
+    );
+    expect(html).toMatch(/Requested by Ana Pérez/);
+    expect(html).not.toContain("Started by");
     expect(buttons(html)).toEqual([]);
+  });
+
+  it("ADR-0150: a start the person's message made keeps its card while the owner has to allow it", () => {
+    const consent = { messageId: "01a11635-d6e7-7c87-9f17-b6b1dc048977", scope: "once" as const };
+    const html = renderWz(
+      wzCard(
+        { status: "running", viewerCan: [] },
+        { status: "approved", waitingFor: "Víctor Ruiz", useBy: in24h(), consent },
+      ),
+    );
+    expect(html).not.toContain('data-testid="chat-receipt"');
+    expect(textOf(html, "agent-card-wz-waiting")).toContain("Waiting for Víctor Ruiz");
+    expect(html).toContain("Allowed by your message");
+    expect(
+      renderWz(wzCard({ status: "succeeded", viewerCan: [] }, { status: "applied", consent })),
+    ).toContain('data-testid="chat-receipt"');
+  });
+
+  it("ADR-0154: the prompt is open while the card waits for the person, and only folds once decided", () => {
+    const long = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join("\n");
+    const fields = wzCard().fields.map((f) => (f.label === "Prompt" ? { ...f, value: long } : f));
+    const open = renderWz(wzCard({ fields }));
+    expect(open).toContain("Step 12");
+    expect(open).not.toContain("line-clamp");
+    expect(open).not.toContain("Show more");
+    expect(renderWz(wzCard({ fields, status: "succeeded" }, { status: "applied" }))).toContain("line-clamp");
+  });
+
+  it.each([
+    [
+      "host_unavailable",
+      "MacBook Pro can't take sessions from other people yet. Ask its owner to update or pair it again.",
+    ],
+    ["project_archived", "billing-api is archived. Ask one of its leads to restore it."],
+  ] as const)("ADR-0154: %s says so before the click", (blocked, reason) => {
+    const html = renderWz(wzCard({}, { blocked }));
+    expect(textOf(html, "agent-card-wz-blocked")).toBe(reason);
+    expect(/<button[^>]*data-testid="agent-card-start"[^>]*>/.exec(html)?.[0]).toContain(
+      'aria-disabled="true"',
+    );
+  });
+
+  it.each([
+    ["host_request_rejected", "The owner of MacBook Pro declined this session."],
+    ["host_request_expired", "The owner of MacBook Pro didn't answer within 24 hours."],
+    ["no_account", "No account is ready for Claude Code on MacBook Pro."],
+  ])("ADR-0154: failed with %s reads in words", (resultCode, reason) => {
+    const html = renderWz(wzCard({ status: "failed", viewerCan: [] }, { status: "failed", resultCode }));
+    expect(textOf(html, "agent-card-failed-reason")).toBe(reason);
+    expect(textOf(html, "agent-card-wz-followup")).toBe(
+      resultCode.startsWith("host_request_")
+        ? "Ask Scout again if you still need it."
+        : "Ask Scout again when it's fixed.",
+    );
   });
 
   it("applied: Started, the started line and Open session to the result route", () => {

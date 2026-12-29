@@ -474,6 +474,59 @@ describe("deliberate shutdown", () => {
     expect(await h.sup.stopForInstall(null, () => valid)).toBe(false);
     expect(h.retire).not.toHaveBeenCalled();
   });
+  it("lets an update install when the runtime fails on every start", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    expect(h.sup.waitingToRestart).toBe(true);
+    expect(h.sup.failures).toBe(1);
+    expect(await h.sup.stopForInstall(null)).toBe(true);
+    expect(h.sup.state).toBe("stopped");
+    await h.advance(60_000);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("never counts a live or starting runtime as failed, and resumes when the proof does not hold", async () => {
+    const h = harness();
+    await h.sup.start();
+    expect(h.sup.waitingToRestart).toBe(false);
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    h.children[0]!.exit(1);
+    h.set(running());
+    expect(await h.sup.stopForInstall(null)).toBe(false);
+    expect(h.retire).not.toHaveBeenCalled();
+    // Somebody else's live runtime was found: it is supervised, not replaced.
+    expect(h.sup.state).toBe("running");
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+  it("starts again after a refused install of a failing runtime", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    expect(await h.sup.stopForInstall(null, () => false)).toBe(false);
+    expect(h.sup.waitingToRestart).toBe(true);
+    let valid = true;
+    h.probe.mockImplementationOnce(async () => {
+      valid = false;
+      return { state: "absent" };
+    });
+    expect(await h.sup.stopForInstall(null, () => valid)).toBe(false);
+    expect(h.retire).not.toHaveBeenCalled();
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+  it("retries at once and counts from zero, without a second process", async () => {
+    const h = harness();
+    await h.sup.start();
+    h.children[0]!.exit(1);
+    await h.advance(1000);
+    h.children[1]!.exit(1);
+    expect(h.sup.failures).toBe(2);
+    await h.sup.retry();
+    expect(h.sup.failures).toBe(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    expect(h.timers.size).toBe(0);
+    await h.sup.retry();
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+  });
   it("never installs from a stale hold or an unknown owner", async () => {
     const h = harness(running());
     await h.sup.start();

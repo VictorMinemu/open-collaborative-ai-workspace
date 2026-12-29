@@ -20,6 +20,7 @@ import { formatBytes } from "@/components/chat/attachments/files";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { sandboxIs } from "@/lib/sandbox-words";
 import { cn, relativeTime } from "@/lib/utils";
 import { QuotaMeter } from "./quota-meter";
 
@@ -192,7 +193,7 @@ export function SandboxStatusCard({
   if (status.lastActiveAt) meta.push(`Last active ${relativeTime(status.lastActiveAt)}`);
   if (packages) meta.push(packages);
   if (state === "stopped") meta.push(`Starts when ${bot} needs it.`);
-  const canAct = state === "running" && status.viewerCan.control;
+  const canAct = state === "running" && status.viewerCan.control && !status.blocked;
   // Nothing to isolate yet, or nothing known while the service is down: no isolation claim at all.
   const showIsolation = state !== "unavailable" && state !== "absent";
 
@@ -278,6 +279,15 @@ export function SandboxStatusCard({
           The sandbox is full ({used} of {quota}). {bot} can't write files or run commands until you delete
           some.
         </Notice>
+      ) : status.blocked === "org_off" ? (
+        <Notice tone="info" icon={Info} testId="sandbox-notice">
+          {sandboxIs(bot)} Sandboxes are off in your organization. An admin can turn them on in Settings ›
+          Sandbox &amp; Browser.
+        </Notice>
+      ) : status.blocked === "bot_off" ? (
+        <Notice tone="info" icon={Info} testId="sandbox-notice">
+          {sandboxIs(bot)} The sandbox is turned off for {bot}. Turn it on in its settings. Files are kept.
+        </Notice>
       ) : state === "killed" ? (
         <Notice tone="blocking" icon={OctagonX} testId="sandbox-notice">
           An admin stopped all sandboxes. Files are kept.
@@ -288,7 +298,7 @@ export function SandboxStatusCard({
         </Notice>
       ) : state === "absent" ? (
         <Notice tone="info" icon={Info} testId="sandbox-notice">
-          No sandbox yet. It's created the first time {bot} needs it.
+          {sandboxIs(bot)} No sandbox yet. It's created the first time {bot} needs it.
         </Notice>
       ) : null}
 

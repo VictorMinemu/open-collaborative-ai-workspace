@@ -498,6 +498,17 @@ export function computeTestFingerprints(
       `scripts/vitest/integration-workers.ts\0${hashFile(root, "scripts/vitest/integration-workers.ts", fileHashes)}\n`,
     )
     .digest("hex");
+  /** What makes a test's database besides its migrations. */
+  const migratorHash = [
+    "packages/db/src/migrate.ts",
+    "packages/db/sql/bootstrap.sql",
+    "packages/db/package.json",
+    "packages/db/tsconfig.json",
+    "scripts/used-database.mjs",
+    "scripts/vitest/used-database-recorder.mjs",
+  ]
+    .map((rel) => hashFile(root, rel, fileHashes))
+    .join();
   const installScriptHash = hashFile(root, "scripts/install.sh", fileHashes);
 
   const workspaceAssetsCache = new Map();
@@ -526,12 +537,12 @@ export function computeTestFingerprints(
     return hash;
   };
 
-  // Migrations run in the process that starts the test servers, where nothing is recorded.
-  let dbSourceHash;
-  const getDbSourceHash = () => {
-    dbSourceHash ??= hashDirectoryTree(root, "packages/db/src", fileHashes, (r) => !r.includes(".test."));
-    return dbSourceHash;
-  };
+  // Migrations run in the process that starts the test servers, where nothing is recorded. The database they make is
+  // compared by what is in it (`used-database.mjs`); this names it.
+  const databaseKey = createHash("sha256")
+    .update(`${globalState.parts["pnpm-lock.yaml"]}\0${integrationRuntimeHash}\0${dbAssetsHash}\0`)
+    .update(hashDirectoryTree(root, "packages/db/src", fileHashes, (r) => !r.includes(".test.")))
+    .digest("hex");
 
   const testFileSet = new Set(testFiles.map((t) => t.file));
   const getFileInfo = (rel) => {
@@ -744,15 +755,15 @@ export function computeTestFingerprints(
     }
 
     const isInt = project === "integration";
-    const keyOf = (...first) => {
+    const keyOf = (first, { withDb = true } = {}) => {
       const h = createHash("sha256");
-      h.update(`project:${project}\0global:${globalHash}\0${first.join("\0")}\n`);
+      h.update(`project:${project}\0global:${globalHash}\0${first}\n`);
       if (isInt) h.update(`intRuntime:${integrationRuntimeHash}\n`);
-      if (isInt || sum.touchesDb) h.update(`db:${dbAssetsHash}\n`);
+      if (withDb && (isInt || sum.touchesDb)) h.update(`db:${dbAssetsHash}\n`);
       if (isInt || sum.touchesInfra) h.update(`infra:${infraAssetsHash}\n`);
       if (sum.touchesInstallScript) h.update(`install:${installScriptHash}\n`);
       for (const ws of [...sum.workspaces].sort()) {
-        h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
+        if (withDb || ws !== "packages/db") h.update(`ws:${ws}:${getWorkspaceAssetsHash(ws)}\n`);
       }
       return h.digest("hex");
     };
@@ -763,7 +774,7 @@ export function computeTestFingerprints(
       file.startsWith("apps/api/") &&
       rootInfo.optionalFileRefs.length === 0 &&
       !rootInfo.specifiers.some((s) => /^(?:node:)?(?:fs|child_process|worker_threads)(?:\/|$)/.test(s));
-    const base = seesAll ? keyOf("used", `dbSource:${getDbSourceHash()}`) : null;
+    const base = seesAll ? keyOf(`used:${migratorHash}`, { withDb: false }) : null;
     entries.set(file, { project, key, base, uncacheableReason: null });
   }
 
@@ -782,6 +793,8 @@ export function computeTestFingerprints(
     read: (rel) => readFileSync(join(root, rel), "utf8"),
     hash: (rel) => (existsSync(join(root, rel)) ? hashFile(root, rel, fileHashes) : null),
     resolve: (from, spec) => resolveSpecifier(from, spec).file ?? null,
+    list: (dir) => walkFiles(root, dir),
+    databaseKey,
   };
   return { globalHash, meta, tree, entries };
 }

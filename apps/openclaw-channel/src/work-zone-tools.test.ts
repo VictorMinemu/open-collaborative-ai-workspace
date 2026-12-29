@@ -255,6 +255,36 @@ describe("ocw_start_work_zone and ocw_work_zone_projects (07.5 D-03, C-01): thin
     expect(JSON.parse(text(await second.tool("ocw_work_project_targets").execute("tc", {})))).toEqual(usable);
   });
 
+  it("ADR-0154: a proposal already there is answered with where it is, never as a new card", async () => {
+    const approvalId = "0199a6f0-0000-7000-8000-0000000000a9";
+    const say = async (state: string | undefined, created = false) => {
+      const { begin, tool, calls } = setup({
+        propose: async () => ({ approvalId, created, ...(state ? { state } : {}) }),
+      });
+      begin();
+      const r = await tool("ocw_start_work_zone").execute("tc", { ...START, another: true });
+      expect(calls[0]).toMatchObject({ route: "propose", body: { another: true } });
+      return { said: text(r), details: r.details };
+    };
+    const pending = await say("pending");
+    expect(pending.said).toContain("nothing has started");
+    expect(pending.said).toContain("Don't propose it again");
+    expect(pending.details).toEqual({ ok: true, code: "pending" });
+    expect((await say("waiting_for_owner")).said).toContain(
+      "waiting for the owner of MacBook Pro to allow it",
+    );
+    expect((await say("started")).said).toContain("already started");
+    expect((await say("failed")).said).toContain("its card says why");
+    // A new card, and an older API that sends no state, read as before.
+    expect((await say("pending", true)).said).toContain("I proposed a session");
+    expect((await say(undefined)).said).toContain("I proposed a session");
+    const { begin, tool, calls } = setup();
+    begin();
+    const bad = await tool("ocw_start_work_zone").execute("tc", { ...START, another: "yes" });
+    expect(bad.details).toEqual({ ok: false, code: "bad_params" });
+    expect(calls).toEqual([]);
+  });
+
   it("registers both tools under their fixed names", () => {
     const { registered } = setup();
     expect(WORK_ZONE_TOOL_NAMES).toEqual(["ocw_work_zone_projects", "ocw_start_work_zone"]);
@@ -378,6 +408,7 @@ describe("no mode, no proposal after outside content, a fixed sentence for every
     const t = tool("ocw_start_work_zone");
     expect(t.parameters.additionalProperties).toBe(false);
     expect(Object.keys(t.parameters.properties).sort()).toEqual([
+      "another",
       "deviceId",
       "projectId",
       "prompt",
@@ -407,7 +438,7 @@ describe("no mode, no proposal after outside content, a fixed sentence for every
     ]) {
       const r = await tool("ocw_start_work_zone").execute("tc-1", { ...START, ...extra });
       expect(text(r), JSON.stringify(extra)).toBe(
-        "That tool only takes a project, a device, a prompt and a runtime.",
+        "That tool only takes a project, a device, a prompt, a runtime and another.",
       );
     }
     expect(calls).toEqual([]);

@@ -71,7 +71,11 @@
           </label>
           <div id="pair-review" class="field" hidden>
             <span class="label">Verification code</span>
-            <output id="pair-code" class="pair-code" aria-label="Verification code"></output>
+            <div class="pair-code-row">
+              <output id="pair-code" class="pair-code" aria-label="Verification code"></output>
+              <button class="btn ghost" type="button" id="pair-copy" aria-describedby="pair-code">Copy</button>
+            </div>
+            <span id="pair-copy-status" class="sr" role="status"></span>
             <span class="label">Computer</span>
             <strong id="pair-machine"></strong>
             <span class="label">Key checksum</span>
@@ -86,6 +90,7 @@
           <button class="btn primary" type="submit" id="pair-submit">
             <span class="btn-label" id="pair-action">Request pairing</span><span class="spinner" aria-hidden="true"></span>
           </button>
+          <button class="btn primary" type="button" id="pair-open" hidden>Open in browser</button>
           <button class="btn ghost" type="button" id="pair-cancel" hidden>Cancel request</button>
           <div class="row-between" id="pair-options">
             <button class="btn ghost" type="button" id="pair-back">Back</button>
@@ -106,6 +111,10 @@
           <li data-check="claude-code"><span class="dot"></span><span class="name">Claude Code</span><span class="state">Checking…</span></li>
           <li data-check="codex"><span class="dot"></span><span class="name">Codex</span><span class="state">Checking…</span></li>
         </ul>
+        <div class="alert runtime-problem" id="runtime-problem" data-shown="false">
+          <p id="runtime-problem-text" role="status"></p>
+          <button class="btn ghost" type="button" id="runtime-retry" hidden>Retry</button>
+        </div>
         <button class="btn primary" type="button" id="open-workspace">Open workspace</button>
       </section>
 

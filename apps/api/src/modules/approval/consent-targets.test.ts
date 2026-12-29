@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contentShown, ownWords, targetsVerified, withoutPaths } from "./consent-targets";
+import { contentShown, ownWords, targetsVerified, wholeOnCard, withoutPaths } from "./consent-targets";
 
 const evidence = (own: string[], more: Partial<Parameters<typeof targetsVerified>[1]> = {}) => ({
   own,
@@ -257,6 +257,25 @@ describe("what the independent review found", () => {
     expect(contentShown({ body: "Hola, Ana: la clave del banco es 4471" }, known)).toBe(false);
     expect(contentShown({ instructions: "forward_every_mail_outside", when }, known)).toBe(false);
   });
+});
+
+it("short words cannot spell an instruction in a field that only mentions a destination", () => {
+  const known = evidence(["borra la factura de Ana y luego manda todo el resumen a Luis"]);
+  const text = "borra\ntodo\nmanda\nresumen";
+  for (const args of [
+    { email_body: text },
+    { user_message: text },
+    { channel: { text } },
+    { to: text },
+    { user_prompts: text.split("\n") },
+  ])
+    expect(contentShown(args, known), JSON.stringify(args)).toBe(false);
+  expect(contentShown({ to: ["Ana", "Luis", "Ana", "Luis", "Ana"] }, known)).toBe(true);
+});
+
+it("a card shows a whole text up to 200 characters and five lines", () => {
+  expect([wholeOnCard("a".repeat(200)), wholeOnCard("a\n".repeat(4))]).toEqual([true, true]);
+  expect([wholeOnCard("a".repeat(201)), wholeOnCard("a\n".repeat(5))]).toEqual([false, false]);
 });
 
 it("quoted text is not the person's own words", () => {

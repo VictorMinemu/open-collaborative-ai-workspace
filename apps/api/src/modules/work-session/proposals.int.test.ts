@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { AgentCard, AgentCardActionEvent, ApprovalDetail, ApprovalSummary } from "@ocw/contracts";
-import { approvalRequests, withSavepoint } from "@ocw/db";
-import { eq } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -17,15 +15,11 @@ import {
   CLAUDE_CATALOG,
   CODEX_CATALOG,
   connectWithProject,
-  errorCode,
   grantWorkHost,
   invite,
   pairDevice,
-  shareDevice,
 } from "../../testing-workzone";
 import { poolTokenAad } from "../account-pool/tokens";
-import { createPermissionService } from "../organization";
-import { workZoneStartKind } from "./proposals";
 
 /**
  * Phase 07.5-08 (D-03, D-04, P-08, APPROVE-03, APPROVE-04): a bot proposes a Work Zone session as a `work_zone` card;
@@ -188,7 +182,7 @@ describe("tracer: a bot proposes, the person who asked starts it (APPROVE-03)", 
     const eventId = await freshTurn();
     const r = await propose(eventId);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toEqual({ approvalId: expect.any(String), created: true });
+    expect(r.body).toEqual({ approvalId: expect.any(String), created: true, state: "pending" });
     const approvalId = r.body.approvalId as string;
 
     // One allowed tool call, one proposal, one pending approval that expires in 24 h.
@@ -290,7 +284,7 @@ describe("tracer: a bot proposes, the person who asked starts it (APPROVE-03)", 
 
     // The same call retried in the same turn: the same approval, nothing new.
     const again = await propose(eventId);
-    expect(again.body).toEqual({ approvalId, created: false });
+    expect(again.body).toEqual({ approvalId, created: false, state: "pending" });
     expect(await rowOf("work_zone_proposals", "event_id = $1", [eventId])).toHaveLength(1);
 
     // The review: the whole proposal, Start possible.
@@ -470,7 +464,8 @@ const expirePending = () =>
 /** A fresh turn with the tools, a proposal on `target`, and its review hash. */
 async function proposed(target: { projectId: string; deviceId: string }, prompt = PROMPT) {
   const eventId = await freshTurn();
-  const r = await propose(eventId, { ...target, prompt });
+  // Most tests here want a card of their own, whatever the ones before them left (ADR-0154).
+  const r = await propose(eventId, { ...target, prompt, another: true });
   expect(r.body, JSON.stringify(r.body)).toMatchObject({ created: true });
   const approvalId = r.body.approvalId as string;
   const [row] = await rowOf("approval_requests", "id = $1", [approvalId]);
@@ -738,10 +733,10 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
   it("too_many_pending: a fourth pending proposal for the same bot and person", async () => {
     await expirePending();
     for (const n of [1, 2, 3]) {
-      const r = await propose(await freshTurn(), { prompt: `${PROMPT} (${n})` });
+      const r = await propose(await freshTurn(), { prompt: `${PROMPT} (${n})`, another: true });
       expect(r.body).toMatchObject({ created: true });
     }
-    await refused(await freshTurn(), { prompt: `${PROMPT} (4)` }, "too_many_pending");
+    await refused(await freshTurn(), { prompt: `${PROMPT} (4)`, another: true }, "too_many_pending");
     await expirePending();
   });
 });
@@ -1182,97 +1177,6 @@ describe("team projects: proposals only where the person may start, with the pro
     await teamPeer?.close();
   });
 
-  it("missing host consent leaves the identical proposal pending and consumable", async () => {
-    const paired = await pairDevice(stack, victor, "Grant review host");
-    const { device: peer, projectId: repo } = await connectWithProject(stack, victor, paired.token, {
-      localId: "lp_grant_review",
-      name: "grant-review",
-    });
-    try {
-      const target = { deviceId: paired.deviceId, projectId: repo };
-      await shareDevice(victor, paired.deviceId, samId, "default");
-      const p = await proposed(target);
-      const snapshot = async () => ({
-        request: (await rowOf("approval_requests", "id=$1", [p.approvalId]))[0],
-        votes: await rowOf("approval_votes", "approval_id=$1", [p.approvalId]),
-        proposal: (await rowOf("work_zone_proposals", "event_id=$1", [p.eventId]))[0],
-        card: await cardFor(sam, p.cardMessageId),
-        actions: await cardActionsOf(p.cardMessageId),
-        projectSessions: await rowOf("work_sessions", "project_id=$1", [repo]),
-        admissions: await rowOf("work_session_admissions", "project_id=$1", [repo]),
-        commands: await rowOf("device_commands", "device_id=$1", [paired.deviceId]),
-        ...(await traces()),
-      });
-      const before = await snapshot();
-      expect(before.request).toMatchObject({
-        status: "pending",
-        action_hash: p.actionHash,
-        consumed_at: null,
-        card_message_id: p.cardMessageId,
-      });
-      expect(before.proposal).toMatchObject({ work_session_id: null });
-      expect(before.votes).toEqual([]);
-      expect(before.actions).toEqual([]);
-      expect(before.admissions).toEqual([]);
-      expect(before.commands).toEqual([]);
-      const start = (actionHash = p.actionHash) =>
-        decide(sam, p.approvalId, { outcome: "approved", actionHash });
-      const pending = await start();
-      expect(pending.status).toBe(409);
-      expect(errorCode(pending)).toBe("host_consent_required");
-      expect(await snapshot()).toEqual(before);
-      // The apply boundary carries only a retry code. The outer approval transaction owns consumption.
-      const kind = workZoneStartKind({
-        perms: createPermissionService(stack.built.core),
-        start: stack.built.workSession.start,
-      });
-      const outcome = await stack.built.core.db.withTenant(
-        { organizationId: orgId, userId: samId },
-        async (tx) => {
-          const [request] = await tx
-            .select()
-            .from(approvalRequests)
-            .where(eq(approvalRequests.id, p.approvalId));
-          return withSavepoint(
-            tx,
-            (sp) => kind.apply!(sp, request!, { deciderUserId: samId }),
-            () => false,
-          );
-        },
-      );
-      expect(outcome).toEqual({ ok: false, code: "host_consent_required" });
-      await grantWorkHost(stack, victor, { ...target, runtime: "claude-code", maxMode: "default" });
-      expect((await start("a".repeat(64))).status).toBe(409);
-      expect(await snapshot()).toEqual(before);
-      const attempts = await Promise.all([start(), start()]);
-      expect(attempts.map((a) => a.status).sort()).toEqual([200, 409]);
-      const [applied] = await rowOf("approval_requests", "id=$1", [p.approvalId]);
-      expect(applied).toMatchObject({
-        status: "applied",
-        action_hash: p.actionHash,
-        consumed_at: expect.any(Date),
-        card_message_id: p.cardMessageId,
-      });
-      const sessions = await rowOf("work_sessions", "project_id=$1", [repo]);
-      expect(sessions).toHaveLength(1);
-      const session = sessions[0]!;
-      expect(session).toMatchObject({ created_by: samId, permission_mode: "default" });
-      expect(await rowOf("work_prompts", "work_session_id=$1", [session.id])).toMatchObject([
-        { author_user_id: samId, proposed_by_agent_id: samBotId },
-      ]);
-      expect(await cardActionsOf(p.cardMessageId)).toHaveLength(1);
-      const cmd = await peer.command("session.start", session.id);
-      expect(
-        (await rowOf("device_commands", "work_session_id=$1 and kind='session.start'", [session.id])).map(
-          (c) => c.id,
-        ),
-      ).toEqual([cmd.id]);
-      peer.ack(cmd.id);
-    } finally {
-      await peer.close();
-    }
-  });
-
   it("the list leaves out a repository of a team project the person is not in", async () => {
     const eventId = await freshTurn();
     const r = await cell("/work-zone/projects", { eventId, agentId: samBotId });
@@ -1350,5 +1254,212 @@ describe("team projects: proposals only where the person may start, with the pro
         victor.request("POST", `/api/v1/units/${portalUnit}/members`, { userId: samId, role: "member" }),
       );
     }
+  });
+});
+
+describe("Start on a colleague's service device asks its owner (ADR-0154)", () => {
+  let victorId: string;
+  let host: { deviceId: string; projectId: string };
+  let peer: FakeDevice;
+
+  beforeAll(async () => {
+    victorId = (await ok(victor.request("GET", "/api/v1/me"))).user.id as string;
+    const paired = await pairDevice(stack, victor, "Server One");
+    const connected = await connectWithProject(stack, victor, paired.token, {
+      localId: "lp_server_one",
+      name: "yt-research",
+    });
+    peer = connected.device;
+    host = { deviceId: paired.deviceId, projectId: connected.projectId };
+    await su.query("update app.devices set host_kind='service' where id=$1", [host.deviceId]);
+    await ok(victor.request("PATCH", `/api/v1/devices/${host.deviceId}`, { shared: true }));
+  });
+  beforeEach(async () => {
+    await expirePending();
+    await su.query("update app.approval_requests set status='failed' where status='approved'");
+  });
+  afterAll(async () => {
+    await peer?.close();
+  });
+
+  const press = (p: { approvalId: string; actionHash: string }) =>
+    decide(sam, p.approvalId, { outcome: "approved", actionHash: p.actionHash });
+  /** The server function other modules call (no card, no request): `workSession.proposals.start`. */
+  const start = (approvalId: string, userId: string) =>
+    stack.built.core.db.withTenant({ organizationId: orgId, userId }, (tx) =>
+      stack.built.workSession.proposals!.start(tx, { approvalId, userId }),
+    );
+  const requests = async () =>
+    (await ok(victor.request("GET", "/api/v1/work-admissions"))).requests as Json[];
+  const answer = (requestId: string, decision: "accept" | "reject") =>
+    victor.request("POST", `/api/v1/work-admissions/${requestId}/decision`, {
+      expectedRevision: 1,
+      decision,
+    });
+  const hostNotices = async () =>
+    (
+      await su.query(
+        "select user_id, title, body, link_kind, link_ref_id, state from app.notices where kind='work_session.host_request' order by created_at",
+      )
+    ).rows as Json[];
+  async function waiting(prompt: string) {
+    const p = await proposed(host, prompt);
+    const r = await press(p);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(ApprovalSummary.parse(r.body)).toMatchObject({ status: "approved", resultCode: null });
+    const [request] = await requests();
+    return { ...p, requestId: request!.requestId as string };
+  }
+
+  it("one click waits for the owner, whose approval starts exactly that session", async () => {
+    const p = await waiting("Find every video Juan is in");
+
+    // The card moved: nothing is left to press, and it names who has to allow it and until when.
+    const card = await cardFor(sam, p.cardMessageId);
+    expect(card).toMatchObject({ status: "running", decision: { outcome: "approved" } });
+    expect(card.approval).toMatchObject({
+      status: "approved",
+      waitingFor: "Víctor Ruiz",
+      resultRoute: null,
+      blocked: null,
+    });
+    expect(Date.parse(card.approval!.useBy!)).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    expect((await detail(sam, p.approvalId)).view).toMatchObject({
+      workSessionId: null,
+      waiting: { ownerName: "Víctor Ruiz" },
+    });
+    expect(await rowOf("work_sessions", "project_id=$1", [host.projectId])).toEqual([]);
+    expect((await cardActionsOf(p.cardMessageId)).map((a) => a.cardAction.resultCode)).toEqual([
+      "waiting_for_owner",
+    ]);
+    expect((await press(p)).status).toBe(409);
+
+    // The owner hears about it: who and where, never the title or the prompt.
+    expect((await hostNotices()).at(-1)).toEqual({
+      user_id: victorId,
+      title: "Sam Lee asks to start a session on Server One.",
+      body: null,
+      link_kind: "device_requests",
+      link_ref_id: host.deviceId,
+      state: "open",
+    });
+    expect(await requests()).toMatchObject([
+      { requesterId: samId, deviceId: host.deviceId, projectId: host.projectId, permissionMode: "default" },
+    ]);
+
+    await ok(answer(p.requestId, "accept"));
+    const sessions = await rowOf("work_sessions", "project_id=$1", [host.projectId]);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({
+      created_by: samId,
+      permission_mode: "default",
+      started_by_agent_id: null,
+    });
+    const [prompt] = await rowOf("work_prompts", "work_session_id=$1", [sessions[0]!.id]);
+    expect(prompt).toMatchObject({
+      author_user_id: samId,
+      proposed_by_agent_id: samBotId,
+      body: "Find every video Juan is in",
+    });
+    const started = await cardFor(sam, p.cardMessageId);
+    expect(started.status).toBe("succeeded");
+    expect(started.approval).toMatchObject({
+      status: "applied",
+      waitingFor: null,
+      resultRoute: `/work-zone/${sessions[0]!.id}`,
+    });
+    expect((await cardActionsOf(p.cardMessageId)).map((a) => a.cardAction.resultCode)).toEqual([
+      "waiting_for_owner",
+      "started",
+    ]);
+    expect((await hostNotices()).at(-1)).toMatchObject({ state: "done" });
+    const created = (await audits("work_session.created")).at(-1);
+    expect(created!.metadata).toMatchObject({ proposedByAgentId: samBotId, approvalId: p.approvalId });
+    await peer.command("session.start", sessions[0]!.id);
+  });
+
+  it("the owner's no, and a request nobody answered, end the card with the reason", async () => {
+    const no = await waiting("Declined by the owner");
+    await ok(answer(no.requestId, "reject"));
+    await eventually(async () => (await cardFor(sam, no.cardMessageId)).status === "failed" || undefined);
+    expect((await cardFor(sam, no.cardMessageId)).approval).toMatchObject({
+      status: "failed",
+      resultCode: "host_request_rejected",
+      waitingFor: null,
+    });
+    expect((await cardActionsOf(no.cardMessageId)).map((a) => a.cardAction.resultCode)).toEqual([
+      "waiting_for_owner",
+      "host_request_rejected",
+    ]);
+
+    const late = await waiting("Nobody answered");
+    await su.query(
+      "update app.work_session_admissions set created_at=now()-interval '25 hours', expires_at=now()-interval '1 hour' where id=$1",
+      [late.requestId],
+    );
+    await stack.built.workSession.expireAdmissions();
+    await eventually(async () => (await cardFor(sam, late.cardMessageId)).status === "failed" || undefined);
+    expect((await cardFor(sam, late.cardMessageId)).approval).toMatchObject({
+      resultCode: "host_request_expired",
+    });
+    expect((await hostNotices()).at(-1)).toMatchObject({ state: "done" });
+  });
+
+  it("an approval that can no longer start says why, and keeps nothing half made", async () => {
+    const p = await waiting("The project goes away first");
+    const before = (await rowOf("work_sessions", "project_id=$1", [host.projectId])).length;
+    await ok(victor.request("PATCH", `/api/v1/devices/${host.deviceId}`, { shared: false }));
+    try {
+      await answer(p.requestId, "accept");
+      expect((await cardFor(sam, p.cardMessageId)).approval).toMatchObject({
+        status: "failed",
+        resultCode: "device_not_shared",
+      });
+      expect(await rowOf("work_sessions", "project_id=$1", [host.projectId])).toHaveLength(before);
+    } finally {
+      await ok(victor.request("PATCH", `/api/v1/devices/${host.deviceId}`, { shared: true }));
+    }
+  });
+
+  it("asking again in a new turn returns the live proposal, before and after the click", async () => {
+    const p = await proposed(host, "Scan the whole channel");
+    const again = await propose(await freshTurn(), { ...host, prompt: "Scan the whole channel" });
+    expect(again.body).toEqual({ approvalId: p.approvalId, created: false, state: "pending" });
+    // The bot worded it differently this time: still the card already on screen.
+    const reworded = await propose(await freshTurn(), { ...host, prompt: "Scan all of the channel" });
+    expect(reworded.body).toEqual({ approvalId: p.approvalId, created: false, state: "pending" });
+    expect(await start(p.approvalId, samId)).toEqual({
+      state: "waiting_for_owner",
+      ownerName: "Víctor Ruiz",
+      until: expect.any(String),
+    });
+    const waits = await propose(await freshTurn(), { ...host, prompt: "Scan the whole channel" });
+    expect(waits.body).toEqual({ approvalId: p.approvalId, created: false, state: "waiting_for_owner" });
+    // The person did ask for a second one.
+    const other = await propose(await freshTurn(), { ...host, prompt: "Now the shorts", another: true });
+    expect(other.body).toMatchObject({ created: true, state: "pending" });
+    expect(other.body.approvalId).not.toBe(p.approvalId);
+  });
+
+  it("a device whose sign-in is out of date says so before the click, and never rolls back in silence", async () => {
+    const stale = await seedDevice({ owner: victorId, name: "Mac Mini", shared: true });
+    const p = await proposed(stale, "The host has no current identity");
+    expect((await cardFor(sam, p.cardMessageId)).approval).toMatchObject({ blocked: "host_unavailable" });
+    const r = await press(p);
+    expect(ApprovalSummary.parse(r.body)).toMatchObject({ status: "failed", resultCode: "host_unavailable" });
+  });
+
+  it("with the owner's standing permission one click starts it, through the same function the chat uses", async () => {
+    const grant = await grantWorkHost(stack, victor, { ...host, runtime: "claude-code", maxMode: "default" });
+    expect(grant.id).toBeTruthy();
+    const p = await proposed(host, "Allowed in advance");
+    // Only the person it was proposed for: anyone else cannot even see it.
+    await expect(start(p.approvalId, victorId)).rejects.toMatchObject({ statusCode: 404 });
+    const out = await start(p.approvalId, samId);
+    expect(out).toEqual({ state: "started", workSessionId: expect.any(String) });
+    expect((await cardFor(sam, p.cardMessageId)).approval).toMatchObject({
+      status: "applied",
+      resultRoute: `/work-zone/${(out as { workSessionId: string }).workSessionId}`,
+    });
   });
 });

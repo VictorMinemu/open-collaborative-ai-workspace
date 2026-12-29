@@ -750,6 +750,50 @@ export async function mirrorCardUsed(
 }
 
 /**
+ * Ends the platform-owned card of an approved action that waited for someone else (ADR-0154): `running` → its outcome, a
+ * version bump and `message.updated` to every reader, then the bot hears the code as a card action (`mirrorCardDecision`'s
+ * order). Once: any other card state is left as it is. Called by the approval module only, approval row locked first.
+ */
+export async function mirrorCardSettled(
+  tx: Tx,
+  deps: Pick<Core, "realtime" | "chatAgent">,
+  a: {
+    messageId: string;
+    status: "succeeded" | "failed";
+    deciderUserId: string;
+    beforeCardAction: () => Promise<void>;
+  } & Required<Pick<CardAction, "resultCode">> &
+    Pick<CardAction, "decidedBy">,
+): Promise<void> {
+  const [after] = await tx
+    .update(messageCards)
+    .set({ status: a.status, version: sql`${messageCards.version} + 1`, updatedAt: sql`now()` })
+    .where(
+      and(
+        eq(messageCards.messageId, a.messageId),
+        eq(messageCards.platformOwned, true),
+        eq(messageCards.status, "running"),
+        eq(messageCards.decision, "approved"),
+      ),
+    )
+    .returning({ messageId: messageCards.messageId });
+  if (after) await announceCardMessage(tx, deps, a.messageId);
+  await a.beforeCardAction();
+  if (!after) return;
+  await deps.chatAgent.emitCardAction(
+    tx,
+    {
+      messageId: a.messageId,
+      outcome: "approved",
+      actorUserId: a.deciderUserId,
+      ...(a.decidedBy ? { decidedBy: a.decidedBy } : {}),
+      resultCode: a.resultCode,
+    },
+    tenantOf(tx).afterCommit,
+  );
+}
+
+/**
  * Closes the platform-owned card of an approval that nobody decided (the approval's "gone" path, WINDOWS 144): its
  * status only (`failed`), a version bump and `message.updated` to every reader; no decision, no decider, and no card
  * action turn (nobody acted on it). Once: a card that is no longer pending, or shows a decision, is left as it is.

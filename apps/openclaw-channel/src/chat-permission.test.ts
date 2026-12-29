@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/channel-core";
 import { describe, expect, it } from "vitest";
 import { createAgentChannelClient } from "./api-client.js";
-import { CARD_REASONS } from "./chat-permission.js";
+import { CARD_REASONS, NEXT_STEPS, OWNER_WAIT_TEXT } from "./chat-permission.js";
 import { CHAT_CONSENT_HEADER } from "./consent-header.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { CHAT_PERMISSION_TOOLS, permissionGuidance } from "./permission-guidance.js";
@@ -124,6 +124,15 @@ describe("the claim", () => {
     expect(await broken.run(CONTROL, { ...rename, allowed_by_message: "current" })).not.toContain("Done.");
   });
 
+  it("says who a start waits for, or that another card waits, instead of asking the person to accept", async () => {
+    for (const [code, words] of Object.entries(NEXT_STEPS)) {
+      const { run } = setup([{ body: proposed, consent: `card;${code}` }]);
+      const text = await run(CONTROL, { ...rename, allowed_by_message: "current" });
+      expect(text).toBe(words);
+      expect(text).toMatch(/has started|Nothing is running yet/u);
+    }
+  });
+
   it("is offered only on the person's own private turns, and only where a card could appear", () => {
     const own = setup();
     expect(own.properties(CONTROL)).toHaveProperty("allowed_by_message");
@@ -166,10 +175,17 @@ describe("ocw_approval_answer", () => {
     });
   });
 
+  it("a yes to a start on someone else's device waits for its owner", async () => {
+    const { run } = setup([{ body: { ...answered, status: "waiting_for_owner" } }]);
+    expect(await run(ANSWER, { outcome: "approved" })).toContain(OWNER_WAIT_TEXT);
+  });
+
   it("mirrors the platform's contract", async () => {
     const api = await contracts("chat-consent.ts");
     expect(CHAT_CONSENT_HEADER).toBe(api.CHAT_CONSENT_HEADER);
-    expect(Object.keys(CARD_REASONS).sort()).toEqual([...api.ChatConsentRefusal.options].sort());
+    expect(Object.keys({ ...CARD_REASONS, ...NEXT_STEPS }).sort()).toEqual(
+      [...api.ChatConsentRefusal.options].sort(),
+    );
     for (const args of [
       { outcome: "approved" },
       { outcome: "denied", approvalId },

@@ -322,7 +322,7 @@ export const AgentChannelApprovalAnswerResponse = z.union([
     ok,
     approvalId: uuid,
     title: cardTitle,
-    status: z.enum(["running", "applied", "denied"]),
+    status: z.enum(["running", "applied", "waiting_for_owner", "denied"]),
     resultRoute: z.string().max(300).nullable(),
   }),
 ]);

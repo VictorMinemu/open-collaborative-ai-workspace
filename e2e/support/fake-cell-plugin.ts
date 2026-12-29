@@ -1431,7 +1431,7 @@ const WORK_ZONE_TOOLS = {
 type WorkZoneTool = keyof typeof WORK_ZONE_TOOLS;
 const isWorkZoneTool = (name: string): name is WorkZoneTool => Object.hasOwn(WORK_ZONE_TOOLS, name);
 /** The only fields a proposal carries besides the turn (07.5-10): never a user, a mode, a model or full access. */
-const PROPOSAL_FIELDS = ["projectId", "deviceId", "prompt", "runtime"] as const;
+const PROPOSAL_FIELDS = ["projectId", "deviceId", "prompt", "runtime", "another"] as const;
 
 /**
  * The confined tools (07.8-06): each is a thin caller of its own Agent Channel route, `/sandbox/<verb>` for

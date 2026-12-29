@@ -13,6 +13,7 @@ import {
   NoArgs,
   OpenChatWindowArgs,
   OpenFileWindowArgs,
+  PairingCodeArgs,
   parseArgs,
   QuickChatOpenInAppArgs,
   QuickChatSizeArgs,
@@ -41,6 +42,10 @@ describe("IPC argument validation", () => {
     expect(parseArgs(EnrollArgs, start)).toEqual(start);
     expect(parseArgs(EnrollArgs, { action: "cancel" })).toEqual({ action: "cancel" });
     expect(parseArgs(EnrollArgs, { action: "status" })).toEqual({ action: "status" });
+    expect(parseArgs(EnrollArgs, { action: "again" })).toEqual({ action: "again" });
+    expect(EnrollArgs.safeParse({ action: "again", deviceId: "foreign" }).success).toBe(false);
+    expect(EnrollResult.safeParse({ state: "removed" }).success).toBe(true);
+    expect(EnrollResult.safeParse({ state: "removed", deviceId: "private" }).success).toBe(false);
     for (const key of [
       "token",
       "code",
@@ -57,6 +62,12 @@ describe("IPC argument validation", () => {
     }
     expect(EnrollArgs.safeParse({ ...start, deviceName: "" }).success).toBe(false);
     expect(EnrollArgs.safeParse({ ...start, intent: "rotate" }).success).toBe(false);
+  });
+
+  it("the pairing code's buttons are a closed list: the page never sends a code or an address", () => {
+    for (const action of ["copy", "open"]) expect(parseArgs(PairingCodeArgs, action)).toBe(action);
+    for (const bad of ["ABCD-EFGH", "https://evil.example", "", undefined, { action: "copy" }])
+      expect(() => parseArgs(PairingCodeArgs, bad)).toThrow();
   });
 
   it("permits bounded comparison details and rejects leaked private results and missing targets", () => {
@@ -133,6 +144,8 @@ describe("IPC argument validation", () => {
       "device-name",
       "pair-skip",
       "pair-back",
+      "runtime-problem-text",
+      "runtime-retry",
     ])
       expect(html.includes(`id="${id}"`)).toBe(true);
     expect(html.includes('id="code"')).toBe(false);
@@ -140,6 +153,8 @@ describe("IPC argument validation", () => {
     expect(script.includes("innerHTML")).toBe(false);
     expect(css.includes("prefers-reduced-motion: reduce")).toBe(true);
     expect(css.includes("overflow-wrap: anywhere")).toBe(true);
+    // `.field` and `.btn` set a display, which beats the hidden attribute without `!important`.
+    expect(css).toMatch(/^\[hidden\] \{\s*display: none !important;/m);
   });
 
   it("check-server and finish are strict", () => {

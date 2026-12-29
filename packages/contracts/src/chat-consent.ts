@@ -49,6 +49,10 @@ export const ChatConsentRefusal = z.enum([
   "used",
   /** Applying it failed; the card says what to check. */
   "failed",
+  /** The message counted as Start, but the device's owner has to allow the session (ADR-0154). */
+  "owner",
+  /** Another proposal for the same project already waits, so the message may mean that one. */
+  "waiting",
 ]);
 export type ChatConsentRefusal = z.infer<typeof ChatConsentRefusal>;
 
@@ -96,8 +100,11 @@ export const AgentChannelApprovalAnswerResponse = z.discriminatedUnion("ok", [
     ok: z.literal(true),
     approvalId: Id,
     title: z.string().max(200),
-    /** `running`: approved, and a new message will carry the exact call. `applied`: done. */
-    status: z.enum(["running", "applied", "denied"]),
+    /**
+     * `running`: approved, and a new message will carry the exact call. `applied`: done. `waiting_for_owner`: approved,
+     * and the device's owner has to allow it.
+     */
+    status: z.enum(["running", "applied", "waiting_for_owner", "denied"]),
     resultRoute: z.string().max(300).nullable(),
   }),
   z.strictObject({

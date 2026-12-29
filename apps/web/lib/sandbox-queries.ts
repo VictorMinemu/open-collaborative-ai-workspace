@@ -31,6 +31,8 @@ export const sandboxKeys = {
 
 /** The status card refreshes every 30 s while the page is visible (UI-SPEC Interaction › Sandbox tab). */
 export const STATUS_REFRESH_MS = 30_000;
+/** While the sandbox starts or does not answer, its status is read this often, so the page recovers by itself. */
+export const STATUS_RECOVER_MS = 10_000;
 /** Expanded folders refresh this often while the tab is visible, so files the bot writes show up. */
 export const FILES_REFRESH_MS = 10_000;
 export const UPLOAD_MAX_BYTES = SANDBOX_LIMITS.uploadMaxBytes;
@@ -45,7 +47,8 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
 
 /**
  * The bot's sandbox status. A 404 means the viewer may not manage this bot's sandbox (or the Sandbox module is off for
- * them): the tab is absent. `poll`: every 30 s while the Sandbox tab is open and the page visible.
+ * them): the tab is absent. `poll`: every 30 s while the Sandbox tab is open and the page visible. A failure, a service
+ * that is down and a start in progress are read again every 10 s; a refusal is a decision and is not.
  */
 export function useSandboxStatus(agentId: string, opts: { enabled: boolean; poll: boolean }) {
   return useQuery({
@@ -53,7 +56,12 @@ export function useSandboxStatus(agentId: string, opts: { enabled: boolean; poll
     queryKey: sandboxKeys.status(agentId),
     queryFn: ({ signal }) => api.get(base(agentId), { schema: SandboxStatusView, signal }),
     retry: noRetryOn4xx,
-    refetchInterval: (query) => (opts.poll && query.state.status === "success" ? STATUS_REFRESH_MS : false),
+    refetchInterval: ({ state: { data, error, status } }) => {
+      if (isApiError(error) && error.status >= 400 && error.status < 500) return false;
+      if (status === "error" || data?.state === "unavailable" || data?.state === "starting")
+        return STATUS_RECOVER_MS;
+      return opts.poll && data ? STATUS_REFRESH_MS : false;
+    },
   });
 }
 

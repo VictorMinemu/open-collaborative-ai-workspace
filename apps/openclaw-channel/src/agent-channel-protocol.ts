@@ -5167,15 +5167,33 @@ export type AgentChannelWorkZonePropose = {
   deviceId: string;
   prompt: string;
   runtime?: WorkZoneRuntime;
+  /** ADR-0154: the person asked for one more session here, so the live proposal is not the answer. */
+  another?: boolean;
 };
 
+/** Where a proposal is (contracts `WorkZoneProposalState`, ADR-0154). */
+export const WORK_ZONE_PROPOSAL_STATES = [
+  "pending",
+  "waiting_for_owner",
+  "started",
+  "failed",
+  "dismissed",
+  "expired",
+] as const;
+export type WorkZoneProposalState = (typeof WORK_ZONE_PROPOSAL_STATES)[number];
+
+/** `cardAction.resultCode` of an approved start that did not fail (contracts `WORK_ZONE_*_CODE`, ADR-0154). */
+export const WORK_ZONE_WAITING_CODE = "waiting_for_owner";
+export const WORK_ZONE_STARTED_CODE = "started";
+
 /**
- * `{approvalId, created}` (created false: the same proposal was already pending) or a 200 `{refused}`. An unknown
- * refusal code from a newer API stays a string (the plugin answers it with its generic sentence).
+ * `{approvalId, created, state}` (created false: the proposal already on screen, with where it is) or a 200
+ * `{refused}`. An unknown refusal code or state from a newer API stays a string (the plugin answers it with its
+ * generic sentence); an older API sends no state.
  */
 export const AgentChannelWorkZoneProposeResponse = z.union([
   z.object({ refused: z.string().min(1).max(64) }),
-  z.object({ approvalId: Id, created: z.boolean() }),
+  z.object({ approvalId: Id, created: z.boolean(), state: z.string().max(64).optional() }),
 ]);
 export type AgentChannelWorkZoneProposeResponse = z.infer<typeof AgentChannelWorkZoneProposeResponse>;
 

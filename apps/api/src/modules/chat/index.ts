@@ -231,6 +231,7 @@ export {
   cardOf,
   mirrorCardClosed,
   mirrorCardDecision,
+  mirrorCardSettled,
   mirrorCardUsed,
   PlatformCardUpdate,
   patchCard,

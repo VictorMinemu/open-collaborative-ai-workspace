@@ -127,7 +127,10 @@ import {
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
+  WORK_ZONE_PROPOSAL_STATES,
   WORK_ZONE_RUNTIMES,
+  WORK_ZONE_STARTED_CODE,
+  WORK_ZONE_WAITING_CODE,
 } from "./agent-channel-protocol.js";
 import { AgentChannelHttpError, createAgentChannelClient } from "./api-client.js";
 import { AUTOMATION_PROPOSE_TOOL, automationProposalOf } from "./automation-tool.js";
@@ -1493,6 +1496,9 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
   it("the refusals, runtimes, limits and tool names are the contracts'; what the contract accepts reads the same", async () => {
     const wz = (await import(contracts("work-zone-proposals.ts"))) as {
       WorkZoneProposalRefusal: { options: string[] };
+      WorkZoneProposalState: { options: string[] };
+      WORK_ZONE_WAITING_CODE: string;
+      WORK_ZONE_STARTED_CODE: string;
       WORK_ZONE_PROPOSAL_LIMITS: Record<string, number>;
       AgentChannelWorkZonePropose: Schema;
       AgentChannelWorkZoneProjectsResponse: Schema;
@@ -1503,6 +1509,20 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
       BUILTIN_TOOLS: Record<string, string>;
     };
     expect([...WORK_ZONE_PROPOSAL_REFUSALS]).toEqual([...wz.WorkZoneProposalRefusal.options]);
+    expect([...WORK_ZONE_PROPOSAL_STATES]).toEqual([...wz.WorkZoneProposalState.options]);
+    expect([WORK_ZONE_WAITING_CODE, WORK_ZONE_STARTED_CODE]).toEqual([
+      wz.WORK_ZONE_WAITING_CODE,
+      wz.WORK_ZONE_STARTED_CODE,
+    ]);
+    const another = {
+      eventId: "0199a6f0-0000-7000-8000-0000000000e1",
+      agentId: "0199a6f0-0000-7000-8000-0000000000a1",
+      projectId: "0199a6f0-0000-7000-8000-00000000b111",
+      deviceId: "0199a6f0-0000-7000-8000-00000000d111",
+      prompt: "One more",
+      another: true,
+    };
+    expect(wz.AgentChannelWorkZonePropose.safeParse(another).success).toBe(true);
     expect([...WORK_ZONE_RUNTIMES]).toEqual([...events.RuntimeId.options]);
     expect(WORK_ZONE_PROPOSAL_LIMITS.promptChars).toBe(wz.WORK_ZONE_PROPOSAL_LIMITS.promptChars);
     expect(WORK_ZONE_PROPOSAL_LIMITS.pendingPerRequester).toBe(
@@ -1525,7 +1545,8 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
     expect(wz.AgentChannelWorkZoneProjectsResponse.safeParse(projects).success).toBe(true);
     expect(AgentChannelWorkZoneProjectsResponse.parse(projects)).toEqual(projects);
     for (const answer of [
-      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true, state: "pending" },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: false, state: "waiting_for_owner" },
       { refused: "device_offline" },
     ]) {
       expect(wz.AgentChannelWorkZoneProposeResponse.safeParse(answer).success).toBe(true);

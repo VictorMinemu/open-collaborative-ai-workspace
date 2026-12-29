@@ -5,7 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-core";
 import { z } from "zod";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
-import { appliedText } from "./chat-permission.js";
+import { appliedText, OWNER_WAIT_TEXT } from "./chat-permission.js";
 import { approvalLabel, type ToolGuard } from "./tool-guard.js";
 import { inToolTurn } from "./turn-auth.js";
 import {
@@ -86,7 +86,9 @@ function render(reply: Result) {
               ? appliedText(reply.resultRoute ?? undefined)
               : reply.status === "denied"
                 ? "Declined. Nothing was done and the card is closed."
-                : "Approved. A new message brings you the exact call to run. Say in one short sentence that you are on it, and do not call the tool again now."
+                : reply.status === "waiting_for_owner"
+                  ? OWNER_WAIT_TEXT
+                  : "Approved. A new message brings you the exact call to run. Say in one short sentence that you are on it, and do not call the tool again now."
           }`,
         },
       ],

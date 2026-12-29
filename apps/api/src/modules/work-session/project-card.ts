@@ -60,7 +60,13 @@ export function composeWorkProjectCard(action: ProjectAction) {
     },
   ];
   if (action.gitHost) fields.push({ label: "Git source", value: action.gitHost });
-  if (action.firstPrompt) fields.push({ label: "First prompt", value: action.firstPrompt.slice(0, 500) });
+  if (action.firstPrompt) {
+    const cut = action.firstPrompt.length > 500;
+    fields.push({
+      label: "First prompt",
+      value: cut ? `${action.firstPrompt.slice(0, 499)}…` : action.firstPrompt,
+    });
+  }
   return { title: "Create " + action.name, fields, approve: "Create" };
 }
 

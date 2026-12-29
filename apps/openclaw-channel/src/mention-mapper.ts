@@ -40,6 +40,8 @@ import {
   type TurnTask,
   type TurnWithheld,
   type TurnWorkZone,
+  WORK_ZONE_STARTED_CODE,
+  WORK_ZONE_WAITING_CODE,
   type WorkSessionTransition,
 } from "./agent-channel-protocol.js";
 import { permissionGuidance } from "./permission-guidance.js";
@@ -1595,6 +1597,15 @@ const FAILED_REASONS: Record<string, string> = {
   not_allowed: "they may no longer start Work Zone sessions",
   prompt_not_allowed: "that prompt can't start a session",
   not_in_project: "they are not in the project that repository belongs to",
+  project_archived: "the project is archived",
+  no_account: "no account is available for that runtime on that device",
+  // ADR-0154: another person's device, which only its owner can allow.
+  host_unavailable:
+    "that device can't take sessions from other people until its owner updates or pairs it again",
+  host_consent_required: "the device's owner hasn't allowed sessions from them",
+  host_request_rejected: "the device's owner said no",
+  host_request_expired: "the device's owner didn't answer within 24 hours",
+  host_request_withdrawn: "the request to the device's owner was withdrawn",
 };
 
 function resultCodeOf(raw: string | undefined): string | undefined {
@@ -1636,6 +1647,16 @@ export function mapCardAction(event: AgentCardActionEvent, bot: CellAgent | unde
       grant.arguments.length > TOOL_APPROVAL_LIMITS.argumentsBytes
         ? `Approved by ${by}, but the approved arguments were too large to pass on. Don't call ${tool} now; ask ${requester} to ask again.`
         : `Approved by ${by}. Call ${tool} once with exactly these arguments before ${sanitizeName(grant.useBy)}: ${grant.arguments}`;
+  } else if (cardAction.outcome === "approved" && resultCode === WORK_ZONE_WAITING_CODE) {
+    // ADR-0154: not a failure and not a session yet.
+    instruction =
+      `${decider ?? "The person"} started “${sanitizeCardTitle(cardAction.title)}”, and it is now waiting for the ` +
+      "owner of that device to allow it. It starts by itself when they do, and you will hear about it here. " +
+      `Tell ${requester} that in one sentence. Don't propose it again and don't say it is running.`;
+  } else if (cardAction.outcome === "approved" && resultCode === WORK_ZONE_STARTED_CODE) {
+    instruction =
+      `The device's owner allowed “${sanitizeCardTitle(cardAction.title)}”, and the session is running now. ` +
+      `Tell ${requester} in one sentence; the card links to it. Don't propose it again.`;
   } else if (cardAction.outcome === "approved" && resultCode) {
     // 07.5-11: approved, but carrying it out failed (a Work Zone Start): say why, so the person hears it.
     const by = decider ?? "The person";

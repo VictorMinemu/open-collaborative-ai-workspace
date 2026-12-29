@@ -473,8 +473,8 @@ export async function destinationsAllowed(
 
 /**
  * Whether the only outside content of the turn, or of the whole chat, is the one Work Zone session a change is about.
- * `ocw_work_zone_read` records the session it opened on its claim; any other reader, a second session or signed-in data
- * disqualifies it.
+ * `ocw_work_zone_read` records the session it opened on its claim, and a wake names its session as the turn's origin. Any
+ * other reader, a second session, signed-in data or a mark nothing here explains disqualifies it.
  */
 export async function readOnlySession(
   tx: Tx,
@@ -483,39 +483,50 @@ export async function readOnlySession(
   within: "turn" | "chat" = "turn",
 ): Promise<boolean> {
   if (!workSessionId || turn.tainted || turn.memberData) return false;
-  const chat = and(eq(agentTurns.conversationId, turn.conversationId), eq(agentTurns.agentId, turn.agentId));
-  if (within === "chat") {
-    const [other] = await tx
-      .select({ id: agentTurns.eventId })
-      .from(agentTurns)
-      .where(and(chat, or(eq(agentTurns.tainted, true), eq(agentTurns.memberData, true))))
-      .limit(1);
-    if (other) return false;
-  }
+  const marked = await tx
+    .select({
+      eventId: agentTurns.eventId,
+      other: sql<boolean>`${agentTurns.tainted} or ${agentTurns.memberData}`,
+      woke: sql<
+        string | null
+      >`case when ${agentTurns.originKind} = 'work_session' then ${agentTurns.originRef} end`,
+    })
+    .from(agentTurns)
+    .where(
+      within === "turn"
+        ? eq(agentTurns.eventId, turn.eventId)
+        : and(
+            eq(agentTurns.conversationId, turn.conversationId),
+            eq(agentTurns.agentId, turn.agentId),
+            or(agentTurns.tainted, agentTurns.memberData, agentTurns.sessionOutputRead),
+          ),
+    );
+  if (marked.length === 0 || marked.some((t) => t.other)) return false;
+  const zone = BUILTIN_TOOLS.workZoneSessions;
   const reads = await tx
-    .selectDistinct({ tool: agentToolCalls.tool, target: agentToolCalls.target })
+    .selectDistinct({
+      eventId: agentToolCalls.eventId,
+      tool: agentToolCalls.tool,
+      target: agentToolCalls.target,
+    })
     .from(agentToolCalls)
     .where(
       and(
-        within === "turn"
-          ? eq(agentToolCalls.eventId, turn.eventId)
-          : inArray(
-              agentToolCalls.eventId,
-              tx
-                .select({ id: agentTurns.eventId })
-                .from(agentTurns)
-                .where(and(chat, eq(agentTurns.sessionOutputRead, true))),
-            ),
+        inArray(
+          agentToolCalls.eventId,
+          marked.map((t) => t.eventId),
+        ),
         eq(agentToolCalls.decision, "allowed"),
-        inArray(agentToolCalls.tool, [
-          BUILTIN_TOOLS.workZoneSessions,
-          BUILTIN_TOOLS.workSessionRead,
-          ...WORK_SESSION_FILE_TOOL_NAMES,
-        ]),
+        inArray(agentToolCalls.tool, [zone, BUILTIN_TOOLS.workSessionRead, ...WORK_SESSION_FILE_TOOL_NAMES]),
       ),
     );
-  const zone = BUILTIN_TOOLS.workZoneSessions;
-  // Listing sessions names no session and shows none of their output.
-  const opened = reads.filter((r) => r.tool !== zone || r.target !== null);
-  return opened.length === 1 && opened[0]?.tool === zone && opened[0].target === workSessionId;
+  return marked.every((t) => {
+    // Listing sessions names no session and shows none of their output.
+    const opened = reads.filter((r) => r.eventId === t.eventId && (r.tool !== zone || r.target !== null));
+    return (
+      (t.woke !== null || opened.length > 0) &&
+      (t.woke === null || t.woke === workSessionId) &&
+      opened.every((r) => r.tool === zone && r.target === workSessionId)
+    );
+  });
 }

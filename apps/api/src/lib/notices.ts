@@ -116,6 +116,8 @@ function linkColumns(link: NoticeLink | null | undefined, agentId: string | null
       return { kind: link.kind, conversationId: null, refId: link.sessionId };
     case "skill_review":
       return { kind: link.kind, conversationId: null, refId: link.reviewId };
+    case "device_requests":
+      return { kind: link.kind, conversationId: null, refId: link.deviceId };
   }
 }
 
@@ -199,6 +201,36 @@ export async function openApprovalNotice(
       userId,
       noticeId: notice.id,
     });
+}
+
+/** ADR-0154: the owner of a device hears that someone asks to start a session on it: who and where, never what. */
+export async function openHostRequestNotice(
+  tx: Tx,
+  core: Pick<Core, "notices">,
+  p: { ownerUserId: string; requestId: string; deviceId: string; person: string; device: string },
+) {
+  await core.notices?.write(tx, {
+    userId: p.ownerUserId,
+    kind: "work_session.host_request",
+    title: composeNoticeTitle("work_session.host_request", { person: p.person, target: p.device }),
+    link: { kind: "device_requests", deviceId: p.deviceId },
+    dedupeKey: `device_requests:${p.requestId}`,
+  });
+}
+
+/** Closes that notice once the request is no longer waiting (the database decides), whoever ended it. */
+export async function closeHostRequestNotice(
+  tx: Tx,
+  core: Pick<Core, "realtime"> & Partial<Pick<Core, "notices">>,
+  requestId: string,
+) {
+  if (!core.notices) return;
+  const rows = await tx.execute<{ notice_id: string; user_id: string }>(sql`
+    select * from app.resolve_host_request_notice(${requestId}::uuid)`);
+  for (const { notice_id: noticeId, user_id: userId } of rows.rows) {
+    const event: NoticeUpdatedEvent = { noticeId, state: "done" };
+    await core.realtime.appendEvent(tx, `user:${userId}`, EventTypes.noticeUpdated, event);
+  }
 }
 
 /** Close only after the source record has settled or expired, including for former deciders.

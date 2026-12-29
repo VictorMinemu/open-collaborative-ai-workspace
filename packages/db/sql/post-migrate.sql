@@ -9522,6 +9522,23 @@ $fn$;
 REVOKE ALL ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_work_admission_orgs(uuid), app.expire_work_admissions() TO ocw_app;
 
+-- ADR-0154: closes the notice of a request to the owner of a device once it is answered, withdrawn or expired, whoever
+-- ended it. Returns the notice and its owner for their live update.
+CREATE OR REPLACE FUNCTION app.resolve_host_request_notice(p_id uuid)
+RETURNS TABLE(notice_id uuid, user_id uuid)
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+  UPDATE app.notices n
+     SET state='done', done_at=now(), snoozed_until=NULL, updated_at=now()
+    FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.id=p_id
+     AND r.state<>'pending' AND n.organization_id=r.organization_id AND n.kind='work_session.host_request'
+     AND n.state<>'done' AND n.link_kind='device_requests' AND n.link_ref_id=r.device_id
+     AND n.dedupe_key='device_requests:'||r.id::text
+  RETURNING n.id, n.user_id
+$fn$;
+REVOKE ALL ON FUNCTION app.resolve_host_request_notice(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.resolve_host_request_notice(uuid) TO ocw_app;
+
 -- An owner can record or retry exactly one decision for the original revision.
 -- The caller checks current device.use in this same transaction before committing.
 -- Only server-internal routing keys cross this boundary. No private intent leaves it.
@@ -9598,7 +9615,10 @@ BEGIN
          AND (item.first_prompt_id IS NULL OR EXISTS (
            SELECT FROM app.work_prompts p WHERE p.organization_id=org AND p.work_session_id=s.id
              AND p.id=item.first_prompt_id AND p.author_user_id=actor AND p.author_agent_id IS NULL
-             AND p.proposed_by_agent_id IS NULL))
+             -- ADR-0154: a prompt a bot proposed only when this request is that bot's own proposal for this person.
+             AND (p.proposed_by_agent_id IS NULL OR EXISTS (
+               SELECT FROM app.work_zone_proposals wz WHERE wz.organization_id=org AND wz.admission_id=p_id
+                 AND wz.agent_id=p.proposed_by_agent_id AND wz.requested_for_user_id=actor))))
     ) THEN RETURN; END IF;
     next_state := 'activated';
   ELSIF p_step='claim' AND item.state='accepted' THEN

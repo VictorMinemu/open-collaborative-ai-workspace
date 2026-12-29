@@ -200,6 +200,7 @@ Recent decisions affecting current work:
 | 261228-ibe | Installed workspace hands external links to the system browser again | 2026-12-28 | (local) | [261228-ibe-installed-workspace-hands-external-links](./quick/261228-ibe-installed-workspace-hands-external-links/) |
 | 261228-mva | `pnpm verify` for several agents on one machine: shared cache, turns, kept passes, container cleanup | 2026-12-28 | (local) | [261228-mva-verify-for-many-agents](./quick/261228-mva-verify-for-many-agents/) |
 | 261228-uco | `pnpm verify` reuses integration passes by the code each test used (ADR-0142); test containers on their own port range | 2026-12-28 | (local) | [261228-uco-verify-by-used-code](./quick/261228-uco-verify-by-used-code/) |
+| 261228-mig | `pnpm verify` reuses integration passes across migrations by the tables and functions each test used (ADR-0143); chat rename deadlock fixed | 2026-12-28 | (local) | [261228-mig-verify-by-database-use](./quick/261228-mig-verify-by-database-use/) |
 | 261228-grd | Agent chat attachments: images for ChatGPT-plan bots, desktop thumbnails, files in a new agent chat | 2026-12-28 | 231fd6bda | [261228-grd-agent-chat-attachments-images-for-chatgp](./quick/261228-grd-agent-chat-attachments-images-for-chatgp/) |
 
 ### Roadmap Evolution

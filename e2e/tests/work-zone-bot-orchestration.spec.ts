@@ -31,7 +31,6 @@ import {
   startIsolatedServer,
 } from "../support/work-zone-device";
 import {
-  authorizeProjectLaunch,
   createTeamProject,
   linkRepo,
   removeTeamProject,
@@ -985,24 +984,27 @@ test("after reading an attachment the bot only proposes: the notice on the card,
       timeout: 15_000,
     });
     const decide = async () => {
-      await view.getByTestId("work-zone-start").click();
       const result = page.waitForResponse(
         (res) =>
           res.request().method() === "POST" &&
           new URL(res.url()).pathname === `/api/v1/approvals/${approvalId}/decision`,
       );
-      await page.getByTestId("approval-confirm-submit").click();
+      await view.getByTestId("work-zone-start").click();
       return result;
     };
-    // Permission to run as the bot's sponsor never authorizes Ana's own session.
-    const refused = await decide();
-    expect(refused.status()).toBe(409);
-    expect(await refused.json()).toMatchObject({ error: { code: "host_consent_required" } });
-    if (!device) throw new Error("Missing build server");
-    await authorizeProjectLaunch(admin, device, "claude-code", "default");
-    await page.reload();
-    await expect(view.getByTestId("work-zone-prompt")).toHaveText(TAINTED_PROMPT);
-    expect((await decide()).status()).toBe(200);
+    // Permission to run as the bot's sponsor never authorizes Ana's own session: the server's owner is asked (ADR-0154).
+    const asked = await decide();
+    expect(asked.status()).toBe(200);
+    expect(await asked.json()).toMatchObject({ status: "approved" });
+    await expect(view.getByTestId("approval-status")).toHaveText("Waiting for owner");
+    const { requests } = (await (await admin.get("/api/v1/work-admissions")).json()) as {
+      requests: Array<{ requestId: string; revision: number }>;
+    };
+    expect(requests).toHaveLength(1);
+    const accepted = await admin.post(`/api/v1/work-admissions/${requests[0]?.requestId}/decision`, {
+      data: { expectedRevision: requests[0]?.revision, decision: "accept" },
+    });
+    expect(accepted.ok(), await accepted.text()).toBe(true);
     await expect(view.getByTestId("approval-status")).toHaveText("Started", { timeout: 30_000 });
     await view.getByTestId("work-zone-open-session").click();
     await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });
@@ -1064,7 +1066,6 @@ test("a bot without a profile still proposes with ocw_start_work_zone, reviewed 
       "Bots never choose Full access. You can change the mode after the session starts.",
     );
     await view.getByTestId("work-zone-start").click();
-    await sam.page.getByTestId("approval-confirm-submit").click();
     await expect(view.getByTestId("approval-status")).toHaveText("Started", { timeout: 30_000 });
     await view.getByTestId("work-zone-open-session").click();
     await expect(sam.page.getByTestId("prompt-bubble").first()).toContainText(PROMPT, { timeout: 30_000 });
