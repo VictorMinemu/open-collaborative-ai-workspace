@@ -19,6 +19,7 @@ import {
   targetName,
   useAutomationRuns,
 } from "@/lib/automation-queries";
+import { dateTimeText } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -149,7 +150,7 @@ function RunRow({
   const line = runLine(run, a, me);
   const href = runOpenHref(run, a);
   const outside = run.trigger === "webhook" || run.trigger === "mail" || run.tainted;
-  const browserAt = new Date(at).toLocaleString("en-US", {
+  const browserAt = dateTimeText(new Date(at), "en-US", {
     dateStyle: "medium",
     timeStyle: "short",
   });

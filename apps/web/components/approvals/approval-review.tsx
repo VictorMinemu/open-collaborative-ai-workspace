@@ -73,6 +73,7 @@ import {
   useDecideApproval,
   useReviewUpdates,
 } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { useInbox } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
@@ -1289,7 +1290,7 @@ function ConfirmDismiss({
 
 // ---------------------------------------------------------------- action (tool call)
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 /** "10:33 AM". */
 const timeOf = (iso: string) => timeFmt.format(new Date(iso));
 

@@ -1,5 +1,6 @@
 "use client";
 import type { FollowUpTerms, FollowUpView, PulseOutcome } from "@ocw/contracts";
+import { clockFormat } from "@/lib/clock";
 import { EvidenceLinks } from "./evidence-links";
 import { stack } from "./review-sheet";
 
@@ -32,7 +33,7 @@ export const testNames: Record<FollowUpTerms["criteria"][number]["test"], string
 };
 export function localCheck(value: string | null, zone: string) {
   if (!value) return "Not scheduled";
-  return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: zone }).format(
+  return clockFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: zone }).format(
     new Date(value),
   );
 }

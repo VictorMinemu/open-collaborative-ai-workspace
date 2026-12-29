@@ -1,0 +1,87 @@
+/*
+ * ADR-0163: the chat's layout for who chose one. `data-chat-side` (column, sides) and `data-chat-bubbles` (on, off) are
+ * on <html> only then; without them every chat keeps its own layout and nothing here applies. The rows say what they are
+ * (`data-chat-row`: shared = channels, threads and direct messages; private = one person and their agent; ai, turn and
+ * persona = AI chats) and whose (`data-chat-own`). Unlayered: it wins over the utilities.
+ */
+
+/* ---- one column: everyone on the left, named ---- */
+:root[data-chat-side="column"] [data-chat-row="private"][data-chat-own] > [data-chat-body] {
+  margin-left: 0;
+  margin-right: auto;
+}
+:root[data-chat-side="column"]
+  [data-chat-row="private"][data-chat-own]
+  > [data-testid="touch-message-actions"] {
+  order: 1;
+  margin-left: 0;
+}
+:root[data-chat-side="column"] [data-chat-row="private"][data-chat-own] > div:not([data-chat-body]) {
+  justify-content: flex-start;
+}
+:root[data-chat-side="column"] [data-chat-row="turn"] {
+  align-items: flex-start;
+  padding-inline: 0;
+}
+:root[data-chat-side="column"] [data-chat-row="turn"] > div {
+  flex-direction: row;
+  justify-content: flex-start;
+}
+:root[data-chat-side="column"] [data-chat-row="turn"] [data-chat-files] > div > div {
+  align-items: flex-start;
+}
+
+/* ---- two sides: mine on the right, also in channels ---- */
+:root[data-chat-side="sides"] [data-chat-row="shared"][data-chat-own] {
+  flex-direction: row-reverse;
+}
+:root[data-chat-side="sides"]
+  [data-chat-row="shared"][data-chat-own]
+  > [data-chat-body="said"]
+  > div:has(> time),
+:root[data-chat-side="sides"]
+  [data-chat-row="shared"][data-chat-own]
+  > [data-chat-body="said"]
+  > div:has(> span + * time) {
+  justify-content: flex-end;
+}
+:root[data-chat-side="sides"] [data-chat-row="shared"] > [data-chat-body="said"] {
+  flex: 0 1 auto;
+  max-width: min(85%, 46rem);
+}
+
+/* ---- no bubbles ---- */
+:root[data-chat-bubbles="off"] [data-chat-row="private"][data-chat-own] > [data-chat-body],
+:root[data-chat-bubbles="off"] [data-chat-row="turn"] > [data-chat-body] {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+:root[data-chat-side="column"][data-chat-bubbles="off"]
+  [data-chat-row="private"][data-chat-own]
+  > [data-chat-body] {
+  max-width: 100%;
+}
+
+/* ---- bubbles, for everyone ---- */
+:root[data-chat-bubbles="on"] [data-chat-row] {
+  --ocw-bubble: var(--muted);
+}
+:root[data-chat-bubbles="on"] [data-chat-row][data-chat-own] {
+  --ocw-bubble: color-mix(in oklch, var(--primary) 10%, var(--background));
+}
+.dark[data-chat-bubbles="on"] [data-chat-row][data-chat-own] {
+  --ocw-bubble: color-mix(in oklch, var(--primary) 20%, var(--background));
+}
+:root[data-chat-bubbles="on"] [data-chat-row] > [data-chat-body="said"] {
+  width: fit-content;
+  flex: 0 1 auto;
+  max-width: min(88%, 46rem);
+  padding: 0.5rem 0.875rem;
+  border-radius: 18px;
+  background: var(--ocw-bubble);
+}
+:root[data-chat-bubbles="on"] [data-chat-row="ai"] > [data-chat-body="said"],
+:root[data-chat-bubbles="on"] [data-chat-row="persona"] > [data-chat-body="said"] {
+  max-width: 100%;
+}

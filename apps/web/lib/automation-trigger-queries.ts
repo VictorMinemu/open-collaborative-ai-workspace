@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cardNumberLabel } from "@/components/chat/board/card-tile";
 import { api, isApiError } from "./api";
 import { automationKeys, type ResultTone, runReasonSentence } from "./automation-queries";
+import { dateTimeText } from "./clock";
 import { useKeychain } from "./keychain-queries";
 import { permalinkPath } from "./permalink";
 import { relativeTime } from "./utils";
@@ -275,7 +276,7 @@ export function secretSetText(iso: string): string {
 
 /** `Previous secret also valid until Oct 9, 2:05 PM.` */
 export function graceText(iso: string): string {
-  const at = new Date(iso).toLocaleString("en-US", {
+  const at = dateTimeText(new Date(iso), "en-US", {
     month: "short",
     day: "numeric",
     hour: "numeric",

@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { copyPdfjs, PDFJS_EXPECTED_VERSION } from "../web/scripts/copy-pdfjs.mjs";
+import { textScale } from "../web/scripts/postcss-text-scale.mjs";
 
 const desktop = dirname(fileURLToPath(import.meta.url));
 const web = resolve(desktop, "../web");
@@ -171,9 +172,11 @@ const clientEntries = new Set([
   "(app)/search/page",
   "(app)/settings/account-pool/page",
   "(app)/settings/ai-chat/page",
+  "(app)/settings/appearance/page",
   "(app)/settings/approval-policies/page",
   "(app)/settings/bot-policy/page",
   "(app)/settings/bots-runtime/page",
+  "(app)/settings/company-appearance/page",
   "(app)/settings/connections/page",
   "(app)/settings/devices/page",
   "(app)/settings/dictation-language/page",
@@ -255,7 +258,7 @@ export async function buildWorkspace(outDir) {
       ],
     },
     oxc: { jsx: { runtime: "automatic" } },
-    css: { postcss: { plugins: [fromWeb("@tailwindcss/postcss")({ base: web })] } },
+    css: { postcss: { plugins: [fromWeb("@tailwindcss/postcss")({ base: web }), textScale()] } },
     plugins: [
       {
         name: "workspace-client-boundary",

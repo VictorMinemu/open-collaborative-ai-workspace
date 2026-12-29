@@ -1,6 +1,7 @@
 "use client";
-import { type GrowthRunDetail, type GrowthSuggestionState, scheduleSummary } from "@ocw/contracts";
+import type { GrowthRunDetail, GrowthSuggestionState } from "@ocw/contracts";
 import Link from "next/link";
+import { cronText } from "@/lib/clock";
 
 type Item = GrowthRunDetail["suggestions"][number];
 const outcome: Record<GrowthSuggestionState, string> = {
@@ -60,7 +61,7 @@ export function GrowthSuggestions({ items }: { items: Item[] }) {
             {item.action === "automation" && item.schedule && (
               <>
                 <p>
-                  {scheduleSummary(item.schedule.cron)} · {item.schedule.timeZone}
+                  {cronText(item.schedule.cron)} · {item.schedule.timeZone}
                   {item.schedule.endsOn ? ` · Until ${item.schedule.endsOn}` : ""}
                 </p>
                 <p className="text-muted-foreground text-xs">

@@ -26,6 +26,7 @@ import { findingLine } from "@/components/skills/findings-list";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { clockFormat } from "@/lib/clock";
 import { findingSentence } from "@/lib/skills-model";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +58,7 @@ const DAY = 24 * HOUR;
 const FILES_SHOWN = 3;
 const WARNINGS_SHOWN = 3;
 
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",

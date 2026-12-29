@@ -107,6 +107,10 @@ export async function connectCard(page: Page): Promise<Locator> {
   return card;
 }
 
+/** Who can use an account for oneself, as a chat's card says it: only you, and what the agent may read in private. */
+export const privateAudience = (language: ConnectLanguage): string =>
+  `${connectText(language, "audience_me")}. ${connectText(language, "private_reads")}`;
+
 /** The chat message id that carries `card` (its `[data-testid="message"]` row). */
 export async function cardMessageId(card: Locator): Promise<string> {
   const id = await card

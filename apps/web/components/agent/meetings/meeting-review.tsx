@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api, isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { action, lost, meetings, useMeetingRequest } from "./meeting-request";
 import { PublishDialog } from "./publish-dialog";
 
@@ -311,7 +312,7 @@ export function ReviewNotes({ initial, onClose }: Props) {
       <h2 className="font-semibold text-lg">{draft ? "Reviewed draft" : "Review minutes"}</h2>
       <p className="text-muted-foreground text-sm">
         {draft ? "Only you can open this draft. It expires" : "Unsaved notes are held on this page until"}{" "}
-        {new Date(original.expiresAt).toLocaleString()}.
+        {dateTimeText(new Date(original.expiresAt))}.
       </p>
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}

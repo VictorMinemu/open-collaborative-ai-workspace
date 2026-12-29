@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
+import { wallTimeText } from "@/lib/clock";
 import {
   canWithdraw,
   clockKindLabel,
@@ -172,8 +173,8 @@ export function MyTimeView({
               {TODAY_STATE[today.state]}
             </span>
             <span className="text-muted-foreground text-sm tabular-nums">
-              In {today.firstIn ?? "--:--"} · Breaks {formatMinutes(today.breakMinutes)} · Out{" "}
-              {today.lastOut ?? "--:--"}
+              In {wallTimeText(today.firstIn ?? "--:--")} · Breaks {formatMinutes(today.breakMinutes)} · Out{" "}
+              {wallTimeText(today.lastOut ?? "--:--")}
             </span>
           </p>
         </div>

@@ -23,6 +23,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useDecideApproval } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { instantDateLabel } from "@/lib/hr-format";
 import { hrProfileKeys, profileFieldErrors, useMyProfile, useSaveMyProfile } from "@/lib/hr-profile-queries";
 import { cn } from "@/lib/utils";
@@ -85,7 +86,7 @@ export function profileErrorText(code: HrProfileErrorCode, field: HrProfileField
 }
 
 function timeOf(iso: string, timeZone: string | undefined): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return clockFormat("en-GB", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",

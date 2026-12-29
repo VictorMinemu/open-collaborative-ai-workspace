@@ -27,6 +27,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { cardHref, cardTarget, fetchCardText, useCardText, useFileCard } from "@/lib/file-card-queries";
 import { ROOT_TITLES } from "@/lib/files-tree";
 import { skillFileSource, useSkillFile } from "@/lib/skills-queries";
@@ -41,7 +42,7 @@ const labels = {
 };
 const icons = { automation: CalendarClock, connector: Plug, "skill-card": Puzzle };
 const when = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, {
+  dateTimeText(new Date(iso), undefined, {
     weekday: "short",
     month: "short",
     day: "numeric",

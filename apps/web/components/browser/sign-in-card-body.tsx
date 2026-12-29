@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
 import { decideCard, refreshCard } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HostChip } from "./host-chip";
@@ -135,7 +136,7 @@ function useCountdown(expiresAt: string, active: boolean): number {
 }
 
 const dateFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
