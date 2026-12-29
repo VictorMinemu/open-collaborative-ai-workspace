@@ -1,22 +1,37 @@
 import { createHash } from "node:crypto";
-import { type AgentCardBrowserSignInLink, BROWSER_LIMITS } from "@ocw/contracts";
-import { agents, browserContexts, browserSigninRequests, orgMembers, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import type { AgentCardBrowserSignInLink, BrowserSignInStep } from "@ocw/contracts";
+import { browserContexts, browserSigninRequests, orgMembers, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, lte } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { PlatformCardInput, SignInCards } from "../../lib/chat-agent-bridge";
 import { conflict, forbidden, notFound } from "../../lib/errors";
-import { announceCardMessage } from "../chat";
+import { siteOf } from "../../lib/site";
 import type { SandboxdClient } from "../sandbox";
-import { auditClosed, closeContext, type LoadedContext } from "./contexts";
-import { type KeptState, keepForSite, sealSession, sessionExpiredFor, siteKeyOf } from "./sessions";
+import { auditClosed, contextById, validHost } from "./contexts";
+import { deliverPrivateClose } from "./private-close";
+import { exportScopeOf, type KeptState, keepForScope } from "./sessions";
 import { syncCard } from "./signin-card";
+import {
+  completeSignIn,
+  ensurePending,
+  holdInSandboxd,
+  hostOfOrigin,
+  live,
+  liveRequestOf,
+  readStep,
+  releaseSignInHold,
+  type SignInDeps,
+  type SignInRequest,
+} from "./signin-complete";
 import { announce } from "./takeover";
 
 /**
  * The platform-owned sign-in card (07.8-21; D-07, D-08, D-11 F-10, D-12 U-3 U-6, R1, R9, BRW-03). A bot that reaches a
  * page needing an account asks (`ocw_browser_signin`, reason only); the API composes the card from the context (the
- * page's host, never the bot's text), holds the page 15 minutes and waits for the turn's member. They take control in
- * the live view, sign in by typing in the page themselves and hand back. Then (`onHandBack`, called by the live view
+ * page's host, never the bot's text), holds the page 15 minutes and waits for the turn's member. The card itself asks
+ * for what the page asks, step by step (ADR-0152, `signin-steps.ts`). What is here is the card's life and the other way,
+ * kept for captchas and pages the card cannot read: the member takes control in the live view, signs in by typing in
+ * the page themselves and hands back. Then (`onHandBack`, called by the live view
  * while their takeover lease is still held, so the page stays private to them throughout):
  *
  *   1. sandboxd exports the context's storage state (outside any transaction; P-09's filter in the agent);
@@ -35,10 +50,9 @@ import { announce } from "./takeover";
  * Nothing typed, no cookie and no username ever reaches a column but the sealed secret, a log line, the audit or a turn.
  */
 
-export const SIGNIN_HOLD_MS = BROWSER_LIMITS.holdMinutes * 60_000;
-const OP_TIMEOUT_MS = 15_000;
+export { announceSignIn, SIGNIN_HOLD_MS } from "./signin-complete";
 
-type Request = typeof browserSigninRequests.$inferSelect;
+const OP_TIMEOUT_MS = 15_000;
 
 /** The card the server composes (UI-SPEC Surface 2): the page's host, the bot's reason as plain text, no action. */
 export function signInCard(p: {
@@ -59,172 +73,6 @@ export function signInCard(p: {
     actions: [],
     summary: `${p.botName} needs someone to sign in to ${p.host} to continue.`.slice(0, 2000),
   };
-}
-
-/** A waiting request is live until its expiry; after it, it reads `expired` even before the sweep writes it. */
-const live = (r: Pick<Request, "status" | "expiresAt">, nowMs = Date.now()) =>
-  (r.status === "waiting" || r.status === "signing_in") && Date.parse(String(r.expiresAt)) > nowMs;
-
-/** The page is held for the sign-in (R9): `paused` for `signin` until `untilMs`. */
-async function holdForSignIn(tx: Tx, contextId: string, untilMs: number): Promise<void> {
-  await tx
-    .update(browserContexts)
-    .set({ state: "paused", pausedFor: "signin", heldUntil: new Date(untilMs).toISOString() })
-    .where(and(eq(browserContexts.id, contextId), isNull(browserContexts.closedAt)));
-}
-
-/** The sign-in hold ends (signed in, skipped, expired): the page is live again. Approval holds are not touched. */
-async function releaseSignInHold(tx: Tx, contextId: string): Promise<void> {
-  await tx
-    .update(browserContexts)
-    .set({ state: "live", pausedFor: null, heldUntil: null })
-    .where(
-      and(
-        eq(browserContexts.id, contextId),
-        isNull(browserContexts.closedAt),
-        eq(browserContexts.pausedFor, "signin"),
-        isNull(browserContexts.privateGeneration),
-      ),
-    );
-}
-
-/** sandboxd releases (or keeps) the page's hold; best effort: the API's row is the record. */
-async function holdInSandboxd(
-  core: Pick<Core, "log">,
-  client: SandboxdClient | null,
-  p: { orgId: string; agentId: string; contextId: string; hold: boolean },
-): Promise<void> {
-  if (!client) return;
-  await client
-    .call(
-      "contextHold",
-      {
-        target: { orgId: p.orgId, agentId: p.agentId },
-        contextId: p.contextId,
-        hold: p.hold,
-        reason: p.hold ? "signin" : null,
-      },
-      { timeoutMs: OP_TIMEOUT_MS },
-    )
-    .catch((err: unknown) =>
-      core.log.warn(
-        { contextId: p.contextId, error: (err as Error | undefined)?.name ?? "Error" },
-        "sandboxd did not confirm the sign-in hold",
-      ),
-    );
-}
-
-export interface SignInTurn {
-  eventId: string;
-  agentId: string;
-  userId: string;
-  conversationId: string;
-  messageId: string;
-}
-
-/**
- * The bot's request (`/browser/signin`, after the decision), in a transaction AS the turn's member: one request and one
- * card per (turn, page) (the same call again answers the same card), the page held 15 minutes, audited
- * `browser.signin_requested` with ids and the host. Another turn's sign-in still waiting on the page is
- * `signin_pending`. The caller tells sandboxd to hold the page and has decided the audience rule already.
- */
-export async function requestSignIn(
-  tx: Tx,
-  core: Core,
-  p: { turn: SignInTurn; context: LoadedContext; reason: string },
-): Promise<
-  { posted: true; host: string; requestId: string; created: boolean } | { refused: "signin_pending" }
-> {
-  const { turn, context } = p;
-  const host = siteKeyOf(context.host);
-  if (!host) throw new Error("context host is not a site");
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`ocw.browser.signin:${context.id}`}, 0))`,
-  );
-  const rows = await tx
-    .select()
-    .from(browserSigninRequests)
-    .where(eq(browserSigninRequests.contextId, context.id));
-  const same = rows.find((r) => r.eventId === turn.eventId);
-  if (same) return { posted: true, host: same.host, requestId: same.id, created: false };
-  if (rows.some((r) => live(r))) return { refused: "signin_pending" };
-  const [bot] = await tx
-    .select({ name: agents.name })
-    .from(agents)
-    .where(eq(agents.id, turn.agentId))
-    .limit(1);
-  const botName = bot?.name ?? "The bot";
-  const again = await sessionExpiredFor(tx, { userId: turn.userId, agentId: turn.agentId, host });
-  const reason = p.reason.trim().slice(0, BROWSER_LIMITS.reasonMaxChars);
-  const expiresAt = new Date(Date.now() + SIGNIN_HOLD_MS);
-  const [request] = await tx
-    .insert(browserSigninRequests)
-    .values({
-      organizationId: tenantOf(tx).organizationId,
-      agentId: turn.agentId,
-      contextId: context.id,
-      requesterUserId: turn.userId,
-      conversationId: turn.conversationId,
-      eventId: turn.eventId,
-      host,
-      reason,
-      status: "waiting",
-      expiresAt: expiresAt.toISOString(),
-    })
-    .returning();
-  if (!request) throw new Error("sign-in request insert returned no row");
-  // The card, as the bot, in the turn's conversation and thread, through chat's agent path (membership and the
-  // confused-deputy check for the member); platform-owned, so no agent can rewrite it into a phishing link.
-  const posted = await core.chatAgent.postAgentMessageIn(tx, {
-    agentId: turn.agentId,
-    conversationId: turn.conversationId,
-    threadRootId: turn.messageId,
-    body: signInCard({ host, botName, reason, again }).summary,
-    idempotencyKey: `signin:${turn.eventId}:${context.id}`,
-    inReplyToMessageId: turn.messageId,
-    onBehalfOfUserId: turn.userId,
-    card: signInCard({ host, botName, reason, again }),
-    cardPlatformOwned: true,
-  });
-  await tx
-    .update(browserSigninRequests)
-    .set({ cardMessageId: posted.messageId })
-    .where(eq(browserSigninRequests.id, request.id));
-  await holdForSignIn(tx, context.id, expiresAt.getTime());
-  // The card was announced before its link existed: once more, now with the sign-in link (07.2-13 precedent).
-  await announceCardMessage(tx, core, posted.messageId);
-  await core.audit.record(tx, {
-    action: "browser.signin_requested",
-    actorKind: "agent",
-    actorId: turn.agentId,
-    agentId: turn.agentId,
-    userId: turn.userId,
-    resourceType: "browser_context",
-    resourceId: context.id,
-    metadata: {
-      requestId: request.id,
-      contextId: context.id,
-      eventId: turn.eventId,
-      host,
-      messageId: posted.messageId,
-    },
-  });
-  return { posted: true, host, requestId: request.id, created: true };
-}
-
-/** The live sign-in the member may complete on this page, or null. */
-async function liveRequestOf(tx: Tx, contextId: string, userId: string): Promise<Request | null> {
-  const rows = await tx
-    .select()
-    .from(browserSigninRequests)
-    .where(
-      and(
-        eq(browserSigninRequests.contextId, contextId),
-        eq(browserSigninRequests.requesterUserId, userId),
-        inArray(browserSigninRequests.status, ["waiting", "signing_in"]),
-      ),
-    );
-  return rows.find((r) => live(r)) ?? null;
 }
 
 /** The member took control of a page with their waiting sign-in: the card reads "Signing in…". */
@@ -318,25 +166,17 @@ export async function captureSignInBaseline(
     },
   );
   if (!found) return;
-  try {
-    const raw = (
-      await client.call(
-        "contextExportState",
-        { target: { orgId: p.organizationId, agentId: found.agentId }, contextId: p.contextId },
-        { timeoutMs: OP_TIMEOUT_MS },
-      )
-    ).storageState;
-    if (baselines.size >= BASELINE_MAX) {
-      const oldest = baselines.keys().next().value;
-      if (oldest !== undefined) baselines.delete(oldest);
-    }
-    baselines.set(key, stateFingerprint(keepForSite(raw, found.host)));
-  } catch (err) {
-    core.log.warn(
-      { contextId: p.contextId, error: (err as Error | undefined)?.name },
-      "sign-in baseline export failed",
-    );
+  const kept = await exportSite(
+    deps,
+    { orgId: p.organizationId, agentId: found.agentId, contextId: p.contextId },
+    found.host,
+  );
+  if (!kept) return;
+  if (baselines.size >= BASELINE_MAX) {
+    const oldest = baselines.keys().next().value;
+    if (oldest !== undefined) baselines.delete(oldest);
   }
+  baselines.set(key, stateFingerprint(kept));
 }
 
 /**
@@ -352,176 +192,117 @@ export async function captureSignInBaseline(
  * leaves the caller to end the lease itself.
  */
 export async function onHandBack(
-  deps: { core: Core; client: SandboxdClient | null },
+  deps: SignInDeps,
   p: { organizationId: string; contextId: string; userId: string },
   endLease: (tx: Tx) => Promise<unknown> = async () => {},
 ): Promise<HandBack> {
   const { core, client } = deps;
   const tenant = { organizationId: p.organizationId, userId: p.userId };
-  const found = await core.db.withTenant(tenant, async (tx) => {
+  const request = await core.db.withTenant(tenant, async (tx) => {
     const r = await liveRequestOf(tx, p.contextId, p.userId);
-    const [ctx] = r
-      ? await tx
-          .select({
-            id: browserContexts.id,
-            agentId: browserContexts.agentId,
-            closedAt: browserContexts.closedAt,
-          })
-          .from(browserContexts)
-          .where(eq(browserContexts.id, p.contextId))
-          .limit(1)
-      : [];
-    if (!r || !ctx || ctx.closedAt !== null) {
-      // No sign-in of this member waits on the page (a plain takeover): the lease simply ends here.
-      await endLease(tx);
-      return null;
-    }
-    return { request: r, agentId: ctx.agentId };
+    const page = r ? await contextById(tx, p.contextId) : null;
+    if (r && page?.closedAt === null) return r;
+    // No sign-in of this member waits on the page (a plain takeover): the lease simply ends here.
+    await endLease(tx);
+    return null;
   });
-  if (!found) return "none";
-  const { request } = found;
-  const target = { orgId: p.organizationId, agentId: found.agentId };
-  let raw: string | null = null;
-  if (client) {
-    try {
-      raw = (
-        await client.call(
-          "contextExportState",
-          { target, contextId: p.contextId },
-          { timeoutMs: OP_TIMEOUT_MS },
-        )
-      ).storageState;
-    } catch (err) {
-      // The error's name only: never the state.
-      core.log.warn(
-        { contextId: p.contextId, error: (err as Error | undefined)?.name },
-        "sign-in export failed",
-      );
-    }
-  }
-  const kept = raw === null ? null : keepForSite(raw, request.host);
-  raw = null;
+  if (!request) return "none";
+  const at = { orgId: p.organizationId, agentId: request.agentId, contextId: p.contextId };
   const key = baselineKey(p.contextId, p.userId);
   const baseline = baselines.get(key);
   baselines.delete(key);
-  // 07.8-28 (#284): the site's state is what it was when the member took control: they did not sign in.
-  const unchanged = baseline !== undefined && baseline === stateFingerprint(kept);
-  // Handed back without signing in (nothing of the site kept, or nothing changed): nothing is sealed and the card
-  // waits again.
-  if (!client || !kept || kept.items === 0 || unchanged) {
-    await core.db.withTenant(tenant, async (tx) => {
-      await endLease(tx);
-      await backToWaiting(tx, core, p);
-    });
-    return "failed";
-  }
-  // D-13 before the seal is visible: the signed-in page may not leave its site. A page that cannot be locked is ended
-  // (fail closed); the session is still sealed, and the bot's next open loads it into a locked page.
-  let locked = true;
-  try {
-    await client.call(
-      "contextLock",
-      { target, contextId: p.contextId, memberId: p.userId, siteLock: request.host },
-      { timeoutMs: OP_TIMEOUT_MS },
-    );
-  } catch (err) {
-    locked = false;
-    // 07.8-28 (#284): never silent. The page is ended at once (it holds the member's cookies without a lock), the
-    // close and the decision are audited with `lockFailed`, and the bot's next open loads the session into a new page
-    // locked from its start.
-    core.log.error(
-      { contextId: p.contextId, error: (err as Error | undefined)?.name },
-      "sign-in lock failed",
-    );
-  }
-  const sealed = await core.db.withTenant(tenant, async (tx) => {
-    // The lease ends in the seal's own transaction (see above): `browser.takeover_ended`, then the seal's rows.
-    await endLease(tx);
-    const r = await liveRequestOf(tx, p.contextId, p.userId);
-    if (!r || r.id !== request.id) return false;
-    const session = await sealSession(tx, core, {
-      userId: p.userId,
-      agentId: r.agentId,
-      siteKey: r.host,
-      kept,
-      contextId: p.contextId,
-    });
-    const now = new Date().toISOString();
-    await tx
-      .update(browserSigninRequests)
-      .set({
-        status: "signed_in",
-        sessionId: session.sessionId,
-        sessionExpiresAt: session.expiresAt,
-        decidedAt: now,
-      })
-      .where(eq(browserSigninRequests.id, r.id));
-    if (locked) {
-      await tx
-        .update(browserContexts)
-        .set({ sessionId: session.sessionId })
-        .where(and(eq(browserContexts.id, p.contextId), isNull(browserContexts.closedAt)));
-      await releaseSignInHold(tx, p.contextId);
-    } else {
-      const row = await closeContext(tx, p.contextId, "crashed");
-      if (row) await auditClosed(tx, core, row, "crashed", { lockFailed: true });
+  const step = await readStep(client, at).catch(() => null);
+  // ADR-0152: the page still asks for something (they typed their password and it wants a code): the card goes on from
+  // there. "Unknown" is a page the reader cannot tell, so the state below decides, as it did before the reader existed.
+  const asks = !!step && step.kind !== "none" && step.kind !== "unknown";
+  if (!asks) {
+    const kept = await exportSite(deps, at, request.host);
+    // 07.8-28 (#284): the site's state is what it was when the member took control: they did not sign in. Unless the
+    // card had already typed for them and all that was missing was a CAPTCHA the page has let go of.
+    const unchanged = baseline !== undefined && baseline === stateFingerprint(kept);
+    const through = request.filledAt !== null && step?.kind === "none" && !step.error;
+    if (kept && (through || (kept.items > 0 && !unchanged))) {
+      const landingHost = validHost(step ? hostOfOrigin(step.origin) : null) ?? request.host;
+      const done = await completeSignIn(deps, tenant, request, {
+        landingHost,
+        usedHosts: [request.host],
+        needsState: true,
+        endLease,
+      });
+      if (done === "sealed") return "sealed";
+      if (done === "gone") return "none";
     }
-    await announceSignIn(tx, core, r, session, locked);
-    return true;
-  });
-  if (!locked) {
-    // Closed in sandboxd only once its row ended as `crashed` (lockFailed): sandboxd's own `closed` event then finds
-    // the row closed and changes nothing. The page is still held for the sign-in until then, so the bot cannot use it.
-    await client
-      .call("contextClose", { target, contextId: p.contextId }, { timeoutMs: OP_TIMEOUT_MS })
-      .catch(() => {});
   }
-  if (!sealed) return "none";
-  await holdInSandboxd(core, client, { ...target, contextId: p.contextId, hold: false });
+  // Handed back without being in: nothing is sealed and the card waits again.
+  await core.db.withTenant(tenant, async (tx) => {
+    const typed = (await contextById(tx, p.contextId))?.leaseInput === true;
+    await endLease(tx);
+    if (step && asks) await showStep(tx, core, request.id, step, typed);
+    await backToWaiting(tx, core, p);
+  });
   await announce(core.bus, p.organizationId, p.contextId);
-  return "sealed";
+  return "failed";
 }
 
-/** Both ordinary takeover and an explicit private return emit one terminal card action. */
-export async function announceSignIn(
-  tx: Tx,
-  core: Core,
-  r: typeof browserSigninRequests.$inferSelect,
-  session: { sessionId: string },
-  locked: boolean,
-) {
-  const p = { userId: r.requesterUserId, contextId: r.contextId };
-  await syncCard(tx, core, r, "signed_in");
-  await core.audit.record(tx, {
-    action: "browser.signin_decided",
-    actorKind: "user",
-    actorId: p.userId,
-    agentId: r.agentId,
-    userId: p.userId,
-    resourceType: "browser_context",
-    resourceId: p.contextId,
-    metadata: {
-      requestId: r.id,
-      contextId: p.contextId,
-      host: r.host,
-      outcome: "signed_in",
-      sessionId: session.sessionId,
-      ...(locked ? {} : { lockFailed: true }),
-    },
-  });
-  if (r.cardMessageId) {
-    await core.chatAgent.emitCardAction(
-      tx,
+/** The page's state for `host`'s site, or null when it cannot be read. */
+async function exportSite(
+  deps: SignInDeps,
+  at: { orgId: string; agentId: string; contextId: string },
+  host: string,
+): Promise<KeptState | null> {
+  const scope = { site: siteOf(host), linkedHosts: [] };
+  try {
+    const out = await deps.client?.call(
+      "contextExportState",
       {
-        messageId: r.cardMessageId,
-        outcome: "approved",
-        actorUserId: p.userId,
-        turnUserId: p.userId,
-        signIn: { status: "signed_in", host: r.host },
+        target: { orgId: at.orgId, agentId: at.agentId },
+        contextId: at.contextId,
+        scope: exportScopeOf(scope),
       },
-      tenantOf(tx).afterCommit,
+      { timeoutMs: OP_TIMEOUT_MS },
     );
+    return out ? keepForScope(out.storageState, scope) : null;
+  } catch (err) {
+    // The error's name only: never the state.
+    deps.core.log.warn(
+      { contextId: at.contextId, error: (err as Error | undefined)?.name },
+      "sign-in export failed",
+    );
+    return null;
   }
+}
+
+/**
+ * The member handed the page back at another step of the sign-in: the card shows it. If they typed on the page it stays
+ * theirs alone, exactly as when the card types for them.
+ */
+async function showStep(tx: Tx, core: Core, requestId: string, step: BrowserSignInStep, typed: boolean) {
+  let [r] = await tx
+    .select()
+    .from(browserSigninRequests)
+    .where(eq(browserSigninRequests.id, requestId))
+    .for("update");
+  if (!r || !live(r)) return;
+  if (typed) r = await ensurePending(tx, core, r);
+  if (JSON.stringify(r.step) === JSON.stringify(step)) return;
+  const [updated] = await tx
+    .update(browserSigninRequests)
+    .set({ step, stepNo: r.stepNo + 1, origin: step.secure ? step.origin : null, claimedAt: null })
+    .where(eq(browserSigninRequests.id, r.id))
+    .returning();
+  if (updated && updated.status !== "signing_in") await syncCard(tx, core, updated, updated.status);
+}
+
+/**
+ * ADR-0152: a sign-in that ended without success closed the page something was typed in (`end_signin_request`, in this
+ * transaction). Its close is audited here and sandboxd closes the page itself.
+ */
+async function endTypedPage(tx: Tx, core: Core, client: SandboxdClient | null, r: SignInRequest) {
+  if (!r.filledAt) return;
+  const page = await contextById(tx, r.contextId);
+  if (!page?.privateClosePending) return;
+  await auditClosed(tx, core, page, "access_lost", { signInEnded: true });
+  await deliverPrivateClose(tx, core, client, page);
 }
 
 /** "Not now" (UI-SPEC Surface 2): the requester only, while the card waits; the bot hears it in a card-action turn. */
@@ -547,6 +328,7 @@ export async function skip(
     .set({ status: "skipped", decidedAt: new Date().toISOString() })
     .where(eq(browserSigninRequests.id, r.id));
   await releaseSignInHold(tx, r.contextId);
+  await endTypedPage(tx, core, deps.client, r);
   await syncCard(tx, core, r, "skipped");
   await core.audit.record(tx, {
     action: "browser.signin_decided",
@@ -588,7 +370,8 @@ export async function skip(
  */
 export async function expireSignIns(
   tx: Tx,
-  core: Pick<Core, "realtime" | "audit">,
+  core: Core,
+  client: SandboxdClient | null,
   nowMs = Date.now(),
 ): Promise<Array<{ agentId: string; contextId: string }>> {
   const rows = await tx
@@ -603,6 +386,7 @@ export async function expireSignIns(
     .returning();
   for (const r of rows) {
     await releaseSignInHold(tx, r.contextId);
+    await endTypedPage(tx, core, client, r);
     await syncCard(tx, core, r, "expired");
     await core.audit.record(tx, {
       action: "browser.signin_decided",
@@ -654,6 +438,10 @@ export async function signInLinksOf(
       sessionExpiresAt: r.status === "signed_in" ? iso(r.sessionExpiresAt) : null,
       stopReason: r.status === "stopped" ? (r.stopReason ?? null) : null,
       ...(requesterName ? { requesterName: requesterName.slice(0, 200) } : {}),
+      step:
+        !expired && (r.status === "waiting" || r.status === "signing_in") && r.step
+          ? { no: r.stepNo, kind: r.step.kind }
+          : null,
       // A request past its expiry the sweep has not written yet was decided by the clock at its expiry.
       decidedAt: expired ? iso(r.expiresAt) : iso(r.decidedAt ?? null),
     });

@@ -37,6 +37,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
+import { inSite } from "../../lib/site";
 import { audienceOf } from "../ai-chat";
 import { createObjectStorage } from "../artifact";
 import {
@@ -49,6 +50,7 @@ import {
 import {
   auditClosed,
   type BrowserContextRecord,
+  beginSignIn,
   closeContext,
   closeOrganizationContexts,
   contextFor,
@@ -58,10 +60,10 @@ import {
   type LoadedSession,
   loadedSessionActive,
   loadSessionFor,
+  lockOf,
   openContextOf,
   type RoutedDownload,
   releaseHold,
-  requestSignIn,
   resealSession,
   routeDownload,
   sessionLoadedFor,
@@ -594,14 +596,16 @@ async function decide<X>(
     const prepared = await prepare(tx, live);
     // Closing a signed-in page reads nothing of it (07.8-28): no member data, and the conversation is not made sticky.
     const turn =
-      prepared.context?.sessionId && tool !== CLOSE
+      prepared.context?.sessionId && !prepared.context.signInPending && tool !== CLOSE
         ? await markMemberData(tx, live, prepared.context.sessionSite)
         : live;
     // The page closed after the precheck (a crash, the bot's own close in a parallel call): refused before the claim,
     // so the budget is not used for a call that cannot run.
+    // Signing in is what an ended session needs, so that call may still run on its page (ADR-0152).
     const invalidSession =
       prepared.context?.sessionId &&
       tool !== CLOSE &&
+      tool !== SIGNIN &&
       !(await loadedSessionActive(tx, core, prepared.context.sessionId));
     const decision: SandboxDecision =
       invalidSession || (!prepared.context && !opts.create && b.available)
@@ -635,7 +639,9 @@ async function decide<X>(
         turn,
         host: opts.create.host,
         secure: opts.create.secure,
-        session: loaded ? { id: loaded.sessionId, siteKey: loaded.siteKey } : null,
+        session: loaded
+          ? { id: loaded.sessionId, siteKey: loaded.siteKey, linkedHosts: loaded.linkedHosts }
+          : null,
       });
       if (!made) throw browserRefusal("no_trigger");
       context = made.context;
@@ -883,6 +889,10 @@ async function conclude<X, Raw, R>(
   return result.value;
 }
 
+/** ADR-0152: from the first value the platform wrote until the sign-in ends, only signing in and closing reach a page. */
+const signInRuns = (context: LoadedContext | null, tool: BrowserToolName) =>
+  context?.signInPending === true && tool !== SIGNIN && tool !== CLOSE;
+
 /** A context of this call, required: the open one of the turn's (bot, conversation, member). */
 async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Promise<LoadedContext | null> {
   if (!b.available) return b.context;
@@ -890,6 +900,8 @@ async function requireContext(core: Core, b: Begun, tool: BrowserToolName): Prom
   if (b.context && takeoverActive(b.context)) {
     await refuseEarly(core, b, tool, "paused", { host: b.context.host });
   }
+  if (signInRuns(b.context, tool))
+    await refuseEarly(core, b, tool, "signin_pending", { host: b.context?.host ?? null });
   return b.context;
 }
 
@@ -904,7 +916,7 @@ const freshContext = (tx: Tx, turn: AgentTurnRow) => openContextOf(tx, tripleOf(
 /**
  * Opens the context in sandboxd, site-locked to the member's session's host while one is loaded (D-13), with the
  * session's storage state when this call loaded it (07.8-21; the plaintext lives only in this request). A page opened
- * without a session by a turn that has member data (sticky, WINDOWS #292) is locked to the host it opens (`lockTo`),
+ * without a session by a turn that has member data (sticky, WINDOWS #292) is locked to `lockTo`,
  * so a link or redirect to another host stops at the lock and asks the requester like a signed-in page does.
  */
 async function openInSandboxd(
@@ -918,16 +930,16 @@ async function openInSandboxd(
 ): Promise<void> {
   const locked =
     !!context.sessionId && !!context.sessionSite && SiteHost.safeParse(context.sessionSite).success;
-  const siteLock = locked
-    ? (context.sessionSite as string)
+  const lock = locked
+    ? { site: context.sessionSite as string, linkedHosts: context.linkedHosts }
     : lockTo && SiteHost.safeParse(lockTo).success
-      ? lockTo
+      ? { site: lockTo, linkedHosts: [] }
       : null;
   const input = {
     target,
     contextId: context.id,
     viewport: VIEWPORT,
-    ...(siteLock ? { memberId: context.requestedForUserId, siteLock } : {}),
+    ...(lock ? { memberId: context.requestedForUserId, ...lockOf(lock) } : {}),
     ...(locked && loaded && loaded.sessionId === context.sessionId ? { storageState: loaded.state } : {}),
   };
   try {
@@ -1003,6 +1015,7 @@ async function resealAfter(
 ): Promise<void> {
   if (!client || !context.sessionId) return;
   const sessionId = context.sessionId;
+  const startedAt = Date.now();
   try {
     const { storageState } = await client.call(
       "contextExportState",
@@ -1010,7 +1023,7 @@ async function resealAfter(
       { timeoutMs: OP_TIMEOUT_MS },
     );
     await core.db.withTenant(b.tenant, (tx) =>
-      resealSession(tx, core, { userId: b.tenant.userId, sessionId, state: storageState }),
+      resealSession(tx, core, { userId: b.tenant.userId, sessionId, state: storageState, startedAt }),
     );
   } catch (err) {
     core.log.warn(
@@ -1056,6 +1069,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       if (b.available && b.context && takeoverActive(b.context)) {
         await refuseEarly(core, b, OPEN, "paused", { host: to.host });
       }
+      if (b.available && signInRuns(b.context, OPEN))
+        await refuseEarly(core, b, OPEN, "signin_pending", { host: to.host });
       const d = await decide(
         core,
         deps,
@@ -1093,7 +1108,12 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
             },
             context,
             host: to.host,
-            extra: { crossSite: crossSite || blockedGrant !== null, base },
+            extra: {
+              crossSite: crossSite || blockedGrant !== null,
+              base,
+              // Never wider than the site whose data this conversation holds.
+              lockTo: sticky?.sites.find((site) => inSite(site, to.host)) ?? to.host,
+            },
           };
         },
         {
@@ -1113,6 +1133,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       );
       const target = targetOf(b, d.turn.agentId);
       const allowCrossSite = d.prepared.extra.crossSite && d.decision.claim.approvalId !== null;
+      // The one host the requester said yes to: where a redirect stopped, or the address itself.
+      const { navigateTo } = d.prepared.args;
+      const approvedHost = typeof navigateTo === "string" ? navigateTo : to.host;
       const run = await runInSandboxd(
         core,
         deps.client,
@@ -1126,7 +1149,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
                 target,
                 contextId: d.context.id,
                 url: body.url,
-                ...(allowCrossSite ? { allowCrossSite: true } : {}),
+                ...(allowCrossSite ? { allowCrossSite: true, crossSiteHost: approvedHost } : {}),
               },
               { timeoutMs: OP_TIMEOUT_MS },
             );
@@ -1135,8 +1158,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
               .call("contextClose", { target, contextId: d.replaced.id }, { timeoutMs: OP_TIMEOUT_MS })
               .catch(() => {});
           }
-          // Member data without a session on the page (WINDOWS #292): lock it to the host it opens.
-          const lockTo = d.turn.memberData ? to.host : null;
+          // Member data without a session on the page (WINDOWS #292): lock it to that data's site, else to this host.
+          const lockTo = d.turn.memberData ? d.prepared.extra.lockTo : null;
           if (d.created) {
             await openInSandboxd(client, target, d.context, ensure, box, d.loaded, lockTo);
             return navigate();
@@ -1367,7 +1390,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           ...(body.key !== undefined ? { key: body.key } : {}),
           ...(body.option !== undefined ? { option: body.option } : {}),
           ...(body.direction !== undefined ? { direction: body.direction } : {}),
-          ...(allowCrossSite ? { allowCrossSite: true } : {}),
+          ...(allowCrossSite && typeof d.prepared.args.navigateTo === "string"
+            ? { allowCrossSite: true, crossSiteHost: d.prepared.args.navigateTo }
+            : {}),
         },
         { timeoutMs: OP_TIMEOUT_MS },
       );
@@ -1612,37 +1637,36 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         };
       });
       const target = targetOf(b, d.turn.agentId);
-      // R9: sandboxd keeps the page open while the card waits (best effort; the API's hold is the record).
+      // ADR-0152: the platform reads what the page asks, uses the member's saved sign-in for it, or posts the card.
       const run = await runInSandboxd(core, deps.client, target, false, async (client) => {
-        await client
-          .call(
-            "contextHold",
-            { target, contextId: d.context.id, hold: true, reason: "signin" },
-            { timeoutMs: OP_TIMEOUT_MS },
-          )
-          .catch((err: unknown) =>
-            core.log.warn(
-              { contextId: d.context.id, error: (err as Error | undefined)?.name ?? "Error" },
-              "sandboxd did not confirm the sign-in hold",
-            ),
-          );
-        return true;
+        const begun = await beginSignIn(
+          { core, client, watchClient: rootDeps.client },
+          {
+            organizationId: b.cell.organizationId,
+            turn: d.turn,
+            context: d.context,
+            reason: body.reason,
+            manual: body.manual === true,
+          },
+        );
+        if ("refused" in begun) throw new LocalRefusal(begun.refused);
+        return begun;
       });
       return conclude(core, b, d, SIGNIN, run, {
         client: deps.client,
         auditAction: null,
-        finish: async (tx) => {
-          const asked = await requestSignIn(tx, core, {
-            turn: d.turn,
-            context: d.context,
-            reason: body.reason,
-          });
-          if ("refused" in asked) throw new LocalRefusal(asked.refused);
+        finish: async (tx, begun) => {
+          const { status, host } = begun;
+          // The page has the member's account in it from now on.
+          if (status === "signed_in") {
+            const context = await freshContext(tx, d.turn);
+            await markMemberData(tx, d.turn, context?.sessionSite ?? null);
+          }
           return {
-            response: { posted: true as const, host: asked.host },
-            audit: { host: asked.host, requestId: asked.requestId },
-            stepInput: { host: asked.host },
-            host: asked.host,
+            response: { posted: status === "posted", status, host },
+            audit: { host, outcome: status, ...(begun.requestId ? { requestId: begun.requestId } : {}) },
+            stepInput: { host },
+            host,
           };
         },
       });

@@ -26,6 +26,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sha256Hex } from "../../lib/crypto";
 import { badRequest, HttpError } from "../../lib/errors";
+import { inSite } from "../../lib/site";
 import { watchedForTurn } from "../../lib/watched-target";
 import { type ApprovalRow, activeApprovalTask, approvalParent, approvalSourceTurn } from "../approval";
 import { accountAudience, apiToolFingerprint } from "../connectors";
@@ -145,6 +146,7 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
     if (!a.requesterDecides || a.sourceKind !== "builtin") throw invalid();
     const id = Id.safeParse(a.args.contextId);
     if (!id.success) throw invalid();
+    const site = String(a.args.sessionSite ?? "");
     const [page] = await tx
       .select()
       .from(browserContexts)
@@ -162,7 +164,6 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
       !page?.sessionId ||
       page.privateGeneration ||
       page.host !== a.args.host ||
-      page.host !== a.args.sessionSite ||
       page.secure !== a.args.secure
     )
       throw invalid();
@@ -178,12 +179,13 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
             eq(browserSessions.id, page.sessionId),
             eq(browserSessions.userId, source.userId),
             eq(browserSessions.agentId, source.agentId),
-            eq(browserSessions.siteKey, page.host),
+            eq(browserSessions.siteKey, site),
+            eq(browserSessions.pending, false),
             sql`${browserSessions.expiresAt}>clock_timestamp()`,
           ),
         )
         .for("share");
-      if (!session) throw invalid();
+      if (!session || !(inSite(site, page.host) || session.linkedHosts.includes(page.host))) throw invalid();
       browserState = hash([
         session.id,
         session.profileId,

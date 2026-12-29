@@ -17,10 +17,12 @@ import { createConversationAccess } from "../chat";
 import { createPermissionService } from "../organization";
 import type { SandboxdClient, SandboxEventsConsumer } from "../sandbox";
 import { onBrowserEvent } from "./contexts";
+import { type BrowserKeepAlive, createBrowserKeepAlive } from "./keep-alive";
 import { type LiveViewHub, registerLiveView } from "./live-view";
 import { registerBrowserRoutes } from "./routes";
 import { purgeBotSessions } from "./sessions";
 import { signInCardsProvider } from "./signin";
+import { stopApprovalWatch } from "./signin-steps";
 import { type BrowserSweeper, createBrowserSweeper } from "./sweep";
 
 export {
@@ -54,16 +56,19 @@ export { FrameSlot, LIVE_CLOSE, type LiveViewHub, type LiveViewStats } from "./l
 export {
   browserSessionAad,
   type KeptState,
+  keepForScope,
   keepForSite,
   type LoadedSession,
   loadedSessionActive,
   loadSessionFor,
+  lockOf,
   PURGE_AFTER_MS,
   resealSession,
   siteKeyOf,
 } from "./sessions";
-export { onHandBack, requestSignIn, SIGNIN_HOLD_MS, type SignInTurn, signInCard } from "./signin";
+export { onHandBack, SIGNIN_HOLD_MS, signInCard } from "./signin";
 export { cardStatusOf } from "./signin-card";
+export { type Begun as SignInBegun, beginSignIn, type SignInTurn } from "./signin-steps";
 export { BROWSER_SWEEP_MS, type BrowserSweeper } from "./sweep";
 export { LEASE_CHANNEL, TAKEOVER_MS, TAKEOVER_WARN_MS } from "./takeover";
 
@@ -83,6 +88,8 @@ export interface BrowserModule {
   live(): LiveViewHub | null;
   /** The sign-in expiry and session purge (07.8-21; tests call `runOnce(nowMs)`). */
   sweeper: BrowserSweeper;
+  /** ADR-0152: saves the state of open signed-in pages (tests call `runOnce()`). */
+  keepAlive: BrowserKeepAlive;
   revokeMemberAuthority(tx: Tx, targetUserId: string): Promise<void>;
   /** 07.8-28 (WINDOWS #287): a bot's (soft) deletion removes every member's sealed session with it, in its transaction. */
   onBotDeleted(tx: Tx, agentId: string): Promise<void>;
@@ -108,11 +115,13 @@ export function createBrowserModule(
   core.chatAgent.registerSignInCards(signInCardsProvider({ core, client }));
   core.stopPrivateSignIns = (tx, eventId) => stopPrivateSignIns(tx, core, client, eventId);
   const sweeper = createBrowserSweeper(core, client);
+  const keepAlive = createBrowserKeepAlive(core, client);
   let hub: LiveViewHub | null = null;
   return {
     onBrowserEvent: handler,
     live: () => hub,
     sweeper,
+    keepAlive,
     revokeMemberAuthority: (tx, id) => revokeMemberAuthority(tx, core, client, id),
     async onBotDeleted(tx, agentId) {
       await purgeBotSessions(tx, core, agentId);
@@ -141,9 +150,12 @@ export function createBrowserModule(
           ...(deps.mail ? { mail: deps.mail } : {}),
         });
         sweeper.start();
+        keepAlive.start();
       },
       async close() {
         sweeper.stop();
+        keepAlive.stop();
+        stopApprovalWatch(core);
         await hub?.close();
       },
     },

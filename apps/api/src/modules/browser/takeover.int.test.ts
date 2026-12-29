@@ -236,7 +236,7 @@ describe("member-session privacy (U-2, T-07.8-16-02)", () => {
         await l.s.su.query(
           `insert into app.browser_sessions (organization_id, user_id, agent_id, site_key, secret_id, expires_at)
            values ($1, $2, $3, 'panel.fake.test', $4, now() + interval '30 days')
-           on conflict (organization_id, user_id, agent_id, site_key) do update set secret_id = excluded.secret_id
+           on conflict (organization_id, user_id, agent_id, site_key) where not pending do update set secret_id = excluded.secret_id
            returning id`,
           [l.s.orgA, l.s.samId, l.s.scoutId, secret],
         )
@@ -601,7 +601,7 @@ describe("a takeover abandoned after input closes the page (takeover_abandoned)"
       await l.s.su.query(
         `insert into app.browser_sessions (organization_id, user_id, agent_id, site_key, secret_id, expires_at)
          values ($1, $2, $3, 'panel.fake.test', $4, now() + interval '30 days')
-         on conflict (organization_id, user_id, agent_id, site_key) do update set secret_id = excluded.secret_id
+         on conflict (organization_id, user_id, agent_id, site_key) where not pending do update set secret_id = excluded.secret_id
          returning id`,
         [l.s.orgA, l.s.samId, l.s.scoutId, secret],
       )

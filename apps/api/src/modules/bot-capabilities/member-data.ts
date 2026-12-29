@@ -1,5 +1,6 @@
 import { agentMemberData, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
+import { inSite } from "../../lib/site";
 
 /**
  * Sticky member data (07.8-28, WINDOWS #292, ADR-0029; D-11, D-13, P-11). `agent_turns.member_data` used to hold only
@@ -69,7 +70,8 @@ export async function recordMemberData(
 /**
  * D-13 with sticky member data: whether `host` is another site than the member data of this turn may stay on. The
  * page's loaded session decides when there is one; otherwise the sites loaded in this conversation. With member data
- * and no known site, every host is another site (fail closed).
+ * and no known site, every host is another site (fail closed). A site covers the hosts under its registrable domain
+ * (ADR-0152).
  */
 export function crossSiteFor(p: {
   memberData: boolean;
@@ -78,6 +80,6 @@ export function crossSiteFor(p: {
   stickySites: readonly string[];
 }): boolean {
   if (!p.memberData) return false;
-  if (p.sessionSite !== null) return p.host !== p.sessionSite;
-  return !p.stickySites.includes(p.host);
+  if (p.sessionSite !== null) return !inSite(p.sessionSite, p.host);
+  return !p.stickySites.some((site) => inSite(site, p.host));
 }

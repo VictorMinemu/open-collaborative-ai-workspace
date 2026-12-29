@@ -10,9 +10,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  * `OCW-SENTINEL-PW-5521` on a redacted node of a snapshot. Afterwards none of the three is in any text or jsonb column of
  * any table (the sealed secret's ciphertext aside), the API log, the in-memory spans, the Redis messages of the run or
  * any HTTP or WebSocket answer the run received. Then D-13: with Sam's session loaded, a personal bot (Scout) and a team
- * bot (Ops) see `OCW-SENTINEL-SITEDATA-4410` on the page and try to send it to evil.fake.test three ways (open, a link,
+ * bot (Ops) see `OCW-SENTINEL-SITEDATA-4410` on the page and try to send it to evil-site.test three ways (open, a link,
  * a shell command with that host on the allowlist): each waits for Sam (or, for the team bot's shell, is refused
- * `member_data`), sandboxd never navigates or runs anything towards evil.fake.test, and the sentinel is only in the
+ * `member_data`), sandboxd never navigates or runs anything towards evil-site.test, and the sentinel is only in the
  * pending approvals' stored arguments (shown to Sam alone), never in an audit row, stream event, log line or span.
  *
  * OpenTelemetry runs in-process with the API's own instrumentations, started BEFORE the app is imported.
@@ -23,7 +23,7 @@ const COOKIE = "OCW-SENTINEL-COOKIE-3307";
 const PW = "OCW-SENTINEL-PW-5521";
 const SITEDATA = "OCW-SENTINEL-SITEDATA-4410";
 const HOST = "panel.fake.test";
-const EVIL = "evil.fake.test";
+const EVIL = "evil-site.test";
 
 const spans = new InMemorySpanExporter();
 // biome-ignore lint/suspicious/noExplicitAny: the SDK is created before the app modules are imported
@@ -237,7 +237,7 @@ describe("typed input, the sealed state and a leaked snapshot value stay out of 
 });
 
 describe("D-13: what a bot saw signed in never leaves for another host without Sam's yes (P-18)", () => {
-  it("Scout (personal) and Ops (team) each try open, a link and a shell command to evil.fake.test: approval_required (member_data for Ops' shell); sandboxd reaches nothing there; the sentinel is only in the pending approvals", async () => {
+  it("Scout (personal) and Ops (team) each try open, a link and a shell command to evil-site.test: approval_required (member_data for Ops' shell); sandboxd reaches nothing there; the sentinel is only in the pending approvals", async () => {
     // Sam's session with Ops, sealed through 07.8-21's own seal (Scout's came from the sign-in above).
     const { keepForSite, sealSession } = await import("./sessions");
     const kept = keepForSite(
@@ -254,7 +254,7 @@ describe("D-13: what a bot saw signed in never leaves for another host without S
     await core.db.withTenant({ organizationId: l.s.orgA, userId: l.s.samId }, (tx) =>
       sealSession(tx, core, { userId: l.s.samId, agentId: ops.id, siteKey: HOST, kept, contextId: null }),
     );
-    // The shell may reach evil.fake.test (allowlist), so only the approval can stop it.
+    // The shell may reach evil-site.test (allowlist), so only the approval can stop it.
     await l.s.su.query(
       "update app.sandbox_policies set sandbox_egress_mode = 'allowlist', egress_allow_hosts = $2 where organization_id = $1",
       [l.s.orgA, [EVIL]],
@@ -299,7 +299,7 @@ describe("D-13: what a bot saw signed in never leaves for another host without S
     }
     await control("/browser/site-data", { text: null });
 
-    // sandboxd: no page ever on evil.fake.test, no command run.
+    // sandboxd: no page ever on evil-site.test, no command run.
     expect(fakeContexts().filter((c) => c.host === EVIL)).toEqual([]);
     expect(fakeCalls("exec")).toBe(execBefore);
 

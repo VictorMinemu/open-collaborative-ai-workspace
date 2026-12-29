@@ -296,6 +296,15 @@ const CASES: Record<string, Case> = {
     "GET",
     (a) => `/api/v1/conversations/${a.conversationId}/browsers`,
   ),
+  "GET /api/v1/browser/sign-in-requests/:messageId": notFoundFor(
+    "GET",
+    (a) => `/api/v1/browser/sign-in-requests/${a.ev.message.id}`,
+  ),
+  "POST /api/v1/browser/sign-in-requests/:messageId": notFoundFor(
+    "POST",
+    (a) => `/api/v1/browser/sign-in-requests/${a.ev.message.id}`,
+    { action: "check", stepNo: 1 },
+  ),
   "GET /api/v1/browser-sessions": {
     own: true,
     run: async (a) => {

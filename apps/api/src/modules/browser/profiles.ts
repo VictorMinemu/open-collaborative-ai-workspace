@@ -4,6 +4,7 @@ import {
   EventTypes,
   type ReplaceSignInProfile,
   type ShareSignInProfile,
+  SIGN_IN_MAX_DAYS,
   type SignInProfile,
   SignInProfiles,
   signInCreateAction,
@@ -27,10 +28,11 @@ import type { SandboxdClient } from "../sandbox";
 import { configuredFactor, factorOrigin } from "./private-factor";
 import { effectiveProfileExpiry, profileDeadline } from "./profile-origin";
 import { revokeDerivedSessions } from "./profile-revocation";
-import { type ProfileRow, replaceProfileSeal, sealProfile } from "./profile-seal";
+import { openProfile, type ProfileRow, replaceProfileSeal, sealProfile } from "./profile-seal";
 import { enabledService, serviceBinding } from "./profile-services";
 import { maxDays } from "./sessions";
 
+const DAY_MS = 86_400_000;
 type Request = Parameters<typeof confirmPrivateAction>[1];
 type Change =
   | { intent: "replace"; input: ReplaceSignInProfile }
@@ -115,6 +117,122 @@ async function insertProfile(core: Core, tx: Tx, input: CreateSignInProfile, req
   await grant(tx, p, recipients);
   await changed(core, tx, p, recipients, "created");
   return { id, revision: p.revision };
+}
+
+/** `mail…@acme.com`: enough for its owner to tell two accounts apart, without the name in a plain column. */
+function masked(username: string) {
+  const at = username.lastIndexOf("@");
+  const name = at > 0 ? username.slice(0, at) : username;
+  return `${name.slice(0, name.length > 4 ? 3 : 1)}…${at > 0 ? username.slice(at) : ""}`.slice(0, 32);
+}
+
+/** The latest expiry a sign-in saved or used now may have: the organization's maximum, 90 days at most. */
+const fullTerm = (now: number, days: number) =>
+  profileDeadline(now, iso(new Date(now + Math.min(days, SIGN_IN_MAX_DAYS) * DAY_MS)), days);
+
+/**
+ * ADR-0152: what the person just typed on a card and the site accepted, kept for their agents' next sign-in there. No
+ * password confirmation: they typed this very credential a moment ago, it is stored only for them, and it gives nobody
+ * anything they did not already have. The same username at the same address is updated, never duplicated.
+ */
+export async function saveTypedSignIn(
+  core: Core,
+  tx: Tx,
+  client: SandboxdClient | null,
+  typed: { origin: string; username: string; password: string },
+): Promise<string | null> {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw notFound();
+  const now = await nowMs(tx);
+  const expiresAt = fullTerm(now, await maxDays(tx));
+  const host = new URL(typed.origin).host;
+  const input = CreateSignInProfile.safeParse({
+    kind: "personal",
+    alias: `${host.length <= 44 ? host : `…${host.slice(-43)}`} · ${masked(typed.username)}`,
+    ...typed,
+    expiresAt,
+  });
+  if (!input.success) return null;
+  const own = await tx
+    .select()
+    .from(profiles)
+    .where(
+      and(
+        eq(profiles.userId, userId),
+        eq(profiles.kind, "personal"),
+        eq(profiles.origin, typed.origin),
+        isNull(profiles.revokedAt),
+      ),
+    )
+    .orderBy(desc(profiles.createdAt))
+    .limit(50)
+    .for("update");
+  for (const p of own) {
+    const current = await openProfile(core, tx, p).catch(() => null);
+    if (current?.username !== typed.username) continue;
+    if (current.password !== typed.password) {
+      await revokeDerivedSessions(core, tx, p.id, client);
+      await replaceProfileSeal(core, tx, p, { ...current, password: typed.password });
+      const [updated] = await tx
+        .update(profiles)
+        .set({ revision: p.revision + 1 })
+        .where(eq(profiles.id, p.id))
+        .returning();
+      if (updated) await changed(core, tx, updated, [], "replace");
+    }
+    await signInWorked(tx, p.id);
+    return p.id;
+  }
+  const { id } = await insertProfile(core, tx, input.data);
+  await signInWorked(tx, id);
+  return id;
+}
+
+/** ADR-0152: a saved sign-in just worked: its owner's agents may use it by themselves, for a full term from now. */
+export async function signInWorked(tx: Tx, id: string) {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw notFound();
+  const now = await nowMs(tx);
+  await tx
+    .update(profiles)
+    .set({
+      autoUse: true,
+      lastUsedAt: iso(new Date(now)),
+      issuedAt: iso(new Date(now)),
+      expiresAt: fullTerm(now, await maxDays(tx)),
+    })
+    .where(and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal")));
+}
+
+/** ADR-0152: the site refused a saved sign-in: the platform never tries it again by itself (a site locks accounts). */
+export async function signInRefused(tx: Tx, id: string) {
+  await tx.update(profiles).set({ autoUse: false }).where(eq(profiles.id, id));
+}
+
+/**
+ * ADR-0152: the person's own live sign-ins for one exact address, the last one that worked first. `autoOnly`: those the
+ * platform may use by itself. Never a sign-in someone shared with them, and never another address of the same site.
+ */
+export async function ownSignInsFor(tx: Tx, origin: string, autoOnly = false): Promise<ProfileRow[]> {
+  const { userId } = tenantOf(tx);
+  if (!userId) throw notFound();
+  const now = await nowMs(tx);
+  const days = await maxDays(tx);
+  const rows = await tx
+    .select()
+    .from(profiles)
+    .where(
+      and(
+        eq(profiles.userId, userId),
+        eq(profiles.kind, "personal"),
+        eq(profiles.origin, origin),
+        isNull(profiles.revokedAt),
+        ...(autoOnly ? [eq(profiles.autoUse, true)] : []),
+      ),
+    )
+    .orderBy(sql`${profiles.lastUsedAt} desc nulls last`, desc(profiles.createdAt))
+    .limit(20);
+  return rows.filter((p) => Date.parse(effectiveProfileExpiry(p.issuedAt, p.expiresAt, days)) > now);
 }
 
 export function createSignInProfile(core: Core, tx: Tx, req: Request, input: CreateSignInProfile) {

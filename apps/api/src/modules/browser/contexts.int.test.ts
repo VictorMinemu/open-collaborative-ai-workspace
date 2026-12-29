@@ -135,15 +135,19 @@ describe("tenant isolation (RLS, ids resolved inside withTenant)", () => {
 });
 
 describe("pure rules", () => {
-  it("a session is loaded only for exactly its site; a takeover is active only while its lease runs", () => {
-    expect(sessionLoadedFor({ sessionId: "s", sessionSite: "panel.fake.test" }, "panel.fake.test")).toBe(
-      true,
-    );
-    expect(sessionLoadedFor({ sessionId: "s", sessionSite: "panel.fake.test" }, "evil.fake.test")).toBe(
-      false,
-    );
-    expect(sessionLoadedFor({ sessionId: null, sessionSite: null }, "panel.fake.test")).toBe(false);
-    expect(sessionLoadedFor({ sessionId: "s", sessionSite: null }, "panel.fake.test")).toBe(false);
+  it("a session is loaded only for its site; a takeover is active only while its lease runs", () => {
+    const page = { sessionId: "s", sessionSite: "panel.fake.test", linkedHosts: [], signInPending: false };
+    expect(sessionLoadedFor(page, "panel.fake.test")).toBe(true);
+    expect(sessionLoadedFor(page, "evil.fake.test")).toBe(false);
+    expect(sessionLoadedFor({ ...page, sessionId: null, sessionSite: null }, "panel.fake.test")).toBe(false);
+    expect(sessionLoadedFor({ ...page, sessionSite: null }, "panel.fake.test")).toBe(false);
+    // ADR-0152: a site covers the hosts under it and the identity provider used for it; a running sign-in is not one.
+    const site = { ...page, sessionSite: "fake.test", linkedHosts: ["id.other.test"] };
+    expect(sessionLoadedFor(site, "panel.fake.test")).toBe(true);
+    expect(sessionLoadedFor(site, "id.other.test")).toBe(true);
+    expect(sessionLoadedFor(site, "www.other.test")).toBe(false);
+    expect(sessionLoadedFor(site, "notfake.test")).toBe(false);
+    expect(sessionLoadedFor({ ...site, signInPending: true }, "panel.fake.test")).toBe(false);
     const soon = new Date(Date.now() + 60_000).toISOString();
     const past = new Date(Date.now() - 60_000).toISOString();
     expect(takeoverActive({ controllerUserId: "u", leaseExpiresAt: soon })).toBe(true);

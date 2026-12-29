@@ -63,7 +63,7 @@ export function createBrowserSweeper(core: Core, client: SandboxdClient | null):
             const result = await core.db.withTenant({ organizationId, userId: null }, async (tx) => ({
               derived: await retryPrivateCloses(tx, core, client, nowMs),
               privateExpired: await expirePrivateLeases(tx, core, client, nowMs),
-              released: await expireSignIns(tx, core, nowMs),
+              released: await expireSignIns(tx, core, client, nowMs),
               purged: await purgeExpired(tx, core, nowMs),
               leases: await clearDeadLeases(tx, core, nowMs),
             }));
