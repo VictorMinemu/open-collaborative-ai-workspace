@@ -5777,8 +5777,23 @@ export const approvalRequests = appSchema.table(
     resultCode: text("result_code"),
     expiresAt: ts("expires_at").notNull(),
     createdAt: createdAt(),
+    /**
+     * ADR-0150: the requester's own message that approved this request in the chat, and what it covered. `answer` is a
+     * reply to the waiting card. A plain ledger id (no foreign key): the record outlives a deleted message.
+     */
+    consentMessageId: uuid("consent_message_id"),
+    consentScope: text("consent_scope", { enum: ["once", "ongoing", "answer"] }),
+    /** The action without its row ids, so one message never approves the same action twice. */
+    consentDigest: text("consent_digest"),
   },
   (t) => [
+    check(
+      "approval_requests_consent_ck",
+      sql`(${t.consentMessageId} is null) = (${t.consentScope} is null) and (${t.consentMessageId} is null) = (${t.consentDigest} is null) and (${t.consentScope} is null or ${t.consentScope} in ('once','ongoing','answer'))`,
+    ),
+    uniqueIndex("approval_requests_consent_uq")
+      .on(t.organizationId, t.consentMessageId, t.kind, t.consentDigest)
+      .where(sql`consent_message_id is not null`),
     unique("approval_requests_org_id_uq").on(t.organizationId, t.id),
     index("approval_requests_decisions_idx")
       .on(t.organizationId, t.requestedForUserId, t.decidedAt)
