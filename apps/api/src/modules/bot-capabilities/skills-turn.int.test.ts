@@ -254,7 +254,10 @@ describe("the onboarding skill is never listed (D-21, T-0726-27-T)", () => {
   it("Nova's interview turn carries onboarding only in turn.onboarding; its listing is about-ocw alone", async () => {
     const [row] = await q("select id, runs from app.agent_onboarding where agent_id = $1", [novaId]);
     expect(row).toBeDefined();
-    // The real start: the job delivers the first interview turn on its anchor.
+    // The real start: the job delivers the first interview turn on its anchor. Ana's earlier DM turns in this file
+    // already counted as interview turns, and the job anchors only a run nobody has written in yet (meeting
+    // 2026-12-28), so the run reads as untouched first.
+    await s.su.query("update app.agent_onboarding set turns = 0 where id = $1", [row!.id]);
     await s.su.query(
       "update pgboss.job set start_after = now() where name = 'agent.onboarding_start' and state in ('created', 'retry')",
     );
