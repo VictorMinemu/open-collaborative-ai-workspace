@@ -389,17 +389,22 @@ test("the session's agent settles it when asked; the next prompt brings it back"
   await expect(piaPage.getByTestId("session-view")).toHaveAttribute("data-status", "running", {
     timeout: 15_000,
   });
-  // The tool card is in the timeline; once the turn ends it folds into "Worked for …", so it is attached, not shown.
-  await expect(
-    piaPage.getByTestId("tool-card").filter({ hasText: "ocw_session_settle" }).first(),
-  ).toBeAttached({ timeout: 45_000 });
-  await expect(
-    piaPage
-      .getByTestId("assistant-message")
-      .filter({ hasText: "Session:" })
-      .filter({ hasText: SESSION_SETTLED_TEXT }),
-  ).toBeVisible({ timeout: 45_000 });
+  const reply = piaPage
+    .getByTestId("assistant-message")
+    .filter({ hasText: "Session:" })
+    .filter({ hasText: SESSION_SETTLED_TEXT });
+  await expect(reply).toBeVisible({ timeout: 45_000 });
   await idle(piaPage);
+  // That turn's card is in the timeline, folded into "Worked for …", so it is attached, not shown. The shared
+  // timeline says the category and the outcome only, never the tool's own name.
+  const tool = piaPage
+    .locator("[data-turn]")
+    .filter({ has: reply })
+    .getByTestId("tool-card")
+    .filter({ has: piaPage.getByText("Tool", { exact: true }) });
+  await expect(tool).toHaveCount(1);
+  await expect(tool.locator('[aria-label="Done"]')).toBeAttached();
+  await expect(tool).not.toContainText("ocw_session_settle");
 
   // ---- once the turn ended: Settled for Ana, and the API agrees
   await expectSettled(anaPage, T.agent);
