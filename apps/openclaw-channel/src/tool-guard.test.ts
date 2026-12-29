@@ -20,6 +20,7 @@ import {
 import type { AgentChannelClient } from "./api-client.js";
 import { registerMemoryFileTools } from "./memory-files-tool.js";
 import { createToolGuard, registerToolGate, TOOL_GATE_PRIORITY, TOOL_PIN_PRIORITY } from "./tool-guard.js";
+import { withTurnScopedTools } from "./turn-scoped-tools.js";
 
 const WEB = { untrustedOutput: true, sideEffecting: false };
 const MEMORY = { untrustedOutput: false, sideEffecting: true };
@@ -2807,6 +2808,61 @@ describe("the HR tools (07.19 D-30, PD-19): self-validated, static flags a turn 
       );
     }
   });
+});
+
+describe("the personal WhatsApp tools (Phase 34 D-03): decided by their own routes, never by /tool-calls", () => {
+  const READ = "ocw_whatsapp_read";
+  const DRAFT = "ocw_whatsapp_draft";
+  const begin = (g: ReturnType<typeof createToolGuard>, tainted = false) =>
+    g.beginTurn(SESSION, {
+      eventId: "evt-1",
+      agentId: "a1",
+      turn: turn({
+        tools: ["ocw_memory_save", READ, DRAFT],
+        toolFlags: {
+          ocw_memory_save: MEMORY,
+          [READ]: { untrustedOutput: true, sideEffecting: false },
+          [DRAFT]: { untrustedOutput: false, sideEffecting: true },
+        },
+      }),
+      tainted,
+    });
+
+  it("a read reaches its route without asking /tool-calls, which cannot offer it, and taints the turn", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    begin(g);
+    expect(await g.beforeToolCall(call(READ, { action: "chats" }), ctx())).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+    expect(g.activeTurn(SESSION)?.tainted).toBe(true);
+  });
+
+  it("a draft after a read, or on a turn that started tainted, still reaches its route; a memory save does not", async () => {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    const draft = () => g.beforeToolCall(call(DRAFT, { action: "create", text: "Hi" }), ctx());
+    begin(g);
+    await g.beforeToolCall(call(READ, { action: "chats" }), ctx());
+    expect(await draft()).toBeUndefined();
+    expect((await g.beforeToolCall(call("ocw_memory_save", { text: "x" }), ctx()))?.blockReason).toMatch(
+      /read-only after untrusted content/u,
+    );
+    begin(g, true);
+    expect(await draft()).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+  });
+});
+
+it("every turn-scoped tool is decided by its own route: /tool-calls does not know them and would refuse each one", async () => {
+  const asked: string[] = [];
+  for (const tool of withTurnScopedTools(["ocw_agent_card"]).filter((name) => name !== "ocw_agent_card")) {
+    const fake = fakeClient();
+    const g = createToolGuard({ client: () => fake.client });
+    g.beginTurn(SESSION, { eventId: "evt-1", agentId: "a1", turn: turn({ tools: [tool], toolFlags: {} }) });
+    await g.beforeToolCall(call(tool, {}), ctx());
+    if (fake.requests.length) asked.push(tool);
+  }
+  expect(asked).toEqual([]);
 });
 
 describe("the 07.26 bootstrap tools (D-08, D-17, D-22, D-25, D-36, D-57): self-validated, static flags, profile and find reach their routes after outside content, a skill read never taints or counts", () => {

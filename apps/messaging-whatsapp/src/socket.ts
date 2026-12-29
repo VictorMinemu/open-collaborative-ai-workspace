@@ -79,19 +79,23 @@ function allowBootstrap(message: unknown) {
   return inline instanceof Uint8Array && inline.byteLength > 0 && inline.byteLength <= 256 * 1024;
 }
 // Phase 34 personal mode: the member's own history, filtered in personal.ts before anything leaves. The bootstrap,
-// recent and on-demand chunks only; an inline payload keeps the same bound, a downloaded archive at most 16 MiB
-// (the transport's response cap) from the reviewed media host's history path.
-function allowPersonalHistory(message: unknown) {
+// recent and on-demand chunks only, inline or downloaded, at most 16 MiB (the transport's response cap). The phone sends
+// a small account's first chunk inline with no fixed bound, and refusing it leaves the member with no chats at all. An
+// archive is downloaded only from the exact path its notification announces (ADR-0170).
+const HISTORY_BYTES = 16 * 1024 * 1024;
+function allowPersonalHistory(message: unknown, network: Transport) {
   const m = message && typeof message === "object" ? (message as Record<string, unknown>) : {};
   if (m.syncType == null || !PERSONAL_SYNC_TYPES.includes(Number(m.syncType))) return false;
   const inline = m.initialHistBootstrapInlinePayload;
   if (
     inline != null &&
-    !(inline instanceof Uint8Array && inline.byteLength > 0 && inline.byteLength <= 256 * 1024)
+    !(inline instanceof Uint8Array && inline.byteLength > 0 && inline.byteLength <= HISTORY_BYTES)
   )
     return false;
   const size = Number(String(m.fileLength ?? 0));
-  return Number.isSafeInteger(size) && size >= 0 && size <= 16 * 1024 * 1024;
+  if (!Number.isSafeInteger(size) || size < 0 || size > HISTORY_BYTES) return false;
+  // The release also asks with a sync type alone, to know whether to wait for history: nothing to download there.
+  return m.directPath == null || network.allowArchive(m.directPath);
 }
 function configuration(auth: AuthState, network: Transport, personal = false) {
   return {
@@ -103,7 +107,9 @@ function configuration(auth: AuthState, network: Transport, personal = false) {
     printQRInTerminal: false,
     emitOwnEvents: false,
     syncFullHistory: false,
-    shouldSyncHistoryMessage: personal ? allowPersonalHistory : allowBootstrap,
+    shouldSyncHistoryMessage: personal
+      ? (message: unknown) => allowPersonalHistory(message, network)
+      : allowBootstrap,
     generateHighQualityLinkPreview: false,
     enableAutoSessionRecreation: false,
     enableRecentMessageCache: false,
