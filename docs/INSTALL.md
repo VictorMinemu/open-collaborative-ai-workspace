@@ -296,16 +296,17 @@ Then run `docker compose up -d --build --wait`.
   sha256) into the `transcribe-models` volume; later starts need no internet.
 - **Languages.** Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese,
   Spanish and Vietnamese, detected by itself. **Not Catalan**: the text would be wrong. It does not tell speakers apart.
-- **Resources and speed.** Measured on 2 cores with 2 GB: 13 to 16 times faster than real time and about 1 GB of RAM at
-  work, almost none when idle. That was an Apple Silicon machine; a shared virtual server is slower. One recording at a
+- **Resources and speed.** Measured on 2 cores with 2 GB: 12 to 16 times faster than real time, and 0.9 GB of RAM at
+  work (1.3 GB for an hour of audio), about 20 MB when idle. That was an Apple Silicon machine; a shared virtual server is slower. One recording at a
   time for the whole installation; the next one waits.
-- **Options.** `OCW_TRANSCRIBE_MAX_MINUTES` (60, up to 240) is the longest recording; above 90 minutes raise `mem_limit`
-  too. `OCW_TRANSCRIBE_THREADS` (2) is how many cores it uses.
+- **Options.** `OCW_TRANSCRIBE_MAX_MINUTES` (60, up to 90) is the longest recording. An agent reads at most 64,000
+  characters of one, about an hour of talk, and says so when there is more. `OCW_TRANSCRIBE_THREADS` (2) is how many cores it uses.
 - **File size.** Attachments stop at 25 MiB by default, about 50 minutes of a 64 kbps recording but less than a minute of
   phone video. `OCW_ATTACHMENT_MAX_BYTES` raises it; the transcriber takes up to 100 MiB (`104857600`).
 - **YouTube.** Agents do not download videos or captions from YouTube or similar sites, because their terms forbid it. They
   ask for the file or its subtitles (`.srt`, `.vtt`, `.sbv`), which they read even without this profile.
-- **Privacy.** Audio is never stored. A transcript stays in Redis for two hours so that the agent can come back to it.
+- **Privacy.** Audio is never stored. A transcript stays in Redis for two hours so that the agent can come back to it; if
+  your Redis writes snapshots to disk, it can be in one until the next.
 
 Check it with `docker compose ps transcribe` (healthy) and `docker compose logs transcribe-model` (`ready …`). `docker
 compose logs transcribe` has one line per recording with its size and times, never its text.
