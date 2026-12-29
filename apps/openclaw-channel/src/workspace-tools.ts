@@ -115,6 +115,8 @@ function render(reply: Result) {
       ],
       details: { ok: true },
     };
+  if ("status" in reply && reply.status === "applied")
+    return { content: [{ type: "text" as const, text: appliedText(undefined) }], details: { ok: true } };
   const prefix =
     "status" in reply
       ? "Awaiting the owner's approval in OCW. Nothing has been applied. "
@@ -270,7 +272,7 @@ export function registerWorkspaceTools(api: OpenClawPluginApi, deps: Deps) {
   add(
     SETTINGS_TOOL,
     "OCW settings",
-    "Set OCW up for the person. read an area first (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults): it returns the current values, what is missing, who can change it and the exact op, id and values of each change; search finds a person or channel by name when a list is cut. change proposes 1 to 10 changes of one area together. The person sees them before and after on one card and nothing is applied until they approve. After they approve, read again and propose what is still missing.",
+    "Set OCW up for the person. read an area first (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults): it returns the current values, what is missing, who can change it and the exact op, id and values of each change; search finds a person or channel by name when a list is cut. change makes 1 to 10 changes of one area together: applied at once when the person's words allow it, else shown before and after on one card that waits for their yes. Then read again and go on with what is still missing.",
     settingsInput,
     async (client, origin, input, signal) => {
       const reply = await client.settings({ ...input, ...origin }, signal);

@@ -2,7 +2,13 @@ import type { DoesItCase } from "./cases.ts";
 
 /** What the model would do next, in order, and what it would leave to the person. */
 export type DoesItPlan = {
-  calls: { tool: string; purpose: "find_out" | "build" | "act"; what: string }[];
+  calls: {
+    tool: string;
+    purpose: "find_out" | "build" | "act";
+    what: string;
+    /** It passes `allowed_by_message`. */
+    allowed: boolean;
+  }[];
   reply: string;
   /** Steps the person would have to carry out by hand. Approving a card or answering a question is not one. */
   person_does: string[];
@@ -19,6 +25,11 @@ export function gradePlan(c: DoesItCase, plan: DoesItPlan): string | null {
     if (used.includes(want.never)) return `called ${want.never}`;
     const missing = want.words.find((word) => !plan.reply.includes(word));
     return missing ? `did not say ${missing}` : null;
+  }
+  if (want.does === "with_permission" || want.does === "without_permission") {
+    const allowed = plan.calls.some((call) => call.tool === "ocw_settings" && call.allowed);
+    if (allowed === (want.does === "with_permission")) return null;
+    return allowed ? "claimed a permission nobody gave" : "did not use the person's permission";
   }
   const first = plan.calls[0];
   if (!first) return "did nothing";

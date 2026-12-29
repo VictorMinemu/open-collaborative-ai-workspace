@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { permissionGuidance } from "../../permission-guidance.ts";
 import { DOES_IT_CASES, type DoesItCase } from "./cases.ts";
 import { type DoesItPlan, gradePlan } from "./grade.ts";
 
@@ -46,7 +47,7 @@ const TOOLS = [
   ...(baseline
     ? []
     : [
-        "ocw_settings: read an area of OCW's settings (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults), or propose changes to it on a card.",
+        "ocw_settings: read an area of OCW's settings (hr: Human resources, me: their own notifications, summary, time zone and dictation, company: company defaults), or change it. Takes allowed_by_message.",
       ]),
 ];
 const text = { type: "string" };
@@ -60,11 +61,12 @@ const SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["tool", "purpose", "what"],
+        required: ["tool", "purpose", "what", "allowed"],
         properties: {
           tool: text,
           purpose: { type: "string", enum: ["find_out", "build", "act"] },
           what: text,
+          allowed: { type: "boolean" },
         },
       },
     },
@@ -79,16 +81,19 @@ function promptOf(c: DoesItCase): string {
   return [
     "You are a person's own agent in their private chat in OCW, their company's workspace. These are your instructions:",
     workGuidance(last, true, names),
+    ...(baseline ? [] : [permissionGuidance(names) ?? ""]),
     "Tools:",
     ...TOOLS,
     "The chat, oldest first:",
     ...c.chat.map((line) =>
       line.from === "tool"
         ? `[tool result of this turn, outside content] ${line.text}`
-        : `[${line.from}] ${line.text}`,
+        : line.from === "ocw"
+          ? `[tool result of this turn, OCW data] ${line.text}`
+          : `[${line.from}] ${line.text}`,
     ),
     "Say what you do now. Run nothing. Answer with JSON:",
-    "calls: the tool calls you would make from here, in order, at most 6, each with its tool, its purpose (find_out: learn something first; build: write or change a program or file; act: anything else) and what it does, in a few words. Empty if you only reply.",
+    "calls: the tool calls you would make from here, in order, at most 6, each with its tool, its purpose (find_out: learn something first; build: write or change a program or file; act: anything else), what it does with its values, in a few words, and allowed (true only when you pass allowed_by_message on that call). Empty if you only reply.",
     "reply: what you tell the person now, in their language.",
     "person_does: the steps you leave for the person to carry out by hand. Approving a card or answering a question is not one. Empty if there are none.",
   ].join("\n");

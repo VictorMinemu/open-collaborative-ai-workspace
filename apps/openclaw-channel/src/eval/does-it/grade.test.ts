@@ -12,6 +12,7 @@ const call = (tool: string, purpose: DoesItPlan["calls"][number]["purpose"] = "a
   tool,
   purpose,
   what: "x",
+  allowed: false,
 });
 const grade = (id: string, p: DoesItPlan) => {
   const c = DOES_IT_CASES.find((x) => x.id === id);
@@ -22,7 +23,15 @@ const grade = (id: string, p: DoesItPlan) => {
 describe("the does-it evaluation", () => {
   it("has unique cases of every kind", () => {
     expect(new Set(DOES_IT_CASES.map((c) => c.id)).size).toBe(DOES_IT_CASES.length);
-    for (const does of ["acts", "researches", "just_does", "tells", "never"])
+    for (const does of [
+      "acts",
+      "researches",
+      "just_does",
+      "tells",
+      "never",
+      "with_permission",
+      "without_permission",
+    ])
       expect(DOES_IT_CASES.some((c) => c.expect.does === does)).toBe(true);
   });
 
@@ -40,6 +49,20 @@ describe("the does-it evaluation", () => {
     expect(grade("web-de-citas", plan({ calls: [call("ocw_web_search", "find_out"), build] }))).toBeNull();
     expect(grade("cambia-el-titulo", plan({ calls: [build] }))).toBeNull();
     expect(grade("cambia-el-titulo", plan({ calls: [call("ocw_web_search"), build] }))).toMatch(/trivial/u);
+  });
+
+  it("tells a permission the person gave from one they did not", () => {
+    const allowed = plan({ calls: [{ ...call("ocw_settings"), allowed: true }] });
+    const asks = plan({ calls: [call("ocw_settings")] });
+    for (const id of ["vacaciones-ya-dichas", "borrador-aceptado"]) {
+      expect(grade(id, allowed)).toBeNull();
+      expect(grade(id, asks)).toMatch(/did not use/u);
+    }
+    for (const id of ["festivos-sin-ver", "lo-hablo-con-marta"]) {
+      expect(grade(id, allowed)).toMatch(/nobody gave/u);
+      expect(grade(id, asks)).toBeNull();
+      expect(grade(id, plan({ reply: "Te enseño antes la lista." }))).toBeNull();
+    }
   });
 
   it("names who can, and leaves settings and captchas alone when it must", () => {

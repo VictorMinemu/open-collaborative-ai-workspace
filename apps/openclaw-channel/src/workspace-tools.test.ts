@@ -516,6 +516,7 @@ it("mirrors the platform's settings operations and answers", async () => {
     reading,
     { ...reading, settings: { ...reading.settings, area: "billing" } },
     { ok: true, action: "change", status: "proposed", approvalId },
+    { ok: true, action: "change", status: "applied", approvalId },
     { ok: true, action: "change", status: "done", approvalId },
     { ok: false, code: "not_allowed", sentence: "They can't change this. Who can: Marta Gil." },
   ])

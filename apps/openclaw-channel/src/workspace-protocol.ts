@@ -365,5 +365,10 @@ export const AgentChannelSettingsResponse = z.union([
         .max(20),
     }),
   }),
-  z.strictObject({ ok, action: z.literal("change"), status: z.literal("proposed"), approvalId: uuid }),
+  z.strictObject({
+    ok,
+    action: z.literal("change"),
+    status: z.enum(["proposed", "applied"]),
+    approvalId: uuid,
+  }),
 ]);
