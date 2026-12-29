@@ -1,0 +1,36 @@
+---
+quick: 261229-soc
+title: Social networks from the personal agent, Instagram first
+status: complete
+branch: feat/social-accounts
+adr: "0167"
+migration: none
+---
+
+# 261229-soc: summary
+
+## What changed
+
+- **One permission for one publication.** `ocw_browser_act` has `publish` (exact text, files, place) and `attach`. After
+  it, the clicks that carry it out ask nothing more, until it is sent and for 10 minutes at most.
+- **Checked in the page.** The browser agent sends only with the whole approved text and all the files in the composer of
+  that button, and once. Any other button keeps its own card.
+- **A photo from the chat reaches the page.** Storage, API, `sandboxd`, page. Never through the model.
+- **The person's message is enough** on Instagram, Facebook and TikTok. LinkedIn and X always show one card with the
+  network's own rule.
+- **The agent chooses the way.** Skill `social-account` (pack `content-social`), a line of guidance, and Instagram,
+  Facebook and LinkedIn in the advanced toolkits.
+- No new tool, table or migration.
+
+## Changed after the independent review
+
+The first version covered any button with a known word in its name and any part of the approved text. The review showed
+that this let an injected agent accept a third party's access, add friends or publish half a sentence. Two rounds, 11
+findings, all fixed: whole button names, reviewed networks only, whole text in the same composer, sent once, whole drafts,
+recent files only, files that arrived whole.
+
+## Evidence
+
+- `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 7 cases.
+- `infra/sandbox/test/publication.test.mjs`: the browser agent alone on that network. 9 cases.
+- Not run: `pnpm verify`, CI, a real social network, a real model, the browser image on Linux or gVisor.
