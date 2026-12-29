@@ -103,7 +103,7 @@ describe("checkProjectsRoot (T-07.22-05-01, Pitfall 5)", () => {
     expect(await checkProjectsRoot(root, h)).toEqual({ ok: true, realRoot: root });
   });
 
-  it("refuses the home folder, a parent of it, the system root, OCW state and ~/Library (forbidden)", async () => {
+  it("refuses the home folder, a parent of it, the system root, Tandem state and ~/Library (forbidden)", async () => {
     const h = tempHome();
     mkdirSync(join(h, ".ocw", "x"), { recursive: true });
     mkdirSync(join(h, "Library", "x"), { recursive: true });
@@ -216,7 +216,7 @@ describe("setProjectsRoot (D-04, principle 7)", () => {
     });
   });
 
-  it("refuses a forbidden folder (OCW home included) and writes nothing", async () => {
+  it("refuses a forbidden folder (Tandem home included) and writes nothing", async () => {
     const h = tempHome();
     const ocw = join(h, "custom-ocw");
     mkdirSync(ocw, { mode: 0o700 });

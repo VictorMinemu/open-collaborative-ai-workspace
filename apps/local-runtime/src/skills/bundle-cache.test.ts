@@ -98,7 +98,8 @@ function zip(entries: readonly Entry[]): Buffer {
 
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
-const PLUGIN_JSON = '{"name":"ocw","version":"0123456789ab","description":"Skills from your OCW workspace"}';
+const PLUGIN_JSON =
+  '{"name":"ocw","version":"0123456789ab","description":"Skills from your Tandem workspace"}';
 const CANARY_MD = "---\nname: canary\ndescription: A canary skill.\n---\n\nSay canary.\n";
 
 /** The archive plan 13 builds: `ocw/.claude-plugin/plugin.json` and `ocw/skills/<name>/…`. */
