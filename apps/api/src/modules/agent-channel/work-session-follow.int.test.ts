@@ -505,6 +505,16 @@ describe("what the session asks is answered in the chat", () => {
     },
   );
 
+  it("one about a path outside the project is allowed in the session only", async () => {
+    const { id } = await launched();
+    const approvalId = await asks(id, "$ npm test", ["~/other-project"]);
+    const answer = { action: "answer_approval", workSessionId: id, approvalId, decision: "once" };
+    expect(await cell(await says("sí"), "/work-zone/control", answer)).toMatchObject({
+      ok: false,
+      code: "protected_text",
+    });
+  });
+
   it("a no needs no more than the no, and a request already closed is said so", async () => {
     const { id } = await launched();
     const approvalId = await asks(id, "npm publish");

@@ -62,7 +62,7 @@ import { attempt, lockPromptOperation } from "./prompt-identity";
 import { TAINTED_PROPOSAL_NOTICE, WORK_ZONE_PROPOSAL_RESOURCE } from "./proposals";
 import { changePrompt, promptChoices } from "./queue-order";
 import { applyTitle } from "./rename";
-import type { SessionRow, WorkSessionService } from "./service";
+import type { SessionRow, StoredApprovalRequest, WorkSessionService } from "./service";
 import { changeSettings } from "./settings-change";
 import { settingsDenied } from "./settings-denied";
 import { applySettled } from "./settle";
@@ -354,7 +354,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       return { ok: false, code: "host_admission_required" };
     return { ok: true, approval };
   }
-  type Request = (typeof workApprovals.$inferSelect)["request"];
+  type Request = StoredApprovalRequest;
   const rawRequest = (r: Request) => r.summary.trim() || r.tool;
   /** What the session asks for, as the person reads it. */
   const requestText = (r: Request) => scrubHostPaths(redactSecrets(rawRequest(r)));
@@ -373,10 +373,11 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     );
   };
   const filesOf = (r: Request) => r.paths.join(", ");
-  /** Something the card cannot show as it is: masked here or on the device, invisible, or longer than its place. */
+  /** Something the card cannot show as it is: masked, left out or invisible, or longer than its place. */
   const concealed = (r: Request) => {
     const all = [rawRequest(r), r.tool, ...r.paths];
     return (
+      r.pathsLeftOut === true ||
       requestText(r) !== rawRequest(r) ||
       all.some((v) => hasInvisible(v) || /\[REDACTED|<path>|<outside/iu.test(v)) ||
       r.tool.length > 100 ||
@@ -778,7 +779,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       .select({ request: workApprovals.request })
       .from(workApprovals)
       .where(and(eq(workApprovals.id, c.approvalId), eq(workApprovals.workSessionId, c.workSessionId)));
-    return row?.request;
+    return row?.request as StoredApprovalRequest | undefined;
   };
 
   /** What the owner is shown: the change's exact text and, live, the session it is for. */
@@ -802,7 +803,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       fields.push({ label: "Answer", value: c.decision === "once" ? "Allow this one time" : "Deny" });
       if (request) fields.push({ label: "Tool", value: clean(request.tool, 100) });
       if (request?.paths.length) fields.push({ label: "Files", value: clean(filesOf(request), 500) });
-      const site = browserRequestOf((request as { browser?: unknown } | undefined)?.browser);
+      const site = browserRequestOf(request?.browser);
       if (site) fields.push({ label: "Site", value: clean(site.origin, 200) });
     }
     const effect = EFFECT[c.action];

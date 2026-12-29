@@ -584,7 +584,11 @@ function turnAuthors(authorUserId: string, authorAgentId?: string | null) {
 }
 
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
-export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
+export type StoredApprovalRequest = ApprovalRow["request"] & {
+  browser?: WorkBrowserApprovalRequest;
+  /** ADR-0160: it is also about a path outside the project, which is never stored. */
+  pathsLeftOut?: true;
+};
 
 export { ACTIVE_STATES, IN_FLIGHT } from "./states";
 
@@ -6568,7 +6572,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
         await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());
       }
-      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target);
+      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target, ev);
       if (current && !current()) throw new Error("Device link replaced");
       return frame.localSeq;
     });
@@ -6863,6 +6867,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     ev: SessionEvent,
     ownTurn: ExecutionGrant | undefined,
     target: ApprovalTurn | null,
+    /** As the device sent it. */
+    raw: SessionEvent,
   ): Promise<void> {
     switch (ev.type) {
       case "session.started": {
@@ -7010,6 +7016,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           summary: ev.summary,
           paths: ev.paths,
           ...(browser ? { browser } : {}),
+          ...(raw.type === ev.type && raw.paths.length > ev.paths.length ? { pathsLeftOut: true } : {}),
         };
         if (!target) return;
         const [row] = await tx
