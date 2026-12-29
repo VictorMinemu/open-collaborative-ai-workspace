@@ -26,24 +26,13 @@ import {
   outsideOf,
   proveConsent,
 } from "../approval";
-import {
-  addressed,
-  asksForAll,
-  asksToSend,
-  dictated,
-  doubtful,
-  drafted,
-  type Excerpt,
-  lasting,
-  lastingFor,
-  leadsTo,
-  namedTogether,
-} from "./person-request-words";
+import { dictated, drafted, lasting } from "./person-request-words";
 
 /**
  * ADR-0151 on ADR-0150's mechanism: the model judges what the person meant, the server proves the rest. The message is
  * theirs, current and in their private chat (`proveConsent`); it is about this colleague, whom it names or whose chat
  * it was written in; it can only be about this request; and what leaves are words they wrote or a draft they read.
+ * No rule here reads a "no", a condition or a tone.
  * Another person's words, or an answer the agent wrote for one, prove nothing.
  */
 
@@ -142,7 +131,6 @@ async function cameBetween(tx: Tx, turn: Turn, from: number, to: number): Promis
   return !!hit;
 }
 
-const namesOf = (people: readonly Person[]) => people.map((p) => p.displayName);
 const idsIn = (said: Said, text: string) => new Set([...namedIn(text, said.colleagues)].map((p) => p.userId));
 const only = (ids: ReadonlySet<string>, id: string) => ids.size === 1 && ids.has(id);
 
@@ -153,6 +141,8 @@ const only = (ids: ReadonlySet<string>, id: string) => ids.size === 1 && ids.has
 export function aimedAt(said: Said, words: string, personId: string): boolean {
   const named = idsIn(said, words);
   if (named.size > 0) return named.has(personId);
+  // A first name two people share is not the colleague of the chat.
+  if (namesUnclear(words, said.colleagues)) return false;
   if (said.here) return said.here === personId;
   const recent = new Set(said.answered);
   for (const { text } of said.shown) for (const id of idsIn(said, text)) recent.add(id);
@@ -192,92 +182,42 @@ async function holdsAnswer(tx: Tx, turn: Turn): Promise<boolean> {
 
 /**
  * Whether the person's words may give this colleague standing permission. The model judges them. In a chat that holds a
- * colleague's text it could be led to take one yes for all of them, so there the words, or the agent's question they
- * answer, also have to speak of every request to come.
+ * colleague's text one yes must not become all of them, so there the message, or the agent's last question that it
+ * answers, also has to speak of every request to come.
  */
-export async function givesTrust(tx: Tx, said: Said, personId: string): Promise<boolean> {
-  if (!isAbout(said, personId) || (await readOutside(tx, said))) return false;
-  if (!said.mixed) return true;
-  const own = ownWords(said.said);
-  // A yes answers the last thing the agent asked, and that question has to say all of it.
-  const asked = questions(said.shown.at(-1)?.text ?? "").at(-1) ?? "";
-  if (doubtful(own)) return false;
-  // "De Nacho me fío, y dile a Sam que voy" trusts Nacho, not Sam.
-  const names = namesOf(said.colleagues);
-  if (lasting(own, names))
-    return meansOnly(said, own, personId) && lastingFor(own, namesOf([...namedIn(own, said.colleagues)]));
+export async function givesTrust(tx: Tx, said: Said, person: Person): Promise<boolean> {
+  if (!isAbout(said, person.userId) || (await readOutside(tx, said))) return false;
+  if (!said.mixed || lasting(ownWords(said.said), person.displayName)) return true;
+  const asked =
+    said.shown
+      .at(-1)
+      ?.text.match(/[^.!?\n]+\?/gu)
+      ?.at(-1) ?? "";
   return (
     !said.interrupted &&
-    asksForAll(asked, names) &&
-    only(idsIn(said, asked), personId) &&
-    meansOnly(said, own, personId)
+    lasting(asked, person.displayName) &&
+    aimedAt({ ...said, shown: [] }, asked, person.userId)
   );
 }
 
-/** Whether a yes or a no is about this colleague and nobody else ("lo de Sam lo pienso, a Víctor dile que sí"). */
-export const isOnlyAbout = (said: Said, personId: string) =>
-  isAbout(said, personId) && meansOnly(said, ownWords(said.said), personId);
-
-/** Whether nobody but this colleague is named, alone or together with others ("a Nacho y a Rosa"). */
-function meansOnly(said: Said, words: string, personId: string): boolean {
-  if (namesUnclear(words, said.colleagues)) return false;
-  const named = [...namedIn(words, said.colleagues)];
-  if (!named.length) return aimedAt(said, words, personId);
-  return named.some((p) => p.userId === personId) && (named.length === 1 || together(words, named));
-}
-
-const together = (words: string, people: readonly Person[]) => namedTogether(words, namesOf(people));
-
-const questions = (text: string) => text.match(/[^.!?\n]+\?/gu) ?? [];
-
 /**
- * Whether the words around the text give it to this colleague. What stands before it decides: "ask Guille whether Marta
- * comes" is for Guille. Two people share it only when they are named together ("a Guille y a Marta que…"), not in
- * "dile a Guille que sí y a Marta que no".
+ * What may leave in the person's name in a chat with outside words: their own, as typed, or the whole draft the agent
+ * just showed them. Either way for the colleague they named, or the one the chat is about. Null = neither, so they have
+ * to see it first.
  */
-function givenTo(said: Said, own: Excerpt, personId: string): boolean {
-  if (namesUnclear(own.before, said.colleagues)) return false;
-  const before = [...namedIn(own.before, said.colleagues)];
-  if (!together(own.before, before)) return false;
-  if (before.length) return before.some((p) => p.userId === personId);
-  return meansOnly(said, own.after, personId);
-}
-
-/**
- * What may leave in the person's name in a chat with outside words: their own, as typed, or a draft they just read and
- * accepted. Null = neither, so they have to see it first.
- */
-export function wordsToSend(
-  said: Said,
-  personId: string,
-  text: string,
-  /** They have something of this colleague to answer, so a message with nothing else in it is the answer. */
-  answering = false,
-): string | null {
+export function wordsToSend(said: Said, personId: string, text: string): string | null {
   const own = dictated(said.said, text);
-  if (own && own.text.length <= PERSON_REQUEST_LIMITS.answerChars) {
-    const names = namesOf([...namedIn(`${own.before} ${own.after}`, said.colleagues)]);
-    if (leadsTo(own, names, answering) && givenTo(said, own, personId))
-      return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
-  }
-  // A draft: whole, in the last thing the agent said, with whom it is for and, as its one question, whether to send it.
-  // Their answer has no doubt in it and gives it to nobody else.
+  if (own && own.text.length <= PERSON_REQUEST_LIMITS.answerChars && isAbout(said, personId))
+    return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
+  const draft = said.interrupted ? null : drafted(said.shown.at(-1)?.text ?? "", text);
+  if (!draft) return null;
   const reply = ownWords(said.said);
-  if (said.interrupted || doubtful(reply) || !together(reply, [...namedIn(reply, said.colleagues)]))
-    return null;
-  const draft = drafted(said.shown.at(-1)?.text ?? "", text);
-  const [asked, ...more] = questions(draft?.after ?? "");
-  if (!draft || !asked || more.length || !asksToSend(asked)) return null;
-  const named = idsIn(said, `${draft.before} ${draft.after}`);
-  const theirs = idsIn(said, reply);
-  if (namesUnclear(reply, said.colleagues) || (theirs.size > 0 && !only(theirs, personId))) return null;
-  if (namesUnclear(draft.before, said.colleagues)) return null;
-  const forHere = named.size === 0 && said.here === personId && !addressed(draft.before);
-  return only(named, personId) || forHere ? draft.text : null;
+  const named = idsIn(said, reply);
+  if (named.size > 0 ? !named.has(personId) : namesUnclear(reply, said.colleagues)) return null;
+  const header = idsIn(said, draft.before);
+  if (header.size > 0) return only(header, personId) ? draft.text : null;
+  return said.here === personId && !namesUnclear(draft.before, said.colleagues) ? draft.text : null;
 }
-
-/** Whether the message says only yes: no "no", no condition and no question in it. */
-export const isPlain = (said: Said) => !doubtful(said.said);
 
 const R = personRequests;
 

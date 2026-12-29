@@ -5096,11 +5096,17 @@ describe("07.17.1.1.2 tasks", () => {
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
     // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it; ADR-0151's
-    // request card is last.
-    expect(m.AGENT_CARD_KINDS.slice(-3)).toEqual(["connect", "skill_suggestion", "person_request"]);
+    // two cards are last.
+    expect(m.AGENT_CARD_KINDS.slice(-4)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "person_request",
+      "person_trust",
+    ]);
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_request");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_trust");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7455,8 +7461,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion and ADR-0151 person_request.
-    expect(m.AGENT_CARD_KINDS.slice(-8)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion and ADR-0151 its two.
+    expect(m.AGENT_CARD_KINDS.slice(-9)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
@@ -7465,6 +7471,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "connect",
       "skill_suggestion",
       "person_request",
+      "person_trust",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {

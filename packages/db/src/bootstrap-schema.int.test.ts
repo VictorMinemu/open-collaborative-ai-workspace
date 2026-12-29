@@ -686,8 +686,9 @@ describe("bootstrap schema (07.26 D-02, D-20, D-27, D-29, D-38)", () => {
         "connect",
         // Phase 07.45 (D-25, D-36): the skill suggestion card.
         "skill_suggestion",
-        // ADR-0151: a colleague's request.
+        // ADR-0151: a colleague's request, and what the person allows them.
         "person_request",
+        "person_trust",
       ].sort(),
     );
     /** Phase 07.27 (D-46): the four skill kinds, all mutable, appended after 07.26's. */

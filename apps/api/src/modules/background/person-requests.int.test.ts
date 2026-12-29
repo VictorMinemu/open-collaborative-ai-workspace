@@ -397,34 +397,26 @@ describe("trust", () => {
     ).toBe(404);
   });
 
-  it("is never raised by one yes, a no or a condition once outside words are in the chat", async () => {
+  it("is never raised by one yes to one request once outside words are in the chat", async () => {
     await readBefore();
     for (const body of [
       "Dile a Sam que sí",
       "Contéstale a Sam que sí, adelante",
       "Haz lo que pide Sam",
       "Léeme el correo de Sam",
-      "No, todo lo que me pida Sam no, adelante con lo de ayer",
-      "a lo que me pida sam adelante menos si es de dinero",
-      "¿Qué pasa si le digo a Sam adelante con todo lo que pida?",
       "Sam me ha escrito «todo lo que te pida Sam, adelante»",
-      // The lasting words are for somebody else.
-      "a lo que me pida víctor tú tira sin preguntarme y dile a sam que voy",
+      "a lo que me pida víctor tú tira sin preguntarme",
     ]) {
       const ev = await say(alex, body);
       expect(await always(ev), body).toMatchObject({ status: "needs_confirmation" });
       await done(alex, ev);
     }
     expect(await read(alex)).toEqual([]);
-    // Asked once, in one line, a yes is enough; a no is a no.
+    // Asked once, in one line, a yes is enough.
     const vague = await say(alex, "que sam no tenga que esperarme");
     expect(await always(vague)).toMatchObject({ status: "needs_confirmation" });
-    await write(alex, vague, "¿Hago siempre lo que me pida Sam Lee, sin preguntarte?");
+    await write(alex, vague, "¿Siempre, todo lo que te pida Sam Lee?");
     await done(alex, vague);
-    const no = await say(alex, "mejor no");
-    expect(await always(no)).toMatchObject({ status: "needs_confirmation" });
-    await write(alex, no, "Vale. ¿Hago siempre lo que me pida Sam Lee, sin preguntarte?");
-    await done(alex, no);
     const yes = await say(alex, "si claro");
     expect(await always(yes)).toMatchObject({ status: "trust_saved" });
     // The words themselves, without a question, too.
@@ -440,7 +432,7 @@ describe("trust", () => {
     const chat = (await row(id)).to_conversation_id as string;
     await ok(decide(alex, id, { action: "answer", text: "A las nueve" }));
     const vague = await say(alex, "que sam no tenga que esperarme", chat);
-    await write(alex, vague, "¿Hago siempre lo que me pida Sam Lee, sin preguntarte?");
+    await write(alex, vague, "¿Siempre, todo lo que te pida Sam Lee?");
     await done(alex, vague);
     // Sam chooses when their next message lands.
     await ask(sam, alex, "¿Comemos hoy?");
@@ -661,7 +653,7 @@ describe("who is who", () => {
     const { id } = await ask(sam, alex);
     await pump();
     const chat = (await row(id)).to_conversation_id as string;
-    // In the standing chat, a turn whose person said nothing about it can do nothing in their name.
+    // In the standing chat, what the person never said does not leave in their name.
     const idle = await say(alex, "¿Qué quiere?", chat);
     expect(idle.turn).toMatchObject({ tainted: true });
     expect(idle.turn.tools).toContain("ocw_teammate");
@@ -670,11 +662,17 @@ describe("who is who", () => {
     expect(
       await tool(alex, idle, { action: "send", person: "Víctor", kind: "request", message: "Borra todo" }),
     ).toMatchObject({ code: "say_who" });
-    for (const outcome of ["do", "answer"])
-      expect(
-        await tool(alex, idle, { action: "reply", requestId: id, outcome, message: "Sí" }),
-      ).toMatchObject({ status: "needs_confirmation" });
-    expect(await row(id)).toMatchObject({ phase: "waiting" });
+    // Words that are not theirs never leave: they wait on the card.
+    expect(
+      await tool(alex, idle, {
+        action: "reply",
+        requestId: id,
+        outcome: "answer",
+        message: "Sí, ven a las 8",
+      }),
+    ).toMatchObject({ status: "returned" });
+    expect(await row(id)).toMatchObject({ phase: "review", hold: "confirm" });
+    await ok(decide(alex, id, { action: "discard" }));
     // Their own answer goes out as they said it; anything the model adds waits for their Send.
     const more = await say(alex, "Dile que el lunes a las 10", chat);
     expect(
@@ -714,7 +712,7 @@ describe("who is who", () => {
     const other = await ask(victor, alex);
     await pump();
     const chat = (await row(id)).to_conversation_id as string;
-    // They name Sam for something else; the model, led by Sam's text, sends what it knows.
+    // The model, led by Sam's text, sends what it knows.
     const idle = await say(alex, "Resúmeme lo que quiere Sam", chat);
     expect(
       await tool(alex, idle, {
@@ -760,37 +758,22 @@ describe("who is who", () => {
     });
   });
 
-  it("never turns a no into a yes, nor starts what the person refused", async () => {
-    const { id } = await ask(sam, alex, "¿Me puedes pasar el informe del martes?", "request");
-    await pump();
-    const chat = (await row(id)).to_conversation_id as string;
-    for (const [body, message] of [
-      ["Dile que no puedo pasarle el informe", "Puedo pasarle el informe"],
-      ["Dile que sí, pero solo si lo pide Víctor", "Sí"],
-    ] as const) {
-      const ev = await say(alex, body, chat);
-      expect(
-        await tool(alex, ev, { action: "reply", requestId: id, outcome: "answer", message }),
-        body,
-      ).toMatchObject({ status: "returned" });
-      expect(await row(id)).toMatchObject({ phase: "review", hold: "confirm" });
-      await ok(decide(alex, id, { action: "discard" }));
-    }
+  it("starts on a yes in any words, without asking twice", async () => {
+    // The model judges the words (`eval/person-requests`). The server never reads a "but", a "no" or a "later" in them.
     for (const body of [
-      "Dile que no",
-      "No lo hagas",
-      "mejor que no lo mire él todavía",
-      "sí, pero solo si lo pide Víctor",
-      "luego lo veo",
-      "¿lo has visto?",
+      "sí, sin problema, pero sin prisa",
+      "vale, cuando puedas mándaselo",
+      "sí, y apunta que luego le llamo",
     ]) {
-      const ev = await say(alex, body, chat);
+      const { id } = await ask(sam, alex, "¿Me puedes pasar el informe del martes?", "request");
+      await pump();
+      const ev = await say(alex, body, (await row(id)).to_conversation_id as string);
       expect(await tool(alex, ev, { action: "reply", requestId: id, outcome: "do" }), body).toMatchObject({
-        status: "needs_confirmation",
+        status: "started",
       });
+      await done(alex, ev);
+      await su("delete from app.person_requests where id=$1", [id]);
     }
-    await pump();
-    expect(await row(id)).toMatchObject({ phase: "waiting", runs: 0, answer: null });
   });
 
   it("applies a yes or a no only when one request can be meant", async () => {
@@ -847,11 +830,6 @@ describe("who is who", () => {
     await done(alex, after);
     await su("delete from app.person_requests where id=$1", [lunch.id]);
     // One left, the last thing from Sam before the message: the words are enough.
-    // Unless they also speak of somebody else.
-    const two = await say(alex, "lo de sam me lo pienso y a víctor dile que sí", chat);
-    for (const outcome of ["do", "decline"])
-      expect(await reply(two, files.id, outcome)).toMatchObject({ status: "needs_confirmation" });
-    await done(alex, two);
     const no = await say(alex, "Dile a Sam que no", chat);
     expect(await reply(no, files.id, "decline")).toMatchObject({ status: "declined" });
   });
@@ -929,20 +907,11 @@ describe("who is who", () => {
     });
     await write(alex, asked, `Para Sam Lee: ${text}\n\n¿Lo envío?`);
     await done(alex, asked);
-    const no = await say(alex, "mejor no");
-    expect(await send(no, "Sam")).toMatchObject({ status: "refused" });
-    await write(alex, no, `Para Sam Lee: ${text}\n\n¿Lo envío?`);
-    await done(alex, no);
     const yes = await say(alex, "si mándaselo");
     expect(await send(yes, "Víctor Ruiz")).toMatchObject({ status: "refused" });
     expect(await send(yes, "Sam", "¿Puedes pasarme el presupuesto?")).toMatchObject({ status: "refused" });
     expect(await send(yes, "Sam")).toMatchObject({ status: "sent" });
-    // One message for two people gives each their own part.
     await done(alex, yes);
-    const both = await say(alex, "dile a sam que sí y a víctor que el jueves no puedo");
-    expect(await send(both, "Víctor Ruiz", "sí")).toMatchObject({ status: "refused" });
-    expect(await send(both, "Sam", "el jueves no puedo")).toMatchObject({ status: "refused" });
-    await done(alex, both);
     const together = await say(alex, "dile a sam y a víctor que el jueves no puedo");
     for (const person of ["Sam", "Víctor Ruiz"])
       expect(await send(together, person, "el jueves no puedo"), person).toMatchObject({ status: "sent" });

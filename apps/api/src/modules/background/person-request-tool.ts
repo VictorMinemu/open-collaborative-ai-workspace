@@ -4,7 +4,6 @@ import {
   hasChatSecret,
   inSpanish,
   namedIn,
-  ownWords,
   PERSON_REQUEST_LIMITS,
   type PersonRequestPhase,
   type PersonTrustLevel,
@@ -24,9 +23,7 @@ import {
   givesTrust,
   isAbout,
   isMixed,
-  isOnlyAbout,
   isPersonTurn,
-  isPlain,
   isTheOneMeant,
   type Person,
   type Said,
@@ -242,7 +239,7 @@ export function teammateTool(deps: RunDeps) {
     const sender = said.colleagues.find((p) => p.userId === row.senderId);
     if (!sender) return needsWord("Point to the card.");
     if (call.outcome === "answer") return answer(tx, row, said, sender, call.message ?? "");
-    if (!isOnlyAbout(said, sender.userId) || !(await isTheOneMeant(tx, said, row)))
+    if (!isAbout(said, sender.userId) || !(await isTheOneMeant(tx, said, row)))
       return needsWord(
         `Their words may be about something else. Ask in one line whether they mean what ${short(sender)} asked, or point to the card.`,
       );
@@ -250,10 +247,6 @@ export function teammateTool(deps: RunDeps) {
       await declineWith(tx, core, row, null);
       return { status: "declined", requestId: row.id, text: "They were told no." };
     }
-    if (!isPlain(said))
-      return needsWord(
-        `Their message has a no, a condition or a question. If they want what ${short(sender)} asked done, ask once in one line, or point to the card.`,
-      );
     try {
       await startWork(tx, core, row, "chat");
     } catch (err) {
@@ -273,13 +266,9 @@ export function teammateTool(deps: RunDeps) {
   ): Promise<TeammateToolResult> {
     if (hasChatSecret(text))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    const own = wordsToSend(said, sender.userId, text, true);
-    if (!own) {
-      if (said.here !== sender.userId && !isAbout(said, sender.userId))
-        return needsWord("Ask the person whose request they mean, by name, or point to the card.");
-      if (/[?¿]/u.test(ownWords(said.said)))
-        return needsWord("The person asked something and gave no answer. Ask them, or point to the card.");
-    }
+    const own = wordsToSend(said, sender.userId, text);
+    if (!own && !isAbout(said, sender.userId))
+      return needsWord("Ask the person whose request they mean, by name, or point to the card.");
     if (!own || !(await isTheOneMeant(tx, said, row))) {
       await holdForReview(tx, core, row, own ?? text.trim(), "confirm");
       return {
@@ -308,7 +297,7 @@ export function teammateTool(deps: RunDeps) {
     const before = effectiveTrust(stored, "always");
     const said = isPersonTurn(turn) ? await whatTheySaid(tx, turn) : null;
     let given: boolean;
-    if (call.level === "always") given = !!said && (await givesTrust(tx, said, person.userId));
+    if (call.level === "always") given = !!said && (await givesTrust(tx, said, person));
     else if (call.level === "notify" || before === "always") {
       // Taking trust away is immediate. Only in a colleague's own chat it has to be about them.
       const here = await chatPerson(tx, turn);
@@ -317,7 +306,7 @@ export function teammateTool(deps: RunDeps) {
     if (!given)
       return needsWord(
         call.level === "always"
-          ? `Ask once, in one line: "¿Hago siempre lo que me pida ${name}, sin preguntarte?" (or the same in English). Their yes is enough. They can also use Settings.`
+          ? `Ask once, in one line: "¿Siempre, todo lo que te pida ${name}?" (or the same in English). Their yes is enough. They can also use Settings.`
           : `Ask the person to say it, naming ${name}.`,
       );
     await setTrust(tx, core, {
