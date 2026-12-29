@@ -77,7 +77,10 @@ export class PairingFrames {
     )
       return;
     p.current = null;
-    const expires = Math.min(Date.now() + 20000, Date.parse(p.expiresAt));
+    // WhatsApp sends the next code after about a minute the first time and every 20 s after that (Baileys 7.1.0): one
+    // taken off the screen sooner leaves the member with nothing to scan until then.
+    const life = p.counter === 0 ? 60000 : 20000;
+    const expires = Math.min(Date.now() + life, Date.parse(p.expiresAt));
     if (expires <= Date.now()) return;
     const result = MessagingQrFrame.safeParse({
       value,
