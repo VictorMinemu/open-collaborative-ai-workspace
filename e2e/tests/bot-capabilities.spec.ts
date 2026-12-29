@@ -4,6 +4,7 @@ import { type APIRequestContext, expect, type Page, test } from "@playwright/tes
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { endInterview } from "../support/interview-seed";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
@@ -51,16 +52,11 @@ async function resetPolicy(admin: APIRequestContext) {
 }
 
 /**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview (an anchor card and a first turn about 5 s
- * after creation). The interview is not this spec's subject, so the owner skips it right away: the start job then finds
- * no running row and posts nothing, and the usage meter and turn lists below see only this spec's own turns.
+ * Sam's only personal bot, fresh (with known instructions), and its private chat. 07.26 (D-01, D-44): a new personal
+ * agent starts its onboarding interview (an anchor card and a first turn about 5 s after creation). The interview is
+ * not this spec's subject and its owner cannot skip it (35 D-16), so the e2e seed ends it right away: the start job then
+ * finds no running row and posts nothing, and the usage meter and turn lists below see only this spec's own turns.
  */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview of ${agentId}: ${res.status()}`).toBe(true);
-}
-
-/** Sam's only personal bot, fresh (with known instructions), and its private chat. */
 async function freshPersonalBot(samId: string): Promise<{ id: string; name: string; dmId: string }> {
   const sam = await apiAs(SAM);
   const listed = (await (await sam.get("/api/v1/agents")).json()) as {
@@ -74,7 +70,7 @@ async function freshPersonalBot(samId: string): Promise<{ id: string; name: stri
   });
   expect(res.ok(), "create Sam's personal bot").toBe(true);
   const body = (await res.json()) as { agent: { id: string; name: string }; dmId: string };
-  await skipInterview(sam, body.agent.id);
+  expect(await endInterview(body.agent.id), "end the interview of Sam's bot").toBe("skipped");
   await sam.dispose();
   return { id: body.agent.id, name: body.agent.name, dmId: body.dmId };
 }

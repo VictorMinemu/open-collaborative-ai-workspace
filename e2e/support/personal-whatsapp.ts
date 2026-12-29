@@ -16,10 +16,10 @@ import type {
 import { apiAs } from "./actors";
 import { postAs } from "./chat";
 import type { FakeCellPlugin, MentionPayload } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { member } from "./messaging";
 import { assertMessagingRun } from "./messaging-control";
 import { personalBot } from "./messaging-profiles";
-import { skipInterview } from "./skills";
 
 /**
  * Phase 34-20 (PWA-09, PWA-11): fixture helpers for the personal WhatsApp browser proof on the isolated messaging
@@ -66,15 +66,16 @@ export type Owner = {
 };
 
 /**
- * A new standard member of the fixture organization with their own personal agent (interview skipped, so every turn
- * is an ordinary owner turn in the agent's DM). The caller opens a browser for them with the messaging `fixture.as`.
+ * A new standard member of the fixture organization with their own personal agent (its interview ended by the e2e
+ * seed, since the owner cannot skip it (35 D-16), so every turn is an ordinary owner turn in the agent's DM). The
+ * caller opens a browser for them with the messaging `fixture.as`.
  */
 export async function memberWithAgent(admin: APIRequestContext): Promise<Owner> {
   assertMessagingRun(process.env);
   const person = await member(admin);
   const api = await apiAs(person);
   const agentId = await personalBot(api);
-  await skipInterview(api, agentId);
+  expect(await endInterview(agentId), "end the interview of the member's agent").toBe("skipped");
   const dms = await api.post("/api/v1/dms", { data: { participants: [{ kind: "agent", id: agentId }] } });
   expect(dms.ok(), `the member's DM with their agent: ${dms.status()}`).toBe(true);
   const dmId = ((await dms.json()) as { id: string }).id;

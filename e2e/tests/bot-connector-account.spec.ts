@@ -8,6 +8,7 @@ import { FAKE_MCP_TOKEN, FAKE_URL, openTeamBotSheet } from "../support/bot-tools
 import { postAs } from "../support/chat";
 import { type CatalogServer, SAM_ADMIN, samAdminApi, seedHoldedCatalog } from "../support/connector-find";
 import type { FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
+import { endInterview } from "../support/interview-seed";
 import { freshInterviewAgent } from "../support/onboarding";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
@@ -347,13 +348,11 @@ test("Sam's G3 sheet: Holded's tools and rules, a fixed key used whoever asks; N
   try {
     s = await seed();
     const seeded = s;
-    // Nova: Ana's personal agent with both Holded tools; its interview skipped right after it starts.
+    // Nova: Ana's personal agent with both Holded tools; its interview ended by the e2e seed right after it starts
+    // (35 D-16: the owner cannot skip it).
     const nova = await freshInterviewAgent(ANA, seeded.anaId);
     ids.nova = nova.id;
-    const skipped = await seeded.ana.post(`/api/v1/agents/${nova.id}/onboarding`, {
-      data: { action: "skip" },
-    });
-    expect(skipped.ok(), `skip Nova's interview: ${await skipped.text()}`).toBe(true);
+    expect(await endInterview(nova.id), "end Nova's interview").toBe("skipped");
     const named = await seeded.ana.patch(`/api/v1/agents/${nova.id}`, { data: { name: NOVA } });
     expect(named.ok(), `name ${NOVA}: ${await named.text()}`).toBe(true);
     await grantHolded(seeded.ana, nova.id, seeded.holded.safeName, seeded.holded.id);
