@@ -1,9 +1,10 @@
 import { type Message, ONBOARDING_ANCHOR_TEXT, type PersonalAgent } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeTourHandover, useTourHandover } from "@/lib/tour-handover";
+import type { Dictation } from "@/lib/use-dictation";
 import {
   completionFor,
   OnboardingStage,
@@ -60,6 +61,9 @@ const h = vi.hoisted(() => ({
   me: { data: { user: { id: "", name: "Sam" } } } as {
     data: { user: { id: string; name: string }; tour?: unknown };
   },
+  /** What the composer's `useDictation` reports in this case (35-25); off unless a case turns it on. */
+  dictation: null as unknown as Dictation,
+  toggle: vi.fn(),
 }));
 
 vi.mock("@/lib/onboarding-queries", () => ({
@@ -170,16 +174,35 @@ vi.mock("@/lib/bot-queue-queries", () => ({
     view: null,
   }),
 }));
-vi.mock("@/components/chat/composer", () => ({
-  Composer: (props: Record<string, unknown>) => {
-    h.composer.push(props);
-    return createElement("div", {
-      "data-testid": "composer-stub",
-      "data-placeholder": props.placeholder,
-      "data-disabled": String(props.disabled === true),
-    });
-  },
-}));
+// The composer is a stub, but its voice lead follows the real composer's one rule (`voiceLeadShown`, 35-25) over the
+// dictation the case sets: the lead's content renders in its place, else the stub stands for the field.
+vi.mock("@/components/chat/composer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/chat/composer")>();
+  return {
+    voiceLeadShown: actual.voiceLeadShown,
+    Composer: (props: Record<string, unknown>) => {
+      h.composer.push(props);
+      const lead = props.voiceLead as
+        | { active: boolean; placeholder: string; render: (d: Dictation) => ReactNode }
+        | undefined;
+      const on = h.dictation.available && !h.dictation.disabled;
+      const shown =
+        lead !== undefined &&
+        actual.voiceLeadShown({ active: lead.active, dictation: h.dictation, draft: "", files: 0 });
+      return createElement(
+        "div",
+        {
+          "data-testid": "composer-stub",
+          "data-placeholder": lead && on ? lead.placeholder : props.placeholder,
+          "data-disabled": String(props.disabled === true),
+          "data-field": shown ? "hidden" : "shown",
+        },
+        shown && lead ? lead.render(h.dictation) : null,
+        h.dictation.available ? createElement("span", { "data-testid": "dictation-button" }) : null,
+      );
+    },
+  };
+});
 vi.mock("@/components/markdown/markdown", () => ({
   Markdown: ({ text, className }: { text: string; className?: string }) =>
     createElement("div", { "data-markdown": "", className }, text),
@@ -215,6 +238,23 @@ function msg(over: Partial<Message>): Message {
     createdAt: new Date(2026, 11, 28, 10, seq).toISOString(),
     ...over,
   } as Message;
+}
+
+function dictationOf(d: Partial<Dictation> = {}): Dictation {
+  return {
+    available: true,
+    disabled: false,
+    blockedReason: null,
+    phase: "idle",
+    elapsedMs: 0,
+    limitMs: 300_000,
+    levels: [0, 0, 0, 0, 0],
+    announcement: "",
+    toggle: h.toggle,
+    done: vi.fn(),
+    cancel: vi.fn(),
+    ...d,
+  };
 }
 
 function running(): Row {
@@ -261,6 +301,8 @@ beforeEach(() => {
   h.live = [];
   h.me = { data: { user: { id: ME, name: "Sam" } } };
   useTourHandover.setState({ pending: null });
+  h.toggle.mockReset();
+  h.dictation = dictationOf({ available: false });
   h.push.mockReset();
   h.replace.mockReset();
   vi.stubGlobal("navigator", { language: "en-US", onLine: true });
@@ -1021,5 +1063,77 @@ describe("OnboardingStage, the owner's first message before any reply (35-18, th
     expect(tagOf(html, "stage-panel")).toContain('data-state="step"');
     expect(html).not.toContain('data-testid="stage-waiting"');
     expect(textAfter(html, tagOf(html, "stage-echo"))).toContain("You · Hi, I run the accounts team.");
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ 35-25
+
+/** A sessionStorage stand-in; `failing` throws on every call, like a browser with storage blocked. */
+function fakeStorage(failing = false) {
+  const map = new Map<string, string>();
+  const fail = () => {
+    throw new Error("SecurityError");
+  };
+  return {
+    map,
+    getItem: vi.fn((k: string) => (failing ? fail() : (map.get(k) ?? null))),
+    setItem: vi.fn((k: string, v: string) => (failing ? fail() : void map.set(k, v))),
+    removeItem: vi.fn((k: string) => (failing ? fail() : void map.delete(k))),
+  };
+}
+
+describe("OnboardingStage, voice first when dictation is available (35-25 task 1, D-19)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", fakeStorage());
+    h.messages.data = { messages: [msg({ body: "What does a normal working day look like?" })], lastSeq: 1 };
+  });
+
+  it("dictation available: the running stage leads with Answer by voice, the line and I'd rather type", () => {
+    h.dictation = dictationOf();
+    const html = render();
+    const start = tagOf(html, "stage-voice-start");
+    expect(start).toMatch(/^<button /);
+    expect(textAfter(html, start)).toContain("Answer by voice");
+    expect(html).toContain("lucide-mic");
+    expect(html).toContain("Speaking gives far more context. Tell me like you&#x27;d tell a colleague.");
+    expect(textAfter(html, tagOf(html, "stage-voice-type"))).toContain("I&#x27;d rather type");
+    expect(tagOf(html, "composer-stub")).toContain('data-field="hidden"');
+    // The lead gets the composer's own dictation object, the one its mic uses.
+    const lead = h.composer.at(-1)?.voiceLead as { active: boolean } | undefined;
+    expect(lead?.active).toBe(true);
+  });
+
+  it("the primary calls the composer's dictation toggle, nothing else", () => {
+    h.dictation = dictationOf();
+    render();
+    const lead = h.composer.at(-1)?.voiceLead as {
+      render: (d: Dictation) => { props: { dictation: Dictation } };
+    };
+    expect(lead.render(h.dictation).props.dictation).toBe(h.dictation);
+  });
+
+  it("dictation unavailable: no voice button, no line, no mic; the normal field", () => {
+    const html = render();
+    expect(html).not.toContain("stage-voice-start");
+    expect(html).not.toContain("stage-voice-type");
+    expect(html).not.toContain("Speaking gives far more context");
+    expect(html).not.toContain('data-testid="dictation-button"');
+    expect(tagOf(html, "composer-stub")).toContain('data-field="shown"');
+  });
+
+  it("dictation disabled (today's minutes used): no voice lead", () => {
+    h.dictation = dictationOf({ disabled: true, blockedReason: "You've used today's dictation minutes." });
+    expect(render()).not.toContain("stage-voice-start");
+  });
+
+  it("Spanish: Responder hablando, the line and Prefiero escribir", () => {
+    vi.stubGlobal("navigator", { language: "es-ES", onLine: true });
+    h.dictation = dictationOf();
+    const html = render();
+    expect(textAfter(html, tagOf(html, "stage-voice-start"))).toContain("Responder hablando");
+    expect(html).toContain(
+      "Hablando das mucho más contexto. Cuéntamelo como se lo contarías a un compañero.",
+    );
+    expect(textAfter(html, tagOf(html, "stage-voice-type"))).toContain("Prefiero escribir");
   });
 });

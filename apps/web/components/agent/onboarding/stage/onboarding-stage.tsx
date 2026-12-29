@@ -29,6 +29,7 @@ import { useBotQueue } from "@/lib/bot-queue-queries";
 import { useOnboarding } from "@/lib/onboarding-queries";
 import { useMe } from "@/lib/queries";
 import { leaveTourHandover, shouldOfferTour } from "@/lib/tour-handover";
+import type { Dictation } from "@/lib/use-dictation";
 import { cn } from "@/lib/utils";
 import { agentChatPath } from "../../model";
 import { FogBackground } from "../fog-background";
@@ -47,6 +48,7 @@ import {
 import { StageProgress } from "./stage-progress";
 import { plainText, type StageEcho, StageStep } from "./stage-step";
 import { StageTopBar } from "./stage-top-bar";
+import { StageVoiceLead } from "./stage-voice";
 
 /**
  * Phase 35 (D-01, D-02, D-03, D-05; UI-SPEC § 1): the onboarding stage at `/agent/<botId>/welcome`. The interview is
@@ -524,6 +526,18 @@ export function StageLive({
   });
   const slow = useAfter(state === "waiting", SLOW_AFTER_MS);
 
+  // D-19 (35-25): voice first while dictation is on, by the composer's own rule; the composer decides when it shows.
+  const voiceLead = useMemo(
+    () => ({
+      active: true,
+      placeholder: copy.placeholder,
+      render: (dictation: Dictation) => (
+        <StageVoiceLead dictation={dictation} copy={copy} onType={() => {}} />
+      ),
+    }),
+    [copy],
+  );
+
   let content: ReactNode = null;
   if (completion) {
     content = (
@@ -568,6 +582,7 @@ export function StageLive({
               <Composer
                 privateAgent
                 placeholder={copy.placeholder}
+                voiceLead={voiceLead}
                 candidates={[]}
                 mentions={false}
                 conversationId={conversationId}

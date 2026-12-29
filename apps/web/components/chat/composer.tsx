@@ -48,7 +48,7 @@ import {
   slashCommands,
   slashMenuKey,
 } from "@/lib/slash-commands";
-import { useDictation } from "@/lib/use-dictation";
+import { type Dictation, useDictation } from "@/lib/use-dictation";
 import { useGrowthInput } from "@/lib/use-growth-input";
 import { cn } from "@/lib/utils";
 import { AttachmentTray, useAttachmentQueue } from "./attachments/attachment-tray";
@@ -99,6 +99,51 @@ export interface ComposerApi {
   focus(): void;
   /** Restore a refused send without discarding newer typing. */
   restoreDraft?(text: string): void;
+}
+
+/**
+ * Phase 35-25 (D-19; UI-SPEC § 1.5): an answer area that leads with voice. Only the onboarding stage passes it. The
+ * lead shows in the field's place while `active`, dictation is on by the composer's one rule (`useDictation`: available
+ * and not disabled, ADR-0052), the draft is empty, no file is queued and dictation is idle. The field stays mounted
+ * (hidden) so its draft and the transcript's insertion point stay. `placeholder` replaces the field's own whenever
+ * dictation is on.
+ */
+export interface ComposerVoiceLead {
+  active: boolean;
+  placeholder: string;
+  render: (dictation: Dictation) => ReactNode;
+}
+
+/** Whether the voice lead takes the field's place (35-25): the one rule, shared with the stage's tests. */
+export function voiceLeadShown({
+  active,
+  dictation,
+  draft,
+  files,
+}: {
+  active: boolean;
+  dictation: Pick<Dictation, "available" | "disabled" | "phase">;
+  draft: string;
+  files: number;
+}): boolean {
+  return (
+    active &&
+    dictation.available &&
+    !dictation.disabled &&
+    dictation.phase === "idle" &&
+    draft.trim().length === 0 &&
+    files === 0
+  );
+}
+
+/** `ComposerApi.focus()`: the lead's first control while the lead shows, else the field. */
+export function focusComposerTarget(
+  lead: Pick<HTMLElement, "querySelector"> | null,
+  field: Pick<HTMLElement, "focus"> | null,
+): void {
+  const first = lead?.querySelector<HTMLElement>("button, a[href], [tabindex]:not([tabindex='-1'])");
+  if (first) first.focus({ preventScroll: true });
+  else field?.focus({ preventScroll: true });
 }
 
 type ComposerMode = "send" | "queue";
@@ -477,7 +522,10 @@ export function Composer({
   commands,
   feedbackChoices,
   senderId,
+  voiceLead,
 }: {
+  /** The onboarding stage's voice-first answer area (35-25, D-19). No other composer passes it. */
+  voiceLead?: ComposerVoiceLead;
   feedbackChoices?: readonly FeedbackChoice[];
   senderId?: string;
   quoteDraft?: QuoteDraft | undefined;
@@ -633,6 +681,14 @@ export function Composer({
     },
     disabled: !!disabled,
   });
+
+  // 35-25 (D-19): the voice lead's one rule; without `voiceLead` none of this changes anything.
+  const voiceOn = dictation.available && !dictation.disabled;
+  const leadShown =
+    !!voiceLead &&
+    voiceLeadShown({ active: voiceLead.active, dictation, draft: value, files: queue.items.length });
+  const fieldPlaceholder = voiceLead && voiceOn ? voiceLead.placeholder : placeholder;
+  const leadRef = useRef<HTMLDivElement>(null);
 
   const pick = (x: Suggestion) => {
     const el = ref.current;
@@ -811,7 +867,10 @@ export function Composer({
     ref.current?.focus({ preventScroll: true });
   };
 
-  const focus = () => ref.current?.focus({ preventScroll: true });
+  const focus = () =>
+    leadShown
+      ? focusComposerTarget(leadRef.current, ref.current)
+      : ref.current?.focus({ preventScroll: true });
 
   if (apiRef)
     apiRef.current = {
@@ -821,7 +880,9 @@ export function Composer({
       focus,
       restoreDraft(text) {
         setValue((draft) => (draft ? `${draft}\n${text}` : text));
-        focus();
+        // With the voice lead showing, the field is shown by this very draft: focus it once it is.
+        if (leadShown) requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+        else focus();
       },
     };
 
@@ -947,7 +1008,15 @@ export function Composer({
         {canAttach ? (
           <AttachmentTray queue={queue} onRemoved={() => pickAttachment.current?.focus()} />
         ) : null}
+        {leadShown && voiceLead ? (
+          <div ref={leadRef} data-testid="composer-voice-lead">
+            {voiceLead.render(dictation)}
+          </div>
+        ) : null}
         <div
+          // Only with a voice lead: every other composer's markup stays exactly as it was.
+          data-testid={voiceLead ? "composer-field-row" : undefined}
+          hidden={leadShown || undefined}
           className={cn(
             "flex items-end gap-1.5",
             controls && "@container flex-wrap justify-end",
@@ -960,8 +1029,8 @@ export function Composer({
             rows={1}
             value={value}
             disabled={disabled}
-            placeholder={placeholder}
-            aria-label={placeholder}
+            placeholder={fieldPlaceholder}
+            aria-label={fieldPlaceholder}
             aria-describedby={errorId ?? (privateAgent && mode && !quick ? hintId : undefined)}
             // The mention pattern (UI-SPEC § 3): the field keeps the focus and names the open menu and its active row.
             {...slashFieldAria(slashOpen ? slashRowKey(slashMatches[slashActive]) : null)}
