@@ -9,7 +9,7 @@ import {
 } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, BASE_URL, expectChannelLanding, openAs, SAM } from "../support/actors";
-import { freshPersonalAgent, reviewScreen, samApi, screenChecks } from "../support/agent-section";
+import { freshPersonalAgent, reviewScreen, samApi, screenChecks, tagOf } from "../support/agent-section";
 import { captureReview } from "../support/layout";
 import { resetTour, tourState } from "../support/tour";
 
@@ -354,6 +354,16 @@ test("a re-run from Settings starts on /agent at step 1, and browser Back ends i
 
 // ---------------------------------------------------------------- 35-14: the tour review
 
+/** The coachmark's count line ("2 of 9", "2 de 9"): the first paragraph of the card. */
+const countLine = (card: Locator) => card.locator("p").first();
+
+/** Reads "1 of N" (or "1 de N") on the first step and answers N. */
+async function totalOf(card: Locator, word = "of"): Promise<number> {
+  await expect(countLine(card)).toHaveText(new RegExp(`^1 ${word} \\d+$`));
+  const text = (await countLine(card).textContent()) ?? "";
+  return Number(text.split(" ").at(-1));
+}
+
 /** `openAs` with extra context options (a browser language, reduced motion), signed in through the same form. */
 async function openWith(
   browser: Browser,
@@ -395,6 +405,20 @@ async function startOnAgent(page: Page, project: string): Promise<Locator> {
   await expect(card).toHaveAttribute("data-step", "alter");
   return page.locator(COACHMARK);
 }
+
+/** Next on the current step, waiting until another step shows. Answers the new step id. */
+async function next(card: Locator): Promise<string> {
+  const id = (await card.getAttribute("data-step")) ?? "";
+  // Bounded: an inert (leaving) card never takes the click, and an unbounded click would hang until the test timeout.
+  await card.getByTestId("tour-next").click({ timeout: 15_000 });
+  await expect(card).not.toHaveAttribute("data-step", id);
+  await expect(card).toHaveAttribute("data-step", /.+/);
+  return (await card.getAttribute("data-step")) ?? "";
+}
+
+/** Whether the focused element sits inside the open phone drawer. */
+const focusInDrawer = (page: Page) =>
+  page.evaluate(() => !!document.activeElement?.closest("[data-mobile-nav]"));
 
 test.describe("review", () => {
   test("the user menu and the first step pass review in the phone drawer and as the desktop popover", async ({
@@ -450,6 +474,170 @@ test.describe("review", () => {
         await sam.context.close();
       }
     } finally {
+      await api.dispose();
+    }
+  });
+
+  test("every step passes axe in both themes, counts its place and focuses its primary button", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(360_000);
+    const project = info.project.name;
+    const mobile = project === "mobile";
+    const { api } = await samWithAgent();
+    const sam = await openAs(browser, SAM, project);
+    try {
+      const { page } = sam;
+      const card = await startOnAgent(page, project);
+      const total = await totalOf(card);
+      const seen: string[] = [];
+      for (let n = 1; n <= total; n += 1) {
+        await expect(countLine(card)).toHaveText(`${n} of ${total}`);
+        const id = (await card.getAttribute("data-step")) ?? "";
+        seen.push(id);
+        const last = n === total;
+        await expect(card.getByTestId(last ? "tour-done" : "tour-next")).toBeFocused();
+        await expect(card.getByTestId("tour-back")).toHaveCount(n === 1 ? 0 : 1);
+        await expect(card).toHaveAttribute("data-form", mobile ? "card" : "popover");
+        for (const theme of ["light", "dark"] as const) {
+          await page.emulateMedia({ colorScheme: theme });
+          await screenChecks(page, `step ${n} ${id} (${theme})`, { root: "body", touch: COACHMARK });
+        }
+        await page.emulateMedia({ colorScheme: "light" });
+        if (id === "tools" || id === "settings") {
+          await captureReview(page, `0035-tour-${id}-${tagOf(project)}`);
+          if (mobile) {
+            await page.setViewportSize({ width: 360, height: 780 });
+            await expect(card).toHaveAttribute("data-step", id);
+            await screenChecks(page, `step ${n} ${id} at 360`, { root: "body", touch: COACHMARK });
+            await captureReview(page, `0035-tour-${id}-360`);
+            await page.setViewportSize({ width: 390, height: 844 });
+            await expect(card).toHaveAttribute("data-step", id);
+          }
+        }
+        if (!last) await next(card);
+      }
+      expect(seen[0]).toBe("alter");
+      expect(seen.at(-1)).toBe("settings");
+      expect(seen, "tools is one of the steps").toContain("tools");
+      expect(new Set(seen).size, "no step shows twice").toBe(seen.length);
+      await card.getByTestId("tour-done").click();
+      await expect.poll(() => storedTour(api)).toBe("done");
+    } finally {
+      await sam.context.close();
+      await api.dispose();
+    }
+  });
+
+  test("the keyboard drives the tour: focus stays inside, the arrows move, Done and Escape store the outcome", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const project = info.project.name;
+    const mobile = project === "mobile";
+    const { api } = await samWithAgent();
+    const sam = await openAs(browser, SAM, project);
+    try {
+      const { page } = sam;
+      const card = await startOnAgent(page, project);
+      const total = await totalOf(card);
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+      await expect(card.getByTestId("tour-back"), "step 1 has no Back").toHaveCount(0);
+
+      // ---- Tab and Shift+Tab, ten times each, never leave the coachmark (nor, on a phone, the drawer)
+      for (const key of ["Tab", "Shift+Tab"]) {
+        for (let i = 0; i < 10; i += 1) {
+          await page.keyboard.press(key);
+          expect(await focusInCoachmark(page), `${key} #${i + 1} keeps focus in the coachmark`).toBe(true);
+          if (mobile)
+            expect(await focusInDrawer(page), `${key} #${i + 1} keeps focus in the drawer`).toBe(true);
+        }
+      }
+
+      // ---- ← on step 1 does nothing; → and ← move one step
+      await card.getByTestId("tour-next").focus();
+      await page.keyboard.press("ArrowLeft");
+      await expect(card).toHaveAttribute("data-step", "alter");
+      await expect(countLine(card)).toHaveText(`1 of ${total}`);
+      await page.keyboard.press("ArrowRight");
+      await expect(countLine(card)).toHaveText(`2 of ${total}`);
+      await expect(card).not.toHaveAttribute("data-step", "alter");
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+      await page.keyboard.press("ArrowLeft");
+      await expect(countLine(card)).toHaveText(`1 of ${total}`);
+      await expect(card).toHaveAttribute("data-step", "alter");
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+
+      // ---- → to the last step: Done, no Skip, Done focused
+      for (let n = 2; n <= total; n += 1) {
+        await page.keyboard.press("ArrowRight");
+        await expect(countLine(card)).toHaveText(`${n} of ${total}`);
+        await expect(card.getByTestId(n === total ? "tour-done" : "tour-next")).toBeFocused();
+      }
+      await expect(card).toHaveAttribute("data-step", "settings");
+      await expect(card.getByTestId("tour-skip")).toHaveCount(0);
+      await expect(card.getByTestId("tour-done")).toHaveText("Done");
+      for (const key of ["Tab", "Shift+Tab", "Tab"]) {
+        await page.keyboard.press(key);
+        expect(await focusInCoachmark(page), `${key} on the last step stays in the coachmark`).toBe(true);
+      }
+      await card.getByTestId("tour-done").focus();
+      await page.keyboard.press("Enter");
+      await expect(card).toHaveCount(0);
+      await expect.poll(() => storedTour(api)).toBe("done");
+      await expectEnded(page, "Tour finished.");
+
+      // ---- A re-run, then Escape: skipped, and focus back on the user menu
+      await takeTheTour(page);
+      await expect(card).toHaveAttribute("data-step", "alter");
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(card).toHaveCount(0);
+      await expect.poll(() => storedTour(api)).toBe("skipped");
+      await expectEnded(page, "Tour skipped. You can take it again from your user menu.");
+    } finally {
+      await sam.context.close();
+      await api.dispose();
+    }
+  });
+
+  test("under reduced motion no coachmark, scrim or spotlight animates", async ({ browser }, info) => {
+    test.setTimeout(180_000);
+    const project = info.project.name;
+    const { api } = await samWithAgent();
+    const sam = await openWith(browser, SAM, project, { reducedMotion: "reduce" });
+    try {
+      const { page } = sam;
+      expect(await page.evaluate(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(
+        true,
+      );
+      const running = () =>
+        page.evaluate(() =>
+          [
+            ...document.querySelectorAll(
+              '[data-testid="tour-coachmark"], [data-testid="tour-spotlight"], [data-testid="tour-scrim"]',
+            ),
+          ].flatMap((el) =>
+            el
+              .getAnimations({ subtree: true })
+              .map((a) => `${el.getAttribute("data-testid")}: ${a.constructor.name}`),
+          ),
+        );
+      const card = await startOnAgent(page, project);
+      expect(await running(), "step 1 appears without motion").toEqual([]);
+      // Every step, the drawer → page hand-over on a phone included: checked on the frame right after Next.
+      for (let i = 0; i < 12; i += 1) {
+        if ((await card.getByTestId("tour-done").count()) > 0) break;
+        const id = (await card.getAttribute("data-step")) ?? "";
+        await card.getByTestId("tour-next").click();
+        await expect(card).not.toHaveAttribute("data-step", id);
+        expect(await running(), `right after Next from ${id}`).toEqual([]);
+      }
+      await expect(card).toHaveAttribute("data-step", "settings");
+      await card.getByTestId("tour-done").click();
+      await expect.poll(() => storedTour(api)).toBe("done");
+    } finally {
+      await sam.context.close();
       await api.dispose();
     }
   });
