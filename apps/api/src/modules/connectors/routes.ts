@@ -773,7 +773,7 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       const used = await redis.eval(CONSUME, { keys: [key], arguments: [raw] });
       if (used !== 1) return { status: "failed", code: "flow_expired" };
       if (state.status === "hosted") {
-        const done = await finishAdvancedSignIn(core, perms, state.flow, state.returned);
+        const done = await finishAdvancedSignIn(core, perms, state);
         return done.ok
           ? { status: "connected", serverId: state.serverId, accountId: done.accountId }
           : { status: "failed", code: done.code };

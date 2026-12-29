@@ -237,6 +237,8 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
         );
       if (f.installed) {
         const { flowId, sessionId, loopback } = f.installed;
+        // Decided now, not at the redemption: a release must never wait for a consent that comes after it.
+        const refusal = await consentRefusal(core, f, returned);
         return parkInstalledOutcome(
           core,
           reply,
@@ -250,6 +252,7 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
             releaseHash,
             flow: f,
             returned,
+            refusal,
           }),
           { expired: () => req.log.info({ serverId, code: "flow_expired" }, "connector callback refused") },
         );
@@ -304,6 +307,26 @@ async function failAdvanced(core: Core, f: Flow, reason: Reason): Promise<Extrac
   return { ok: false, reason, route };
 }
 
+/** Why this return is no proof that the person consented to this flow's own account; null when it is. */
+async function consentRefusal(
+  core: Core,
+  f: Flow,
+  returned: z.infer<typeof Query> | null,
+): Promise<"access_denied" | "token_exchange_failed" | null> {
+  const { userId, organizationId, accountId, externalAccountId, toolkit } = f;
+  const ctx = { organizationId, userId };
+  if (!returned || returned.status === "failed" || returned.connected_account_id !== externalAccountId)
+    return "access_denied";
+  const status = await connectionProviderFor(core)
+    ?.status(ctx, { accountId, externalAccountId, toolkit })
+    .catch(async (error: unknown) => {
+      if (error instanceof ConnectionProviderError && error.code === "invalid_key")
+        await markNeedsKey(core, ctx, new Date(f.keyVersion));
+      return null;
+    });
+  return status === "active" ? null : "token_exchange_failed";
+}
+
 /**
  * Saves the account a hosted sign-in came back with, for the flow's own person. The caller has proved who came back:
  * the cookie session on the web, the starting session with its release in the installed app.
@@ -318,19 +341,11 @@ async function finishAdvanced(
   const ctx = { organizationId, userId };
   const cards = connect ? core.chatAgent.connectCards() : null;
   const fail = (reason: Reason) => failAdvanced(core, f, reason);
-  if (!returned || returned.status === "failed" || returned.connected_account_id !== externalAccountId)
-    return fail("access_denied");
+  const refusal = await consentRefusal(core, f, returned);
+  if (refusal) return fail(refusal);
   const provider = connectionProviderFor(core);
   const ref = { provider: "composio" as const, accountId, externalAccountId, toolkit };
-  if (
-    !provider ||
-    (await provider.status(ctx, ref).catch(async (error: unknown) => {
-      if (error instanceof ConnectionProviderError && error.code === "invalid_key")
-        await markNeedsKey(core, ctx, new Date(f.keyVersion));
-      return null;
-    })) !== "active"
-  )
-    return fail("token_exchange_failed");
+  if (!provider) return fail("token_exchange_failed");
   // Only the person's own account is asked who it is; a shared one keeps the name it was given.
   const address = f.audience.kind === "owner" ? await addressOfHosted(core, ctx, ref) : null;
   let saved: Awaited<ReturnType<typeof storeProviderAccount>>;
@@ -382,12 +397,13 @@ async function finishAdvanced(
 export async function finishAdvancedSignIn(
   core: Core,
   perms: PermissionService,
-  flow: unknown,
-  returned: unknown,
+  { flow, returned, refusal }: { flow: unknown; returned?: unknown; refusal: string | null },
 ): Promise<{ ok: true; accountId: string } | { ok: false; code: ConnectorErrorCode }> {
   const f = Flow.safeParse(flow);
   if (!f.success) return { ok: false, code: "flow_expired" };
-  const done = await finishAdvanced(core, perms, f.data, Query.nullable().catch(null).parse(returned));
+  const done = refusal
+    ? await failAdvanced(core, f.data, refusal === "access_denied" ? refusal : "token_exchange_failed")
+    : await finishAdvanced(core, perms, f.data, Query.nullable().catch(null).parse(returned));
   if (done.ok) return done;
   const { reason } = done;
   // The closed codes of the completion say less than the card does, which carries its own sentence.

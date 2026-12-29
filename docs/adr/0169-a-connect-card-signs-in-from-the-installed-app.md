@@ -26,6 +26,9 @@ Gmail with a company's own Composio account) have a callback of their own with t
   its receipt or offers Try again, and the agent is told once. A refused release never touches the card.
 - **An advanced connection is finished by one function** (`finishAdvanced`), which runs after the caller proved who came
   back: the cookie session on the web, the released session in the app. Every right is decided again inside it.
+- **The consent is proved at the callback.** An advanced return carries no code, only an account id. Before a success is
+  parked, the callback checks that the id is this flow's and asks the provider if the account is active. Otherwise the
+  starter could call the callback early, keep the release, and redeem it after someone else consented through the link.
 - **The app waits outside the card.** One sign-in per page, not tied to a card on screen. While it waits the card offers
   "Open the browser again", which opens the same address and starts nothing new.
 - **Older workspaces.** A workspace from before this decision refuses the extra field with 400 before it decides

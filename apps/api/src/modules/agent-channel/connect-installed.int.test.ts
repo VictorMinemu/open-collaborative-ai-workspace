@@ -184,3 +184,43 @@ describe.each(cases)("a connect card signed in from the installed app: $way", (c
     expect(back.headers.get("location")).toContain("session_mismatch");
   });
 });
+
+it("an advanced return called before anyone consented never connects whoever consents later", async () => {
+  const event = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "conecta mi Outlook" });
+  await f.connect(event, { service: "Outlook", for: { kind: "me" } });
+  const row = (await f.requests()).find((r) => r.turn_event_id === event.eventId) as Json;
+  const view = async () => (await ok(f.readCard(f.ana, row.card_message_id))).connect as Json;
+  const { actionHash } = await view();
+  const loopback = { port: 45_678, flowToken: randomBytes(32).toString("base64url") };
+  const start = await ok(asInstalled(f.ana, `/api/v1/connect/${row.id}/sign-in`, { actionHash, loopback }));
+  // Whoever started the flow calls its callback themselves, so its release lands on their own machine.
+  const { pub } = s.stack.built.core.bus;
+  let query: URLSearchParams | null = null;
+  for (const key of await pub.keys("ocw:advanced:flow:*")) {
+    const flow = JSON.parse((await pub.get(key)) ?? "{}") as Json;
+    if (flow.installed?.loopback.flowToken === loopback.flowToken)
+      query = new URLSearchParams({
+        state: key.split(":").at(-1) as string,
+        status: "success",
+        connected_account_id: flow.externalAccountId,
+      });
+  }
+  const back = await fetch(`${s.stack.baseUrl}/api/v1/connectors/advanced/callback?${query}`, {
+    redirect: "manual",
+  });
+  const release = new URL(back.headers.get("location") ?? "").searchParams.get("release") as string;
+  // Someone else follows the provider's link afterwards and consents.
+  const consent = new URL(start.authorizeUrl);
+  consent.searchParams.set("decision", "allow");
+  await authorize(s, consent.href);
+  expect(await ok(complete(f.ana, start.flowId, release))).toEqual({
+    status: "failed",
+    code: "token_exchange_failed",
+  });
+  const { rowCount } = await s.su.query(
+    "select 1 from app.connector_accounts a join app.mcp_servers m on m.id = a.server_id where a.owner_user_id = $1 and m.id = $2",
+    [f.anaId, row.server_id],
+  );
+  expect(rowCount).toBe(0);
+  expect(await view()).toMatchObject({ widget: "sign_in", state: "failed", error: { retryable: true } });
+});

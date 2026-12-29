@@ -550,7 +550,15 @@ export const InstalledFlowState = z.discriminatedUnion("status", [
     connect: FlowConnect.optional(),
   }),
   /** An advanced connection's return (ADR-0169): its own flow record and query, read again by `finishAdvancedSignIn`. */
-  z.object({ status: z.literal("hosted"), ...owner, releaseHash, flow: z.unknown(), returned: z.unknown() }),
+  z.object({
+    status: z.literal("hosted"),
+    ...owner,
+    releaseHash,
+    flow: z.unknown(),
+    returned: z.unknown(),
+    /** Set when the provider had not confirmed the consent at the callback: such a record only ever fails. */
+    refusal: z.string().nullable(),
+  }),
 ]);
 export type InstalledFlowState = z.infer<typeof InstalledFlowState>;
 
