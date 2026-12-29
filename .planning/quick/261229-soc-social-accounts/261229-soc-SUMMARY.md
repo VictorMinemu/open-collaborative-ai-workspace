@@ -37,6 +37,8 @@ A second one gave 3 on those fixes, also fixed: only the step itself decides whe
 in front of an answer counts only right after the approved press on Reply on a page opened without data in its address,
 and mentions, hashtags and links must match exactly, in the message and on the page.
 
+A third one gave 2 on the page's comparison, also fixed: it is now in order, and nothing invisible or added passes.
+
 ## Evidence
 
 - `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 9 cases.

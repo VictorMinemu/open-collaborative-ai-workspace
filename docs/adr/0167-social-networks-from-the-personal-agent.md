@@ -73,7 +73,9 @@ The API reads the name that the network gives the button. **The whole name** mus
 Otherwise nothing is clicked and the answer is `content_changed`. The page is read by the browser agent itself, not
 through the model. The name of the person an answer goes to, which the site writes in front, stays
 only if it appeared after the approved press on Reply, with nothing but this publication's steps since, and the agent
-neither typed a name nor opened an address with a query or fragment on that page. Otherwise the approved text replaces it. A button name with letters the lists cannot read is unknown.
+neither typed a name nor opened an address with a query or fragment on that page. Otherwise the approved text replaces it. The text is compared
+character by character, in order. The only differences allowed are its line breaks and whole emoji that a site draws as
+pictures: fewer, never others. A button name with letters the lists cannot read is unknown.
 
 **It is sent once.** When the composer no longer holds the text (or, without a text, the button is gone), it ends. A button that was not ready sends
 nothing, so up to three tries are allowed. The API takes the publication before such a step and gives it
