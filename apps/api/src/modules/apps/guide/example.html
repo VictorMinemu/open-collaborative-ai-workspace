@@ -28,6 +28,7 @@
     </div>
     <div id="status-field"><label for="status">Status</label><select id="status" name="status"><option>Open</option><option>In progress</option><option>Done</option></select></div>
     <div><label for="details">What happens</label><textarea id="details" name="details" rows="5"></textarea></div>
+    <div><label for="shots">Screenshots</label><div class="thumbs" id="thumbs"></div><input id="shots" type="file" accept="image/*" multiple /></div>
     <div class="row between">
       <button type="button" id="delete">Delete</button>
       <span class="row"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary" id="save">Save</button></span>
@@ -58,7 +59,7 @@
             <strong>${r.title}</strong>
             <span class="row small muted">
               <span class="badge ${TONE[r.priority]}">${r.priority}</span>
-              ${r.kind} · ${ocw.name(r.author)} · ${new Date(r.created_at).toLocaleDateString()}
+              ${r.kind} · ${r.shots.length ? ocw.html`📎 ${r.shots.length} · ` : ""}${ocw.name(r.author)} · ${new Date(r.created_at).toLocaleDateString()}
             </span>
           </button>`,
         )}`
@@ -76,14 +77,20 @@
     });
   }
 
+  function drawShots() {
+    $("thumbs").innerHTML = ocw.html`${(current?.shots ?? []).map((f) => ocw.html`<img data-file="${f.id}" alt="${f.name}">`)}`;
+  }
+
   function edit(row) {
     current = row;
     form.reset();
     for (const key of ["title", "kind", "priority", "details", "status"]) if (row?.[key]) form.elements[key].value = row[key];
+    drawShots();
     const locked = row && !row.can_change;
     for (const field of form.elements) if (field.name) field.disabled = locked;
     $("editor-title").textContent = row ? (locked ? "Issue" : "Edit issue") : "New issue";
     $("status-field").hidden = !row;
+    $("shots").hidden = locked;
     $("save").hidden = locked;
     $("delete").hidden = !row || locked;
     $("cancel").textContent = locked ? "Close" : "Cancel";
@@ -93,6 +100,7 @@
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form));
+    values.shots = [...(current?.shots ?? []), ...$("shots").files];
     $("save").disabled = true;
     try {
       if (current) await ocw.db.update("issues", current, values);
@@ -104,6 +112,10 @@
     } finally {
       $("save").disabled = false;
     }
+  });
+  $("thumbs").addEventListener("click", (event) => {
+    const id = event.target.dataset.file;
+    if (id) ocw.view(current.shots.find((f) => f.id === id));
   });
   $("delete").addEventListener("click", async () => {
     if (!(await ocw.confirm("Delete this issue?", { yes: "Delete", danger: true }))) return;

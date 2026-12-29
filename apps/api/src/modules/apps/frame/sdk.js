@@ -5,6 +5,9 @@
   const watches = new Map();
   const versions = new Map();
   const names = new Map();
+  const files = new Map();
+  // The fields that hold photos and files, by collection.
+  let fileFields = {};
   let port;
   let next = 1;
   let start;
@@ -21,19 +24,22 @@
     }
   }
 
-  async function call(op, args) {
+  async function call(op, args, moved = []) {
     await started;
     const id = next++;
     return new Promise((resolve, reject) => {
       waiting.set(id, { resolve, reject });
-      port.postMessage({ id, op, args });
+      port.postMessage({ id, op, args }, moved);
     });
   }
 
-  const flat = (row) => {
+  const flat = (collection, row) => {
     versions.set(row.id, row.version);
+    const values = { ...row.values };
+    for (const key of fileFields[collection] ?? [])
+      values[key] = (values[key] ?? []).flatMap((id) => files.get(id) ?? []);
     return {
-      ...row.values,
+      ...values,
       id: row.id,
       version: row.version,
       author: row.author,
@@ -46,6 +52,144 @@
   const learn = (people) => {
     for (const p of people ?? []) names.set(p.id, p.name);
   };
+  const keep = (found) => {
+    for (const f of found ?? []) files.set(f.id, f);
+  };
+  const LARGEST = 25 * 1024 * 1024;
+  const uploads = new WeakMap();
+  // The same file is sent once, also when saving its row failed and the person tries again.
+  function upload(file) {
+    let task = uploads.get(file);
+    if (!task) {
+      task = (async () => {
+        if (file.size > LARGEST)
+          throw new AppError({
+            code: "file_too_large",
+            message: `${file.name || "This file"}: up to 25 MB.`,
+          });
+        const data = await file.arrayBuffer();
+        const stored = await call("upload", { name: file.name || "file", data }, [data]);
+        keep([stored]);
+        return stored.id;
+      })();
+      uploads.set(file, task);
+      task.catch(() => uploads.delete(file));
+    }
+    return task;
+  }
+  // A field of files takes what a file input gives, files a row already has, or their ids.
+  async function outgoing(collection, values) {
+    const out = { ...values };
+    for (const key of fileFields[collection] ?? []) {
+      const given = out[key];
+      if (given === undefined || given === null) continue;
+      const ids = [];
+      const list = given instanceof FileList || Array.isArray(given) ? [...given] : [given];
+      for (const f of list) {
+        if (f instanceof Blob) {
+          // What an empty file input leaves in a form.
+          if (f.size || f.name) ids.push(await upload(f));
+        } else if (f) ids.push(idOf(f));
+      }
+      out[key] = ids;
+    }
+    return out;
+  }
+  const pictures = new Map();
+  const queue = [];
+  let loading = 0;
+  const turn = async (run) => {
+    if (loading >= 6) await new Promise((go) => queue.push(go));
+    loading++;
+    try {
+      return await run();
+    } finally {
+      loading--;
+      queue.shift()?.();
+    }
+  };
+  /** The address of a small or a large picture of a file, for an <img>. */
+  function picture(file, size = "thumb") {
+    const id = idOf(file);
+    const key = `${id} ${size}`;
+    let task = pictures.get(key);
+    if (!task) {
+      task = turn(() => call("picture", { id, size })).then(
+        ({ type, data }) => `data:${type};base64,${data}`,
+      );
+      pictures.set(key, task);
+      task.catch(() => pictures.delete(key));
+      if (pictures.size > 200) pictures.delete(pictures.keys().next().value);
+    }
+    return task;
+  }
+  const save = (file) => call("save", { id: idOf(file) });
+  // <img data-file="id"> shows the file, wherever and whenever the app writes it.
+  const fill = (img) => {
+    const { file, size } = img.dataset;
+    if (!file) return;
+    picture(file, size === "large" ? "large" : "thumb").then(
+      (src) => {
+        if (img.dataset.file === file) img.src = src;
+      },
+      () => {},
+    );
+  };
+  new MutationObserver((changes) => {
+    for (const { type, target, addedNodes } of changes) {
+      if (type === "attributes") {
+        if (target.matches("img")) fill(target);
+      } else
+        for (const node of addedNodes)
+          if (node instanceof Element) {
+            if (node.matches("img[data-file]")) fill(node);
+            for (const img of node.querySelectorAll("img[data-file]")) fill(img);
+          }
+    }
+  }).observe(document, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["data-file", "data-size"],
+  });
+  /** A picture large over the app, with its original to save. Any other file is saved. */
+  async function view(file) {
+    const f = files.get(idOf(file));
+    if (!f?.image) return save(file);
+    const box = document.createElement("dialog");
+    box.className = "ocw-view";
+    const img = document.createElement("img");
+    img.alt = f.name;
+    if (f.width && f.height) img.style.aspectRatio = `${f.width} / ${f.height}`;
+    img.dataset.size = "large";
+    img.dataset.file = f.id;
+    const bar = document.createElement("div");
+    bar.className = "row between";
+    const name = document.createElement("span");
+    name.className = "small muted";
+    name.textContent = f.name;
+    const actions = document.createElement("span");
+    actions.className = "row";
+    for (const [sign, label, run] of [
+      ["⤓", "Download", () => save(f).catch(report)],
+      ["✕", "Close", () => box.close()],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("aria-label", label);
+      b.textContent = sign;
+      b.addEventListener("click", run);
+      actions.append(b);
+    }
+    bar.append(name, actions);
+    box.append(bar, img);
+    box.addEventListener("click", (event) => {
+      if (event.target === box) box.close();
+    });
+    box.addEventListener("close", () => box.remove());
+    document.body.append(box);
+    box.showModal();
+  }
   // `{ status: "open" }` is short for a list of filters.
   const filters = (where) => {
     if (!where) return [];
@@ -77,19 +221,29 @@
     async list(collection, options) {
       const page = await call("list", query(collection, options));
       learn(page.people);
-      const rows = page.rows.map(flat);
+      keep(page.files);
+      const rows = page.rows.map((row) => flat(collection, row));
       rows.total = page.total;
       return rows;
     },
     async get(collection, id) {
       const page = await call("get", { collection, id });
       learn(page.people);
-      return page.rows[0] ? flat(page.rows[0]) : null;
+      keep(page.files);
+      return page.rows[0] ? flat(collection, page.rows[0]) : null;
     },
-    add: async (collection, values) =>
-      flat((await call("add", { collection, id: crypto.randomUUID?.(), values })).row),
-    update: async (_collection, row, values) =>
-      flat((await call("update", { id: idOf(row), version: versionOf(row), values })).row),
+    async add(collection, values) {
+      const sent = await outgoing(collection, values);
+      const done = await call("add", { collection, id: crypto.randomUUID?.(), values: sent });
+      keep(done.files);
+      return flat(collection, done.row);
+    },
+    async update(collection, row, values) {
+      const sent = await outgoing(collection, values);
+      const done = await call("update", { id: idOf(row), version: versionOf(row), values: sent });
+      keep(done.files);
+      return flat(collection, done.row);
+    },
     remove: async (_collection, row) => {
       await call("remove", { id: idOf(row), version: versionOf(row) });
     },
@@ -215,6 +369,9 @@
     },
     toast,
     confirm,
+    picture,
+    view,
+    save,
     /** Tandem shows the address and asks before it opens. */
     open: (url) => call("open", { url: String(url) }),
     download: (name, text, type = "text/csv") =>
@@ -315,6 +472,12 @@
     ocw.can_edit = event.data.role === "owner" || event.data.role === "edit";
     if (event.data.lang) document.documentElement.lang = event.data.lang;
     learn([event.data.me]);
+    fileFields = Object.fromEntries(
+      (event.data.collections ?? []).map((c) => [
+        c.key,
+        c.fields.filter((f) => f.type === "files").map((f) => f.key),
+      ]),
+    );
     theme(event.data);
     Object.freeze(ocw);
     port.postMessage({ id: 0, op: "ready" });

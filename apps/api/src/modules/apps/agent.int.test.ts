@@ -514,6 +514,7 @@ describe("mini apps from the person's own chat", () => {
       expect(await ask({ with: "Sam" })).toMatch(/can be: .*Sam Rivera/);
       // The model cannot settle it by itself with an id.
       expect(await ask({ with: sam.userId })).toMatch(/^Nobody has it yet/);
+      expect(await ask({ with: other })).toMatch(/^Nobody has it yet/);
       expect(await shares(appId)).toEqual([]);
       await su.query("update app.org_members set deactivated_at=now() where user_id=$1", [other]);
     });

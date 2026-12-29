@@ -41,7 +41,7 @@ async function reachable(tx: Tx, userId: string): Promise<Whom[]> {
   ];
 }
 /** A whole name or one word of it. "Sam" is every Sam, also next to somebody called only that. */
-const called = (w: Whom, name: string) => fold(w.name) === name || fold(w.name).split(" ").includes(name);
+const called = (w: Whom, name: string) => ` ${fold(w.name)} `.includes(` ${name} `);
 
 /** Who the agent means: an id, a name, or `company`. Two people with one name are a question, never a guess. */
 export async function whom(tx: Tx, actor: AppActor, said: string): Promise<Whom> {
@@ -95,6 +95,11 @@ const loaded = async (tx: Tx, row: ApprovalRow) => {
   if (!it) throw new HttpError(409, "app_gone", "This proposal is no longer available");
   return it;
 };
+/** What this person or team is called, whole or by the first word, and nobody else is. */
+async function namesOnlyFor(tx: Tx, { request, who }: Awaited<ReturnType<typeof loaded>>) {
+  const others = (await reachable(tx, request.requestedBy)).filter((w) => w.id !== request.targetId);
+  return [who, who.split(" ")[0]!].filter((name) => !others.some((w) => called(w, fold(name))));
+}
 const inputOf = ({ targetKind, targetId, role }: typeof appShareRequests.$inferSelect): AppShareInput =>
   targetKind === "organization" ? { kind: "company", role } : { kind: targetKind, id: targetId, role };
 
@@ -215,18 +220,15 @@ export function shareKind(ctx: Apps): ApprovalKind {
     async needsCard(tx, row) {
       const { request } = await loaded(tx, row);
       if (request.role === "edit") return true;
-      return (
-        request.targetKind === "organization" &&
-        (await administrators(tx, ctx, [request.requestedBy])).length > 0
-      );
+      if (request.targetKind === "organization")
+        return (await administrators(tx, ctx, [request.requestedBy])).length > 0;
+      // Somebody else answers to the same name: only the card shows who it is.
+      return (await namesOnlyFor(tx, await loaded(tx, row))).length === 0;
     },
-    // Who gets it must be the person's own word: the whole name, or the first one when nobody else has it.
+    // Who gets it must be the person's own word.
     async said(tx, row) {
-      const { request, who } = await loaded(tx, row);
-      if (request.targetKind === "organization") return [];
-      const first = who.split(" ")[0]!;
-      const others = (await reachable(tx, request.requestedBy)).filter((w) => called(w, fold(first)));
-      return [others.length > 1 ? [who] : [who, first]];
+      const it = await loaded(tx, row);
+      return it.request.targetKind === "organization" ? [] : [await namesOnlyFor(tx, it)];
     },
     canDecide: async (_tx, userId, row) => userId === row.requestedForUserId,
     audience: async (_tx, row) => (row.requestedForUserId ? [row.requestedForUserId] : []),

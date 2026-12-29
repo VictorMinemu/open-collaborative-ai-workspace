@@ -331,6 +331,11 @@ export function createAppTools(ctx: Apps): AppTools {
       text: [
         `${lines.length} of ${page.total} rows of ${call.collection}${next < page.total && lines.length ? `. More with offset: ${next}` : ""}.`,
         `People: ${JSON.stringify(Object.fromEntries(page.people.map((p) => [p.id, p.name])))}`,
+        ...(page.files.length
+          ? [
+              `Files: ${JSON.stringify(Object.fromEntries(page.files.map((f) => [f.id, `${f.name} (${f.type})`])))}`,
+            ]
+          : []),
         ...lines,
       ].join("\n"),
       outside: (await strangers(tx, call.appId, actor.userId)).data,

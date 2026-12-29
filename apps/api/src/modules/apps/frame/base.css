@@ -236,6 +236,46 @@ th.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+img[data-file] {
+  display: block;
+  max-width: 100%;
+  min-height: 24px;
+  object-fit: cover;
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+.thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.thumbs img[data-file],
+.thumbs .file {
+  width: 72px;
+  height: 72px;
+  border: 1px solid var(--line);
+}
+.thumbs .file {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  font-size: 0.7rem;
+  overflow-wrap: anywhere;
+}
+dialog.ocw-view {
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+  padding: 12px;
+}
+.ocw-view img {
+  width: auto;
+  max-width: 100%;
+  max-height: calc(100dvh - 120px);
+  margin: 10px auto 0;
+  object-fit: contain;
+}
 dialog {
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
