@@ -245,7 +245,7 @@ export function PersonRequestBody({
               className={ACTION}
             >
               {icon("do", Check)}
-              {say("Hazlo", "Do it")}
+              {view.kind === "question" ? say("Contéstale", "Answer") : say("Hazlo", "Do it")}
             </Button>
           ) : null}
           {mayAlways ? (

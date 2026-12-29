@@ -150,6 +150,17 @@ export function keepViewerView(shown: AgentCard, viewer: AgentCard | undefined):
   return view == null ? shown : { ...shown, [field]: view };
 }
 
+/**
+ * Whether this copy is the viewer's own read. mergeMessage retains `viewerCan` on a live update, so a card that changes
+ * by itself and lives in its viewer's view (the sign-in widget, a colleague's request) also needs that view, or it
+ * would stay as it was.
+ */
+export function hasViewerCopy(card: AgentCard): boolean {
+  if (card.viewerCan === undefined) return false;
+  if (card.kind === "connect") return card.connect != null;
+  return card.kind !== "person_request" || card.personRequest != null;
+}
+
 export type MiniAppCardKind = "mini_app" | "mini_app_draft";
 /** Called only from a deliberate gesture. Bypass the shared card cache. */
 export function miniAppDestination(kind: MiniAppCardKind, card: AgentCard) {
@@ -186,9 +197,7 @@ const at = (c: AgentCard) => Date.parse(c.updatedAt) || 0;
 export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   const qc = useQueryClient();
   const passive = isMiniAppCard(card.kind);
-  // mergeMessage retains viewerCan on a live update. A connect card still needs the
-  // viewer's widget from the new version before it can replace the waiting state.
-  const known = card.viewerCan !== undefined && (card.kind !== "connect" || card.connect != null);
+  const known = hasViewerCopy(card);
   const viewer = useQuery({
     queryKey: cardKeys.card(messageId),
     queryFn: ({ signal }) => api.get(`/api/v1/cards/${messageId}`, { schema: AgentCardSchema, signal }),
@@ -208,7 +217,11 @@ export function useAgentCard(messageId: string, card: AgentCard): AgentCard {
   // Keyed by the live copy's version: one re-read per update, never a loop (the read writes the viewer copy).
   const staleVersion = stale ? card.version : null;
   useEffect(() => {
-    if (staleVersion !== null) void refreshCard(qc, messageId);
+    if (staleVersion === null) return;
+    // A read already on its way (after a decision) may answer with the version before this one: it is not waited for.
+    void qc.cancelQueries({ queryKey: cardKeys.card(messageId), exact: true }).then(() => {
+      void refreshCard(qc, messageId);
+    });
   }, [qc, messageId, staleVersion]);
   const shown = shownCard(card, cached);
   return viewFieldOf(card.kind) ? keepViewerView(shown, cached) : shown;
