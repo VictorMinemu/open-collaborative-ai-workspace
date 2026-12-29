@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage, isApiError } from "@/lib/api";
+import { wallTimeText } from "@/lib/clock";
 import {
   addLabel,
   clockKindLabel,
@@ -129,7 +130,8 @@ const ADDABLE: readonly { kinds: HrClockAction[]; label: string }[] = [
   { kinds: ["break_start", "break_end"], label: "Break" },
 ];
 
-const timeLine = (e: { time: string; nextDay: boolean }) => (e.nextDay ? `${e.time} (next day)` : e.time);
+const timeLine = (e: { time: string; nextDay: boolean }) =>
+  e.nextDay ? `${wallTimeText(e.time)} (next day)` : wallTimeText(e.time);
 
 /** The form (testable as static markup); the dialog around it is `CorrectDialog`. */
 export function CorrectDialogView(props: CorrectDialogViewProps) {
@@ -230,7 +232,7 @@ export function CorrectDialogView(props: CorrectDialogViewProps) {
                   {edit?.action === "change" ? (
                     <div className="grid gap-1.5">
                       <label htmlFor={fieldId} className="text-[13px] text-muted-foreground">
-                        New time for {clockKindLabel(ev.kind)} ({ev.time})
+                        New time for {clockKindLabel(ev.kind)} ({wallTimeText(ev.time)})
                       </label>
                       <Input
                         id={fieldId}

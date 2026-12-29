@@ -19,6 +19,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { dateTimeText } from "@/lib/clock";
 import {
   previewChanges,
   requestRelease,
@@ -231,7 +232,7 @@ export function ReleaseRows({
               Release {r.number} · {r.active ? "Current" : r.recoverable ? "Recoverable" : "Withdrawn"}
             </span>
             <time className="text-muted-foreground" dateTime={r.publishedAt}>
-              {new Date(r.publishedAt).toLocaleString()}
+              {dateTimeText(new Date(r.publishedAt))}
             </time>
             <details className="min-w-0 break-all font-mono text-xs">
               <summary className="cursor-pointer">{r.scope.digest.slice(0, 12)}…</summary>

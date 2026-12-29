@@ -35,6 +35,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, isApiError } from "./api";
 import { approvalKeys, useApproval } from "./approval-queries";
+import { clockFormat } from "./clock";
 import { permalinkPath } from "./permalink";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
@@ -45,7 +46,7 @@ import { useTopic } from "./realtime";
  * API decides every permission (`viewerCan`, `canManage`, options); the browser only words what it was told.
  */
 
-export { scheduleSummary } from "@ocw/contracts";
+export { cronText as scheduleSummary } from "./clock";
 
 export type AutomationScope = "mine" | "all";
 
@@ -509,7 +510,7 @@ export function expectedTurnsPerDay(p: {
 
 /** `Fri, Oct 9, 5:00 PM` in `timeZone`. */
 export function formatRunInstant(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", {
+  return clockFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -530,7 +531,7 @@ const dayKey = (iso: string, timeZone: string) =>
  */
 export function yourTimeSuffix(iso: string, timeZone: string, browserZone: string): string {
   const fmt = (zone: string, opts: Intl.DateTimeFormatOptions) =>
-    new Intl.DateTimeFormat("en-US", { ...opts, timeZone: zone }).format(new Date(iso));
+    clockFormat("en-US", { ...opts, timeZone: zone }).format(new Date(iso));
   const clock = (zone: string) => fmt(zone, { hour: "numeric", minute: "2-digit" });
   if (browserZone === timeZone) return "";
   const sameDay = dayKey(iso, timeZone) === dayKey(iso, browserZone);
@@ -542,9 +543,7 @@ export function yourTimeSuffix(iso: string, timeZone: string, browserZone: strin
 /** `It's 2:05 PM there now.` */
 export function nowThere(timeZone: string, now: number = Date.now()): string | null {
   if (!isKnownTimeZone(timeZone)) return null;
-  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(
-    new Date(now),
-  );
+  const time = clockFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(new Date(now));
   return `It's ${time} there now.`;
 }
 

@@ -17,6 +17,7 @@ import {
 import { CircleCheck, CircleX, Stethoscope, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { clockFormat } from "@/lib/clock";
 import type { ProposalTestRecord } from "@/lib/proposal-queries";
 import { AuthTestResult } from "./auth-test-panel";
 import { McpToolsList } from "./mcp-tools-list";
@@ -215,7 +216,7 @@ export function approveGate(test: ProposalTestRecord | null, settingsKey: string
 
 // ---------------------------------------------------------------- the panel
 
-const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const clock = clockFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 
 /** A sign-in answer in the shape the MCP dialog's step list reads (only known steps; nothing else is shown). */
 function asOAuthTest(result: Extract<ProposalTestResult, { kind: "signin" }>): OAuthTestResponse {

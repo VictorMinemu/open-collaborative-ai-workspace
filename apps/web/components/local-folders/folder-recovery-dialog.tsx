@@ -20,6 +20,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { dateTimeText } from "@/lib/clock";
 import { useDesktop } from "@/lib/desktop";
 import type { FolderScope } from "./api";
 import { localSource, type ReviewBridge, ReviewError } from "./review-api";
@@ -65,7 +66,7 @@ export function RecoveryRow({
         <div className="min-w-0">
           <p className="wrap-anywhere font-mono text-[13px]">{item.path}</p>
           <p className="text-[13px] text-muted-foreground">
-            <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time> · {item.bytes}{" "}
+            <time dateTime={item.createdAt}>{dateTimeText(new Date(item.createdAt))}</time> · {item.bytes}{" "}
             bytes
             {item.lateSave ? " · Late editor save" : ""}
           </p>

@@ -489,8 +489,6 @@ function clock(hour: number, minute: number): string {
   return `${h12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-const clockOf = (time: string) => clock(Number(time.slice(0, 2)), Number(time.slice(3)));
-
 function listWords(words: readonly string[]): string {
   if (words.length <= 1) return words.join("");
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -518,8 +516,9 @@ function dayWords(dow: string): string | null {
  * so those read as words too: `Every hour from 9:00 AM to 6:00 PM on weekdays`. Any other cron is `Custom schedule
  * ({cron})`.
  * The run card (07.6-09) and the web (07.6-15) share it, so a card and the list never word one schedule two ways.
+ * `timeOfDay` words the time for a person who reads another clock (ADR-0163).
  */
-export function scheduleSummary(cron: string): string {
+export function scheduleSummary(cron: string, timeOfDay = clock): string {
   const custom = `Custom schedule (${cron.trim()})`;
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return custom;
@@ -537,7 +536,8 @@ export function scheduleSummary(cron: string): string {
     if (n >= 60 || 60 % n !== 0) return custom;
     const every = n === 1 ? "Every minute" : `Every ${n} minutes`;
     if (hour === "*") return `${every}${onDays}`;
-    if (ranged && everyHours === 1) return `${every} from ${clock(from, 0)} to ${clock(to, 60 - n)}${onDays}`;
+    if (ranged && everyHours === 1)
+      return `${every} from ${timeOfDay(from, 0)} to ${timeOfDay(to, 60 - n)}${onDays}`;
     return custom;
   }
   if (!MINUTE_RE.test(min)) return custom;
@@ -545,10 +545,10 @@ export function scheduleSummary(cron: string): string {
   if (hour === "*" && days) return `Every hour at :${String(minute).padStart(2, "0")}${onDays}`;
   if (ranged && everyHours && days && (to - from) % everyHours === 0) {
     const every = everyHours === 1 ? "Every hour" : `Every ${everyHours} hours`;
-    return `${every} from ${clock(from, minute)} to ${clock(to, minute)}${onDays}`;
+    return `${every} from ${timeOfDay(from, minute)} to ${timeOfDay(to, minute)}${onDays}`;
   }
   if (!HOUR_RE.test(hour)) return custom;
-  const at = clock(Number(hour), minute);
+  const at = timeOfDay(Number(hour), minute);
   if (days) return `${days} at ${at}`;
   if (dow === "*" && dom === "L") return `Monthly on the last day at ${at}`;
   if (dow === "*" && /^(?:[1-9]|1[0-9]|2[0-8])$/.test(dom)) return `Monthly on day ${dom} at ${at}`;
@@ -780,15 +780,16 @@ export function applyWatchChange(
 }
 
 /** A watch's settings in words, the same on its card, its change and the list: "Up to 5 alerts a day · summary at 8:00 AM". */
-export function watchWords(w: AutomationWatch): string {
+export function watchWords(w: AutomationWatch, timeOfDay = clock): string {
+  const at = (time: string) => timeOfDay(Number(time.slice(0, 2)), Number(time.slice(3)));
   const alerts =
     w.alertsPerDay === 0
       ? "No alerts"
       : `Up to ${w.alertsPerDay} ${w.alertsPerDay === 1 ? "alert" : "alerts"} a day`;
   return [
     alerts,
-    ...(w.summaryAt ? [`summary at ${clockOf(w.summaryAt)}`] : []),
-    ...(w.quiet ? [`quiet ${clockOf(w.quiet.from)} to ${clockOf(w.quiet.to)}`] : []),
+    ...(w.summaryAt ? [`summary at ${at(w.summaryAt)}`] : []),
+    ...(w.quiet ? [`quiet ${at(w.quiet.from)} to ${at(w.quiet.to)}`] : []),
   ].join(" · ");
 }
 

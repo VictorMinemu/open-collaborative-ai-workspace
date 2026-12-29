@@ -226,7 +226,8 @@ const DEFAULT_WEB_URL = "http://localhost:3000";
 const STATUS_POLL_MS = 2500;
 /** After Electron's mover said it moved the app, the process should exit at once; still running after this, it did not. */
 const MOVE_EXIT_BOUND_MS = 15_000;
-const BG = "#0f0f12";
+/** What a window shows until its page paints: the app's own background, light or dark as the computer is now. */
+const background = () => (nativeTheme.shouldUseDarkColors ? "#0c0c0e" : "#ffffff");
 
 // Test/dev isolation: a separate profile directory (must be set before `ready`).
 if (process.env.OCW_DESKTOP_USER_DATA) app.setPath("userData", process.env.OCW_DESKTOP_USER_DATA);
@@ -1215,7 +1216,7 @@ function openOnboarding(): void {
     // hiddenInset exists only on macOS; elsewhere a hidden title bar would leave no close button.
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     ...windowIcon(),
-    backgroundColor: BG,
+    backgroundColor: background(),
     show: false,
     webPreferences: hardenedPreferences(join(DIST, "preload", "onboarding.cjs")),
   });
@@ -1288,7 +1289,7 @@ function openMain(target?: string): void {
       ...windowIcon(),
       // The page draws the title bar; only the native window buttons stay (window-chrome.ts).
       ...mainWindowChrome(process.platform, nativeTheme.shouldUseDarkColors ? "dark" : "light"),
-      backgroundColor: BG,
+      backgroundColor: background(),
     },
     live: () =>
       primary === current &&
@@ -1342,7 +1343,7 @@ function openDetached(role: "chat" | "file" | "quick", path: string) {
     attachment,
     server: attachment.server,
     api: attachment.api,
-    options: { ...options, title: "OCW", ...windowIcon(), backgroundColor: BG },
+    options: { ...options, title: "OCW", ...windowIcon(), backgroundColor: background() },
     live: () => !quitting && !resetting && detached.get(window.win) === window,
   });
   const { win } = window;

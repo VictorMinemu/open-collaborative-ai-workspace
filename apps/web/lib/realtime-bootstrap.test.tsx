@@ -15,6 +15,7 @@ import { onboardingKeys } from "./onboarding-queries";
 import { proposalKeys } from "./proposal-queries";
 import { queryKeys } from "./queries";
 import { onBootstrapFrame, onBootstrapResync, workspaceSocket } from "./realtime";
+import { sidebarKeys } from "./sidebar-state";
 
 type ApiModule = typeof import("@/lib/api");
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -278,6 +279,14 @@ describe("onBootstrapFrame", () => {
   });
 });
 
+describe("sidebar.updated (ADR-0159)", () => {
+  it("reads the person's sections and groups again", () => {
+    const { qc, keys } = seeded();
+    onBootstrapFrame(qc, ev(EventTypes.sidebarUpdated, { part: "groups" }));
+    expect(keys()).toEqual([sidebarKeys.all]);
+  });
+});
+
 describe("onBootstrapResync", () => {
   it("a resync (missed events) refreshes every onboarding, import and proposal key", () => {
     const { qc, keys, stale } = seeded();
@@ -292,6 +301,7 @@ describe("onBootstrapResync", () => {
       ["connector-proposal"],
       ["connector-proposals"],
       ["my-connector-proposals"],
+      sidebarKeys.all,
     ]);
     expect(stale()).not.toContainEqual(["unrelated"]);
     expect(stale()).toHaveLength(11);

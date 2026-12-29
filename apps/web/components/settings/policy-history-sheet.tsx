@@ -13,6 +13,7 @@ import {
   patternLabel,
   useApprovalPolicyHistory,
 } from "@/lib/approval-policy-queries";
+import { dateTimeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { AVATAR_AA } from "./policy-rule-dialog";
 
@@ -20,7 +21,7 @@ import { AVATAR_AA } from "./policy-rule-dialog";
 export function historyDate(iso: string, now: number = Date.now()): string {
   const d = new Date(iso);
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleString("en", {
+  return dateTimeText(d, "en", {
     month: "short",
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),

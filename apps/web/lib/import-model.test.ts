@@ -224,9 +224,10 @@ describe("checkImportFile and pasteMeter", () => {
 });
 
 describe("cut lines, counts, the folder and the routine prefill", () => {
-  it("cutOf recognises both fixed lines at the end and nothing else", () => {
-    expect(cutOf("hello\n[cut: longer than 16 KB]")).toBe("16");
-    expect(cutOf("hello\n[cut: longer than 64 KB]\n")).toBe("64");
+  it("cutOf recognises the fixed lines at the end and nothing else", () => {
+    expect(cutOf("hello\n[cut: longer than 16 KB]")).toBe("16 KB");
+    expect(cutOf("hello\n[cut: longer than 64 KB]\n")).toBe("64 KB");
+    expect(cutOf("hello\n[cut: longer than 1 MB]")).toBe("1 MB");
     expect(cutOf("[cut: longer than 16 KB]\nmore after")).toBeNull();
     expect(cutOf("hello [cut: longer than 16 KB]")).toBeNull();
     expect(cutOf("hello")).toBeNull();

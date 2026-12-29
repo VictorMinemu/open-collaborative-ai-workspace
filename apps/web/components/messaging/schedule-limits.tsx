@@ -6,10 +6,10 @@ import {
   type MessagingWindow,
 } from "@ocw/contracts";
 import { CalendarClock, Clock3, ShieldCheck, TriangleAlert } from "lucide-react";
-
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
+import { dateTimeText, wallTimeText } from "@/lib/clock";
 import type { EditorProps } from "./accounts";
 import {
   accountPath,
@@ -39,7 +39,7 @@ export function eur(value: number) {
     .padEnd(2, "0")}`;
 }
 export function windowLabel(w: MessagingWindow) {
-  return `${days[w.day]} ${w.start}–${w.end}${w.start > w.end ? " overnight" : ""}`;
+  return `${days[w.day]} ${wallTimeText(w.start)}–${wallTimeText(w.end)}${w.start > w.end ? " overnight" : ""}`;
 }
 export function ScheduleLimits({
   scope,
@@ -177,7 +177,7 @@ export function Allowance({ data }: { data: MessagingAllowance }) {
       {!data.open && data.next && (
         <p>
           Next opening{" "}
-          {new Date(data.next).toLocaleString(undefined, {
+          {dateTimeText(new Date(data.next), undefined, {
             timeZone: data.zone,
             dateStyle: "medium",
             timeStyle: "short",

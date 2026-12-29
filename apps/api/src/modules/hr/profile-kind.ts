@@ -11,7 +11,7 @@ import { conflict } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import type { PermissionService } from "../organization";
 import { attempt } from "./absence-kind";
-import { sameId } from "./access";
+import { openInHr, sameId } from "./access";
 import { TAINTED_WARNING } from "./change-kind";
 import {
   confirmProposed,
@@ -92,6 +92,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
     return {
       read: r,
       own,
+      target: own ? "/hr/me/profile" : `/hr/people/${r.person.id}`,
       tainted: await fromTaintedTurn(tx, req),
       fields: await fieldsOf(tx, valuesOf(r.version)),
       headline: clip(`Profile · ${r.person.displayName}`, 200),
@@ -131,7 +132,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
       return { type: "fields", title: TITLE, fields: w.fields };
     },
 
-    async headline(tx, req): Promise<ApprovalHeadline> {
+    async headline(tx, req, viewerUserId): Promise<ApprovalHeadline> {
       const w = await wordsOf(tx, req);
       if (!w) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
@@ -139,6 +140,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
         context: "HR",
         requester: "HR",
         tags: w.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+        ...(await openInHr(tx, perms, viewerUserId, w.own ? "hr.read" : "hr.manage", w.target)),
       };
     },
 
@@ -156,7 +158,7 @@ export function profileConfirmKind(deps: { core: Core; perms: PermissionService 
             {
               kind: "open",
               label: "Open in panel",
-              target: w.own ? "/hr/me/profile" : `/hr/people/${w.read.person.id}`,
+              target: w.target,
             },
           ],
           summary: w.own ? SUMMARY_OWN : SUMMARY_OTHER,

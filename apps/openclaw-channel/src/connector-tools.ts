@@ -5,6 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-core";
 import {
   AGENT_CHANNEL_TOOL_REFUSALS,
+  type AgentChannelAccount,
   type AgentChannelConnectorList,
   type AgentChannelConnectorListResponse,
   type AgentChannelHttpMethod,
@@ -80,6 +81,9 @@ export const UNIT_AUDIENCE =
 /** 07.41-22 follow-up: the API posted a "Which mailbox?" card; the model waits for the person's tap, never asks again. */
 export const ACCOUNT_CHOICE_ASKED =
   "I asked the person to choose the account on a card in this chat. Wait for their answer: you will hear back when they choose.";
+/** ADR-0166: the model picks among the person's accounts with what it knows; it asks only when that does not tell. */
+export const NAME_THE_ACCOUNT =
+  "Nothing was done yet: the person has several accounts here. Decide which one they mean from their request, this conversation and your memory, then call again with account. Only if you really cannot tell, ask them with ocw_ask.";
 export const NO_TURN = "There is no active conversation turn, so I can't use this tool now.";
 export const UNREACHABLE = "The workspace could not be reached. Try again later.";
 
@@ -159,6 +163,10 @@ export function refusalOf(error: unknown, approval?: ApprovalContext): { code: s
     }
     if (error.code === "account_choice_required" && error.choiceAsked === true) {
       return { code: error.code, text: ACCOUNT_CHOICE_ASKED };
+    }
+    if (error.code === "account_choice_required" && error.nameIt === true) {
+      const names = (error.accounts ?? []).map((name) => `"${oneLine(name, 60)}"`).join(", ");
+      return { code: error.code, text: NAME_THE_ACCOUNT + (names ? ` Accounts: ${names}.` : "") };
     }
     if (isRefusal(error.code) && error.code in REFUSAL_SENTENCE) {
       const code = error.code as keyof typeof REFUSAL_SENTENCE;
@@ -261,7 +269,8 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           type: "string",
           maxLength: 60,
           description:
-            "Name from the connector list or default. If a choice is required, ask the person with ocw_ask.",
+            "The account's name or address from ocw_connector_list, or default. With several accounts, name the one " +
+            "the person means whenever you send or change something.",
         },
         tool: {
           type: "string",
@@ -320,7 +329,9 @@ function callTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           ),
         (r) =>
           answer(
-            r.truncated ? `${r.content}\n[Result truncated by the workspace.]` : r.content,
+            // Ours, and first: nothing the service answers can stand in for it.
+            (r.account ? `${accountUsed(r.account)}\n` : "") +
+              (r.truncated ? `${r.content}\n[Result truncated by the workspace.]` : r.content),
             !r.isError,
             r.isError ? "tool_error" : undefined,
           ),
@@ -342,6 +353,13 @@ function oneLine(value: string, max: number): string {
     .trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
+
+/** An account as the model tells it apart: its name, and the address when it says more (ADR-0166). */
+const accountText = (a: AgentChannelAccount) =>
+  oneLine(a.name, 60) + (a.address ? ` <${oneLine(a.address, 200)}>` : "");
+
+const accountUsed = (a: AgentChannelAccount) =>
+  `[Account used: ${accountText(a)}. If you sent or changed something, tell the person it was from this account.]`;
 
 const SCHEMA_MAX_CHARS = 2_000;
 
@@ -391,7 +409,15 @@ export function renderConnectorList(r: AgentChannelConnectorListResponse, filter
       if (c.accounts?.length)
         lines.push(
           "  Accounts " +
-            c.accounts.map((a) => oneLine(a.name, 60) + (a.default ? " (default)" : "")).join(", "),
+            c.accounts
+              .map(
+                (a) =>
+                  accountText(a) +
+                  (a.default ? " (default)" : "") +
+                  (a.needsReconnect ? " (must sign in again; the others still work)" : ""),
+              )
+              .join(", ") +
+            (c.accounts.length > 1 ? ". Name one with account when you send or change something." : ""),
         );
       if (c.otherToolNames?.length) {
         lines.push(
@@ -503,7 +529,8 @@ function listTool(deps: Deps, ctx: ConnectorToolContext): OpenClawAgentTool {
           type: "string",
           maxLength: 60,
           description:
-            "Name from the connector list or default. If a choice is required, ask the person with ocw_ask.",
+            "The account's name or address from ocw_connector_list, or default. With several accounts, name the one " +
+            "the person means whenever you send or change something.",
         },
         tool: {
           type: "string",

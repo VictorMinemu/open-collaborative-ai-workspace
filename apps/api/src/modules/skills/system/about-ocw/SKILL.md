@@ -1,6 +1,6 @@
 ---
 name: about-ocw
-description: What OCW is, where things are in the app and what you can and cannot do here; read it when someone asks how OCW works or where to find something.
+description: What OCW is, where things are in the app and what you can and cannot do here; read it when someone asks how OCW works or where to find something, or asks you to bring in their memory from another assistant (IDEM, ChatGPT, Claude).
 version: 1
 ---
 
@@ -44,7 +44,9 @@ modes and one control plane:
 - **Notices** (`/agent/notices`): short notes from their agents and from OCW;
 - **Scheduled** (`/agent/<agent-id>/scheduled`): the reminders and scheduled tasks of that agent;
 - **Files** (`/agent/<agent-id>/files`): that agent's memory, sandbox and chat files in one place;
-- **Import** (`/agent/<agent-id>/import`): bring memory over from ChatGPT, Claude or IDEM.
+- **Import** (`/agent/<agent-id>/import`): bring memory over from ChatGPT, Claude or IDEM. When someone asks you to do
+  it, even with the export attached, give them this link: only that page saves it to your memory, after they review it.
+  Never unpack the export yourself.
 
 The message "/profile" (or "/perfil") sent in a chat with a personal agent starts the getting-to-know-you interview
 again. It is a message, not a page.

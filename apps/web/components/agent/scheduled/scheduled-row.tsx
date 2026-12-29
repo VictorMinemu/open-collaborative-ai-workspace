@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  type AutomationModel,
-  isKnownTimeZone,
-  onceInstant,
-  type ScheduledItem,
-  watchWords,
-} from "@ocw/contracts";
+import { type AutomationModel, isKnownTimeZone, onceInstant, type ScheduledItem } from "@ocw/contracts";
 import {
   AlarmClock,
   BellRing,
@@ -19,6 +13,7 @@ import {
 import { StatusMark } from "@/components/automations/automations-list";
 import { Badge } from "@/components/ui/badge";
 import { RESULT_TONE, runResult } from "@/lib/automation-queries";
+import { wallTimeText, watchText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { calendarDayLabel, inPersonZone, localDateOf, scheduleSummary, zoneCity } from "../time";
 import { ScheduledRowMenu } from "./scheduled-row-menu";
@@ -57,7 +52,7 @@ function dayLabel(at: Date, zone: string, now: Date): string {
 /** "16:00" in `zone`. */
 function timeLabel(at: Date, zone: string): string {
   const p = inPersonZone(at, zone);
-  return `${pad(p.hour)}:${pad(p.minute)}`;
+  return wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`);
 }
 
 /**
@@ -143,7 +138,7 @@ export function scheduleWords(item: ScheduledItem, ctx: ScheduledRowContext): st
 /** "{Reminder|Task|Watch} · {schedule}{ · until {date}}{ · {watch settings}}{ · {model label}}" (UI-SPEC § 7.3 Summary). */
 export function scheduledSummary(item: ScheduledItem, ctx: ScheduledRowContext): string {
   const model = item.model ? ` · ${ctx.modelLabel(item.model)}` : "";
-  const watch = item.watch ? ` · ${watchWords(item.watch)}` : "";
+  const watch = item.watch ? ` · ${watchText(item.watch)}` : "";
   return `${kindWord(item)} · ${scheduleWords(item, ctx)}${watch}${model}`;
 }
 

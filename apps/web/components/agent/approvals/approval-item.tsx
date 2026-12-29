@@ -9,7 +9,6 @@ import {
   type InboxItem,
   type InboxWhere,
 } from "@ocw/contracts";
-
 import {
   Archive,
   ArrowUpRight,
@@ -50,6 +49,7 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import { ADVANCED_SETTINGS_HREF } from "@/lib/advanced-queries";
 import { usePersonalAgents, useUpdateAgentChat } from "@/lib/agent-queries";
 import { useApproval } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { useDevices } from "@/lib/workzone-queries";
 import { agentChatActions } from "../agent-chat-menu";
@@ -122,7 +122,7 @@ export function itemAge(iso: string, now: number): string {
   return `${days} ${days === 1 ? "day" : "days"} ago`;
 }
 
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /** A question was posted `expiryDays` before it expires (D-11); the view carries only its expiry. */
 const QUESTION_LIFETIME_MS = ASK_LIMITS.expiryDays * DAY;

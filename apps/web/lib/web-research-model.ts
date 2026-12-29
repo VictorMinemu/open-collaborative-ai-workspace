@@ -6,6 +6,7 @@ import {
   type WebProviderId,
   type WebProviderView,
 } from "@ocw/contracts";
+import { timeText } from "./clock";
 
 export function providerStateWord(state: WebProviderView["state"], until?: string, now = Date.now()): string {
   switch (state) {
@@ -20,7 +21,7 @@ export function providerStateWord(state: WebProviderView["state"], until?: strin
         end.toDateString() === new Date(now).toDateString()
           ? ""
           : `${end.toLocaleDateString("en", { weekday: "short" })} `;
-      return `Resting until ${day}${end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+      return `Resting until ${day}${timeText(end, undefined, { hour: "2-digit", minute: "2-digit" })}`;
     }
     case "idle":
       return "No calls yet";

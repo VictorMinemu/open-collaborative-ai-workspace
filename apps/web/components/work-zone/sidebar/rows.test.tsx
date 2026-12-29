@@ -86,6 +86,7 @@ const projectRow = (over: Partial<ProjectRowModel> = {}): ProjectRowModel => ({
   more: 0,
   active: false,
   repoCount: 1,
+  fold: null,
   ...over,
 });
 
@@ -98,6 +99,7 @@ const repoRow = (over: Partial<RepoRowModel> = {}): RepoRowModel => ({
   sessions: [],
   more: 0,
   expanded: false,
+  fold: null,
   ...over,
 });
 
@@ -107,6 +109,41 @@ const spoken = (markup: string) => {
   const label = markup.match(/^<a[^>]*aria-label="([^"]*)"/)?.[1];
   return (label ?? markup.replace(/<[^>]+>/g, "")).replace(/&#x27;/g, "'");
 };
+
+describe("folding a project or a repository (ADR-0159)", () => {
+  const onToggle = () => undefined;
+
+  it("a project's chevron sits beside its link, says what it hides and is not an arrow stop", () => {
+    const out = html(
+      <ProjectRow project={projectRow({ fold: { collapsed: true, hidden: 2 } })} onToggle={onToggle} />,
+    );
+    expect(out).toContain('data-testid="project-toggle"');
+    expect(out).toMatch(/aria-expanded="false"[^>]*aria-label="Sessions in Customer portal, 2 hidden"/);
+    expect(out).toContain("data-row-actions");
+    expect(out.indexOf("project-toggle")).toBeLessThan(out.indexOf("<a "));
+    expect(
+      html(
+        <ProjectRow project={projectRow({ fold: { collapsed: false, hidden: 0 } })} onToggle={onToggle} />,
+      ),
+    ).toMatch(/aria-expanded="true"[^>]*aria-label="Sessions in Customer portal"/);
+  });
+
+  it("a project with nothing to fold keeps the space and has no button; a search result has neither", () => {
+    const empty = html(<ProjectRow project={projectRow()} onToggle={onToggle} />);
+    expect(empty).not.toContain("<button");
+    expect(empty).toContain("data-row-fold");
+    expect(html(<ProjectRow project={projectRow()} />)).not.toContain("data-row-fold");
+  });
+
+  it("a repository's name is its toggle", () => {
+    const out = html(
+      <RepoRow repo={repoRow({ fold: { collapsed: true, hidden: 1 } })} onToggle={onToggle} />,
+    );
+    expect(out).toMatch(/<button[^>]*data-testid="repo-toggle"[^>]*aria-expanded="false"/);
+    expect(out).toContain('<span class="sr-only">, 1 hidden</span>');
+    expect(html(<RepoRow repo={repoRow()} onToggle={onToggle} />)).not.toContain("<button");
+  });
+});
 
 describe("SessionSubRow", () => {
   it("a default-audience row renders no marker and no screen-reader suffix (N2)", () => {

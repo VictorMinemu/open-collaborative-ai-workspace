@@ -1766,9 +1766,25 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
+/**
+ * ADR-0166: one account as the agent tells it apart. `name` is what `account` takes. `address` is what the provider
+ * calls the person's own account (a mailbox), only when it says more than the name.
+ */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional(),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
 export const AgentChannelConnectorEntry = z.object({
   accounts: z
-    .array(z.object({ name: z.string().min(1).max(60), default: z.boolean() }))
+    .array(
+      AgentChannelAccount.extend({
+        default: z.boolean(),
+        /** This account must sign in again before it can answer; the others keep working. */
+        needsReconnect: z.literal(true).optional(),
+      }),
+    )
     .max(5)
     .optional(),
   /** The safe name `ocw_connector_call` takes. */
@@ -1835,6 +1851,8 @@ export const AgentChannelConnectorCallResponse = z.object({
     }),
   truncated: z.boolean(),
   isError: z.boolean(),
+  /** ADR-0166: the account that answered, when the person has several or its address is known. */
+  account: AgentChannelAccount.optional(),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import {
   AdvancedSignInRequest,
   AdvancedSignInResponse,
@@ -23,12 +24,13 @@ import { orgResource, type PermissionService } from "../../organization";
 import { decideAccountAudience } from "../account-rights";
 import { storeProviderAccount } from "../account-store";
 import { sameServerAudience, serverAudienceFit, wideningOf, widenServerAudience } from "../connect-api";
-import { accountVersionOf } from "../credentials";
+import { accountVersionOf, revokeProviderAccount } from "../credentials";
 import { FlowConnect, settingsUrl } from "../flow";
 import { probeHostedAccount } from "../probe";
 import { isProviderUrl } from "../providers/composio";
 import { connectionProviderFor, markNeedsKey } from "../providers/registry";
 import { ConnectionProviderError } from "../providers/types";
+import { addressOfHosted } from "./address";
 import { advancedLimit } from "./key-routes";
 
 const Flow = z.strictObject({
@@ -49,6 +51,7 @@ type Start = Pick<
   Flow,
   "organizationId" | "userId" | "serverId" | "label" | "audience" | "connect" | "serverAudience"
 >;
+const PROBE_RETRY_MS = 1_000;
 const flowKey = (state: string) => `ocw:advanced:flow:${state}`;
 const refused = () => conflict("This connection is no longer available", "not_allowed");
 async function eligible(tx: Tx, core: Core, perms: PermissionService, p: Start, finish = false) {
@@ -241,12 +244,14 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
         })) !== "active"
       )
         return fail("token_exchange_failed");
+      // Only the person's own account is asked who it is; a shared one keeps the name it was given.
+      const address = f.audience.kind === "owner" ? await addressOfHosted(core, ctx, ref) : null;
       let saved: Awaited<ReturnType<typeof storeProviderAccount>>;
       try {
         saved = await core.db.withTenant(ctx, async (tx) => {
           const current = await eligible(tx, core, perms, f, true);
           if (current.toolkit !== toolkit || current.keyVersion !== f.keyVersion) throw refused();
-          return storeProviderAccount(tx, core, f);
+          return storeProviderAccount(tx, core, { ...f, address });
         });
       } catch (error) {
         // A known refusal rolls back the transaction. A lost commit acknowledgement
@@ -255,7 +260,19 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
         await provider.revoke(ctx, ref).catch(() => undefined);
         return fail(error.code === "account_label_taken" ? error.code : "not_allowed");
       }
-      const probed = await probeHostedAccount(core, f);
+      const { row: stored, replaced } = saved;
+      if (replaced?.providerExternalId)
+        await revokeProviderAccount(core, ctx, serverId, {
+          ...ref,
+          accountId: replaced.id,
+          externalAccountId: replaced.providerExternalId,
+        });
+      let probed = await probeHostedAccount(core, f);
+      // A grant given a moment ago may not be ready at the provider yet: ask once more before the agent hears of it.
+      if (!probed.ok) {
+        await setTimeout(PROBE_RETRY_MS);
+        probed = await probeHostedAccount(core, f);
+      }
       const route =
         cards && connect
           ? (
@@ -265,8 +282,8 @@ export function registerAdvancedSignIn(app: App, core: Core, perms: PermissionSe
                   userId,
                   serverId,
                   accountId,
-                  accountVersion: accountVersionOf(saved),
-                  providerLabel: null,
+                  accountVersion: accountVersionOf(stored),
+                  providerLabel: address,
                 }),
               )
             ).route

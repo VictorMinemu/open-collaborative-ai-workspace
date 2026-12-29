@@ -23,14 +23,18 @@ it("records a failed initial inventory and re-probes with the admin's eligible a
       ok(as.request("POST", `/api/v1/connectors/${serverId}/advanced/sign-in`, {}));
     const probe = () => s.victor.request("POST", `/api/v1/connectors/${serverId}/probe`);
     const realEndpoint = provider.mcpEndpoint.bind(provider);
-    const endpoint = vi.spyOn(provider, "mcpEndpoint").mockRejectedValueOnce(new Error("temporary"));
+    const endpoint = vi.spyOn(provider, "mcpEndpoint");
+    // Down for the whole sign-in: a listing that fails once is asked again (ADR-0166).
+    endpoint.mockRejectedValue(new Error("temporary"));
     const sam = await start(s.sam);
     expect((await completeHostedSignIn(s, sam.authorizeUrl)).location).toContain("connected=");
     const status = async () =>
       (await s.su.query("select status from app.mcp_servers where id=$1", [serverId])).rows[0].status;
     expect(await status()).toBe("error");
+    const asked = endpoint.mock.calls.length;
     await fails(probe(), 409, "not_connected");
-    expect(endpoint).toHaveBeenCalledTimes(1);
+    expect(endpoint).toHaveBeenCalledTimes(asked);
+    endpoint.mockImplementation(realEndpoint);
     endpoint.mockImplementationOnce(async (...args) => {
       const target = await realEndpoint(...args);
       s.fakeComposio.control({ mode: "down" });
@@ -47,7 +51,7 @@ it("records a failed initial inventory and re-probes with the admin's eligible a
           [serverId],
         )
       ).rowCount,
-    ).toBe(2);
+    ).toBe(4);
     await fails(s.sam.request("POST", `/api/v1/connectors/${serverId}/probe`), 403);
     const listing = async () => (await ok(s.sam.request("GET", "/api/v1/connectors"))).hostedAccounts[0];
     const personal = await listing();

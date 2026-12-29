@@ -318,7 +318,7 @@ test("a long channel list with unread badges scrolls inside the sidebar; the pag
   });
   expect(overflow.scroll, "the document is exactly one window tall").toBe(overflow.view);
   // The list itself scrolls.
-  const list = s.page.getByTestId("section-sidebar").locator(".overflow-y-auto").first();
+  const list = s.page.getByTestId("section-sidebar").locator('[class*="overflow-y-auto"]').first();
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   await s.context.close();
   await admin.dispose();

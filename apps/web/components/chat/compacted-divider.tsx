@@ -1,5 +1,7 @@
 "use client";
 
+import { clockFormat } from "@/lib/clock";
+
 /**
  * "Context compacted" in a conversation's timeline (07.27 D-32; UI-SPEC § 11.4, U-23): a system line every reader sees
  * after `/compact` ran, so later answers are explained. It has the day divider's look (`DayDivider` in message-list.tsx,
@@ -7,7 +9,7 @@
  * `createdAt`; `now` (tests, or a list rendered away from its day dividers) adds the day when it differs.
  */
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 
 function compactedLabel(at: string, now: number): string {

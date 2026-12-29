@@ -227,6 +227,8 @@ export class AgentChannelHttpError extends Error {
     readonly accounts?: string[],
     /** 07.41-22 follow-up: a 409 `account_choice_required` whose card the API posted (`error.details.asked === true`). */
     readonly choiceAsked?: boolean,
+    /** ADR-0166: the model itself names one of `accounts` and calls again (`error.details.nameIt === true`). */
+    readonly nameIt?: boolean,
   ) {
     super(message);
     this.name = "AgentChannelHttpError";
@@ -273,6 +275,18 @@ export function choiceAskedOf(body: string): boolean {
   try {
     return (
       (JSON.parse(body) as { error?: { details?: { asked?: unknown } } } | null)?.error?.details?.asked ===
+      true
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** ADR-0166: several accounts could make this change and the call named none (`error.details.nameIt`). */
+export function nameItOf(body: string): boolean {
+  try {
+    return (
+      (JSON.parse(body) as { error?: { details?: { nameIt?: unknown } } } | null)?.error?.details?.nameIt ===
       true
     );
   } catch {
@@ -658,6 +672,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           res.status === 409 ? conflictCardOf(raw.slice(0, 64_000)) : undefined,
           res.status === 409 ? accountNames(raw.slice(0, 4000)) : undefined,
           res.status === 409 ? choiceAskedOf(raw.slice(0, 4000)) : undefined,
+          res.status === 409 ? nameItOf(raw.slice(0, 4000)) : undefined,
         );
         if (!isRetryableStatus(res.status)) throw err;
         lastError = err;

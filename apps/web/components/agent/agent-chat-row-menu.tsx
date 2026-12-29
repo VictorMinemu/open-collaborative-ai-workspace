@@ -6,6 +6,7 @@ import { Ellipsis } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type RefObject, useRef, useState } from "react";
 import { TransferDialog } from "@/components/sharing/transfer-dialog";
+import { useSidebarGroupsApi } from "@/components/shell/sidebar-groups";
 import { buttonVariants } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import type { TransferMode } from "@/lib/transfer-queries";
@@ -78,11 +79,16 @@ export function AgentChatRowMenu({
   // Where archiving the open chat took the person (Undo returns only from there).
   const archivedTo = useRef<string | null>(null);
 
+  const groups = useSidebarGroupsApi();
   const { items, actions } = useAgentChatMenuItems(chat, {
     onTransfer: chat.canTransfer ? (mode) => requestAnimationFrame(() => setTransfer(mode)) : undefined,
     onRename,
     // After the menu closed and returned focus to this button, so the picker keeps focus.
     onEmoji: () => requestAnimationFrame(() => setPickerOpen(true)),
+    onGroup:
+      groups && !chat.archived
+        ? () => requestAnimationFrame(() => groups.pick({ id: chat.id, title: chatTitle(chat) }))
+        : undefined,
     onArchived: () => {
       if (!active) return;
       const { pinned, chats } = cachedActiveChats(qc, chat.agentId);

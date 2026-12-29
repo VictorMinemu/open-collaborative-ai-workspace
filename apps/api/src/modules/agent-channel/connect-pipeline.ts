@@ -262,6 +262,17 @@ export function providerLabelMismatch(requested: string | null, actual: string |
   return matches ? null : got.slice(0, 200);
 }
 
+/** The domains Microsoft gives to personal accounts (outlook.com and its country forms, hotmail, live, msn). */
+const PERSONAL_MICROSOFT =
+  /@(?:(?:outlook|hotmail|live)\.[a-z]{2,3}(?:\.[a-z]{2})?|msn\.com|passport\.com)$/u;
+
+/**
+ * ADR-0166: whether the account the person named is a personal Microsoft one. The company's own Microsoft app takes
+ * work and school accounts only, so such an account goes the other way in.
+ */
+export const isPersonalMicrosoft = (label: string | null): boolean =>
+  label !== null && PERSONAL_MICROSOFT.test(label.normalize("NFKC").trim().toLowerCase());
+
 /** What the way-in preview found (`connectors/connect-api.ts` `previewWayIn`): a direct sign-in, the company's app, or a stop. */
 export type WayInPreview =
   | { kind: "direct" }

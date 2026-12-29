@@ -2,11 +2,12 @@
 
 import type { AccountSourcePreview, RuntimeId } from "@ocw/contracts";
 import { TriangleAlert } from "lucide-react";
+import { timeText } from "@/lib/clock";
 import { RUNTIMES } from "../meta";
 
 /** The viewer's short time ("15:40"), as the session timeline shows it. */
 export const shortTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  timeText(new Date(iso), [], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /**
  * UI-SPEC § 1.6 (D-11, "only on a problem"): the account line says something only when no shared account is ready for

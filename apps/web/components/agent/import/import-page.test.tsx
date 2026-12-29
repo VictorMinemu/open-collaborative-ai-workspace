@@ -278,7 +278,7 @@ describe("step 2 per source (§ 4.3)", () => {
   it("IDEM shows the skipped-files note", () => {
     const html = renderPage({ search: "source=idem" });
     expect(decode(html)).toContain(
-      "IDEM's own system files are skipped. Your memory, topics, skills, jobs, loops and missions are read.",
+      "Your memory, topics, skills, jobs, loops and missions are read. IDEM's own system files and heartbeat are skipped, and so are images, PDFs and other files that aren't Markdown.",
     );
     expect(html).toContain('data-testid="import-dropzone"');
     expect(html).not.toContain('data-testid="import-paste"');
@@ -752,7 +752,7 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
     expect(count(html, 'data-testid="import-item"')).toBe(6);
     expect(html).toMatch(/data-testid="import-item" data-flag="secret_removed"/);
     expect(html).toContain("Secret removed");
-    expect(html).toMatch(/data-testid="import-item" data-cut="16"/);
+    expect(html).toMatch(/data-testid="import-item" data-cut="16 KB"/);
     expect(html).toContain("Cut to 16 KB");
     // A hostile title is text, never markup.
     expect(html).not.toContain("<img src=x");
@@ -764,6 +764,22 @@ describe("preview (§ 4.8, D-17, U-9, U-10)", () => {
       "These aren't saved. After the import you can look for a connector for each.",
     );
     expect(services).not.toContain('type="checkbox"');
+  });
+
+  it("says how many items stayed out, and says nothing when all of them fit", () => {
+    const v = readyView();
+    const page = (leftOut?: number) =>
+      decode(
+        renderPage({
+          search: `id=${v.id}`,
+          one: { ...v, preview: v.preview ? { ...v.preview, ...(leftOut ? { leftOut } : {}) } : null },
+        }),
+      );
+    expect(page()).not.toContain("import-left-out");
+    expect(page(1)).toContain(
+      "1 item was left out: too big for one import, or with a secret we couldn't remove. It's still in your export.",
+    );
+    expect(page(4)).toContain("4 items were left out");
   });
 
   it("groups open up to 20 items, longer ones collapsed (CD-4)", () => {

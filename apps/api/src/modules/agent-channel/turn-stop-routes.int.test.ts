@@ -496,6 +496,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
   "POST /watch-reports": { body: (t) => ({ ...turn(t), items: [], unavailable: [] }), expected: UNKNOWN },
+  // ADR-0150: a "yes" read by a stopped turn decides no card.
+  "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
   "POST /reminders": {
     body: (t) => ({
@@ -510,8 +512,6 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), action: "pause", automationId: anyId(), expectedVersion: 1 }),
     expected: UNKNOWN,
   },
-  // ADR-0150: a stopped turn answers no waiting card.
-  "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
   "POST /work/status": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
   "POST /work-zone/sessions": { body: (t) => ({ ...turn(t), action: "list" }), expected: UNKNOWN },
   // ADR-0129: a stopped turn neither proposes a change to a session nor stops one.

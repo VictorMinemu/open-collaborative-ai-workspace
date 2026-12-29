@@ -1,5 +1,6 @@
 import { Id } from "@ocw/contracts";
 import { ApiRequestError } from "@/lib/api";
+import { clockFormat } from "@/lib/clock";
 import { type FileRouteRoot, isFileRouteRoot } from "@/lib/file-refs";
 
 /**
@@ -233,11 +234,11 @@ export function rowAccessibleName(
   return parts.join(", ");
 }
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 const weekdayFmt = new Intl.DateTimeFormat("en", { weekday: "short" });
 const dayMonthFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const dayMonthYearFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /**
  * A row's time (UI-SPEC § 4.3), in the viewer's local time with the list's group boundaries: under a named day show the

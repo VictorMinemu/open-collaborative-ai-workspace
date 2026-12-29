@@ -40,6 +40,7 @@ import {
   type TargetEvidence,
   type TargetLevel,
   targetsVerified,
+  visibleText,
 } from "./consent-targets";
 
 /**
@@ -386,6 +387,72 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
 /** Whether the person wrote or read this whole text, once outside content reached the chat. */
 export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise<boolean> {
   return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
+}
+
+const fold = (s: string) =>
+  s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+const says = (text: string, name: string) =>
+  new RegExp(
+    `(?<![\\p{L}\\p{N}@._+-])${fold(name).replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}(?![\\p{L}\\p{N}@_+-])`,
+    "u",
+  ).test(text);
+
+/**
+ * ADR-0166: whether the person said that this action goes out from `chosen`, one of their `accounts` of the service.
+ * Their own message counts first; if it names no account, the agent's message right before it. The text that settles it
+ * must name that account and no other. A name the call itself carries (a recipient) proves nothing for `chosen`, and
+ * never hides another account.
+ */
+export async function accountNamed(
+  tx: Tx,
+  p: ConsentProof,
+  chosen: string,
+  accounts: ReadonlyArray<{ accountId: string; label: string; address?: string | null | undefined }>,
+  args: unknown,
+): Promise<boolean> {
+  const [message] = await tx
+    .select({ body: messages.body })
+    .from(messages)
+    .where(eq(messages.id, p.messageId))
+    .limit(1);
+  const [before] = await tx
+    .select({
+      body: messages.body,
+      authorKind: messages.authorKind,
+      authorId: messages.authorId,
+      editedAt: messages.editedAt,
+      card: messageCards.kind,
+    })
+    .from(messages)
+    .leftJoin(messageCards, eq(messageCards.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        lt(messages.seq, p.seq),
+        isNull(messages.deletedAt),
+      ),
+    )
+    .orderBy(desc(messages.seq))
+    .limit(1);
+  // What the person could read, as in `evidenceFor`: a card hides its text, and an edit may be newer than the answer.
+  const read =
+    before?.authorKind === "agent" &&
+    before.authorId === p.turn.agentId &&
+    (before.card === "question" || (before.card === null && before.editedAt === null));
+  const carried = fold(JSON.stringify(args) ?? "");
+  for (const text of [ownWords(message?.body ?? ""), read ? visibleText(before.body) : ""].map(fold)) {
+    const namesIn = (a: (typeof accounts)[number]) =>
+      [a.label, a.address].filter((n): n is string => !!n && says(text, n));
+    const named = accounts.filter((a) => namesIn(a).length > 0);
+    const [only] = named;
+    if (only)
+      return (
+        named.length === 1 &&
+        only.accountId === chosen &&
+        namesIn(only).some((n) => !carried.includes(fold(n)))
+      );
+  }
+  return false;
 }
 
 const domains = { allowPrivateDomains: true };

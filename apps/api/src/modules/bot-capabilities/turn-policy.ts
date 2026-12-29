@@ -191,6 +191,8 @@ export interface TurnKeys {
  */
 export type CurrentTurnTools = TurnTools & {
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
+  /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
+  connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -580,6 +582,8 @@ interface ComputedTurn extends AssembledTools {
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
   /** ADR-0157: the catalog tools that change nothing, whatever trust their server has. */
   readTools: ReadonlySet<string>;
+  /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
+  connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -739,6 +743,7 @@ export async function computeTurn(
 
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
+  let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -756,6 +761,7 @@ export async function computeTurn(
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
+    connectorAccounts = defaults.accounts;
     grants.push(...defaults.enabled);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
@@ -904,6 +910,12 @@ export async function computeTurn(
     }
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
     let accounts = source && proxiedSource(source) ? (accountsByServer.get(source.sourceId) ?? []) : [];
+    // ADR-0166: a private default is decided on its own accounts only, exactly as the proxy decides the call.
+    const only = connectorAccounts.get(t.tool);
+    if (only) {
+      accounts = accounts.filter((a) => only.has(a.accountId));
+      if (accounts.length === 0) continue;
+    }
     if (
       source &&
       proxiedSource(source) &&
@@ -1103,6 +1115,7 @@ export async function computeTurn(
     withheld,
     connectorWriteRules,
     readTools,
+    connectorAccounts,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
@@ -1203,6 +1216,7 @@ export async function currentTurn(
         tools: turn.tools,
         toolFlags: turn.toolFlags,
         connectorWriteRules: turn.connectorWriteRules,
+        connectorAccounts: turn.connectorAccounts,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1211,6 +1225,7 @@ export async function currentTurn(
         tools: [],
         toolFlags: {},
         connectorWriteRules: new Map(),
+        connectorAccounts: new Map(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,

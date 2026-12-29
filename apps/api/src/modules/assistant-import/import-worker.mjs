@@ -9,7 +9,8 @@
 // argv: <limits JSON: the caps of parse.ts ASSISTANT_IMPORT_CAPS, with inputBytes = this call's byte length>
 // stdin: the export bytes (a ZIP, or a bare conversations.json), never written anywhere.
 // stdout carries exactly one JSON answer and nothing else (no IPC channel; the parent reads at most answerBytes):
-//   { ok: true, source: "chatgpt" | "claude" | "idem", items: [{ kind, title, text, date, routine? }], services }
+//   { ok: true, source: "chatgpt" | "claude" | "idem", items: [{ kind, title, text, date, cut?, routine? }], services,
+//     leftOut? } (`leftOut`: how many files or items did not fit)
 //   { ok: false, error: "unknown_archive" | "zip_bomb" | "encrypted" | "too_many_entries" | "unsafe_archive"
 //                       | "nothing_found" | "failed" }
 // The ZIP's central directory and every local header are checked by hand before anything is inflated; only the
@@ -75,6 +76,25 @@ function filesOf(entries) {
     if (path !== "" && !path.endsWith("/")) files.set(path, e);
   }
   return files;
+}
+
+/**
+ * An IDEM folder below the top, beside other files (an export kept in a folder of one's own): the files under the only
+ * folder with a `memory.md` and at least one of `topics/`, `jobs/` and `skills/`, by their path from it. Null when there
+ * is none, or when two of them stand apart: choosing one would lose the other without a word.
+ */
+function nestedIdem(files) {
+  const paths = [...files.keys()];
+  const roots = paths
+    .filter((p) => p.endsWith("/memory.md"))
+    .map((p) => p.slice(0, -"memory.md".length))
+    .filter((root) => ["topics/", "jobs/", "skills/"].some((d) => paths.some((p) => p.startsWith(root + d))))
+    .sort((a, b) => a.length - b.length);
+  const [root] = roots;
+  if (root === undefined || roots.some((r) => !r.startsWith(root))) return null;
+  return new Map(
+    [...files].filter(([p]) => p.startsWith(root)).map(([p, entry]) => [p.slice(root.length), entry]),
+  );
 }
 
 /** Which export this is: `chatgpt`, `claude`, `idem`, `shape` (only conversation files: decided by content) or null. */
@@ -611,12 +631,15 @@ function claudeItems(files, open) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// IDEM (D-14): the person's own Markdown only, from the archive's single top folder. Only its folder layout and
+// IDEM (D-14): the person's own Markdown only, from the folder with `memory.md`. Only its folder layout and
 // frontmatter keys are known here; the test fixtures are synthetic.
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Never inflated, checked first: `idem/system/` (IDEM's own skills and jobs), `dreams/`, archived and failed jobs. */
-const IDEM_SKIP = /^(?:idem\/system\/|dreams\/|jobs\/archived\/|jobs\/errors\/)/u;
+/**
+ * Never inflated, checked first: `idem/system/` (IDEM's own skills and jobs) and its heartbeat job, `dreams/`, archived
+ * and failed jobs.
+ */
+const IDEM_SKIP = /^(?:idem\/system\/|dreams\/|jobs\/archived\/|jobs\/errors\/|jobs\/heartbeat\.md$)/u;
 /** What is read, in this order; only `.md` files. */
 const IDEM_READ = [
   ["memory", /^memory\.md$/u],
@@ -772,11 +795,11 @@ function scheduleOf(meta) {
   };
 }
 
-/** The body's text: at most `limits.itemTextBytes` decoded from a character boundary, cleaned; null when empty. */
+/** The body's text: at most `limits.fileTextBytes` decoded to a character boundary, cleaned; null when empty. */
 function bodyText(buf, from) {
-  let end = Math.min(buf.length, from + limits.itemTextBytes);
+  let end = Math.min(buf.length, from + limits.fileTextBytes);
   while (end < buf.length && end > from && (buf[end] & 0xc0) === 0x80) end--;
-  return cleanText(buf.toString("utf8", from, end), limits.itemTextBytes);
+  return cleanText(buf.toString("utf8", from, end), limits.fileTextBytes);
 }
 
 /** One IDEM file as an item, or null (a binary, or nothing to say). Titles are data, never paths. */
@@ -791,6 +814,7 @@ function idemItem(kind, path, buf) {
   const heading = /^#[ \t]+(.+)$/mu.exec(text)?.[1];
   const title = cleanTitle(heading ?? meta.name ?? meta.description ?? stem, cleanTitle(stem, "Untitled"));
   const item = { kind, title, text, date: null };
+  if (buf.length - bodyStart > limits.fileTextBytes) item.cut = true;
   if (kind === "routine") item.routine = { ...scheduleOf(meta), instructions: cutChars(text, 4_000) };
   return item;
 }
@@ -798,7 +822,8 @@ function idemItem(kind, path, buf) {
 /**
  * An IDEM folder: `memory.md`, `topics/**\/*.md`, user `skills/*\/SKILL.md`, `jobs/*.md` and `loops/active/*.md` as
  * routines, `missions/**\/*.md` as projects, and the service names of `idem/mcp/*.md`. The skip list wins; nothing
- * else (system folder, dreams, archived or failed jobs, nested archives, binaries, dot files) is ever inflated.
+ * else (system folder, dreams, archived or failed jobs, nested archives, binaries, dot files) is ever inflated. A file
+ * that does not fit in the answer is counted in `leftOut`, and a smaller one after it still goes in.
  */
 function idemItems(files, open) {
   const picked = [];
@@ -819,14 +844,23 @@ function idemItems(files, open) {
   checkNeeded(picked.map((p) => p.entry));
   const items = [];
   let bytes = 0;
+  let leftOut = 0;
   for (const { kind, path, entry } of picked) {
-    if (items.length >= limits.items || bytes > limits.answerBudgetBytes) break;
+    if (items.length >= limits.items) {
+      leftOut++;
+      continue;
+    }
     const item = idemItem(kind, path, open(entry));
     if (item === null) continue;
+    const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes + size > limits.answerBudgetBytes) {
+      leftOut++;
+      continue;
+    }
     items.push(item);
-    bytes += Buffer.byteLength(JSON.stringify(item));
+    bytes += size;
   }
-  return { items, services: [...services].sort().slice(0, 50) };
+  return { items, services: [...services].sort().slice(0, 50), leftOut };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -847,9 +881,13 @@ function bounded(items) {
 }
 
 function fromZip(data) {
-  const files = filesOf(readZipEntries(data, limits));
-  const kind = detect(files);
-  if (kind === null) throw new Refused("unknown_archive");
+  let files = filesOf(readZipEntries(data, limits));
+  let kind = detect(files);
+  if (kind === null) {
+    files = nestedIdem(files);
+    if (files === null) throw new Refused("unknown_archive");
+    kind = "idem";
+  }
   const open = (entry) => inflateEntry(data, entry);
   if (kind === "claude") return { source: "claude", items: claudeItems(files, open), services: [] };
   if (kind === "idem") return { source: "idem", ...idemItems(files, open) };
@@ -873,10 +911,11 @@ function read(data) {
 }
 
 try {
-  const { source, items, services } = read(await input());
+  const { source, items, services, leftOut = 0 } = read(await input());
   const kept = bounded(items);
   if (kept.length === 0) throw new Refused("nothing_found");
-  answer({ ok: true, source, items: kept, services });
+  const missing = leftOut + items.length - kept.length;
+  answer({ ok: true, source, items: kept, services, ...(missing > 0 ? { leftOut: missing } : {}) });
 } catch (err) {
   answer({ ok: false, error: err instanceof Refused ? err.code : "failed" });
 }

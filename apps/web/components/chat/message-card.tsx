@@ -10,18 +10,19 @@ import { ResearchReportHeader } from "@/components/research/research-report-head
 import { useResearchCitations } from "@/components/research/use-research-citations";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { clockFormat } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { Markdown } from "./markdown";
 import { BotBadge, PrincipalAvatar } from "./principal-avatar";
 import { QuotePreview } from "./quote-preview";
 
-const stampFmt = new Intl.DateTimeFormat("en", {
+const stampFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
 });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /**
  * A message shown outside its conversation (pinned sheet, Saved): author, time, the body through the shared

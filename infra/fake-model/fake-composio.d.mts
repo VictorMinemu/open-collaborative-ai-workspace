@@ -7,6 +7,8 @@ export interface FakeComposioControl {
   mode?: Mode;
   validKeys?: string[];
   expireSessions?: boolean;
+  /** Mailboxes whose own session answers 503 while every other account keeps working. */
+  failingMailboxes?: string[];
 }
 export interface FakeComposioState {
   mode: Mode;
@@ -14,6 +16,8 @@ export interface FakeComposioState {
   keysSeen: string[];
   keyOutsideHeader: boolean;
   sessionUrls: string[];
+  /** Every tool the fixture ran, with the mailbox the person chose on the provider's page. */
+  toolCalls: { tool: string; mailbox: string | null }[];
   lastLink: { auth_config_id: string; user_id: string; callback_url: string } | null;
   lastSession: {
     user_id: string;
