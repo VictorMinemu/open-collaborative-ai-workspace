@@ -1,8 +1,8 @@
 "use client";
 
-import { EventTypes, MyPermissions, type Permission, topic } from "@ocw/contracts";
+import { EventTypes, MyPermissionsReply, type Permission, topic } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { api, isApiError } from "./api";
 import { queryKeys, useMe } from "./queries";
@@ -19,6 +19,14 @@ function noRetryOn4xx(failureCount: number, err: unknown): boolean {
   if (isApiError(err) && err.status >= 400 && err.status < 500) return false;
   return failureCount < 1;
 }
+
+/** One query for every reader of the caller's permissions. */
+export const permissionsQuery = queryOptions({
+  queryKey: permissionKeys.mine,
+  queryFn: ({ signal }) => api.get("/api/v1/me/permissions", { schema: MyPermissionsReply, signal }),
+  retry: noRetryOn4xx,
+  staleTime: 60_000,
+});
 
 // Realtime dispatches each parsed frame to every mounted reader. Only the
 // first reader replaces the request. A subsequent frame is a new decision.
@@ -64,13 +72,7 @@ export function usePermissions() {
     { onRevoked: () => resyncPermissions(qc) },
   );
 
-  return useQuery({
-    enabled: me.data !== undefined,
-    queryKey: permissionKeys.mine,
-    queryFn: ({ signal }) => api.get("/api/v1/me/permissions", { schema: MyPermissions, signal }),
-    retry: noRetryOn4xx,
-    staleTime: 60_000,
-  });
+  return useQuery({ ...permissionsQuery, enabled: me.data !== undefined });
 }
 
 /** `(p) => boolean`; false while loading, so a forbidden entry never flashes. */

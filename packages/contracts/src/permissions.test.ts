@@ -10,6 +10,8 @@ import {
   DeviceTokenClaims,
   INVITABLE_ROLES,
   LEAD_PERMISSIONS,
+  MyPermissions,
+  MyPermissionsReply,
   NON_DELEGABLE_PERMISSIONS,
   PERMISSION_DESCRIPTIONS,
   PERMISSION_SURFACE,
@@ -25,6 +27,28 @@ import {
 
 const id = "0190d5e2-7c3a-7cc2-9d2e-6a1b2c3d4e5f";
 const now = 1_790_000_000;
+
+describe("the caller's permissions in an app older than its server", () => {
+  // An installed desktop app keeps the vocabulary it was built with. v0.7.7 added one permission and every older app
+  // refused the whole answer, so Work Zone, Skills and Memory left its sidebar.
+  const newer = { role: "admin", permissions: ["work_session.read", "later.permission", "skill.use"] };
+
+  it("keeps what it knows and drops a permission added later", () => {
+    expect(MyPermissionsReply.parse(newer)).toEqual({
+      role: "admin",
+      permissions: ["work_session.read", "skill.use"],
+    });
+  });
+
+  it("still refuses an answer that is not a list of names", () => {
+    expect(MyPermissionsReply.safeParse({ role: "admin", permissions: [1] }).success).toBe(false);
+    expect(MyPermissionsReply.safeParse({ role: "admin" }).success).toBe(false);
+  });
+
+  it("the server itself never sends a name outside the vocabulary", () => {
+    expect(MyPermissions.safeParse(newer).success).toBe(false);
+  });
+});
 
 describe("permission vocabulary", () => {
   it("has exactly the 116 agreed permissions", () => {
