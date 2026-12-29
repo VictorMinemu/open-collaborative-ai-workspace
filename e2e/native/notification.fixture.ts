@@ -61,7 +61,7 @@ export function OCWSyntheticDelivery<T extends string>(
       // response must never schedule an alert, even if the transport ignored abort.
       if (!(await eligible()) || controller.signal.aborted || Date.now() >= end) return;
       await local.scheduleNotificationAsync({
-        content: { title: "OCW", body: "Open the app to check your inbox.", sound: false },
+        content: { title: "Tandem", body: "Open the app to check your inbox.", sound: false },
         trigger: {
           type: local.SchedulableTriggerInputTypes.TIME_INTERVAL,
           seconds: 8,

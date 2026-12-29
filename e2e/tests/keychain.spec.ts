@@ -399,7 +399,7 @@ test("admin: private network hosts live on Settings › MCP servers; members nev
     await page.goto(`${BASE_URL}/settings/mcp-servers`);
     const card = page.getByTestId("mcp-private-hosts");
     await expect(card).toContainText("Private network hosts");
-    await expect(card).toContainText("OCW's own services are always refused, even if listed.");
+    await expect(card).toContainText("Tandem's own services are always refused, even if listed.");
     await expect(card.locator('[data-testid="private-host-chip"][data-host="crm.internal"]')).toBeVisible();
     await expect(card.getByTestId("private-hosts-save")).toBeDisabled();
     // Enter adds the chip; an invalid entry keeps its text and says why.

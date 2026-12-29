@@ -243,7 +243,7 @@ test("Holded for a member: the Checked by OCW server is selected above five Not 
     await expect(directory).toHaveCount(1);
     await expect(directory).toHaveAttribute("data-selected", "true");
     await expect(directory).toContainText("Holded");
-    await expect(directory).toContainText("Checked by OCW");
+    await expect(directory).toContainText("Checked by Tandem");
     await expect(directory).toContainText(HOLDED_MCP_HOST);
     await expect(directory.locator('input[type="radio"]')).toBeChecked();
     await expect(candidates(card, "registry")).toHaveCount(0);
@@ -258,7 +258,7 @@ test("Holded for a member: the Checked by OCW server is selected above five Not 
       const row = lookalikes.filter({ hasText: name });
       await expect(row, name).toHaveCount(1);
       await expect(row, name).toContainText("Not reviewed");
-      await expect(row, name).not.toContainText("Checked by OCW");
+      await expect(row, name).not.toContainText("Checked by Tandem");
       await expect(row, name).toHaveAttribute("data-selected", "false");
       await expect(row.locator('input[type="radio"]'), name).not.toBeChecked();
       // A publisher's text is plain text: no link to its repository or website, nothing rendered from it.
@@ -394,7 +394,7 @@ test("Propose from the card: the address is read-only, the proposal is sent and 
     const summary = dialog.getByTestId("propose-summary");
     await expect(summary).toContainText("Holded");
     await expect(summary).toContainText(HOLDED_MCP_HOST);
-    await expect(summary).toContainText("Checked by OCW");
+    await expect(summary).toContainText("Checked by Tandem");
     await expect(dialog.getByTestId("propose-url")).toHaveCount(0);
     const note = "We send every invoice from Holded; Nova could chase the late ones.";
     await dialog.getByTestId("propose-note").fill(note);
@@ -663,7 +663,7 @@ test("another reader of the group thread sees Ana's card as text: only Ana can p
     const miaCard = await offerCard(asMia.page);
     await expect(miaCard.getByTestId("connector-offer")).toHaveAttribute("data-state", "read_only");
     await expect(miaCard).toContainText("Holded isn't connected yet");
-    await expect(candidates(miaCard, "directory")).toContainText("Checked by OCW");
+    await expect(candidates(miaCard, "directory")).toContainText("Checked by Tandem");
     await expect(miaCard.getByTestId("connector-offer-sentence")).toHaveText(
       "Only Ana Ruiz can propose this from here.",
     );
