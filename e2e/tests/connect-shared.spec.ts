@@ -772,7 +772,7 @@ test("the public list: Tasks is installed for Ana alone; with the switch off the
     // Tap 1 installs it for Ana alone and turns the same card into her sign-in, still saying "not reviewed".
     expect(await tapControl(page, row)).toBe(1);
     await cardIs(card, "sign_in");
-    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
+    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
     await expect(card.getByTestId("connect-unreviewed")).toBeVisible();
     expect(await tasksServers()).toBe(1);
     expect(await connectionStatus(w.ana, "Tasks")).toBe("not_connected");
