@@ -1,7 +1,23 @@
-import type { OnboardingState } from "@ocw/contracts";
-import { describe, expect, it } from "vitest";
+import type { MeResponse, OnboardingState, PersonalAgentsResponse } from "@ocw/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { agentKeys } from "@/lib/agent-queries";
+import { onboardingKeys } from "@/lib/onboarding-queries";
+import { queryKeys } from "@/lib/queries";
 import type { AgentRoute } from "../model";
-import { type InterviewGateRead, interviewGate } from "./interview-gate";
+import { QuickChat } from "../quick-chat";
+import { InterviewGateNotice, type InterviewGateRead, interviewGate } from "./interview-gate";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/agent/quick",
+  useSearchParams: () => new URLSearchParams(),
+}));
+vi.mock("@/components/shell/module-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/shell/module-gate")>()),
+  useModule: () => "on",
+}));
 
 /**
  * Phase 35 (D-17, D-18; UI-SPEC revision block, "The interview gate"): while an agent's interview runs, every Agent
@@ -97,5 +113,92 @@ describe("interviewGate", () => {
       expect(interviewGate(route, running), route.kind).toBe("open");
       expect(interviewGate(route, read(null, { pending: true })), route.kind).toBe("open");
     }
+  });
+});
+
+describe("InterviewGateNotice", () => {
+  it("says who is still getting to know the person, in the browser's language, with a link to the stage", () => {
+    const en = renderToStaticMarkup(<InterviewGateNotice agentName="Nova" agentId={BOT} lang="en" />);
+    expect(en).toContain('data-testid="interview-gate-notice"');
+    expect(en).toContain('role="status"');
+    expect(en).toMatch(/<span data-testid="interview-gate-agent">Nova<\/span> is still getting to know you/);
+    expect(en).toContain("Finish the interview to use its other chats.");
+    expect(en).toMatch(new RegExp(`<a[^>]*href="/agent/${BOT}/welcome"[^>]*>Continue the interview</a>`));
+    // 44 px below 1024 (UI-SPEC touch targets).
+    expect(en).toContain("max-lg:h-11");
+
+    const es = renderToStaticMarkup(<InterviewGateNotice agentName="Nova" agentId={BOT} lang="es" />);
+    expect(es).toMatch(/Nova<\/span> todavía te está conociendo/);
+    expect(es).toContain("Termina la entrevista y tendrás el resto de sus chats.");
+    expect(es).toContain(">Seguir la entrevista<");
+  });
+
+  it("renders the name as plain text and calls onContinue when given", () => {
+    const html = renderToStaticMarkup(
+      <InterviewGateNotice
+        agentName={'<img src=x onerror="1">'}
+        agentId={BOT}
+        lang="en"
+        onContinue={() => {}}
+      />,
+    );
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;img");
+    expect(html).toMatch(
+      /<button[^>]*data-testid="interview-gate-continue"[^>]*>Continue the interview<\/button>/,
+    );
+    expect(html).not.toContain("/welcome");
+  });
+});
+
+describe("QuickChat while the chosen agent's interview runs (D-17)", () => {
+  const AGENTS: PersonalAgentsResponse = {
+    bots: [
+      { id: BOT, name: "Nova", avatarUrl: null, color: "violet", status: "ready", dmId: DM, unreadChats: 0 },
+    ],
+    max: 3,
+    canCreate: true,
+  };
+  const ME = {
+    user: { id: "01a11635-d6e7-7c87-9f17-0000000000a1", name: "Sam", email: "sam@example.test" },
+    organization: { id: "01a11635-d6e7-7c87-9f17-0000000000a2", name: "Acme" },
+    sessionId: "s1",
+  } as unknown as MeResponse;
+
+  function renderQuick(onboarding: OnboardingState | "pending") {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(queryKeys.me, ME);
+    qc.setQueryData(agentKeys.personal, AGENTS);
+    if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <QuickChat />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows the notice instead of its composer", () => {
+    const html = renderQuick({ status: "running", conversationId: DM, offered: false });
+    expect(html).toContain('data-testid="interview-gate-notice"');
+    expect(html).toContain('data-testid="quick-agent-picker"');
+    expect(html).not.toContain('data-testid="composer"');
+  });
+
+  it("keeps today's view for a done, skipped or row-less agent", () => {
+    for (const state of [
+      { status: "done", conversationId: DM, offered: false },
+      { status: "skipped", conversationId: DM, offered: false },
+      { status: null, conversationId: null, offered: true },
+    ] satisfies OnboardingState[]) {
+      const html = renderQuick(state);
+      expect(html).not.toContain("interview-gate-notice");
+      expect(html).toContain('data-testid="composer"');
+    }
+  });
+
+  it("shows its loading state while the read is pending", () => {
+    const html = renderQuick("pending");
+    expect(html).not.toContain("interview-gate-notice");
+    expect(html).toContain("Loading…");
   });
 });

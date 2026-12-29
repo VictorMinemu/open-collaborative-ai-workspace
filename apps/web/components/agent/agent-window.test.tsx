@@ -1,10 +1,11 @@
-import type { AgentChatSummary, PersonalAgentsResponse } from "@ocw/contracts";
+import type { AgentChatSummary, OnboardingState, PersonalAgentsResponse } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Typer } from "@/components/chat/typing";
 import { agentKeys } from "@/lib/agent-queries";
+import { onboardingKeys } from "@/lib/onboarding-queries";
 import { AgentWindow, agentWindowTitle } from "./agent-window";
 
 /**
@@ -64,16 +65,22 @@ function chatRow(over: Partial<AgentChatSummary> = {}): AgentChatSummary {
   };
 }
 
+/** Phase 35 (D-17): the window reads the agent's interview; by default the agent has none (no row, no gate). */
+const NO_INTERVIEW: OnboardingState = { status: null, conversationId: null, offered: false };
+
 function render({
   chat = chatRow(),
   agents = AGENTS,
+  onboarding = NO_INTERVIEW,
 }: {
   chat?: AgentChatSummary;
   agents?: PersonalAgentsResponse;
+  onboarding?: OnboardingState | "pending";
 } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(agentKeys.personal, agents);
   qc.setQueryData(agentKeys.chat(CHAT), chat);
+  if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <AgentWindow conversationId={CHAT} />
@@ -161,5 +168,33 @@ describe("the window's activity (07.23-32, § 7.7)", () => {
 
   it("idle: just the agent's name", () => {
     expect(render()).not.toContain("agent-activity");
+  });
+});
+
+describe("AgentWindow while the agent's interview runs (35-19, D-17)", () => {
+  const DM = "01a11635-d6e7-7c87-9f17-0000000000c9";
+
+  it("shows the gate notice instead of another chat, with the window's own action", () => {
+    const html = render({ onboarding: { status: "running", conversationId: DM, offered: false } });
+    expect(html).toContain('data-testid="interview-gate-notice"');
+    expect(html).toContain("is still getting to know you");
+    expect(html).toMatch(/<button[^>]*data-testid="interview-gate-continue"[^>]*>Continue the interview</);
+    expect(html).not.toContain("window-body");
+  });
+
+  it("opens the interview conversation itself normally", () => {
+    const html = render({ onboarding: { status: "running", conversationId: CHAT, offered: false } });
+    expect(html).toContain('data-testid="window-body"');
+    expect(html).not.toContain("interview-gate-notice");
+  });
+
+  it("waits on a pending read with the window's spinner, and opens for an ended interview", () => {
+    const pending = render({ onboarding: "pending" });
+    expect(pending).toContain("aria-busy");
+    expect(pending).not.toContain("window-body");
+    for (const status of ["done", "skipped"] as const)
+      expect(render({ onboarding: { status, conversationId: DM, offered: false } })).toContain(
+        'data-testid="window-body"',
+      );
   });
 });
