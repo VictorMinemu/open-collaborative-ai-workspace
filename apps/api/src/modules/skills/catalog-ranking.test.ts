@@ -51,10 +51,10 @@ describe("one word of the person counts once per field", () => {
     expect(at("projects-pmo")).toBeLessThan(at("operations-procurement"));
   });
 
-  it("a mixed profile query keeps the project skill among the results beside the marketing ones", () => {
-    expect(names("project management, order tracking, email, Instagram marketing")).toContain(
-      "project-charter",
-    );
+  it("a mixed profile query keeps a project skill among the results beside the marketing ones", () => {
+    const shown = rank("project management, order tracking, email, Instagram marketing").skills;
+    expect(shown.some((s) => s.packs.some((p) => p.id === "projects-pmo"))).toBe(true);
+    expect(shown.some((s) => s.packs.some((p) => p.id === "marketing"))).toBe(true);
   });
 
   it.each([
@@ -148,11 +148,13 @@ describe("the onboarding profile's own vocabulary", () => {
     expect(r.packs.map((p) => p.pack.id)).not.toContain("finance-accounting");
   });
 
+  // ADR-0167 added social-account (using the person's own Instagram, Facebook… account), which names those networks
+  // in its description: either of the two Content & social skills may come first, and both lead the list.
   it.each(["Instagram", "redes sociales", "social media", "posts de Instagram"])(
-    '"%s" ranks Content & social first and social-posts first',
+    '"%s" ranks Content & social first and its social skills first',
     (query) => {
       expect(packIds(query)[0]).toBe("content-social");
-      expect(names(query)[0]).toBe("social-posts");
+      expect(names(query).slice(0, 2).sort()).toEqual(["social-account", "social-posts"]);
     },
   );
 

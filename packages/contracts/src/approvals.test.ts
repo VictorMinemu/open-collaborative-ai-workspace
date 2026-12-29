@@ -434,6 +434,7 @@ describe("the whatsapp.send view (Phase 34, D-03, UI-SPEC § 6)", () => {
     edited: false,
     state: "pending" as const,
     reason: null,
+    recipientWarnings: [],
   };
 
   it("rides on the fields view of the review and on the owner's card, with the draft it edits", () => {
