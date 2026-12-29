@@ -24,7 +24,7 @@ export { type Auth, createAuth } from "./auth";
 export { createInvitationService, type InvitationService } from "./invitations";
 export { auditVia, type IdentityResult, IdentityService } from "./service";
 /** 07.24 (D-32): the one read path for the person's zone (reminders, scheduled tasks, the digest, agent turns). */
-export { personTimeZone } from "./time-zone";
+export { personTimeZone, setPersonTimeZone } from "./time-zone";
 
 /**
  * Mounts /api/v1/{setup,me,me/time-zone,me/sessions,me/password,me/profile,password-reset,invitations} and the

@@ -1,9 +1,9 @@
 import type { HrAccess, Permission } from "@ocw/contracts";
-import { agents, hrPayRoutes, hrPeople, hrSettings, orgMembers, type Tx } from "@ocw/db";
+import { agents, hrPayRoutes, hrPeople, hrSettings, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { authOf } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { forbidden, HttpError } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
 
 /**
@@ -27,6 +27,40 @@ export const sameId = (a: string | null | undefined, b: string | null | undefine
 /** The 403 every manager-only HR action answers (D-25). */
 export function managerOnly(): HttpError {
   return new HttpError(403, "manager_only", "Only HR managers can do this");
+}
+
+/**
+ * Who a manager's action runs as where it also needs another grain (`channel.create`): the signed-in request, or
+ * (ADR-0161) the person whose approval applies a change their own agent proposed. Both ask the same resolver.
+ */
+export interface HrCaller {
+  readonly userId: string;
+  readonly sessionId: string | null;
+  can(tx: Tx, permission: Permission): Promise<boolean>;
+  assertCan(tx: Tx, permission: Permission): Promise<void>;
+}
+
+export function requestCaller(perms: PermissionService, req: FastifyRequest): HrCaller {
+  const { userId, sessionId } = authOf(req);
+  return {
+    userId,
+    sessionId,
+    can: (tx, permission) => perms.can(req, tx, permission, orgResource()),
+    assertCan: (tx, permission) => perms.assertCan(req, tx, permission, orgResource()),
+  };
+}
+
+export function personCaller(tx: Tx, perms: PermissionService, userId: string): HrCaller {
+  const can = async (tx: Tx, permission: Permission) =>
+    (await perms.decide(tx, { kind: "user", userId }, permission, orgResource())).allowed;
+  return {
+    userId,
+    sessionId: tenantOf(tx).sessionId ?? null,
+    can,
+    async assertCan(tx, permission) {
+      if (!(await can(tx, permission))) throw forbidden("You cannot create channels", "not_allowed");
+    },
+  };
 }
 
 /** One resolver decision of an HR grain for `userId` on the organization (never a role read). */

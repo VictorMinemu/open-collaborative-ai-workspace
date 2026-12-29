@@ -35,10 +35,10 @@ import {
 import type { Tx } from "@ocw/db";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
-import { type App, authOf, type Core, tenant } from "../../core";
+import { type App, type Core, tenant } from "../../core";
 import { notFound } from "../../lib/errors";
 import { orgResource, type PermissionService } from "../organization";
-import { decideHr, hrAccess, requireHrManager, userOf, withHrLens } from "./access";
+import { decideHr, hrAccess, requestCaller, requireHrManager, userOf, withHrLens } from "./access";
 import { addAdjustment } from "./adjustments";
 import { createGroup, listGroups, patchGroup } from "./groups";
 import { personHistory, personLog } from "./history";
@@ -128,14 +128,7 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
   app.post(
     "/hr/setup",
     { ...user, schema: { tags, body: HrSetupRequest, response: { 200: HrSettings } } },
-    async (req) =>
-      asManager(req, (tx) => {
-        const auth = authOf(req);
-        return setupHr(core, tx, { userId: auth.userId, sessionId: auth.sessionId }, req.body, {
-          perms,
-          req,
-        });
-      }),
+    async (req) => asManager(req, (tx) => setupHr(core, tx, requestCaller(perms, req), req.body)),
   );
 
   // Settings (D-24, D-28): managers read and change them.
@@ -157,7 +150,8 @@ export function registerHrRoutes(app: App, core: Core, perms: PermissionService)
       config: { ...user.config, rateLimit: { max: 10, timeWindow: "1 minute" } },
       schema: { tags, body: HrWorkersChannelCreate, response: { 200: HrWorkersChannelCreated } },
     },
-    async (req) => asManager(req, (tx) => createWorkersChannel(core, perms, tx, req, req.body.name)),
+    async (req) =>
+      asManager(req, (tx) => createWorkersChannel(core, tx, requestCaller(perms, req), req.body.name)),
   );
 
   // Pay routes (D-05, D-24): configuration every member with hr.read reads; managers create.

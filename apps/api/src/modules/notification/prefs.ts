@@ -7,6 +7,7 @@ import {
   type NotificationPrefs,
   NotificationPrefs as NotificationPrefsSchema,
   type NotificationPrefsUpdatedEvent,
+  type UpdateNotificationPrefsRequest as PrefsPatch,
   UpdateConversationNotificationSettingsRequest,
   UpdateNotificationPrefsRequest,
 } from "@ocw/contracts";
@@ -44,12 +45,37 @@ export async function loadPrefs(tx: Tx, userId: string): Promise<NotificationPre
   };
 }
 
+/** Changes only the given preferences of `me` and tells their open tabs and devices. */
+export async function savePrefs(
+  tx: Tx,
+  core: Pick<Core, "realtime">,
+  me: string,
+  patch: PrefsPatch,
+): Promise<NotificationPrefs> {
+  const before = await loadPrefs(tx, me);
+  const next: NotificationPrefs = {
+    dndUntil: patch.dndUntil !== undefined ? patch.dndUntil : before.dndUntil,
+    desktopEnabled: patch.desktopEnabled ?? before.desktopEnabled,
+    webEnabled: patch.webEnabled ?? before.webEnabled,
+    defaultLevel: patch.defaultLevel ?? before.defaultLevel,
+  };
+  await tx
+    .insert(notificationPrefs)
+    .values({ organizationId: tenantOf(tx).organizationId, userId: me, ...next })
+    .onConflictDoUpdate({
+      target: [notificationPrefs.organizationId, notificationPrefs.userId],
+      set: { ...next, updatedAt: sql`now()` },
+    });
+  await announce(tx, core, me, { prefs: next });
+  return next;
+}
+
+const announce = (tx: Tx, core: Pick<Core, "realtime">, me: string, ev: NotificationPrefsUpdatedEvent) =>
+  core.realtime.appendEvent(tx, `user:${me}`, EventTypes.notificationPrefsUpdated, ev);
+
 export function registerPrefsRoutes(app: App, ctx: { core: Core; access: ConversationAccess }): void {
   const { core, access } = ctx;
   const tags = ["notifications"];
-
-  const announce = (tx: Tx, me: string, ev: NotificationPrefsUpdatedEvent) =>
-    core.realtime.appendEvent(tx, `user:${me}`, EventTypes.notificationPrefsUpdated, ev);
 
   app.get(
     "/notification-prefs",
@@ -75,29 +101,8 @@ export function registerPrefsRoutes(app: App, ctx: { core: Core; access: Convers
     },
     async (req) =>
       core.db.withTenant(tenant(req), async (tx) => {
-        const me = authOf(req).userId;
         markDecided(req);
-        const next: NotificationPrefs = { ...(await loadPrefs(tx, me)) };
-        const b = req.body;
-        if (b.dndUntil !== undefined) next.dndUntil = b.dndUntil;
-        if (b.desktopEnabled !== undefined) next.desktopEnabled = b.desktopEnabled;
-        if (b.webEnabled !== undefined) next.webEnabled = b.webEnabled;
-        if (b.defaultLevel !== undefined) next.defaultLevel = b.defaultLevel;
-        const values = {
-          dndUntil: next.dndUntil,
-          desktopEnabled: next.desktopEnabled,
-          webEnabled: next.webEnabled,
-          defaultLevel: next.defaultLevel,
-        };
-        await tx
-          .insert(notificationPrefs)
-          .values({ organizationId: tenantOf(tx).organizationId, userId: me, ...values })
-          .onConflictDoUpdate({
-            target: [notificationPrefs.organizationId, notificationPrefs.userId],
-            set: { ...values, updatedAt: sql`now()` },
-          });
-        await announce(tx, me, { prefs: next });
-        return next;
+        return savePrefs(tx, core, authOf(req).userId, req.body);
       }),
   );
 
@@ -135,7 +140,7 @@ export function registerPrefsRoutes(app: App, ctx: { core: Core; access: Convers
           .returning({ level: conversationMembers.notifyLevel, muted: conversationMembers.muted });
         if (!row) throw conflict("Join the conversation to change its notifications", "not_a_member");
         const settings: ConversationNotificationSettings = { level: row.level, muted: row.muted };
-        await announce(tx, me, { conversationId: conv.id, settings });
+        await announce(tx, core, me, { conversationId: conv.id, settings });
         return settings;
       }),
   );

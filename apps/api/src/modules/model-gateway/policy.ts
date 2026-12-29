@@ -5,6 +5,7 @@ import {
   type UpdateAiChatPolicyRequest,
 } from "@ocw/contracts";
 import { aiChatPolicies, type Tx, tenantOf } from "@ocw/db";
+import type { Core } from "../../core";
 import { orgResource, type PermissionService } from "../organization";
 
 /** The organization's AI chat policy (one row per org; absent = `DEFAULT_AI_CHAT_POLICY`). */
@@ -51,6 +52,25 @@ export async function saveAiChatPolicy(
     .values({ organizationId: tenantOf(tx).organizationId, ...values })
     .onConflictDoUpdate({ target: aiChatPolicies.organizationId, set: values });
   return { policy: await loadAiChatPolicy(tx), changed };
+}
+
+/** `saveAiChatPolicy` as a person, audited with the changed keys only (the values are in the policy row). */
+export async function changeAiChatPolicy(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  patch: UpdateAiChatPolicyRequest,
+  actor: { userId: string; sessionId: string | null },
+): Promise<AiChatPolicy> {
+  const { policy, changed } = await saveAiChatPolicy(tx, patch, actor.userId);
+  if (changed.length > 0)
+    await core.audit.record(tx, {
+      action: "ai_chat.policy_updated",
+      resourceType: "ai_chat_policy",
+      resourceId: tenantOf(tx).organizationId,
+      sessionId: actor.sessionId,
+      metadata: { changed },
+    });
+  return policy;
 }
 
 /**
