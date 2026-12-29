@@ -580,6 +580,39 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(renewed);
   });
 
+  test("a page of one site where the person signs in to another by hand: it becomes that site's, and no third one's", async () => {
+    const c = await open(`https://${APP}/buttons`, { memberId: randomUUID(), ...SITE });
+    const there = await agent.ok("contextNavigate", {
+      contextId: c,
+      url: `https://${PROVIDER}/login`,
+      allowCrossSite: true,
+      crossSiteHost: PROVIDER,
+    });
+    assert.equal(there.blockedNavigation ?? null, null);
+    const other = { memberId: randomUUID(), siteLock: "other-provider.test", siteLockSubdomains: true };
+    await agent.ok("contextHold", { contextId: c, hold: true, reason: "signin" });
+    // Being there is not signing in there: nobody typed yet.
+    assert.equal(
+      (await agent.call("contextLock", { contextId: c, ...other, linkedHosts: [] })).error?.code,
+      "invalid_request",
+    );
+    await agent.ok("contextTakeover", { contextId: c, active: true });
+    // Nor is moving the pointer over it.
+    const moved = { type: "mouse", event: "move", x: 40, y: 40, button: "none" };
+    await agent.ok("contextInput", { contextId: c, events: [moved] });
+    assert.equal(
+      (await agent.call("contextLock", { contextId: c, ...other, linkedHosts: [] })).error?.code,
+      "invalid_request",
+    );
+    await agent.ok("contextInput", { contextId: c, events: [{ type: "text", text: "ana" }] });
+    await agent.ok("contextTakeover", { contextId: c, active: false });
+    // Wherever they typed: only the site they had approved.
+    const third = { contextId: c, ...other, siteLock: EVIL, linkedHosts: [] };
+    assert.equal((await agent.call("contextLock", third)).error?.code, "invalid_request");
+    await agent.ok("contextLock", { contextId: c, ...other, linkedHosts: [] });
+    await close(c);
+  });
+
   test("a provider whose cookies are good under one path only is still the provider", async () => {
     const c = await open(`https://${APP}/sso`);
     await fill(c, { username: "deep", password: PASSWORD }, `https://${PROVIDER}`);
