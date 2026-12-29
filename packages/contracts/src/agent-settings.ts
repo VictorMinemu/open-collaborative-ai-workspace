@@ -280,7 +280,8 @@ export const AgentChannelSettingsResponse = z.union([
   z.strictObject({
     ok: z.literal(true),
     action: z.literal("change"),
-    status: z.literal("proposed"),
+    /** `applied`: the person's own words allowed it (ADR-0150), and its receipt is in the chat. */
+    status: z.enum(["proposed", "applied"]),
     approvalId: Id,
   }),
   z.strictObject({

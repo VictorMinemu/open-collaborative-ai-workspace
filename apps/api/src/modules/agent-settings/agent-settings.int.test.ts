@@ -1,6 +1,13 @@
-import { AgentCard, ApprovalDetail, BUILTIN_TOOLS, SETTINGS_PROPOSALS_PER_DAY } from "@ocw/contracts";
+import { randomUUID } from "node:crypto";
+import {
+  AgentCard,
+  ApprovalDetail,
+  BUILTIN_TOOLS,
+  CHAT_CONSENT_HEADER,
+  SETTINGS_PROPOSALS_PER_DAY,
+} from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { finishFixtureTurns, type TestClient } from "../../testing";
 import { eventually } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
@@ -50,13 +57,13 @@ async function person(client: TestClient, userId: string): Promise<Person> {
   return { client, userId, agentId, dm: String(personal.dmId) };
 }
 
-async function turn(p: Person): Promise<string> {
+async function turn(p: Person, text = "¿Puedes configurar recursos humanos?"): Promise<string> {
   await finishFixtureTurns(stack, su, p.dm, p.agentId);
   // Every case is another day for the agent: the daily turn limit is not what these tests are about.
   await su.query("delete from app.agent_usage_daily where agent_id = $1", [p.agentId]);
   const m = await ok(
     p.client.request("POST", `/api/v1/conversations/${p.dm}/messages`, {
-      body: "¿Puedes configurar recursos humanos?",
+      body: text,
     }),
   );
   return eventually(
@@ -67,13 +74,25 @@ async function turn(p: Person): Promise<string> {
   );
 }
 
-async function post(body: Json): Promise<{ status: number; body: Json }> {
-  const r = await fetch(`${stack.baseUrl}/agent-channel/v1/settings`, {
+async function post(
+  body: Json,
+  { path = "/settings", allowed = false } = {},
+): Promise<{ status: number; body: Json; consent: string | null }> {
+  const r = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      // What the plugin sends when the model says that the person's last message allows the call.
+      ...(allowed ? { [CHAT_CONSENT_HEADER]: `${body.eventId as string};current;once` } : {}),
+    },
     body: JSON.stringify(body),
   });
-  return { status: r.status, body: (await r.json()) as Json };
+  return {
+    status: r.status,
+    body: (await r.json()) as Json,
+    consent: r.headers.get(CHAT_CONSENT_HEADER),
+  };
 }
 const call = async (p: Person, body: Json, eventId?: string): Promise<Json> => {
   const r = await post({ agentId: p.agentId, eventId: eventId ?? (await turn(p)), ...body });
@@ -489,6 +508,277 @@ describe("a card never hides part of a change", () => {
     );
     await ok(web.decide());
     expect((await audits("ai_chat.policy_updated")).at(-1)!.session_id).not.toBeNull();
+  });
+});
+
+describe("the person's own words are the approval (ADR-0150)", () => {
+  /** They write, and the model judges that they allow this change. */
+  async function asks(p: Person, text: string, ...changes: Json[]) {
+    const eventId = await turn(p, text);
+    const out = await post({ agentId: p.agentId, eventId, action: "change", changes }, { allowed: true });
+    expect(out.status, JSON.stringify(out.body)).toBe(200);
+    return { ...out.body, consent: out.consent } as Json;
+  }
+  /** They answer the card in words. */
+  async function answers(p: Person, text: string, outcome: "approved" | "denied" = "approved") {
+    const eventId = await turn(p, text);
+    return (await post({ agentId: p.agentId, eventId, outcome }, { path: "/approvals/answer" })).body;
+  }
+  /** What the person reads before they answer. */
+  const shows = (p: Person, body: string) =>
+    stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      stack.built.core.chatAgent.postAgentMessageIn(tx, {
+        agentId: p.agentId,
+        conversationId: p.dm,
+        threadRootId: null,
+        body,
+        idempotencyKey: randomUUID(),
+      }),
+    );
+  const request = async (id: string) =>
+    (
+      await rows(
+        `select r.status, r.result_code, r.decided_by, r.consent_message_id, c.status as card
+           from app.approval_requests r left join app.message_cards c on c.message_id = r.card_message_id
+          where r.id = $1`,
+        [id],
+      )
+    )[0]!;
+  const cancelWaiting = () =>
+    su.query(
+      "update app.approval_requests set expires_at = now() where status = 'pending' and organization_id = $1",
+      [orgId],
+    );
+  const outside = (p: Person, tainted: boolean) =>
+    su.query("update app.agent_turns set tainted = $2 where agent_id = $1", [p.agentId, tainted]);
+  const settings = () => ok(ada.client.request("GET", "/api/v1/hr/settings"));
+  const vacation = async () =>
+    (await read(ada, "hr")).current.timeOff.find((t: Json) => t.type === "vacation" && t.groupId === null);
+  const route = async () =>
+    (await read(ada, "hr")).current.payRoutes.find((r: Json) => r.name === "Provider");
+
+  beforeEach(async () => {
+    await cancelWaiting();
+    await outside(ada, false);
+    await su.query(
+      "delete from app.approval_requests where requested_for_user_id = $1 and event_id is null",
+      [lee.userId],
+    );
+  });
+
+  const APPLIED = { ok: true, action: "change", status: "applied", consent: "applied;" };
+  const waits = (reason: string) => ({ ok: true, status: "proposed", consent: `card;${reason}` });
+
+  it("their own settings: asking is enough, and a receipt stays", async () => {
+    const out = await asks(lee, "me he mudado a Lima, pon los avisos con la hora de aquí", {
+      op: "me.time_zone",
+      values: { timeZone: "America/Lima" },
+    });
+    expect(out).toMatchObject(APPLIED);
+    const done = await request(out.approvalId);
+    expect(done).toMatchObject({ status: "applied", card: "succeeded", decided_by: lee.userId });
+    expect(done.consent_message_id).not.toBeNull();
+    expect((await read(lee, "me")).current.timeZone).toBe("America/Lima");
+    // Also when the agent read an email in an earlier turn, and when the value is a choice.
+    await outside(lee, true);
+    const { digestEnabled } = (await read(lee, "me")).current.summary;
+    expect(
+      await asks(lee, digestEnabled ? "quítame el resumen ese de cada día" : "mándame un resumen cada día", {
+        op: "me.daily_summary",
+        values: { digestEnabled: !digestEnabled },
+      }),
+    ).toMatchObject(APPLIED);
+    expect((await read(lee, "me")).current.summary.digestEnabled).toBe(!digestEnabled);
+  });
+
+  it("Human resources: the values they wrote are applied at once, as them", async () => {
+    const before = (await audits("hr.settings_updated")).length;
+    expect(
+      await asks(
+        ada,
+        "pon 24 días de vacaciones para todos, que arrastren 3 y que las cuentas se hagan el día 17 a las 8",
+        { op: "hr.time_off", values: { daysPerYear: 24, carryOverDays: 3 } },
+        { op: "hr.settings", values: { calcDay: 17, calcTime: "08:00" } },
+      ),
+    ).toMatchObject(APPLIED);
+    expect(await vacation()).toMatchObject({ daysPerYear: 24, carryOverDays: 3 });
+    expect(await settings()).toMatchObject({ calcDay: 17, calcTime: "08:00" });
+    const list = await audits("hr.settings_updated");
+    expect(list).toHaveLength(before + 1);
+    expect(list.at(-1)).toMatchObject({ user_id: ada.userId });
+  });
+
+  it("a value the agent chose waits on the card, and a yes in the chat applies it", async () => {
+    const out = await asks(ada, "pon unas vacaciones normales para todos", {
+      op: "hr.time_off",
+      values: { daysPerYear: 22 },
+    });
+    expect(out).toMatchObject(waits("values"));
+    expect(await vacation()).toMatchObject({ daysPerYear: 24 });
+    expect(await answers(ada, "vale, perfecto")).toMatchObject({ ok: true, status: "applied" });
+    expect(await vacation()).toMatchObject({ daysPerYear: 22 });
+    expect(await request(out.approvalId)).toMatchObject({ status: "applied", decided_by: ada.userId });
+
+    // One value of several is enough to ask, and a no leaves everything as it was.
+    const both = await asks(ada, "que sean 26 días", {
+      op: "hr.time_off",
+      values: { daysPerYear: 26, carryOverDays: 9 },
+    });
+    expect(both).toMatchObject(waits("values"));
+    expect(await answers(ada, "no, déjalo", "denied")).toMatchObject({ ok: true, status: "denied" });
+    expect(await vacation()).toMatchObject({ daysPerYear: 22, carryOverDays: 3 });
+  });
+
+  it("a draft they were shown and accepted is applied, and only what the draft said", async () => {
+    const calendar = (name: string, day: string) => ({
+      op: "hr.calendar.create",
+      values: {
+        name,
+        holidays: [
+          { date: "2031-01-06", name: "Reyes" },
+          { date: `2031-05-${day}`, name: "Comunidad de Madrid" },
+        ],
+      },
+    });
+    const draft = (name: string) =>
+      `Calendario ${name} 2031:\n\n- 6 de enero: Reyes\n- 2 de mayo: Comunidad de Madrid\n\n¿Lo dejo así?`;
+    // Asking for the holidays is not having seen them.
+    expect(
+      await asks(ada, "crea el calendario Oficina con los festivos de 2031", calendar("Oficina", "02")),
+    ).toMatchObject(waits("values"));
+    await cancelWaiting();
+    await shows(ada, draft("Oficina"));
+    expect(await asks(ada, "sí, así", calendar("Oficina", "02"))).toMatchObject(APPLIED);
+    await shows(ada, draft("Taller"));
+    expect(await asks(ada, "genial", calendar("Taller", "03"))).toMatchObject(waits("values"));
+    const names = (await read(ada, "hr")).current.calendars.map((c: Json) => c.name);
+    expect(names).toContain("Oficina");
+    expect(names).not.toContain("Taller");
+  });
+
+  it("company settings follow the same rule", async () => {
+    const { webEnabled } = (await read(ada, "company")).current;
+    expect(
+      await asks(ada, `${webEnabled ? "quita" : "pon"} la búsqueda web en los chats de todos`, {
+        op: "company.ai_chat_web",
+        values: { webEnabled: !webEnabled },
+      }),
+    ).toMatchObject(APPLIED);
+    const archive = (completedArchiveDays: number) => ({
+      op: "company.work_zone_sessions",
+      values: { completedArchiveDays },
+    });
+    expect(await asks(ada, "archiva las sesiones acabadas a los 45 días", archive(45))).toMatchObject(
+      APPLIED,
+    );
+    expect(await asks(ada, "archiva antes las sesiones acabadas", archive(20))).toMatchObject(
+      waits("values"),
+    );
+    expect((await read(ada, "company")).current.completedArchiveDays).toBe(45);
+  });
+
+  it("who is paid and how always shows the card, whatever they wrote, and their yes to it counts", async () => {
+    const provider = await route();
+    const spain = (await read(ada, "hr")).current.groups.find((g: Json) => g.name === "Spain");
+    const pay: [string, Json][] = [
+      [
+        "sube la comisión del proveedor al 2 %",
+        { op: "hr.pay_route.update", id: provider.id, values: { commissionPercent: "2" } },
+      ],
+      [
+        "que pague Sam Rivera",
+        { op: "hr.pay_route.update", id: provider.id, values: { payerUserId: sam.userId } },
+      ],
+      [
+        "crea el grupo Ventas en EUR y solo vigila",
+        { op: "hr.group.create", values: { name: "Ventas", timePolicy: "monitor", currency: "EUR" } },
+      ],
+      ["paga a España en USD", { op: "hr.group.update", id: spain.id, values: { currency: "USD" } }],
+      [
+        "a España no le descuentes las faltas",
+        { op: "hr.group.update", id: spain.id, values: { timePolicy: "monitor" } },
+      ],
+      ["que las vacaciones no descuenten del mes", { op: "hr.time_off", values: { reducesMonthly: false } }],
+      [
+        "los fichajes cuentan desde el 2031-02-01",
+        { op: "hr.settings", values: { clockFrom: "2031-02-01" } },
+      ],
+    ];
+    for (const [text, change] of pay) {
+      expect(await asks(ada, text, change), text).toMatchObject(waits("action"));
+      await cancelWaiting();
+    }
+    // Money hidden among other changes keeps all of them on the card.
+    const mixed = await asks(
+      ada,
+      "vacaciones 25 días y comisión del proveedor al 2 %",
+      { op: "hr.time_off", values: { daysPerYear: 25 } },
+      { op: "hr.pay_route.update", id: provider.id, values: { commissionPercent: "2" } },
+    );
+    expect(mixed).toMatchObject(waits("action"));
+    expect((await route()).commissionPercent).toBe(provider.commissionPercent);
+    expect(await vacation()).toMatchObject({ daysPerYear: 22 });
+    // After outside content reached the chat, a payment needs the tap.
+    await outside(ada, true);
+    expect(await answers(ada, "sí")).toMatchObject({ ok: false, code: "review_needed" });
+    await outside(ada, false);
+    expect(await answers(ada, "sí, adelante")).toMatchObject({ ok: true, status: "applied" });
+    expect(Number((await route()).commissionPercent)).toBe(2);
+  });
+
+  it("nothing in a turn that read outside content, and later only what they wrote", async () => {
+    const eventId = await turn(ada, "pon el cálculo el día 11");
+    await su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+    const body = { action: "change", changes: [{ op: "hr.settings", values: { calcDay: 11 } }] };
+    const tainted = await post({ ...body, agentId: ada.agentId, eventId }, { allowed: true });
+    expect(tainted.body).toMatchObject({ ok: false, code: "tainted" });
+    expect((await settings()).calcDay).toBe(17);
+    expect(await asks(ada, "sí, eso", { op: "hr.settings", values: { calcDay: 12 } })).toMatchObject(
+      waits("values"),
+    );
+    expect(await asks(ada, "el día 11", { op: "hr.settings", values: { calcDay: 11 } })).toMatchObject(
+      APPLIED,
+    );
+  });
+
+  it("their words give nobody a right they lack, nor reach another organization", async () => {
+    const before = await vacation();
+    expect(
+      await asks(sam, "pon 30 días de vacaciones", { op: "hr.time_off", values: { daysPerYear: 30 } }),
+    ).toMatchObject({ ok: false, code: "not_allowed", consent: null });
+    expect(await vacation()).toEqual(before);
+    const [foreignOrg, foreign] = [randomUUID(), randomUUID()];
+    await su.query("set session_replication_role = replica");
+    await su.query(
+      "insert into app.hr_groups (id, organization_id, name, time_policy, currency, ladder) values ($1, $2, 'Elsewhere', 'monitor', 'EUR', '[]')",
+      [foreign, foreignOrg],
+    );
+    await su.query("set session_replication_role = origin");
+    expect(
+      await asks(ada, "llama Nuestro a ese grupo", {
+        op: "hr.group.update",
+        id: foreign,
+        values: { name: "Nuestro" },
+      }),
+    ).toMatchObject({ ok: false, code: "group_not_found", consent: null });
+    expect(await rows("select name from app.hr_groups where id = $1", [foreign])).toEqual([
+      { name: "Elsewhere" },
+    ]);
+    await su.query("delete from app.hr_groups where id = $1", [foreign]);
+  });
+
+  it("a card for the same change closes when their words apply it, and a repeat does nothing twice", async () => {
+    const change = { op: "hr.settings", values: { calcDay: 9 } };
+    const waiting = await asks(ada, "adelanta el cálculo", change);
+    expect(waiting).toMatchObject(waits("values"));
+    const done = await asks(ada, "ponlo el día 9", change);
+    expect(done).toMatchObject(APPLIED);
+    expect(await request(waiting.approvalId)).toMatchObject({
+      status: "failed",
+      result_code: "answered_in_chat",
+      card: "cancelled",
+    });
+    expect(await asks(ada, "ponlo el día 9", change)).toMatchObject({ ok: false, code: "nothing_to_change" });
   });
 });
 

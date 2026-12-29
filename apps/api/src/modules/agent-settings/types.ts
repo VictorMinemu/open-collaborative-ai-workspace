@@ -2,6 +2,7 @@ import type { SettingsArea, SettingsChange, SettingsReading } from "@ocw/contrac
 import { orgMembers, type Tx } from "@ocw/db";
 import { and, eq, exists, inArray, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import type { Said } from "../approval";
 import type { SettingsFact } from "./rows";
 
 /**
@@ -21,6 +22,17 @@ export interface SettingsAreaHandler {
   lock?(tx: Tx): Promise<void>;
   /** Applies the changes in order, as the person. Runs once to review (and is undone) and once when they approve. */
   apply(tx: Tx, userId: string, changes: readonly SettingsChange[]): Promise<void>;
+  /** Whether the difference decides who is paid or how. Such a change always shows its card. */
+  decidesPay?(
+    before: readonly SettingsFact[],
+    after: readonly SettingsFact[],
+    changes: readonly SettingsChange[],
+  ): boolean;
+  /**
+   * The values the person must have written or been shown for their words alone to apply the changes (ADR-0150).
+   * Absent: their own settings, where asking is enough.
+   */
+  said?(tx: Tx, userId: string, changes: readonly SettingsChange[]): Promise<Said>;
 }
 
 export type SettingsAreas = Readonly<Record<SettingsArea, SettingsAreaHandler>>;

@@ -2,9 +2,11 @@ import type { Permission, SettingsChange } from "@ocw/contracts";
 import { aiChatPolicies, type Tx, tenantOf, workZonePolicies } from "@ocw/db";
 import type { Core } from "../../core";
 import { badRequest, forbidden } from "../../lib/errors";
+import type { Said } from "../approval";
 import { changeAiChatPolicy, loadAiChatPolicy } from "../model-gateway";
 import { orgResource, type PermissionService } from "../organization";
 import { changeSessionDefaults, loadWorkZonePolicy } from "../work-session";
+import { saidNumber, saidText } from "./said";
 import { namesToAsk, type SettingsAreaHandler } from "./types";
 
 const GRAIN = {
@@ -70,6 +72,17 @@ export function companySettings(core: Core, perms: PermissionService): SettingsA
     async lock(tx) {
       await tx.select().from(aiChatPolicies).for("update");
       await tx.select().from(workZonePolicies).for("update");
+    },
+    async said(_tx, _userId, changes) {
+      return changes.flatMap(
+        (change): Said =>
+          change.op === "company.work_zone_sessions"
+            ? [
+                ...saidText(change.values.sessionNamingRule ?? null),
+                ...saidNumber(change.values.completedArchiveDays ?? null),
+              ]
+            : [],
+      );
     },
     async apply(tx, userId, changes) {
       for (const change of changes) await applyOne(tx, userId, change);

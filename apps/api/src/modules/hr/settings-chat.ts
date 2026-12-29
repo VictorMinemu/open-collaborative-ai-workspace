@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   HR_PRESET_A,
   HR_PROFILE_PRESET_A,
@@ -31,7 +32,15 @@ import {
   type SettingsAreaHandler,
   type SettingsFact,
   type SettingsPart,
+  saidDate,
+  saidMinutes,
+  saidMonth,
+  saidNumber,
+  saidText,
+  saidTime,
+  saidZone,
 } from "../agent-settings";
+import type { Said } from "../approval";
 import { createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import { absenceTypes, hrToday, listPolicies, putPolicy } from "./absence-policies";
@@ -83,7 +92,7 @@ const policyParts = (who: string, p: HrAbsencePolicy): SettingsPart[] =>
     ["earned", p.accrual === "monthly" ? "each month" : "all at once"],
     ["carry over", p.carryOverCapHalves === null ? "no limit" : `${p.carryOverCapHalves / 2} days`],
     ["year starts in", MONTHS[p.yearStartMonth - 1] ?? ""],
-    ["reduces the month", p.reducesMonthly ? "yes" : "no"],
+    [REDUCES, p.reducesMonthly ? "yes" : "no"],
   ].map(([name = "", value = ""]) => [`${who}, ${name}`, value, undefined, `${p.groupId ?? ""}:${name}`]);
 
 const groupFact = (
@@ -134,6 +143,43 @@ const routeFact = (r: HrPayRoute, names: Map<string, string>, label: string | un
     ["Archived", r.archivedAt ? "yes" : ""],
   ],
 });
+
+/**
+ * What decides who is paid or how: a pay route, a group's money, week and ladder, and the settings and leave that count
+ * for the month's amount. Mostly read from the difference, so nothing gets there by a side effect.
+ */
+const GROUP_PAY: ReadonlySet<string> = new Set(["Time", "Currency", "Pay route", "Week", "Day", "Ladder"]);
+const SETTINGS_PAY = ["fxDeviationPercent", "clockFrom", "minWorkedMinutes"] as const;
+const REDUCES = "reduces the month";
+function decidesPay(
+  before: readonly SettingsFact[],
+  after: readonly SettingsFact[],
+  changes: readonly SettingsChange[],
+): boolean {
+  if (
+    changes.some((c) => c.op === "hr.settings" && SETTINGS_PAY.some((field) => c.values[field] !== undefined))
+  )
+    return true;
+  const old = new Map(before.map((fact) => [fact.key, fact]));
+  const areaOf = (fact: SettingsFact) => fact.key.split(":")[0] ?? "";
+  const kept = new Set(after.map((fact) => fact.key));
+  if (before.some((fact) => !kept.has(fact.key) && ["route", "group"].includes(areaOf(fact)))) return true;
+  return after.some((fact) => {
+    const was = old.get(fact.key);
+    const area = areaOf(fact);
+    if (area === "route") return !isDeepStrictEqual(was, fact);
+    // A new group decides how the people put in it are paid.
+    if (area === "group" && !was) return true;
+    const values = new Map(was?.parts.map(([name, value, id, key = name]) => [key, id ?? value]));
+    return fact.parts.some(([name, value, id, key = name]) => {
+      const now = id ?? value;
+      // A group's first policy replaces the company's, and the company's first one the default.
+      if (area === "policy")
+        return key.endsWith(`:${REDUCES}`) && now !== (values.get(key) ?? values.get(`:${REDUCES}`) ?? "yes");
+      return area === "group" && GROUP_PAY.has(name) && now !== values.get(key);
+    });
+  });
+}
 
 export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAreaHandler {
   const channels = createConversationAccess(core);
@@ -358,6 +404,79 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
     }
   }
 
+  /**
+   * The values of a change the person must have written or seen. Which group, calendar or holiday list it is about is
+   * the model's reading of their request, and the receipt names it.
+   */
+  async function saidOf(tx: Tx, userId: string, change: SettingsChange): Promise<Said> {
+    // The only calendar there is needs no name.
+    const calendar = async (id: string | null | undefined): Promise<Said> => {
+      if (!id) return [];
+      const live = (await listCalendars(tx)).filter((c) => !c.archivedAt);
+      return live.length === 1 && live[0]?.id === id
+        ? []
+        : [live.filter((c) => c.id === id).map((c) => c.name)];
+    };
+    const channel = async (id: string | null | undefined): Promise<Said> =>
+      id ? [[await channelName(tx, userId, id)]] : [];
+    const holiday = (h: { date: string; name: string }): Said => [...saidDate(h.date), ...saidText(h.name)];
+    switch (change.op) {
+      case "hr.settings": {
+        const v = change.values;
+        const now = await readHrSettings(tx);
+        const breaks = now.breakTypes ?? [];
+        const fields = now.profileFields ?? [];
+        const same = (list: typeof fields, f: (typeof fields)[number]) =>
+          list.some((other) => isDeepStrictEqual(other, f));
+        return [
+          ...(v.timeZone ? saidZone(v.timeZone) : []),
+          ...[v.calcDay, v.chaseDay, v.weeklyDeviationPercent, v.raiseLeadDays].flatMap((n) =>
+            saidNumber(n ?? null),
+          ),
+          ...[v.calcTime, v.chaseTime, v.timeCheckTime].flatMap((t) => (t ? saidTime(t) : [])),
+          ...[v.longDayMinutes, v.longBreakMinutes].flatMap((m) => (m ? saidMinutes(m) : [])),
+          ...(await channel(v.managersConversationId)),
+          ...(await channel(v.workersConversationId)),
+          ...(await calendar(v.calendarId)),
+          // Whole lists: only what is added, changed or dropped.
+          ...(v.breakTypes ?? []).filter((b) => !breaks.includes(b)).flatMap(saidText),
+          ...(v.breakTypes ? breaks.filter((b) => !v.breakTypes?.includes(b)) : []).flatMap(saidText),
+          ...(v.profileFields ?? []).filter((f) => !same(fields, f)).flatMap((f) => saidText(f.label)),
+          ...(v.profileFields ? fields.filter((f) => !same(v.profileFields ?? [], f)) : []).flatMap((f) =>
+            saidText(f.label),
+          ),
+        ];
+      }
+      case "hr.group.update":
+        return [...saidText(change.values.name ?? null), ...(await calendar(change.values.calendarId))];
+      case "hr.calendar.create":
+        return [...saidText(change.values.name), ...(change.values.holidays ?? []).flatMap(holiday)];
+      case "hr.calendar.update": {
+        const { name, addHolidays: added = [], removeHolidayIds: removed = [] } = change.values;
+        const gone = (await holidaysOf(tx)).filter((h) => removed.includes(h.id));
+        return [
+          ...saidText(name ?? null),
+          ...added.flatMap(holiday),
+          // Its name or its day says which one.
+          ...gone.map((h) => [h.name, ...(saidDate(h.date)[0] ?? [])]),
+        ];
+      }
+      case "hr.time_off": {
+        const v = change.values;
+        return [
+          ...saidNumber(v.daysPerYear ?? null),
+          ...saidNumber(v.carryOverDays ?? null),
+          ...(v.yearStartMonth ? saidMonth(v.yearStartMonth) : []),
+        ];
+      }
+      case "hr.workers_channel":
+        return saidText(change.values.name);
+      // Setting up has no values, and the rest decides pay: its card is never skipped.
+      default:
+        return [];
+    }
+  }
+
   async function readAsManager(tx: Tx, userId: string, search?: string) {
     const named = (name: AnyPgColumn) =>
       search ? sql`strpos(app.unaccent(lower(${name})), app.unaccent(lower(${search}))) > 0` : undefined;
@@ -474,6 +593,13 @@ export function hrSettingsArea(core: Core, perms: PermissionService): SettingsAr
       };
     },
     facts: (tx, userId) => asManager(tx, userId, () => facts(tx, userId)),
+    decidesPay,
+    said: (tx, userId, changes) =>
+      asManager(tx, userId, async () => {
+        const all: Said[] = [];
+        for (const change of changes) all.push(await saidOf(tx, userId, change));
+        return all.flat();
+      }),
     async lock(tx) {
       for (const table of [hrSettings, hrGroups, hrPayRoutes, hrCalendars, hrAbsencePolicies])
         await tx.select({ id: table.id }).from(table).orderBy(asc(table.id)).for("update");

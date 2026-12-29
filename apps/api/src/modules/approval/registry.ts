@@ -10,6 +10,7 @@ import {
   type ReusableScope,
 } from "@ocw/contracts";
 import type { approvalRequests, Tx } from "@ocw/db";
+import type { Said } from "./consent-targets";
 import type { HashAtom } from "./hash";
 
 /** One `app.approval_requests` row, as every kind hook receives it. */
@@ -63,6 +64,12 @@ export interface ApprovalKind {
    * waiting card. Default: always before outside content reached the chat, and only when `link` says `exact` after it.
    */
   needsCard?(tx: Tx, row: ApprovalRow): Promise<boolean>;
+  /**
+   * ADR-0161: the values the request sets that must be the person's own: found in what they wrote or in a draft they
+   * were shown, else the card waits. For kinds where the agent could fill in a value they never saw; an empty list means
+   * that the rest of the request is choices the API knows (it carries no address or free text of the agent).
+   */
+  said?(tx: Tx, row: ApprovalRow): Promise<Said>;
   /**
    * ADR-0150: everything the request does, without the ids of the proposal and its turn, so two proposals of the same
    * action are equal. Once one is approved in the chat, the others that wait close. Without it none ever does.

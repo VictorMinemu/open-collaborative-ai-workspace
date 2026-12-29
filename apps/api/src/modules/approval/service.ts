@@ -18,6 +18,7 @@ import {
   canonicalJson,
   DELEGATE_KIND,
   EventTypes,
+  SETTINGS_CHANGE_KIND,
   type ShadowReason,
   TOOL_CALL_KIND,
 } from "@ocw/contracts";
@@ -49,6 +50,7 @@ import {
   reportConsent,
   scopeDigest,
   textShown,
+  valuesSaid,
 } from "./chat-consent";
 import { withoutPaths } from "./consent-targets";
 import { actionHash } from "./hash";
@@ -354,6 +356,8 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   "skill.save",
   "memory.write",
   "memory.profile",
+  // ADR-0161: the person's own settings, Human resources and the company's defaults.
+  SETTINGS_CHANGE_KIND,
 ]);
 
 /** Their text is read again in later turns, or runs on its own. */
@@ -755,7 +759,11 @@ export function createApprovalService(
       return refuse({ card: "outside_content" });
     const stored = STORED_TEXT_KINDS.has(row.kind);
     const sent = stored ? withoutPaths(scope.args) : scope.args;
-    if (!(await destinationsAllowed(tx, proof, sent, "addresses"))) return refuse({ card: "recipient" });
+    // A kind that names the values it sets has nothing else of the agent's in it (an operation's name is no address).
+    const said = await registry.get(row.kind)?.said?.(tx, row);
+    if (said && !(await valuesSaid(tx, proof, said))) return refuse({ card: "values" });
+    if (!said && !(await destinationsAllowed(tx, proof, sent, "addresses")))
+      return refuse({ card: "recipient" });
     // Text that acts again later, or in a session nobody watches, must not come from what the agent read elsewhere.
     if (
       (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, session.id, "chat")))) &&

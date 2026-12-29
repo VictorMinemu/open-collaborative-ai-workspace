@@ -37,9 +37,11 @@ import {
   contentShown,
   correctsTargets,
   ownWords,
+  type Said,
   type TargetEvidence,
   type TargetLevel,
   targetsVerified,
+  valuesShown,
   visibleText,
 } from "./consent-targets";
 
@@ -387,6 +389,11 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
 /** Whether the person wrote or read this whole text, once outside content reached the chat. */
 export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise<boolean> {
   return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
+}
+
+/** ADR-0161: whether the person wrote, or was shown, every one of these values. */
+export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said): Promise<boolean> {
+  return said.length === 0 || valuesShown(said, await evidenceFor(tx, p));
 }
 
 const fold = (s: string) =>

@@ -254,6 +254,22 @@ export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
   return true;
 }
 
+/** Values an action sets, each as the ways a person may write it. All of them must be found. */
+export type Said = readonly (readonly string[])[];
+
+/** ADR-0161: whether each value stands, word for word, in what the person wrote or was shown. */
+export function valuesShown(said: Said, evidence: TargetEvidence): boolean {
+  const lines = knownText(evidence)
+    .flatMap((text) => straight(text).split(/[\r\n]+/))
+    .map((line) => ` ${wordsOf(line).join(" ")} `);
+  return said.every((ways) =>
+    ways.some((way) => {
+      const words = wordsOf(straight(way)).join(" ");
+      return words !== "" && lines.some((line) => line.includes(` ${words} `));
+    }),
+  );
+}
+
 /** The arguments without file paths of our own: "office.md" is a file there, not a site. */
 export function withoutPaths(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutPaths);

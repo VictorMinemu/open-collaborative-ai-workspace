@@ -32,6 +32,9 @@ import type { SettingsAreas } from "./types";
  * ADR-0161: the person's own agent proposes a change of settings; the person decides it on a card. The card is what the
  * change really does: the area applies it in a savepoint that is always undone, and the card shows the difference. On
  * approval the same thing runs once more, and is kept only if the difference is still the one on the card.
+ *
+ * ADR-0150: when the person already asked for it in the chat, their message is that approval and the card is its
+ * receipt. Not when the change decides who is paid or how, nor when it sets a value they neither wrote nor saw.
  */
 
 type Turn = typeof agentTurns.$inferSelect;
@@ -48,16 +51,27 @@ const TITLE: Readonly<Record<SettingsArea, string>> = {
   company: "Change company settings",
 };
 
-interface Payload {
+interface Review {
+  rows: ReviewRow[];
+  /** It decides who is paid or how. */
+  pay: boolean;
+}
+interface Payload extends Review {
   area: SettingsArea;
   changes: SettingsChange[];
-  rows: ReviewRow[];
 }
 
 const refuse = (code: string, sentence: string): Refused => ({
   ok: false,
   code: code.slice(0, 64),
   sentence: sentence.slice(0, 500),
+});
+
+const answer = (approvalId: string, applied: boolean): AgentChannelSettingsResponse => ({
+  ok: true,
+  action: "change",
+  status: applied ? "applied" : "proposed",
+  approvalId,
 });
 
 export function createAgentSettings(
@@ -74,15 +88,16 @@ export function createAgentSettings(
     userId: string,
     area: SettingsArea,
     changes: readonly SettingsChange[],
-    keep: (rows: ReviewRow[]) => boolean = () => false,
-  ): Promise<ReviewRow[]> {
-    const { facts, apply } = areas[area];
+    keep: (review: Review) => boolean = () => false,
+  ): Promise<Review> {
+    const { facts, apply, decidesPay } = areas[area];
     const before = await facts(tx, userId);
     return withSavepoint(
       tx,
       async (sp) => {
         await apply(sp, userId, changes);
-        return reviewRows(before, await facts(sp, userId));
+        const after = await facts(sp, userId);
+        return { rows: reviewRows(before, after), pay: decidesPay?.(before, after, changes) ?? false };
       },
       keep,
     );
@@ -117,9 +132,9 @@ export function createAgentSettings(
     if (!first) return refuse("nothing_to_change", "Say what to change.");
     const { area } = settingsOperation(first.op);
 
-    let rows: ReviewRow[];
+    let reviewed: Review;
     try {
-      rows = await review(tx, userId, area, changes);
+      reviewed = await review(tx, userId, area, changes);
     } catch (err) {
       if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
       if (err.statusCode !== 403) return refuse(err.code, err.message);
@@ -131,10 +146,11 @@ export function createAgentSettings(
           : `They can't change this: ${err.message}.`,
       );
     }
+    const { rows, pay } = reviewed;
     if (rows.length === 0) return refuse("nothing_to_change", "It is already set that way.");
     if (!fitsOneCard(rows))
       return refuse("too_many_changes", "One card can't show all of it. Propose it in smaller parts.");
-    const payload: Payload = { area, changes, rows };
+    const payload: Payload = { area, changes, rows, pay };
     if (Buffer.byteLength(JSON.stringify(payload)) > SETTINGS_PAYLOAD_MAX)
       return refuse("too_many_changes", "One card can't show all of it. Propose it in smaller parts.");
 
@@ -142,11 +158,16 @@ export function createAgentSettings(
       sql`select pg_advisory_xact_lock(hashtextextended(${`settings-proposal:${userId}`}, 0))`,
     );
     const [same] = await tx
-      .select({ approvalId: settingsProposals.approvalId })
+      .select({ approvalId: approvalRequests.id, status: approvalRequests.status })
       .from(settingsProposals)
+      .innerJoin(approvalRequests, eq(approvalRequests.id, settingsProposals.approvalId))
       .where(and(eq(settingsProposals.eventId, eventId), eq(settingsProposals.payload, payload)));
-    if (same?.approvalId)
-      return { ok: true, action: "change", status: "proposed", approvalId: same.approvalId };
+    if (same && same.status !== "pending")
+      return refuse(
+        "already_decided",
+        "This proposal is closed. Read the settings before proposing it again.",
+      );
+    if (same) return answer(same.approvalId, await approvals.consentPending(tx, same.approvalId));
     const [today] = await tx
       .select({ n: count() })
       .from(approvalRequests)
@@ -176,7 +197,7 @@ export function createAgentSettings(
       .select({ threadId: messages.threadId })
       .from(messages)
       .where(eq(messages.id, turn.messageId));
-    const { id: approvalId } = await approvals.request(tx, {
+    const { id: approvalId, consented } = await approvals.request(tx, {
       kind: SETTINGS_CHANGE_KIND,
       resourceId: proposal.id,
       requestedByAgentId: agentId,
@@ -188,8 +209,13 @@ export function createAgentSettings(
         inReplyToMessageId: turn.messageId,
         threadRootMessageId: message?.threadId ?? null,
       },
+      async linked(current, request) {
+        await current
+          .update(settingsProposals)
+          .set({ approvalId: request.id })
+          .where(eq(settingsProposals.id, proposal.id));
+      },
     });
-    await tx.update(settingsProposals).set({ approvalId }).where(eq(settingsProposals.id, proposal.id));
     await core.audit.record(tx, {
       action: "settings.proposed_by_agent",
       resourceType: "settings_proposal",
@@ -202,7 +228,7 @@ export function createAgentSettings(
       // Which settings, never their values.
       metadata: { approvalId, eventId, operations: [...new Set(changes.map((c) => c.op))] },
     });
-    return { ok: true, action: "change", status: "proposed", approvalId };
+    return answer(approvalId, consented);
   }
 
   approvals.register(settingsKind(review, areas));
@@ -227,8 +253,8 @@ function settingsKind(
     userId: string,
     area: SettingsArea,
     changes: readonly SettingsChange[],
-    keep: (rows: ReviewRow[]) => boolean,
-  ) => Promise<ReviewRow[]>,
+    keep: (review: Review) => boolean,
+  ) => Promise<Review>,
   areas: SettingsAreas,
 ): ApprovalKind {
   return {
@@ -239,6 +265,22 @@ function settingsKind(
     async hashInput(tx, row) {
       const { p, payload } = await load(tx, row);
       return [p.requestedBy, p.agentId, p.conversationId, p.eventId, JSON.stringify(payload)];
+    },
+    // ADR-0150: what the same change is, whatever turn proposed it.
+    async sameAction(tx, row) {
+      const { area, changes } = (await load(tx, row)).payload;
+      return { area, changes };
+    },
+    async needsCard(tx, row) {
+      return (await load(tx, row)).payload.pay;
+    },
+    async said(tx, row) {
+      const { p, payload } = await load(tx, row);
+      return (await areas[payload.area].said?.(tx, p.requestedBy, payload.changes)) ?? [];
+    },
+    // The card shows all of it, so a yes in words is enough, as for any payment; after outside content, not for pay.
+    async answerable(tx, row, { outside }) {
+      return !outside || !(await load(tx, row)).payload.pay;
     },
     async canDecide(_tx, userId, row) {
       return userId === row.requestedForUserId;
@@ -290,7 +332,7 @@ function settingsKind(
       );
       try {
         await areas[area].lock?.(tx);
-        const asShown = (now: ReviewRow[]) => isDeepStrictEqual(now, rows);
+        const asShown = (now: Review) => isDeepStrictEqual(now.rows, rows);
         if (!asShown(await review(tx, deciderUserId, area, changes, asShown))) return CHANGED;
       } catch (err) {
         if (!(err instanceof HttpError) || err.statusCode >= 500) throw err;
