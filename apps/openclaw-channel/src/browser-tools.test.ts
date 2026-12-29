@@ -373,6 +373,14 @@ describe("ocw_browser_signin says what happened (ADR-0152)", () => {
       expect(calls.map((c) => (c.body as { manual?: boolean }).manual)).toEqual([true, undefined]);
     }
   });
+
+  it("an API from before the status only says a card was posted", async () => {
+    const { tool, begin } = setup(async () => ({ posted: true, host: "a.test" }));
+    begin();
+    const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "needs your account" });
+    expect(text(r)).toContain("card");
+    expect(text(r)).not.toContain("You are in");
+  });
 });
 
 describe("browser refusal sentences: an exhaustive record over the contract enum", () => {

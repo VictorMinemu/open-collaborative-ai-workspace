@@ -176,11 +176,11 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     expect(text(html)).toMatch(/Password/);
     const password = inputs(html).find((i) => i.includes('name="password"'));
     expect(password).toContain('type="password"');
-    expect(password).toContain('autoComplete="new-password"');
+    expect(password).toContain('autoComplete="current-password"');
     expect(html).toContain('aria-label="Show password"');
     expect(inputs(html).find((i) => i.includes("checkbox"))).toContain("checked");
     expect(text(html)).toContain("Save it for next time");
-    expect(text(html)).toContain("Codes are never saved.");
+    expect(text(html)).toContain("Scout then signs in here by itself, for you only. Codes are never saved.");
   });
 
   it("a code is one field: no save choice, a number pad only when the site says digits", () => {
@@ -255,6 +255,30 @@ describe("SignInCardBody: the step the page is at (ADR-0152)", () => {
     const html = mine(view(null));
     expect(buttons(html)).toEqual(expect.arrayContaining(["Open and sign in", "Not now"]));
     expect(html).not.toContain("<input");
+  });
+
+  it("the site's other ways stay under a code, a password or a phone approval", () => {
+    const options = [{ id: "o1", label: "Use another way" }];
+    for (const step of [
+      { kind: "code", fields: [{ id: "code", kind: "code", label: "" }] },
+      { kind: "approval", fields: [], number: "42" },
+    ] as Partial<BrowserSignInStep>[]) {
+      const html = mine(view({ ...step, options }));
+      expect(testIds(html)).toContain("signin-other-ways");
+      expect(buttons(html)).toContain("Use another way");
+    }
+    expect(testIds(mine(view({})))).not.toContain("signin-other-ways");
+  });
+
+  it("says why it is asked again, and when the sign-in ended somewhere else", () => {
+    expect(text(mine(view({}, { note: "rejected", stepNo: 2 })))).toContain(
+      "The site didn’t accept it and gave no reason.",
+    );
+    const away = mine(view(null, { note: "elsewhere" }));
+    expect(text(away)).toContain("The sign-in ended on another site.");
+    expect(buttons(away)).toContain("Open and sign in");
+    // Signed in: nothing is asked any more, whatever the card still reads.
+    expect(testIds(mine(view(null, { status: "signed_in" })))).not.toContain("signin-manual");
   });
 
   it("the newest step wins, and why an answer was not written stays with its step", () => {

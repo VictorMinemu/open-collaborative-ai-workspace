@@ -2,7 +2,7 @@
 
 import { type AgentCardBrowserSignInLink, type BrowserSignInAnswer, BrowserSignInView } from "@ocw/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, errorMessage, isApiError } from "./api";
 import { refreshCard } from "./card-queries";
 
@@ -83,5 +83,9 @@ export function useSignInStep(
     },
     [messageId, qc],
   );
+  // A failed answer says nothing about the step that came after it.
+  const shown = view?.stepNo;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the step's number is what clears it.
+  useEffect(() => setError(null), [shown]);
   return { view, loading: query.isPending && query.fetchStatus !== "idle", answering, error, answer };
 }

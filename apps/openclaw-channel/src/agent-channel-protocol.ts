@@ -5747,8 +5747,8 @@ export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowser
 
 export const AgentChannelBrowserSignInResponse = z.object({
   posted: z.boolean(),
-  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. */
-  status: z.enum(["signed_in", "posted", "no_form"]),
+  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. An older API only says `posted`. */
+  status: z.enum(["signed_in", "posted", "no_form"]).optional(),
   host: z.string().min(1),
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;

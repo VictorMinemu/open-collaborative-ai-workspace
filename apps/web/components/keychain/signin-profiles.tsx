@@ -95,8 +95,8 @@ export function SignInProfiles() {
             Saved sign-ins
           </h2>
           <p className="mt-0.5 max-w-prose text-muted-foreground text-sm">
-            When a site asks an agent of yours to sign in, the one you saved from the chat is used by itself.
-            Others you add here are offered on the card. Codes are never saved.
+            The agent you signed in with from the chat uses the one you saved by itself, for you only. Any
+            other agent asks you on a card first. Codes are never saved.
           </p>
         </div>
         {list ? <KeyImportDialog key={identity} refresh={refresh} /> : null}

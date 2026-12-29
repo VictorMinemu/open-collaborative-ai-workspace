@@ -63,8 +63,12 @@ export function stepTitle(step: BrowserSignInStep): string {
 
 const NOTES: Record<NonNullable<BrowserSignInView["note"]>, string> = {
   changed: "The page changed before the answer went in. Check what it asks now.",
-  insecure_form: "This page would send your answer without encryption, so nothing was written.",
+  insecure_form:
+    "This page would send your answer without encryption or to another site, so nothing was written.",
   unavailable: "The page didn’t answer in time. Check what it asks now.",
+  rejected: "The site didn’t accept it and gave no reason. Check it and try again.",
+  elsewhere:
+    "The sign-in ended on another site. Open the page and check where it is before you hand it back.",
 };
 
 export function SignInSteps({
@@ -86,6 +90,12 @@ export function SignInSteps({
   const { view, answering, error, answer } = state;
   // The username is the one value worth keeping between two tries; it goes when the card does.
   const username = useRef("");
+  // The step the person answered here, if any: only what follows it takes the focus.
+  const answeredAt = useRef<number | null>(null);
+  const send = (body: BrowserSignInAnswer) => {
+    answeredAt.current = body.stepNo;
+    return answer(body);
+  };
   if (!view) {
     return state.loading ? (
       <div aria-busy data-testid="signin-step-loading" className="grid gap-2 px-3.5 pb-3.5">
@@ -98,9 +108,11 @@ export function SignInSteps({
   }
   const { step } = view;
   const at = step ? hostOf(step.origin) : null;
-  if (!step || !at) return <Unread openPage={openPage} />;
+  if (view.status !== "waiting" && view.status !== "signing_in") return null;
+  if (!step || !at) return <Unread note={view.note} openPage={openPage} />;
   const busy = answering || view.busy;
-  const props = { view, step, busy, disabled: disabled || busy, answer };
+  const props = { view, step, busy, disabled: disabled || busy, answer: send };
+  const focus = answeredAt.current !== null && answeredAt.current !== view.stepNo;
   return (
     <section
       aria-busy={busy || undefined}
@@ -159,8 +171,9 @@ export function SignInSteps({
       ) : step.kind === "approval" ? (
         <Approval {...props} />
       ) : (
-        <Fields key={view.stepNo} {...props} username={username} botName={botName} host={at} />
+        <Fields key={view.stepNo} {...props} username={username} botName={botName} host={at} focus={focus} />
       )}
+      {step.kind !== "choice" && step.options.length > 0 ? <Choice {...props} quiet /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs">
         {openPage(true)}
       </div>
@@ -171,12 +184,19 @@ export function SignInSteps({
   );
 }
 
-function Unread({ openPage }: { openPage: (quiet: boolean) => ReactNode }) {
+function Unread({
+  note = null,
+  openPage,
+}: {
+  note?: BrowserSignInView["note"];
+  openPage: (quiet: boolean) => ReactNode;
+}) {
   return (
     <section data-testid="signin-manual" className="grid min-w-0 gap-3 px-3.5 pb-3.5">
       <p className="text-[13.5px] leading-5">
-        This page needs you there, for example for a security check. Open it, finish the sign-in and hand it
-        back.
+        {note === "elsewhere"
+          ? NOTES.elsewhere
+          : "This page needs you there, for example for a security check. Open it, finish the sign-in and hand it back."}
       </p>
       <div className="flex">{openPage(false)}</div>
     </section>
@@ -202,10 +222,13 @@ function Fields({
   username,
   botName,
   host,
+  focus,
 }: StepProps & {
   username: { current: string };
-  botName: string /** Where the answer goes. */;
+  botName: string;
+  /** Where the answer goes. */
   host: string;
+  focus: boolean;
 }) {
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
@@ -213,13 +236,14 @@ function Fields({
   const keeps = step.fields.some((f) => f.kind === "username" || f.kind === "password");
   const refused = Boolean(step.error);
 
-  // The next thing the page asks takes the focus; the first card in a chat never steals it from the composer.
-  const first = view.stepNo === 1;
+  // What the page asks next takes the focus from the answer before it. A card that only appears (the chat was opened, or
+  // the first step went by itself) never takes it from the composer.
+  const [takesFocus] = useState(focus);
   useEffect(() => {
-    if (first) return;
+    if (!takesFocus) return;
     const empty = [...(form.current?.querySelectorAll<HTMLInputElement>("input[data-field]") ?? [])];
     (empty.find((i) => i.value === "") ?? empty[0])?.focus({ preventScroll: true });
-  }, [first]);
+  }, [takesFocus]);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -237,13 +261,7 @@ function Fields({
   };
 
   return (
-    <form
-      ref={form}
-      onSubmit={submit}
-      autoComplete="off"
-      className="grid min-w-0 gap-3"
-      data-testid="signin-form"
-    >
+    <form ref={form} onSubmit={submit} className="grid min-w-0 gap-3" data-testid="signin-form">
       {view.saved.length > 0 ? (
         <fieldset disabled={disabled} className="grid min-w-0 gap-1.5">
           <legend className="mb-1.5 text-muted-foreground text-xs">Saved for this address</legend>
@@ -287,7 +305,7 @@ function Fields({
             Save it for next time
             <span className="block text-muted-foreground text-xs leading-4">
               {save
-                ? "Your agents then sign in here by themselves, for you only. Codes are never saved."
+                ? `${botName} then signs in here by itself, for you only. Codes are never saved.`
                 : "Nothing is saved. You’ll be asked again when the site signs you out."}
             </span>
           </span>
@@ -345,7 +363,15 @@ function StepField({
           required={field.kind !== "text"}
           readOnly={readOnly}
           aria-invalid={invalid || undefined}
-          autoComplete={code ? "one-time-code" : password ? "new-password" : "off"}
+          autoComplete={
+            code
+              ? "one-time-code"
+              : password
+                ? "current-password"
+                : field.kind === "username"
+                  ? "username"
+                  : "off"
+          }
           inputMode={digits ? "numeric" : field.kind === "username" ? "email" : "text"}
           autoCapitalize="none"
           autoCorrect="off"
@@ -371,18 +397,27 @@ function StepField({
   );
 }
 
-function Choice({ view, step, disabled, answer }: StepProps) {
+/** The site's own options: the step itself, or the quiet ways out of a field or a phone approval ("Send it again"). */
+function Choice({ view, step, disabled, answer, quiet = false }: StepProps & { quiet?: boolean }) {
   return (
-    <ul className="grid min-w-0 gap-1.5" data-testid="signin-options">
+    <ul
+      className={quiet ? "flex min-w-0 flex-wrap gap-1" : "grid min-w-0 gap-1.5"}
+      data-testid={quiet ? "signin-other-ways" : "signin-options"}
+    >
       {step.options.map((o) => (
         <li key={o.id} className="min-w-0">
           <Button
             type="button"
-            variant="outline"
+            variant={quiet ? "ghost" : "outline"}
+            size={quiet ? "sm" : "default"}
             disabled={disabled}
             data-testid={`signin-option-${o.id}`}
             onClick={() => void answer({ action: "choose", stepNo: view.stepNo, optionId: o.id })}
-            className="h-auto min-h-9 w-full justify-start whitespace-normal py-2 text-left max-lg:min-h-11"
+            className={
+              quiet
+                ? "h-auto min-h-8 whitespace-normal text-left text-muted-foreground max-lg:min-h-11"
+                : "h-auto min-h-9 w-full justify-start whitespace-normal py-2 text-left max-lg:min-h-11"
+            }
           >
             <span className="min-w-0 break-words">{o.label}</span>
           </Button>
