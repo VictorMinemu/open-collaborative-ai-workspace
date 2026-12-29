@@ -110,6 +110,7 @@ import { decideAssign, registerAssignRoutes } from "./assign";
 import { browserApproverRule, openBrowserPages } from "./browser-grant";
 import { prepareChatLaunch, reviewChatLaunch } from "./chat-launch";
 import { loadControlsContext } from "./context";
+import { continueNow, dispatchWaiting, stopWaiting } from "./continuity";
 import {
   archiveWorkSession,
   assertNotSlashCommand,
@@ -1570,8 +1571,8 @@ export function registerWorkSessionRoutes(
   app.post(
     "/work-sessions/:id/interrupt",
     { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req) => {
+      const freed = await core.db.withTenant(tenant(req), async (tx) => {
         const s = await lockedFor(req, tx, req.params.id, "work_session.interrupt");
         const parsed = z
           .union([
@@ -1580,6 +1581,9 @@ export function registerWorkSessionRoutes(
           ])
           .safeParse(req.body === undefined ? {} : req.body);
         if (!parsed.success) throw badRequest("Supply both identifiers of the running turn.");
+        // ADR-0173: with nothing running, Stop ends the wait of a paused turn. The queue goes on without it.
+        if (!parsed.data.expectedAttemptId && (await stopWaiting(tx, core, svc, s)))
+          return { organizationId: s.organizationId, id: s.id };
         await svc.interrupt(
           tx,
           s,
@@ -1591,8 +1595,34 @@ export function registerWorkSessionRoutes(
               }
             : undefined,
         );
-        return { ok: true as const };
-      }),
+        return null;
+      });
+      if (freed) await dispatchWaiting(core, svc, freed.organizationId, freed.id);
+      return { ok: true as const };
+    },
+  );
+
+  // ADR-0173: a waiting turn is tried now. The arbiter decides every right again, outside the caller's own transaction.
+  app.post(
+    "/work-sessions/:id/continue",
+    { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
+    async (req) => {
+      const waiting = await core.db.withTenant(tenant(req), async (tx) => {
+        const s = await lockedFor(req, tx, req.params.id, "work_session.prompt");
+        if (!(await continueNow(tx, s))) return null;
+        await core.audit.record(tx, {
+          action: "work_session.continued",
+          resourceType: "work_session",
+          resourceId: s.id,
+          sessionId: s.id,
+          deviceId: s.deviceId,
+          userId: authOf(req).userId,
+        });
+        return s;
+      });
+      if (waiting) await dispatchWaiting(core, svc, waiting.organizationId, waiting.id);
+      return { ok: true as const };
+    },
   );
 
   app.post(

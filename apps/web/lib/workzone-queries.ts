@@ -1368,6 +1368,22 @@ export function interruptOptions(qc: QueryClient, sessionId: string) {
     api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body, schema: Ok, signal }),
   );
 }
+/** ADR-0173: tries a waiting turn now instead of at the next check. */
+export function useContinueSession(sessionId: string) {
+  return useMutation(
+    sessionMutation(useQueryClient(), sessionId, (_: void, signal) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/continue`, { schema: Ok, signal }),
+    ),
+  );
+}
+/** Stop while nothing runs: what waits is cancelled. */
+export function useStopWaiting(sessionId: string) {
+  return useMutation(
+    sessionMutation(useQueryClient(), sessionId, (_: void, signal) =>
+      api.post(`/api/v1/work-sessions/${sessionId}/interrupt`, { body: {}, schema: Ok, signal }),
+    ),
+  );
+}
 export function useInterrupt(sessionId: string) {
   return useMutation(interruptOptions(useQueryClient(), sessionId));
 }

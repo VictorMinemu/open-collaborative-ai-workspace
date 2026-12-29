@@ -5,6 +5,7 @@ import {
   type RuntimeId,
   type WorkApproval,
   type WorkConnectorCallState,
+  type WorkPauseReason,
   type WorkPrompt,
   type WorkSession,
   type WorkTranscriptItem,
@@ -78,6 +79,13 @@ import {
 } from "./timeline-rows";
 import { toolNoun } from "./tool-words";
 import { groupTurns, TurnSummary } from "./turn-summary";
+
+/** ADR-0173: a turn that waits is not a turn that ended. */
+const PAUSED_TEXT: Readonly<Record<WorkPauseReason, string>> = {
+  usage: "Paused: the usage limit was reached. This turn continues by itself.",
+  account: "Paused: no account can run it now. This turn continues by itself.",
+  access: "Paused: this session’s sign-in is being renewed. This turn continues by itself.",
+};
 
 /** One rendered stream entry. `at` is the event time (absent for live text and prompts not started yet). */
 export type Item = { key: string; at?: string } & (
@@ -228,6 +236,7 @@ export function buildItems(
     });
   }
 
+  let paused: string | null = null;
   for (const { seq, at, event: e } of orderedEvents(state.events)) {
     insertThrough(seq);
     const key = `e${seq}`;
@@ -249,6 +258,19 @@ export function buildItems(
         break;
       case "prompt.started":
         started.add(e.promptId);
+        // ADR-0173: a paused turn goes on where it stopped; its prompt is not shown again.
+        if (e.resumed && paused === e.promptId) {
+          paused = null;
+          items.push({
+            kind: "system",
+            key,
+            at,
+            text: "Continuing where it stopped",
+            testId: "turn-resumed",
+          });
+          break;
+        }
+        paused = null;
         items.push({
           kind: "prompt",
           key,
@@ -361,6 +383,11 @@ export function buildItems(
       case "prompt.completed": {
         if (steered.has(e.promptId)) break;
         for (const t of tools.values()) if (!t.done) t.cut = true;
+        if (e.paused) {
+          paused = e.promptId;
+          items.push({ kind: "system", key, at, text: PAUSED_TEXT[e.paused], testId: "turn-paused" });
+          break;
+        }
         const tokens = e.usage.inputTokens + e.usage.outputTokens;
         // 07.13.1.1.4 review WR-02, 07.13.1.1.6 (D-02; review WR-02): a steer that never ran (never joined nor
         // started) is still shown: its bubble with why, then its turn line. Only the API's stamp (`steerEnded`) says
@@ -685,7 +712,13 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
     case "session.error":
       return event.message;
     case "prompt.completed":
-      return event.interrupted ? "Turn interrupted" : event.isError ? "Turn failed" : "Turn finished";
+      return event.paused
+        ? PAUSED_TEXT[event.paused]
+        : event.interrupted
+          ? "Turn interrupted"
+          : event.isError
+            ? "Turn failed"
+            : "Turn finished";
     case "tool.completed":
       return event.ok ? "Tool completed" : "Tool failed";
     case "tool.started":

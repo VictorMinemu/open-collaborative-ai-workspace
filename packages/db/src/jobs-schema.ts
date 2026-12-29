@@ -134,6 +134,7 @@ export const JOB_QUEUE_NAMES = [
   "notice.native_sweep",
   "notice.native_alert",
   "work_session.approval_scan",
+  "work_session.pause_scan",
   "work_session.archive_scan",
   // Recover a committed identity change even if the API stops before notifying the session owner.
   "device.reconcile_sessions",

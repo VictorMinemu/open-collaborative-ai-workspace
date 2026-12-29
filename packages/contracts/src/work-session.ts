@@ -26,6 +26,7 @@ import {
   PermissionMode,
   RuntimeId,
   SessionEvent,
+  WorkPauseReason,
   WorkSessionStatus,
 } from "./session-events";
 import { ContextWindow, EffortLevel, PendingRuntime, WorkSessionSettings } from "./session-settings";
@@ -111,6 +112,16 @@ export const WorkCheckoutDecision = z.strictObject({
 });
 export type WorkCheckoutDecision = z.infer<typeof WorkCheckoutDecision>;
 
+/** ADR-0173: what a paused turn waits for: the accounts' usage, an account at all, or a new sign-in. */
+export const WorkSessionWaiting = z.object({
+  reason: WorkPauseReason,
+  /** When the platform expects to go on (the first reset, or the next attempt); null = not known. */
+  until: IsoDateTime.nullable(),
+  /** The waiting prompt; cancelling it stops the wait. */
+  promptId: Id,
+});
+export type WorkSessionWaiting = z.infer<typeof WorkSessionWaiting>;
+
 export const WorkSession = z.object({
   /** Authorized POST creation and GET detail responses only. Never a list or shared event field. */
   checkoutConflict: WorkCheckoutConflict.optional(),
@@ -146,6 +157,8 @@ export const WorkSession = z.object({
   /** Prompts waiting in the shared queue. */
   queuedCount: z.number().int().nonnegative(),
   queueRevision: z.number().int().positive().optional(),
+  /** ADR-0173: the session goes on by itself once this is over; null = nothing waits. */
+  waiting: WorkSessionWaiting.nullable().optional(),
   /** Approval requests nobody answered yet ("Needs attention"). */
   pendingApprovals: z.number().int().nonnegative(),
   lastError: z.string().nullable(),
@@ -518,6 +531,8 @@ export const WorkPrompt = z.object({
   queueRevision: z.number().int().positive().optional(),
   priority: z.enum(["low", "normal", "high"]).optional(),
   runNext: z.boolean().optional(),
+  /** ADR-0173: a waiting prompt whose turn already began: it goes on ahead of the queue, in the turn shown. */
+  continues: z.literal(true).optional(),
   body: z.string(),
   status: PromptStatus,
   position: z.number().int(),

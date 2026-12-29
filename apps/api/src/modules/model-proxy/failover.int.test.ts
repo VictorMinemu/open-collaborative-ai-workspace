@@ -425,6 +425,41 @@ describe("after the first byte, throttles, dead credentials and the switch cap (
     for (const token of SEEN) expect(stored).not.toContain(token);
   });
 
+  it("ADR-0173: a turn cut in mid-answer by the limit is continued on the next account, in the same conversation", async () => {
+    const g = await signIn("G");
+    const h = await signIn("H");
+    const { id, jwt, accountId } = await startProxied("codex");
+    expect(accountId).toBe(g);
+    const promptId = (await ok(sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Work" })))
+      .id as string;
+    device.ack((await device.command("prompt", id)).id);
+    device.event(id, { type: "prompt.started", promptId });
+    const row = async () =>
+      (await su.query("select status, pause from app.work_prompts where id = $1", [promptId])).rows[0];
+    await eventually(async () => (await row()).status === "running");
+
+    const res = await responses(jwt, responsesBody("run out [[plan:usage_limit]]"));
+    expect(await res.text()).toContain("subscription_sharing_usage_limit_exceeded");
+    // Noted before the CLI could read the failure, so its report of the turn's end finds it.
+    expect((await row()).pause.reason).toBe("usage");
+    device.event(id, { type: "session.error", message: "usage limit" });
+    device.event(id, {
+      type: "prompt.completed",
+      promptId,
+      isError: true,
+      usage: { inputTokens: 0, outputTokens: 0 },
+    });
+    const again = await device.command("prompt", id);
+    expect(again.payload).toMatchObject({ promptId, text: expect.stringContaining("from where it stopped") });
+    expect((await sessionRow(id)).pool_account_id).toBe(h);
+    device.ack(again.id);
+    device.event(id, { type: "prompt.started", promptId });
+    await eventually(async () => (await row()).status === "running");
+    expect((await responses(jwt)).status).toBe(200);
+    device.event(id, { type: "prompt.completed", promptId, usage: { inputTokens: 0, outputTokens: 0 } });
+    await eventually(async () => (await row()).status === "completed");
+  });
+
   it("review WR-03: a usage limit reported as an in-stream `error` event cools G and moves the session to H", async () => {
     const g = await signIn("G");
     const h = await signIn("H");

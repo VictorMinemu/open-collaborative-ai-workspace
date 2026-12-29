@@ -3,7 +3,7 @@ import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { type ModelProxyProvider, POOL_LIMITS } from "@ocw/contracts";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { type Egress, type EgressPolicy, EgressRefusedError } from "../../lib/egress";
-import { type ProxyCaller, proxyRefusal, sendRefusal } from "./auth";
+import { type ProxyCaller, ProxyRefusal, proxyRefusal, sendRefusal } from "./auth";
 import { passBackHeaders } from "./headers";
 import { type AccountVerdict, cappedRetryAfter, classifyStreamEvent, classifyUpstream } from "./limits";
 import { createSseUsageParser, MAX_JSON_USAGE_BYTES, type ProxyUsage, usageFromJsonBody } from "./sse-usage";
@@ -67,7 +67,13 @@ export interface StreamObserver {
  * request cannot move (no account left, the cap, a catalog credential). Never throws for a pool reason.
  */
 export interface ForwardFailover {
-  next(caller: ProxyCaller, verdict: AccountVerdict, move: boolean): Promise<ProxyCaller | null>;
+  next(
+    caller: ProxyCaller,
+    verdict: AccountVerdict,
+    move: boolean,
+    /** The limit cut an answer already under way. */
+    cut?: boolean,
+  ): Promise<ProxyCaller | null>;
 }
 
 /**
@@ -103,6 +109,11 @@ export interface ForwardInput {
   observer?: StreamObserver;
   /** A generation route's usage sink (`/v1/messages`, `/v1/responses` on a session credential); absent elsewhere. */
   usage?: ForwardUsage;
+  /**
+   * ADR-0173: reads the session again when it changed between its authentication and this call (a parallel request met
+   * the account's limit and moved it): the caller on the account it runs on now, or why it is refused.
+   */
+  current?: () => Promise<ProxyCaller | ProxyRefusal>;
   /** The account pool's failover (a session credential); absent = the upstream answer always passes through. */
   failover?: ForwardFailover;
   /**
@@ -118,6 +129,7 @@ export interface ForwardInput {
  */
 export interface ForwardUsage {
   sessionId: string;
+  /** Reserves the generation on that account; false = the session, its turn or its account is another one now. */
   begin?(accountId: string): Promise<boolean>;
   refused?(status: number | null): Promise<void>;
   record(usage: ProxyUsage | null, accountId: string): Promise<unknown>;
@@ -354,13 +366,18 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   reply.raw.on("close", onClose);
   let upstream: Response;
   let peeked: PeekedBody | null = null;
-  for (let switches = 0; ; ) {
+  for (let switches = 0, rereads = 0; ; ) {
     if (input.usage?.begin && !(await input.usage.begin(caller.account.id).catch(() => false))) {
+      const now =
+        input.current && rereads++ < POOL_LIMITS.switchesPerTurn
+          ? await input.current()
+          : proxyRefusal(provider, 401, "authentication_error", "This turn is no longer the running one.");
+      if (!(now instanceof ProxyRefusal)) {
+        caller = now;
+        continue;
+      }
       reply.raw.off("close", onClose);
-      return sendRefusal(
-        reply,
-        proxyRefusal(provider, 401, "authentication_error", "This execution is no longer available."),
-      );
+      return sendRefusal(reply, now);
     }
     try {
       upstream = await input.egress.fetch(
@@ -425,6 +442,7 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   const ok = upstream.status >= 200 && upstream.status < 300;
   /** A limit or dead credential signalled inside a stream already partly sent (never retried, Pitfall 5). */
   let late: AccountVerdict | null = null;
+  let handled = false;
   const onEvent = (_type: string, json: Record<string, unknown>) => {
     if (late) return;
     const verdict = classifyStreamEvent(provider, json);
@@ -432,12 +450,32 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   };
   const answered = caller;
   const failover = input.failover;
+  const lost = (err: unknown) => {
+    req.log.warn(
+      {
+        sessionId: answered.session?.sessionId ?? null,
+        accountId: answered.account.id,
+        code: (err as { code?: unknown } | null)?.code ?? null,
+      },
+      "model proxy failover failed",
+    );
+  };
+  /**
+   * ADR-0173: a limit inside the stream is acted on before the chunk that names it goes downstream, so the turn it may
+   * end is already noted when the device reports it. Once per answer; null = nothing to do.
+   */
+  const cut = (): Promise<unknown> | null => {
+    const verdict = late;
+    if (handled || verdict?.kind !== "limited" || !failover || !answered.session) return null;
+    handled = true;
+    return failover.next(answered, verdict, true, true).catch(lost);
+  };
   const lateObserver: StreamObserver | null =
     ok && failover && answered.session
       ? {
           onEnd() {
             const verdict = late;
-            if (!verdict) return;
+            if (!verdict || handled) return;
             // The CLI saw the failure; the account cools and the session's next request goes to the next account.
             // Review WR-05: a dead credential only once the server's own probe confirms it.
             const confirmed =
@@ -448,18 +486,9 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
                   logUnconfirmed(req, answered);
                   return;
                 }
-                return failover.next(answered, verdict, true);
+                return failover.next(answered, verdict, true, true);
               })
-              .catch((err: unknown) => {
-                req.log.warn(
-                  {
-                    sessionId: answered.session?.sessionId ?? null,
-                    accountId: answered.account.id,
-                    code: (err as { code?: unknown } | null)?.code ?? null,
-                  },
-                  "model proxy failover failed",
-                );
-              });
+              .catch(lost);
           },
         }
       : null;
@@ -496,8 +525,10 @@ export async function forwardUpstream(input: ForwardInput): Promise<FastifyReply
   if (observer && (observer.onChunk || observer.onEnd)) {
     body = body.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
+        async transform(chunk, controller) {
           observer.onChunk?.(chunk);
+          const acting = cut();
+          if (acting) await acting;
           controller.enqueue(chunk);
         },
         flush() {

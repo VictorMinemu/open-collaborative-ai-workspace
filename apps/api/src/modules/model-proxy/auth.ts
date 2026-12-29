@@ -24,7 +24,7 @@ import {
 } from "../account-pool";
 import { bearerValue } from "../device";
 import type { PermissionService } from "../organization";
-import type { ModelProxySessionPort, ProxySession } from "../work-session";
+import type { ModelProxySessionPort, ProxyRefusalReason, ProxySession } from "../work-session";
 import type { AccountVerdict } from "./limits";
 
 declare module "fastify" {
@@ -86,6 +86,8 @@ export class ProxyRefusal extends Error {
     message: string,
     /** OpenAI's `error.code` when it is not the kind's own (e.g. `upstream_unavailable`). */
     readonly openaiCode: string | null = null,
+    /** ADR-0173: asking again answers the same, so the CLI ends the turn now and the platform decides how it goes on. */
+    readonly final = false,
   ) {
     super(message);
   }
@@ -136,12 +138,33 @@ export function refusalOfError(provider: ModelProxyProvider, err: FastifyError |
 
 /** Sends a refusal as the provider would answer it (never cached). */
 export function sendRefusal(reply: FastifyReply, refusal: ProxyRefusal): FastifyReply {
+  if (refusal.final) reply.header("x-should-retry", "false");
   return reply.status(refusal.statusCode).header("cache-control", "no-store").send(refusal.body());
 }
 
-/** The sentence of every authentication refusal: the CLI shows it as an auth error, so the turn fails visibly (D-05). */
-const NOT_AUTHORIZED =
-  "This Work Zone session's credential is not valid any more. Start or resume the session from Tandem.";
+/** A credential that proves nothing (missing, not ours, another use or provider): no session is named. */
+const NOT_AUTHORIZED = "This request carries no valid Work Zone credential.";
+const LOST = "This session may no longer use the model here: its access or its place changed.";
+
+/**
+ * ADR-0173: what the CLI shows for each refusal of a session's credential. Each says what happened; what the platform
+ * then does (it goes on by itself, or a new message is needed) is on the session, not in the CLI's error.
+ */
+const REFUSAL_TEXT: Readonly<Partial<Record<ProxyRefusalReason, string>>> = {
+  session_ended: "This session has ended.",
+  credential_expired: "This session's sign-in expired. Tandem renews it for the next turn.",
+  epoch_changed: "This session has a new owner. Its next turn starts with a new sign-in.",
+  account_moved: "This session no longer runs on a pool account. Its next turn uses its new sign-in.",
+  turns_overlap: "Two turns were running at once. The next turn starts with a new sign-in.",
+  turn_changed: "This turn changed hands. The next turn starts with a new sign-in.",
+  turn_not_proxied: "This turn does not use a pool account.",
+  turn_ended: "This turn has ended, so the work it left running can no longer use the model.",
+  author_not_allowed: "The person who asked for this work may no longer run it here.",
+  folder_closed: "This folder session has closed.",
+};
+
+/** How long after its expiry a credential is still read, for the turn it already serves (`executionOf`). */
+export const EXPIRED_CREDENTIAL_SECONDS = 7 * 24 * 3600;
 
 /** A caller whose credential, device and session (or catalog) checks passed; no account opened. */
 export interface ProxyIdentity {
@@ -187,17 +210,17 @@ export function proxyRateKey(req: FastifyRequest): string {
 
 type Check = { ok: true; identity: ProxyIdentity } | { ok: false; reason: string; refusal: ProxyRefusal };
 
-function refuse(provider: ModelProxyProvider, reason: string): Check {
+function refuse(provider: ModelProxyProvider, reason: string, message = LOST): Check {
   return {
     ok: false,
     reason,
-    refusal: proxyRefusal(provider, 401, "authentication_error", NOT_AUTHORIZED),
+    refusal: new ProxyRefusal(provider, 401, "authentication_error", message, null, true),
   };
 }
 
 /**
  * Step 1 alone, no database: the bearer verifies as a model-proxy JWT (signature against the in-process JWKS copy,
- * audience, `typ`, expiry, strict claims).
+ * audience, `typ`, expiry with ADR-0173's margin, strict claims).
  */
 async function verifyProxyCredential(
   core: Pick<Core, "identity">,
@@ -206,8 +229,11 @@ async function verifyProxyCredential(
   const bearer = proxyBearer(req);
   if (!bearer) return { reason: "missing_credential" };
   if (bearer.length > 4096) return { reason: "invalid_credential" };
-  const claims = await core.identity.verifyModelProxyToken(bearer);
-  return claims ? { claims } : { reason: "invalid_credential" };
+  const claims = await core.identity.verifyModelProxyToken(bearer, EXPIRED_CREDENTIAL_SECONDS);
+  if (!claims) return { reason: "invalid_credential" };
+  // Only a session's credential outlives its expiry, and only for a turn it already serves (decided with the session).
+  if (claims.use !== "session" && claims.exp * 1000 <= Date.now()) return { reason: "credential_expired" };
+  return { claims };
 }
 
 /**
@@ -257,6 +283,7 @@ async function checkCaller(
   req: FastifyRequest,
   provider: ModelProxyProvider,
   claims: ModelProxyTokenClaims,
+  generating: boolean,
 ): Promise<Check> {
   const [device] = await tx
     .select({
@@ -276,8 +303,11 @@ async function checkCaller(
     if (claims.sub !== claims.dev) return refuse(provider, "catalog_subject");
     return { ok: true, identity: { claims, session: null } };
   }
-  const session = await deps.sessions.resolve(tx, claims);
-  if (!session) return refuse(provider, "session_not_live");
+  const session = await deps.sessions.resolve(tx, claims, generating);
+  if ("refused" in session) {
+    if (generating) await deps.sessions.refused(tx, claims.sub, session.refused);
+    return refuse(provider, session.refused, REFUSAL_TEXT[session.refused]);
+  }
   // A session on a device's own sign-in slot (a 07.18 Codex session) or a cell profile never runs through the proxy.
   if (session.account && storedSessionAccount(session.account, { modelProxy: true })?.kind !== "proxy") {
     return refuse(provider, "account_not_proxied");
@@ -316,8 +346,8 @@ const CHATGPT_UNAVAILABLE = "The ChatGPT sign-in service could not be reached. T
  * tenant transaction committed (never inside it: the refresh takes its own lock and transactions). The server is the
  * only refresher, so concurrent requests near expiry cause one refresh. An account that needs a new sign-in (its grant
  * died just now) moves the session on once through `sessions.ensure` (switch, line and audit as a turn's dispatch), or
- * a catalog credential to the next usable account; an issuer outage is a 503 and changes nothing; an account that is
- * not there is an authentication refusal.
+ * a catalog credential to the next usable account, as does one that was removed; an issuer outage is a 503 and changes
+ * nothing.
  */
 async function openServerChatgpt(
   deps: ProxyAuthDeps,
@@ -346,13 +376,7 @@ async function openServerChatgpt(
           refusal: proxyRefusal("openai", 503, "api_error", CHATGPT_UNAVAILABLE, "upstream_unavailable"),
         };
       }
-      if (err.reason === "not_found") {
-        return {
-          reason: "account_not_found",
-          refusal: proxyRefusal("openai", 401, "authentication_error", NOT_AUTHORIZED),
-        };
-      }
-      // needs_sign_in: the one account rule, once (another usable account, or why none can serve).
+      // needs_sign_in, or removed just now: the one account rule, once (another usable account, or why none can serve).
       if (attempt > 0) return noAccount();
       const next = await deps.core.db.withTenant(
         { organizationId: claims.org, userId: null },
@@ -367,6 +391,34 @@ async function openServerChatgpt(
       row = next;
     }
   }
+}
+
+/** The refusals that say no account can serve this request now. */
+const WITHOUT_ACCOUNT: ReadonlySet<string> = new Set(["no_account", "credential_unavailable"]);
+
+/**
+ * ADR-0173: a generation refused because no account can serve: the running turn notes it (it waits and goes on by
+ * itself once one can), and the CLI is told so instead of asking again for minutes.
+ */
+async function noteWithoutAccount(
+  deps: ProxyAuthDeps,
+  provider: ModelProxyProvider,
+  claims: ModelProxyTokenClaims,
+  refused: Refused,
+): Promise<ProxyRefusal> {
+  if (claims.use !== "session" || !WITHOUT_ACCOUNT.has(refused.reason)) return refused.refusal;
+  await deps.core.db.withTenant({ organizationId: claims.org, userId: null }, (tx) =>
+    deps.sessions.refused(tx, claims.sub, "no_account"),
+  );
+  const { statusCode, kind, message } = refused.refusal;
+  return new ProxyRefusal(
+    provider,
+    statusCode,
+    kind,
+    `${message} This session goes on by itself when an account is ready.`,
+    null,
+    true,
+  );
 }
 
 function logRefusal(req: FastifyRequest, reason: string, claims: ModelProxyTokenClaims | null): void {
@@ -397,7 +449,7 @@ export async function identifyProxyCaller(
   }
   const { claims } = verified;
   const check = await deps.core.db.withTenant({ organizationId: claims.org, userId: null }, (tx) =>
-    checkCaller(deps, tx, req, provider, claims),
+    checkCaller(deps, tx, req, provider, claims, false),
   );
   if (!check.ok) {
     logRefusal(req, check.reason, claims);
@@ -415,6 +467,8 @@ export async function authenticateProxyRequest(
   req: FastifyRequest,
   provider: ModelProxyProvider,
   uses: readonly ModelProxyUse[],
+  /** A generation route: it needs a turn that pays for it (a model list or a token count does not). */
+  generating: boolean,
 ): Promise<ProxyCaller | ProxyRefusal> {
   const verified = await verifyBearer(deps, req, provider, uses);
   if ("reason" in verified) {
@@ -427,7 +481,7 @@ export async function authenticateProxyRequest(
     async (
       tx,
     ): Promise<{ identity: ProxyIdentity; row: PoolAccountRow; credential: string | null } | Refused> => {
-      const check = await checkCaller(deps, tx, req, provider, claims);
+      const check = await checkCaller(deps, tx, req, provider, claims, generating);
       if (!check.ok) return check;
       const { session } = check.identity;
       let row: PoolAccountRow | null;
@@ -467,7 +521,7 @@ export async function authenticateProxyRequest(
   );
   if ("refusal" in outcome) {
     logRefusal(req, outcome.reason, claims);
-    return outcome.refusal;
+    return generating ? noteWithoutAccount(deps, provider, claims, outcome) : outcome.refusal;
   }
   const { identity, row, credential } = outcome;
   if (credential !== null) return callerOn(identity, row, credential);
@@ -475,7 +529,7 @@ export async function authenticateProxyRequest(
   const opened = await openCredential(deps, identity, provider, row);
   if ("refusal" in opened) {
     logRefusal(req, opened.reason, claims);
-    return opened.refusal;
+    return generating ? noteWithoutAccount(deps, provider, claims, opened) : opened.refusal;
   }
   return opened;
 }
@@ -539,6 +593,8 @@ export async function failOverProxyCaller(
   caller: ProxyCaller,
   verdict: AccountVerdict,
   move: boolean,
+  /** The limit cut an answer already under way (`ProxyLimitedInput.cut`). */
+  cut = false,
 ): Promise<ProxyCaller | null> {
   const session = caller.session;
   if (!session) return null;
@@ -549,6 +605,7 @@ export async function failOverProxyCaller(
       verdict,
       now: new Date(),
       move,
+      cut,
     }),
   );
   const nextId = "row" in result ? result.row.id : null;

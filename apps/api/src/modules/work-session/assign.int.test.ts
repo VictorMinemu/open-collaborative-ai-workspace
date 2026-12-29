@@ -689,6 +689,9 @@ describe("people who lose access by the transfer (D-13, D-15, PD-05)", () => {
     const res = AssignWorkSessionResult.parse(await ok(assign(ana, id)));
     expect(res.removedCount).toBe(1);
     expect((await pia.request("GET", `/api/v1/work-sessions/${id}`)).status).toBe(404);
+    // ADR-0173: its process still holds Pia's credential, so the next turn first replaces it.
+    const kept = await su.query("select relaunch from app.work_sessions where id = $1", [id]);
+    expect(kept.rows).toEqual([{ relaunch: "due" }]);
     expect((await ok(leo.request("GET", `/api/v1/work-sessions/${id}`))).session.createdBy).toBe(anaId);
     const grants = await su.query(
       "select subject_id from app.work_session_grants where work_session_id = $1 and revoked_at is null",

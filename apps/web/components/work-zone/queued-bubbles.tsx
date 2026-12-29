@@ -356,8 +356,10 @@ export function QueuedBubbles({
     return () => window.removeEventListener("keydown", onKey);
   }, [session, prompts, canPrompt, actions, pending, promptActions]);
 
-  if (!queued.length && !message && !pending) return null;
-  const shown = showAll ? queued : queued.slice(0, QUEUED_SHOWN);
+  // ADR-0173: a turn that waits to go on is already in the timeline; only its place in the queue counts here.
+  const bubbles = queued.map((p, i) => ({ p, position: i + 1 })).filter(({ p }) => !p.continues);
+  if (!bubbles.length && !message && !pending) return null;
+  const shown = showAll ? bubbles : bubbles.slice(0, QUEUED_SHOWN);
   return (
     <div ref={container} className="min-w-0">
       <h3 data-queue-heading="" tabIndex={-1} className="sr-only focus:not-sr-only">
@@ -366,12 +368,12 @@ export function QueuedBubbles({
       <span role="status" aria-atomic="true" className="sr-only">
         {message}
       </span>
-      <QueuedListView count={queued.length} showAll={showAll} onShowAll={() => setShowAll(true)}>
-        {shown.map((p, i) => (
+      <QueuedListView count={bubbles.length} showAll={showAll} onShowAll={() => setShowAll(true)}>
+        {shown.map(({ p, position }) => (
           <QueuedBubble
             key={p.id}
             p={p}
-            position={i + 1}
+            position={position}
             session={session}
             decisions={promptActions}
             changes={changes}

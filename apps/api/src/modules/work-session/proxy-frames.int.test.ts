@@ -369,13 +369,14 @@ describe("switches and fallback keep working for proxied sessions (D-09, D-11)",
     const { id } = await startIdle(proxySigned);
     await disable(a);
     await setPolicy("claude", { fallbackToDeviceLogin: false });
-    const p = await prompt(id);
-    await eventually(async () => (await promptStatus(p)) === "failed");
-    expect((await sessionOf(id)).lastError).toBe(
-      "No account in the pool is ready. Add one in Settings › Account pool.",
-    );
-    const [refused] = await auditOf("work_prompt.refused", id);
-    expect(refused!.metadata.reason).toBe("no_account");
+    // ADR-0173: it would wait for an account, but Sam may not leave a prompt in the queue: refused, nothing kept.
+    const refused = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Fix it" });
+    expect(refused.status).toBe(409);
+    expect(refused.body!.error).toEqual({
+      code: "no_account",
+      message: "No account in the pool is ready. Add one in Settings › Account pool.",
+    });
+    expect((await sessionOf(id)).lastError).toBeNull();
     expect(proxySigned.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
   });
 });

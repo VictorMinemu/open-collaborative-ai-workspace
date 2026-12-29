@@ -125,7 +125,6 @@ import {
   type AccountPoolPort,
   cooldownUntil,
   earliestPoolReset,
-  everyAccountLimitedSentence,
   markLimited,
   markNeedsSignIn,
   noAccountSentence,
@@ -173,6 +172,21 @@ import { botLayerForSession } from "./bot-profile";
 import { type BrowserAsker, browserGrantFor, browserRequestOf, browserStateOf } from "./browser-grant";
 import { childAgents, sourceNote } from "./child-sessions";
 import { type AgentControlsLayer, loadControlsContext, type SessionAgentLayer } from "./context";
+import {
+  dispatchText,
+  endJoined,
+  GAVE_UP_TEXT,
+  holdPrompt,
+  markedTurn,
+  markTurn,
+  pauseFor,
+  pauseTurn,
+  relaunch,
+  sameDispatchText,
+  tooSoon,
+  WAITING,
+  waitingOf,
+} from "./continuity";
 import {
   buildRuntimeControls,
   type ControlsContext,
@@ -299,7 +313,8 @@ const STEERED_INTO_AT_END = sql`case when ${workPrompts.status} = 'dispatched' t
 /** `ensureAccount`'s answer: the account a command names (undefined = no pool support, null = the device's login). */
 export type AccountCheck =
   | { ok: true; account: StoredSessionAccount | null | undefined }
-  | { ok: false; message: string };
+  /** `denied` = a right is missing, not an account; else `until` is the first reset, when one is known. */
+  | { ok: false; message: string; denied?: true; until?: Date | null };
 
 type StoredTokenAccount = Extract<StoredSessionAccount, { kind: "token" }>;
 type StoredProxyAccount = Extract<StoredSessionAccount, { kind: "proxy" }>;
@@ -815,7 +830,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const ids = rows.map((r) => r.s.id);
     // Batch by session, then issue each read in order on this transaction's single connection.
     const queued = await tx
-      .select({ id: workPrompts.workSessionId, n: count() })
+      .select({ id: workPrompts.workSessionId, n: count(), waiting: WAITING })
       .from(workPrompts)
       .where(and(inArray(workPrompts.workSessionId, ids), eq(workPrompts.status, "queued")))
       .groupBy(workPrompts.workSessionId);
@@ -843,6 +858,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       .from(workBrowsers)
       .where(and(inArray(workBrowsers.workSessionId, ids), eq(workBrowsers.state, "open")));
     const live = new Set(openBrowsers.map((r) => r.id));
+    const waiting = new Map(queued.map((r) => [r.id, waitingOf(r.waiting)]));
     const q = new Map(queued.map((r) => [r.id, Number(r.n)]));
     const p = new Map(pending.map((r) => [r.id, Number(r.n)]));
     const since = new Map(running.map((r) => [r.id, r.since]));
@@ -904,6 +920,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           createdBy: s.createdBy,
           createdByName: dir.get(s.createdBy)?.displayName ?? null,
           queuedCount: q.get(s.id) ?? 0,
+          // ADR-0173: viewer-neutral (a reason, a time and a prompt id), so it rides the shared `ws:` stream as is.
+          waiting: s.status === "archived" ? null : (waiting.get(s.id) ?? null),
           queueRevision: s.queueRevision,
           pendingApprovals: p.get(s.id) ?? 0,
           lastError: s.lastError,
@@ -2602,6 +2620,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     if (grant && (!account.ok || account.account?.kind !== "proxy")) throw folderClosed();
     if (purpose === "admit" && !account.ok)
       throw conflict("The checkout is unavailable.", "checkout_unavailable");
+    // Every start mints a new credential, so nothing is left to replace.
+    if (s.relaunch) {
+      await tx.update(workSessions).set({ relaunch: null }).where(eq(workSessions.id, s.id));
+      s.relaunch = null;
+    }
     await this.deps.hub.enqueue(tx, {
       deviceId: s.deviceId,
       workSessionId: s.id,
@@ -2988,6 +3011,9 @@ export class WorkSessionService implements DeviceSessionHandler {
         .orderBy(...queueOrder())
         .limit(1);
       if (!next) return null;
+      // ADR-0173: an attempt to go on just failed; the queue keeps its order and waits for the next one.
+      if (tooSoon(next)) return null;
+      const continues = next.pause?.continues === true;
 
       const decided = await this.authorTurn(tx, s, next, undefined, arriving);
       if (!decided.ok) {
@@ -2998,7 +3024,7 @@ export class WorkSessionService implements DeviceSessionHandler {
         continue;
       }
       let reference: ReferenceSnapshot | null = null;
-      if (next.hostFileRefs) {
+      if (next.hostFileRefs && !continues) {
         if (this.deps.hub.awaitingFileResume(s.deviceId)) return null;
         reference = await referenceSnapshot(tx, this.deps, s, next);
         if (!reference) {
@@ -3035,7 +3061,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       // D-05, P-08, ADR-0045: the model can change while a prompt with attachments waits. Images it reads go inline;
       // every other file (an image it cannot read included) goes into the working tree. A device that cannot take
       // them, or a file over a limit lowered since, refuses the prompt (audited) and the arbiter moves on.
-      const filesForPrompt = await attachmentRowsForWorkPrompt(tx, next.id);
+      const filesForPrompt = continues ? [] : await attachmentRowsForWorkPrompt(tx, next.id);
       if (
         filesForPrompt.length &&
         !(await stillShareable(
@@ -3061,13 +3087,26 @@ export class WorkSessionService implements DeviceSessionHandler {
         continue;
       }
       const images = prepared.inline;
-      // 07.18 (PD-06, PD-16): the session's account, replaced first when it can no longer serve; none at all (fallback
-      // off, or the device's own login is not signed in) refuses the turn with the no_account sentence.
+      // 07.18 (PD-06, PD-16): the session's account, replaced first when it can no longer serve. With none at all
+      // (fallback off, or the device's own login not signed in) the prompt waits for one (ADR-0173); a right that is
+      // missing refuses the turn with the no_account sentence.
       account ??= await this.ensureAccount(tx, s, { authorId: next.authorUserId });
       if (!account.ok) {
+        if (!account.denied) {
+          await holdPrompt(tx, this, s, next, account.until ?? null);
+          return null;
+        }
         await this.refusePrompt(tx, s, next, "no_account");
         await this.setStatus(tx, s, s.status, { lastError: account.message });
         continue;
+      }
+      if (await relaunch(tx, this.deps, s, account.account?.kind === "proxy")) {
+        // The turn is decided and only waits for its process, so a member without the queue right keeps it.
+        if (next.permissionMode === null) {
+          await tx.update(workPrompts).set({ permissionMode: mode }).where(eq(workPrompts.id, next.id));
+          await this.reopen(tx, s);
+        }
+        return null;
       }
       const grant = s.folderPreparationId ? await this.deps.folders?.()?.execution?.(tx, s) : null;
       if (
@@ -3089,6 +3128,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           permissionMode: mode,
           executionGrant,
           executionMode: next.requestedMode === "interrupt" ? null : "queue",
+          ...(next.pause ? { pause: { ...next.pause, reason: null, until: null, retryAt: null } } : {}),
         })
         .where(eq(workPrompts.id, next.id))
         .returning();
@@ -3116,7 +3156,7 @@ export class WorkSessionService implements DeviceSessionHandler {
             ? { executionGrant: { id: executionGrant.id, model: executionGrant.model } }
             : {}),
           // A reference command is never executable as ordinary text, even after restart.
-          ...(reference ? {} : { text: next.body }),
+          ...(reference ? {} : { text: dispatchText(s, next) }),
           ...(this.deps.storage && (await canDeliverResults(tx, this.deps.perms, s, next))
             ? { deliverResults: true }
             : {}),
@@ -3171,7 +3211,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     opts: { proxyOnly?: boolean; authorId?: string } = {},
   ): Promise<AccountCheck> {
     const proxyOnly = opts.proxyOnly === true || !!s.folderPreparationId;
-    const denied = { ok: false as const, message: noAccountSentence(null) };
+    const denied = { ok: false as const, denied: true as const, message: noAccountSentence(null) };
     if (s.folderPreparationId && (!s.poolAccountId || !this.deps.pool || !(await this.folderActive(tx, s))))
       return denied;
     const pool = this.deps.pool;
@@ -3228,7 +3268,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       await this.switchAccount(tx, s, { ...change, to: null, until: limited ? until : null });
       return { ok: true, account: null };
     }
-    return { ok: false, message: noAccountSentence("none" in picked ? picked.earliestReset : null) };
+    const reset = "none" in picked ? picked.earliestReset : null;
+    return { ok: false, message: noAccountSentence(reset), until: reset };
   }
 
   /**
@@ -5026,7 +5067,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           !prompt ||
           !IN_FLIGHT.includes(prompt.status) ||
           !prompt.permissionMode ||
-          (!prompt.hostFileRefs && prompt.body !== cmd.payload.text) ||
+          ((!prompt.hostFileRefs || prompt.pause?.continues) &&
+            !sameDispatchText(prompt, cmd.payload.text)) ||
           !!prompt.steeredInto !== (payload.delivery === "steer") ||
           !ACTIVE_STATES.includes(s.status)
         )
@@ -5046,7 +5088,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           !!proof.controller !== !!prompt.steeredInto
         )
           throw new CommandUndeliverableError("access_revoked");
-        if (prompt.hostFileRefs || proof.reference) {
+        if ((prompt.hostFileRefs && !prompt.pause?.continues) || proof.reference) {
           const reference = await referenceSnapshot(tx, this.deps, s, prompt);
           if (
             !reference ||
@@ -6030,7 +6072,8 @@ export class WorkSessionService implements DeviceSessionHandler {
           consumer: "work_zone",
           now,
         });
-        await this.setStatus(tx, s, s.status, { lastError: everyAccountLimitedSentence(earliest) });
+        // ADR-0173: the turn ends as the device reports it, waits and goes on.
+        await markTurn(tx, s, "usage", earliest);
         return;
       }
       const picked = await pool.select(tx, {
@@ -6049,8 +6092,10 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (to === undefined) {
         // PD-16: no account for this turn; it fails as the device reports it. A session on the device's own login in an
         // organization without a pool keeps the runtime's own error.
-        if ("none" in picked && (from !== null || !picked.poolEmpty)) {
-          await this.setStatus(tx, s, s.status, { lastError: noAccountSentence(picked.earliestReset) });
+        // ADR-0173: with a usage limit (or a pool that has accounts to come back) it waits and goes on.
+        if ("none" in picked && (!authFailed || from !== null)) {
+          const reset = from === null ? until : picked.earliestReset;
+          await markTurn(tx, s, authFailed && !reset ? "account" : "usage", reset);
         }
         return;
       }
@@ -6061,11 +6106,30 @@ export class WorkSessionService implements DeviceSessionHandler {
           dispatchedAt: null,
           steeredInto: null,
           accountSwitches: p.accountSwitches + 1,
+          // ADR-0173: a turn that began goes on in the runtime's conversation; its request is never sent twice.
+          ...(p.status === "running" && !p.steeredInto
+            ? {
+                pause: {
+                  reason: null,
+                  until: null,
+                  retryAt: null,
+                  count: p.pause?.count ?? 0,
+                  continues: true,
+                },
+              }
+            : {}),
         })
         .where(and(eq(workPrompts.id, p.id), inArray(workPrompts.status, IN_FLIGHT)))
         .returning();
       // 07.13.1.1.4 review WR-03: the prompts steered into that turn (joined or not) go back with it, each at its own
       // place behind it, and re-run on the next account after it; whatever the device then reports for them is moot.
+      // ADR-0173: one that joined it is already in that conversation, so it ends with it instead.
+      const joined = await endJoined(tx, s, p.id);
+      for (const row of joined)
+        await recordPromptTransition(tx, this.deps.audit, row, s.deviceId, {
+          action: "completed",
+          device: true,
+        });
       const steers = await tx
         .update(workPrompts)
         .set({ status: "queued", dispatchedAt: null, steeredInto: null })
@@ -6083,7 +6147,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           action: "requeued",
           reason: "account_replaced",
         });
-      await publishQueue(tx, this, s, returned);
+      await publishQueue(tx, this, s, [...returned, ...joined]);
       await this.switchAccount(tx, s, {
         from,
         to,
@@ -6556,6 +6620,8 @@ export class WorkSessionService implements DeviceSessionHandler {
       // A launch ACK can reach us before its initial idle frame. Return that
       // frame's committed cursor without producing another transition.
       if (observed || (ev.type === "session.state" && ev.status === s.status)) return frame.localSeq;
+      // ADR-0173: the runtime's own error for a refusal the platform answers itself (the session says what it waits for).
+      if (ev.type === "session.error" && (await markedTurn(tx, s.id))) return frame.localSeq;
       const event = normalizeEvent(
         ev.type === "prompt.started"
           ? await this.startedEvent(tx, s, ev)
@@ -6639,7 +6705,6 @@ export class WorkSessionService implements DeviceSessionHandler {
       proof.into !== p.steeredInto ||
       proof.projectId !== s.projectId ||
       proof.sessionOwner !== s.createdBy ||
-      proof.accountId !== s.poolAccountId ||
       proof.authorUserId !== p.authorUserId ||
       p.authorAgentId !== null ||
       proof.authorAgentId !== null ||
@@ -6670,7 +6735,15 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       );
     const prior = head?.parent.executionGrant;
-    if (!head || !prior || prior.id !== proof.grantId || !matchesExecution(s, head.parent, prior))
+    if (
+      !head ||
+      !prior ||
+      prior.id !== proof.grantId ||
+      prior.ownerId !== s.createdBy ||
+      !matchesIssuedAttempt(s, head.parent, prior) ||
+      // The model proxy moves a proxied session to another account by itself (ADR-0173).
+      (prior.authority !== "proxy" && proof.accountId !== s.poolAccountId)
+    )
       return false;
     if (ev.type === "prompt.steered") return true;
     if (IN_FLIGHT.includes(head.parent.status)) return false;
@@ -6794,10 +6867,10 @@ export class WorkSessionService implements DeviceSessionHandler {
     s: SessionRow,
     ev: Extract<SessionEvent, { type: "prompt.started" }>,
   ): Promise<Extract<SessionEvent, { type: "prompt.started" }>> {
-    const plain = { type: "prompt.started" as const, promptId: ev.promptId };
+    let plain: typeof ev = { type: "prompt.started", promptId: ev.promptId };
     if (!UUID_RE.test(ev.promptId)) return plain;
     const [p] = await tx
-      .select({ steeredInto: workPrompts.steeredInto })
+      .select({ steeredInto: workPrompts.steeredInto, pause: workPrompts.pause })
       .from(workPrompts)
       .where(
         and(
@@ -6806,6 +6879,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           inArray(workPrompts.status, ["dispatched", "queued"]),
         ),
       );
+    if (p?.pause?.continues) plain = { ...plain, resumed: true };
     return p?.steeredInto ? { ...plain, fromSteer: true } : plain;
   }
 
@@ -6820,19 +6894,23 @@ export class WorkSessionService implements DeviceSessionHandler {
     s: SessionRow,
     ev: Extract<SessionEvent, { type: "prompt.completed" }>,
   ): Promise<Extract<SessionEvent, { type: "prompt.completed" }>> {
-    const { steerEnded: _device, ...plain } = ev;
+    const { steerEnded: _device, paused: _paused, ...plain } = ev;
     if (!UUID_RE.test(ev.promptId)) return plain;
     const [p] = await tx
-      .select({ steeredInto: workPrompts.steeredInto })
+      .select()
       .from(workPrompts)
       .where(
         and(
           eq(workPrompts.id, ev.promptId),
           eq(workPrompts.workSessionId, s.id),
-          eq(workPrompts.status, "dispatched"),
+          inArray(workPrompts.status, IN_FLIGHT),
         ),
       );
-    return p?.steeredInto ? { ...plain, steerEnded: true } : plain;
+    if (!p) return plain;
+    if (p.steeredInto) return p.status === "dispatched" ? { ...plain, steerEnded: true } : plain;
+    // ADR-0173: the turn met a wall that takes no right away; it waits and goes on.
+    const wall = await pauseFor(tx, s, p, ev, await this.stopping(tx, s, p.id));
+    return wall?.kind === "paused" ? { ...plain, paused: wall.reason } : plain;
   }
 
   /**
@@ -6858,6 +6936,23 @@ export class WorkSessionService implements DeviceSessionHandler {
         ),
       );
     return p ? ev : unknown;
+  }
+
+  /** Whether the message `p` was on its way into a turn that has just been put back to wait (ADR-0173). */
+  private async steerOfPaused(tx: Tx, s: SessionRow, p: PromptRow): Promise<boolean> {
+    if (!p.steeredInto || p.status !== "dispatched") return false;
+    const [head] = await tx
+      .select({ id: workPrompts.id })
+      .from(workPrompts)
+      .where(
+        and(
+          eq(workPrompts.id, p.steeredInto),
+          eq(workPrompts.workSessionId, s.id),
+          eq(workPrompts.status, "queued"),
+          isNotNull(workPrompts.pause),
+        ),
+      );
+    return !!head;
   }
 
   private async apply(
@@ -6969,16 +7064,24 @@ export class WorkSessionService implements DeviceSessionHandler {
       case "prompt.completed": {
         if (!UUID_RE.test(ev.promptId)) return;
         const status = ev.interrupted ? "cancelled" : ev.isError ? "failed" : "completed";
+        const own = and(
+          eq(workPrompts.id, ev.promptId),
+          eq(workPrompts.workSessionId, s.id),
+          inArray(workPrompts.status, IN_FLIGHT),
+        );
+        const [ending] = await tx.select().from(workPrompts).where(own);
+        const wall = ending?.pause?.reason;
+        if (ending && ev.paused) {
+          await reconcileLegacyUsage(tx, s, ending, ev.usage, this.deps.realtime);
+          await pauseTurn(tx, this.deps, this, s, ending, ev.paused);
+        } else if (ending && status === "failed" && (await this.steerOfPaused(tx, s, ending))) {
+          // It never joined the turn that now waits, so it keeps its place behind it.
+          await this.requeueUnjoinedSteers(tx, s);
+        }
         const [p] = await tx
           .update(workPrompts)
           .set({ status, completedAt: sql`now()`, steeredInto: STEERED_INTO_AT_END })
-          .where(
-            and(
-              eq(workPrompts.id, ev.promptId),
-              eq(workPrompts.workSessionId, s.id),
-              inArray(workPrompts.status, IN_FLIGHT),
-            ),
-          )
+          .where(own)
           .returning();
         if (p) {
           await recordPromptTransition(tx, this.deps.audit, p, s.deviceId, { action: status, device: true });
@@ -6996,7 +7099,12 @@ export class WorkSessionService implements DeviceSessionHandler {
         )
           return;
         if (p) await this.reconcileApprovals(tx, s);
-        await this.afterPromptEnded(tx, s);
+        // The runtime's error was held back for a turn that would go on; one that does not says why it stopped.
+        await this.afterPromptEnded(
+          tx,
+          s,
+          ev.paused ? null : p?.status === "failed" && wall ? GAVE_UP_TEXT[wall] : undefined,
+        );
         if (s.folderPreparationId) return;
         // Refresh the Changes panel after every turn.
         await this.deps.hub.enqueue(tx, {
@@ -7302,6 +7410,7 @@ export function toPrompt(
     version: r.version,
     priority: r.priority,
     runNext: r.runNext,
+    ...(r.status === "queued" && r.pause?.continues ? { continues: true as const } : {}),
     body: r.body,
     status: r.status,
     position: r.position,

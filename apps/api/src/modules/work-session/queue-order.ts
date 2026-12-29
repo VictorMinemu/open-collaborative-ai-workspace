@@ -140,7 +140,8 @@ export function queueOrder(project?: Pick<Prompt, "id"> & Pick<UpdatePromptReque
       : sql`case when ${workPrompts.id}=${project.id} then ${project.priority} else ${workPrompts.priority} end`;
   return [
     asc(sql`case when ${workPrompts.status}<>'queued' or ${workPrompts.steeredInto} is not null then -1
-   when ${pin} then 0 when (${priority})='high' then 1 when (${priority})='normal' then 2 else 3 end`),
+   when ${pin} then 0 when (${workPrompts.pause}->>'continues')::boolean then 1
+   when (${priority})='high' then 2 when (${priority})='normal' then 3 else 4 end`),
     asc(workPrompts.position),
     asc(workPrompts.createdAt),
     asc(workPrompts.id),
