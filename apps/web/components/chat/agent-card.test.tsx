@@ -1057,7 +1057,7 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     ).toContain('data-testid="chat-receipt"');
   });
 
-  it("ADR-0180: an order the card cuts starts only once all of it is on screen", () => {
+  it("ADR-0181: an order the card cuts starts only once all of it is on screen", () => {
     const prompt = `${"Check every invoice line. ".repeat(40)}LAST WORDS`;
     const fields = wzCard().fields.map((f) =>
       f.label === "Prompt" ? { ...f, value: `${prompt.slice(0, 480)}…` } : f,

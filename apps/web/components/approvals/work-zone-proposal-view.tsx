@@ -14,7 +14,16 @@ import {
   type WorkZoneProposalView as WorkZoneProposal,
   type WorkZoneStartBlock,
 } from "@ocw/contracts";
-import { FolderGit2, FolderX, Info, Laptop, Lock, type LucideIcon, Sparkles } from "lucide-react";
+import {
+  FolderGit2,
+  FolderX,
+  Info,
+  Laptop,
+  Lock,
+  type LucideIcon,
+  Sparkles,
+  TriangleAlert,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { UntrustedText } from "./untrusted-text";
@@ -303,8 +312,37 @@ function FactCell({
 
 const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
 
+/** A focusable named region: a long text scrolls inside it, by keyboard too. */
+function TextPanel({
+  labelledBy,
+  testId,
+  className,
+  children,
+}: {
+  labelledBy: string;
+  testId: string;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="region"
+      aria-labelledby={labelledBy}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard (axe scrollable-region-focusable)
+      tabIndex={0}
+      data-testid={testId}
+      className={cn(
+        "overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/50 px-4 py-3 text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.03]",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /**
- * The fact strip, the prompt and the notes. `device` is the live state (see `deviceStateOf`). The prompt is the bot's
+ * The fact strip, what the person wrote apart from what the bot wrote (ADR-0181), and the notes. `device` is the live state (see `deviceStateOf`). The prompt is the bot's
  * text (untrusted model output): `UntrustedText`, so text nodes with its whitespace kept, revealed invisible characters
  * as chips, never Markdown, HTML or links (T-07.5-12-01, T-07.5-13-01).
  */
@@ -377,23 +415,45 @@ export function WorkZoneProposalView({
         />
       </dl>
 
+      {view.notices?.length ? (
+        <ul data-testid="work-zone-notices" className="grid min-w-0 gap-2">
+          {view.notices.map((text) => (
+            <li
+              key={text}
+              className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 text-sm dark:text-amber-200"
+            >
+              <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0">{text}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {view.written?.length ? (
+        <div className="grid min-w-0 gap-2">
+          <h2 id="work-zone-written-title" className={SECTION_TITLE}>
+            What you wrote
+          </h2>
+          <TextPanel labelledBy="work-zone-written-title" testId="work-zone-written" className="max-h-60">
+            {view.written.map((text, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a fixed copy of past messages, never reordered
+              <p key={i} className="not-first:mt-3 not-first:border-t not-first:pt-3">
+                <UntrustedText text={text} />
+              </p>
+            ))}
+          </TextPanel>
+        </div>
+      ) : null}
+
       <div className="grid min-w-0 gap-2">
         <h2 id="work-zone-prompt-title" className={SECTION_TITLE}>
-          Prompt
+          What {bot} wrote
         </h2>
-        {/* A focusable named region: a long prompt scrolls inside it, by keyboard too. */}
-        <div
-          role="region"
-          aria-labelledby="work-zone-prompt-title"
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable region must be reachable by keyboard (axe scrollable-region-focusable)
-          tabIndex={0}
-          data-testid="work-zone-prompt"
-          className="max-h-[480px] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/50 px-4 py-3 text-sm leading-5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40 dark:bg-white/[0.03]"
-        >
+        <TextPanel labelledBy="work-zone-prompt-title" testId="work-zone-prompt" className="max-h-[480px]">
           <UntrustedText text={view.prompt} />
-        </div>
+        </TextPanel>
         <p data-testid="work-zone-written-by" className="text-muted-foreground text-xs">
-          Written by {bot}. Read it before starting: it runs on your device, as you.
+          This is the whole order. Read it before starting: it runs on your device, as you.
         </p>
         <p className="flex items-start gap-1.5 text-muted-foreground text-xs">
           <Info aria-hidden className="mt-px size-3.5 shrink-0" />

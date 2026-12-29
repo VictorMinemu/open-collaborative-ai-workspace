@@ -1599,6 +1599,8 @@ export async function turnPolicy(
      */
     briefOnly?: boolean;
     taintedAtStart?: boolean;
+    /** ADR-0181: `taintedAtStart` came only with the chat, its history or the question answered (`taint_inherited`). */
+    taintInherited?: boolean;
     /** Phase 07.6 (D-12): an automation run's turn (no person present): never the browser tools. */
     unattended?: boolean;
     /** ADR-0137: the run comes from its owner's schedule or Run now, never from a webhook or a mail. */
@@ -1718,6 +1720,9 @@ export async function turnPolicy(
   const capabilityKind = capabilityKindOf(p.conversationKind);
   // 07.27-30 (D-33): an invoked skill whose text is not the asker's own starts the turn tainted, like inbound content.
   const taintedAtStart = p.briefOnly === true || p.taintedAtStart === true || p.invoked?.untrusted === true;
+  // ADR-0181: the turn itself brought nothing from outside; anything it reads later ends this (trigger).
+  const broughtNothing =
+    !taintedAtStart || (p.taintInherited === true && p.briefOnly !== true && p.invoked?.untrusted !== true);
   // The kind the capability rules see: a "dm" shared by two or more humans is not a private chat (no memory).
   const scopeKind = await memoryScopeKind(tx, p.conversationId, capabilityKind);
   const board = await isBoardChannel(tx, p.conversationId, capabilityKind);
@@ -2203,7 +2208,7 @@ export async function turnPolicy(
       scopeKind === "dm" &&
       // ADR-0157: a watch's own chat starts tainted by what the watch told, and still takes "fewer alerts": only the
       // schedule tool, whose route accepts nothing there but the watch settings, on a card.
-      (!taintedAtStart || inWatchChat) &&
+      (!taintedAtStart || inWatchChat || broughtNothing) &&
       !p.unattended &&
       !p.chain &&
       !p.invoked &&
@@ -2213,7 +2218,10 @@ export async function turnPolicy(
       const allowed = await perms.filterFor(
         tx,
         { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
-        taintedAtStart ? [BUILTIN_TOOLS.automationManage] : PERSONAL_WORK_TOOL_NAMES,
+        // ADR-0181: with only inherited marks their yes may still answer the card of a new session (the route decides).
+        !taintedAtStart
+          ? PERSONAL_WORK_TOOL_NAMES
+          : [inWatchChat ? BUILTIN_TOOLS.automationManage : BUILTIN_TOOLS.approvalAnswer],
         "bot.tool.use",
         (tool) => ({ ...computed.toolResource, tool }),
       );
@@ -2515,6 +2523,7 @@ export async function turnPolicy(
       ? (task?.helperScope ?? null)
       : null,
     tainted: taintedAtStart,
+    taintInherited: broughtNothing && (taintedAtStart || !!sticky),
     // Phase 07.23 (D-07): where the turn came from; a person's turn is `mention` (or `reply_mode`) with no ref.
     originKind: p.origin?.kind ?? "mention",
     originRef: p.origin?.ref ?? null,

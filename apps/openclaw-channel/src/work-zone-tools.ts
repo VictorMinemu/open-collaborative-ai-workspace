@@ -85,7 +85,7 @@ export const WORK_ZONE_SENTENCES = {
   success: (n: Names) =>
     `I proposed a session in ${n.project ?? "that project"} on ${deviceOf(n)}. ` +
     `${capitalized(asker(n))} can start it from the card.`,
-  // Only an API older than ADR-0180 answers this one.
+  // Only an API older than ADR-0181 answers this one.
   tainted: (n: Names) =>
     "The workspace didn't take this proposal after outside content was read here. " +
     `Tell ${asker(n)} they can start the session themselves in Work Zone, New session.`,
@@ -404,7 +404,7 @@ function startTool(deps: Deps, ctx: WorkZoneToolContext): OpenClawAgentTool {
       const built = proposalOf(t, asParams(params));
       if ("error" in built) return answer(built.error, false, built.code);
       const { body } = built;
-      // ADR-0180: after outside content the route decides (a card that says so, or a refusal with a way out).
+      // ADR-0181: after outside content the route decides (a card that says so, or a refusal with a way out).
       let code: string;
       try {
         const r = await client.proposeWorkZone(body, signal);

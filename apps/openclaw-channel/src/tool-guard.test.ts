@@ -586,7 +586,7 @@ describe("tool guard under abuse (Task 3)", () => {
       expect(g.activeTurn(SESSION)?.tainted).toBe(false);
     });
 
-    it("ADR-0180: after outside content ocw_start_work_zone still reaches its route, which answers with a marked card", async () => {
+    it("ADR-0181: after outside content ocw_start_work_zone still reaches its route, which answers with a marked card", async () => {
       const fake = fakeClient();
       const g = createToolGuard({ client: () => fake.client });
       g.beginTurn(SESSION, {
@@ -1786,7 +1786,7 @@ describe("bot Work Zone session tools (07.16 D-08, D-20, PD-09, PD-15, Pitfall 7
     );
     // 07.17 D-06 / D-12: the board routes decide a move (the tool refuses create itself).
     expect(await g.beforeToolCall(call("ocw_board_card", { action: "move" }), ctx())).toBeUndefined();
-    // ADR-0180: its route answers with a marked card.
+    // ADR-0181: its route answers with a marked card.
     expect(await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx())).toBeUndefined();
     expect(await g.beforeToolCall(call("ocw_work_project_create", {}), ctx())).toMatchObject({ block: true });
     expect(await g.beforeToolCall(call("ocw_automation_propose", {}), ctx())).toMatchObject({ block: true });
@@ -1825,7 +1825,7 @@ describe("bot Work Zone session tools (07.16 D-08, D-20, PD-09, PD-15, Pitfall 7
     );
     // 07.17 D-06 / D-12: the board routes decide a move (the tool refuses create itself).
     expect(await g.beforeToolCall(call("ocw_board_card", { action: "move" }), ctx())).toBeUndefined();
-    // ADR-0180: its route answers with a marked card.
+    // ADR-0181: its route answers with a marked card.
     expect(await g.beforeToolCall(call("ocw_start_work_zone", {}), ctx())).toBeUndefined();
     expect(await g.beforeToolCall(call("ocw_work_project_create", {}), ctx())).toMatchObject({ block: true });
     const write = call("ocw_connector_call", { connector: "m1a2b3c4d", tool: "create_issue", arguments: {} });

@@ -502,7 +502,7 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     stanDmId = personal.dmId;
   });
 
-  it("ADR-0180: a turn that read untrusted content gets a marked card, never a start", async () => {
+  it("ADR-0181: a turn that read untrusted content gets a marked card, never a start", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
@@ -542,7 +542,7 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     }
   });
 
-  it("ADR-0180: with nobody present a marked turn proposes nothing and says why", async () => {
+  it("ADR-0181: with nobody present a marked turn proposes nothing and says why", async () => {
     for (const origin of ["automation", "work_session", "task"] as const) {
       const eventId = await freshTurn();
       await su.query("update app.agent_turns set tainted = true, origin_kind = $2 where event_id = $1", [

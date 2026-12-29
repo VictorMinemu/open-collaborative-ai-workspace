@@ -11,6 +11,7 @@ export { type AdaptiveSeries, adaptiveClock, adaptiveSeries, emptyEvidence } fro
 export {
   accountNamed,
   approvalMeant,
+  bindStartCheck,
   type ConsentProof,
   consentScope,
   consentUsed,
@@ -79,5 +80,13 @@ export function createApprovalModule(core: Core): { module: ApiModule; service: 
 }
 
 export { invalidateTurnReviews, invalidateUnclaimedReviews } from "./review-invalidation";
+export {
+  type JudgedAction,
+  orderIsTheirs,
+  type PreparedStartCheck,
+  type StartChecked,
+  startInputDigest,
+  writtenBefore,
+} from "./start-check";
 
 export { recordReviewVote, reviewVotes } from "./votes";

@@ -400,7 +400,7 @@ describe("ocw_start_work_zone and ocw_work_zone_projects (07.5 D-03, C-01): thin
   });
 });
 
-describe("no mode, a card after outside content (ADR-0180), a fixed sentence for every refusal (07.5 D-03, APPROVE-04, UI-SPEC R10)", () => {
+describe("no mode, a card after outside content (ADR-0181), a fixed sentence for every refusal (07.5 D-03, APPROVE-04, UI-SPEC R10)", () => {
   it("the parameter schema is closed and cannot express a permission mode, a model or full access", () => {
     const { tool } = setup();
     const t = tool("ocw_start_work_zone");
@@ -456,7 +456,7 @@ describe("no mode, a card after outside content (ADR-0180), a fixed sentence for
     expect(calls).toEqual([]);
   });
 
-  it("ADR-0180: after outside content the route decides, and each refusal names a way out that works", async () => {
+  it("ADR-0181: after outside content the route decides, and each refusal names a way out that works", async () => {
     const { calls, begin, guard, tool } = setup();
     begin();
     const t = guard.activeTurn(SESSION);
@@ -613,7 +613,7 @@ describe("the gate and the Work Zone tools through the real entry (07.5-10, Task
     return (owned.factory as Factory)(ctx);
   };
 
-  it("neither tool is asked at /tool-calls; after a web call the proposal still reaches its route (ADR-0180)", async () => {
+  it("neither tool is asked at /tool-calls; after a web call the proposal still reaches its route (ADR-0181)", async () => {
     toolGuard.beginTurn(SESSION, {
       eventId: "evt-g1",
       agentId: BOT,

@@ -1986,7 +1986,7 @@ function WorkZoneProposalCard({
     "claude-code";
   const forValue = fieldOf(card, "For");
   const person = forValue?.split(" · proposed by ")[0]?.trim() || "the person it was proposed for";
-  // ADR-0180: an order the card cuts, or one written after outside content, starts only with all of it on screen. It
+  // ADR-0181: an order the card cuts, or one written after outside content, starts only with all of it on screen. It
   // comes from the review, and the decision goes there.
   const partial = pending && requester && mayDecide && !showsAll(link);
   const review = useApproval(partial ? link.id : null);

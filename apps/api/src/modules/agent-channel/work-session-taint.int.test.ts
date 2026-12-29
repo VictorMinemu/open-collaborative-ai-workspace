@@ -950,7 +950,7 @@ describe("every tainted outcome is audited with the outside-content mark and nev
   });
 });
 
-describe("bots without a profile after outside content (BWZ-06, ADR-0180)", () => {
+describe("bots without a profile after outside content (BWZ-06, ADR-0181)", () => {
   it("ocw_start_work_zone on a tainted turn posts one marked card and starts nothing", async () => {
     const eventId = await taintedAsk("kit");
     const [turn] = await rowsOf("select tools from app.agent_turns where event_id = $1", [eventId]);

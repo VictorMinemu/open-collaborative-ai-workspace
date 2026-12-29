@@ -10,6 +10,8 @@ import {
   PERMISSION_MODE_LABELS,
   type RuntimeId,
   RuntimeInfo,
+  StartCheckReason,
+  startCheckNotice,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_START_KIND,
   WORK_ZONE_WAITING_CODE,
@@ -44,7 +46,14 @@ import {
   type ApprovalKind,
   type ApprovalRow,
   type ApprovalService,
+  consentScope,
+  type HashAtom,
+  type JudgedAction,
+  orderIsTheirs,
+  outsideOf,
+  type PreparedStartCheck,
   reportConsent,
+  writtenBefore,
 } from "../approval";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import { orgResource, type PermissionService } from "../organization";
@@ -90,7 +99,7 @@ export type ProposalStartFn = (...args: Parameters<WorkSessionStartFn>) => Promi
 export interface WorkZoneProposalDeps {
   core: Pick<Core, "audit">;
   perms: PermissionService;
-  approvals: Pick<ApprovalService, "request" | "consentPending">;
+  approvals: Pick<ApprovalService, "request" | "consentPending" | "prepareStart">;
 }
 
 /** Where a person's Start left the proposal (ADR-0154). */
@@ -103,13 +112,18 @@ export type ProposalStartOutcome =
 /** What the Agent Channel routes call (the work-session module's `proposals`). */
 export interface WorkZoneProposalService {
   /**
-   * `tainted`: the turn read outside content or a session's output (07.16 D-18; ADR-0180 for `ocw_start_work_zone`), so
-   * the card says so and is the only way to start it in that turn.
+   * `tainted` (07.16 D-18): the caller already knows the order comes after outside content. Otherwise the turn's marks and
+   * its chat say it, unless the person typed the whole order (ADR-0181). The card then says so, and so does the session.
    */
   propose(
     tx: Tx,
     p: { turn: AgentTurnRow; input: AgentChannelWorkZonePropose; tainted?: boolean },
   ): Promise<AgentChannelWorkZoneProposeResponse>;
+  /** ADR-0181: what a separate model must read before `propose` runs under the same claim; null = nothing. */
+  prepare(
+    tx: Tx,
+    p: { turn: AgentTurnRow; input: AgentChannelWorkZonePropose },
+  ): Promise<PreparedStartCheck | null>;
   listProjects(tx: Tx, p: { turn: AgentTurnRow }): Promise<AgentChannelWorkZoneProjectsResponse>;
   /**
    * The one way to start a proposal without its card (ADR-0154): `userId` pressed Start, or said so in words the caller
@@ -163,6 +177,13 @@ function excerpt(prompt: string): string {
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   return `${cut.trimEnd()}…`;
 }
+
+/** Why the person should read it with care (ADR-0181). */
+const noticesOf = (p: ProposalRow): string[] =>
+  [
+    p.tainted ? TAINTED_PROPOSAL_NOTICE : null,
+    startCheckNotice(z.array(StartCheckReason).catch(["unchecked"]).parse(p.startReview)),
+  ].filter((text) => text !== null);
 
 const titleOf = (projectName: string) => `Start a session in ${projectName}`.slice(0, 200);
 
@@ -314,6 +335,45 @@ async function ownerWait(
   };
 }
 
+interface StartOf {
+  agentId: string;
+  userId: string;
+  projectId: string;
+  deviceId: string;
+  runtime: RuntimeId;
+  prompt: string;
+}
+
+/** What a start's hash covers: the same before the proposal is stored as after it. */
+const startAtoms = (p: StartOf): HashAtom[] => [
+  p.agentId,
+  p.userId,
+  p.projectId,
+  p.deviceId,
+  p.runtime,
+  sha256Hex(p.prompt),
+];
+
+/** The start as people read it, with the other places they could have meant (ADR-0181); null when it is gone. */
+async function startAction(tx: Tx, perms: PermissionService, p: StartOf): Promise<JudgedAction | null> {
+  const { projects: all } = await listProposableProjects(tx, { perms }, { turn: { userId: p.userId } });
+  const isIt = (x: (typeof all)[number]) => x.projectId === p.projectId && x.device.id === p.deviceId;
+  const it = all.find(isIt);
+  if (!it) return null;
+  const others = all.filter((x) => !isIt(x));
+  return {
+    project: it.name,
+    device: it.device.name,
+    runtime: RUNTIME_LABEL[p.runtime],
+    order: p.prompt,
+    shownWhole: p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars,
+    // The list is cut, so the ones easiest to mistake for it come first.
+    others: [...others.filter((x) => x.name === it.name), ...others.filter((x) => x.name !== it.name)].map(
+      (x) => ({ project: x.name, device: x.device.name }),
+    ),
+  };
+}
+
 // ---------------------------------------------------------------- the approval kind
 
 /**
@@ -342,7 +402,7 @@ export function workZoneStartKind(deps: {
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
-      return [p.agentId, p.requestedForUserId, p.projectId, p.deviceId, p.runtime, sha256Hex(p.prompt)];
+      return startAtoms({ ...p, userId: p.requestedForUserId });
     },
 
     async canDecide(tx, deciderUserId, row) {
@@ -381,6 +441,8 @@ export function workZoneStartKind(deps: {
         runtime: live.runtime,
         mode: "default",
         prompt: p.prompt,
+        written: await writtenBefore(tx, p.id),
+        notices: noticesOf(p),
         agent: { id: p.agentId, displayName: who.bot.slice(0, 200) },
         requestedFor: { id: p.requestedForUserId, displayName: who.person.slice(0, 200) },
         origin: await originOf(tx, p.conversationId),
@@ -419,7 +481,7 @@ export function workZoneStartKind(deps: {
       const pending = row.status === "pending";
       const wait = await ownerWait(tx, row, p);
       return {
-        // ADR-0180: a long order is an excerpt on the card, and one that needs a careful look is started only where all
+        // ADR-0181: a long order is an excerpt on the card, and one that needs a careful look is started only where all
         // of it was read: the review, or the card once it loaded the review.
         display:
           !p.tainted && p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars ? "exact" : "summary",
@@ -431,15 +493,14 @@ export function workZoneStartKind(deps: {
       };
     },
 
-    // ADR-0150: the card cuts a long prompt.
-    async answerable(tx, row, { outside }) {
-      const p = await loadProposal(tx, row.resourceId);
-      return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
+    // ADR-0150: before any outside content reached the chat, a yes to its card is enough.
+    async answerable(_tx, _row, { outside }) {
+      return !outside;
     },
-    // ADR-0171: a new session starts in `default`, where commands still ask.
-    async asCalled(tx, row) {
+    // ADR-0181: after it, a separate model reads whether their words ask for exactly this.
+    async judged(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
-      return p && { args: { prompt: p.prompt }, session: { id: null, unattended: p.tainted } };
+      return p && startAction(tx, perms, { ...p, userId: p.requestedForUserId });
     },
 
     async card(tx, row) {
@@ -458,6 +519,7 @@ export function workZoneStartKind(deps: {
         { label: "For", value: `${who.person} · proposed by ${who.bot}`.slice(0, 500) },
         { label: "Prompt", value: shown },
       ];
+      const notices = noticesOf(p);
       return {
         cardKind: "work_zone",
         card: {
@@ -468,7 +530,7 @@ export function workZoneStartKind(deps: {
           actions: [{ kind: "open", label: "Review", target: `/approvals/${row.id}` }],
           summary: shown,
           // D-18: the person reviews the exact prompt knowing the bot read outside content first.
-          ...(p.tainted ? { notices: [{ tone: "warning" as const, text: TAINTED_PROPOSAL_NOTICE }] } : {}),
+          ...(notices.length ? { notices: notices.map((text) => ({ tone: "warning" as const, text })) } : {}),
         },
         labels: { approve: "Start session", deny: "Dismiss", open: "Review" },
       };
@@ -560,6 +622,47 @@ function stateOf(row: Pick<ApprovalRow, "status"> & { expired: boolean }): WorkZ
   }
 }
 
+/** Outside content reached this private chat before, although this turn carries no mark. */
+async function afterOutside(tx: Tx, turn: AgentTurnRow): Promise<boolean> {
+  const [conv] = await tx
+    .select({ kind: conversations.kind })
+    .from(conversations)
+    .where(eq(conversations.id, turn.conversationId))
+    .limit(1);
+  return !!conv && isPrivateBotChat(conv.kind) && (await outsideOf(tx, turn)) !== "never";
+}
+
+/** ADR-0181: a turn that read nothing from outside itself, with an order the person typed whole: the text is theirs. */
+const isTheirs = async (tx: Tx, turn: AgentTurnRow, prompt: string): Promise<boolean> =>
+  ((!turn.tainted && !turn.sessionOutputRead && !turn.memberData) || turn.taintInherited) &&
+  (await orderIsTheirs(tx, turn, prompt));
+
+/** `WorkZoneProposalService.prepare`: the same action `propose` will store, read before it. */
+export async function prepareProposal(
+  tx: Tx,
+  { perms, approvals }: Pick<WorkZoneProposalDeps, "perms" | "approvals">,
+  { turn, input }: { turn: AgentTurnRow; input: AgentChannelWorkZonePropose },
+): Promise<PreparedStartCheck | null> {
+  const start: StartOf = {
+    agentId: turn.agentId,
+    userId: turn.userId,
+    projectId: input.projectId,
+    deviceId: input.deviceId,
+    runtime: input.runtime ?? DEFAULT_RUNTIME,
+    prompt: input.prompt.trim(),
+  };
+  const action = await startAction(tx, perms, start);
+  return (
+    action &&
+    approvals.prepareStart(tx, {
+      agentId: turn.agentId,
+      kind: WORK_ZONE_START_KIND,
+      atoms: startAtoms(start),
+      action,
+    })
+  );
+}
+
 /**
  * Proposes a session for the turn's human. The route has already found the live turn, required the tool in it and
  * claimed the call as side-effecting. Checks, in order, in this one transaction:
@@ -567,9 +670,8 @@ function stateOf(row: Pick<ApprovalRow, "status"> & { expired: boolean }): WorkZ
  * signed in → an identical proposal (same approval back) → at most 3 pending per (bot, human) → store, request, card.
  * A refusal stores and posts nothing and is audited with its code.
  *
- * `tainted` (07.16 D-18, ADR-0180): the turn read outside content (the route claimed the call with `outsideContent`):
- * the same checks for the same human; the row is stored `tainted = true`, its card carries the warning notice and its
- * audits say `tainted: true`.
+ * A proposal after outside content (07.16 D-18, ADR-0181) passes the same checks for the same human; the row is stored
+ * `tainted = true`, its card carries the warning notice and its audits say `tainted: true`.
  */
 export async function proposeWorkZone(
   tx: Tx,
@@ -581,7 +683,10 @@ export async function proposeWorkZone(
   const human = turn.userId;
   const runtime = input.runtime ?? DEFAULT_RUNTIME;
   const prompt = input.prompt.trim();
-  const tainted = p.tainted === true;
+  const tainted =
+    p.tainted === true ||
+    ((turn.tainted || turn.sessionOutputRead || (await afterOutside(tx, turn))) &&
+      !(await isTheirs(tx, turn, prompt)));
   const ids = {
     eventId: turn.eventId,
     projectId: input.projectId,
@@ -746,6 +851,7 @@ export async function proposeWorkZone(
       prompt,
       promptSha256,
       tainted,
+      startReview: [...(consentScope()?.checked?.reasons ?? [])],
     })
     .returning({ id: workZoneProposals.id });
   if (!proposal) throw new Error("work zone proposal insert returned no row");
@@ -805,7 +911,7 @@ export async function mayOpenRepoProject(
 export async function listProposableProjects(
   tx: Tx,
   deps: Pick<WorkZoneProposalDeps, "perms">,
-  p: { turn: AgentTurnRow },
+  p: { turn: Pick<AgentTurnRow, "userId"> },
 ): Promise<AgentChannelWorkZoneProjectsResponse> {
   const human = p.turn.userId;
   if (!(await mayCreate(tx, deps.perms, human))) return { projects: [] };

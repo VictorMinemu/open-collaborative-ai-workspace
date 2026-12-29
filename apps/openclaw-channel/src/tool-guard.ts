@@ -386,7 +386,7 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
  * anyway when its rules say so (D-08). Every `ALWAYS_SIDE_EFFECTING` tool keeps its local block.
  */
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
-  // ADR-0180: the route answers with a marked card only the person starts, or refuses and says why.
+  // ADR-0181: the route answers with a marked card only the person starts, or refuses and says why.
   "ocw_start_work_zone",
   // ADR-0151: after a colleague's text the route acts only on the person's own stored message, or on the one request the
   // turn is about.
@@ -457,7 +457,7 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
  * file tools too, decided by their routes).
  */
 const SESSION_OUTPUT_EXEMPT: ReadonlySet<string> = new Set([
-  // ADR-0180: a proposal after a session's output is a marked card too.
+  // ADR-0181: a proposal after a session's output is a marked card too.
   "ocw_start_work_zone",
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_STOP_TOOL,
@@ -565,7 +565,7 @@ const BOARD_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true
  * Always side-effecting, whatever flags a turn carries: writing memory after untrusted content is exactly the
  * injection the taint rule exists for (D-08, T-03.1-07-02, T-07.2-07-02). A memory
  * proposal is not here: a person approves it before anything is written, so a tainted turn may still propose (flagged by
- * the API). Neither is a Work Zone proposal (ADR-0180): its route marks it, and only the person starts it from its card.
+ * the API). Neither is a Work Zone proposal (ADR-0181): its route marks it, and only the person starts it from its card.
  * An automation proposal is (07.6 D-02): outside content must never schedule work that runs as a person, whatever a turn's approval flag says.
  */
 const ALWAYS_SIDE_EFFECTING: ReadonlySet<string> = new Set([

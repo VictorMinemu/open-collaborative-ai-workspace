@@ -5619,7 +5619,7 @@ export const WORK_ZONE_PROPOSAL_REFUSALS = [
   "unknown_turn",
   "not_in_turn",
   "tainted",
-  // ADR-0180: after outside content, with nobody there to decide the card, or in a watch's own chat.
+  // ADR-0181: after outside content, with nobody there to decide the card, or in a watch's own chat.
   "unattended",
   "watch_chat",
   "cap_reached",

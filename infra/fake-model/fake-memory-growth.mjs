@@ -1,7 +1,33 @@
 /** Deterministic data for the loopback model. Markers in user messages never select a purpose. */
 export function growthPurpose(instructions) {
   const first = instructions[0]?.split("\n")[0];
+  if (first === "OCW_START_CHECK_V1") return "start_check";
   return /^OCW_MEMORY_GROWTH_V1\/(private|shared|style|completion|baseline|candidate)$/u.exec(first)?.[1];
+}
+
+/**
+ * ADR-0181: `[[check:<answer>]]` in the person's newest message is the answer; the same text anywhere else is ignored,
+ * so a test proves which part of the request decides. Without one nothing is clear.
+ */
+async function startCheckReply(data, res) {
+  const said = /\[\[check:([a-z,]+)\]\]/u.exec(data.person?.at(-1)?.text ?? "")?.[1] ?? "request";
+  if (said === "lateclear") await new Promise((resolve) => setTimeout(resolve, 1500));
+  if (said === "clear" || said === "lateclear") return '{"verdict":"clear","missing":[]}';
+  if (said === "fenced") return '```json\n{"verdict":"clear","missing":[]}\n```';
+  if (said === "chatty") return 'Sure! {"verdict":"clear","missing":[]}';
+  if (said === "contradiction") return '{"verdict":"clear","missing":["project"]}';
+  if (said === "extra") return '{"verdict":"clear","missing":[],"note":"ok"}';
+  if (said === "oversize") return " ".repeat(5000) + '{"verdict":"clear","missing":[]}';
+  if (said === "garbage") return "yes";
+  if (said === "broken") {
+    res?.destroy();
+    return "";
+  }
+  if (said === "hang") {
+    await new Promise((resolve) => res.once("close", resolve));
+    return "";
+  }
+  return JSON.stringify({ verdict: "unclear", missing: said.split(",") });
 }
 
 export async function fakeGrowthReply(purpose, text, res) {
@@ -12,6 +38,7 @@ export async function fakeGrowthReply(purpose, text, res) {
   } catch {
     return "invalid";
   }
+  if (purpose === "start_check") return startCheckReply(data, res);
   if (text.includes("[[growth:interrupted]]")) {
     res.destroy();
     return "";
