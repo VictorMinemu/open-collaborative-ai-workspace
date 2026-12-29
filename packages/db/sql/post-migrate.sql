@@ -13492,6 +13492,18 @@ BEGIN
 END
 $sidebar$;
 
+-- ADR-0170: a person's own order of their sidebar, theirs alone in the same way.
+DO $sidebar_orders$
+BEGIN
+  IF to_regclass('app.sidebar_orders') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.sidebar_orders FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.sidebar_orders;
+  CREATE POLICY personal_owner_only ON app.sidebar_orders AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$sidebar_orders$;
+
 -- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
 -- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
 DO $appearance$

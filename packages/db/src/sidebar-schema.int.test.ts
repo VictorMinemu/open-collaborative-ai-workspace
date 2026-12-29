@@ -4,10 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase, type TestDatabase } from "./testing";
 
 /**
- * ADR-0159: a person's sidebar (open sections, groups of chats). A fresh database with every migration and post-migrate
+ * ADR-0159: a person's sidebar (open sections, groups of chats, its order: ADR-0170). A fresh database with every migration and post-migrate
  * applied: the checks and keys as the migrator, then as `ocw_app` the tenant policy, the RESTRICTIVE
  * `personal_owner_only` policy (a person reads and writes only their own rows, inside their own organization) and the
- * TRUNCATE revoke, on each of the three tables.
+ * TRUNCATE revoke, on each table.
  */
 
 let tdb: TestDatabase;
@@ -16,7 +16,7 @@ let app: pg.Client;
 
 type Q = pg.Client["query"];
 
-const TABLES = ["sidebar_sections", "sidebar_groups", "sidebar_group_items"] as const;
+const TABLES = ["sidebar_sections", "sidebar_groups", "sidebar_group_items", "sidebar_orders"] as const;
 const ORG_A = randomUUID();
 const ORG_B = randomUUID();
 const X = randomUUID();
@@ -39,6 +39,10 @@ async function seed(org: string, user: string, group: string, chat: string) {
   await db.query(
     "insert into app.sidebar_group_items (organization_id, user_id, conversation_id, group_id) values ($1, $2, $3, $4)",
     [org, user, chat, group],
+  );
+  await db.query(
+    "insert into app.sidebar_orders (organization_id, user_id, key, items) values ($1, $2, 'wz:sections', '{personal}')",
+    [org, user],
   );
 }
 
@@ -126,6 +130,26 @@ describe("sidebar tables: what they accept", () => {
     await expect(tried(insert, [ORG_A, X, "agent", "Work"])).rejects.toMatchObject({
       constraint: "sidebar_groups_agent_ck",
     });
+  });
+
+  it("an order names a list and its items by fixed words or stable ids, within its limit", async () => {
+    const insert =
+      "insert into app.sidebar_orders (organization_id, user_id, key, items) values ($1, $2, $3, $4)";
+    const key = `wz:project:${randomUUID()}`;
+    const ids = (n: number) => Array.from({ length: n }, () => randomUUID());
+    for (const items of [ids(1), ids(500), ["personal", randomUUID()]]) {
+      await expect(tried(insert, [ORG_A, X, key, items])).resolves.toMatchObject({ rowCount: 1 });
+    }
+    await expect(tried(insert, [ORG_A, X, "wz:unit:Finance", ids(1)])).rejects.toMatchObject({
+      code: "23514",
+      constraint: "sidebar_orders_key_ck",
+    });
+    for (const items of [[], ids(501), ["Finance"], [`${randomUUID()},x`], [null], [randomUUID(), null]]) {
+      await expect(tried(insert, [ORG_A, X, key, items]), JSON.stringify(items)).rejects.toMatchObject({
+        code: "23514",
+        constraint: "sidebar_orders_items_ck",
+      });
+    }
   });
 
   it("a chat sits in one group of the same person and organization", async () => {
