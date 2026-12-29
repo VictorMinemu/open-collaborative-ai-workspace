@@ -7,15 +7,17 @@ import type {
 } from "@ocw/contracts";
 import type { Item } from "./event-stream";
 import { isSteering } from "./prompt-state";
+import { toolsSummary } from "./tool-words";
 import { formatDuration, type Turn, turnDuration } from "./turn-summary";
 
 // Review WR-08: re-exported for the model's callers; they live in the dependency-free `prompt-state.ts`.
 export { queuedPrompts, queuePositionLabel } from "./prompt-state";
+export { workSummary } from "./tool-words";
 
 /**
  * 07.13.1.1.6 (D-02, D-04, ADR-0053): the pure model of the Work Zone timeline, so the stream only renders it. A turn
- * reduces to segments split at each joined steer ("Worked for", then "Continued for"); each segment is notes and work
- * groups (consecutive tools, thoughts and resolved approvals) summed up in words; a running turn has one live block.
+ * reduces to segments split at each joined steer ("Worked for", then "Continued for"); each segment is notes, thoughts
+ * and work groups (consecutive tools and resolved approvals) summed up in words; a running turn has one live block.
  * Written for this repo after reading T3 Code's timeline for UX only (no code copied).
  */
 
@@ -105,28 +107,43 @@ export function oldestWaiting(
     : { approval, call: null, count };
 }
 
-/** Consecutive tools, thoughts and resolved approvals of one segment, behind one summary row. */
+/** Consecutive tools and resolved approvals of one segment, behind one summary row. */
 export interface WorkGroup {
   kind: "group";
   key: string;
   members: Item[];
   tools: ToolItem[];
-  thoughts: ThinkingItem[];
-  /** "Read 4 files, ran 3 commands", or "Thought" for a group without tools. */
+  /** "Read 4 files, ran 3 commands · 1 failed". */
   summary: string;
   /** The latest tool, shown live: set only on the last entry of the running segment of a running turn. */
   liveTool: ToolItem | null;
   /** The tools before `liveTool`, in words ("" when nothing is live or nothing came before it). */
   earlierSummary: string;
-  /**
-   * Review WR-12: only thoughts, none with text (Codex summaries are off by default; redacted thinking): it reads
-   * "Thinking" and has nothing to expand.
-   */
-  textless: boolean;
 }
 
-/** A segment's row: a lone item (a note, a pending approval, an error…) or a work group. */
-export type SegmentEntry = { kind: "item"; key: string; item: Item } | WorkGroup;
+/** ADR-0171: consecutive thoughts as one row, where they happened, never inside a work group. */
+export interface ThoughtEntry {
+  kind: "thought";
+  /** The first thought's key. */
+  key: string;
+  members: ThinkingItem[];
+  text: string;
+  /** The last thing the running turn did: "Thinking", also without text. */
+  live: boolean;
+  /** Verbose shows the text at once. */
+  open?: boolean;
+}
+
+/** ADR-0171: the first part of a long run of thoughts and work groups, behind one row. */
+export interface EarlierRun {
+  kind: "earlier";
+  key: string;
+  entries: SegmentEntry[];
+  summary: string;
+}
+
+/** A segment's row: a lone item (a note, a pending approval, an error…), a thought, a work group or an earlier run. */
+export type SegmentEntry = { kind: "item"; key: string; item: Item } | ThoughtEntry | WorkGroup | EarlierRun;
 
 /** A turn's work between steers: "Worked for …" before the first joined steer, "Continued for …" after each one. */
 export interface Segment {
@@ -143,10 +160,9 @@ export interface Segment {
   done: boolean;
 }
 
-/** The running turn's live block: "Working for {timer}", its latest thought and its latest tool. */
+/** The running turn's live block: "Working for {timer}" and its latest tool. */
 export interface LiveWork {
   startedAt: string | null;
-  thought: ThinkingItem | null;
   tool: ToolItem | null;
 }
 
@@ -167,57 +183,12 @@ export interface TurnView {
   mark: "own_turn" | "failed" | "cancelled" | null;
 }
 
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-/** "read 1 file" / "read 4 files". */
-const counted = (verb: string, noun: string) => (n: number) => `${verb} ${n} ${noun}${plural(n, "", "s")}`;
-/** "searched the web once" / "searched the web 3 times". */
-const times = (phrase: string) => (n: number) => `${phrase} ${plural(n, "once", `${n} times`)}`;
-/** "updated the plan" / "updated the plan 2 times". */
-const repeated = (phrase: string) => (n: number) => (n === 1 ? phrase : `${phrase} ${n} times`);
-
-/** The kinds of work in summary order. Names match case-insensitively and whole, except the `ocw_` prefixes. */
-const CATEGORIES: ReadonlyArray<{ match: RegExp; say: (n: number) => string }> = [
-  { match: /^(read|view|notebookread|viewimage)$/i, say: counted("read", "file") },
-  { match: /^(write|edit|multiedit|notebookedit|apply_patch|filechange)$/i, say: counted("edited", "file") },
-  {
-    match: /^(bash|shell|command|exec|commandexecution|bashoutput|killshell|killbash)$/i,
-    say: counted("ran", "command"),
-  },
-  { match: /^(grep|glob|search|ls|find|toolsearch)$/i, say: times("searched the code") },
-  { match: /^websearch$/i, say: times("searched the web") },
-  { match: /^webfetch$/i, say: counted("fetched", "page") },
-  { match: /^ocw_browser_/i, say: times("used the browser") },
-  { match: /^todowrite$/i, say: repeated("updated the plan") },
-  { match: /^(task|agent)$/i, say: counted("ran", "subagent") },
-  { match: /^ocw_session/i, say: repeated("updated the session") },
-  { match: /^mcp__ocw__/i, say: times("used Tandem tools") },
-];
-
-/**
- * D-04: a run of tools in words, kinds in a fixed order: "Read 4 files, ran 3 commands, searched the web 3 times".
- * Tools of no known kind are "used N other tool(s)", or "used N tool(s)" when nothing else ran. "" for no tools.
- */
-export function workSummary(names: readonly string[]): string {
-  const counts = new Array<number>(CATEGORIES.length).fill(0);
-  let other = 0;
-  for (const name of names) {
-    const i = CATEGORIES.findIndex((c) => c.match.test(name));
-    if (i === -1) other++;
-    else counts[i] = (counts[i] ?? 0) + 1;
-  }
-  const parts = CATEGORIES.flatMap((c, i) => (counts[i] ? [c.say(counts[i])] : []));
-  if (other > 0) parts.push(counted("used", parts.length > 0 ? "other tool" : "tool")(other));
-  const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 /** An approval nobody decided yet (an unknown one reads as pending, as its line does). */
 const isPendingApproval = (i: Item) =>
   i.kind === "approval" && (i.approval?.status ?? "pending") === "pending";
 
-/** Work that folds into a group: tools, thoughts and approvals already decided. */
-const isGroupMember = (i: Item) =>
-  i.kind === "tool" || i.kind === "thinking" || (i.kind === "approval" && !isPendingApproval(i));
+/** Work that folds into a group: tools and approvals already decided. */
+const isGroupMember = (i: Item) => i.kind === "tool" || (i.kind === "approval" && !isPendingApproval(i));
 
 /** The account switch line's test id (event-stream's `ACCOUNT_SWITCH_LINE`, 07.18). */
 const ACCOUNT_SWITCH = "account-switch-line";
@@ -236,29 +207,39 @@ const pinnedWhenDone = (i: Item) =>
   (i.kind === "assistant" && !i.streaming);
 
 const toolsOf = (items: readonly Item[]) => items.filter((i): i is ToolItem => i.kind === "tool");
-const thoughtsOf = (items: readonly Item[]) => items.filter((i): i is ThinkingItem => i.kind === "thinking");
-const names = (tools: readonly ToolItem[]) => tools.map((t) => t.name);
 
-/** Consecutive group members become one group (when they hold a tool or a thought); anything else is its own entry. */
+/** Puts a thought after what is there: joined to the thought before it, else a row of its own. */
+function pushThought(out: SegmentEntry[], item: ThinkingItem, open?: boolean) {
+  const last = out.at(-1);
+  if (last?.kind === "thought") {
+    last.members.push(item);
+    last.text += `\n\n${item.text}`;
+    return;
+  }
+  const { key, text } = item;
+  out.push({ kind: "thought", key, members: [item], text, live: false, ...(open ? { open } : {}) });
+}
+
+/**
+ * Consecutive tools and decided approvals become one group (when they hold a tool); a thought with text is a row of its
+ * own, joined to the one right before it; anything else is its own entry. A thought without text is no row, and never
+ * splits the work around it.
+ */
 function groupEntries(items: readonly Item[]): SegmentEntry[] {
   const out: SegmentEntry[] = [];
   let run: Item[] = [];
   const flush = () => {
     const tools = toolsOf(run);
-    const thoughts = thoughtsOf(run);
     const [first] = run;
-    if (first && tools.length + thoughts.length > 0) {
-      const textless = tools.length === 0 && thoughts.every((t) => !t.text.trim());
+    if (first && tools.length > 0) {
       out.push({
         kind: "group",
         key: `g-${first.key}`,
         members: run,
         tools,
-        thoughts,
-        summary: tools.length > 0 ? workSummary(names(tools)) : textless ? "Thinking" : "Thought",
+        summary: toolsSummary(tools),
         liveTool: null,
         earlierSummary: "",
-        textless,
       });
     } else {
       for (const item of run) out.push({ kind: "item", key: item.key, item });
@@ -270,8 +251,62 @@ function groupEntries(items: readonly Item[]): SegmentEntry[] {
       run.push(item);
       continue;
     }
+    if (item.kind === "thinking") {
+      if (!item.text.trim()) continue;
+      flush();
+      pushThought(out, item);
+      continue;
+    }
     flush();
     out.push({ kind: "item", key: item.key, item });
+  }
+  flush();
+  return out;
+}
+
+/** Every step on its own, in order (Verbose, Summary): only consecutive thoughts are joined, and shown open. */
+export function stepEntries(items: readonly Item[]): SegmentEntry[] {
+  const out: SegmentEntry[] = [];
+  for (const item of items) {
+    if (item.kind !== "thinking") out.push({ kind: "item", key: item.key, item });
+    else if (item.text.trim()) pushThought(out, item, true);
+  }
+  return out;
+}
+
+/** A run of thoughts and work groups longer than this keeps its last `RUN_KEPT` rows; the rest is one row. */
+const RUN_SHOWN = 8;
+const RUN_KEPT = 6;
+
+/** ADR-0171: a turn that alternates thoughts and tools stays short: "Earlier: read 17 files, ran 4 commands · 1 failed". */
+export function foldEarlier(entries: readonly SegmentEntry[]): SegmentEntry[] {
+  const out: SegmentEntry[] = [];
+  let run: Array<ThoughtEntry | WorkGroup> = [];
+  const flush = () => {
+    let cut = run.length > RUN_SHOWN ? run.length - RUN_KEPT : 0;
+    // What stays starts with a thought, not with the work that followed a folded one.
+    if (cut > 0 && run[cut]?.kind === "group" && run[cut - 1]?.kind === "thought") cut++;
+    const earlier = run.slice(0, cut);
+    const [first] = earlier;
+    if (first) {
+      const said = toolsSummary(earlier.flatMap((e) => (e.kind === "group" ? e.tools : [])));
+      out.push({
+        kind: "earlier",
+        key: `r-${first.key}`,
+        entries: earlier,
+        summary: `Earlier: ${said.charAt(0).toLowerCase()}${said.slice(1)}`,
+      });
+    }
+    out.push(...run.slice(earlier.length));
+    run = [];
+  };
+  for (const entry of entries) {
+    if (entry.kind === "thought" || entry.kind === "group") {
+      run.push(entry);
+      continue;
+    }
+    flush();
+    out.push(entry);
   }
   flush();
   return out;
@@ -282,9 +317,7 @@ function groupEntries(items: readonly Item[]): SegmentEntry[] {
  * ended. It folds like a turn's work, so a long session never lists hundreds of tools one by one. Only Verbose does.
  */
 export function looseEntries(items: readonly Item[], mode: "normal" | "verbose" | "summary"): SegmentEntry[] {
-  return mode === "verbose"
-    ? items.map((item) => ({ kind: "item", key: item.key, item }))
-    : groupEntries(items);
+  return mode === "verbose" ? stepEntries(items) : foldEarlier(groupEntries(items));
 }
 
 /** Folds a segment's items: a done one pins what must stay visible, then its work becomes groups. */
@@ -312,8 +345,8 @@ const byDispatch = (a: WorkPrompt, b: WorkPrompt) =>
  * D-02, D-04: what a turn shows. Each joined steer (`prompt.steered`, at its event position) closes the segment before
  * it ("Worked for", done) and opens a "Continued" one; two steers with nothing between them share one gap, and a done
  * turn drops an empty trailing "Continued". Steers not joined yet wait at the end of the turn (`waiting`). While the
- * turn runs, the last entry of its last segment shows its latest tool live and the turn has a live block (start,
- * latest thought, latest tool). A steer that never ran has no segments, only its mark.
+ * turn runs, the last entry of its last segment shows its latest tool or its thought live and the turn has a live block
+ * (start, latest tool). A steer that never ran has no segments, only its mark.
  */
 export function buildTurnView(
   turn: Turn,
@@ -374,12 +407,19 @@ export function buildTurnView(
 
   let live: LiveWork | null = null;
   if (!turn.done && running) {
-    const last = segments.at(-1)?.entries.at(-1);
+    const entries = segments.at(-1)?.entries ?? [];
+    const ending = current.items.at(-1);
+    const thinking = ending?.kind === "thinking";
+    // ADR-0171: a thought the turn ends with is what it does now, also one without text.
+    if (thinking && !ending.text.trim() && entries.at(-1)?.kind !== "thought")
+      entries.push({ kind: "thought", key: ending.key, members: [ending], text: "", live: true });
+    const last = entries.at(-1);
+    if (last?.kind === "thought") last.live = thinking;
     if (last?.kind === "group") {
       last.liveTool = last.tools.at(-1) ?? null;
-      last.earlierSummary = last.liveTool ? workSummary(names(last.tools.slice(0, -1))) : "";
+      last.earlierSummary = toolsSummary(last.tools.slice(0, -1));
     }
-    // Review IN-09: the running segment's latest thought and tool, never folded work from before a join; a command
+    // Review IN-09: the running segment's latest tool, never folded work from before a join; a command
     // still running from before it (Codex joins at once, mid-command) stays live until it ends.
     // 07.42-17: a connector call is newer than the tools before it, and has a row of its own.
     const now = current.items.slice(
@@ -387,8 +427,8 @@ export function buildTurnView(
     );
     live = {
       startedAt: turn.startedAt,
-      thought: thoughtsOf(now).at(-1) ?? null,
-      tool: toolsOf(now).at(-1) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
+      // A finished tool stays above the thought that came after it; only one still running is shown below.
+      tool: (thinking ? null : toolsOf(now).at(-1)) ?? toolsOf(turn.items).findLast((t) => !t.done) ?? null,
     };
   }
   // A receipt can arrive before the refreshed queue. It supersedes only its own waiting mark.
