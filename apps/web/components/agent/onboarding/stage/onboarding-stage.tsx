@@ -1,6 +1,6 @@
 "use client";
 
-import type { ConnectLanguage, Message, OnboardingStatus, PersonalAgent } from "@ocw/contracts";
+import type { ConnectLanguage, Message, OnboardingStatus, PersonalAgent, PersonTour } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, WifiOff } from "lucide-react";
 import Link from "next/link";
@@ -26,14 +26,23 @@ import { markAgentChatRead } from "@/lib/agent-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
 import { useOnboarding, useOnboardingAction, useOnboardingPending } from "@/lib/onboarding-queries";
 import { useMe } from "@/lib/queries";
+import { leaveTourHandover, shouldOfferTour } from "@/lib/tour-handover";
 import { cn } from "@/lib/utils";
 import { agentChatPath } from "../../model";
 import { FogBackground } from "../fog-background";
 import { failureText } from "../interview-offer";
 import { FogOrb } from "../onboarding-hero";
+import { StageCompletion } from "./stage-completion";
 import { StageConversationSheet } from "./stage-conversation-sheet";
 import { STAGE_COPY, type StageCopyKey, stageLanguage } from "./stage-copy";
-import { type StageState, stageGuard, stageState, stageTransition, stageView } from "./stage-model";
+import {
+  COMPLETION,
+  type StageState,
+  stageGuard,
+  stageState,
+  stageTransition,
+  stageView,
+} from "./stage-model";
 import { StageProgress } from "./stage-progress";
 import { plainText, type StageEcho, StageStep } from "./stage-step";
 import { StageTopBar } from "./stage-top-bar";
@@ -51,8 +60,11 @@ import { StageTopBar } from "./stage-top-bar";
  * to `/agent`, and a skip by another cause while open to the chat with the "ended" toast; the stage's own Skip flags
  * itself so the same change reads `skipped-here`. Plan 07 (D-03, D-04, D-05) composes the step (`StageStep`: earlier
  * lines, lead, echo, typing and activity lines, cards through `AgentCardView`, routines, Skip), the top bar with the
- * unlabelled progress line and the "View conversation" drawer; plan 10 inserts the completion moment before the
- * `complete` replace.
+ * unlabelled progress line and the "View conversation" drawer. Plan 10 (D-06, D-11; § 2.3) plays the completion
+ * moment on `complete` instead of replacing at once: the step and composer leave in the same frame (`data-phase=
+ * "settle"`, the clouds pause in place because the live tree, fog included, stays mounted), `data-leaving` at 300 ms,
+ * and at 900 ms the one-shot tour hand-over (only when `me.tour` is null) and the replace to the chat. The trigger is
+ * the refetched row's status, never a frame or a click, so a Save in another tab plays the same moment.
  */
 type Copy = Record<StageCopyKey, string>;
 
@@ -91,6 +103,74 @@ function useAfter(active: boolean, ms: number): boolean {
   return after;
 }
 
+/** The completion the stage observed, as the live part renders it (§ 2.3). */
+export interface StageCompletionView {
+  /** `me.tour` was null: the body says the tour comes next, and the hand-over is left before the replace. */
+  tourNext: boolean;
+  /** Focus was in the profile card (its Save) when the change arrived. */
+  focusHeading: boolean;
+  /** From `COMPLETION.leaveAtMs`: the stage fades (never under reduced motion). */
+  leaving: boolean;
+}
+
+/**
+ * Whether a row change observed on the stage is the completion, and whether it hands the tour over (D-11): only
+ * `running → done`; a system end (`skipped`) or a first read of a finished row is never one (T-35-10-02).
+ */
+export function completionFor({
+  before,
+  after,
+  skipPending,
+  tour,
+}: {
+  before: OnboardingStatus | null | undefined;
+  after: OnboardingStatus | null | undefined;
+  skipPending: boolean;
+  /** `me.tour`: null = no stored tour; undefined = unknown (an older server), which offers none. */
+  tour: PersonTour | null | undefined;
+}): { offerTour: boolean } | null {
+  if (stageTransition({ before, after, skipPending }) !== "complete") return null;
+  return { offerTour: shouldOfferTour({ before, after, tour }) };
+}
+
+/**
+ * The completion's timeline (§ 2.3): `onLeave` at 300 ms (skipped under reduced motion), then at 900 ms the tour
+ * hand-over for (viewer, conversation) when offered and `onReplace`. Returns the cancel for an unmount.
+ */
+export function startCompletion({
+  viewer,
+  conversationId,
+  offerTour,
+  reduced,
+  onLeave,
+  onReplace,
+}: {
+  viewer: string;
+  conversationId: string;
+  offerTour: boolean;
+  reduced: boolean;
+  onLeave: () => void;
+  onReplace: () => void;
+}): () => void {
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  if (!reduced) timers.push(setTimeout(onLeave, COMPLETION.leaveAtMs));
+  timers.push(
+    setTimeout(() => {
+      if (offerTour && viewer) leaveTourHandover({ viewer, conversationId });
+      onReplace();
+    }, COMPLETION.replaceAtMs),
+  );
+  return () => {
+    for (const t of timers) clearTimeout(t);
+  };
+}
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+/** A card on the stage (the profile card's Save lives in one). */
+const CARD = '[data-testid="stage-card"]';
+
 const SLOW_AFTER_MS = 60_000;
 /** Below 1024 every control is a 44 px target (UI-SPEC § Breakpoints). */
 const TOUCH = "max-lg:h-11";
@@ -119,6 +199,7 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
   const pendingAction = useOnboardingPending(agent.id);
   const act = useOnboardingAction(agent.id);
   const online = useBrowserOnline();
+  const me = useMe({ enabled: false }).data;
   // The highest progress value shown in this visit: the line never moves back, even across a remount (§ 1.3).
   const highest = useRef(0);
   // The stage's own Skip, flagged before the call so the row's change reads `skipped-here`, not `ended`.
@@ -134,14 +215,62 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
   const chatId = conversationId ?? agent.dmId;
   const chatHref = chatId ? agentChatPath(agent.id, chatId) : "/agent";
 
+  // § 2.3: the last focus inside the stage was on a card control (a Save the browser blurred when it disabled it).
+  const cardFocus = useRef(false);
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      cardFocus.current = e.target instanceof Element && e.target.closest(CARD) !== null;
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, []);
+
+  // The completion is decided in the render that first sees `done` (React's "previous render" pattern), so the live
+  // tree is never swapped for the loading frame: the step leaves and the clouds pause in the same frame, with no jump.
+  const [completion, setCompletion] = useState<Omit<StageCompletionView, "leaving">>();
+  const [leaving, setLeaving] = useState(false);
+  const [prevStatus, setPrevStatus] = useState(status);
+  if (status !== prevStatus) {
+    setPrevStatus(status);
+    const plan = completion
+      ? null
+      : completionFor({ before: prevStatus, after: status, skipPending, tour: me?.tour });
+    if (plan) {
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      const inCard = active && active !== document.body ? active.closest(CARD) !== null : cardFocus.current;
+      setCompletion({ tourNext: plan.offerTour, focusHeading: inCard });
+    }
+  }
+
   const seen = useRef<OnboardingStatus | null | undefined>(undefined);
   const skipRef = useRef(skipPending);
   skipRef.current = skipPending;
+  const completing = useRef(false);
+  const cancelCompletion = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelCompletion.current?.(), []);
   useEffect(() => {
+    // Once the completion plays, its own timeline replaces; nothing else may route (the guard would replace at once).
+    if (completing.current) return;
     if (status === undefined && !notFound) return;
     const before = seen.current;
     seen.current = status;
     const change = stageTransition({ before, after: status, skipPending: skipRef.current });
+    if (change === "complete" && conversationId) {
+      completing.current = true;
+      const offerTour =
+        completion?.tourNext ??
+        completionFor({ before, after: status, skipPending: false, tour: me?.tour })?.offerTour ??
+        false;
+      cancelCompletion.current = startCompletion({
+        viewer: me?.user.id ?? "",
+        conversationId,
+        offerTour,
+        reduced: prefersReducedMotion(),
+        onLeave: () => setLeaving(true),
+        onReplace: () => router.replace(chatHref),
+      });
+      return;
+    }
     if (change === "ended") {
       toast(copy.endedToast);
       router.replace(chatHref);
@@ -159,7 +288,19 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
       dmId: agent.dmId,
     });
     if (guard.kind === "replace") router.replace(guard.href);
-  }, [status, notFound, conversationId, agent.id, agent.dmId, chatHref, copy.endedToast, router]);
+  }, [
+    status,
+    notFound,
+    conversationId,
+    agent.id,
+    agent.dmId,
+    chatHref,
+    copy.endedToast,
+    router,
+    completion,
+    me?.tour,
+    me?.user.id,
+  ]);
 
   const onSkip = async () => {
     if (skippingHere.current) return;
@@ -206,7 +347,8 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
       </StageFrame>
     );
   }
-  if (status !== "running" || !conversationId) {
+  const live = status === "running" || completion !== undefined;
+  if (!live || !conversationId) {
     // Loading, or about to be replaced by the guard: the frame and its skeleton, never a flash of the step.
     return <StageFrame {...frame} state="loading" busy composer={<IdleComposer copy={copy} />} />;
   }
@@ -221,11 +363,15 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
       online={online}
       isDesktop={isDesktop}
       skip={{ busy: skipPending || act.isPending, onSkip: () => void onSkip() }}
+      completion={
+        completion ? { tourNext: completion.tourNext, focusHeading: completion.focusHeading, leaving } : null
+      }
     />
   );
 }
 
-function StageLive({
+/** The stage once the conversation is known: the step, or the completion block while it plays (exported for tests). */
+export function StageLive({
   agent,
   conversationId,
   chatHref,
@@ -234,6 +380,7 @@ function StageLive({
   online,
   isDesktop,
   skip,
+  completion = null,
 }: {
   agent: PersonalAgent;
   conversationId: string;
@@ -243,6 +390,7 @@ function StageLive({
   online: boolean;
   isDesktop: boolean;
   skip: { busy: boolean; onSkip: () => void };
+  completion?: StageCompletionView | null;
 }) {
   const copy = STAGE_COPY[lang];
   const qc = useQueryClient();
@@ -285,7 +433,7 @@ function StageLive({
   const state = stageState({
     loading: messages.isPending,
     error: messages.isError,
-    completing: false,
+    completing: completion !== null,
     waiting: view.waiting && view.cards.length === 0 && pending.length === 0,
     typing,
   });
@@ -332,7 +480,16 @@ function StageLive({
   const slow = useAfter(state === "waiting", SLOW_AFTER_MS);
 
   let content: ReactNode = null;
-  if (state === "error") {
+  if (completion) {
+    content = (
+      <StageCompletion
+        heading={fill(copy.completionHeading, { agent: agent.name })}
+        body={completion.tourNext ? copy.completionBodyTour : copy.completionBody}
+        status={copy.completionStatus}
+        focusHeading={completion.focusHeading}
+      />
+    );
+  } else if (state === "error") {
     content = <StageLoadError copy={copy} chatHref={chatHref} retry={() => void messages.refetch()} />;
   } else if (state === "waiting") {
     content = <StageWaiting name={agent.name} lang={lang} slow={slow} />;
@@ -358,9 +515,11 @@ function StageLive({
     <StageFrame
       {...frame}
       state={state}
+      phase={completion ? "settle" : "drift"}
+      leaving={completion?.leaving === true}
       progress={view.progress}
-      onOpenConversation={messages.data ? () => setDrawerOpen(true) : null}
-      conversationOpen={drawerOpen}
+      onOpenConversation={messages.data && !completion ? () => setDrawerOpen(true) : null}
+      conversationOpen={drawerOpen && !completion}
       conversationRef={drawerButton}
       extra={
         <>
@@ -368,7 +527,7 @@ function StageLive({
             {announced.current.text}
           </p>
           <StageConversationSheet
-            open={drawerOpen}
+            open={drawerOpen && !completion}
             onOpenChange={setDrawerOpen}
             agentName={agent.name}
             lang={lang}
@@ -390,7 +549,7 @@ function StageLive({
       }
       busy={state === "loading"}
       composer={
-        state === "error" ? null : (
+        state === "error" || completion ? null : (
           <div ref={composerWrap}>
             <Composer
               privateAgent
@@ -417,6 +576,10 @@ function StageLive({
 
 interface StageFrameProps {
   state: StageState;
+  /** `settle` while the completion plays: the clouds pause and the glow brightens (the `ocw-stage` block). */
+  phase?: "drift" | "settle";
+  /** The completion's fade, from 300 ms. */
+  leaving?: boolean;
   agentName: string;
   copy: Copy;
   offline: boolean;
@@ -439,6 +602,8 @@ interface StageFrameProps {
 /** The § 1.1 root: hero fog, glow layer, sr-only title, the top bar, the panel and the answer box under it. */
 function StageFrame({
   state,
+  phase = "drift",
+  leaving = false,
   agentName,
   copy,
   offline,
@@ -459,7 +624,8 @@ function StageFrame({
       aria-labelledby="stage-title"
       data-testid="onboarding-stage"
       data-state={state}
-      data-phase="drift"
+      data-phase={phase}
+      data-leaving={leaving ? "" : undefined}
       data-fog-stage=""
       className="ocw-stage relative isolate flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >

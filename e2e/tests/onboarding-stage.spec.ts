@@ -1,9 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
+import type { ProfileSectionsValue } from "../../packages/contracts/src/memory";
 import { BASE_URL, openAs, SAM } from "../support/actors";
 import { messagesOf, removePersonalAgents, samApi, startCell, tagOf } from "../support/agent-section";
 import type { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { captureReview } from "../support/layout";
-import { answerInterview } from "../support/onboarding";
+import { answerInterview, type InterviewStep } from "../support/onboarding";
+import { writesScreenshots } from "../support/screenshots";
+import { shot } from "./env";
 
 /**
  * Phase 35 (D-01, D-02, D-03, D-05; POS-01, POS-02, POS-05; UI-SPEC § 1): the onboarding stage at
@@ -13,7 +16,8 @@ import { answerInterview } from "../support/onboarding";
  * where the whole exchange is and the interview strip still shows. The fake cell answers the interview's turns in plain
  * words (spec-local, after onboarding.spec.ts's `interviewCell`). Plans 07, 10 and 13 extend this spec; the immersive
  * frame is plan 05's and is proven in plan 13. Plan 07 adds a question card answered on the stage (the card's own call)
- * moving the step and the unlabelled progress line.
+ * moving the step and the unlabelled progress line. Plan 10 adds the completion moment (D-06): the profile card's Save on
+ * the stage plays "{agent} knows you now" and lands in the chat, where the whole interview is.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -27,8 +31,8 @@ const WAIT = { timeout: 30_000 };
 const STAGE_URL = /\/agent\/([0-9a-f-]{36})\/welcome$/;
 const CHAT_URL = /\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/;
 
-/** One scripted interview turn: plain words, or a question card (`ocw_ask`, 35-07). */
-type Turn = string | { ask: { question: string; options: string[] } };
+/** One scripted interview turn: plain words, a question card (`ocw_ask`, 35-07) or a profile proposal (35-10). */
+type Turn = string | Extract<InterviewStep, { ask: unknown } | { propose: unknown }>;
 
 /**
  * A fake cell answering interview turn n of each agent with `script[n]`: plain words (no tool calls) or a question card
@@ -247,6 +251,145 @@ test("a question card answered on the stage moves the step and the progress line
           ((await (await api.get(`/api/v1/agents/${botId}/onboarding`)).json()) as { status: string }).status,
       )
       .toBe("skipped");
+  } finally {
+    await sam.context.close();
+    await cell.stop();
+    await api.dispose();
+  }
+});
+
+/** A short profile in the ten D-03 sections (35-10): the turn's `ocw_profile_propose`. */
+const PROFILE: ProfileSectionsValue = {
+  whoYouAre: "Sam, engineering lead for the platform team.",
+  whatYouDo: "Reviews code in the morning and plans the week with the team after lunch.",
+  toolsYouUse: "GitHub, Linear and the team chat.",
+  howToTalkToYou: "Short and direct, in English.",
+  onMyOwn: "Summarise threads and draft replies.",
+  alwaysAskFirst: "Anything sent outside the company.",
+  goals: "Ship the platform release this quarter.",
+  people: "Works daily with the design and infrastructure teams.",
+  howYouWrite: "Short paragraphs, no greetings in chat.",
+  whenToReachYou: "Mornings before 11 for anything urgent.",
+};
+
+/** Whether this run writes this spec's review screenshots (as `captureReview` decides). */
+const capturing = () =>
+  Boolean(process.env.OCW_E2E_SCREENSHOT_DIR) &&
+  writesScreenshots(test.info().file, process.env.OCW_E2E_SCREENSHOT_SPECS);
+
+/**
+ * The completion's review frames, light and dark, at the project's width (and 360 in the mobile project), taken while
+ * the page clock is paused inside the 900 ms moment. The profile card's own "Profile saved." toast is hidden for the
+ * frame (the shared capture waits toasts out, which a paused clock cannot), and the fog is held as `captureStage` does.
+ */
+async function captureCompletion(page: Page, project: string): Promise<void> {
+  const name = "0035-stage-completion";
+  const hide = await page.addStyleTag({ content: "[data-sonner-toaster]{display:none!important}" });
+  await holdFog(page, true);
+  const viewport = page.viewportSize();
+  const both = async (suffix: string) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await shot(page, `${name}-${suffix}`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot(page, `${name}-${suffix}-dark`);
+    await page.emulateMedia({ colorScheme: "light" });
+  };
+  await both(tagOf(project));
+  if (project === "mobile") {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await both("360");
+    if (viewport) await page.setViewportSize(viewport);
+  }
+  await holdFog(page, false);
+  await hide.evaluate((el) => (el as Element).remove());
+}
+
+test("saving the profile on the stage plays the completion and lands in the chat with the whole interview", async ({
+  browser,
+}, info) => {
+  test.setTimeout(180_000);
+  const { sam: api, samId } = await samApi();
+  await removePersonalAgents(api, samId);
+  const cell = await interviewCell([Q1, { propose: { sections: PROFILE } }]);
+  const sam = await openAs(browser, SAM, info.project.name);
+  const review = capturing();
+  try {
+    const { page } = sam;
+    // The review run holds the page clock inside the 900 ms moment; time flows normally until then.
+    if (review) await page.clock.install();
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
+    await page.getByTestId("onboarding-start").click();
+    await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+    const botId = STAGE_URL.exec(new URL(page.url()).pathname)?.[1] ?? "";
+    const stage = page.getByTestId("onboarding-stage");
+    await expect(page.getByTestId("stage-lead")).toHaveText(Q1, WAIT);
+
+    // ---- The answer's turn proposes the profile: the chat's own profile card, on the stage
+    const composer = page.getByTestId("composer");
+    await composer.click();
+    await composer.fill(A1);
+    await composer.press("Enter");
+    const card = page.getByTestId("stage-panel").locator('[data-testid="agent-card"][data-kind="profile"]');
+    const save = card.getByTestId("profile-card-save");
+    await expect(save).toBeEnabled(WAIT);
+    await expect(stage).toHaveAttribute("data-phase", "drift");
+
+    // ---- Save: the completion, then the chat within 2 s
+    if (review) {
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+      await save.click();
+      // Step the paused clock in 20 ms slices until the stage settles, so the frame is taken at the moment's start.
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(20);
+            return stage.getAttribute("data-phase");
+          },
+          { timeout: 30_000, intervals: [100] },
+        )
+        .toBe("settle");
+    } else {
+      await save.click();
+      await expect(stage).toHaveAttribute("data-phase", "settle", WAIT);
+    }
+    await expect(stage).toHaveAttribute("data-state", "completing");
+    const heading = page.getByTestId("stage-completion-heading");
+    await expect(heading).toHaveText(/ knows you now$/);
+    await expect(page.getByTestId("stage-completion")).toContainText(/Taking you to the chat/);
+    await expect(page.getByTestId("stage-completion-status")).toHaveText("Profile saved. Opening the chat.");
+    await expect(page.getByTestId("stage-completion-status")).toHaveAttribute("role", "status");
+    // The step and the composer left in the same frame; the line is full.
+    await expect(page.getByTestId("stage-step")).toHaveCount(0);
+    await expect(composer).toHaveCount(0);
+    await expect(page.getByTestId("stage-top-bar").getByRole("progressbar")).toHaveAttribute(
+      "aria-valuetext",
+      "Interview finished",
+    );
+    // Focus was on Save: the heading holds it for the moment.
+    await expect(heading).toBeFocused();
+    if (review) {
+      await captureCompletion(page, info.project.name);
+      await page.clock.resume();
+    }
+    await expect(page).toHaveURL(CHAT_URL, { timeout: 2_000 });
+
+    // ---- The chat holds the whole interview: the anchor, the questions, the answer and the saved card
+    const [, chatBot, dmId] = CHAT_URL.exec(new URL(page.url()).pathname) ?? [];
+    expect(chatBot, "the chat of the stage's agent").toBe(botId);
+    const said = page.locator('[data-testid="message"]');
+    await expect(
+      page
+        .locator('[data-testid="agent-card"][data-kind="generic"]')
+        .filter({ hasText: "Getting to know you" }),
+    ).toHaveCount(1, WAIT);
+    await expect(said.filter({ hasText: Q1 })).toHaveCount(1, WAIT);
+    await expect(said.filter({ hasText: A1 })).toHaveCount(1);
+    const saved = page.locator('[data-testid="agent-card"][data-kind="profile"]');
+    await expect(saved).toHaveCount(1);
+    await expect(saved.getByTestId("profile-card-decided")).toContainText("Saved by you", WAIT);
+    const row = await api.get(`/api/v1/agents/${botId}/onboarding`);
+    expect(await row.json()).toMatchObject({ status: "done", conversationId: dmId });
   } finally {
     await sam.context.close();
     await cell.stop();
