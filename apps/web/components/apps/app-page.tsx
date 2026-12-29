@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   Ellipsis,
   History,
+  MoonStar,
   Pencil,
   Sparkles,
   Trash2,
@@ -32,6 +33,7 @@ import { openApp, useApp, useAskAgent, useDeleteApp, useUndeleteApp } from "@/li
 import { cn } from "@/lib/utils";
 import { AppVersionsSheet, RenameAppDialog } from "./app-dialogs";
 import { AppFrame, AppStarting } from "./app-frame";
+import { ReviewAppDialog, reviewHref, useAppReview } from "./app-review-dialog";
 import { ShareAppDialog } from "./app-share-dialog";
 
 export const reachLabel = (reach: string, owner: string | null | undefined, mine: boolean) =>
@@ -137,7 +139,9 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
   const agent = useAskAgent();
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
-  const [showing, setShowing] = useState<"share" | "versions" | "rename" | "delete" | null>(null);
+  const [showing, setShowing] = useState<"share" | "versions" | "rename" | "review" | "delete" | null>(null);
+  const router = useRouter();
+  const review = useAppReview(app.id);
   // The version on screen stays until the person takes the new one: they may be writing in it. So the key is outside
   // `appKeys`, which every change refreshes.
   const opened = useQuery({
@@ -205,6 +209,12 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
                   <DropdownMenuItem onClick={() => setShowing("versions")}>
                     <History /> Versions…
                   </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid="app-review"
+                    onClick={() => (review ? router.push(reviewHref(review)) : setShowing("review"))}
+                  >
+                    <MoonStar /> {review ? "Nightly review…" : "Review it every night…"}
+                  </DropdownMenuItem>
                   {mine ? (
                     <>
                       <DropdownMenuSeparator />
@@ -266,6 +276,7 @@ function OpenApp({ detail }: { detail: NonNullable<ReturnType<typeof useApp>["da
       </AppShell>
       {showing === "share" ? <ShareAppDialog app={app} close={() => setShowing(null)} /> : null}
       {showing === "rename" ? <RenameAppDialog app={app} close={() => setShowing(null)} /> : null}
+      {showing === "review" ? <ReviewAppDialog detail={detail} close={() => setShowing(null)} /> : null}
       {showing === "versions" ? (
         <AppVersionsSheet app={app} close={() => setShowing(null)} onRestored={reopen} />
       ) : null}

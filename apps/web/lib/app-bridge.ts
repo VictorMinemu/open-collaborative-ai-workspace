@@ -1,4 +1,4 @@
-import { APP_LIMITS, AppKey, AppRowPage, Id } from "@ocw/contracts";
+import { APP_LIMITS, AppKey, type AppRow, AppRowPage, Id } from "@ocw/contracts";
 import { ApiRequestError } from "./api";
 
 /**
@@ -16,6 +16,7 @@ export interface AppBridgeHost {
   save(file: { path: string; name: string }): Promise<void>;
   /** Asks the person before it opens anything. */
   open(url: string): Promise<void>;
+  openWork(sessionId: string): void;
   download(file: { name: string; text: string; type: string }): Promise<void>;
   ready(): void;
   problem(report: { message: string; line?: number }): void;
@@ -40,6 +41,7 @@ class Refused extends Error {
 }
 const bad = (message: string) => new Refused("invalid_call", message);
 const Replied = AppRowPage.pick({ files: true });
+
 const idOf = (value: unknown, what = "row") => {
   const id = Id.safeParse(value);
   if (!id.success) throw bad(`This needs the id of a ${what}.`);
@@ -77,9 +79,16 @@ export function createAppBridge(port: Port, host: AppBridgeHost) {
   const problems = new Set<string>();
   // The names the API gave, so what is saved never takes one the app made up.
   const names = new Map<string, string>();
+  // The sessions it gave, the only ones an app can open.
+  const sessions = new Set<string>();
   const known = (value: unknown) => {
     const found = Replied.safeParse(value);
     if (found.success) for (const { id, name } of found.data.files) names.set(id, name);
+    const { rows, row } = value as { rows?: unknown; row?: unknown };
+    for (const r of Array.isArray(rows) ? rows : [row]) {
+      const session = Id.safeParse((r as Partial<AppRow> | undefined)?.work?.session);
+      if (session.success) sessions.add(session.data);
+    }
     return value;
   };
   const send = (value: unknown) => {
@@ -150,6 +159,16 @@ export function createAppBridge(port: Port, host: AppBridgeHost) {
       },
     ],
     ["open", { run: async ({ url }) => host.open(webAddress(url)) }],
+    [
+      "work",
+      {
+        run: async ({ id }) => {
+          const session = idOf(id, "session");
+          if (!sessions.has(session)) throw bad("This row has no session you can open.");
+          host.openWork(session);
+        },
+      },
+    ],
     ["download", { run: async (args) => host.download(textFile(args)) }],
   ]);
 

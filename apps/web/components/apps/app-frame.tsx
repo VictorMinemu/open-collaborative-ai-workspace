@@ -2,6 +2,7 @@
 
 import type { AppOpened } from "@ocw/contracts";
 import { ExternalLink, FileDown, RotateCcw } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -73,6 +74,7 @@ export function AppFrame({
   const [state, setState] = useState<"starting" | "ready" | "failed">("starting");
   const [asked, setAsked] = useState<Asked | null>(null);
   const busy = useRef(false);
+  const router = useRouter();
   const theme = useTheme().resolvedTheme === "dark" ? "dark" : "light";
 
   useEffect(() => {
@@ -126,6 +128,7 @@ export function AppFrame({
             : api.post<unknown>(path, { body }),
       upload: (path, body) => api.postRaw<unknown>(path, { body, contentType: "application/octet-stream" }),
       open: (url) => ask({ kind: "open", url }),
+      openWork: (id) => router.push(`/work-zone/${id}`),
       download: (file) => ask({ kind: "file", file }),
       save: (file) => ask({ kind: "original", file }),
       ready: () => setState("ready"),

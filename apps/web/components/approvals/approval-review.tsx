@@ -129,7 +129,8 @@ export function expiresIn(iso: string, now: number = Date.now()): string {
   const left = new Date(iso).getTime() - now;
   if (left <= 0) return "Expired";
   if (left < HOUR) return `Expires in ${Math.max(1, Math.ceil(left / MINUTE))} min`;
-  return `Expires in ${Math.floor(left / HOUR)} h`;
+  if (left <= 2 * DAY) return `Expires in ${Math.floor(left / HOUR)} h`;
+  return `Expires in ${Math.floor(left / DAY)} days`;
 }
 
 /** Minutes left when a pending request has under one hour, else null (the row's amber "Expires in {n} min"). */
@@ -247,17 +248,21 @@ export function ApprovalPill({
   kind,
   status,
   useBy,
+  finding = false,
   className,
   announce = false,
 }: {
   kind: string;
   status: ApprovalRequestStatus;
   useBy?: string | null;
+  /** ADR-0173: found by a mini app's review, whose No is Discard. */
+  finding?: boolean;
   className?: string;
   /** The review header's pill is a status (`role="status"`); row pills are plain text. */
   announce?: boolean;
 }) {
-  const p = pillOf(kind, status, useBy);
+  const plain = pillOf(kind, status, useBy);
+  const p = finding && status === "denied" ? { ...plain, label: "Discarded" } : plain;
   const Icon = p.icon === "dot" || p.icon === "spinner" ? null : p.icon;
   return (
     <span
@@ -785,6 +790,7 @@ function ReviewFrame({
                   kind={detail.kind}
                   status={detail.status}
                   useBy={detail.headline?.useBy ?? null}
+                  finding={detail.view.type === "work_zone_proposal" && !!detail.view.finding}
                   className="mt-0.5"
                   announce
                 />
@@ -901,6 +907,9 @@ export function decisionNoticeOf(err: unknown): Notice | null {
 
 // ---------------------------------------------------------------- Work Zone proposal
 
+const unansweredText = (view: WorkZoneProposal) =>
+  view.finding ? "Nobody answered in two weeks." : "No one started it within 24 hours.";
+
 function WorkZoneReview({
   detail,
   view,
@@ -952,9 +961,11 @@ function WorkZoneReview({
     const by = detail.decidedBy ? (detail.decidedBy.id === me ? "you" : detail.decidedBy.displayName) : null;
     if (status === "applied") announce(by ? `Started by ${by}.` : "Started.");
     else if (status === "approved") announce(waitingForOwnerText(owner, view.device.name));
-    else if (status === "denied") announce(by ? `Dismissed by ${by}.` : "Dismissed.");
-    else if (status === "failed") announce(failedStartText(detail.resultCode, view));
-    else if (status === "expired") announce("No one started it within 24 hours.");
+    else if (status === "denied") {
+      const said = view.finding ? "Discarded" : "Dismissed";
+      announce(by ? `${said} by ${by}.` : `${said}.`);
+    } else if (status === "failed") announce(failedStartText(detail.resultCode, view));
+    else if (status === "expired") announce(unansweredText(view));
   }, [status, detail.decidedBy, detail.resultCode, me, view, owner, announce]);
 
   // A pending proposal turns Expired by the clock, not by an event.
@@ -985,7 +996,7 @@ function WorkZoneReview({
         said = `Asked the owner of ${view.device.name} to allow it`;
         toast(said);
       } else if (result.status === "denied") {
-        said = "Proposal dismissed";
+        said = view.finding ? "Discarded" : "Proposal dismissed";
         toast(said);
       } else {
         said = failedStartText(result.resultCode, view);
@@ -1063,7 +1074,7 @@ function WorkZoneReview({
             busy={decide.isPending}
             // One press starts it: this page already says what runs where, as whom and in which mode (ADR-0154).
             onStart={() => void confirm("approved", "")}
-            onDismiss={() => setAsking(true)}
+            onDismiss={() => (view.finding ? void confirm("denied", "") : setAsking(true))}
           />
         }
       >
@@ -1129,7 +1140,7 @@ function WorkZoneFooter({
           disabled={!canDecide || busy}
           onClick={onDismiss}
         >
-          <X /> Dismiss…
+          <X /> {view.finding ? "Discard" : "Dismiss…"}
         </Button>
         <Button
           data-testid="work-zone-start"
@@ -1143,7 +1154,7 @@ function WorkZoneFooter({
           disabled={busy}
           onClick={() => !blocked && onStart()}
         >
-          {busy ? <Spinner /> : <Play />} Start session
+          {busy ? <Spinner /> : <Play />} {view.finding ? "Start" : "Start session"}
         </Button>
       </>
     );
@@ -1209,7 +1220,11 @@ function WorkZoneFooter({
       : "you";
     body = (
       <div className="grid min-w-0 gap-1">
-        <DecisionText icon={CircleSlash} text={`Dismissed by ${by}`} at={detail.decidedAt} />
+        <DecisionText
+          icon={CircleSlash}
+          text={`${view.finding ? "Discarded" : "Dismissed"} by ${by}`}
+          at={detail.decidedAt}
+        />
         {detail.decisionNote ? (
           <p data-testid="approval-decision-note" className="break-words text-muted-foreground text-xs">
             “{detail.decisionNote}”
@@ -1231,7 +1246,7 @@ function WorkZoneFooter({
         className="flex items-center gap-1.5 text-muted-foreground text-sm"
       >
         <Hourglass aria-hidden className="size-4 shrink-0" />
-        No one started it within 24 hours.
+        {unansweredText(view)}
       </p>
     );
   }

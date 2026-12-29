@@ -173,6 +173,13 @@ describe("automationDraftOf: a proposal's approval view as the editor's form (R5
     const plain = automationDraftOf(detailOf());
     expect(plain.state === "ready" && plain.defaults.watch).toBeNull();
     expect(editorSectionsOf({ ...PERSONAL_RUN, watch: true })).toEqual(["basics", "when", "watch", "run_as"]);
+    // ADR-0173: the review of a mini app is the same.
+    expect(editorSectionsOf({ ...PERSONAL_RUN, review: true })).toEqual([
+      "basics",
+      "when",
+      "review",
+      "run_as",
+    ]);
     expect(watchOf(watchValueOf(watch))).toEqual(watch);
   });
 

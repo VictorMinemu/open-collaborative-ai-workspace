@@ -418,7 +418,11 @@ const toolCall = (n: number, pointer: InboxItem["pointer"] = null): InboxItem =>
   }),
 });
 
-function workZone(n: number, blocked: WorkZoneProposalView["startBlocked"]) {
+function workZone(
+  n: number,
+  blocked: WorkZoneProposalView["startBlocked"],
+  finding: WorkZoneProposalView["finding"] = null,
+) {
   const summary = approval(n, {
     kind: "work_zone.start",
     headline: {
@@ -443,6 +447,7 @@ function workZone(n: number, blocked: WorkZoneProposalView["startBlocked"]) {
     origin: null,
     workSessionId: null,
     startBlocked: blocked,
+    finding,
   };
   const detail: ApprovalDetail = { ...summary, view };
   const entry: InboxItem = { type: "approval", decision: "inline", pointer: null, approval: summary };
@@ -483,6 +488,23 @@ describe("ApprovalItemDecision: each kind decides in place like its card (07.24-
         `<p[^>]*id="${reasonId}"[^>]*>MacBook Pro is offline. You can start it when the device is back.</p>`,
       ),
     );
+  });
+
+  it("ADR-0173: what a review found is read and answered on the item", () => {
+    const found = workZone(5, null, {
+      cause: "Totals are cut before the tax.",
+      plan: "Round once.",
+      files: ["src/totals.ts"],
+      risk: "Low.",
+      app: { id: id(800), name: "Improvements" },
+      rows: 2,
+    });
+    const html = render({ data: list([found.entry]) }, found.seed);
+    expect(html).toContain("Totals are cut before the tax.");
+    expect(html).toContain("Low.");
+    expect(html).toMatch(/data-testid="approval-item-approve"[^>]*>.*Start<\/button>/);
+    expect(html).toMatch(/data-testid="approval-item-deny"[^>]*>.*Discard<\/button>/);
+    expect(html).toMatch(/data-testid="approval-item-review"[^>]*>.*See prompt<\/a>/);
   });
 
   it("a Work Zone item's device chip reads the live device, as Start's reason does (07.24-40)", () => {

@@ -258,6 +258,21 @@ function ItemChips({ chips, approvalId }: { chips: ItemChip[]; approvalId: strin
   );
 }
 
+/** ADR-0173: why a review proposes it and what could go wrong, enough to answer without opening it. */
+function FindingBrief({ approvalId }: { approvalId: string }) {
+  const { data } = useApproval(approvalId);
+  const finding = data?.view.type === "work_zone_proposal" ? data.view.finding : null;
+  if (!finding) return null;
+  return (
+    <div data-testid="approval-item-finding" className="grid gap-1 text-[13px] leading-5">
+      <UntrustedText text={finding.cause} clampLines={3} />
+      <p className="text-muted-foreground">
+        <span className="font-medium">Risk:</span> <UntrustedText text={finding.risk} />
+      </p>
+    </div>
+  );
+}
+
 /** Archives the chat an item waits in, with the same toast and Undo as the chat's own Archive. */
 function ArchiveChatButton({
   chatId,
@@ -551,6 +566,7 @@ export function ApprovalItem({
               )}
             </h2>
             {facts.context ? <p className="text-[13px] text-muted-foreground">{facts.context}</p> : null}
+            {facts.kind === "work_zone.start" ? <FindingBrief approvalId={facts.id} /> : null}
           </div>
         )}
 

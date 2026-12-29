@@ -1,9 +1,12 @@
 "use client";
 
 import {
+  type AppReviewChange,
+  type AppReviewSettings,
   AUTOMATION_LIMITS,
   type Automation,
   type AutomationActionKind,
+  type AutomationAppReview,
   type AutomationDmDelivery,
   type AutomationFanOutInput,
   type AutomationModel,
@@ -129,6 +132,7 @@ import {
   onceRunAt,
   onceValueOf,
 } from "./once-fields";
+import { ReviewFields, type ReviewValue, reviewOf, reviewValueOf } from "./review-fields";
 import { RunHistory } from "./run-history";
 import type { ScheduleErrors } from "./schedule-builder";
 import { ScheduledTools } from "./scheduled-tool-options";
@@ -170,6 +174,8 @@ interface Values {
   model: AutomationModel | null;
   /** ADR-0157: a watch's settings. The form never turns an automation into one, or one into something else. */
   watch: WatchValue | null;
+  /** ADR-0173: a mini app's review; like a watch, never turned into anything else. */
+  review: (ReviewValue & { of: AutomationAppReview }) | null;
   /**
    * 07.26 (D-18, § 4.11): an imported routine's schedule as its source wrote it, shown under When when the form could
    * not carry it over as a cron. Never sent; the person sets the schedule.
@@ -179,7 +185,15 @@ interface Values {
 
 type Errors = Partial<
   Record<
-    "name" | "agent" | "instructions" | "reminderNote" | "maxRunsPerDay" | "endsOn" | "model" | "watch",
+    | "name"
+    | "agent"
+    | "instructions"
+    | "reminderNote"
+    | "maxRunsPerDay"
+    | "endsOn"
+    | "model"
+    | "watch"
+    | "review",
     string
   >
 > & {
@@ -197,6 +211,8 @@ type Mode = "new" | "edit" | "readonly";
 
 const TOUCH = "max-md:h-11";
 const COUNTER_FROM = 3200;
+/** What a review's instructions say once its person clears them: the API takes no empty change. */
+const REVIEW_INSTRUCTIONS = "Look for what is worth doing.";
 
 function targetValueOf(t: Automation["target"]): TargetValue {
   return {
@@ -263,13 +279,15 @@ function valuesOf(a: Automation): Values {
     escalation: a.escalation ?? [],
     model: a.model ?? null,
     watch: a.watch ? watchValueOf(a.watch) : null,
+    review: a.appReview ? { ...reviewValueOf(a.appReview), of: a.appReview } : null,
   };
 }
 
-function valuesOfDraft(d: AutomationDraftDefaults): Values {
+function valuesOfDraft({ appReview, ...d }: AutomationDraftDefaults): Values {
   return {
     ...d,
     watch: d.watch ? watchValueOf(d.watch) : null,
+    review: appReview ? { ...reviewValueOf(appReview), of: appReview } : null,
     once: d.once ?? defaultOnce(d.schedule.timeZone),
     boardDate: d.boardDate ?? defaultBoardDate(d.schedule.timeZone),
     dmDelivery: dmDeliveryOf(null),
@@ -344,6 +362,7 @@ export function blank(p: BlankPresets = { zone: browserTimeZone() }): Values {
     escalation: [],
     model: null,
     watch: null,
+    review: null,
   };
 }
 
@@ -522,6 +541,7 @@ export type EditorSection =
   | "run_as"
   | "reminder_line"
   | "watch"
+  | "review"
   | "limits";
 
 /**
@@ -542,7 +562,9 @@ export function editorSectionsOf(i: {
   modelPerAutomation?: boolean | undefined;
   /** ADR-0157: a watch has its own settings and one place to write, so nothing else is offered. */
   watch?: boolean | undefined;
+  review?: boolean | undefined;
 }): EditorSection[] {
+  if (i.review) return ["basics", "when", "review", "run_as"];
   if (i.watch)
     return [
       "basics",
@@ -625,6 +647,7 @@ export interface CreateRequestInput {
   modelPerAutomation?: boolean | undefined;
   /** ADR-0157: a watch's settings; its run limit follows its schedule. */
   watch?: AutomationWatch | undefined;
+  appReview?: AppReviewSettings | undefined;
 }
 
 /**
@@ -669,6 +692,7 @@ export function createRequestOf(i: CreateRequestInput): CreateAutomationRequest 
     ...(i.fanOut ? { fanOut: i.fanOut } : {}),
     ...(i.escalation ? { escalation: i.escalation } : {}),
     ...(i.watch ? { watch: i.watch } : {}),
+    ...(i.appReview ? { appReview: i.appReview } : {}),
   };
   const dmDelivery = dmDeliveryForSave({
     personal: i.personal,
@@ -819,8 +843,9 @@ export function AutomationEditorSheet({
   // A new automation picks the first usable bot (personal bots first, as the API lists them). A proposal (`?draft=`)
   // always keeps its own bot, and the functional update never replaces a bot already set in the same render.
   const bots = options.data?.bots ?? [];
-  // ADR-0157: only a personal agent keeps a watch.
-  const offered = values.watch ? bots.filter((b) => b.personal) : bots;
+  // ADR-0157, ADR-0173: only a personal agent keeps a watch or a review.
+  const fixedKind = !!values.watch || !!values.review;
+  const offered = fixedKind ? bots.filter((b) => b.personal) : bots;
   useEffect(() => {
     if (mode !== "new" || draftId || values.agentId || bots.length === 0) return;
     const pick = (v: Values) => {
@@ -876,6 +901,7 @@ export function AutomationEditorSheet({
     targetKind: values.target.kind,
     modelPerAutomation,
     watch: !!values.watch,
+    review: !!values.review,
   });
   const has = (s: EditorSection) => sections.includes(s);
   const catalog = useModels().data?.models;
@@ -977,6 +1003,7 @@ export function AutomationEditorSheet({
     fanOut: AutomationFanOutInput | undefined;
     escalation: EscalationTarget[] | undefined;
     watch: AutomationWatch | undefined;
+    review: Required<AppReviewChange> | undefined;
   } | null {
     const e: Errors = {};
     const name = values.name.trim();
@@ -988,7 +1015,7 @@ export function AutomationEditorSheet({
         e.reminderNote = `Keep it under ${REMINDER_NOTE_MAX} characters`;
     } else {
       const instructions = values.instructions.trim();
-      if (!instructions) e.instructions = "Write the instructions";
+      if (!instructions && !values.review) e.instructions = "Write the instructions";
       else if (instructions.length > AUTOMATION_LIMITS.instructionsMax)
         e.instructions = "Keep them under 4000 characters";
     }
@@ -1053,6 +1080,8 @@ export function AutomationEditorSheet({
     if (!fan.ok) e.fanOut = fan.errors;
     const watch = values.watch ? watchOf(values.watch) : undefined;
     if (typeof watch === "string") e.watch = watch;
+    const review = values.review ? reviewOf(values.review) : undefined;
+    if (typeof review === "string") e.review = review;
     setErrors(e);
     if (Object.keys(e).length > 0) return null;
     // A schedule the preview refused (too frequent) is refused by the save the same way: say it before asking.
@@ -1073,7 +1102,7 @@ export function AutomationEditorSheet({
       return null;
     }
     const escalation =
-      agentTurn && !values.watch
+      agentTurn && !fixedKind
         ? escalationForSave({ value: values.escalation, initial: mode === "new" ? null : initial.escalation })
         : undefined;
     return {
@@ -1083,6 +1112,7 @@ export function AutomationEditorSheet({
       fanOut: fan.ok ? fan.fanOut : undefined,
       escalation,
       watch: typeof watch === "string" ? undefined : watch,
+      review: typeof review === "string" ? undefined : review,
     };
   }
 
@@ -1139,6 +1169,15 @@ export function AutomationEditorSheet({
           model: formModel,
           modelPerAutomation,
           watch: ok.watch,
+          appReview:
+            values.review && ok.review
+              ? {
+                  appId: values.review.of.appId,
+                  collection: values.review.of.collection,
+                  projectId: values.review.of.projectId,
+                  ...ok.review,
+                }
+              : undefined,
         });
         const res = await save.mutateAsync({ body });
         // A webhook's secret leaves the mutation cache at once (07.6-18): it lives only in this sheet's state.
@@ -1178,7 +1217,7 @@ export function AutomationEditorSheet({
         if (values.reminderNote.trim() !== initial.reminderNote.trim())
           body.reminderNote = values.reminderNote.trim();
       } else if (values.instructions.trim() !== initial.instructions.trim()) {
-        body.instructions = values.instructions.trim();
+        body.instructions = values.instructions.trim() || REVIEW_INSTRUCTIONS;
       }
       const scheduleChanged =
         values.whenKind !== initial.whenKind ||
@@ -1205,6 +1244,7 @@ export function AutomationEditorSheet({
         body.inbound = inboundOf(values.inbound, ok.target.kind);
       }
       if (ok.watch && !same(values.watch, initial.watch)) body.watch = ok.watch;
+      if (ok.review && !same(values.review, initial.review)) body.appReview = ok.review;
       if (values.maxRunsPerDay.trim() !== initial.maxRunsPerDay.trim()) body.maxRunsPerDay = ok.runs;
       if (ok.fanOut) body.fanOut = ok.fanOut;
       if (ok.escalation) body.escalation = ok.escalation;
@@ -1569,11 +1609,15 @@ export function AutomationEditorSheet({
                     ) : (
                       <FormField
                         id={id_("instructions")}
-                        label="Instructions"
+                        label={values.review ? "What matters most" : "Instructions"}
                         error={errors.instructions}
                         hint={
                           <span className="flex justify-between gap-3">
-                            <span>{botName} follows these each time it runs.</span>
+                            <span>
+                              {values.review
+                                ? `It reads “${values.review.of.appName}” and looks into it in ${values.review.of.projectName}, without changing anything.`
+                                : `${botName} follows these each time it runs.`}
+                            </span>
                             {instructionsLength >= COUNTER_FROM ? (
                               <span className="tabular-nums">
                                 {instructionsLength} / {AUTOMATION_LIMITS.instructionsMax}
@@ -1609,7 +1653,7 @@ export function AutomationEditorSheet({
                         // Picking an interval pre-fills runs a day (PD-04); loading or other edits never do.
                         const runs = runsPerDayPrefill(values.schedule, schedule, maxRuns);
                         set(
-                          runs === null || values.watch
+                          runs === null || fixedKind
                             ? { schedule }
                             : { schedule, maxRunsPerDay: String(runs) },
                         );
@@ -1637,7 +1681,7 @@ export function AutomationEditorSheet({
                       setEndsOn: (endsOn) => set({ endsOn }),
                       endsOnError: errors.endsOn,
                       reminder,
-                      watch: !!values.watch,
+                      watch: fixedKind,
                       boardDate: values.boardDate,
                       setBoardDate: (boardDate) => set({ boardDate }),
                       boardDateErrors: errors.boardDate ?? {},
@@ -1669,6 +1713,19 @@ export function AutomationEditorSheet({
                       />
                       <DailyLimitWarning botName={botName} dailyLimit={dailyLimit} expected={expectedTurns} />
                     </div>
+                  </SheetSection>
+                ) : null}
+
+                {has("review") && values.review ? (
+                  <SheetSection title="In the morning">
+                    <ReviewFields
+                      value={values.review}
+                      onChange={(next) =>
+                        set({ review: values.review ? { ...next, of: values.review.of } : null })
+                      }
+                      error={errors.review}
+                      disabled={readonly}
+                    />
                   </SheetSection>
                 ) : null}
 
@@ -1724,7 +1781,7 @@ export function AutomationEditorSheet({
                 {!readonly &&
                 !draftId &&
                 agentTurn &&
-                !values.watch &&
+                !fixedKind &&
                 values.triggerKind === "schedule" &&
                 values.agentId ? (
                   <ScheduledTools

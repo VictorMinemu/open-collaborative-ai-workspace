@@ -11,11 +11,14 @@ import {
   runtimeAccountState,
   runtimeCanStart,
   UPDATE_FOR_POOL_TEXT,
+  type WorkFinding,
   type WorkZoneProposalView as WorkZoneProposal,
   type WorkZoneStartBlock,
 } from "@ocw/contracts";
 import { FolderGit2, FolderX, Info, Laptop, Lock, type LucideIcon, Sparkles } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
+import { appPath } from "@/lib/app-queries";
 import { cn } from "@/lib/utils";
 import { UntrustedText } from "./untrusted-text";
 
@@ -303,6 +306,46 @@ function FactCell({
 
 const SECTION_TITLE = "font-semibold text-muted-foreground text-xs uppercase tracking-wider";
 
+/** ADR-0173: what a mini app's review found, before the prompt it wrote for the fix. Model text, never Markdown. */
+function FindingSections({ finding }: { finding: WorkFinding }) {
+  const part = (title: string, body: ReactNode) => (
+    <section className="grid min-w-0 gap-1.5">
+      <h2 className={SECTION_TITLE}>{title}</h2>
+      <div className="min-w-0 whitespace-pre-wrap break-words text-sm leading-6">{body}</div>
+    </section>
+  );
+  return (
+    <div data-testid="work-zone-finding" className="grid min-w-0 gap-5">
+      {part("Cause", <UntrustedText text={finding.cause} />)}
+      {part("Plan", <UntrustedText text={finding.plan} />)}
+      {finding.files.length
+        ? part(
+            "Files",
+            <ul className="grid min-w-0 gap-1 font-mono text-xs">
+              {finding.files.map((f) => (
+                <li key={f} className="min-w-0 break-all">
+                  <UntrustedText text={f} />
+                </li>
+              ))}
+            </ul>,
+          )
+        : null}
+      {part("Risk", <UntrustedText text={finding.risk} />)}
+      <p className="text-muted-foreground text-xs">
+        Asked in{" "}
+        <Link
+          href={appPath(finding.app.id)}
+          data-testid="work-zone-finding-app"
+          className="font-medium text-foreground underline underline-offset-4"
+        >
+          {finding.app.name}
+        </Link>
+        , in {finding.rows} {finding.rows === 1 ? "entry" : "entries"}.
+      </p>
+    </div>
+  );
+}
+
 /**
  * The fact strip, the prompt and the notes. `device` is the live state (see `deviceStateOf`). The prompt is the bot's
  * text (untrusted model output): `UntrustedText`, so text nodes with its whitespace kept, revealed invisible characters
@@ -376,6 +419,8 @@ export function WorkZoneProposalView({
           detail={MODE_HINT}
         />
       </dl>
+
+      {view.finding ? <FindingSections finding={view.finding} /> : null}
 
       <div className="grid min-w-0 gap-2">
         <h2 id="work-zone-prompt-title" className={SECTION_TITLE}>

@@ -106,6 +106,13 @@ const KIND_LABELS: Readonly<Record<string, KindLabels>> = {
   },
 };
 
+const FINDING_LABELS: KindLabels = {
+  approve: "Start",
+  deny: "Discard",
+  icon: Play,
+  review: { label: "See prompt", href: (id) => `/approvals/${encodeURIComponent(id)}` },
+};
+
 /** The kind's labels, or null for a kind this page cannot decide in place (it then only opens, fail closed). */
 export function decisionLabelsOf(kind: string): KindLabels | null {
   // Opening the full review binds one decision to the inspected change and live quorum.
@@ -342,7 +349,7 @@ function decidedToast(
     }
     default: {
       const wz = view?.type === "work_zone_proposal" ? view : null;
-      if (outcome === "denied") toast("Proposal dismissed");
+      if (outcome === "denied") toast(wz?.finding ? "Discarded" : "Proposal dismissed");
       else if (status === "failed")
         toast.error(wz ? failedStartText(resultCode, wz) : "Couldn't start the session.");
       else if (status === "approved")
@@ -806,6 +813,8 @@ function WorkZoneDecision(props: InlineProps) {
     const blocked = liveStartBlock(view, device, approval.viewerCan.includes("decide"));
     block = blocked ? startBlockedText(blocked, view, device) : null;
   }
+  // ADR-0173: what a review found is on the item itself, so each answer is one press.
+  if (view?.finding) return <InlineDecision {...props} labels={FINDING_LABELS} block={block} oneTap />;
   return <InlineDecision {...props} block={block} />;
 }
 
@@ -817,9 +826,12 @@ function InlineDecision({
   labels,
   desktop,
   block,
+  oneTap = false,
   onOutcome,
   onActive,
 }: InlineProps & {
+  /** No confirmation: the press decides. */
+  oneTap?: boolean;
   /** Why approve is unavailable now, in words (Work Zone Start); null when it may be pressed. */
   block: string | null;
 }) {
@@ -885,11 +897,16 @@ function InlineDecision({
     setNote("");
     setScope("once");
     setPressed(outcome);
-    setAsking(outcome);
+    if (oneTap) void confirm(outcome);
+    else setAsking(outcome);
   };
 
   const close = () => {
     setAsking(null);
+    if (oneTap) {
+      report();
+      return;
+    }
     if (fallbackRef.current === null) fallbackRef.current = window.setTimeout(report, REPORT_FALLBACK_MS);
   };
 
@@ -902,9 +919,8 @@ function InlineDecision({
     onActive?.(false);
   };
 
-  const confirm = async () => {
-    if (!asking || (asking === "approved" && (folder.blocked || (gate && gate.state !== "ready")))) return;
-    const outcome = asking;
+  const confirm = async (outcome: "approved" | "denied") => {
+    if (!oneTap && outcome === "approved" && (folder.blocked || (gate && gate.state !== "ready"))) return;
     const target = inboxDecisionTarget(item);
     const sent = copy[outcome].note ? note.trim() || undefined : undefined;
     setBusy(true);
@@ -1024,7 +1040,7 @@ function InlineDecision({
             busy={busy}
             cancelRef={cancelRef}
             onCancel={close}
-            onConfirm={() => void confirm()}
+            onConfirm={() => (asking ? void confirm(asking) : undefined)}
           />
         </DialogContent>
       </Dialog>

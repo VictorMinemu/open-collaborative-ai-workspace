@@ -26,6 +26,7 @@ function setup(host: Partial<AppBridgeHost> = {}) {
     ),
     save: vi.fn(async () => {}),
     open: vi.fn(async () => {}),
+    openWork: vi.fn(),
     download: vi.fn(async () => {}),
     ready: vi.fn(),
     problem: vi.fn(),
@@ -70,6 +71,18 @@ describe("the bridge between an app and Tandem", () => {
     expect(sent).toEqual([{ id: 1, value: {} }]);
     await say({ id: 2, op: "remove", args: { id: ROW, version: 1 } });
     expect(sent.slice(1)).toEqual([{ id: 2, value: {} }, { changed: ["*"] }]);
+  });
+
+  it("opens the session of a row it was given, and no other", async () => {
+    const { say, request, sent, host } = setup();
+    const session = "44444444-4444-4444-8444-444444444444";
+    await say({ id: 1, op: "work", args: { id: session } });
+    expect(sent).toEqual([{ id: 1, error: expect.objectContaining({ code: "invalid_call" }) }]);
+    request.mockResolvedValueOnce({ rows: [{ work: null }, { work: { state: "in_progress", session } }] });
+    await say({ id: 2, op: "list", args: { collection: "issues" } });
+    await say({ id: 3, op: "work", args: { id: session } });
+    await say({ id: 4, op: "work", args: { id: ROW } });
+    expect(host.openWork).toHaveBeenCalledExactlyOnceWith(session);
   });
 
   it("never lets a value choose another address", async () => {
