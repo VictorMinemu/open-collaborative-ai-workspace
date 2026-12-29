@@ -12,6 +12,7 @@ import {
   MessageSquareLock,
   Mic,
   Network,
+  Palette,
   Plug,
   Server,
   ShieldCheck,
@@ -51,6 +52,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     href: "/settings/modules",
     icon: Blocks,
     permission: "unit.modules.manage",
+  },
+  // ADR-0163: how the app looks by default for everyone; `rule.manage` is held by admins only.
+  {
+    id: "company-appearance",
+    label: "Company appearance",
+    href: "/settings/company-appearance",
+    icon: Palette,
+    permission: "rule.manage",
   },
   {
     id: "messaging",

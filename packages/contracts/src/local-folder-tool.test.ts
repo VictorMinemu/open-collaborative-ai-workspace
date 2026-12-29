@@ -53,8 +53,8 @@ it("reserves one platform slot and gives no reusable policy or dangerous alias",
   expect(isDangerousToolName("read")).toBe(true);
   expect(isDangerousToolName("write")).toBe(true);
   expect(isDangerousToolName("ocw_local_folder")).toBe(false);
-  // Includes five private work tools (70 since ADR-0161). 69 since 07.45 (D-36): ocw_skill_find keeps one more.
-  expect(TURN_PLATFORM_RESERVE).toBe(70);
-  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 70);
-  expect(TURN_CATALOG_TOOLS_MAX).toBe(58);
+  // Includes four private work tools. 71: ocw_approval_answer (ADR-0150) and ocw_settings (ADR-0161) keep one each.
+  expect(TURN_PLATFORM_RESERVE).toBe(71);
+  expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 71);
+  expect(TURN_CATALOG_TOOLS_MAX).toBe(57);
 });

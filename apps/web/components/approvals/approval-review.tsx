@@ -18,6 +18,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Check,
   CircleCheck,
   CircleSlash,
@@ -62,6 +63,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
+import { accountName } from "@/lib/account-name";
 import { isApiError } from "@/lib/api";
 import { isProtectedReview } from "@/lib/approval-cache";
 import {
@@ -72,6 +74,7 @@ import {
   useDecideApproval,
   useReviewUpdates,
 } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { useInbox } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
@@ -517,7 +520,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       </ReviewFrame>
     );
   }
-  // Any other kind: the title and the generic fields.
+  // Any other kind: the title and the generic fields, and the way to where it is decided.
+  const about = detail.headline?.open ? detail.headline.context : null;
   return (
     <ReviewFrame
       detail={detail}
@@ -529,8 +533,9 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       back={back}
       testId="approval-review"
       meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
-      footer={null}
+      footer={<WayOut detail={detail} stacked={stacked} />}
     >
+      {about && about !== detail.headline?.requester ? <p className="text-sm">{about}</p> : null}
       {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
     </ReviewFrame>
   );
@@ -744,6 +749,33 @@ function FooterBar({ stacked, state, children }: { stacked: boolean; state: stri
     >
       <div className={cn(!stacked && "mx-auto w-full max-w-[880px] px-6")}>{children}</div>
     </div>
+  );
+}
+
+/**
+ * Where a request this page cannot decide is decided: the page the server names (HR's month, D-36's rule: only for a
+ * viewer who may open it), else the message of its card, only from the pointer the inbox sent. Neither: nothing.
+ */
+function WayOut({ detail, stacked }: { detail: ApprovalDetail; stacked: boolean }) {
+  const inbox = useInbox();
+  const item = inbox.data?.items.find((entry) => inboxItemId(entry) === detail.id);
+  const message = item?.type === "approval" ? item.pointer?.route : undefined;
+  const way =
+    detail.headline?.open ?? (message ? { label: "Decide in the conversation", target: message } : null);
+  if (!way) return null;
+  return (
+    <FooterBar stacked={stacked} state="open">
+      <div className={cn("flex justify-end", !stacked && "py-3")}>
+        <Link
+          href={way.target}
+          data-testid="approval-open"
+          className={cn(buttonVariants(), stacked && "h-11 w-full")}
+        >
+          <ArrowUpRight />
+          {way.label}
+        </Link>
+      </div>
+    </FooterBar>
   );
 }
 
@@ -1266,7 +1298,7 @@ function ConfirmDismiss({
 
 // ---------------------------------------------------------------- action (tool call)
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 /** "10:33 AM". */
 const timeOf = (iso: string) => timeFmt.format(new Date(iso));
 
@@ -1275,7 +1307,7 @@ export function runsWithText(view: ToolCallApprovalView, meId: string | null): s
   const mine = meId !== null && view.requestedFor.id === meId;
   const requester = view.requestedFor.displayName;
   if (mine && view.account && "name" in view.account)
-    return "It runs with your account «" + view.account.name + "».";
+    return "It runs with your account «" + accountName(view.account) + "».";
   if (mine && view.account && "removed" in view.account) return "This account was removed.";
   switch (view.source.account) {
     case "requester":

@@ -39,6 +39,7 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePersonalAgents } from "@/lib/agent-queries";
 import { botKeys } from "@/lib/bots-queries";
 import { useChannels } from "@/lib/chat-queries";
+import { type ClockFormat, clockFormat } from "@/lib/clock";
 import { noticeHref, useNoticeZone, useUpdateNotice } from "@/lib/notice-queries";
 import { safeRecoveryRow } from "@/lib/notice-recovery";
 import { type SkillOfferView, useDecideSkillOffer, useSkillOffer } from "@/lib/skill-surface-queries";
@@ -155,13 +156,13 @@ function useIsChannel(): (conversationId: string) => boolean {
   }, [channels]);
 }
 
-const fullFormats = new Map<string, Intl.DateTimeFormat>();
+const fullFormats = new Map<string, ClockFormat>();
 
 /** "Thu 10 Dec 2026, 12:42" in the zone: the time's tooltip. */
 function fullTime(instant: Date, timeZone: string): string {
   let f = fullFormats.get(timeZone);
   if (!f) {
-    f = new Intl.DateTimeFormat("en-GB", {
+    f = clockFormat("en-GB", {
       weekday: "short",
       day: "numeric",
       month: "short",

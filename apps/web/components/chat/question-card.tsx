@@ -28,6 +28,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
 import { cachedMessageBody, refreshCard, useAnswerQuestion } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { cn } from "@/lib/utils";
@@ -141,7 +142,7 @@ function useClock(live: boolean): number {
   return live ? now : Date.now();
 }
 
-const answeredFmt = new Intl.DateTimeFormat("en", {
+const answeredFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",

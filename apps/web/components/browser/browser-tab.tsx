@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { isApiError } from "@/lib/api";
 import { useBrowserTab } from "@/lib/browser-queries";
+import { wallTimeText } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { HostChip } from "./host-chip";
@@ -32,7 +33,9 @@ export function activityTime(iso: string, now: number = Date.now()): string {
   const t = new Date(iso);
   const days = Math.round((startOfDay(now) - startOfDay(t.getTime())) / DAY_MS);
   if (days <= 0) {
-    return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+    return wallTimeText(
+      `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`,
+    );
   }
   if (days === 1) return "yesterday";
   const sameYear = t.getFullYear() === new Date(now).getFullYear();

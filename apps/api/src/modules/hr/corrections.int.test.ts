@@ -763,6 +763,10 @@ describe("the agent's and the daily check's entry point: openCorrectionRequest (
     const [req] = await requestsFor(opened.correctionId);
     expect(req).toMatchObject({ requested_for_user_id: ana.userId, card_warnings: [TAINTED_WARNING] });
     expect((await decide(admin, req!.id, "approved")).status).toBe(404);
+    // Her time page can only cancel it, so her inbox never sends her there to confirm.
+    const review = await ana.client.request("GET", `/api/v1/approvals/${req!.id}`);
+    expect(review.status, JSON.stringify(review.body)).toBe(200);
+    expect((review.body as Json).headline).not.toHaveProperty("open");
     const res = await decide(ana.client, req!.id, "approved");
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     const [c] = await rows("select status, decided_by_user_id from app.hr_time_corrections where id = $1", [

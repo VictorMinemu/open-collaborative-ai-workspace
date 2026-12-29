@@ -21,6 +21,7 @@ import {
   memoryNodeLabel,
   scopeAccessibleName,
 } from "@/lib/memory-tree";
+import { clockFormat } from "./clock";
 
 /**
  * The Files tree's pure model (Phase 07.25, D-02, D-04, D-31, D-45, UI-SPEC § 2.2-2.5): one description of every
@@ -168,8 +169,8 @@ const LOADING = "Loading…";
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const shortDayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const shortYearFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
-const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const timeFmt = clockFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /** "10:42" today, "3 Dec" this year, "3 Dec 2025" before (UI-SPEC § 2.2, In chats). */
 export function fileShortDate(iso: string, now: Date = new Date()): string {

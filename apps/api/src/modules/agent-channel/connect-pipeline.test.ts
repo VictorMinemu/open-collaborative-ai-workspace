@@ -12,6 +12,7 @@ import {
   type FindMirrorHit,
   findStation,
   installPlan,
+  isPersonalMicrosoft,
   isSecretShaped,
   keyInChat,
   nameRestricted,
@@ -1049,6 +1050,26 @@ describe("audienceStation for a bot", () => {
     expect(widensAccess(said)).toBe(true);
     expect(understand({ service: "Gmail", for: { kind: "bot", name: "Soporte" } }).audience).toEqual(said);
   });
+});
+
+it("knows a personal Microsoft address from a work one (ADR-0166)", () => {
+  for (const personal of [
+    "ana@outlook.com",
+    "Ana@Hotmail.es",
+    "ana@live.co.uk",
+    "ana@msn.com",
+    "ana@outlook.com.ar",
+  ])
+    expect(isPersonalMicrosoft(personal), personal).toBe(true);
+  for (const other of [
+    null,
+    "personal",
+    "ana@outlook",
+    "ana@shop.com",
+    "ana@outlook.shop.com",
+    "ana@myoutlook.com",
+  ])
+    expect(isPersonalMicrosoft(other), String(other)).toBe(false);
 });
 
 /** 07.41-18 (Pitfall 8): the account the provider signed in as, against the one the person asked for. */

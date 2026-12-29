@@ -495,8 +495,9 @@ function listWords(words: readonly string[]): string {
  * :15`, `Every day at 8:30 AM`, `Weekdays at 9:00 AM`, `Fridays at 5:00 PM` / `Mondays and Thursdays at 9:00 AM`,
  * `Monthly on day 3 at 6:00 PM` / `Monthly on the last day at 11:45 PM`; any other cron is `Custom schedule ({cron})`.
  * The run card (07.6-09) and the web (07.6-15) share it, so a card and the list never word one schedule two ways.
+ * `timeOfDay` words the time for a person who reads another clock (ADR-0163).
  */
-export function scheduleSummary(cron: string): string {
+export function scheduleSummary(cron: string, timeOfDay = clock): string {
   const custom = `Custom schedule (${cron.trim()})`;
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return custom;
@@ -512,7 +513,7 @@ export function scheduleSummary(cron: string): string {
   const minute = Number(min);
   if (hour === "*" && dom === "*" && dow === "*") return `Every hour at :${String(minute).padStart(2, "0")}`;
   if (!HOUR_RE.test(hour)) return custom;
-  const at = clock(Number(hour), minute);
+  const at = timeOfDay(Number(hour), minute);
   if (dom === "*" && dow === "*") return `Every day at ${at}`;
   if (dom === "*" && dow === "1-5") return `Weekdays at ${at}`;
   if (dom === "*" && /^[0-7](?:,[0-7])*$/.test(dow)) {

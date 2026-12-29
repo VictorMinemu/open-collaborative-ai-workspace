@@ -885,6 +885,7 @@ export const TOOL_ACTIVITY: Readonly<Record<string, readonly [ActivityVerb, stri
   ocw_work_status: ["used_tool", "work status"],
   ocw_work_zone_read: ["used_tool", "Work Zone sessions"],
   ocw_work_zone_control: ["used_tool", "a Work Zone session"],
+  ocw_approval_answer: ["used_tool", "a waiting approval"],
   ocw_settings: ["used_tool", "settings"],
   ocw_work_session_start: ["started_session", "a Work Zone session"],
   ocw_start_work_zone: ["posted_card", "a session proposal"],

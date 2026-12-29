@@ -15,6 +15,7 @@ export {
   type AccountPick,
   type AccountPickRefusal,
   accountChoiceTie,
+  accountName,
   type PickAccountInput,
   pickAccount,
 } from "./account-choice";

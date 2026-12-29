@@ -164,6 +164,7 @@ describe("OpenClaw 2026.9.7 registration of the real entry", () => {
       "ocw_work_status",
       "ocw_work_zone_read",
       "ocw_work_zone_control",
+      "ocw_approval_answer",
       "ocw_settings",
       "ocw_task_start",
       "ocw_task_continue",

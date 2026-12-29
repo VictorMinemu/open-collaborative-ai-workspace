@@ -12,6 +12,7 @@ import {
 } from "../support/layout";
 import { closeSurface, newSessionChip, newSessionDialog, openSurface } from "../support/new-session";
 import { apiRequests, finishedBodies } from "../support/responses";
+import { resetWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { shareDevice } from "../support/work-zone-projects";
 import { ADMIN } from "./env";
@@ -118,7 +119,11 @@ async function expectAddActions(page: Page, mobile: boolean, shown: boolean) {
 }
 
 /** A browser signed in as `who`, sized like the Playwright project (1440×900 or 390×844 with touch). */
-const open = (browser: Browser, who: Actor, project: string) => openAs(browser, who, project);
+async function open(browser: Browser, who: Actor, project: string) {
+  const opened = await openAs(browser, who, project);
+  await resetWorkZone(opened.page);
+  return opened;
+}
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);

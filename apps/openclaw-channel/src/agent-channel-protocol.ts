@@ -144,6 +144,8 @@ export const AgentChannelEventTypes = {
    * (`AgentConversationCompactEvent`).
    */
   conversationCompact: "agent.conversation_compact.v1",
+  /** ADR-0156 (contracts `AgentChannelEventTypes.chatTitle`): one plain completion that names a chat. */
+  chatTitle: "agent.chat_title.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -1929,7 +1931,7 @@ export const AboutContext = z.strictObject({
 export type AboutContext = z.infer<typeof AboutContext>;
 
 /** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
-export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional(), titles: z.literal(1).optional() });
 export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
 export const AgentTurnSteerEvent = z.strictObject({
   /** Added by the gateway after the durable event is appended. */
@@ -3332,7 +3334,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
 > = {
   en: {
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
-    already_connected: "{service} is already connected.",
+    already_connected:
+      "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
     not_found: "I couldn't find a service called {service}.",
     has_api:
       "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
@@ -3357,7 +3360,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
   },
   es: {
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
-    already_connected: "{service} ya está conectado.",
+    already_connected:
+      "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api:
       "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
@@ -5017,9 +5021,21 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
+/** ADR-0166: one account as the model tells it apart (`address` only when it says more than `name`). */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional().catch(undefined),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
 export const AgentChannelConnectorEntry = z.object({
   accounts: z
-    .array(z.object({ name: z.string().min(1).max(60), default: z.boolean() }))
+    .array(
+      AgentChannelAccount.extend({
+        default: z.boolean(),
+        needsReconnect: z.literal(true).optional().catch(undefined),
+      }),
+    )
     .max(5)
     .optional(),
   connector: z.string().regex(CONNECTOR_SAFE_NAME),
@@ -5078,6 +5094,8 @@ export const AgentChannelConnectorCallResponse = z.object({
   content: z.string(),
   truncated: z.boolean().default(false),
   isError: z.boolean().default(false),
+  /** The account that answered, when the person has several or its address is known. */
+  account: AgentChannelAccount.optional().catch(undefined),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 
@@ -6162,6 +6180,23 @@ export type AgentAggregateUsage = z.infer<typeof AgentAggregateUsage>;
  */
 const usageOrdinal = z.int().min(1).max(128);
 const usageNumber = z.int().min(0).max(100_000_000);
+/** ADR-0156, contracts `AgentChannelChatTitle`; additive fields are ignored. */
+export const AgentChatTitleEvent = z.object({
+  requestId: Id,
+  conversationId: Id,
+  agentId: Id,
+  instructions: z.string().min(1).max(4_000),
+  prompt: z.string().min(1).max(10_000),
+});
+export type AgentChatTitleEvent = z.infer<typeof AgentChatTitleEvent>;
+export const AgentChannelChatTitleResult = z.strictObject({
+  conversationId: Id,
+  agentId: Id,
+  text: z.string().max(500).nullable(),
+  usage: AgentAggregateUsage.optional(),
+});
+export type AgentChannelChatTitleResult = z.infer<typeof AgentChannelChatTitleResult>;
+
 export const AgentUsageClaim = z.strictObject({
   agentId: z.uuid(),
   capability: z.literal("attempt_v1"),

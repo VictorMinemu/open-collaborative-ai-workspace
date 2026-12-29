@@ -2,6 +2,7 @@
 
 import {
   accountSwitchedSentence,
+  type RuntimeId,
   type WorkApproval,
   type WorkConnectorCallState,
   type WorkPrompt,
@@ -29,12 +30,14 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
+import { dateTimeText, timeText } from "@/lib/clock";
 import { answerKey } from "@/lib/live-answers";
 import { useMe, useMembers } from "@/lib/queries";
 import type { LiveSession } from "@/lib/use-live-session";
 import { cn } from "@/lib/utils";
 import type { useWorkTranscript } from "@/lib/workzone-queries";
 import { AgentAuthorLine, OutsideContentChip } from "./agent-author-line";
+import { PromptSource, SourcedBody } from "./child-sessions";
 import { ConnectCardRow, ConnectorCallItem, ConnectorPlaces } from "./connector-rows";
 import { Markdown } from "./markdown";
 import { RUNTIMES, RuntimeLogo } from "./meta";
@@ -115,10 +118,15 @@ export type Item = { key: string; at?: string } & (
 );
 
 const ACCOUNT_SWITCH_LINE = "account-switch-line";
+const RUNTIME_SWITCH_LINE = "runtime-switch-line";
+
+/** ADR-0158: where the session changed agent. The model is the id the person picked; none = that agent's default. */
+export const runtimeSwitchedSentence = (e: { from: RuntimeId; to: RuntimeId; model: string | null }) =>
+  `Switched from ${RUNTIMES[e.from].label} to ${RUNTIMES[e.to].label}${e.model ? ` · ${e.model}` : ""}`;
 
 /** The timeline's short time, in the viewer's locale and time zone ("15:40"). */
 const hhmm = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  timeText(new Date(iso), [], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 const OWNER_CHANGED_LINE = "owner-changed-line";
 const FORMER_MEMBER = "a former member";
@@ -375,6 +383,15 @@ export function buildItems(
       case "runtime.thread_reset":
         items.push({ kind: "system", key, at, text: ThreadResetLine(e), testId: "thread-reset-line" });
         break;
+      case "runtime.switched":
+        items.push({
+          kind: "system",
+          key,
+          at,
+          text: runtimeSwitchedSentence(e),
+          testId: RUNTIME_SWITCH_LINE,
+        });
+        break;
       case "account.switched":
         // 07.18 (D-08, PD-14): the API writes this event when a session moves to another pool account, so every viewer
         // sees when and why, also after a reload. Labels only; plain text through React.
@@ -550,7 +567,7 @@ function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose
               )}
             >
               <div className="mb-1 flex gap-2 text-xs text-muted-foreground">
-                <time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time>
+                <time dateTime={row.at}>{dateTimeText(new Date(row.at))}</time>
                 {match ? <span className="font-medium text-primary">Search match</span> : null}
               </div>
               <HistoryRow row={row} nameOf={nameOf} />
@@ -612,6 +629,8 @@ function HistoryRow({ row, nameOf }: { row: WorkTranscriptItem; nameOf: (id: str
       return ownerChangedSentence(event, nameOf);
     case "account.switched":
       return accountSwitchedSentence(event, hhmm);
+    case "runtime.switched":
+      return runtimeSwitchedSentence(event);
     case "runtime.thread_reset":
       return ThreadResetLine(event);
     case "session.state":
@@ -1067,7 +1086,9 @@ function PromptBubble({
         ) : null}
         {p ? <span className="tabular-nums">{hhmm(p.createdAt)}</span> : null}
         {/* 07.16 (D-06): a bot's prompt names the bot and the person it works for; a person's stays as it was. */}
-        {p?.authorAgent ? (
+        {p?.sourceSessionId ? (
+          <PromptSource id={p.sourceSessionId} />
+        ) : p?.authorAgent ? (
           <AgentAuthorLine agent={p.authorAgent} forName={p.authorName} />
         ) : (
           <>
@@ -1084,9 +1105,13 @@ function PromptBubble({
           className="mt-0 w-full items-end"
         />
       ) : null}
-      <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl bg-muted px-3.5 py-2.5 text-[14.5px] leading-relaxed">
-        {p?.body ?? "…"}
-      </div>
+      {p?.sourceSessionId ? (
+        <SourcedBody text={p.body} />
+      ) : (
+        <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl bg-muted px-3.5 py-2.5 text-[14.5px] leading-relaxed">
+          {p?.body ?? "…"}
+        </div>
+      )}
       {open !== null && images.length > 0 ? (
         <Lightbox images={images} index={open} onClose={() => setOpen(null)} />
       ) : null}

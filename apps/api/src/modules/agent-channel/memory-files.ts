@@ -26,6 +26,7 @@ import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
+import { consentScope } from "../approval";
 import { currentTurnTools } from "../bot-capabilities";
 import { createConversationAccess } from "../chat";
 import {
@@ -361,19 +362,17 @@ export function registerMemoryFileRoutes(
       refuse: (r: MemoryToolRefusal) => Promise<Refused>,
       stopped: () => Promise<typeof NO_TRIGGER>,
     ) => Promise<T | Refused | typeof NO_TRIGGER>,
+    userId: string | null = cell.privateTurn?.userId ?? null,
   ): Promise<T | Refused> {
-    const out = await core.db.withTenant(
-      { organizationId: cell.organizationId, userId: cell.privateTurn?.userId ?? null },
-      async (tx) => {
-        const g = await gate(tx, cell, route, body);
-        if (g === NO_TRIGGER || "refused" in g) return g;
-        const refuse = async (reason: MemoryToolRefusal): Promise<Refused> => {
-          await auditRefusal(tx, cell, { route, reason, eventId: body.eventId, turn: g.turn });
-          return { refused: reason };
-        };
-        return act(tx, g.turn, refuse, () => stoppedTurn(tx, cell, route, body.eventId, g.turn));
-      },
-    );
+    const out = await core.db.withTenant({ organizationId: cell.organizationId, userId }, async (tx) => {
+      const g = await gate(tx, cell, route, body);
+      if (g === NO_TRIGGER || "refused" in g) return g;
+      const refuse = async (reason: MemoryToolRefusal): Promise<Refused> => {
+        await auditRefusal(tx, cell, { route, reason, eventId: body.eventId, turn: g.turn });
+        return { refused: reason };
+      };
+      return act(tx, g.turn, refuse, () => stoppedTurn(tx, cell, route, body.eventId, g.turn));
+    });
     if (out === NO_TRIGGER) throw noTrigger();
     return out;
   }
@@ -709,7 +708,20 @@ export function registerMemoryFileRoutes(
       // The detectors (Presidio up to its timeout) run first, with no transaction open (WINDOWS 145); the turn's
       // transaction then checks that what was scanned is still what it reads.
       const prescan = await memory.prescan(cell.organizationId, input);
-      return onTurn(cell, "propose", body, (tx) => memory.propose(tx, input, prescan));
+      // ADR-0150: only a transaction opened as the person can hold a decision of theirs.
+      const person = consentScope()
+        ? await core.db.withTenant(
+            { organizationId: cell.organizationId, userId: null },
+            async (tx) =>
+              (
+                await tx
+                  .select({ id: agentTurns.userId })
+                  .from(agentTurns)
+                  .where(eq(agentTurns.eventId, body.eventId))
+              )[0]?.id,
+          )
+        : undefined;
+      return onTurn(cell, "propose", body, (tx) => memory.propose(tx, input, prescan), person);
     },
   );
 }

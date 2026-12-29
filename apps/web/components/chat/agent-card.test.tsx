@@ -559,11 +559,52 @@ it("names a connector account only for its requester in an exact card, never in 
   const own = renderTool(toolCard({}, { account }));
   expect(own).toContain('data-testid="tool-call-account"');
   expect(own).toContain("Work billing (default)");
+  // ADR-0166: the address too, so two accounts of one service cannot be confused.
+  const mailbox = { name: "personal", address: "ana@outlook.test", isDefault: false };
+  expect(renderTool(toolCard({}, { account: mailbox }))).toContain("personal (ana@outlook.test)");
+  expect(renderTool(summaryCard({}, { account: mailbox }))).not.toContain("ana@outlook.test");
   expect(renderTool(summaryCard({}, { account }))).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account }), "other-viewer")).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account: { removed: true } }))).toContain(
     'data-testid="tool-call-account-gone"',
   );
+});
+
+describe("ADR-0150: what the person's own message allowed", () => {
+  const messageId = "01a11635-d6e7-7c87-9f17-b6b1dc048977";
+  const decided = (over: Partial<AgentCardApprovalLink>) =>
+    render(
+      toolCard(
+        { status: "succeeded", actions: [], viewerCan: [] },
+        { status: "applied", consent: { messageId, scope: "once" }, ...over },
+      ),
+      "Done",
+      { me: ME, reportLinkFor: (id) => `/agents/ledger?m=${id}` },
+    );
+
+  it("is one quiet line that links the message and the result, never a question", () => {
+    const html = decided({ resultRoute: "/work-zone" });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Run write_note on Acme CRM");
+    expect(hrefs(html)).toEqual([`/agents/ledger?m=${messageId}`, "/work-zone"]);
+    expect(html).toContain("Allowed by your message");
+    expect(buttons(html)).toEqual(["Details"]);
+    expect(html).not.toContain('data-testid="agent-card"');
+  });
+
+  it("covers a wider permission and a call that is still running", () => {
+    const html = decided({ status: "approved", consent: { messageId, scope: "ongoing" } });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Running: ");
+  });
+
+  it("never hides a failure, and a yes to a card keeps the card", () => {
+    expect(decided({ status: "failed" })).not.toContain("chat-receipt");
+    const answered = decided({ consent: { messageId, scope: "answer" } });
+    expect(answered).not.toContain('data-testid="chat-receipt"');
+    expect(answered).toContain('data-testid="agent-card"');
+    expect(answered).toContain("Allowed by your message");
+  });
 });
 
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
@@ -919,6 +960,22 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(html).toMatch(/Requested by Ana Pérez/);
     expect(html).not.toContain("Started by");
     expect(buttons(html)).toEqual([]);
+  });
+
+  it("ADR-0150: a start the person's message made keeps its card while the owner has to allow it", () => {
+    const consent = { messageId: "01a11635-d6e7-7c87-9f17-b6b1dc048977", scope: "once" as const };
+    const html = renderWz(
+      wzCard(
+        { status: "running", viewerCan: [] },
+        { status: "approved", waitingFor: "Víctor Ruiz", useBy: in24h(), consent },
+      ),
+    );
+    expect(html).not.toContain('data-testid="chat-receipt"');
+    expect(textOf(html, "agent-card-wz-waiting")).toContain("Waiting for Víctor Ruiz");
+    expect(html).toContain("Allowed by your message");
+    expect(
+      renderWz(wzCard({ status: "succeeded", viewerCan: [] }, { status: "applied", consent })),
+    ).toContain('data-testid="chat-receipt"');
   });
 
   it("ADR-0154: the prompt is open while the card waits for the person, and only folds once decided", () => {

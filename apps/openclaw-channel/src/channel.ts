@@ -6,6 +6,7 @@ import { createAgentChannelClient } from "./api-client.js";
 import { createBridge } from "./bridge.js";
 import { createOpenClawPoolDriver, createPoolHealthReporter } from "./cell-account-pool.js";
 import { buildOcwAccountSnapshot } from "./channel-status.js";
+import { createChatTitler } from "./chat-titler.js";
 import { conversationSessionKey, createConversationCompactor } from "./compactor.js";
 import { createFileCursorStore } from "./cursor-store.js";
 import { runEventStream } from "./event-stream.js";
@@ -14,7 +15,7 @@ import { createCellKeepAlive, tokenHostReachable } from "./keepalive.js";
 import { CHANNEL_ID, parseTarget } from "./mention-mapper.js";
 import { createOpenClawOAuthHealth } from "./oauth-health.js";
 import { createOpenClawAuthDriver } from "./openclaw-auth.js";
-import { createOpenClawPort, type PluginRuntimeLike } from "./openclaw-port.js";
+import { createOpenClawPort, type PluginRuntimeLike, runDetached } from "./openclaw-port.js";
 import { createPluginInstaller, reportPluginViaChild } from "./plugin-installer.js";
 import { verifiedPrivateTurns } from "./subagent-lane.js";
 import { createSubscriptionAuth } from "./subscription-auth.js";
@@ -156,6 +157,10 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     busy: (sessionKey) => toolGuard.activeTurn(sessionKey) !== undefined,
     log,
   });
+  // ADR-0156: a chat's name on the bot's own model. Detached, like a turn: the host drains the scope this loop runs in.
+  const llm = runtime.llm;
+  const titler =
+    llm && createChatTitler({ complete: (p) => runDetached(() => llm.complete(p)), signal, log });
   const privateTurns = verifiedPrivateTurns(runtime.version);
   const bridge = createBridge({
     client,
@@ -169,6 +174,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
     turnAuth,
     heal,
     compactor,
+    ...(titler ? { titler } : {}),
     ...(privateTurns ? { privateTurns } : {}),
   });
   bridgeRef = bridge;
@@ -222,6 +228,7 @@ async function startOcwAccount(ctx: ChannelGatewayContext<ResolvedOcwAccount>): 
       onEvent: (frame) => bridge.handleFrame(frame),
       // 07.23 (D-17, Pitfall 3): a Stop reaches its running turn at once, never queued behind the 8 running turns.
       controlTypes: bridge.controlTypes,
+      titlesSupported: titler !== undefined,
       onControl: (frame) => bridge.handleControl(frame),
       ...(bridge.privateTurns ? { privateTurns: bridge.privateTurns } : {}),
       signal,

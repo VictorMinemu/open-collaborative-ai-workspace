@@ -1,10 +1,11 @@
 import {
   type ConnectorAccountAudienceKind,
+  isPerMemberMode,
   isProviderHostedMode,
   isRemoteMcp,
   rendersInCell,
 } from "@ocw/contracts";
-import { mcpServers } from "@ocw/db";
+import { mcpServers, mcpServerTools } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { egressFor } from "../../lib/egress";
@@ -44,7 +45,9 @@ export async function probeHostedAccount(
  * (`POST /connectors/:id/probe`) lists the tools with that credential, through the egress guard, and the catalog
  * records names, flags and input schemas (`replaceServerTools`).
  * `auth.url` is the server URL the credential is bound to: a server whose URL changed since is never called.
- * A failure sets the server's status to `error` with a coded detail; it never fails the member's connection.
+ * A failure never fails the member's connection. It sets the server's status to `error` with a coded detail only while
+ * nobody could list the tools yet: once a per-person service has its catalog, one account that does not answer says
+ * nothing about the others, so the catalog stays usable and the failure is audited (ADR-0166).
  *
  * It never throws (07.14 review IN-05): it runs after a credential was stored and audited, so a failure, even of the
  * write that records it, answers `{ ok: false }` and the caller still redirects or responds.
@@ -111,22 +114,34 @@ async function probe(
   }
 }
 
+/** Every person signs in for themselves here, so a listing proves something about one account only. */
+const perPerson = (mode: typeof mcpServers.$inferSelect.authMode) =>
+  isPerMemberMode(mode) || isProviderHostedMode(mode);
+
 async function probeFailure(core: Core, p: ProbeContext, code: string) {
   core.log.warn({ serverId: p.serverId, code }, "connector probe failed");
   await core.db
     .withTenant({ organizationId: p.organizationId, userId: p.userId }, async (tx) => {
       const now = new Date().toISOString();
-      await tx
-        .update(mcpServers)
-        .set({ status: "error", statusDetail: `The probe failed (${code})`, probedAt: now, updatedAt: now })
-        .where(eq(mcpServers.id, p.serverId));
+      const [known] = await tx
+        .select({ mode: mcpServers.authMode })
+        .from(mcpServers)
+        .innerJoin(mcpServerTools, eq(mcpServerTools.serverId, mcpServers.id))
+        .where(eq(mcpServers.id, p.serverId))
+        .limit(1);
+      const catalogKept = !!known && perPerson(known.mode);
+      if (!catalogKept)
+        await tx
+          .update(mcpServers)
+          .set({ status: "error", statusDetail: `The probe failed (${code})`, probedAt: now, updatedAt: now })
+          .where(eq(mcpServers.id, p.serverId));
       await core.audit.record(tx, {
         action: "mcp.server.probed",
         resourceType: "mcp_server",
         resourceId: p.serverId,
         actorKind: "system",
         result: "error",
-        metadata: { ok: false, toolCount: 0, code },
+        metadata: { ok: false, toolCount: 0, code, ...(catalogKept ? { catalogKept } : {}) },
       });
     })
     .catch(() =>

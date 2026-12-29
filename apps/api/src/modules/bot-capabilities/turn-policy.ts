@@ -2,6 +2,7 @@ import {
   A2A_MAX_DEPTH,
   A2A_MAX_TARGETS,
   API_DRAFT_FLAGS,
+  APPROVAL_ANSWER_FLAGS,
   ASK_FLAGS,
   ASK_NOTICE_REMINDER_TOOL_NAMES,
   ATTACHMENT_READ_FLAGS,
@@ -188,6 +189,8 @@ export interface TurnKeys {
  */
 export type CurrentTurnTools = TurnTools & {
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
+  /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
+  connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   withheld: Withheld;
   /** Phase 07.17.1.1.2 (D-04): the bot may run long tasks on this turn (`computeTurn.longTasks`). */
@@ -563,6 +566,8 @@ export function toolsOverLimit(
 interface ComputedTurn extends AssembledTools {
   toolResource: ReturnType<typeof agentResource>;
   connectorWriteRules: ReadonlyMap<string, "always" | "when_tainted">;
+  /** ADR-0166: a private default runs only with these accounts; a tool that is not here has no such limit. */
+  connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   keys: TurnKeys;
   effective: BotCapabilityView["effective"];
   /** The bot's display name and the daily limit that applies today (D-11). */
@@ -722,6 +727,7 @@ export async function computeTurn(
 
   const catalog = await loadCatalog(tx, { descriptions: false });
   const connectorWriteRules = new Map<string, "always" | "when_tainted">();
+  let connectorAccounts: ReadonlyMap<string, ReadonlySet<string>> = new Map();
   const longTasks = taskPolicyFor({ scope: row.scope, caps, policy }).enabled;
   const grants = await loadGrants(tx, row.id);
   let offers: Awaited<ReturnType<typeof turnAccountOffers>> | undefined;
@@ -739,6 +745,7 @@ export async function computeTurn(
     const wake = p.taskContinuation && { ...p.taskContinuation, conversationId: p.conversationId };
     const defaults = await connectedTools(tx, row, p.humanUserId, catalog, grants, loadOffers, wake);
     for (const name of defaults.writes) connectorWriteRules.set(name, "always");
+    connectorAccounts = defaults.accounts;
     grants.push(...defaults.enabled);
   }
   // Decide the human side only for tools that pass every other check (the tool layer, one per tool).
@@ -887,6 +894,12 @@ export async function computeTurn(
     }
     const source = sources.get(`${t.sourceKind}:${t.sourceId}`);
     let accounts = source && proxiedSource(source) ? (accountsByServer.get(source.sourceId) ?? []) : [];
+    // ADR-0166: a private default is decided on its own accounts only, exactly as the proxy decides the call.
+    const only = connectorAccounts.get(t.tool);
+    if (only) {
+      accounts = accounts.filter((a) => only.has(a.accountId));
+      if (accounts.length === 0) continue;
+    }
     if (
       source &&
       proxiedSource(source) &&
@@ -1073,6 +1086,7 @@ export async function computeTurn(
     dailyLimit: effectiveDailyLimit(row.scope, caps, policy),
     withheld,
     connectorWriteRules,
+    connectorAccounts,
     keys: { usable, memberAccount, unitAudience },
     sandboxOffered,
     defaultModelRef: `${row.modelProvider}/${row.modelId}`,
@@ -1173,6 +1187,7 @@ export async function currentTurn(
         tools: turn.tools,
         toolFlags: turn.toolFlags,
         connectorWriteRules: turn.connectorWriteRules,
+        connectorAccounts: turn.connectorAccounts,
         keys: turn.keys,
         withheld: turn.withheld,
         longTasks: turn.longTasks,
@@ -1181,6 +1196,7 @@ export async function currentTurn(
         tools: [],
         toolFlags: {},
         connectorWriteRules: new Map(),
+        connectorAccounts: new Map(),
         keys: { usable: [], memberAccount: [], unitAudience: [] },
         withheld: [],
         longTasks: false,
@@ -2061,10 +2077,10 @@ export async function turnPolicy(
         if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
         else if (name === BUILTIN_TOOLS.automationManage) {
           if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
-        } else if (name === BUILTIN_TOOLS.settings) {
-          // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
-          reserve(name, SETTINGS_FLAGS);
-        } else if (usesWorkZone)
+        } else if (name === BUILTIN_TOOLS.approvalAnswer) reserve(name, APPROVAL_ANSWER_FLAGS);
+        // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
+        else if (name === BUILTIN_TOOLS.settings) reserve(name, SETTINGS_FLAGS);
+        else if (usesWorkZone)
           reserve(
             name,
             name === BUILTIN_TOOLS.workZoneSessions ? WORK_ZONE_SESSIONS_FLAGS : WORK_ZONE_CONTROL_FLAGS,

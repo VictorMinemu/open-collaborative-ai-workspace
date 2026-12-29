@@ -218,8 +218,20 @@ const PROJECT_REMOVAL = "20270101094000_project_removal";
 const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 /** ADR-0140: a grandfathered admission (a column and its check) and the audit index of its two marks. */
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
+/** ADR-0150: the message that approved a request (three columns, a check and the replay index). */
+const CHAT_CONSENT = "20270110090000_chat_consent";
+/** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
+const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
+/** ADR-0153: the id of a browser takeover lease (one nullable column). */
+const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0158: a session's waiting switch to another runtime and its parent session. */
+const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
+/** ADR-0159: a person's open sidebar sections and groups of chats (three new tables). */
+const SIDEBAR_STATE = "20270119090000_sidebar_state";
+/** ADR-0163: how the app looks, for a person (six nullable columns) and for a company (one table). */
+const APPEARANCE = "20270120090000_appearance";
 /** ADR-0161: settings the owner's agent proposes to change. */
 const SETTINGS_PROPOSALS = "20270121090000_settings_proposals";
 const POST_MIGRATE = join(
@@ -359,7 +371,13 @@ const HEAD_ONLY = [
   PROJECT_REMOVAL,
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
+  CHAT_CONSENT,
+  CHAT_TITLES_LOST_TURNS,
+  TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
+  RUNTIME_SWITCH,
+  SIDEBAR_STATE,
+  APPEARANCE,
   SETTINGS_PROPOSALS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
@@ -644,7 +662,15 @@ type CheckoutTenant = Awaited<ReturnType<typeof checkoutTenant>>;
 // Hash on the server so a failed comparison never prints participant content.
 async function checkoutFacts(prior: pg.Pool, org: string) {
   const existing = {
-    work_sessions: ["offline_since", "completed_at", "queue_revision", "connector_generation"],
+    work_sessions: [
+      "offline_since",
+      "completed_at",
+      "queue_revision",
+      "connector_generation",
+      // ADR-0158: null on every upgraded row.
+      "pending_runtime",
+      "parent_session_id",
+    ],
     work_zone_policies: [
       "completed_archive_days",
       "artifact_storage_mode",
@@ -663,6 +689,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "version",
       "priority",
       "run_next",
+      // ADR-0158: null on every upgraded row.
+      "source_session_id",
     ],
     work_approvals: [
       "attempt_id",
@@ -835,7 +863,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const ns = await c.query("select to_regnamespace('pgboss') is not null as installed");
       if (!ns.rows[0].installed) return null;
       const { rows } = await c.query<{ name: string }>(
-        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name",
+        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate \"C\"",
       );
       return rows.map((r) => r.name);
     } finally {
@@ -2610,7 +2638,13 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PROJECT_REMOVAL,
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
+        CHAT_CONSENT,
+        CHAT_TITLES_LOST_TURNS,
+        TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
+        RUNTIME_SWITCH,
+        SIDEBAR_STATE,
+        APPEARANCE,
         SETTINGS_PROPOSALS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });

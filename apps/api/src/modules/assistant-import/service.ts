@@ -129,7 +129,11 @@ const StoredMeta = z.strictObject({
  * (listed as `services` items, never written).
  */
 export const StoredPreview = z.strictObject({
-  view: z.strictObject({ source: ImportSource, items: z.array(ImportItem).max(IMPORT_LIMITS.items) }),
+  view: z.strictObject({
+    source: ImportSource,
+    items: z.array(ImportItem).max(IMPORT_LIMITS.items),
+    leftOut: z.int().min(1).optional(),
+  }),
   meta: z.record(ImportItemId, StoredMeta),
   services: z.array(z.string().min(1).max(120)).max(50),
 });
@@ -168,19 +172,61 @@ function scrub(text: string): { text: string; replaced: boolean } {
 
 const stillBlocks = (text: string) => hasBlockingFinding(detectSensitive(text).findings);
 
-/** `text` within `max` UTF-8 bytes; a longer one cut on a character boundary and ended with `cutLine`. */
-function trimTo(text: string, max: number, cutLine: string): string {
-  if (utf8(text) <= max) return text;
-  const budget = max - utf8(`\n${cutLine}`);
+/** How much of `text` fits in `max` UTF-8 bytes, on a character boundary (a UTF-16 index). */
+function fitting(text: string, max: number): number {
   let used = 0;
   let end = 0;
   for (const ch of text) {
     const n = utf8(ch);
-    if (used + n > budget) break;
+    if (used + n > max) break;
     used += n;
     end += ch.length;
   }
-  return `${text.slice(0, end)}\n${cutLine}`;
+  return end;
+}
+
+/** `text` within `max` UTF-8 bytes; a longer one cut on a character boundary and ended with `cutLine`. */
+function trimTo(text: string, max: number, cutLine: string): string {
+  if (utf8(text) <= max) return text;
+  return `${text.slice(0, fitting(text, max - utf8(`\n${cutLine}`)))}\n${cutLine}`;
+}
+
+/** Longer than any secret we look for, a private key's block included. */
+const CUT_MARGIN_BYTES = 16 * 1024;
+
+/**
+ * Scrubbed text of a file the reader cut, without its last bytes: the cut may have left the start of a secret there that
+ * nothing recognises any more. Ends after a line when one is near.
+ */
+function withoutCutEnd(text: string): string {
+  const end = fitting(text, Math.max(0, utf8(text) - CUT_MARGIN_BYTES));
+  const line = text.lastIndexOf("\n", end);
+  return text.slice(0, line > end / 2 ? line : end);
+}
+
+/** At most `max` characters, never half of an emoji (`jsonb` refuses a lone surrogate). */
+const cutChars = (text: string, max: number) => text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "");
+
+/**
+ * `text` in parts of at most `max` UTF-8 bytes that join back to it exactly. A part ends before a heading, else after a
+ * blank line, else after a line, looked for in its second half; else on a character boundary.
+ */
+function splitText(text: string, max: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (utf8(rest) > max) {
+    const end = fitting(rest, max);
+    const window = rest.slice(0, end);
+    const breaks = [
+      window.lastIndexOf("\n#") + 1,
+      window.lastIndexOf("\n\n") + 2,
+      window.lastIndexOf("\n") + 1,
+    ];
+    const at = breaks.find((b) => b > end / 2) ?? end;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  return [...parts, rest];
 }
 
 /** The layout kind of a parsed item: every kind the reader's answer allows (Claude and IDEM add the others, plan 25). */
@@ -211,12 +257,14 @@ const groupRank = (g: ImportItemGroup) => IMPORT_ITEM_GROUPS.indexOf(g);
  * The stored preview of parsed items (D-15, D-17; plan 26's paste reuses it): in group order, each item's text and title
  * with every secret and card-number span replaced by `[removed: looked like a secret]` (flag `secret_removed`), an item
  * still blocking left out, conversations cut to 16 KiB and other items to 64 KiB (ending with the fixed cut line), at
- * most 300 items and 4 MiB (the groups at the end, conversations then services, are the first left out). Item ids are
- * minted here; titles stay data (conversations "{date} · {title}").
+ * most 300 items and 4 MiB (the groups at the end, conversations then services, are the first left out). An IDEM file
+ * over 64 KiB is split instead, once its secrets are gone ("{title} (1 of 3)"), and goes in whole or not at all. Items
+ * left out are counted with the reader's (`leftOut`). Item ids are minted here; titles stay data (conversations
+ * "{date} · {title}").
  */
 export function previewOf(
   items: readonly ParsedItem[],
-  opts: { source: ImportSource; services?: readonly string[] },
+  opts: { source: ImportSource; services?: readonly string[]; leftOut?: number | undefined },
 ): { stored: StoredPreview; hash: string; bytes: number } {
   const ordered = items
     .map((it, index) => ({ it, index, kind: kindOf(it.kind) }))
@@ -226,65 +274,106 @@ export function previewOf(
   const softMax = IMPORT_LIMITS.previewBytes - 4_096;
   let size = 0;
   let n = 0;
-  const add = (item: ImportItem, meta: z.infer<typeof StoredMeta> | null): boolean => {
-    const cost = utf8(canonicalJson(item)) + (meta ? utf8(canonicalJson(meta)) + item.id.length + 4 : 0) + 1;
-    if (stored.view.items.length >= IMPORT_LIMITS.items || size + cost > softMax) return false;
+  let leftOut = opts.leftOut ?? 0;
+  type Added = { item: ImportItem; meta: z.infer<typeof StoredMeta> | null };
+  /** All of them, or none. */
+  const add = (added: readonly Added[]): boolean => {
+    const cost = added.reduce(
+      (sum, { item, meta }) =>
+        sum + utf8(canonicalJson(item)) + (meta ? utf8(canonicalJson(meta)) + item.id.length + 4 : 0) + 1,
+      0,
+    );
+    if (stored.view.items.length + added.length > IMPORT_LIMITS.items || size + cost > softMax) return false;
     size += cost;
-    stored.view.items.push(item);
-    if (meta) stored.meta[item.id] = meta;
+    n += added.length;
+    for (const { item, meta } of added) {
+      stored.view.items.push(item);
+      if (meta) stored.meta[item.id] = meta;
+    }
     return true;
   };
 
   for (const { it, kind } of ordered) {
     const title = scrub(it.title);
     const body = scrub(it.text);
-    if (stillBlocks(title.text) || stillBlocks(body.text)) continue;
+    if (it.cut) body.text = withoutCutEnd(body.text);
     const conversation = kind === "conversation";
-    const text = conversation
-      ? trimTo(body.text, IMPORT_LIMITS.conversationBytes, CUT_LINES.conversation)
-      : trimTo(body.text, IMPORT_LIMITS.itemBytes, CUT_LINES.item);
-    const shown = (conversation && it.date ? `${it.date} · ${title.text}` : title.text).slice(0, 200);
+    const texts = conversation
+      ? [trimTo(body.text, IMPORT_LIMITS.conversationBytes, CUT_LINES.conversation)]
+      : opts.source === "idem"
+        ? splitText(it.cut ? `${body.text}\n${CUT_LINES.file}` : body.text, IMPORT_LIMITS.itemBytes)
+        : [trimTo(body.text, IMPORT_LIMITS.itemBytes, CUT_LINES.item)];
+    if ([title.text, body.text, ...(texts.length > 1 ? texts : [])].some(stillBlocks)) {
+      leftOut += 1;
+      continue;
+    }
+    const shown = cutChars(conversation && it.date ? `${it.date} · ${title.text}` : title.text, 200);
     let routine: z.infer<typeof StoredMeta>["routine"] = null;
     if (kind === "routine" && it.routine) {
-      const instructions = scrub(it.routine.instructions).text.slice(0, 4_000);
+      // The file's body, cleaned before it is cut: a secret across the cut would no longer be recognised.
+      const instructions = cutChars(body.text, 4_000);
       const scheduleText =
         it.routine.scheduleText === undefined ? undefined : scrub(it.routine.scheduleText).text.slice(0, 200);
-      if (stillBlocks(instructions) || (scheduleText !== undefined && stillBlocks(scheduleText))) continue;
+      if (stillBlocks(instructions) || (scheduleText !== undefined && stillBlocks(scheduleText))) {
+        leftOut += 1;
+        continue;
+      }
       routine = {
         ...(it.routine.cron === undefined ? {} : { cron: it.routine.cron }),
         ...(scheduleText === undefined ? {} : { scheduleText }),
         instructions,
       };
     }
-    n += 1;
-    const item: ImportItem = {
-      id: `i${n}`,
-      group: GROUP_OF_KIND[kind],
-      title: shown.trim().length > 0 ? shown : "Untitled",
-      bytes: utf8(text),
-      flag: title.replaced || body.replaced ? "secret_removed" : null,
-      text,
-    };
-    if (!add(item, { kind, date: it.date, routine })) break;
+    const name = shown.trim().length > 0 ? shown : "Untitled";
+    const parts = texts.map((text, i): Added => {
+      const of = texts.length > 1 ? ` (${i + 1} of ${texts.length})` : "";
+      const removed = title.replaced || (of === "" ? body.replaced : text.includes(SECRET_MARKER));
+      return {
+        item: {
+          id: `i${n + i + 1}`,
+          group: GROUP_OF_KIND[kind],
+          title: `${cutChars(name, 200 - of.length)}${of}`,
+          bytes: utf8(text),
+          flag: removed ? "secret_removed" : null,
+          text,
+        },
+        meta: { kind, date: it.date, routine: i === 0 ? routine : null },
+      };
+    });
+    if (!add(parts)) leftOut += 1;
   }
   for (const raw of opts.services ?? []) {
     if (stored.services.length >= 50) break;
     const name = scrub(raw).text.slice(0, 120).trim();
     if (name.length === 0 || stillBlocks(name)) continue;
-    n += 1;
-    if (!add({ id: `i${n}`, group: "services", title: name, bytes: 0, flag: null, text: "" }, null)) break;
+    const item: ImportItem = {
+      id: `i${n + 1}`,
+      group: "services",
+      title: name,
+      bytes: 0,
+      flag: null,
+      text: "",
+    };
+    if (!add([{ item, meta: null }])) break;
     stored.services.push(name);
   }
-  return finishPreview(stored);
+  return finishPreview(stored, leftOut);
 }
 
-/** The exact size: items dropped from the end until the canonical JSON fits 4 MiB; then checked and hashed. */
-function finishPreview(stored: StoredPreview): { stored: StoredPreview; hash: string; bytes: number } {
+/**
+ * The exact size: items dropped from the end (and counted) until the canonical JSON fits 4 MiB; then checked and hashed.
+ */
+function finishPreview(
+  stored: StoredPreview,
+  leftOut: number,
+): { stored: StoredPreview; hash: string; bytes: number } {
+  if (leftOut > 0) stored.view.leftOut = leftOut;
   while (storedBytes(stored) > IMPORT_LIMITS.previewBytes && stored.view.items.length > 0) {
     const last = stored.view.items.pop();
     if (last) {
       delete stored.meta[last.id];
       if (last.group === "services") stored.services = stored.services.filter((s) => s !== last.title);
+      else stored.view.leftOut = (stored.view.leftOut ?? 0) + 1;
     }
   }
   const parsed = StoredPreview.parse(stored);
@@ -296,7 +385,8 @@ const serviceKey = (name: string) => name.normalize("NFC").trim().toLowerCase();
 /**
  * Two stored previews as one (07.26-26, D-14: a pasted answer joins the export being read): every written item of
  * `base` then of `extra`, in group order (stable), ids minted again from `i1` with their meta; the services of both,
- * each once (case-insensitive), at most 50; at most 300 items and 4 MiB (the groups at the end go first). Both inputs
+ * each once (case-insensitive), at most 50; at most 300 items and 4 MiB (the groups at the end go first, and are counted
+ * with what each had left out). Both inputs
  * were already scrubbed and cut by `previewOf`, so their texts and flags are kept as they are.
  */
 export function mergePreviews(
@@ -315,6 +405,8 @@ export function mergePreviews(
     .sort((a, b) => groupRank(a.item.group) - groupRank(b.item.group) || a.index - b.index);
   const stored: StoredPreview = { view: { source, items: [] }, meta: {}, services: [] };
   let n = 0;
+  const leftOut =
+    (base.view.leftOut ?? 0) + (extra.view.leftOut ?? 0) + Math.max(0, ordered.length - IMPORT_LIMITS.items);
   for (const { item, meta } of ordered) {
     if (stored.view.items.length >= IMPORT_LIMITS.items) break;
     n += 1;
@@ -332,7 +424,7 @@ export function mergePreviews(
     stored.view.items.push({ id: `i${n}`, group: "services", title: name, bytes: 0, flag: null, text: "" });
     stored.services.push(name);
   }
-  return finishPreview(stored);
+  return finishPreview(stored, leftOut);
 }
 
 // ---------------------------------------------------------------- rows and views
@@ -382,6 +474,7 @@ function previewView(row: ImportRow): ImportView["preview"] {
   return {
     source: stored.view.source,
     items: stored.view.items,
+    ...(stored.view.leftOut === undefined ? {} : { leftOut: stored.view.leftOut }),
     hash: row.previewHash,
     bytes: storedBytes(stored),
   };
@@ -871,7 +964,11 @@ export async function parseImport(
     outcome = { ok: false, code: "failed" };
   }
   const archive = outcome.ok
-    ? previewOf(outcome.items, { source: outcome.source, services: outcome.services })
+    ? previewOf(outcome.items, {
+        source: outcome.source,
+        services: outcome.services,
+        leftOut: outcome.leftOut,
+      })
     : null;
 
   await core.db.withTenant(owner, async (tx) => {

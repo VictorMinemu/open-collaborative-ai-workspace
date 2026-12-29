@@ -4,8 +4,9 @@ import { eq } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, HttpError } from "../../lib/errors";
 import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
+import type { PermissionService } from "../organization";
 import { attempt } from "./absence-kind";
-import { sameId } from "./access";
+import { openInHr, sameId } from "./access";
 import type { PayoutRow } from "./hr-cards";
 import { periodLabel } from "./month-kind";
 import { payoutPeriod, readPayoutRow, recordReceipt } from "./receipts";
@@ -29,6 +30,7 @@ export const HR_PAYOUT_RECEIPT_KIND = "hr.payout_receipt";
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESOURCE = "hr_payout";
 const GONE_TITLE = "This payment question is no longer open";
+const TARGET = "/hr/me";
 export const RECEIPT_LABELS = { approve: "Yes", deny: "There is a problem", open: "Open in panel" } as const;
 const SUMMARY =
   "Choose Yes once the money is in your account. If something is wrong, choose There is a problem and say what " +
@@ -53,7 +55,10 @@ async function personUserId(tx: Tx, personId: string): Promise<string | null> {
   return row?.userId ?? null;
 }
 
-export function payoutReceiptKind(deps: { core: Pick<Core, "audit" | "jobs"> }): ApprovalKind {
+export function payoutReceiptKind(deps: {
+  core: Pick<Core, "audit" | "jobs">;
+  perms: PermissionService;
+}): ApprovalKind {
   const { core } = deps;
 
   async function stored(tx: Tx, req: ApprovalRow): Promise<PayoutRow> {
@@ -110,9 +115,15 @@ export function payoutReceiptKind(deps: { core: Pick<Core, "audit" | "jobs"> }):
       return { type: "fields", title: w.title, fields: w.fields };
     },
 
-    async headline(tx, req): Promise<ApprovalHeadline> {
+    async headline(tx, req, viewerUserId): Promise<ApprovalHeadline> {
       const w = await wordsOf(tx, req);
-      return { title: w ? w.title : GONE_TITLE, context: "HR", requester: "HR", tags: [] };
+      return {
+        title: w ? w.title : GONE_TITLE,
+        context: "HR",
+        requester: "HR",
+        tags: [],
+        ...(w ? await openInHr(tx, deps.perms, viewerUserId, "hr.read", TARGET) : {}),
+      };
     },
 
     async card(tx, req) {
@@ -125,7 +136,7 @@ export function payoutReceiptKind(deps: { core: Pick<Core, "audit" | "jobs"> }):
           title: w.title,
           fields: w.fields,
           status: "pending",
-          actions: [{ kind: "open", label: RECEIPT_LABELS.open, target: "/hr/me" }],
+          actions: [{ kind: "open", label: RECEIPT_LABELS.open, target: TARGET }],
           summary: SUMMARY,
         },
         labels: { ...RECEIPT_LABELS },

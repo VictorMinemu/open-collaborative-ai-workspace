@@ -59,8 +59,9 @@ import { changePrompt, promptChoices } from "./queue-order";
 import { applyTitle } from "./rename";
 import type { SessionRow, WorkSessionService } from "./service";
 import { changeSettings } from "./settings-change";
+import { settingsDenied } from "./settings-denied";
 import { applySettled } from "./settle";
-import { isSessionCommand, settingsDenied } from "./start";
+import { isSessionCommand } from "./start";
 
 /**
  * ADR-0129: a personal agent finds, reads and governs its owner's existing Work Zone sessions from their private chat.
@@ -79,7 +80,7 @@ export interface SessionControlDeps {
   perms: PermissionService;
   svc: WorkSessionService;
   hub: DeviceHub;
-  approvals: Pick<ApprovalService, "register" | "request">;
+  approvals: Pick<ApprovalService, "register" | "request" | "consentPending">;
 }
 
 /** The delivered turn, already checked by the route: its owner's, in their private chat. */
@@ -508,7 +509,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         if (c.action === "edit_prompt") {
           // Its author stays the person, so text written after outside content never goes under their name unmarked.
           if (tainted) return refused("tainted");
-          if (p.authorUserId !== userId || p.authorAgentId || p.proposedByAgentId)
+          if (p.authorUserId !== userId || p.authorAgentId || p.proposedByAgentId || p.sourceSessionId)
             return refused("prompt_not_editable");
           if (unsafe(c.text)) return refused("protected_text");
           if (isSessionCommand(c.text, s.runtime)) return refused("slash_command");
@@ -725,6 +726,9 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     mode: "server_apply",
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: L.pendingTtlMs,
+    async sameAction(tx, row) {
+      return (await load(tx, row))?.stored ?? [row.id];
+    },
     async hashInput(tx, row) {
       const data = await load(tx, row);
       if (!data) throw conflict(GONE, "proposal_gone");
@@ -860,6 +864,10 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     tainted: boolean,
   ): Promise<{ approvalId: string } | Refused> {
     const { change } = stored;
+    const consentSession = {
+      id: s.id,
+      unattended: PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto && "text" in change,
+    };
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:changes:${turn.agentId}:${turn.userId}`}, 0))`,
     );
@@ -883,8 +891,11 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         and(eq(workZoneProposals.eventId, turn.eventId), eq(workZoneProposals.promptSha256, promptSha256)),
       )
       .limit(1);
-    if (same)
-      return same.status === "pending" && same.active ? { approvalId: same.id } : refused("already_decided");
+    if (same) {
+      if (same.status !== "pending" || !same.active) return refused("already_decided");
+      await deps.approvals.consentPending(tx, same.id, consentSession);
+      return { approvalId: same.id };
+    }
     const [pending] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(approvalRequests)
@@ -937,6 +948,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
         threadRootMessageId: asked?.threadId ?? null,
       },
+      consentSession,
     });
     return { approvalId: id };
   }

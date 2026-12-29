@@ -9,7 +9,7 @@ import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { FileWindow } from "@/components/files/file-window";
 import { SharedWindow } from "@/components/files/shared-with-me";
 import { AppShell } from "@/components/shell/app-shell";
-import { isApiError } from "@/lib/api";
+import { isApiError, isUnavailable } from "@/lib/api";
 import { windowChatId } from "@/lib/chat-window";
 import { parseSharedRoute } from "@/lib/file-refs";
 import { windowFileRef } from "@/lib/file-window";
@@ -45,6 +45,15 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     // (lib/safe-next.ts), which keeps only a same-origin path: no `//`, backslash, control character or scheme.
     else router.replace(`/login?next=${encodeURIComponent(`${pathname}${window.location.search}`)}`);
   }, [quick, unauthenticated, setup.data, pathname, router]);
+
+  // The server did not answer the first `/me` (it is being updated): keep asking, so the page opens by itself.
+  const unanswered = !signedInMe(me) && isUnavailable(me.error);
+  const { refetch } = me;
+  useEffect(() => {
+    if (!unanswered) return;
+    const timer = setInterval(() => void refetch({ cancelRefetch: false }), 5_000);
+    return () => clearInterval(timer);
+  }, [unanswered, refetch]);
 
   // A 401 wins over the cached `/me`: the session ended, so the shell is not rendered while sign-in opens.
   if (quick) return <QuickChat bare />;

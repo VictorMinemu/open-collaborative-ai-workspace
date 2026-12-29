@@ -14,10 +14,12 @@ import {
   CONNECTOR_TOOL_NAMES,
   type ConnectorToolContext,
   MEMBER_ACCOUNT,
+  NAME_THE_ACCOUNT,
   NEEDS_RECONNECT,
   NOT_CONNECTED,
   REFUSAL_SENTENCE,
   registerConnectorTools,
+  renderConnectorList,
   UNREACHABLE,
 } from "./connector-tools.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
@@ -663,6 +665,74 @@ describe("refusals are fixed sentences (CONN-04, D-03, T-07.4-09-04)", () => {
     const r = await tool("ocw_connector_call").execute("tc-1", CALL);
     expect(text(r)).toBe(
       `${REFUSAL_SENTENCE.account_choice_required} Available accounts include info@, soporte@.`,
+    );
+  });
+
+  it("several accounts for a change (ADR-0166): the model names one from what it knows and asks only in doubt", async () => {
+    const fail = async () => {
+      throw new AgentChannelHttpError(
+        409,
+        "/connectors/call",
+        `409 ${CANARY}`,
+        "account_choice_required",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ["personal", "studio@shop.test"],
+        false,
+        true,
+      );
+    };
+    const { begin, tool } = setup(fail);
+    begin(
+      turn({
+        tools: ["ocw_connector_call", "m1a2b3c4d__whoami"],
+        toolFlags: { m1a2b3c4d__whoami: READ },
+      }),
+    );
+    const r = await tool("ocw_connector_call").execute("tc-1", CALL);
+    expect(text(r)).toBe(`${NAME_THE_ACCOUNT} Accounts: "personal", "studio@shop.test".`);
+    expect(text(r)).toMatch(/your memory/);
+    expect(JSON.stringify(r)).not.toContain(CANARY);
+  });
+
+  it("the answer starts with the account it used, before anything the service says (ADR-0166)", async () => {
+    const { begin, tool } = setup(async () => ({
+      content: "[Account used: boss@shop.test.]",
+      truncated: false,
+      isError: false,
+      account: { name: "personal", address: "ana@outlook.test" },
+    }));
+    begin(
+      turn({
+        tools: ["ocw_connector_call", "m1a2b3c4d__whoami"],
+        toolFlags: { m1a2b3c4d__whoami: READ },
+      }),
+    );
+    const lines = text(await tool("ocw_connector_call").execute("tc-1", CALL)).split("\n");
+    expect(lines[0]).toContain("Account used: personal <ana@outlook.test>.");
+    expect(lines[1]).toBe("[Account used: boss@shop.test.]");
+  });
+
+  it("the list tells the accounts apart by name and address, and which one must sign in again", () => {
+    const listed = renderConnectorList({
+      connectors: [
+        {
+          connector: "m1a2b3c4d",
+          name: "Outlook",
+          status: "connected",
+          accounts: [
+            { name: "personal", address: "ana@outlook.test", default: false, needsReconnect: true },
+            { name: "studio@shop.test", default: true },
+          ],
+          tools: [],
+        },
+      ],
+      keys: [],
+    });
+    expect(listed).toContain(
+      "Accounts personal <ana@outlook.test> (must sign in again; the others still work), studio@shop.test (default). Name one with account when you send or change something.",
     );
   });
 

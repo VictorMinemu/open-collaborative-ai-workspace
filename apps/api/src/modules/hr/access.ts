@@ -1,4 +1,4 @@
-import type { HrAccess, Permission } from "@ocw/contracts";
+import type { ApprovalHeadline, HrAccess, Permission } from "@ocw/contracts";
 import { agents, hrPayRoutes, hrPeople, hrSettings, orgMembers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
@@ -71,6 +71,23 @@ export async function decideHr(
   grain: Permission,
 ): Promise<boolean> {
   return (await perms.decide(tx, { kind: "user", userId }, grain, orgResource())).allowed;
+}
+
+/**
+ * An HR request's way out of the inbox (its headline's `open`), only while the resolver allows the viewer `grain`:
+ * `hr.manage` for the panel, `hr.read` for their own record and their own steps. Without it, no label and no link.
+ * Only for a page that offers the decision: a request decided on its card alone (a change, a person's own time off or
+ * correction) leaves it out, and its review links the card's message instead.
+ */
+export async function openInHr(
+  tx: Tx,
+  perms: PermissionService,
+  viewerUserId: string,
+  grain: "hr.manage" | "hr.read",
+  target: string,
+  label = "Open in HR",
+): Promise<Pick<ApprovalHeadline, "open">> {
+  return (await decideHr(tx, perms, viewerUserId, grain)) ? { open: { label, target } } : {};
 }
 
 /**

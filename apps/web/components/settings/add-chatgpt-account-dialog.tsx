@@ -82,14 +82,19 @@ const WHERE_OPTIONS: Array<{ value: Where; label: string; description: string; i
   {
     value: "work_zone",
     label: "For the Work Zone",
-    description: "Codex on every device, through the server. No sign-in on devices.",
+    description: "Codex on every device, through the server. Also names chats. No sign-in on devices.",
     icon: Globe,
   },
-  { value: "bots", label: "For bots", description: "Signs in inside the bots runtime.", icon: Bot },
+  {
+    value: "bots",
+    label: "For bots",
+    description: "Agents answer and name their chats with it. Signs in inside the bots runtime.",
+    icon: Bot,
+  },
   {
     value: "device",
     label: "On a device",
-    description: "Work Zone sessions on one device.",
+    description: "Work Zone sessions on one device. It can't answer for agents or name chats.",
     icon: Server,
   },
 ];

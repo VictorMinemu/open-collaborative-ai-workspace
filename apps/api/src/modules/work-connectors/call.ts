@@ -9,6 +9,7 @@ import {
 import { approvalRequests, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
+import { mayChange } from "../../lib/approval-actions";
 import { CanonicalHashError, canonicalHash } from "../../lib/canonical-json";
 import { sha256Hex } from "../../lib/crypto";
 import type {
@@ -107,6 +108,10 @@ const SENTENCES: Record<ConnectorBridgeRefusal, string> = {
   blocked: "The service is not reachable from the workspace.",
   error: "The service returned an error.",
 };
+
+/** ADR-0166: the agent chooses with what it knows, and asks only when that does not tell. */
+const NAME_THE_ACCOUNT =
+  "Several accounts can do this. Call again naming the one the person means, and tell them which account you used. Ask them only if you cannot tell.";
 
 const TOO_MANY_WAIT =
   "Too many calls already wait for a person to allow them. Try again once one of them was answered.";
@@ -389,13 +394,15 @@ async function decideAndRun(
       ...(prepared.requestedLabel === undefined ? {} : { requestedLabel: prepared.requestedLabel }),
       // A stored choice belongs to a conversation, and a prompt has none.
       chosenAccountId: null,
+      mustName: mayChange(usable.tool.name, isReadOnly(usable)),
       filter: accountFilterOf(principal),
     });
     if ("none" in pick) return stop(refusal(pick.any ? "account_not_found" : "not_connected"));
     if ("refused" in pick) {
       if (pick.refused !== "account_choice_required") return stop(refusal("account_not_found"));
       const labels = pick.accounts.slice(0, CONNECTOR_BRIDGE_LIMITS.labels).join(", ");
-      return stop(refusal("account_choice_required", `${SENTENCES.account_choice_required} ${labels}`));
+      const sentence = pick.nameIt ? NAME_THE_ACCOUNT : SENTENCES.account_choice_required;
+      return stop(refusal("account_choice_required", `${sentence} ${labels}`));
     }
     const account = deps.calls.auditFields(principal, pick.account);
     const { accountId, label, custody } = pick.account;
@@ -563,6 +570,7 @@ async function decideAndRun(
         server,
         boundAccountId: call.accountId,
         chosenAccountId: null,
+        mustName: false,
         filter: accountFilterOf(principal),
       });
       // Never another account than the one they allowed.

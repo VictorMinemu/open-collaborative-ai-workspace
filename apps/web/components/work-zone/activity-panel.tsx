@@ -2,6 +2,7 @@
 
 import { ArrowUpRight } from "lucide-react";
 import { useMemo } from "react";
+import { timeText } from "@/lib/clock";
 import type { LiveSession } from "@/lib/use-live-session";
 import type { WorkSessionScope } from "@/lib/workzone-queries";
 import { buildItems, type Item } from "./event-stream";
@@ -155,7 +156,7 @@ function ActivityList({ state, onReturn }: Omit<ActivityProps, "scope">) {
                     <span>{row.status}</span>
                     {row.at ? (
                       <time dateTime={row.at} className="tabular-nums">
-                        {new Date(row.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        {timeText(new Date(row.at), [], { hour: "2-digit", minute: "2-digit" })}
                       </time>
                     ) : null}
                   </span>

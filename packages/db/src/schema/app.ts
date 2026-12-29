@@ -5,7 +5,16 @@ import type {
   SessionArtifactManifest,
   SessionFileSelection,
 } from "@ocw/contracts";
-import { isOrgCredentialMode, isPerMemberMode } from "@ocw/contracts";
+import {
+  APPEARANCE_CHAT_STYLES,
+  APPEARANCE_CLOCKS,
+  APPEARANCE_FONTS,
+  APPEARANCE_TEXT_SIZES,
+  APPEARANCE_THEMES,
+  isOrgCredentialMode,
+  isPerMemberMode,
+  SIDEBAR_SECTION_KEY_PATTERN,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -1027,12 +1036,21 @@ export const agentTurns = appSchema.table(
      */
     stoppedAt: ts("stopped_at"),
     stoppedByUserId: uuid("stopped_by_user_id"),
+    /**
+     * ADR-0156: a private chat's turn whose cell went silent (no typing for minutes, no done). It no longer counts as
+     * running and the person may try again; cleared if the cell speaks for it again before that.
+     */
+    lostAt: ts("lost_at"),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
     index("agent_turns_running_idx")
       .on(t.conversationId, t.agentId)
       .where(sql`done_at is null and stopped_at is null`),
+    /** ADR-0156: the minute sweep's candidates, whatever the organization. */
+    index("agent_turns_open_idx")
+      .on(t.createdAt)
+      .where(sql`done_at is null and stopped_at is null and lost_at is null`),
     check("agent_turns_context_reads_check", sql`${t.contextReads} between 0 and 10`),
     check("agent_turns_effort_check", sql`${t.effort} in ('low','medium','high')`),
     check("agent_turns_model_choice_check", sql`${t.modelChoice} in ('auto','fixed','fallback')`),
@@ -2096,6 +2114,77 @@ export const workZoneUserPreferences = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0159: which sidebar sections a person has open, one row per section they touched (an absent row means the default
+ * of `sidebarOpenByDefault`). `key` is a fixed word or a stable id, never a name. The person's own rows only
+ * (RESTRICTIVE `personal_owner_only` in post-migrate.sql), like the two tables below.
+ */
+export const sidebarSections = appSchema.table(
+  "sidebar_sections",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    open: boolean("open").notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_sections_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_SECTION_KEY_PATTERN}'`)}`),
+  ],
+);
+
+/**
+ * ADR-0159: a person's own groups of chats. `agent_id` names the personal agent whose chats an `agent` group holds.
+ * `position` orders the groups of one area; the API renumbers it under the person's lock.
+ */
+export const sidebarGroups = appSchema.table(
+  "sidebar_groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    area: text("area", { enum: ["chats", "agent"] }).notNull(),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    position: integer("position").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("sidebar_groups_owner_uq").on(t.organizationId, t.userId, t.id),
+    check("sidebar_groups_area_ck", sql`${t.area} in ('chats','agent')`),
+    check("sidebar_groups_agent_ck", sql`(${t.area} = 'agent') = (${t.agentId} is not null)`),
+    check("sidebar_groups_name_ck", sql`char_length(${t.name}) between 1 and 60`),
+  ],
+);
+
+/**
+ * ADR-0159: the chats in those groups: one group per chat and person. Ids only; whether the person may still read the
+ * chat is decided when the groups are read. The composite key keeps a chat inside a group of the same person.
+ */
+export const sidebarGroupItems = appSchema.table(
+  "sidebar_group_items",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    groupId: uuid("group_id").notNull(),
+    addedAt: ts("added_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.conversationId] }),
+    foreignKey({
+      name: "sidebar_group_items_group_fk",
+      columns: [t.organizationId, t.userId, t.groupId],
+      foreignColumns: [sidebarGroups.organizationId, sidebarGroups.userId, sidebarGroups.id],
+    }).onDelete("cascade"),
+    index("sidebar_group_items_group_idx").on(t.organizationId, t.userId, t.groupId),
+  ],
+);
+
 export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
@@ -2574,6 +2663,10 @@ export const workSessions = appSchema.table(
      */
     skillBundleId: uuid("skill_bundle_id"),
     skillBundleAppliedId: uuid("skill_bundle_applied_id"),
+    /** ADR-0158: the agent (runtime and settings) a person chose for the next turn; null = none waiting. */
+    pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
+    /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
+    parentSessionId: uuid("parent_session_id"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -2633,6 +2726,20 @@ export const workSessions = appSchema.table(
     index("work_sessions_pool_account_idx")
       .on(t.organizationId, t.poolAccountId)
       .where(sql`pool_account_id is not null`),
+    check(
+      "work_sessions_pending_runtime_ck",
+      sql`pending_runtime is null or (pending_runtime->>'runtime' in ('claude-code','codex')) is true`,
+    ),
+    check("work_sessions_parent_ck", sql`parent_session_id is distinct from id`),
+    // ADR-0158: narrowed to `SET NULL ("parent_session_id")` in the migration, as the bot key above.
+    foreignKey({
+      name: "work_sessions_parent_fk",
+      columns: [t.organizationId, t.parentSessionId],
+      foreignColumns: [t.organizationId, t.id],
+    }).onDelete("set null"),
+    index("work_sessions_parent_idx")
+      .on(t.organizationId, t.parentSessionId)
+      .where(sql`parent_session_id is not null`),
   ],
 );
 
@@ -3229,6 +3336,8 @@ export const workPrompts = appSchema.table(
      * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
      */
     steeredInto: uuid("steered_into"),
+    /** ADR-0158: the session whose agent wrote this text (a parent's task, a child's result); null = not relayed. */
+    sourceSessionId: uuid("source_session_id"),
     /** The dispatch decision, replaced only when the arbiter genuinely dispatches another attempt. */
     executionGrant: jsonb("execution_grant").$type<{
       id: string;
@@ -4062,6 +4171,13 @@ export const agentChats = appSchema.table(
     openKey: text("open_key"),
     /** D-14: the opening turn had read outside content, so the chat starts tainted. */
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0156: the chat still carries the rule-based title because no model could be asked. When to ask again; null =
+     * nothing to do. `title_attempts` counts the calls a model did answer (or failed), so a bad answer is never bought
+     * again and again.
+     */
+    titleRetryAt: ts("title_retry_at"),
+    titleAttempts: smallint("title_attempts").notNull().default(0),
     /** D-05: the owner's archive. Never `conversations.archived_at`, which is the system's lock on posting. */
     archivedAt: ts("archived_at"),
     /** The newest message time, for the date groups and the order of the list. */
@@ -4085,6 +4201,8 @@ export const agentChats = appSchema.table(
       .where(sql`open_key is not null`),
     /** The owner's list of one agent's chats, newest first. */
     index("agent_chats_owner_activity_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.lastActivityAt),
+    /** ADR-0156: the titles still owed. */
+    index("agent_chats_title_retry_idx").on(t.titleRetryAt).where(sql`title_retry_at is not null`),
     /** D-03: the daily count of chats an agent opened (`AGENT_CHAT_OPEN_DAILY_CAP`). */
     index("agent_chats_chat_open_day_idx")
       .on(t.organizationId, t.agentId, t.createdAt)
@@ -4325,6 +4443,27 @@ export const notices = appSchema.table(
   ],
 );
 
+/** ADR-0163: the six values of an appearance layer. The accent is one lower-case `#rrggbb`, checked here too. */
+const appearanceColumns = () => ({
+  theme: text("theme", { enum: APPEARANCE_THEMES }),
+  accent: text("accent"),
+  font: text("font", { enum: APPEARANCE_FONTS }),
+  textSize: text("text_size", { enum: APPEARANCE_TEXT_SIZES }),
+  chatStyle: text("chat_style", { enum: APPEARANCE_CHAT_STYLES }),
+  clock: text("clock", { enum: APPEARANCE_CLOCKS }),
+});
+const appearanceChecks = (
+  table: string,
+  t: Record<"theme" | "accent" | "font" | "textSize" | "chatStyle" | "clock", AnyPgColumn>,
+) => [
+  check(`${table}_theme_ck`, sql`${t.theme} in (${sqlList(APPEARANCE_THEMES)})`),
+  check(`${table}_accent_ck`, sql`${t.accent} ~ '^#[0-9a-f]{6}$'`),
+  check(`${table}_font_ck`, sql`${t.font} in (${sqlList(APPEARANCE_FONTS)})`),
+  check(`${table}_text_size_ck`, sql`${t.textSize} in (${sqlList(APPEARANCE_TEXT_SIZES)})`),
+  check(`${table}_chat_style_ck`, sql`${t.chatStyle} in (${sqlList(APPEARANCE_CHAT_STYLES)})`),
+  check(`${table}_clock_ck`, sql`${t.clock} in (${sqlList(APPEARANCE_CLOCKS)})`),
+];
+
 /**
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
@@ -4341,16 +4480,33 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** ADR-0163: how the app looks for this person; null = the company's default. */
+    ...appearanceColumns(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.organizationId, t.userId] }),
+    ...appearanceChecks("person_preferences", t),
     check(
       "person_preferences_time_zone_len_check",
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
   ],
+);
+
+/**
+ * ADR-0163: how the app looks by default for everyone in the company. One row per organization, absent until an admin
+ * sets something; null = the app's own. Every member reads it (`GET /me`); only an admin's route writes it, audited.
+ */
+export const organizationAppearance = appSchema.table(
+  "organization_appearance",
+  {
+    organizationId: orgId().primaryKey(),
+    ...appearanceColumns(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => appearanceChecks("organization_appearance", t),
 );
 
 /**
@@ -5780,8 +5936,23 @@ export const approvalRequests = appSchema.table(
     resultCode: text("result_code"),
     expiresAt: ts("expires_at").notNull(),
     createdAt: createdAt(),
+    /**
+     * ADR-0150: the requester's own message that approved this request in the chat, and what it covered. `answer` is a
+     * reply to the waiting card. A plain ledger id (no foreign key): the record outlives a deleted message.
+     */
+    consentMessageId: uuid("consent_message_id"),
+    consentScope: text("consent_scope", { enum: ["once", "ongoing", "answer"] }),
+    /** The action without its row ids, so one message never approves the same action twice. */
+    consentDigest: text("consent_digest"),
   },
   (t) => [
+    check(
+      "approval_requests_consent_ck",
+      sql`(${t.consentMessageId} is null) = (${t.consentScope} is null) and (${t.consentMessageId} is null) = (${t.consentDigest} is null) and (${t.consentScope} is null or ${t.consentScope} in ('once','ongoing','answer'))`,
+    ),
+    uniqueIndex("approval_requests_consent_uq")
+      .on(t.organizationId, t.consentMessageId, t.kind, t.consentDigest)
+      .where(sql`consent_message_id is not null`),
     unique("approval_requests_org_id_uq").on(t.organizationId, t.id),
     index("approval_requests_decisions_idx")
       .on(t.organizationId, t.requestedForUserId, t.decidedAt)
@@ -6770,6 +6941,12 @@ export const browserContexts = appSchema.table(
      * sweep ends it. Reset when a lease starts or ends.
      */
     leaseInput: boolean("lease_input").notNull().default(false),
+    /**
+     * ADR-0153: names the CURRENT lease. Its holder comes back to it with this id after a dropped connection, and every
+     * write of a live view is for this lease only. Means nothing while `controller_user_id` is null; never shown to
+     * anyone but the holder. Null for a lease taken by code older than this column.
+     */
+    leaseId: uuid("lease_id"),
     pausedFor: text("paused_for", { enum: ["approval", "signin"] }),
     heldUntil: ts("held_until"),
     openedAt: ts("opened_at").notNull().defaultNow(),

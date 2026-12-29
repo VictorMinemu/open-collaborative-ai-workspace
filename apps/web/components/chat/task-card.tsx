@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage, isApiError } from "@/lib/api";
 import { followCard } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { OFFLINE_SENTENCE } from "@/lib/skills-model";
 import { stopTaskMutation } from "@/lib/task-queries";
 import { taskElapsedText } from "@/lib/task-time";
@@ -39,8 +40,8 @@ export function taskCanStop(card: Pick<AgentCard, "viewerCan">, task: AgentCardT
 
 export { taskElapsedText } from "@/lib/task-time";
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const dayTimeFmt = new Intl.DateTimeFormat(undefined, {
+const timeFmt = clockFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const dayTimeFmt = clockFormat(undefined, {
   weekday: "short",
   hour: "2-digit",
   minute: "2-digit",

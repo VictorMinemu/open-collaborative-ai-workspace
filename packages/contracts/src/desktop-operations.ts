@@ -286,7 +286,22 @@ import {
   SessionArtifactTransferStatus,
 } from "./session-artifacts";
 import { RuntimeId } from "./session-events";
-import { RuntimeControls, SessionControls, UpdateWorkSessionSettingsRequest } from "./session-settings";
+import {
+  RuntimeControls,
+  SessionControls,
+  SwitchSessionRuntimeRequest,
+  UpdateWorkSessionSettingsRequest,
+} from "./session-settings";
+import {
+  CreateSidebarGroupRequest,
+  CreateSidebarGroupResponse,
+  PlaceSidebarChatRequest,
+  SidebarGroupList,
+  SidebarState,
+  UpdateSidebarGroupRequest,
+  UpdateSidebarSectionsRequest,
+  UpdateSidebarSectionsResponse,
+} from "./sidebar";
 import {
   BotSkillsView,
   BuiltinSkillView,
@@ -768,7 +783,11 @@ const operations = new Map<string, Operation>([
   ["GET agents/personal", member(PersonalAgentsResponse)],
   [
     "GET agents/:id/chats",
-    member(AgentChatListResponse, undefined, z.strictObject({ archived: z.enum(["true", "false"]), cursor })),
+    member(
+      AgentChatListResponse,
+      undefined,
+      z.strictObject({ archived: z.enum(["true", "false"]), cursor, ids: ids.optional() }),
+    ),
   ],
   ["GET agent-chats/:id", member(AgentChatSummary)],
   ["POST agents/:id/chats", member(CreateAgentChatResponse, CreateAgentChatRequest)],
@@ -821,6 +840,12 @@ const operations = new Map<string, Operation>([
   ["GET projects/:id/grants", member(ProjectGrantList)],
   ["GET attachments/config", member(AttachmentsConfig)],
   ["GET me/work-zone-preferences", member(WorkZoneUserPreferences)],
+  ["GET me/sidebar", member(SidebarState)],
+  ["PATCH me/sidebar/sections", member(UpdateSidebarSectionsResponse, UpdateSidebarSectionsRequest)],
+  ["POST me/sidebar/groups", member(CreateSidebarGroupResponse, CreateSidebarGroupRequest)],
+  ["PATCH me/sidebar/groups/:id", member(SidebarGroupList, UpdateSidebarGroupRequest)],
+  ["DELETE me/sidebar/groups/:id", member(SidebarGroupList)],
+  ["PUT me/sidebar/placements/:id", member(SidebarGroupList, PlaceSidebarChatRequest)],
   ["GET work-projects", member(WorkProjectIndex)],
   ["GET work-projects/parents", member(WorkProjectParents)],
   ["GET work-projects/creation-targets", primary(WorkProjectCreationTargets)],
@@ -923,6 +948,7 @@ const operations = new Map<string, Operation>([
     ),
   ],
   ["PATCH work-sessions/:id/settings", member(WorkSession, UpdateWorkSessionSettingsRequest.strict())],
+  ["PUT work-sessions/:id/runtime", member(WorkSession, SwitchSessionRuntimeRequest)],
   [
     "POST work-sessions/:id/interrupt",
     member(Ok, z.strictObject({ expectedActivePromptId: Id, expectedAttemptId: Id })),

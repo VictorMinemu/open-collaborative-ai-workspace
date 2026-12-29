@@ -24,6 +24,7 @@ import {
 } from "./approval-cache";
 import { invalidateHelperDecision } from "./background-keys";
 import { currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
+import { clockFormat } from "./clock";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 
@@ -314,7 +315,7 @@ export function expiresText(iso: string, now: number = Date.now()): string {
   return `Expires in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
-const dateFmt = new Intl.DateTimeFormat("en", {
+const dateFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",

@@ -2,6 +2,7 @@ import type { SearchSettingsView } from "@ocw/contracts";
 import { ArrowUpRight, CloudOff } from "lucide-react";
 import { middleEllipsis } from "@/components/chat/attachments/files";
 import { Tooltip } from "@/components/ui/tooltip";
+import { dateTimeText } from "@/lib/clock";
 import { cn, shortAge } from "@/lib/utils";
 
 function Model({ id }: { id?: string }) {
@@ -61,7 +62,7 @@ export function MeaningStatus({ meaning }: { meaning: SearchSettingsView["meanin
           <span className="text-muted-foreground text-xs">
             · since{" "}
             <time dateTime={since}>
-              {new Date(since).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })}
+              {dateTimeText(new Date(since), "en", { dateStyle: "medium", timeStyle: "short" })}
             </time>
           </span>
         ) : null}

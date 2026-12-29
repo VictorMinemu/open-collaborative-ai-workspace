@@ -73,7 +73,8 @@ export interface SandboxdClientOptions {
    * Transport header timeout in ms (default 0 = none). Each call's own deadline (`timeoutMs`, an AbortSignal) is the
    * limit until the answer's headers arrive: the global fetch's 300 s header timeout would end a package install (up to
    * 600 s at sandboxd) while sandboxd completes it (07.8-24, #259). The body keeps undici's idle timeout (300 s between
-   * chunks), so an abandoned stream is still released. Tests set a small value.
+   * chunks), so an abandoned stream is still released, except the live view's `stream` (ADR-0153): a still page sends
+   * nothing for as long as it is still, and its caller aborts it. Tests set a small value (then the bodies' too).
    */
   transportTimeoutMs?: number;
   /** Test hook: the fetch implementation (default: undici's fetch over the client's own dispatcher). */
@@ -126,9 +127,16 @@ function refusalCode(
   return error.code;
 }
 
-/** undici's fetch over a dispatcher with the given header timeout (0 disables it). */
-function transportFetch(timeoutMs: number): typeof fetch {
-  const dispatcher = new Agent({ headersTimeout: timeoutMs });
+/**
+ * undici's fetch over a dispatcher with the given header timeout (0 disables it). `quietBody`: the body may stay silent
+ * for as long as its caller listens (a page that does not change sends no frame; undici would cut it after 5 minutes).
+ */
+function transportFetch(timeoutMs: number, quietBody = false): typeof fetch {
+  const bodyTimeout = quietBody ? 0 : timeoutMs || undefined;
+  const dispatcher = new Agent({
+    headersTimeout: timeoutMs,
+    ...(bodyTimeout === undefined ? {} : { bodyTimeout }),
+  });
   return ((url: string, init: RequestInit) =>
     undiciFetch(url, {
       ...(init as Parameters<typeof undiciFetch>[1]),
@@ -139,6 +147,7 @@ function transportFetch(timeoutMs: number): typeof fetch {
 export function createSandboxdClient(opts: SandboxdClientOptions): SandboxdClient {
   const base = opts.url.replace(/\/+$/u, "");
   const doFetch = opts.fetch ?? transportFetch(opts.transportTimeoutMs ?? 0);
+  const streamFetch = opts.fetch ?? transportFetch(opts.transportTimeoutMs ?? 0, true);
   const defaultTimeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   async function send<Op extends SandboxdOp>(
@@ -170,7 +179,7 @@ export function createSandboxdClient(opts: SandboxdClientOptions): SandboxdClien
     if (signals.length > 0) init.signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
     let res: Response;
     try {
-      res = await doFetch(url, init);
+      res = await (o.stream ? streamFetch : doFetch)(url, init);
     } catch {
       // Network failure or deadline: the cause may name the URL; it is dropped.
       throw new SandboxdUnavailableError(op, null);

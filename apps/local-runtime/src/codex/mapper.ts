@@ -8,6 +8,7 @@ import {
   browserToolFromName,
   canonicalBrowserTool,
   originOf,
+  SESSION_CHILD_REFUSAL_TEXT,
   SESSION_RENAME_REFUSAL_TEXT,
   SESSION_SETTLE_REFUSAL_TEXT,
   SESSION_SETTLED_TEXT,
@@ -24,6 +25,7 @@ import { rawEvent } from "../claude/mapper.js";
 import { TOOL_OUTPUT_READ_MAX_BYTES, truncateBytes } from "../sanitize.js";
 import {
   canonicalSessionTool,
+  childCompletedSummary,
   RENAME_STARTED_SUMMARY,
   sessionToolStartedSummary,
 } from "../session-tools/tools.js";
@@ -180,6 +182,9 @@ const SESSION_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_RENA
 /** 07.13.1.1.2 (D-07): settle's refusals. */
 const SETTLE_REFUSALS: ReadonlySet<string> = new Set(Object.values(SESSION_SETTLE_REFUSAL_TEXT));
 
+/** ADR-0158: a child-session call says it was refused by its first line (Codex keeps no error flag of ours). */
+const CHILD_REFUSED: ReadonlySet<string> = new Set(Object.values(SESSION_CHILD_REFUSAL_TEXT));
+
 function sessionCompletion(item: McpItem): { ok: boolean; summary: string } {
   const name = sessionName(item);
   const settle = name === canonicalSessionTool("settle");
@@ -193,6 +198,9 @@ function sessionCompletion(item: McpItem): { ok: boolean; summary: string } {
       typeof (c as { text?: unknown }).text === "string",
   );
   const line = first?.text.split("\n")[0] ?? "";
+  const childOk = !CHILD_REFUSED.has(line);
+  const child = childCompletedSummary(name, childOk, line);
+  if (child) return { ok: childOk, summary: child };
   if (settle ? line === SESSION_SETTLED_TEXT : RENAMED.test(line)) return { ok: true, summary: line };
   if ((settle ? SETTLE_REFUSALS : SESSION_REFUSALS).has(line)) return { ok: false, summary: line };
   return { ok: true, summary: `${name} completed` };

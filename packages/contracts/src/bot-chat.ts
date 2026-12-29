@@ -28,11 +28,16 @@ export const BotQueueItem = MessageBotQueue.extend({
   intoEventId: Id.nullable(),
 });
 export type BotQueueItem = z.infer<typeof BotQueueItem>;
+/** ADR-0156: a turn that ended without an answer because its connection was lost, and the message it was for. */
+export const LostTurn = z.strictObject({ eventId: Id, messageId: Id });
+export type LostTurn = z.infer<typeof LostTurn>;
 export const BotQueueView = z.strictObject({
   steerable: z.boolean(),
   running: z.boolean(),
   runningEventId: Id.nullable(),
   items: z.array(BotQueueItem),
+  /** Sent only while there is one, so a client from before it reads every other view as it always did. */
+  lostTurn: LostTurn.optional(),
 });
 export type BotQueueView = z.infer<typeof BotQueueView>;
 export const BotSteerRefusal = z.enum([
@@ -47,6 +52,7 @@ export const SteerOutcome = z.enum(["steered", "declined"]);
 export type SteerOutcome = z.infer<typeof SteerOutcome>;
 export const BotQueueRefusal = z.enum(["queue_full", "not_queued"]);
 export type BotQueueRefusal = z.infer<typeof BotQueueRefusal>;
+export const LOST_TURN_TEXT = "The connection was lost while the agent was working.";
 export const BOT_QUEUE_FULL_TEXT =
   "The queue is full (10 messages). Wait for the current answer or remove a queued message.";
 /** Fixed refusals name no member, item, path or message text. */

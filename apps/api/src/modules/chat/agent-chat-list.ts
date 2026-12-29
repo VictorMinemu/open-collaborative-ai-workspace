@@ -10,7 +10,7 @@ import {
 import { agentChats, agents, conversationMembers, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { ConversationAccess, ReadableKind } from "./access";
 import { type AgentChatRow, agentChatSummary } from "./agent-chats";
 import { type ChatDeps, convTopic } from "./service";
@@ -104,7 +104,7 @@ export async function agentChatSummaries(
     select distinct t.conversation_id as id
     from app.agent_turns t
     where t.agent_id in (${agentIds}) and t.conversation_id in (${ids})
-      and t.done_at is null and t.stopped_at is null
+      and t.done_at is null and t.stopped_at is null and t.lost_at is null
       and t.created_at > now() - interval '30 minutes'`);
   const running = new Set((live.rows as Array<{ id: string }>).map((r) => r.id));
   return rows.map((row) => {
@@ -149,15 +149,24 @@ export async function agentConversationIds(
  * newest pin first (first page only), then the others newest activity first, in keyset pages of
  * `AGENT_CHAT_PAGE_SIZE`. `archived`: only the archived chats, pinned or not, in `chats`. A chat is a candidate only
  * when the resolver lets its owner read it (`access.readableIds`, the system's archive of a DM included: only the
- * owner's archive hides a chat).
+ * owner's archive hides a chat). `ids` (ADR-0159): only those of the candidates, pinned or not, in `chats`, unpaged.
  */
 export async function listAgentChats(
   tx: Tx,
   access: ConversationAccess,
-  p: { agentId: string; ownerUserId: string; archived: boolean; cursor?: string | undefined },
+  p: {
+    agentId: string;
+    ownerUserId: string;
+    archived: boolean;
+    cursor?: string | undefined;
+    ids?: readonly string[] | undefined;
+  },
 ): Promise<AgentChatListResponse> {
-  const cursor = p.cursor ? decodeCursor(p.cursor) : null;
-  const readable = await access.readableIds(tx, p.ownerUserId, { kinds: CHAT_KINDS, includeArchived: true });
+  const cursor = p.cursor && !p.ids ? decodeCursor(p.cursor) : null;
+  const wanted = p.ids ? new Set(p.ids) : null;
+  const readable = (
+    await access.readableIds(tx, p.ownerUserId, { kinds: CHAT_KINDS, includeArchived: true })
+  ).filter((id) => wanted?.has(id) ?? true);
   if (readable.length === 0) return { pinned: [], chats: [], nextCursor: null };
   const me = conversationMembers;
   const mine = and(
@@ -173,7 +182,7 @@ export async function listAgentChats(
   );
 
   const pinnedRows =
-    p.archived || cursor
+    p.archived || cursor || wanted
       ? []
       : await tx
           .select({ chat: agentChats })
@@ -189,8 +198,8 @@ export async function listAgentChats(
     .where(
       and(
         scope,
-        // Pinned chats are listed apart, except among the archived ones.
-        p.archived ? undefined : isNull(me.pinnedAt),
+        // Pinned chats are listed apart, except among the archived ones and the ones asked for by id.
+        p.archived || wanted ? undefined : isNull(me.pinnedAt),
         cursor
           ? or(
               sql`${agentChats.lastActivityAt} < ${cursor.t}::timestamptz`,
@@ -285,6 +294,9 @@ export async function updateAgentChat(
     eq(agentChats.conversationId, row.conversationId),
     eq(agentChats.ownerUserId, ownerUserId),
   );
+  // ADR-0156: notices, wake-ups and reminders land in the agent's first chat; it always stays in the list.
+  if (body.archived && row.originKind === "dm")
+    throw conflict("The first chat with an agent can't be archived", "first_chat");
   if (body.title !== undefined) {
     const title = body.title.replace(/\s+/gu, " ").trim();
     if (!title) throw badRequest("A chat needs a title", "invalid_title");

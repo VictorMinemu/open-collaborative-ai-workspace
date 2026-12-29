@@ -26,6 +26,7 @@ import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-qu
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
+import { isApiError } from "./api";
 import { onApprovalFrame, onApprovalsResync } from "./approval-cache";
 import { clearAccessToken, getAccessToken } from "./auth-token";
 import { helperDecisionFilter, invalidateHelperDecision } from "./background-keys";
@@ -35,6 +36,7 @@ import { useRuntimeConfig } from "./config";
 import { signedInMe, useMe } from "./queries";
 import { oncePerClient, refreshAfterReplay } from "./replay-refresh";
 import { purgeSharedViews } from "./shared-visibility";
+import { applySidebarUpdated } from "./sidebar-state";
 
 const RealtimeContext = createContext<RealtimeClient | null>(null);
 
@@ -141,6 +143,28 @@ function followNetwork(client: RealtimeClient): () => void {
   };
 }
 
+/** A deploy takes under a minute: nobody should wait half of one more after the API is back. */
+const BACKOFF_MAX_MS = 10_000;
+
+/**
+ * Coming back to the page (the tab shown, the window focused, the page restored after a sleep) checks the connection
+ * at once. Timers are throttled or frozen while it is hidden, so this is the first moment a dead one can be noticed.
+ */
+function followWaking(client: RealtimeClient): () => void {
+  const onVisible = () => {
+    if (document.visibilityState === "visible") client.wake();
+  };
+  const onWake = () => client.wake();
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onWake);
+  window.addEventListener("pageshow", onWake);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", onWake);
+    window.removeEventListener("pageshow", onWake);
+  };
+}
+
 /**
  * One RealtimeClient (one WebSocket) per signed-in browser tab. Created when `/me` resolves, closed on
  * sign-out or when the session (sessionId) changes. The socket authenticates with a short-lived access JWT
@@ -163,20 +187,33 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     const c = workspace
       ? new RealtimeClient({
           url: wsUrl,
+          backoffMaxMs: BACKOFF_MAX_MS,
+          // Main answers 4401 for more than an ended session, and a client that stops here only comes back when the
+          // app is restarted. `/me` is the one that knows.
+          verifySession: async () => {
+            const { data, error } = await refetch();
+            if (isApiError(error, 401)) return false;
+            return !!error || data?.sessionId === sessionId;
+          },
           WebSocket: workspaceSocket(
             workspace,
             { sessionId, userId: userId!, organizationId: organizationId! },
-            () => {
-              void refetch();
-            },
+            // `verifySession` above reads `/me` again, and its 401 is what opens sign-in.
+            () => {},
           ),
         })
-      : new RealtimeClient({ url: wsUrl, getToken: (o) => getAccessToken(o) });
+      : new RealtimeClient({
+          url: wsUrl,
+          backoffMaxMs: BACKOFF_MAX_MS,
+          getToken: (o) => getAccessToken(o),
+        });
     const stopReporting = reportActivity(c);
     c.connect();
     const stopFollowing = followNetwork(c);
+    const stopWaking = followWaking(c);
     setClient(c);
     return () => {
+      stopWaking();
       stopFollowing();
       stopReporting();
       c.close();
@@ -206,6 +243,7 @@ const BOOTSTRAP_KEYS = {
   proposal: (proposalId: string) => ["connector-proposal", proposalId],
   proposals: ["connector-proposals"],
   myProposals: ["my-connector-proposals"],
+  sidebar: ["sidebar"],
 } as const;
 
 /** The notices that change the admin's Proposals tab (a new proposal) or the proposer's own list (a decision). */
@@ -296,6 +334,10 @@ export function onBootstrapFrame(qc: QueryClient, frame: TopicFrame): void {
       if (id && viewer) refreshAfterReplay(qc, helperDecisionFilter(viewer, id));
       return;
     }
+    // ADR-0159: the person's sections or groups changed on one of their devices.
+    case EventTypes.sidebarUpdated:
+      applySidebarUpdated(qc);
+      return;
     case EventTypes.onboardingUpdated: {
       const agentId = idField(frame.data, "agentId");
       if (agentId) invalidate(BOOTSTRAP_KEYS.onboarding(agentId));
@@ -343,6 +385,7 @@ export function onBootstrapResync(qc: QueryClient): void {
     ["connector-proposal"],
     BOOTSTRAP_KEYS.proposals,
     BOOTSTRAP_KEYS.myProposals,
+    BOOTSTRAP_KEYS.sidebar,
   ]) {
     void qc.invalidateQueries({ queryKey });
   }

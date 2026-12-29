@@ -497,6 +497,15 @@ describe("confirm (W4): every target kind carries what the card needs to name it
 });
 
 describe("receipt (W5)", () => {
+  it("names the asker's own account by its address when nobody named it (ADR-0166)", () => {
+    const accountId = randomUUID();
+    const r = { ...widgetRow("receipt", "done"), label: null, accountId };
+    const known = { ...names, accounts: new Map([[accountId, "studio@outlook.test"]]) };
+    expect(viewOf(r, ASKER, known, NOW)).toMatchObject({ label: "studio@outlook.test", providerLabel: null });
+    expect(viewOf({ ...r, label: "Estudio" }, ASKER, known, NOW)).toMatchObject({ label: "Estudio" });
+    expect(JSON.stringify(viewOf(r, OTHER, known, NOW))).not.toContain("studio@");
+  });
+
   it("distinguishes a stored account from a failed tool inventory for the asker only", () => {
     const r = { ...widgetRow("receipt", "done"), serverId: randomUUID() };
     const failed = {
@@ -1112,6 +1121,19 @@ describe("the sign-in line's provider comes only from the bound server's address
 
   it("a server with the entry's name at another address (a public-list or member install): no provider", () => {
     expect(signInNameOf(LOOKALIKE)).toBeNull();
+  });
+
+  it("a work-only service says so before the sign-in, with the other way only where there is one (ADR-0166)", () => {
+    const noteOf = (serverId: string | null, otherWay: boolean) => {
+      const servers = new Map([...serverNames.servers].map(([id, s]) => [id, { ...s, otherWay }] as const));
+      const v = viewOf(row({ service: "Outlook", serverId }), ASKER, { ...serverNames, servers }, NOW);
+      if (v?.viewerIsAsker !== true || v.widget !== "sign_in") throw new Error("not a sign-in view");
+      return v.workAccountsOnly;
+    };
+    expect(noteOf(MS, true)).toBe("other_way");
+    expect(noteOf(MS, false)).toBe("only");
+    expect(noteOf(LOOKALIKE, true)).toBeUndefined();
+    expect(noteOf(null, true)).toBeUndefined();
   });
 
   it("the real directory server, at the entry's own address: the provider, once", () => {

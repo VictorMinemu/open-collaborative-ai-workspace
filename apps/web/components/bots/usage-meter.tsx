@@ -1,10 +1,11 @@
 "use client";
 
 import type { BotUsage } from "@ocw/contracts";
+import { timeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 
 function resetTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return timeText(new Date(iso), [], { hour: "2-digit", minute: "2-digit" });
 }
 
 /**

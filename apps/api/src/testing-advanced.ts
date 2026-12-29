@@ -29,9 +29,12 @@ export async function completeHostedSignIn(
   authorizeUrl: string,
   client = s.sam,
   decision: "allow" | "deny" = "allow",
+  /** The address the person picks on the provider's page (OCW is never told). */
+  mailbox?: string,
 ) {
   const url = new URL(authorizeUrl);
   url.searchParams.set("decision", decision);
+  if (mailbox) url.searchParams.set("mailbox", mailbox);
   return callback(s, await authorize(s, url.href), client);
 }
 export { createAdvancedJobs, ensureAdvancedRequest } from "./modules/connectors";

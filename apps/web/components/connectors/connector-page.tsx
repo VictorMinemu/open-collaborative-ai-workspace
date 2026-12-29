@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { Skeleton } from "@/components/ui/skeleton";
 import { isApiError } from "@/lib/api";
 import { useBotCapabilities, useUpdateBotCapabilities } from "@/lib/capability-queries";
+import { dateTimeText } from "@/lib/clock";
 import { useConnectorSheet, useRefreshSheet } from "@/lib/connector-sheet-queries";
 import { useCan } from "@/lib/permissions";
 import { AccountsSection } from "./accounts-section";
@@ -305,7 +306,7 @@ export function ConnectorPage({ id }: { id: string }) {
               <div className="grid gap-1">
                 <p className="font-medium">
                   {status}
-                  {server.checkedAt ? " · checked " + new Date(server.checkedAt).toLocaleString() : ""}
+                  {server.checkedAt ? " · checked " + dateTimeText(new Date(server.checkedAt)) : ""}
                 </p>
                 <p className="text-muted-foreground">
                   {member

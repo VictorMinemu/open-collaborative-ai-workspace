@@ -202,14 +202,20 @@ export interface SidebarInput {
   now: number;
   openSessionId: string | null;
   openProjectId: string | null;
-  /** Section keys that are collapsed (defaults already applied by `useSidebarCollapse`). */
-  collapsed: ReadonlySet<string>;
+  /** The collapsed sections, projects (`project:<id>`) and repositories (`repo:<id>`), defaults applied. */
+  collapsed: { has(key: string): boolean };
   /** Inline expansions: `section:<key>` (more projects), `personal` (more repositories), `repo:<projectId>`. */
   expanded: ReadonlySet<string>;
   /** Sessions a collapsed section keeps besides the ones Needs you lists (the model adds those itself). */
   needs?: ReadonlySet<string>;
   /** When this browser last opened each session ("Your turn"); empty means never. */
   seen?: SeenMap;
+}
+
+/** A project's or repository's own fold (ADR-0159): `hidden` counts the sessions it hides while collapsed. */
+export interface RowFold {
+  collapsed: boolean;
+  hidden: number;
 }
 
 export interface ProjectRowModel {
@@ -226,6 +232,8 @@ export interface ProjectRowModel {
   /** The project page is open (any tab). */
   active: boolean;
   repoCount: number;
+  /** Null when no session of it can be shown (nothing to fold), and on a row a collapsed department keeps. */
+  fold: RowFold | null;
 }
 
 export interface UnitSectionModel {
@@ -255,6 +263,7 @@ export interface RepoRowModel {
   more: number;
   /** The inline "+N more" is open. */
   expanded: boolean;
+  fold: RowFold | null;
 }
 
 export interface PersonalModel {
@@ -313,17 +322,56 @@ export interface SidebarModel {
 const folderSharing = (r: PersonalRepo) =>
   r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
 
-/** The sub-rows of one project or repository: the active sessions capped, plus the open one. */
+/**
+ * The sub-rows of one project or repository: the active sessions capped, plus the open one. ADR-0158: a child session
+ * sits right under the one that started it, up to the same cap, and takes no place from the others.
+ */
 function subRows(
   sessions: readonly WorkSession[],
   input: SidebarInput,
   cap: number,
 ): { sessions: WorkSession[]; more: number } {
   const active = sessions.filter((s) => isActiveSession(s, input.now)).sort(bySubRowOrder);
-  const shown = active.slice(0, cap);
+  const ids = new Set(active.map((s) => s.id));
+  const nested = (s: WorkSession) => !!s.parentSessionId && ids.has(s.parentSessionId);
   const open = input.openSessionId ? sessions.find((s) => s.id === input.openSessionId) : undefined;
+  const tops = active.filter((s) => !nested(s)).slice(0, cap);
+  if (open && !nested(open) && !tops.includes(open)) tops.push(open);
+  const shown = tops.flatMap((top) => {
+    const kept = active.filter((s) => s.parentSessionId === top.id).slice(0, cap);
+    if (open?.parentSessionId === top.id && !kept.includes(open)) kept.push(open);
+    return [top, ...kept];
+  });
   if (open && !shown.includes(open)) shown.push(open);
   return { sessions: shown, more: active.filter((s) => !shown.includes(s)).length };
+}
+
+/**
+ * What a collapsed section, project or repository keeps in sight: the open session and the ones in `needs`, a child
+ * right under its parent when both stay (ADR-0158).
+ */
+function keptSessions(all: readonly WorkSession[], input: SidebarInput): WorkSession[] {
+  const keep = all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+  const ids = new Set(keep.map((s) => s.id));
+  const withChildren = (s: WorkSession): WorkSession[] => [
+    s,
+    ...keep.filter((c) => c.parentSessionId === s.id).flatMap(withChildren),
+  ];
+  return keep.filter((s) => !s.parentSessionId || !ids.has(s.parentSessionId)).flatMap(withChildren);
+}
+
+/** The row with its own fold applied: collapsed, its sessions are only the kept ones. */
+function folded<R extends { sessions: WorkSession[]; more: number }>(
+  row: R,
+  all: readonly WorkSession[],
+  input: SidebarInput,
+  key: string,
+): R & { fold: RowFold | null } {
+  const total = row.sessions.length + row.more;
+  if (total === 0) return { ...row, fold: null };
+  if (!input.collapsed.has(key)) return { ...row, fold: { collapsed: false, hidden: 0 } };
+  const keep = keptSessions(all, input);
+  return { ...row, sessions: keep, more: 0, fold: { collapsed: true, hidden: total - keep.length } };
 }
 
 /**
@@ -336,9 +384,9 @@ function keptWhenCollapsed<R extends { sessions: WorkSession[]; more: number }>(
   input: SidebarInput,
   open: boolean,
 ): R | null {
-  const keep = all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+  const keep = keptSessions(all, input);
   if (keep.length === 0 && !open) return null;
-  return { ...row, sessions: keep, more: 0 };
+  return { ...row, sessions: keep, more: 0, fold: null };
 }
 
 /** Over the cap: every row with an active session, the open one, then name order up to the cap (UI-SPEC § 4). */
@@ -429,7 +477,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
   for (const p of members) {
     const all = byProject.get(p.id) ?? [];
     const rows = subRows(all, input, SUB_ROW_CAP);
-    const row: ProjectRowModel = {
+    const row = {
       id: p.id,
       name: p.name,
       pill: p.parent.id !== p.top.id ? p.parent.name : null,
@@ -444,7 +492,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
       viewerIsMember: p.top.viewerIsMember,
       rows: [],
     };
-    group.rows.push({ row, all });
+    group.rows.push({ row: folded(row, all, input, `project:${p.id}`), all });
     groups.set(p.top.id, group);
   }
 
@@ -489,9 +537,10 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
     .map(([projectId, meta]) => {
       const all = byRepo.get(projectId) ?? [];
       const overCap = all.filter((s) => isActiveSession(s, input.now)).length > SUB_ROW_CAP;
-      const expanded = input.expanded.has(`repo:${projectId}`) && overCap;
+      const key = `repo:${projectId}`;
+      const expanded = input.expanded.has(key) && overCap && !input.collapsed.has(key);
       const rows = subRows(all, input, expanded ? Number.POSITIVE_INFINITY : SUB_ROW_CAP);
-      const row: RepoRowModel = {
+      const row = {
         projectId,
         name: meta.name,
         hiddenProject: meta.hiddenProject,
@@ -501,7 +550,7 @@ export function buildWorkZoneSidebar(given: SidebarInput): SidebarModel {
         more: rows.more,
         expanded,
       };
-      return { row, all, recent: latestActive(all) };
+      return { row: folded(row, all, input, key), all, recent: latestActive(all) };
     })
     .sort((a, b) => b.recent - a.recent || byName(a.row.name, b.row.name));
 
@@ -621,6 +670,7 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
         more: 0,
         active: p.id === input.openProjectId,
         repoCount: p.repoCount,
+        fold: null,
       },
       muted: !SIDEBAR_MEMBERSHIPS.has(p.membership),
     }));
@@ -655,6 +705,7 @@ export function searchSidebar(query: string, input: SearchInput): SearchModel {
         sessions: [],
         more: 0,
         expanded: false,
+        fold: null,
       }),
     );
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AdaptiveReview } from "./adaptive-review";
+import { AgentCardRoute } from "./agent-card-route";
 import { ApprovalScope, ApprovalSubagent, ReusableScopes, ShadowPrediction } from "./approval-consent";
 import { AutomationDraftView } from "./automations";
 import { Id, IsoDateTime } from "./common";
@@ -143,6 +144,11 @@ export const ApprovalHeadline = z.object({
   /** Who asked ("Scout for Sam Lee"). */
   requester: z.string().max(200),
   tags: z.array(ApprovalTag).max(8),
+  /**
+   * The page that shows and decides it, for a kind whose review has no decision of its own (HR's). Only for a viewer who
+   * may open that page: absent, there is nothing to link.
+   */
+  open: z.strictObject({ label: z.string().trim().min(1).max(40), target: AgentCardRoute }).optional(),
   // Phase 07.5 (UI-SPEC Surface 2 rows): optional, so 07.2 headlines still parse.
   /** The bot that asked (row avatar). */
   agent: z

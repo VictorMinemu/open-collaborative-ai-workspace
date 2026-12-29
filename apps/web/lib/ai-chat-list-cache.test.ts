@@ -121,3 +121,26 @@ describe("conversation.read and ai_chat.access_changed on the AI chat lists", ()
     expect(ids(qc, aiKeys.shared)).toEqual([]);
   });
 });
+
+/** ADR-0159: a group's AI chats that are older than the loaded pages are read by id. */
+describe("AI chats read by id for a group", () => {
+  const key = [...aiKeys.byId, "old-1"];
+  const old = chat("old-1", "2026-01-07T10:00:00.000Z");
+
+  it("archiving takes the chat out of the group at once", () => {
+    const qc = seeded();
+    qc.setQueryData(key, page(old));
+    applyAiChatUpdated(qc, { ...old, archived: true });
+    expect(ids(qc, key)).toEqual([]);
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it("a chat back from the archive is asked for again; an unrelated chat asks nothing", () => {
+    const qc = seeded();
+    qc.setQueryData(key, page());
+    applyAiChatUpdated(qc, chat("mine-2", "2026-10-07T10:00:00.000Z"));
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+    applyAiChatUpdated(qc, old);
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+});

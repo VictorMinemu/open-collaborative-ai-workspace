@@ -3,6 +3,7 @@ import { type MessagingAccount, MessagingAccounts } from "@ocw/contracts";
 import { ArrowLeft, ChevronRight, Info, MessageSquareLock, Plus, ShieldAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { AccountAccess } from "./account-access";
 import { AccountCreator, AccountStatus, modes, providers, RetentionForm } from "./accounts";
 import { Disconnect } from "./disconnect";
@@ -78,7 +79,7 @@ function AccountPanel({
         </p>
         <p className="text-muted-foreground text-xs">
           {account.verifiedAt
-            ? `Last verified ${new Date(account.verifiedAt).toLocaleString()}`
+            ? `Last verified ${dateTimeText(new Date(account.verifiedAt))}`
             : "Identity not verified"}
         </p>
       </div>

@@ -746,6 +746,8 @@ elif [ "$packaged_folders" -eq 1 ]; then
   (cd apps/api && OCW_PUBLIC_API_URL=http://127.0.0.1:6397 nohup node --import tsx "$api_entry" >"$RUN_DIR/api.log" 2>&1 & echo $! >"$RUN_DIR/api.pid")
 else
   (cd apps/api && nohup node --import tsx "$api_entry" >"$RUN_DIR/api.log" 2>&1 & echo $! >"$RUN_DIR/api.pid")
+  # A spec may stop this API and start it again (e2e/support/api-process.ts); cleanup stops whatever the file names.
+  if [ "$api_entry" = src/main.ts ]; then export OCW_E2E_API_PID_FILE="$RUN_DIR/api.pid"; fi
 fi
 if [ "$messaging_headless" = 0 ] && [ "$background_proof" -eq 0 ]; then
   (cd apps/web && OCW_NEXT_DIST_DIR="$WEB_DIST" nohup node ./node_modules/next/dist/bin/next start -p "$WEB_PORT" -H 127.0.0.1 >"$RUN_DIR/web.log" 2>&1 & echo $! >"$RUN_DIR/web.pid")

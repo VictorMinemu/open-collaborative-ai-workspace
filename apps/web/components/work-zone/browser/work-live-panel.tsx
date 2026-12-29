@@ -60,6 +60,7 @@ import {
   watchOnlyLine,
 } from "@/components/browser/live-store";
 import { type LiveActions, LiveContext } from "@/components/browser/live-view-provider";
+import { pressMark } from "@/components/browser/press-mark";
 import { TakeoverBar } from "@/components/browser/takeover-bar";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -656,7 +657,9 @@ function WorkLiveFrame({
       area.current?.focus();
     }
     const box = boxOf();
-    send(box ? mouseFrame(event, e, box, page) : null);
+    const frame = box ? mouseFrame(event, e, box, page) : null;
+    send(frame);
+    if (frame && event === "down") pressMark(area.current, e);
   };
 
   // Modifiers held on the page (never characters) are released there when the keyboard leaves it.
@@ -714,7 +717,10 @@ function WorkLiveFrame({
       send(swipe);
       return;
     }
-    for (const frame of tapFrames(from, box, page) ?? []) send(frame);
+    const tap = tapFrames(from, box, page);
+    if (!tap) return;
+    for (const frame of tap) send(frame);
+    pressMark(area.current, from);
   };
 
   const named = {

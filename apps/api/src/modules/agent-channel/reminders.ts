@@ -1,4 +1,6 @@
 import {
+  AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
@@ -15,6 +17,8 @@ import {
   AgentChannelWorkZoneControlResponse,
   AgentChannelWorkZoneSessions,
   AgentChannelWorkZoneSessionsResponse,
+  APPROVAL_ANSWER_FLAGS,
+  APPROVAL_ANSWER_SENTENCES,
   AUTOMATION_MANAGE_FLAGS,
   BUILTIN_TOOLS,
   REMINDER_CANCEL_FLAGS,
@@ -36,6 +40,7 @@ import type { App, Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { AgentSettings } from "../agent-settings";
 // Types only: the automation module imports this module's index (run delivery), so a value import would be a cycle.
+import type { ApprovalService } from "../approval";
 import type {
   AutomationProposals,
   AutomationProposeInput,
@@ -125,6 +130,8 @@ export interface ReminderDeps {
     cancel: AutomationScheduled["cancel"];
   };
   proposals: AutomationProposals;
+  /** ADR-0150: absent = `/approvals/answer` is not served. */
+  approvals?: Pick<ApprovalService, "answerWaiting"> | undefined;
 }
 
 /**
@@ -197,6 +204,8 @@ interface OwnerTurn {
     outsideContent?: boolean;
     sessionOutputExempt?: boolean;
     reason?: ReminderRefusal;
+    /** The id the call is about (ADR-0150: the session it opened). */
+    target?: string;
   }): Promise<Refused | typeof UNKNOWN | null>;
   /** A refusal decided after the claim: `agent.reminder.refused` with ids and the code only. */
   refusedAfterClaim(code: ReminderRefusal): Promise<Refused>;
@@ -250,7 +259,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
             web: false,
             sourceKind: "builtin",
             sourceId: null,
-            target: null,
+            target: p.target ?? null,
             reason: p.reason ?? null,
             metadata,
             ...(p.outsideContent ? { outsideContent: true } : {}),
@@ -311,7 +320,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
 
   async function claimPrivate(
     t: OwnerTurn,
-    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean } = {},
+    exempt: { outsideContent?: boolean; sessionOutputExempt?: boolean; target?: string } = {},
   ) {
     const { turn, tx } = t;
     if (
@@ -390,6 +399,37 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
     },
   );
 
+  // ADR-0150: "yes" in the chat decides the card that was waiting there.
+  const approvals = deps.approvals;
+  if (approvals)
+    scope.post(
+      "/approvals/answer",
+      {
+        config: { authz: "cell" as const },
+        schema: {
+          tags,
+          security: bearer,
+          body: AgentChannelApprovalAnswer,
+          response: { 200: AgentChannelApprovalAnswerResponse },
+        },
+      },
+      async (req): Promise<AgentChannelApprovalAnswerResponse> => {
+        const body = req.body;
+        const out = await inOwnerTurn<AgentChannelApprovalAnswerResponse>(
+          cellOf(req),
+          body,
+          BUILTIN_TOOLS.approvalAnswer,
+          APPROVAL_ANSWER_FLAGS,
+          async (t) => (await claimPrivate(t)) ?? approvals.answerWaiting(t.tx, body),
+        );
+        // The shared prelude refuses with the reminder codes.
+        const known = AgentChannelApprovalAnswerResponse.safeParse(out);
+        if (known.success) return known.data;
+        const code = !out.ok && out.code === "tainted" ? "tainted" : "not_in_turn";
+        return { ok: false, code, sentence: APPROVAL_ANSWER_SENTENCES[code] };
+      },
+    );
+
   // ADR-0161: the person's settings by chat. A change is always a card they approve, and never after outside content.
   const settings = deps.reminders.settings;
   if (settings)
@@ -439,7 +479,10 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
           BUILTIN_TOOLS.workZoneSessions,
           WORK_ZONE_SESSIONS_FLAGS,
           async (t) => {
-            const claimed = await claimPrivate(t);
+            const claimed = await claimPrivate(
+              t,
+              body.action === "get" ? { target: body.workSessionId } : {},
+            );
             if (claimed) return claimed;
             const out = await zone.sessions(t.tx, controlTurn(t.turn), body);
             if (out.ok && out.action === "get") await markSessionOutputRead(t.tx, t.turn.eventId);

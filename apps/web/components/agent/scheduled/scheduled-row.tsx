@@ -12,6 +12,7 @@ import {
 import { StatusMark } from "@/components/automations/automations-list";
 import { Badge } from "@/components/ui/badge";
 import { RESULT_TONE, runResult } from "@/lib/automation-queries";
+import { wallTimeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import { calendarDayLabel, inPersonZone, localDateOf, scheduleSummary, zoneCity } from "../time";
 import { ScheduledRowMenu } from "./scheduled-row-menu";
@@ -50,7 +51,7 @@ function dayLabel(at: Date, zone: string, now: Date): string {
 /** "16:00" in `zone`. */
 function timeLabel(at: Date, zone: string): string {
   const p = inPersonZone(at, zone);
-  return `${pad(p.hour)}:${pad(p.minute)}`;
+  return wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`);
 }
 
 /**

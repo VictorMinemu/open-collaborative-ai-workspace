@@ -155,6 +155,8 @@ export const WORK_STATUS_TOOL = "ocw_work_status";
 /** ADR-0129: the owner's existing Work Zone sessions, read and governed. */
 export const WORK_ZONE_SESSIONS_TOOL = "ocw_work_zone_read";
 export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
+/** ADR-0150: the person's message answers a card that was already waiting. */
+export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
 /** ADR-0161: the person's, HR's and the company's settings, read and proposed. */
 export const SETTINGS_TOOL = "ocw_settings";
 export const PERSONAL_WORK_TOOL_NAMES = [
@@ -162,6 +164,7 @@ export const PERSONAL_WORK_TOOL_NAMES = [
   WORK_STATUS_TOOL,
   WORK_ZONE_SESSIONS_TOOL,
   WORK_ZONE_CONTROL_TOOL,
+  APPROVAL_ANSWER_TOOL,
   SETTINGS_TOOL,
 ] as const;
 /**

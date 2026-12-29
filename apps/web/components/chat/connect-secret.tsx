@@ -15,10 +15,11 @@ import {
   ACTION,
   audienceLine,
   BODY,
+  bodyOf,
   copyNodes,
   errorKey,
-  FOOTER,
   FOOTER_ROW,
+  footerOf,
   HINT,
   localErrorOf,
   UnreviewedLine,
@@ -39,10 +40,12 @@ export function ConnectSecret({
   host,
   view,
   shown,
+  compact = false,
 }: {
   host: ConnectHost;
   view: SecretView;
   shown: ConnectState;
+  compact?: boolean;
 }) {
   const language = view.language;
   const secret = useConnectSecretSubmit(host);
@@ -55,6 +58,7 @@ export function ConnectSecret({
   return (
     <SealedKeyField
       language={language}
+      compact={compact}
       opens={opens}
       busy={busy}
       canRetry={canRetry}
@@ -94,6 +98,7 @@ export function ConnectSecret({
 
 export function SealedKeyField({
   language,
+  compact = false,
   busy,
   canRetry = true,
   advanced = false,
@@ -105,6 +110,8 @@ export function SealedKeyField({
   onSubmit,
 }: {
   language: ConnectLanguage;
+  /** The chat's compact frame already insets it (`bodyOf`). */
+  compact?: boolean;
   busy: boolean;
   canRetry?: boolean;
   advanced?: boolean;
@@ -153,7 +160,7 @@ export function SealedKeyField({
 
   return (
     <div className="min-w-0" aria-busy={busy || undefined}>
-      <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+      <div className={bodyOf(compact)}>
         {lead(audienceId, opensId)}
         {canRetry ? (
           <div className="grid min-w-0 gap-1.5">
@@ -215,7 +222,7 @@ export function SealedKeyField({
         </p>
       </div>
       {canRetry ? (
-        <div className={FOOTER}>
+        <div className={footerOf(compact)}>
           <div className={FOOTER_ROW}>
             <Button
               type="button"

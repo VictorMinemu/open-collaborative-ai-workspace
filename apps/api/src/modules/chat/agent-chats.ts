@@ -229,6 +229,12 @@ export async function touchAgentChat(
     .set({
       lastActivityAt: sql`greatest(${agentChats.lastActivityAt}, coalesce((select m.created_at from app.messages m where m.id = ${p.messageId}::uuid), now()))`,
       archivedAt: null,
+      // ADR-0156: a title job that died with its process is taken up by the sweep.
+      ...(p.by === "user"
+        ? {
+            titleRetryAt: sql`case when ${agentChats.titleSource} = 'pending' then now() + interval '10 minutes' else ${agentChats.titleRetryAt} end`,
+          }
+        : {}),
     })
     .where(eq(agentChats.conversationId, p.conversationId))
     .returning({
