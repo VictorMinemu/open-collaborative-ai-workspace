@@ -23,13 +23,7 @@ import { addBot, waitBotReady } from "../support/automations";
 import { cellToken, freshPersonalBot, freshTeamBot, openTeamBotSheet } from "../support/bot-tools";
 import { freshChannel, messageRow, postAs } from "../support/chat";
 import type { FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
-import {
-  canaryToken,
-  type PublishTarget,
-  publishSkill,
-  seedPersonalSkill,
-  skipInterview,
-} from "../support/skills";
+import { canaryToken, type PublishTarget, publishSkill, seedPersonalSkill } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
@@ -316,7 +310,6 @@ test.beforeAll(async () => {
     const bot = await freshPersonalBot(ANA, anaId);
     const named = await ana.patch(`/api/v1/agents/${bot.id}`, { data: { name: "Nova", color: "rose" } });
     expect(named.ok(), `name Nova: ${named.status()} ${await named.text()}`).toBe(true);
-    await skipInterview(ana, bot.id);
 
     for (const who of [ana, mia]) {
       await seedPlan(who);

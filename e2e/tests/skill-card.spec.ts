@@ -21,7 +21,7 @@ import {
   type MentionPayload,
   type TurnToolRequest,
 } from "../support/fake-cell-plugin";
-import { openSkills, seedPersonalSkill, skipInterview } from "../support/skills";
+import { openSkills, seedPersonalSkill } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
 
@@ -33,11 +33,11 @@ import { ADMIN } from "./env";
  * a draft holding a fake key (assembled at run time) is blocked; Edit opens the New skill form prefilled; Mia never sees
  * Nova's chat or decides its card.
  *
- * Every test seeds its own world: Nova is recreated (its drafts go with it) and its interview skipped through the owner
- * route (D-38), and Ana's own personal skills from an earlier test or project are deleted through the API first. Turn
- * context is proven on the cell's mention events (`turn.tools`, `turn.skills`, `turn.tainted`), so the replies stay bare
- * and the review screens show only what a person sees. Screens: the five `0727-skill-card*` names of UI-SPEC
- * § Screenshots at 390 and 1440, light and dark (`reviewScreen`, `captureHeld` for the one with its toast).
+ * Every test seeds its own world: Nova is recreated (its drafts go with it) with its interview already ended by the
+ * shared creation helper (D-16), and Ana's own personal skills from an earlier test or project are deleted through the
+ * API first. Turn context is proven on the cell's mention events (`turn.tools`, `turn.skills`, `turn.tainted`), so the
+ * replies stay bare and the review screens show only what a person sees. Screens: the five `0727-skill-card*` names of
+ * UI-SPEC § Screenshots at 390 and 1440, light and dark (`reviewScreen`, `captureHeld` for the one with its toast).
  */
 
 const WAIT = { timeout: 20_000 };
@@ -117,7 +117,10 @@ async function forgetTodaysDrafts(userId: string): Promise<void> {
   );
 }
 
-/** Ana (standard, Sales) with her skills cleared and Nova recreated, named and its interview skipped (D-38). */
+/**
+ * Ana (standard, Sales) with her skills cleared and Nova recreated (its interview ended by the shared creation helper,
+ * D-16) and named.
+ */
 async function freshWorld(): Promise<World> {
   const admin = await apiAs(ADMIN);
   const anaId = await ensureMember(admin, ANA, "standard");
@@ -126,7 +129,6 @@ async function freshWorld(): Promise<World> {
   await admin.dispose();
   const nova = await freshPersonalAgent(ANA, anaId);
   const ana = await apiAs(ANA);
-  await skipInterview(ana, nova.id);
   const named = await ana.patch(`/api/v1/agents/${nova.id}`, { data: { name: "Nova", color: "rose" } });
   expect(named.ok(), `name Nova: ${named.status()} ${await named.text()}`).toBe(true);
   await clearOwnSkills(ana, anaId);
