@@ -1,4 +1,4 @@
-import { ONBOARDING_ANCHOR_TEXT, onboardingAnchorText } from "@ocw/contracts";
+import { ONBOARDING_ANCHOR_TEXT, ONBOARDING_ANCHOR_TITLES, onboardingAnchorText } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { agentChatPath, agentPath } from "../../model";
 import { STAGE_COPY } from "./stage-copy";
@@ -526,5 +526,39 @@ describe("a /perfil re-run restarts the stage's count (35-18, the onboarding deb
     expect(view.progress).toBeCloseTo(0.25 * 0.2, 10);
     expect(view.lead?.body).toBe("Which team?");
     expect(view.cards).toHaveLength(0);
+  });
+});
+
+describe("the Spanish start card is the anchor too (35-18, the language fix D-21)", () => {
+  const spanishAnchor = (): StageMessage => ({
+    id: id(),
+    seq,
+    authorKind: "agent",
+    authorId: AGENT,
+    body: onboardingAnchorText("Nova", "es"),
+    card: card("generic", { title: ONBOARDING_ANCHOR_TITLES.es }),
+  });
+
+  it("starts the window, stays off the step and resets the progress", () => {
+    const start = spanishAnchor();
+    const view = viewOf([
+      agentCard("profile"),
+      start,
+      agentText("¿Cómo es un día normal de trabajo para ti?"),
+    ]);
+    expect(view.waiting).toBe(false);
+    expect(view.cards).toHaveLength(0);
+    expect(view.current.map((m) => m.id)).not.toContain(start.id);
+    expect(view.history.map((m) => m.id)).toContain(start.id);
+    expect(view.lead?.body).toBe("¿Cómo es un día normal de trabajo para ti?");
+    expect(view.progress).toBe(0);
+  });
+
+  it("is found by its sentence when the title differs", () => {
+    const bodyOnly: StageMessage = {
+      ...spanishAnchor(),
+      card: card("generic", { title: "Otra cosa" }),
+    };
+    expect(viewOf([agentCard("whatsapp"), bodyOnly]).progress).toBe(0);
   });
 });

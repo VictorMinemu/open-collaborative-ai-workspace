@@ -1,7 +1,7 @@
 import {
+  isOnboardingAnchorText,
   isProfileCommand,
   type Message,
-  ONBOARDING_ANCHOR_TEXT,
   type OnboardingStatus,
 } from "@ocw/contracts";
 import { agentChatPath, agentPath } from "../../model";
@@ -50,13 +50,14 @@ export interface StageView<M extends StageMessage> {
 const EARLIER_SHOWN = 2;
 
 /**
- * The platform anchor card the interview's first turn posts (07.26 D-43): platform-owned, `generic`, titled with
- * `ONBOARDING_ANCHOR_TEXT` (its body starts with it too). Only the platform can post a platform-owned card.
+ * The platform anchor card the interview's first turn posts (07.26 D-43): platform-owned, `generic`, titled with the
+ * anchor text in the owner's language, English or Spanish (D-21: `isOnboardingAnchorText`; its body starts like it too).
+ * Only the platform can post a platform-owned card.
  */
 function isAnchor(m: StageMessage): boolean {
   const c = m.card;
   if (c?.platformOwned !== true || c.kind !== "generic") return false;
-  return c.title === ONBOARDING_ANCHOR_TEXT || m.body.startsWith(ONBOARDING_ANCHOR_TEXT);
+  return isOnboardingAnchorText(c.title) || isOnboardingAnchorText(m.body);
 }
 
 const live = (m: StageMessage) => !m.deletedAt;
