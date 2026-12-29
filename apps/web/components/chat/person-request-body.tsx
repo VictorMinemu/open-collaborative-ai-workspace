@@ -345,7 +345,7 @@ export function PersonRequestBody({
           {say(`Tu agente hace lo que pide ${name} sin preguntarte. `, `Your agent does what ${name} asks. `)}
           <Link
             href={PEOPLE_SETTINGS_HREF}
-            className="text-primary underline-offset-4 hover:underline max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
+            className="text-primary underline underline-offset-4 max-lg:inline-flex max-lg:min-h-11 max-lg:items-center"
           >
             {say("Cambiar", "Change")}
           </Link>
