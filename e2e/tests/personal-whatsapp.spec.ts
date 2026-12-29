@@ -18,7 +18,7 @@ import {
   ownerTurn,
   personalStatus,
   screenshot,
-  TEST_NUMBER,
+  testNumber,
   watchRequests,
 } from "../support/personal-whatsapp";
 
@@ -36,6 +36,7 @@ test.skip(process.env.OCW_E2E_MESSAGING !== "1", "Runs only on the isolated mess
 
 const FOLLOW_UP = "Fixture follow-up";
 const REPLY = "On my way, see you soon.";
+const RULE = "Tell me when a chosen chat waits for my answer.";
 const isMobile = () => test.info().project.name === "mobile";
 
 /** A peer signal once the worker attached the link (the synthetic phone answers 404 before). */
@@ -71,6 +72,9 @@ async function chatNamed(owner: Owner, name: string) {
   return found;
 }
 
+const withoutIds = (s: string) =>
+  s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu, "");
+
 const linkCard = (page: Page) => page.getByTestId("whatsapp-link-card").last();
 const sendCard = (page: Page) => page.getByTestId("whatsapp-send-card").last();
 const pickerDialog = (page: Page) => page.getByRole("dialog", { name: "Choose the chats Alter can read" });
@@ -87,8 +91,11 @@ async function atWidth(page: Page, width: number, run: () => Promise<void>) {
   }
 }
 
+/** The member's DM with their agent as its own chat (a phone shows the list at the agent's root). */
 async function openDm(page: Page, owner: Owner) {
-  await page.goto(`${BASE_URL}/agent/${encodeURIComponent(owner.agentId)}`);
+  await page.goto(
+    `${BASE_URL}/agent/${encodeURIComponent(owner.agentId)}/c/${encodeURIComponent(owner.dmId)}`,
+  );
 }
 async function openWhatsAppPage(page: Page, owner: Owner) {
   await page.goto(`${BASE_URL}/agent/${encodeURIComponent(owner.agentId)}/whatsapp`);
@@ -108,6 +115,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
   const cell = await startCell();
   const { admin } = f;
   let owner: Owner | undefined;
+  const NUMBER = testNumber();
   try {
     await step("The admin turns personal WhatsApp on in Settings → Messaging", async () => {
       const page = f.page;
@@ -156,16 +164,19 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
             const box = await button(card, name).boundingBox();
             expect(box?.height ?? 0, `${name} is a 44 px target`).toBeGreaterThanOrEqual(44);
           }
-          await bothThemes(page, "offer-360", card);
+          // The card is taller than a phone: the review shot is the screen with its footer scrolled into reach (an
+          // element shot would stitch the sticky header over the card).
+          await button(card, "Connect my WhatsApp").scrollIntoViewIfNeeded();
+          await bothThemes(page, "offer-360");
           // The context runs with reduced motion: the band is the same static frame.
           await page.emulateMedia({ reducedMotion: "reduce" });
-          await screenshot(page, "offer-360-reduced-motion", "light", card);
+          await screenshot(page, "offer-360-reduced-motion", "light");
         });
       } else {
         await bothThemes(page, "offer-1440", card);
         await atWidth(page, 768, () => bothThemes(page, "offer-768", card));
       }
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
 
     await step("The WhatsApp page says not linked before linking", async () => {
@@ -186,8 +197,8 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       const id = await linkId(me.api);
       if (isMobile()) {
         await expect(flow).toHaveAttribute("data-method", "code");
-        await page.getByLabel("Your WhatsApp number").fill(TEST_NUMBER);
-        await assertNoNumber(page, TEST_NUMBER);
+        await page.getByLabel("Your WhatsApp number").fill(NUMBER);
+        await assertNoNumber(page, NUMBER);
         const asked = page.waitForResponse(
           (r) => r.request().method() === "POST" && new URL(r.url()).pathname === `${ME}/pair-code`,
         );
@@ -195,7 +206,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
         expect((await asked).ok()).toBe(true);
         await expect(flow.getByRole("img", { name: /A\W*B\W*C\W*D/ })).toBeVisible({ timeout: 20_000 });
         await expect(button(flow, "Copy code")).toBeVisible();
-        await assertNoNumber(page, TEST_NUMBER);
+        await assertNoNumber(page, NUMBER);
         await atWidth(page, 360, async () => {
           await noOverflow(page);
           await bothThemes(page, "flow-number-code-360");
@@ -211,7 +222,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await expect
         .poll(async () => (await personalStatus(me.api)).link?.status ?? "none", { timeout: 20_000 })
         .toMatch(/^(connected|syncing)$/);
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
 
     let fixtureChat = "";
@@ -232,7 +243,8 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       expect(names.chats?.map((c) => c.chatRef).sort()).toEqual(
         expect.arrayContaining([one.id, group.id].sort()),
       );
-      expect(JSON.stringify(names)).not.toMatch(/@s\.whatsapp\.net|@g\.us|\d{9,}/);
+      // No address or number: refs are ids (removed first, a UUID can hold a long run of digits).
+      expect(withoutIds(JSON.stringify(names))).not.toMatch(/@s\.whatsapp\.net|@g\.us|\d{9,}/);
       const proposed = await agentCall<{ ok: boolean; status?: string }>(cell, turn, "ocw_whatsapp_draft", {
         action: "propose_chats",
         chatRefs: [one.id, group.id],
@@ -260,7 +272,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await expect
         .poll(async () => (await chats(me)).chats.filter((c) => c.allowed).length, { timeout: 15_000 })
         .toBe(2);
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
 
     await step("A live message arrives and the agent reads it", async () => {
@@ -316,14 +328,14 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await expect(confirm).toHaveCount(0);
       while ((await page.getByRole("dialog").count()) > 0) await page.keyboard.press("Escape");
       expect((await chats(me)).chats.filter((c) => c.allowed).length).toBe(2);
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
 
     await step("A follow-up created through its proposal card appears on the page", async () => {
       const turn = await ownerTurn(cell, me, "Tell me when the fixture chat waits for my answer.");
       const proposed = await agentCall<{ ok: boolean }>(cell, turn, "ocw_automation_propose", {
         name: FOLLOW_UP,
-        instructions: "Tell me when a chosen chat waits for my answer.",
+        instructions: RULE,
         schedule: { cron: "*/10 * * * *", timeZone: "Europe/Madrid" },
         target: { kind: "dm" },
         source: "personal_whatsapp",
@@ -339,8 +351,11 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await dialog.getByTestId("agent-card-confirm-submit").click();
       await expect(dialog).toBeHidden();
       await expect(card.getByTestId("agent-card-status")).toContainText("Created", { timeout: 15_000 });
+      // The decision is the agent's next private turn; it ends before the member's next message can start one.
+      const decided = await cell.waitFor((e) => e.type === "agent.card_action.v1", 20_000);
+      await finish(cell, decided.data as unknown as MentionPayload, "The follow-up is on.");
       await openWhatsAppPage(page, me);
-      await expect(page.getByTestId("whatsapp-follow-up-row").filter({ hasText: FOLLOW_UP })).toBeVisible({
+      await expect(page.getByTestId("whatsapp-follow-up-row").filter({ hasText: RULE })).toBeVisible({
         timeout: 15_000,
       });
     });
@@ -379,7 +394,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
       await expect(card).toHaveAttribute("data-state", "sent", { timeout: 30_000 });
       await expect.poll(async () => (await peer.stats(id)).sends, { timeout: 15_000 }).toBe(before + 1);
       if (isMobile()) await atWidth(page, 360, () => bothThemes(page, "send-sent-360", card));
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
 
     await step("Disconnect returns the page to not linked", async () => {
@@ -395,7 +410,7 @@ test("a member links their own WhatsApp for their agent, chooses chats, approves
         .poll(async () => (await personalStatus(me.api)).link?.status ?? "disconnected", { timeout: 15_000 })
         .toBe("disconnected");
       expect((await chats(me)).chats).toEqual([]);
-      await assertNoNumber(page, TEST_NUMBER);
+      await assertNoNumber(page, NUMBER);
     });
   } finally {
     // A link left by a failed step is removed with the member's own route; nothing else is touched.

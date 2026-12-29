@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
@@ -29,8 +30,17 @@ import { skipInterview } from "./skills";
 
 export const ME = "/api/v1/me/whatsapp";
 export const ADMIN_SWITCH = "/api/v1/messaging/personal-settings";
-/** A reserved, never-assigned test number (Ofcom drama range), unlike the field's placeholder. Never a real one. */
-export const TEST_NUMBER = "+44 7700 900456";
+/**
+ * A reserved, never-assigned test number (Ofcom drama range, +44 7700 900000-900999), fresh per run and never the
+ * field's placeholder: the API caps each number at 3 accepted pairing-code requests a day across every member (the
+ * anti-harassment limit), so a fixed number would block the fourth run. Never a real one.
+ */
+export function testNumber(): string {
+  for (;;) {
+    const tail = String(randomInt(1000)).padStart(3, "0");
+    if (tail !== "123") return `+44 7700 900${tail}`;
+  }
+}
 
 /** The admin's switch on through the API (idempotent): the spec turns it on in the UI first, this is the fallback. */
 export async function enablePersonal(admin: APIRequestContext): Promise<PersonalOrgSettings> {
