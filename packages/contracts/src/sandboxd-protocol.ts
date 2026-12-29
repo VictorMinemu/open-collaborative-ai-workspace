@@ -550,6 +550,8 @@ export const SnapshotResult = z.object({
   nodes: z.array(SnapshotNode).max(600),
   text: z.string().max(32_000),
   truncated: z.boolean(),
+  /** A key pressed now would land in a password or code field, or in a frame (ADR-0152). */
+  keysSecret: z.literal(true).optional(),
 });
 export type SnapshotResult = z.infer<typeof SnapshotResult>;
 
@@ -671,6 +673,16 @@ export type SandboxdNavigateResult = z.infer<typeof SandboxdNavigateResult>;
 export const SandboxdActAction = z.enum(["click", "type", "select", "press", "scroll"]);
 export type SandboxdActAction = z.infer<typeof SandboxdActAction>;
 
+/**
+ * One key of the bot's `press`, with modifiers before it and never two keys: a chord such as `Tab+a+b` would write past
+ * the field that was checked (ADR-0152).
+ */
+export const BROWSER_KEY_RE =
+  /^(?:(?:Control|ControlOrMeta|Alt|Meta|Shift)\+){0,4}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Insert|Space|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
+/** Keys that write nothing. */
+export const BROWSER_MOVING_KEY_RE =
+  /^(?:Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(?:Up|Down)|Arrow(?:Up|Down|Left|Right))$/;
+
 /** One action on a snapshot ref. Typed text is never logged or audited. */
 export const SandboxdContextAct = z
   .strictObject({
@@ -679,10 +691,7 @@ export const SandboxdContextAct = z
     action: SandboxdActAction,
     ref: SnapshotRef.optional(),
     text: z.string().max(2000).optional(),
-    key: z
-      .string()
-      .regex(/^[A-Za-z0-9+]{1,32}$/, "a key name")
-      .optional(),
+    key: z.string().regex(BROWSER_KEY_RE, "a key name").optional(),
     option: z.string().max(200).optional(),
     direction: z.enum(["up", "down", "left", "right"]).optional(),
     allowCrossSite: z.boolean().optional(),

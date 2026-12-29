@@ -1542,6 +1542,7 @@ export function createFakeSandboxd(opts = {}) {
           nodes,
           text: page.text,
           truncated: false,
+          ...(page.nodes.some((n) => n.secret && n.ref === ctx.focusRef) ? { keysSecret: true } : {}),
         };
       }
       case "contextAct": {
@@ -1553,6 +1554,7 @@ export function createFakeSandboxd(opts = {}) {
             throw new OpError(409, "element_gone", "the element is gone; take a new snapshot");
           }
         }
+        if (body.action === "click") ctx.focusRef = body.ref;
         if (body.action === "click" && body.ref === "export-link") {
           const blocked = go(ctx, EXPORT_HOST, body.allowCrossSite);
           return { navigated: blocked === null, blockedNavigation: blocked, download: null };

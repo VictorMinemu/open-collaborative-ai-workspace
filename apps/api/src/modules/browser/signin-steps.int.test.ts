@@ -408,6 +408,15 @@ describe("what the person writes in the chat (ADR-0150)", () => {
       { action: "press", ref: "r3", key: "O" },
     ])
       expect(codeOf(await claims("/browser/act", told, act))).toBe("secret_field");
+    // Nor by a chord that leaves the field, nor on something that takes no text, nor where the focus already is.
+    for (const act of [
+      { action: "press", ref: "r2", key: "Tab+O+j+o" },
+      { action: "type", ref: "r4", text: TOLD },
+    ])
+      expect(codeOf(await claims("/browser/act", told, act))).toBe("validation_error");
+    await ok(claims("/browser/act", told, { action: "click", ref: "r3" }));
+    expect(codeOf(await claims("/browser/act", told, { action: "press", key: "O" }))).toBe("secret_field");
+    await ok(claims("/browser/act", told, { action: "press", key: "Tab" }));
     const [kept] = await rows(
       `select (select count(*)::int from app.approval_requests where requested_by_agent_id = $1) as requests,
               (select count(*)::int from app.tool_call_approvals t where t::text like $2) as calls,

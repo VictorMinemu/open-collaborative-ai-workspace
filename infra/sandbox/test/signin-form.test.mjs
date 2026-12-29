@@ -284,7 +284,28 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       "Promo password": no,
       "Backup code": no,
       "Your code here": no,
+      "Palabras clave": "typed",
+      Código: "typed",
+      "Boarding pass": "typed",
+      Then: no,
+      "Email two": "typed",
     });
+    const pick = async (name, option) => {
+      const { ref } = nodes.find((n) => n.role === "combobox" && n.name === name);
+      return (await agent.call("contextAct", { contextId: c, action: "select", ref, option })).error?.code;
+    };
+    assert.equal(await pick("Third", "b"), no);
+    assert.equal(await pick("Size", "large"), undefined);
+    // Two keys at once would write past the field that was checked.
+    const email = nodes.find((n) => n.role === "textbox" && n.name === "Email two").ref;
+    for (const key of ["Tab+h+u+n", "h+u", "Shift+Tab+h", "Control+a+b", "hunter2"])
+      assert.equal(
+        (await agent.call("contextAct", { contextId: c, action: "press", ref: email, key })).error?.code,
+        "invalid_request",
+        key,
+      );
+    await agent.ok("contextAct", { contextId: c, action: "press", ref: email, key: "Control+a" });
+    assert.equal((await agent.ok("contextSnapshot", { contextId: c })).keysSecret, undefined);
     // A field that hands its focus to the password, and a password the page keeps out of sight: what counts is where
     // the keys land.
     const nickname = nodes.find((n) => n.role === "textbox" && n.name === "Nickname").ref;
@@ -295,6 +316,12 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       assert.equal((await agent.call("contextAct", { contextId: c, ...act })).error?.code, "secret_field");
     const into = nodes.find((n) => n.name === "Into the closed one").ref;
     await agent.ok("contextAct", { contextId: c, action: "click", ref: into });
+    const inside = await agent.ok("contextSnapshot", { contextId: c });
+    assert.equal(inside.keysSecret, true);
+    assert.equal(
+      inside.nodes.filter((n) => n.role === "textbox" && n.name === "").every((n) => n.secret),
+      true,
+    );
     assert.equal(
       (await agent.call("contextAct", { contextId: c, action: "press", key: "x" })).error?.code,
       "secret_field",

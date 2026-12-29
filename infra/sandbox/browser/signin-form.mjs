@@ -253,13 +253,22 @@ export function installSignInWorld() {
    */
   const SECRET_CODE =
     /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in|sms|text|phone|mobile|e-?mail|app|backup|recovery|\d.?digit) code|\bpasscode\b|c[oó]digo (de |por |del )?(verificaci[oó]n|seguridad|acceso|un solo uso|sms|correo|m[oó]vil|tel[eé]fono|respaldo|recuperaci[oó]n)/i;
-  const JUST_CODE =
-    /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?(code|c[oó]digo|pin|token)( (de|of) \d (digits|d[ií]gitos))?\W*$/i;
+  /** A field that shows what is typed is a password only by a whole name: not "Palabras clave" nor "Boarding pass". */
+  const PLAIN_PASSWORD =
+    /pass ?(word|phrase)|passwd|\bpwd\b|contrase|\bclave (de acceso|secreta|personal)\b|passwort|kennwort|mot de passe|\bsenha\b/i;
+  const JUST_PASSWORD = /^((enter|introduce|escribe) )?((the|your|el|la|tu|su) )?(pass|clave)\W*$/i;
+  const JUST_PIN = /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?pin\W*$/i;
+  /** One character of something the person knows ("the 3rd letter of your password"). */
+  const oneCharacter = (el) =>
+    el.localName === "select"
+      ? Array.from(el.options).filter((o) => clip(o.text, 4).length === 1).length >= 9
+      : el.maxLength === 1;
   /** Codes a page asks for that sign nobody in. */
   const OTHER_CODE =
     /track|seguimiento|order|pedido|product|sku|booking|reserva|flight|vuelo|colou?r|source|qr|bar.?code|error|status/i;
   const secret = (el) => {
-    if (!el?.isConnected || !(/^(input|textarea)$/.test(el.localName) || el.isContentEditable)) return false;
+    if (!el?.isConnected || !(/^(input|textarea|select)$/.test(el.localName) || el.isContentEditable))
+      return false;
     if (el.type === "password" || /current-password|new-password|one-time-code/.test(autocomplete(el)))
       return true;
     const masked = styleOf(el).webkitTextSecurity;
@@ -269,14 +278,18 @@ export function installSignInWorld() {
     const words = wordsOf(el)
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/[_-]+/g, " ");
-    if (PASSWORD.test(words)) return true;
+    const group = groupOf(el);
+    const around = clip((group === document ? document.body : group)?.innerText, 600);
+    if (oneCharacter(el) && /\bpin\b|memorable/i.test(around)) return true;
+    if (oneCharacter(el) && PASSWORD.test(around)) return true;
+    if (el.localName === "select") return false;
+    const names = [labelOf(el), el.getAttribute("name"), el.id].map((s) => (s ?? "").trim());
+    if (PLAIN_PASSWORD.test(words) || names.some((s) => JUST_PASSWORD.test(s) || JUST_PIN.test(s)))
+      return true;
     if (NOT_CODE.test(words)) return false;
     if (SECRET_CODE.test(words)) return true;
-    if (JUST_CODE.test(labelOf(el)) || JUST_CODE.test(el.getAttribute("name") ?? "")) return true;
-    const group = groupOf(el);
     // Any other code, where the page signs someone in or says that it sent one: the step reader asks the person for it.
     if (isCode(el) && !OTHER_CODE.test(words)) {
-      const around = clip((group === document ? document.body : group)?.innerText, 600);
       if (
         LOGIN_PATH.test(location.pathname) ||
         LOGIN_HOST.test(location.hostname) ||

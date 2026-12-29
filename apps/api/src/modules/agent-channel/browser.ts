@@ -13,7 +13,9 @@ import {
   AgentChannelBrowserSnapshotResponse,
   AgentChannelBrowserWait,
   AgentChannelBrowserWaitResponse,
+  BROWSER_KEY_RE,
   BROWSER_LIMITS,
+  BROWSER_MOVING_KEY_RE,
   BROWSER_REFUSAL_STATUS,
   BROWSER_TIMEOUTS_MS,
   type BrowserDownload,
@@ -156,8 +158,9 @@ const ENSURE_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOpen;
 const OP_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOp;
 const DEFAULT_WAIT_MS = 30_000;
 const SNAPSHOT_TEXT_MAX = 32_000;
-/** sandboxd's key names (`SandboxdContextAct.key`): checked before the decision, so a bad key is never counted. */
-const KEY_RE = /^[A-Za-z0-9+]{1,32}$/;
+/** Roles that take no text: refused before the decision, so that what the bot meant to type is on no card (ADR-0152). */
+const NO_TEXT_ROLES =
+  /^(StaticText|LabelText|InlineTextBox|button|link|heading|image|img|paragraph|checkbox|radio|switch|tab|menuitem|option|listitem)$/i;
 
 /** Codes only the browser has (the shared ones read as the sandbox's). */
 const BROWSER_MESSAGES: Partial<Record<ConfinedCallRefusal, string>> = {
@@ -240,6 +243,7 @@ const LooseSnapshot = z.object({
   nodes: z.array(LooseNode).max(600),
   text: z.string().max(SNAPSHOT_TEXT_MAX),
   truncated: z.boolean(),
+  keysSecret: z.literal(true).optional(),
 });
 type LooseSnapshot = z.infer<typeof LooseSnapshot>;
 type Node = z.infer<typeof LooseNode>;
@@ -258,6 +262,8 @@ export interface PassedSnapshot {
   nodes: Node[];
   text: string;
   truncated: boolean;
+  /** A key pressed now would land in a password or code field, or in a frame. */
+  keysSecret: boolean;
   /** Nodes flagged `redacted` that carried another value (each replaced by `[redacted]`). */
   leaked: number;
 }
@@ -297,7 +303,15 @@ export function secondPass(s: LooseSnapshot): PassedSnapshot {
     }
     text += text ? `\n${line}` : line;
   }
-  return { host: s.host, title: scrub(s.title).slice(0, 200), nodes, text, truncated, leaked };
+  return {
+    host: s.host,
+    title: scrub(s.title).slice(0, 200),
+    nodes,
+    text,
+    truncated,
+    keysSecret: s.keysSecret === true,
+    leaked,
+  };
 }
 
 /**
@@ -1332,7 +1346,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
   scope.post("/browser/act", route(AgentChannelBrowserAct, AgentChannelBrowserActResponse), async (req) => {
     const body = req.body;
     const deps = callDeps(ACT);
-    if (body.key !== undefined && !KEY_RE.test(body.key)) {
+    if (body.key !== undefined && !BROWSER_KEY_RE.test(body.key)) {
       throw new HttpError(400, "validation_error", "key must be a key name such as Enter, Tab or a");
     }
     const b = await begin(core, deps, cellOf(req), body, ACT);
@@ -1347,7 +1361,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       key: body.key ?? null,
       option: body.option ?? null,
     });
-    if (b.available && context0 && body.ref !== undefined) {
+    const pressesText = body.action === "press" && !BROWSER_MOVING_KEY_RE.test(body.key ?? "");
+    if (b.available && context0 && (body.ref !== undefined || pressesText)) {
       if (!deps.client) await refuseEarly(core, b, ACT, "service_unavailable", actInput(pageHost));
       let snap: PassedSnapshot | null = null;
       let early: ConfinedCallRefusal | null = null;
@@ -1367,10 +1382,14 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       if (early) await refuseEarly(core, b, ACT, early, actInput(pageHost));
       pageHost = validHost(snap?.host) ?? pageHost;
       const node = snap?.nodes.find((n) => n.ref === body.ref);
-      if (!node) await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
+      if (!node && body.ref !== undefined)
+        await refuseEarly(core, b, ACT, "element_gone", actInput(pageHost));
       // ADR-0152: before the decision, so that what the bot wanted to type is on no card and in no record.
-      if (node?.secret && (body.action === "type" || body.action === "press"))
-        await refuseEarly(core, b, ACT, "secret_field", { ...actInput(pageHost), key: null });
+      const writes = body.action === "type" || body.action === "select" || pressesText;
+      if (writes && (body.ref === undefined ? snap?.keysSecret : node?.secret))
+        await refuseEarly(core, b, ACT, "secret_field", { ...actInput(pageHost), key: null, option: null });
+      if (body.action === "type" && node && NO_TEXT_ROLES.test(node.role))
+        throw new HttpError(400, "validation_error", "That element takes no text: name the field itself");
       element = node ? { role: node.role, name: node.name } : null;
     }
     const d = await decide(core, deps, b, ACT, async (tx, turn) => {

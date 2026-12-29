@@ -609,6 +609,16 @@ async function redactedSnapshot(ctx) {
   });
   if (!read) return CLOSED_PAGE;
   const { facts, marks, secrets, nodes } = read;
+  // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
+  for (const n of nodes) {
+    const id = n.backendDOMNodeId;
+    if (!id || facts.has(id) || !/^(textbox|searchbox|combobox|spinbutton)$/i.test(n.role?.value ?? ""))
+      continue;
+    const secret = await callOnElement(ctx, id, "function () { return __ocwSignIn.secret(this); }").catch(
+      () => true,
+    );
+    if (secret !== false) secrets.add(id);
+  }
   // ADR-0152: which fields only the person's card fills, so that the platform refuses to type there.
   const named = (snap) => ({
     ...snap,
@@ -635,7 +645,8 @@ async function contextSnapshot(input) {
     const snap = await redactedSnapshot(ctx);
     const state = await pageState(ctx);
     ctx.refs = new Set(snap.nodes.map((n) => n.ref));
-    return { host: state.host, title: state.title, ...snap };
+    const keysSecret = await focusIsSecret(ctx).catch(() => true);
+    return { host: state.host, title: state.title, ...snap, ...(keysSecret ? { keysSecret } : {}) };
   });
 }
 
@@ -881,7 +892,7 @@ async function perform(ctx, action, backendNodeId, input, still) {
     if (res !== "ok") fail("invalid_request", "no such option");
   } else if (action === "press") {
     const key = String(input.key ?? "");
-    if (!/^[A-Za-z0-9+]{1,32}$/.test(key)) fail("invalid_request", "a key name");
+    if (!KEY.test(key)) fail("invalid_request", "a key name");
     if (backendNodeId !== null) {
       try {
         await cdp.send("DOM.focus", { backendNodeId });
@@ -919,7 +930,10 @@ async function perform(ctx, action, backendNodeId, input, still) {
 const MOVES =
   /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete|Home|End|Page(Up|Down)|Arrow(Up|Down|Left|Right))$/;
 const writes = (action, input) =>
-  action === "type" || (action === "press" && !MOVES.test(String(input.key ?? "")));
+  action === "type" || action === "select" || (action === "press" && !MOVES.test(String(input.key ?? "")));
+/** One key, with modifiers before it (contracts `BROWSER_KEY_RE`): two would write past the field that was checked. */
+const KEY =
+  /^(?:(?:Control|ControlOrMeta|Alt|Meta|Shift)\+){0,4}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Insert|Space|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
 const FRAMES = new Set(["iframe", "frame", "object", "embed", "fencedframe"]);
 const SECRET_FIELD = "a password or a code is the person's to give";
 
@@ -940,6 +954,10 @@ async function notSecret(ctx, action, backendNodeId, input) {
  * another. Read through the protocol, which sees into closed shadow roots. What is in a frame is not seen: refused.
  */
 async function notSecretFocus(ctx) {
+  if (await focusIsSecret(ctx)) fail("secret_field", SECRET_FIELD);
+}
+
+async function focusIsSecret(ctx) {
   const { cdp } = ctx;
   const contextId = await worldContextId(ctx);
   const objectGroup = `ocw-${randomBytes(6).toString("hex")}`;
@@ -953,8 +971,7 @@ async function notSecretFocus(ctx) {
     while (focused.objectId) {
       const { objectId } = focused;
       const { node } = await cdp.send("DOM.describeNode", { objectId, pierce: true });
-      if (node.frameId || node.contentDocument || FRAMES.has(node.localName))
-        fail("secret_field", SECRET_FIELD);
+      if (node.frameId || node.contentDocument || FRAMES.has(node.localName)) return true;
       const root = (node.shadowRoots ?? []).find((r) => r.shadowRootType !== "user-agent");
       if (root) {
         const { object } = await cdp.send("DOM.resolveNode", {
@@ -977,9 +994,9 @@ async function notSecretFocus(ctx) {
         functionDeclaration: "function () { return __ocwSignIn.secret(this); }",
         returnByValue: true,
       });
-      if (result.value !== false) fail("secret_field", SECRET_FIELD);
-      return;
+      return result.value !== false;
     }
+    return false;
   } finally {
     await cdp.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
   }
