@@ -397,6 +397,21 @@ describe("the text of a publication (ADR-0167)", () => {
       for (const strict of [true, false]) expect(shown(other, said, [], strict), other).toBe(false);
   });
 
+  it("spaces nobody sees are another text, unless the message has them too", () => {
+    const said = "publica en Pixgram: Hoy abrimos a las nueve";
+    expect(shown("Hoy abrimos\n\na las nueve", said)).toBe(true);
+    for (const other of [
+      "Hoy  abrimos a las nueve",
+      "Hoy\u00a0abrimos a las nueve",
+      "Hoy\tabrimos a las nueve",
+      "Hoy abrimos \na las nueve",
+      "Hoy abrimos\n\n\na las nueve",
+      "Hoy abrimos a las nueve ",
+    ])
+      expect(shown(other, said), JSON.stringify(other)).toBe(false);
+    expect(shown("Hoy  abrimos", "publica en Pixgram: Hoy  abrimos")).toBe(true);
+  });
+
   it("a mention, a hashtag or a link nobody wrote is another text, whatever marks it has", () => {
     const pairs = [
       [

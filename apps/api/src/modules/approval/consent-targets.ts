@@ -287,6 +287,8 @@ const inked = (s: string) =>
     .toLowerCase()
     .replace(/(?<![\p{L}\p{N}])[.,;:!¡¿…*_`"“”„«»]+|[.,;:!¡¿…*_`"“”„«»]+(?![\p{L}\p{N}])/gu, "")
     .replace(/[ \u00a0\t\r\n]/g, "");
+/** Spaces nobody sees: other kinds, more than one, around a line break, or more than one empty line. */
+const UNSEEN_SPACE = /[\t\r\u00a0]| {2}| \n|\n |\n{3}|^\s|\s$/;
 /** Mentions, hashtags, addresses and links lead somewhere: each must stand in the message as it is. */
 const leads = (s: string) => {
   const text = s.normalize("NFC");
@@ -316,7 +318,7 @@ export function publicationShown(
   // An invisible character the normal form would drop is a difference too.
   const links = leads(text);
   const same = (m: string) => {
-    if (!inked(m).includes(ink)) return false;
+    if (!inked(m).includes(ink) || (UNSEEN_SPACE.test(text) && !m.includes(text))) return false;
     const there = new Set(leads(m));
     return links.every((l) => there.has(l));
   };
