@@ -36,13 +36,14 @@ async function seedDmHistory(api: APIRequestContext, conversationId: string, cou
       out.push((await res.json()) as { id: string; seq: number });
     }).toPass({ timeout: 30_000, intervals: [250] });
   }
-  // A waiting message is shown with the composer, not in the history: until the last one had its turn.
+  // A waiting message is shown with the composer, not in the history: until the last one had its turn. The queue also
+  // lists the messages already delivered.
   await expect
     .poll(
       async () => {
         const res = await api.get(`/api/v1/conversations/${conversationId}/bot-queue`);
-        const queue = (await res.json()) as { running: boolean; items: unknown[] };
-        return queue.running ? "running" : queue.items.length;
+        const queue = (await res.json()) as { running: boolean; items: Array<{ state: string }> };
+        return queue.running ? "running" : queue.items.filter((i) => i.state !== "dispatched").length;
       },
       { timeout: 30_000, message: "every message had its turn" },
     )
