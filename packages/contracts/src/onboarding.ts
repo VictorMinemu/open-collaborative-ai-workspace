@@ -34,12 +34,22 @@ export const OnboardingState = z.strictObject({
 });
 export type OnboardingState = z.infer<typeof OnboardingState>;
 
-/** `POST /agents/:id/onboarding`: start (or restart) the interview, skip it, or decline the one-time offer. */
+/**
+ * `POST /agents/:id/onboarding` (owner only):
+ * - `start` starts the interview from the offer, or restarts it;
+ * - `decline` declines the one-time offer of an agent created before the interview existed (Phase 35 D-18);
+ * - `skip` is kept only so an older client gets the closed 409 `ONBOARDING_INTERVIEW_REQUIRED` rather than a 400: the
+ *   owner cannot skip the first interview, the one before any confirmed `PROFILE.md` (Phase 35 D-16, D-20). A re-run
+ *   after a confirmed profile can still be ended this way.
+ */
 export const OnboardingActionRequest = z.strictObject({
   action: z.enum(["start", "skip", "decline"]),
   locale: OnboardingLocale.optional(),
 });
 export type OnboardingActionRequest = z.infer<typeof OnboardingActionRequest>;
+
+/** The `conflict(message, code)` code of the owner's refused skip of the first interview (Phase 35 D-16, D-20). */
+export const ONBOARDING_INTERVIEW_REQUIRED = "interview_required" as const;
 
 /** What started an interview (audit `onboarding.started { agentId, trigger }`, D-13). */
 export const ONBOARDING_TRIGGERS = ["created", "offer", "command"] as const;

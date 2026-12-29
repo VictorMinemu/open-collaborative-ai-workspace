@@ -2,14 +2,25 @@ import {
   EventTypes,
   isPrivateBotChat,
   isProfileCommand,
+  ONBOARDING_INTERVIEW_REQUIRED,
   ONBOARDING_LIMITS,
   type OnboardingActionRequest,
   OnboardingState,
   type OnboardingTrigger,
   type OnboardingUpdatedEvent,
+  PROFILE_FILE_NAME,
   type TurnOnboardingBlock,
 } from "@ocw/contracts";
-import { agentOnboarding, agents, conversationMembers, conversations, type Tx, tenantOf } from "@ocw/db";
+import {
+  agentOnboarding,
+  agents,
+  conversationMembers,
+  conversations,
+  memoryFiles,
+  memoryScopes,
+  type Tx,
+  tenantOf,
+} from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { ensureDm } from "../chat";
@@ -27,7 +38,8 @@ import { buildPersonContext } from "./person-context";
  *
  * - `beginOnboarding` (create and the offer): the row `running`, one ids-only `agent.onboarding_start` job, the audit
  *   and the owner's event, all in the caller's transaction (D-01: no message is fabricated here).
- * - `onboardingStateOf` / `onboardingAction` (07.26-22): the owner's route; start from the offer, decline it, skip.
+ * - `onboardingStateOf` / `onboardingAction` (07.26-22): the owner's route; start from the offer, decline it. The skip
+ *   of the first interview (no confirmed `PROFILE.md` yet) is refused and audited (Phase 35 D-16, D-20).
  * - `queueStartOnReady`: the cell reported the agent `ready`; the start job is queued again at once when the running row
  *   has no turn yet (D-44).
  * - `onboardingBlocksFor`: the interview blocks of one owner turn, only in the row's conversation while it runs (D-03,
@@ -168,12 +180,16 @@ async function auditStarted(
   });
 }
 
-/** Why an interview became `skipped` (audit `onboarding.skipped { agentId, reason }`, D-13): a closed set. */
+/**
+ * Why an interview became `skipped` (audit `onboarding.skipped { agentId, reason }`, D-13): a closed set. The owner's
+ * moves are the decline of the one-time offer (Phase 35 D-18) and the skip of a re-run after a confirmed profile
+ * (`skipped`, D-20); the first interview's skip is refused (D-16). `turn_limit` and `idle` are the system's ends.
+ */
 export type OnboardingSkipReason = "skipped" | "declined" | "turn_limit" | "idle";
 
 /**
- * `onboarding.skipped { agentId, reason }` (D-13). The owner's own move (`skipped`, `declined`) is the owner's; the
- * stops (`turn_limit`, `idle`) are the platform's, on the owner's interview.
+ * `onboarding.skipped { agentId, reason }` (D-13). The owner's own move (`skipped` on a re-run, `declined`) is the
+ * owner's; the stops (`turn_limit`, `idle`) are the platform's, on the owner's interview.
  */
 export async function auditSkipped(
   tx: Tx,
@@ -190,6 +206,51 @@ export async function auditSkipped(
     agentId: p.agentId,
     metadata: { agentId: p.agentId, reason: p.reason },
   });
+}
+
+/**
+ * Phase 35 (D-16, D-20): the owner's refused skip of the first interview, `onboarding.skip_refused { agentId, status }`
+ * with result `denied` and the locked row's status (null without a row). Ids and the closed status only.
+ */
+async function auditSkipRefused(
+  tx: Tx,
+  core: Pick<Core, "audit">,
+  p: { agentId: string; ownerUserId: string; status: OnboardingRow["status"] | null },
+): Promise<void> {
+  await core.audit.record(tx, {
+    action: "onboarding.skip_refused",
+    resourceType: "agent",
+    resourceId: p.agentId,
+    actorKind: "user",
+    actorId: p.ownerUserId,
+    userId: p.ownerUserId,
+    agentId: p.agentId,
+    result: "denied",
+    metadata: { agentId: p.agentId, status: p.status },
+  });
+}
+
+/**
+ * Phase 35 (D-20): whether the owner has a confirmed profile with the agent, the live root `PROFILE.md` (any casing) of
+ * their personal memory scope with it, through the caller's own lens (owner-only rows). The web's interview gate reads
+ * the same file, so both agree on which interview is the first one.
+ */
+async function hasConfirmedProfile(tx: Tx, agentId: string, ownerUserId: string): Promise<boolean> {
+  const [file] = await tx
+    .select({ id: memoryFiles.id })
+    .from(memoryFiles)
+    .innerJoin(memoryScopes, eq(memoryScopes.id, memoryFiles.scopeId))
+    .where(
+      and(
+        eq(memoryScopes.kind, "personal"),
+        eq(memoryScopes.agentId, agentId),
+        eq(memoryScopes.ownerUserId, ownerUserId),
+        isNull(memoryFiles.deletedAt),
+        sql`lower(${memoryFiles.path}) = lower(${PROFILE_FILE_NAME})`,
+      ),
+    )
+    .limit(1);
+  return file !== undefined;
 }
 
 /** One interview per (agent, owner) decided at a time: two clicks or a click and a `/perfil` never both apply. */
@@ -222,16 +283,19 @@ export async function onboardingStateOf(
 
 /**
  * The owner's action on the interview of their own personal agent (D-01, D-02, D-13, D-44, D-60), in the caller's
- * transaction (as the owner; the route decided the agent is theirs). Answers the new state.
+ * transaction (as the owner; the route decided the agent is theirs). Answers the new state, or the refusal.
  *
  * - `start`: no row, or a `skipped` / `done` one → `beginOnboarding` (trigger `offer`) in the agent's first chat, the
  *   owner's DM with it; a `running` row is left as it is.
- * - `skip`: a `running` row becomes `skipped` (audit reason `skipped`); otherwise nothing.
+ * - `skip` (Phase 35 D-16, D-20): before any confirmed `PROFILE.md` (the first interview, whatever the row's state, or
+ *   no row) nothing changes, no event is published, one `onboarding.skip_refused` audit is recorded and the refusal
+ *   `ONBOARDING_INTERVIEW_REQUIRED` is returned, never thrown, so the audit commits with the caller's transaction.
+ *   After a confirmed profile (a re-run), a `running` row becomes `skipped` (audit reason `skipped`); otherwise nothing.
  * - `decline`: no row → a `skipped` row in the DM (audit reason `declined`), so the offer is gone for good; a row →
  *   nothing.
  *
- * Every actual change announces `onboarding.updated` to the owner; a call that changes nothing writes nothing. Nothing
- * but the row, its job, its audit and its event is written here (D-12).
+ * Every actual change announces `onboarding.updated` to the owner; a call that changes nothing writes nothing but the
+ * refused skip's audit. Nothing but the row, its job, its audit and its event is written here (D-12).
  */
 export async function onboardingAction(
   tx: Tx,
@@ -242,7 +306,7 @@ export async function onboardingAction(
     action: OnboardingActionRequest["action"];
     locale: string | null;
   },
-): Promise<OnboardingState> {
+): Promise<OnboardingActionResult> {
   await lockInterview(tx, p.agentId, p.ownerUserId);
   const row = await lockRow(tx, p.agentId, p.ownerUserId);
   const dm = async () =>
@@ -266,6 +330,14 @@ export async function onboardingAction(
       }
       break;
     case "skip":
+      if (!(await hasConfirmedProfile(tx, p.agentId, p.ownerUserId))) {
+        await auditSkipRefused(tx, core, {
+          agentId: p.agentId,
+          ownerUserId: p.ownerUserId,
+          status: row?.status ?? null,
+        });
+        return { refused: ONBOARDING_INTERVIEW_REQUIRED };
+      }
       if (row?.status === "running" && (await stopRunning(tx, row.id))) {
         await auditSkipped(tx, core, { agentId: p.agentId, ownerUserId: p.ownerUserId, reason: "skipped" });
         await publishOnboarding(tx, core, p.ownerUserId, p.agentId);
@@ -298,8 +370,13 @@ export async function onboardingAction(
       }
       break;
   }
-  return onboardingStateOf(tx, p);
+  return { state: await onboardingStateOf(tx, p) };
 }
+
+/** What `onboardingAction` answers: the new state, or the owner's refused skip of the first interview (D-16). */
+export type OnboardingActionResult =
+  | { state: OnboardingState }
+  | { refused: typeof ONBOARDING_INTERVIEW_REQUIRED };
 
 /** A `running` row becomes `skipped` (conditional: a row another call already stopped stays as it is). */
 async function stopRunning(tx: Tx, rowId: string): Promise<boolean> {
