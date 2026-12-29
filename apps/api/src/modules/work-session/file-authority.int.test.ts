@@ -188,7 +188,7 @@ it("withdrawal between upload and publication leaves no shared prompt", async ()
   const deny = await admin.request("POST", "/api/v1/permission-rules", {
     subjectKind: "user",
     subjectId: core.host.userId,
-    permission: G.FILES_SHARE,
+    permission: "attachment.upload",
     effect: "deny",
     scopeUnitId: core.unitId,
   });

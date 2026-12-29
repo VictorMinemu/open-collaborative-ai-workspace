@@ -110,6 +110,7 @@ import { decideAssign, registerAssignRoutes } from "./assign";
 import { browserApproverRule, openBrowserPages } from "./browser-grant";
 import { prepareChatLaunch, reviewChatLaunch } from "./chat-launch";
 import { loadControlsContext } from "./context";
+import { continueNow, dispatchWaiting, stopWaiting } from "./continuity";
 import {
   archiveWorkSession,
   assertNotSlashCommand,
@@ -144,7 +145,7 @@ import {
 } from "./policy";
 import { createWorkProject, creationError } from "./projects-create";
 import { lockPromptOperation } from "./prompt-identity";
-import { changePrompt, promptChoices, refreshRequired } from "./queue-order";
+import { changePrompt, promptChoices, queueDenied, queuedPromptById, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
 import { cancelSwitch, requestSwitch, switchChoices } from "./runtime-switch";
 import { assertConvertible } from "./scratch";
@@ -215,6 +216,8 @@ const SESSION_VIEWER_CAN = [
   "work_session.files_view",
   "work_session.files_request",
   "work_session.files_share",
+  // ADR-0176: may attach files to their own prompts; reported only together with `work_session.prompt`.
+  "attachment.upload",
   "work_session.terminal_view",
   "work_session.configure",
   "work_session.interrupt",
@@ -222,6 +225,14 @@ const SESSION_VIEWER_CAN = [
   "work_session.archive",
   // Phase 07.9 (R2): may change who can see the session (the creator, a project lead, an admin).
   "work_session.visibility",
+] as const;
+
+/** Decided again per queued message (`WorkSessionDetail.promptActions`). */
+const QUEUED_PROMPT_CAN = [
+  "work_session.queue",
+  "work_session.reorder_queue",
+  "work_session.cancel",
+  "work_session.steer",
 ] as const;
 
 export function registerWorkSessionRoutes(
@@ -389,13 +400,22 @@ export function registerWorkSessionRoutes(
     tx: Tx,
     id: string,
     permission: (typeof SESSION_VIEWER_CAN)[number] | readonly (typeof SESSION_VIEWER_CAN)[number][],
+    /** The queued message the controls are for: one's own needs no rule of its own (ADR-0176). */
+    promptId?: string,
   ): Promise<SessionRow> {
     const { s, facts } = await visible(req, tx, id);
     const [primary, ...controls] = typeof permission === "string" ? [permission] : permission;
     if (!primary) throw new Error("Missing session permission");
-    await perms.assertCan(req, tx, primary, facts);
-    await svc.folderGeneration(tx, s, authOf(req).userId);
-    for (const action of controls) await perms.assertCan(req, tx, action, facts);
+    const named = (err: unknown) => {
+      throw err instanceof AuthzDeniedError && !err.hidden ? queueDenied(err.denial) : err;
+    };
+    await perms.assertCan(req, tx, primary, facts).catch(named);
+    const { userId } = authOf(req);
+    await svc.folderGeneration(tx, s, userId);
+    const about = promptId
+      ? { ...facts, queuedPrompt: await queuedPromptById(tx, s.id, promptId, userId) }
+      : facts;
+    for (const action of controls) await perms.assertCan(req, tx, action, about).catch(named);
     return s;
   }
 
@@ -931,7 +951,10 @@ export function registerWorkSessionRoutes(
         const found = source.dto;
         const facts = await sessionFacts(tx, actor, found);
         await assertReadable(req, tx, facts);
-        const rights = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const held = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const rights = held.includes("work_session.prompt")
+          ? held
+          : held.filter((right) => right !== "attachment.upload");
         const viewerCan = source.folderReserved
           ? rights.filter(
               (right) =>
@@ -940,6 +963,7 @@ export function registerWorkSessionRoutes(
                 right !== "work_session.files_view" &&
                 right !== "work_session.files_request" &&
                 right !== "work_session.files_share" &&
+                right !== "attachment.upload" &&
                 right !== "work_session.visibility" &&
                 right !== "work_session.archive",
             )
@@ -992,7 +1016,10 @@ export function registerWorkSessionRoutes(
         );
         const workspaceMcpStatus = await workspaceStatusForViewer(tx, { perms, service: svc }, hub, session);
         const offer = row?.checkoutConflict ? await checkoutOffer(tx, startDeps, authOf(req), row) : null;
-        const promptActions = await promptChoices(tx, session, prompts, viewerId, viewerCan);
+        const promptActions = await promptChoices(tx, session, prompts, viewerId, viewerCan, {
+          own: await perms.viewerCan(req, tx, { ...facts, queuedPrompt: "own" }, QUEUED_PROMPT_CAN),
+          other: await perms.viewerCan(req, tx, { ...facts, queuedPrompt: "other" }, QUEUED_PROMPT_CAN),
+        });
         const subscribed = await following(tx, found.id, viewerId);
         const usage = await sessionUsage(tx, found.id);
         const fileAccess =
@@ -1493,7 +1520,7 @@ export function registerWorkSessionRoutes(
     if (change.index !== undefined || change.priority !== undefined || change.runNext !== undefined)
       actions.push("work_session.reorder_queue");
     if (change.status === "cancelled") actions.push("work_session.cancel");
-    const s = await lockedFor(req, tx, sessionId, actions);
+    const s = await lockedFor(req, tx, sessionId, actions, promptId);
     const parsed = UpdatePromptRequest.safeParse(change);
     if (
       !parsed.success &&
@@ -1570,8 +1597,8 @@ export function registerWorkSessionRoutes(
   app.post(
     "/work-sessions/:id/interrupt",
     { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
-    async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
+    async (req) => {
+      const freed = await core.db.withTenant(tenant(req), async (tx) => {
         const s = await lockedFor(req, tx, req.params.id, "work_session.interrupt");
         const parsed = z
           .union([
@@ -1580,6 +1607,9 @@ export function registerWorkSessionRoutes(
           ])
           .safeParse(req.body === undefined ? {} : req.body);
         if (!parsed.success) throw badRequest("Supply both identifiers of the running turn.");
+        // ADR-0178: with nothing running, Stop ends the wait of a paused turn. The queue goes on without it.
+        if (!parsed.data.expectedAttemptId && (await stopWaiting(tx, core, svc, s)))
+          return { organizationId: s.organizationId, id: s.id };
         await svc.interrupt(
           tx,
           s,
@@ -1591,8 +1621,34 @@ export function registerWorkSessionRoutes(
               }
             : undefined,
         );
-        return { ok: true as const };
-      }),
+        return null;
+      });
+      if (freed) await dispatchWaiting(core, svc, freed.organizationId, freed.id);
+      return { ok: true as const };
+    },
+  );
+
+  // ADR-0178: a waiting turn is tried now. The arbiter decides every right again, outside the caller's own transaction.
+  app.post(
+    "/work-sessions/:id/continue",
+    { ...user, schema: { tags, params: SessionParams, response: { 200: Ok } } },
+    async (req) => {
+      const waiting = await core.db.withTenant(tenant(req), async (tx) => {
+        const s = await lockedFor(req, tx, req.params.id, "work_session.prompt");
+        if (!(await continueNow(tx, s))) return null;
+        await core.audit.record(tx, {
+          action: "work_session.continued",
+          resourceType: "work_session",
+          resourceId: s.id,
+          sessionId: s.id,
+          deviceId: s.deviceId,
+          userId: authOf(req).userId,
+        });
+        return s;
+      });
+      if (waiting) await dispatchWaiting(core, svc, waiting.organizationId, waiting.id);
+      return { ok: true as const };
+    },
   );
 
   app.post(

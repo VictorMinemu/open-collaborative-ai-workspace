@@ -262,6 +262,8 @@ const PERSONAL_WHATSAPP_NAME_SOURCE = "20270122090000_personal_whatsapp_name_sou
 const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previous_name";
 /** ADR-0168: whether a device's standing permission came from its owner or from sharing the server. */
 const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
+const SIDEBAR_ORDERS = "20270125090000_sidebar_orders";
+const WORK_ZONE_CONTINUE = "20270127090000_work_zone_continue";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -419,6 +421,8 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_NAME_SOURCE,
   PERSONAL_WHATSAPP_PREVIOUS_NAME,
   SHARED_HOST_GRANTS,
+  SIDEBAR_ORDERS,
+  WORK_ZONE_CONTINUE,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -710,6 +714,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       // ADR-0158: null on every upgraded row.
       "pending_runtime",
       "parent_session_id",
+      // ADR-0178: null on every upgraded row.
+      "relaunch",
     ],
     work_zone_policies: [
       "completed_archive_days",
@@ -731,6 +737,8 @@ async function checkoutFacts(prior: pg.Pool, org: string) {
       "run_next",
       // ADR-0158: null on every upgraded row.
       "source_session_id",
+      // ADR-0178: null on every upgraded row.
+      "pause",
     ],
     work_approvals: [
       "attempt_id",
@@ -2698,6 +2706,8 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_NAME_SOURCE,
         PERSONAL_WHATSAPP_PREVIOUS_NAME,
         SHARED_HOST_GRANTS,
+        SIDEBAR_ORDERS,
+        WORK_ZONE_CONTINUE,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

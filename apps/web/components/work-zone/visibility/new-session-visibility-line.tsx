@@ -19,7 +19,12 @@ export function lineModel(
   const tp = project.teamProject;
   const place: DraftPlace = tp
     ? { kind: "team", unitId: tp.id, name: tp.name, defaultVisibility: tp.defaultVisibility }
-    : { kind: "personal", name: project.name, deviceName: project.deviceName };
+    : {
+        kind: "personal",
+        name: project.name,
+        deviceName: project.deviceName,
+        ...(project.sharedWith !== undefined ? { canShare: true } : {}),
+      };
   const context: PlaceContext = tp
     ? { projectName: tp.name, deviceName: project.deviceName, personal: false }
     : { projectName: project.name, deviceName: project.deviceName, personal: true };

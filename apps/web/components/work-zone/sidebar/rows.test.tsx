@@ -274,6 +274,18 @@ describe("RepoRow", () => {
     expect(html(<RepoRow repo={repoRow()} />)).not.toContain("repo-shared");
   });
 
+  it("has a named menu, on touch too, that the arrow keys skip; none without a way to share (ADR-0127)", () => {
+    const own = repoRow({ share: { kind: "own" } });
+    const out = html(<RepoRow repo={own} onShare={() => undefined} />);
+    const dots = out.match(/<button[^>]*data-testid="repo-actions"[^>]*>/)?.[0] ?? "";
+    expect(dots).toContain('aria-label="Project actions for scratch"');
+    expect(dots).toContain('aria-haspopup="menu"');
+    expect(dots).toContain("data-row-actions");
+    expect(dots).toContain("max-md:size-11");
+    expect(dots).toContain("[@media(hover:none)]:opacity-100");
+    expect(html(<RepoRow repo={own} />)).not.toContain("repo-actions");
+  });
+
   it("carries the fixed hint, and nothing else, when its project is hidden from the viewer", () => {
     expect(HIDDEN_PROJECT_HINT).toBe("Linked to a project you can't open");
     const out = html(<RepoRow repo={repoRow({ hiddenProject: true })} />);
@@ -471,7 +483,10 @@ describe("the projects request's states (07.10-05, UI-SPEC States)", () => {
       ["Customer portal", ["Fix the login redirect", "Tidy the settings page"]],
       ["linked-repo", ["Rotate the keys"]],
     ]);
-    // The open session always shows, even settled.
+    // Settled by a person, it leaves its group even while it is open.
+    const away = { ...idle, settledAt: "2026-10-27T11:59:00Z" };
+    expect(fallbackGroups([away], new Set(), { ...ctx, openSessionId: away.id })).toEqual([]);
+    // Inactive for another reason, the open session always shows.
     const open = fallbackGroups([settled], new Set(), { ...ctx, openSessionId: settled.id });
     expect(open[0]?.sessions.map((s) => s.id)).toEqual([settled.id]);
   });

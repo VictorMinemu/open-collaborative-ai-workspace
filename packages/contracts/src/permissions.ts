@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { ClientKind, Id, OrgRole } from "./common";
 
-/** ADR-0079. Only exact rules can grant these actions on a session. */
+/**
+ * ADR-0079. Only exact rules can grant these actions on a session. ADR-0176 adds one source: a person who
+ * may prompt may also queue and steer, and cancel and reorder their own waiting messages.
+ */
 export const WORK_SESSION_EXPLICIT_GRAINS = [
   "work_session.comment",
   "work_session.steer",

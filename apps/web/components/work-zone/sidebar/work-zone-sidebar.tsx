@@ -9,16 +9,18 @@ import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sid
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useMe } from "@/lib/queries";
+import { useSidebarOrders } from "@/lib/sidebar-state";
 import { cn } from "@/lib/utils";
 import { useWorkProjects, useWorkProjectsLive } from "@/lib/work-project-queries";
 import { isSessionPath, PEOPLE_PATH } from "@/lib/work-zone-routes";
 import { useWorkSessions } from "@/lib/workzone-queries";
 import { useWorkZone } from "../work-zone-context";
-import { buildWorkZoneSidebar, searchSidebar } from "./model";
+import { buildWorkZoneSidebar, type SidebarModel, searchSidebar } from "./model";
 import { NeedsYouSection } from "./needs-you-section";
 import { SidebarSearchResults } from "./search-results";
 import { DepartmentSections, PersonalSection, ProjectsLoading } from "./sections";
 import { SettledSection } from "./settled-section";
+import { SidebarOrderProvider } from "./sortable";
 import { NoSessionsLine, RetryButton } from "./states";
 import { useSeenSessions } from "./use-seen-sessions";
 import { useSidebarCollapse } from "./use-sidebar-collapse";
@@ -59,6 +61,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
   const seen = useSeenSessions();
   const [query, setQuery] = useState("");
   const { ready, collapsed, toggle } = useSidebarCollapse();
+  const { orders, saved, save } = useSidebarOrders();
   // Inline expansions ("{n} more projects", "Show {n} more", "Show all {n}", …) last for this page.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const expand = useCallback((key: string) => {
@@ -78,11 +81,11 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
         : prev,
     );
   }, []);
-  const navRef = useRef<HTMLElement>(null);
+  const [nav, setNav] = useState<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const clearSearch = useCallback(() => changeQuery(""), [changeQuery]);
   // ↑/↓/Home/End between rows, ←/→ on a section toggle, ArrowDown and Escape in the search field (UI-SPEC § Keyboard).
-  const onKeyDown = useSidebarKeys(navRef, searchRef, clearSearch);
+  const onKeyDown = useSidebarKeys(nav, searchRef, clearSearch);
   const now = useNow((t) =>
     list.some(
       (s) =>
@@ -93,7 +96,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
   const openSessionId = isSessionPath(pathname) ? (pathname.split("/")[2] ?? null) : null;
   const openProjectId = PROJECT_PAGE.exec(pathname)?.[1] ?? null;
 
-  const model = useMemo(
+  const current = useMemo(
     () =>
       buildWorkZoneSidebar({
         sessions: list,
@@ -105,9 +108,13 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
         collapsed,
         expanded,
         seen,
+        orders,
       }),
-    [list, projects.data, viewerId, now, openSessionId, openProjectId, collapsed, expanded, seen],
+    [list, projects.data, viewerId, now, openSessionId, openProjectId, collapsed, expanded, seen, orders],
   );
+  // While a row is dragged the rows stay as they were when it was picked up: what arrives meanwhile shows on the drop.
+  const [held, setHeld] = useState<SidebarModel | null>(null);
+  const model = held ?? current;
   const ctx = { now, viewerId, openSessionId, onToggle: toggle, onExpand: expand };
 
   const q = query.trim();
@@ -150,11 +157,11 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
       }
     >
       <nav
-        ref={navRef}
+        ref={setNav}
         aria-label="Work Zone"
         data-testid="session-list"
         onKeyDown={onKeyDown}
-        className="flex min-h-full flex-col gap-3"
+        className="relative flex min-h-full flex-col gap-3"
       >
         <div className="relative px-0.5">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -183,7 +190,13 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
         {result ? (
           <SidebarSearchResults query={q} result={result} {...ctx} />
         ) : (
-          <>
+          <SidebarOrderProvider
+            nav={nav}
+            lists={model.lists}
+            saved={saved}
+            save={save}
+            onDragging={(on) => setHeld(on ? model : null)}
+          >
             <NeedsYouSection model={ready ? model.needsYou : null} {...ctx} />
             {failed ? (
               <p
@@ -202,12 +215,17 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
               // One skeleton for the first load (a header bar and three rows), whichever request is still pending.
               <ProjectsLoading />
             ) : (
-              <DepartmentSections model={model} projects={projects} sessions={list} {...ctx} />
+              <DepartmentSections
+                model={model}
+                projects={projects}
+                sessions={list}
+                personal={model.personal ? <PersonalSection personal={model.personal} ctx={ctx} /> : null}
+                {...ctx}
+              />
             )}
-            {!loading && model.personal ? <PersonalSection personal={model.personal} ctx={ctx} /> : null}
             <SettledSection model={ready ? model.settled : null} {...ctx} />
             {nothing ? <NoSessionsLine /> : null}
-          </>
+          </SidebarOrderProvider>
         )}
 
         <SidebarFooterLinks pathname={pathname} />

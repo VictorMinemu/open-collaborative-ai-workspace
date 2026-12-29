@@ -67,6 +67,10 @@ const admitted = {
 const actions = Object.values(G);
 const agentId = randomUUID();
 const fileId = randomUUID();
+/** What a person who may write in a session holds with no rule naming them (ADR-0176). */
+const carried = (permission: string) =>
+  ([G.VIEW, G.PROMPT, G.QUEUE, G.STEER] as string[]).includes(permission);
+
 let stack: TestStack;
 let su: pg.Client;
 let perms: PermissionService;
@@ -592,7 +596,7 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
     const actor = { kind: "user", userId: peerId } as const;
     for (const permission of actions) {
       expect((await perms.decide(tx, actor, permission, plain)).allowed, permission).toBe(
-        permission === G.VIEW || permission === G.PROMPT,
+        carried(permission),
       );
     }
     const ceiling = await sessionFacts(tx, peerId, ref, undefined, { sessionTemplate: "owner" });
@@ -600,14 +604,21 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
       G.APPROVE,
       "work_session.archive",
       G.FULL_CONTROL,
-      G.QUEUE,
+      G.CANCEL,
       G.DIFF_VIEW,
     ] as const) {
       expect((await perms.decide(tx, actor, permission, ceiling)).allowed, permission).toBe(false);
     }
   });
   const detail = await peer.request("GET", path);
-  expect(detail.body!.viewerCan).toEqual([G.PROMPT, "work_session.configure", "work_session.interrupt"]);
+  expect(detail.body!.viewerCan).toEqual([
+    G.PROMPT,
+    G.QUEUE,
+    G.STEER,
+    "attachment.upload",
+    "work_session.configure",
+    "work_session.interrupt",
+  ]);
   // Configuration still requires the daemon's catalog. Full access also needs local opt-in.
   const configure = () => peer.request("PATCH", `${path}/settings`, { model: "sonnet" });
   expect((await configure()).status).toBe(403);
@@ -649,9 +660,8 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
     async () =>
       (await su.query("select status from app.work_sessions where id=$1", [id])).rows[0].status === "running",
   );
-  // Keep the unassigned viewer and immediate turn above on their original rights.
-  const issued = await grantSessionActions(admin, peerId, [G.QUEUE, G.STEER], project);
-  try {
+  // No rule names this person: queue and steer come with writing (ADR-0176).
+  {
     const queued = await peer.request("POST", `${path}/prompts`, { body: "second" });
     expect(queued.body!.status).toBe("queued");
     const url = `${path}/prompts/${queued.body!.id}`;
@@ -663,10 +673,6 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
     expect((await peer.request("POST", `${path}/interrupt`)).status).toBe(200);
     host.ack((await host.command("interrupt", id)).id);
     expect((await peer.request("POST", `${path}/archive`)).status).toBe(403);
-  } finally {
-    for (const rule of issued.values()) {
-      expect((await admin.request("DELETE", `/api/v1/permission-rules/${rule}`)).status).toBe(200);
-    }
   }
 });
 
@@ -741,8 +747,7 @@ describe("manager-issued grants on a second signed project", () => {
     try {
       expect(await decision(subject, G.PROMPT)).toBe(true);
       for (const action of WORK_SESSION_EXPLICIT_GRAINS)
-        expect(await decision(subject, action), action).toBe(false);
-      const granted = await grantSessionActions(admin, subject, [G.QUEUE], core.unitId);
+        expect(await decision(subject, action), action).toBe(carried(action));
       expect(await decision(subject, G.QUEUE)).toBe(true);
       expect(await decision(subject, G.QUEUE, sponsorAgent)).toBe(false);
       const bot = await grantSessionActions(
@@ -758,8 +763,10 @@ describe("manager-issued grants on a second signed project", () => {
       expect(await decision(subject, G.QUEUE, sponsorAgent)).toBe(false);
       await revoke(deny);
       expect(await decision(subject, G.QUEUE, sponsorAgent)).toBe(true);
-      await revoke(granted.get(G.QUEUE)!);
+      // The person's own right is what the agent borrows: without it, the agent's rule is not enough.
+      const withheld = await rule(subject, G.QUEUE, "deny");
       expect(await decision(subject, G.QUEUE, sponsorAgent)).toBe(false);
+      await revoke(withheld);
       for (const grant of bot.values()) await revoke(grant);
     } finally {
       await revoke(wildcard);
@@ -817,13 +824,10 @@ describe("manager-issued grants on a second signed project", () => {
       const issued = await grantSessionActions(admin, who, actions, core.unitId);
       if (who === uid) for (const [action, ruleId] of issued) grants.set(action, ruleId);
     };
-    for (const action of actions)
-      expect(await has(action), action).toBe(action === G.VIEW || action === G.PROMPT);
+    for (const action of actions) expect(await has(action), action).toBe(carried(action));
     await give([G.FULL_CONTROL]);
     for (const action of actions)
-      expect(await has(action), action).toBe(
-        action === G.VIEW || action === G.PROMPT || action === G.FULL_CONTROL,
-      );
+      expect(await has(action), action).toBe(carried(action) || action === G.FULL_CONTROL);
     await give([G.FULL_CONTROL], core.host.userId);
     await give(actions.filter((action) => action !== G.FULL_CONTROL));
     // No assignment preserves independently resolved access. It never creates rights.
@@ -838,7 +842,7 @@ describe("manager-issued grants on a second signed project", () => {
     // Even full control cannot stand in for another named right. Keep the last file rule ID until the next grant.
     for (const action of WORK_SESSION_EXPLICIT_GRAINS) {
       await revoke(grants.get(action)!);
-      expect(await has(action, "owner"), action).toBe(false);
+      expect(await has(action, "owner"), action).toBe(carried(action));
       await give([action]);
       expect(await has(action, "owner"), action).toBe(true);
     }

@@ -14,6 +14,7 @@ import {
   anchorTarget,
   CompactToolRow,
   CompactToolRowView,
+  EarlierSteps,
   LiveWorkBlock,
   receivedSteers,
   SteerAnnouncer,
@@ -32,7 +33,6 @@ const NOW = Date.parse("2026-12-04T10:05:00.000Z");
 const ago = (s: number) => new Date(NOW - s * 1000).toISOString();
 
 type ToolItem = Extract<Item, { kind: "tool" }>;
-type ThinkingItem = Extract<Item, { kind: "thinking" }>;
 
 const tool = (key: string, name: string, done: ToolItem["done"] = null): ToolItem => ({
   kind: "tool",
@@ -42,13 +42,6 @@ const tool = (key: string, name: string, done: ToolItem["done"] = null): ToolIte
   done,
 });
 const ok = (output?: string): ToolItem["done"] => ({ ok: true, summary: "ok", output });
-const thought = (key: string, text: string): ThinkingItem => ({
-  kind: "thinking",
-  key,
-  promptId: "p1",
-  text,
-});
-
 const group = (members: Item[], over: Partial<WorkGroup> = {}): WorkGroup => {
   const tools = members.filter((m): m is ToolItem => m.kind === "tool");
   return {
@@ -56,11 +49,9 @@ const group = (members: Item[], over: Partial<WorkGroup> = {}): WorkGroup => {
     key: `g-${members[0]?.key}`,
     members,
     tools,
-    thoughts: members.filter((m): m is ThinkingItem => m.kind === "thinking"),
     summary: "Read 1 file, ran 1 command",
     liveTool: null,
     earlierSummary: "",
-    textless: false,
     ...over,
   };
 };
@@ -114,66 +105,111 @@ afterEach(() => {
 });
 
 describe("LiveWorkBlock (D-04)", () => {
-  it("reads 'Working for {timer}', the latest thought and the live tool shimmering while it runs", () => {
+  it("reads 'Working for {timer}', and the live tool shimmering while it runs", () => {
     const html = renderToStaticMarkup(
       <LiveWorkBlock
         live={{
           startedAt: ago(75),
-          thought: thought("e2", "Reading the README first"),
           tool: tool("e3", "Read"),
         }}
       />,
     );
     expect(tagsOf(html, "working")).toHaveLength(1);
     expect(text(from(html, "working"))).toMatch(/^Working for 1m 15s/);
-    expect(text(from(html, "thought-line"))).toContain("Reading the README first");
     expect(tagsOf(html, "tool-card")).toHaveLength(1);
-    expect(text(from(html, "tool-card"))).toContain("e3.md");
+    expect(text(from(html, "tool-card"))).toContain("Reading a file");
     expect(html).toContain("wz-shimmer");
   });
 
   it("stops shimmering once the tool is done, and reads 'Working…' without a start", () => {
     const html = renderToStaticMarkup(
-      <LiveWorkBlock live={{ startedAt: null, thought: null, tool: tool("e3", "Read", ok()) }} />,
+      <LiveWorkBlock live={{ startedAt: null, tool: tool("e3", "Read", ok()) }} />,
     );
     expect(text(from(html, "working"))).toMatch(/^Working…/);
     expect(html).not.toContain("wz-shimmer");
-    expect(tagsOf(html, "thought-line")).toHaveLength(0);
   });
 });
 
 describe("CompactToolRow (D-04)", () => {
-  it("is one compact row (icon, name, summary, status), its details closed", () => {
+  const failed = (exitCode?: number | null): ToolItem["done"] => ({
+    ok: false,
+    summary: "private-reason",
+    exitCode,
+  });
+  const row = (item: ToolItem, open = false) =>
+    renderToStaticMarkup(<CompactToolRowView item={item} open={open} onToggle={() => {}} />);
+
+  it("is one compact row: what it did in words and its status, its details closed", () => {
     const html = renderToStaticMarkup(<CompactToolRow item={tool("e1", "Bash", ok("hello"))} />);
     expect(tagsOf(html, "tool-card")).toHaveLength(1);
-    expect(text(html)).toContain("Bash");
-    expect(text(html)).toContain("e1.md");
+    expect(text(html)).toBe("Ran a command");
+    expect(html).toContain('aria-label="Done"');
     expect(tagsOf(html, "tool-details")).toHaveLength(0);
     expect(html).toContain('aria-expanded="false"');
   });
 
-  it.each(["Bash", "Read", "Tool"])("keeps %s metadata and toggle without replaying raw output", (name) => {
-    const item = { ...tool("e1", name, ok("old-private-output")), summary: "Tool started" };
-    const html = renderToStaticMarkup(<CompactToolRowView item={item} open onToggle={() => {}} />);
+  it.each([
+    ["Bash", "Running a command", "Ran a command", "A command returned an error"],
+    ["Read", "Reading a file", "Read a file", "Could not read a file"],
+    ["Edit", "Editing a file", "Edited a file", "Could not edit a file"],
+    ["Grep", "Searching the code", "Searched the code", "Could not search the code"],
+    ["WebFetch", "Fetching a page", "Fetched a page", "Could not fetch a page"],
+    ["Tool", "Using a tool", "Used a tool", "A tool failed"],
+  ])("%s reads by its status: %s, %s, %s", (name, running, done, broken) => {
+    expect(text(row(tool("e1", name)))).toContain(running);
+    expect(text(row(tool("e1", name, ok())))).toBe(done);
+    expect(text(row(tool("e1", name, failed())))).toMatch(new RegExp(`^${broken}`));
+  });
+
+  it("a failure says what it knows without opening it: the exit code, or that the reason is not kept", () => {
+    const reason = (item: ToolItem) => text(from(row(item), "tool-reason"));
+    expect(reason(tool("e1", "Bash", failed(1)))).toBe(
+      "Exit code 1. Its output is not kept in this timeline.",
+    );
+    expect(reason(tool("e1", "Bash", failed(null)))).toBe("Its output is not kept in this timeline.");
+    expect(reason(tool("e1", "Edit", failed()))).toBe(
+      "Why this file edit failed is not kept in this timeline.",
+    );
+    expect(reason(tool("e1", "Tool", failed()))).toBe(
+      "Which tool it was and why it failed are not kept in this timeline.",
+    );
+    expect(row(tool("e1", "Edit", failed()), true)).not.toContain("private-");
+    expect(tagsOf(row(tool("e1", "Edit", ok())), "tool-reason")).toHaveLength(0);
+  });
+
+  it("a command that returned an error is calm; any other failed tool is marked", () => {
+    expect(row(tool("e1", "Bash", failed(1)))).not.toContain("text-destructive");
+    expect(row(tool("e1", "Edit", failed()))).toContain("text-destructive");
+    for (const name of ["Bash", "Edit"])
+      expect(row(tool("e1", name, failed()))).toContain('aria-label="Failed"');
+  });
+
+  it("a tool cut off by the end of its turn neither spins nor claims an outcome", () => {
+    const html = row({ ...tool("e1", "Bash"), cut: true });
+    expect(html).not.toContain("wz-shimmer");
+    expect(html).not.toContain("animate-spin");
+    expect(text(html)).toBe("A command did not finish");
+  });
+
+  it.each(["Bash", "Read", "Tool"])("%s opens to its times without replaying raw output", (name) => {
+    const item: ToolItem = {
+      ...tool("e1", name, { ...ok("old-private-output")!, at: "2026-12-04T10:00:04.000Z" }),
+      at: "2026-12-04T10:00:01.000Z",
+    };
+    const html = row(item, true);
     expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('aria-label="Done"');
-    expect(text(html)).toContain(name);
-    expect(text(from(html, "tool-details"))).toContain("Tool started");
-    expect(html.includes("old-private-output")).toBe(false);
+    expect(text(from(html, "tool-details"))).toMatch(/^Started .+ · took 3s/);
+    expect(text(from(html, "tool-details"))).toContain("not kept in this timeline");
+    expect(html).not.toContain("old-private-output");
     const onToggle = vi.fn();
     const tree = CompactToolRowView({ item, open: false, onToggle });
-    const button = find(tree, (p) => "aria-expanded" in p);
-    clickOn(button);
+    clickOn(find(tree, (p) => "aria-expanded" in p));
     expect(onToggle).toHaveBeenCalledOnce();
   });
 });
 
 describe("WorkGroupRows (D-04)", () => {
-  const settled = group([
-    tool("e1", "Read", ok()),
-    thought("e2", "Now the command"),
-    tool("e3", "Bash", ok("x")),
-  ]);
+  const settled = group([tool("e1", "Read", ok()), tool("e3", "Bash", ok("x"))]);
 
   it("a settled group is one collapsed summary row; its compact rows stay in the DOM, hidden", () => {
     const html = renderToStaticMarkup(<WorkGroupRows group={settled} />);
@@ -202,16 +238,20 @@ describe("WorkGroupRows (D-04)", () => {
     expect(tagsOf(html, "tool-group")).toHaveLength(1);
     expect(text(html)).toContain("Read 1 file");
     expect(tagsOf(html, "tool-card")).toHaveLength(1);
-    expect(text(from(html, "tool-card"))).toContain("e1.md");
+    expect(text(from(html, "tool-card"))).toContain("Read a file");
   });
 
-  it("review WR-12: a textless group of thoughts reads Thinking, with no expandable row", () => {
-    const g = group([thought("e1", ""), thought("e2", "")], { summary: "Thinking", textless: true });
-    const html = renderToStaticMarkup(<WorkGroupRows group={g} />);
-    expect(html).not.toContain("<button");
-    expect(html).not.toContain("aria-expanded");
-    expect(text(html)).toBe("Thinking");
-    expect(tagsOf(html, "thought-line")).toHaveLength(1);
+  it("the earlier part of a long run is one row that opens in place", () => {
+    const run = {
+      kind: "earlier" as const,
+      key: "x",
+      entries: [],
+      summary: "Earlier: read 9 files · 1 failed",
+    };
+    const html = renderToStaticMarkup(<EarlierSteps run={run}>inside</EarlierSteps>);
+    expect(text(html)).toBe("Earlier: read 9 files · 1 failed");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("inside");
   });
 
   it("a live group with nothing before its live tool renders nothing", () => {

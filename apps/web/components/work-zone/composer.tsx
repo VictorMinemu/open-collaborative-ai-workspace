@@ -67,6 +67,7 @@ import {
   composerShortcut,
   composerSteer,
   isSteerKey,
+  QUEUE_NOT_ALLOWED,
   STEER_TOOLTIP,
   steerShortcutLabel,
 } from "./steer";
@@ -146,6 +147,7 @@ export function Composer({
   interrupted = false,
   canConfigure = false,
   canPrompt = false,
+  attachRefusal = null,
   canSteer = false,
   canReplace = false,
   canQueue = false,
@@ -171,6 +173,8 @@ export function Composer({
   canConfigure?: boolean;
   /** The viewer may prompt the session (`work_session.prompt`): attaching files needs it too. */
   canPrompt?: boolean;
+  /** Why this viewer attaches nothing here (`sessionAttachRefusal`); null when they may. */
+  attachRefusal?: string | null;
   canSteer?: boolean;
   canReplace?: boolean;
   canQueue?: boolean;
@@ -253,7 +257,7 @@ export function Composer({
     current: inputCurrent(),
     leftProject: mentions.leftProject,
     waiting: willQueue,
-    canUpload: filesConfig.data?.enabled === true,
+    canUpload: filesConfig.data?.enabled === true && attachRefusal === null,
     folder,
     folderActive: snapshot?.phase === "executing",
   });
@@ -536,6 +540,7 @@ export function Composer({
     const files = pastedFiles(e.clipboardData);
     if (!canAttach || !mentions.current()) {
       if (files.length || !actions.editable) e.preventDefault();
+      if (files.length && attachRefusal && !checkingRights && !interrupted) toast.error(attachRefusal);
       return;
     }
     if (files.length === 0) return;
@@ -602,17 +607,22 @@ export function Composer({
   const hasText = text.trim().length > 0;
   // Where the prompt runs is in the footer strip (ref-4); the hint line only appears when something is notable.
   const problem = slashWithFiles ? SLASH_REASON : trayProblem;
-  const hint = problem
-    ? problem
-    : interrupted
-      ? heldCommand
-        ? "Commands need the connection."
-        : "Connection lost. What you send goes out when it is back."
-      : session.status === "host_offline"
-        ? `${session.deviceName} is offline — prompts wait in the queue`
-        : willQueue && (!compact || hasText)
-          ? composerQueueHint(steerMode === "ready", queuePosition)
-          : null;
+  const queueRefusal =
+    canPrompt && !canQueue && willQueue && !archived && !checkingRights && !interrupted
+      ? QUEUE_NOT_ALLOWED
+      : null;
+  const hint =
+    (problem ?? queueRefusal)
+      ? (problem ?? queueRefusal)
+      : interrupted
+        ? heldCommand
+          ? "Commands need the connection."
+          : "Connection lost. What you send goes out when it is back."
+        : session.status === "host_offline"
+          ? `${session.deviceName} is offline — prompts wait in the queue`
+          : willQueue && (!compact || hasText)
+            ? composerQueueHint(steerMode === "ready", queuePosition)
+            : null;
   const showPending = session.settings.pending && (phone || compact);
 
   // D-14: a change accepted while a turn runs waits for the next one; every controller sees it until the device reports.
@@ -731,7 +741,7 @@ export function Composer({
       type="submit"
       size={queueLabel && !compact ? "default" : "icon"}
       disabled={!canSubmit || !canEnqueue}
-      title={canEnqueue ? sendBlockedReason : "You do not have permission to queue a prompt."}
+      title={canEnqueue ? sendBlockedReason : (queueRefusal ?? "You can’t send a prompt in this session.")}
       aria-label={queueLabel ? "Add to queue" : "Send"}
       data-testid="send-prompt"
       className="rounded-full max-lg:min-h-11 max-lg:min-w-11"
