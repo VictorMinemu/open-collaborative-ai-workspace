@@ -85,11 +85,12 @@ export function createAppTools(ctx: Apps): AppTools {
   async function read(tx: Tx, actor: AppActor, appId: string, from: number): Promise<Answer> {
     const open = await editableApp(tx, appId);
     const { app, version } = open;
-    const { page, data } = strangers(open, actor.userId);
+    const card = await appCard(tx, actor, appId);
+    const { page, data } = await strangers(tx, appId, actor.userId);
     const reported = Array.isArray(app.problems) ? app.problems.length : 0;
     const to = Math.min(version.source.length, from + APP_TOOL_LIMITS.answerChars);
     const about = {
-      ...(await appCard(tx, actor, appId)),
+      ...card,
       version: version.number,
       versionId: version.id,
       // Their text may repeat what others wrote, so then it is asked for on its own and this app can still be changed.
@@ -195,7 +196,6 @@ export function createAppTools(ctx: Apps): AppTools {
         };
       }
       case "versions": {
-        const open = await editableApp(tx, call.appId);
         const versions = await listVersions(tx, call.appId);
         return {
           text: JSON.stringify(
@@ -204,12 +204,15 @@ export function createAppTools(ctx: Apps): AppTools {
               by: author?.id === actor.userId ? "the person" : author?.name,
             })),
           ),
-          outside: strangers(open, actor.userId).page,
+          outside: (await strangers(tx, call.appId, actor.userId)).page,
         };
       }
       case "problems": {
-        const open = await editableApp(tx, call.appId);
-        return { text: JSON.stringify(open.app.problems), outside: strangers(open, actor.userId).data };
+        const { app } = await editableApp(tx, call.appId);
+        return {
+          text: JSON.stringify(app.problems),
+          outside: (await strangers(tx, call.appId, actor.userId)).data,
+        };
       }
       case "restore": {
         await mayChange(tx, actor, turn, call.appId);
@@ -274,7 +277,7 @@ export function createAppTools(ctx: Apps): AppTools {
         `People: ${JSON.stringify(Object.fromEntries(page.people.map((p) => [p.id, p.name])))}`,
         ...lines,
       ].join("\n"),
-      outside: strangers(open, actor.userId).data,
+      outside: (await strangers(tx, call.appId, actor.userId)).data,
     };
   }
 
@@ -286,7 +289,7 @@ export function createAppTools(ctx: Apps): AppTools {
       const q = { ...rest, where: filters(where) };
       return {
         text: JSON.stringify((await summarize(tx, open, q)).groups),
-        outside: strangers(open, actor.userId).data,
+        outside: (await strangers(tx, call.appId, actor.userId)).data,
       };
     }
     await mayChange(tx, actor, turn, call.appId);

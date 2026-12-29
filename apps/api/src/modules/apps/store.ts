@@ -57,8 +57,13 @@ export async function openApp(tx: Tx, appId: string) {
   if (!found?.role) throw noApp();
   return { ...found, role: found.role, collections: AppCollections.parse(found.version.collections) };
 }
-/** Whether an app's page and its data hold words that are not this person's own. The page writes data, so it counts for both. */
-export function strangers({ app }: Pick<OpenApp, "app">, userId: string) {
+/**
+ * Whether an app's page and its data hold words that are not this person's own. The page writes data, so it counts for
+ * both. Ask after reading them: the mark is stored with the words and never taken back, so a later look cannot miss it.
+ */
+export async function strangers(tx: Tx, appId: string, userId: string) {
+  const [app] = await tx.select().from(apps).where(eq(apps.id, appId));
+  if (!app) throw noApp();
   const page = app.ownerId !== userId || app.outsideSource;
   return { page, data: page || app.outsideData };
 }
