@@ -43,12 +43,14 @@ The verifier found seven cases where an item or a failure was lost in silence. A
 
 # Checks
 
-- API and database, on real PostgreSQL: automation, background, connect, chat permission and every `packages/db` test. 191 files, 1,844 tests.
-- Before the verification fixes, after merging `integration/reunion-2812`: 263 API and database files affected by the merge. Four failed, one of them from a real fault in the migration grant. Fixed and passed on rerun.
-- Plugin, contracts, and the web automations and agent card: 277 files, 4,937 tests. Two failed on limits this change moved. Fixed, and their files passed.
-- Playwright `watches` on desktop and phone, light and dark, with accessibility and touch-target checks.
-- Typecheck of contracts, db, api, openclaw-channel, web and e2e. Biome on the changed files. `pnpm guard`.
-- One independent review and the GSD verifier. The verifier did not run again after the fixes.
+Final batch, on `ec223a8e1`, which has `integration/reunion-2812` up to `1fed91292` (point 18 included):
+
+- API and database, on real PostgreSQL: 436 files, 4,376 tests. 4,371 passed and 5 failed.
+- The five failures are closed lists that ADR-0151 (point 18) moved. The database check on card kinds keeps `whatsapp` for the onboarding branch, and `AgentCardKind` does not have it yet: two tests in `bootstrap-schema.int.test.ts`, one in `notices-schema.int.test.ts`, one in `skills-schema.int.test.ts`. The list in `bootstrap-seams.int.test.ts` lacks `person_trust`. This branch changes neither the lists nor those tests, and they were not run on the integration branch alone.
+- Contracts, plugin, and the web automations, agent and chat: 527 files, 7,852 tests, all passed.
+- Playwright `watches` on desktop and phone, light and dark, with accessibility and touch-target checks: 3 of 3.
+- Typecheck of contracts, db, api, openclaw-channel, web and e2e. `pnpm guard`.
+- One independent review and the GSD verifier. The verifier did not run again after the fixes for its seven gaps. Six new tests cover them, and they failed on the earlier code.
 - Not run: `pnpm verify`, a real OpenClaw cell with real accounts, the evaluation of what a model calls important.
 
 # Known limits
