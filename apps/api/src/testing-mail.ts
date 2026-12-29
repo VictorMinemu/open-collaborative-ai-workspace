@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
+import { testPort } from "@ocw/db/testing";
 import nodemailer from "nodemailer";
 import { GenericContainer, type StartedTestContainer } from "testcontainers";
 
@@ -101,7 +102,7 @@ export async function startGreenMail(o: { users?: string[] } = {}): Promise<Gree
         "-Dgreenmail.users.login=email",
       ].join(" "),
     })
-    .withExposedPorts(SMTP, IMAP, IMAPS)
+    .withExposedPorts(await testPort(SMTP), await testPort(IMAP), await testPort(IMAPS))
     .start();
   const smtpPort = container.getMappedPort(SMTP);
   const imapPort = container.getMappedPort(IMAP);

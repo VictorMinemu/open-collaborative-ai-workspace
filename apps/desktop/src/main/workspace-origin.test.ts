@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { LOGIN, loadWorkspaceAssets, registerWorkspaceScheme, workspacePartition } from "./workspace-origin";
+import {
+  endsWorkspaceDocument,
+  LOGIN,
+  loadWorkspaceAssets,
+  registerWorkspaceScheme,
+  workspacePartition,
+} from "./workspace-origin";
 
 const register = vi.hoisted(() => vi.fn());
 vi.mock("electron", () => ({ protocol: { registerSchemesAsPrivileged: register } }));
@@ -325,4 +331,25 @@ it("matches the exact approved viewer fragment and its network form without acce
     });
     expect(run(hooks.onBeforeSendHeaders, document, { requestHeaders: {} })).toEqual({ requestHeaders: {} });
   }
+});
+
+// Electron emits did-start-navigation before will-navigate. A main-frame navigation off the workspace origin is always
+// refused and never commits; ending the lease for it denied the system-browser handoff (ADR-0116) and left the window
+// without a transport, so no later link opened either.
+it("keeps the workspace document for an external handoff and ends it for any other main-frame navigation", () => {
+  const start = (url: string, isMainFrame = true, isSameDocument = false) =>
+    endsWorkspaceDocument({ url, isMainFrame, isSameDocument }, LOGIN);
+  expect(start("https://idp.example/authorize?state=s")).toBe(false);
+  expect(start("http://localhost:4000/connect")).toBe(false);
+  expect(start(LOGIN, true, true)).toBe(false);
+  expect(start("https://viewer.example/frame", false)).toBe(false);
+  expect(start(LOGIN)).toBe(true);
+  expect(start(`${origin}/other`)).toBe(true);
+  expect(start(`${origin}/other`, true, true)).toBe(true);
+  expect(start("about:blank")).toBe(true);
+  expect(start("file:///etc/hosts")).toBe(true);
+  expect(start("not a url")).toBe(true);
+  expect(
+    endsWorkspaceDocument({ url: LOGIN, isMainFrame: true, isSameDocument: true }, `${origin}/other`),
+  ).toBe(true);
 });

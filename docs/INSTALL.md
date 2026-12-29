@@ -751,8 +751,9 @@ connection. The server accepts only the supported declarative operations and nev
 
 Some services require a registered application before people can sign in. IT can register the company's own
 application in **Settings → MCP servers**. For supported services without a company application, an admin can
-enable the company's free or paid Composio account once, in **Settings → Connections** or on the request card
-in their personal agent chat. Each person then signs in on Composio's page from the original request.
+enable the company's free or paid Composio account once, at the bottom of **Settings → MCP servers** (admins
+only) or on the request card in their personal agent chat. Each person then signs in on Composio's page from the
+original request.
 
 The API tests the key before replacing any working key. It seals the key in the organization's secret store
 and sends it only to Composio. Bots and devices never receive it. Composio keeps the connected accounts and

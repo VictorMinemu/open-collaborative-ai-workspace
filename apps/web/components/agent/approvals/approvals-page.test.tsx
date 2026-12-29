@@ -344,7 +344,7 @@ describe("ApprovalsPage (UI-SPEC § 3.5)", () => {
       const out = render({ data: { items: [row], total: 1, byConversation: {} } });
       expect(out).toContain("Turn on advanced connections");
       expect(out).toContain("2 people waiting");
-      expect(out).toContain(pointer?.route ?? "/settings/connections#advanced");
+      expect(out).toContain(pointer?.route ?? "/settings/mcp-servers#advanced");
       expect(out).not.toMatch(/Hidden|Go to message|>Approve<|>Deny</);
     }
   });

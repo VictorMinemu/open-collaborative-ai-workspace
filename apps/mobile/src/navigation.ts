@@ -31,7 +31,7 @@ export function workspaceUrl(workspace: Workspace, path: string) {
   const { platform, origin, appId, environment } = workspace;
   if (
     startMobile(platform, environment, origin, appId).screen !== "signed-out" ||
-    (path !== "/settings/connections#advanced" &&
+    (path !== "/settings/mcp-servers#advanced" &&
       !/^\/(?:approvals|agent|bots|work-zone|settings|skills|messaging)(?:\/[A-Za-z0-9_-]+)*(?:\?[a-zA-Z]+=[A-Za-z0-9_-]+(?:&[a-zA-Z]+=[A-Za-z0-9_-]+)*)?$/u.test(
         path,
       ))

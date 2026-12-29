@@ -35,6 +35,7 @@ import {
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { meetingsPath, usagePath } from "@/components/agent/model";
+import { ADVANCED_SETTINGS_HREF } from "./advanced-queries";
 import { api, isApiError } from "./api";
 import { backgroundViewer, currentBackgroundViewer, useBackgroundViewer } from "./background-viewer";
 import { safeRecoveryRow } from "./notice-recovery";
@@ -210,7 +211,7 @@ export function noticeHref(
         ? `/settings/mcp-servers?tab=proposals&proposal=${encodeURIComponent(link.proposalId)}`
         : "/settings/connections?proposals=1";
     case "advanced_connections":
-      return "/settings/connections#advanced";
+      return ADVANCED_SETTINGS_HREF;
     case "connector":
       return `/settings/connections?connector=${encodeURIComponent(link.serverId)}`;
     case "skill": {

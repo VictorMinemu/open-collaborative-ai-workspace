@@ -46,8 +46,9 @@ const EN = {
   advanced_open: "Open",
   advanced_open_settings: "Open Settings",
   advanced_web: "Turn this on in Settings on the web.",
-  advanced_settings_disclosure:
-    "Accounts connected through Composio are kept by Composio, not here. They can't be exported: if you stop using Composio, people sign in again. In May 2026 Composio asked every customer to replace their keys after a security incident.",
+  advanced_settings_disclosure: "They can't be exported: if you stop using Composio, people sign in again.",
+  advanced_settings_lead:
+    "Let people connect services that need a registered app, with one Composio account for the whole company.",
   advanced_settings_on: "On",
   advanced_settings_off: "Off",
   advanced_settings_needs_key: "Needs a new key",
@@ -57,7 +58,7 @@ const EN = {
   advanced_settings_replace: "Replace key",
   advanced_settings_turn_off: "Turn off",
   advanced_settings_confirm: "Turn off advanced connections?",
-  advanced_settings_it: "Prefer your company's own app for a service? IT can still register it in",
+  advanced_settings_it: "Prefer your company's own app for a service? Add it in the list above.",
   advanced_settings_cancel: "Cancel",
   advanced_error: "Something went wrong. Try again.",
   // Kind row and pill words (UI-SPEC "State vocabulary").
@@ -398,8 +399,9 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   advanced_open: "Abrir",
   advanced_open_settings: "Abrir Ajustes",
   advanced_web: "Actívalo en Ajustes en la web.",
-  advanced_settings_disclosure:
-    "Las cuentas conectadas con Composio las guarda Composio, no este espacio. No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión. En mayo de 2026 Composio pidió a todos sus clientes cambiar las claves tras un incidente de seguridad.",
+  advanced_settings_disclosure: "No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión.",
+  advanced_settings_lead:
+    "Permite conectar servicios que necesitan una aplicación registrada, con una cuenta de Composio para toda la empresa.",
   advanced_settings_on: "Activadas",
   advanced_settings_off: "Desactivadas",
   advanced_settings_needs_key: "Necesita una clave nueva",
@@ -409,7 +411,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   advanced_settings_replace: "Cambiar la clave",
   advanced_settings_turn_off: "Desactivar",
   advanced_settings_confirm: "¿Desactivar las conexiones avanzadas?",
-  advanced_settings_it: "¿Prefieres la aplicación de tu empresa para un servicio? TI puede registrarla en",
+  advanced_settings_it:
+    "¿Prefieres la aplicación de tu empresa para un servicio? Añádela en la lista de arriba.",
   advanced_settings_cancel: "Cancelar",
   advanced_error: "Algo salió mal. Inténtalo de nuevo.",
   kind_label: "Conexión",

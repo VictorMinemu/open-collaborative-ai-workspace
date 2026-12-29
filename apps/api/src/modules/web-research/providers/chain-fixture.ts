@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createTenantDb, type TenantDb } from "@ocw/db";
 import { startAllOrNone, startTestDatabase, type TestDatabase } from "@ocw/db/testing";
-import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import type { StartedRedisContainer } from "@testcontainers/redis";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach } from "vitest";
 import { RedisBus } from "../../../lib/redis";
+import { startRedisContainer } from "../../../testing-redis";
 import { runWebSearch } from "../search";
 import { type FakeWeb, startFakeWeb, webTestEnv } from "../testing";
 
@@ -13,7 +14,7 @@ export function chainFixture() {
     other = randomUUID();
   let server: TestDatabase, redis: StartedRedisContainer, bus: RedisBus, db: TenantDb, fake: FakeWeb;
   beforeAll(async () => {
-    [server, redis] = await startAllOrNone([startTestDatabase(), new RedisContainer("redis:8").start()]);
+    [server, redis] = await startAllOrNone([startTestDatabase(), startRedisContainer()]);
     const admin = new pg.Client({ connectionString: server.superuserUrl });
     await admin.connect();
     try {

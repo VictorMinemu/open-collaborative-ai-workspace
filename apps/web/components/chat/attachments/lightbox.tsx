@@ -17,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useRuntimeConfig } from "@/lib/config";
 import { cn } from "@/lib/utils";
 import { formatBytes } from "./files";
+import { useChatImageSrc } from "./image-src";
 
 const SWIPE_PX = 50;
 
@@ -31,6 +32,8 @@ export interface LightboxImage {
   id: string;
   name: string;
   src: string;
+  /** A chat attachment's id: the installed desktop loads it through the workspace transfer (`useChatImageSrc`). */
+  attachmentId?: string;
   /** Download as a link (absolute, or same-origin). Takes precedence over `onDownload`. */
   downloadHref?: string;
   /** Download as an action (the root's own fetch), when there is no link. */
@@ -59,6 +62,7 @@ export function toLightboxImage(image: Attachment | LightboxImage, apiUrl: strin
     id: image.id,
     name: image.filename,
     src: `${apiUrl}${image.largeUrl ?? image.previewUrl ?? ""}`,
+    attachmentId: image.id,
     downloadHref: `${apiUrl}${image.downloadUrl}`,
     size: image.size,
     width: image.width,
@@ -140,6 +144,7 @@ export function Lightbox({
   const [loaded, setLoaded] = useState<string | null>(null);
   const swipe = useRef<{ x: number; id: number } | null>(null);
   const image = images[current];
+  const shown = useChatImageSrc(image?.attachmentId, image?.src ?? "");
   if (!image) return null;
   const many = images.length > 1;
   const go = (delta: number) => setCurrent((i) => (i + delta + images.length) % images.length);
@@ -214,11 +219,13 @@ export function Lightbox({
                 if (e.target === e.currentTarget) onClose();
               }}
             >
-              {loaded !== image.id ? <Spinner className="absolute size-6 text-white/70" /> : null}
+              {loaded !== image.id && !shown.failed ? (
+                <Spinner className="absolute size-6 text-white/70" />
+              ) : null}
               {/* biome-ignore lint/performance/noImgElement: an authorized API redirect to a short-lived URL */}
               <img
                 key={image.id}
-                src={image.src}
+                src={shown.src}
                 alt={image.name}
                 draggable={false}
                 data-testid="lightbox-image"

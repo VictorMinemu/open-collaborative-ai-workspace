@@ -26,8 +26,9 @@ You need:
 git clone https://github.com/VictorMinemu/open-collaborative-ai-workspace.git && cd open-collaborative-ai-workspace
 corepack enable
 pnpm install
-pnpm verify          # lint + guard + typecheck + every test (unchanged passes are reused; --no-cache runs all); must pass before a commit
-pnpm verify:changed  # the same checks, only the tests your changes reach; for iterating (optional: a Git ref)
+pnpm verify          # lint + guard + typecheck + every test (passes are reused across worktrees while the code they used is the same, ADR-0142; long runs queue; --no-cache runs all); must pass before a commit
+pnpm verify:changed  # the same checks, only the tests your changes reach and that have not passed yet (optional: a Git ref)
+pnpm test:clean      # removes the containers that killed test runs left behind; verify also does it
 ```
 
 To run the whole product locally, follow [Try it on your laptop](README.md#try-it-on-your-laptop) (`pnpm ocw setup`,
