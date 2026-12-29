@@ -1485,7 +1485,7 @@ describe("the recording transcriber (ADR-0164)", () => {
 
   it("refuses a bad URL and a limit out of range; its host is a platform host", () => {
     expect(() => loadEnv({ ...base, OCW_TRANSCRIBE_URL: "not a url" })).toThrow(/OCW_TRANSCRIBE_URL/);
-    for (const minutes of ["0", "241", "1.5"])
+    for (const minutes of ["0", "91", "1.5"])
       expect(() => loadEnv({ ...base, OCW_TRANSCRIBE_MAX_MINUTES: minutes })).toThrow(EnvError);
     expect(
       platformHostsFromEnv(loadEnv({ ...base, OCW_TRANSCRIBE_URL: "http://stt.internal:8000" })),

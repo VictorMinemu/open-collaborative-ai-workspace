@@ -768,7 +768,7 @@ export const EnvSchema = z
     /** The longest recording it takes, in minutes; the engine reads the same variable. */
     OCW_TRANSCRIBE_MAX_MINUTES: z.preprocess(
       (v) => (v === "" ? undefined : v),
-      z.coerce.number().int().min(1).max(240).default(60),
+      z.coerce.number().int().min(1).max(90).default(60),
     ),
     /** Dictations per member per minute (D-05). Keep the default in production; tests and the e2e raise it. */
     OCW_DICTATION_RATE_LIMIT_PER_MINUTE: z.preprocess(

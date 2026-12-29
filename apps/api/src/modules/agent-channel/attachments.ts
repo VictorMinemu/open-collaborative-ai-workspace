@@ -35,7 +35,7 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
-import { createRecordings, RECORDING_NOTE, type RecordingRead } from "./recordings";
+import { createRecordings, RECORDING_CUT, RECORDING_NOTE, type RecordingRead } from "./recordings";
 import { turnHumanOf } from "./sandbox";
 
 /**
@@ -57,7 +57,8 @@ import { turnHumanOf } from "./sandbox";
  *      `bot.attachment_read` written.
  * Every refusal answers 200 with its code and fixed sentence (D-04); only `no_trigger` is a 403. No answer, audit row
  * or log line carries the file's name (the answer's labelled name aside), content, a storage key, a URL or a path.
- * Nothing is cached (D-06): every read re-decides and re-reads.
+ * Nothing is cached (D-06): every read re-decides and re-reads. The one exception is a recording's transcript, kept two
+ * hours in Redis (ADR-0164, recordings.ts); access to it is decided on every read all the same.
  */
 
 const tags = ["agent-channel"];
@@ -147,7 +148,11 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
   const storage = createObjectStorage(core.env, core.secretStore);
   // ADR-0164: audio and video as text; null = the operator's transcriber is off.
   const recordings = createRecordings(core);
-  if (recordings) scope.addHook("onClose", () => recordings.stop());
+  if (recordings) {
+    // Before the open requests are waited for: one of them may be waiting for a transcript.
+    scope.addHook("preClose", async () => recordings.close());
+    scope.addHook("onClose", () => recordings.closed());
+  }
 
   /** `bot.attachment_read` (PD-09): actor and agent the bot, user the asker, resource the attachment; no content. */
   async function auditRead(
@@ -355,7 +360,10 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
             kind: "text",
             attachmentId,
             name,
-            text: got.kind === "transcript" ? `${RECORDING_NOTE}\n${block}` : block,
+            text:
+              got.kind === "transcript"
+                ? `${RECORDING_NOTE}${truncated ? RECORDING_CUT : ""}\n${block}`
+                : block,
             chars,
             truncated,
             ...(pages !== undefined ? { pages } : {}),

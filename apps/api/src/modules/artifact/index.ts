@@ -95,6 +95,7 @@ export {
   type ObjectStorageEnv,
   ObjectTooLargeError,
   objectStorageConfigured,
+  readExactObject,
   s3Client,
 } from "./storage";
 export { type AttachmentSweeper, createAttachmentSweeper, sweepDueAttachment } from "./sweeper";

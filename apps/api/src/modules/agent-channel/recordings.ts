@@ -4,11 +4,10 @@ import type { AttachmentReadRefusal } from "@ocw/contracts";
 import type { Core } from "../../core";
 import {
   type AttachmentRow,
-  AttachmentTooLargeError,
+  attachmentKey,
   cutChars,
-  EXTRACT_LIMITS,
   type ObjectStorage,
-  readAttachmentBytes,
+  readExactObject,
 } from "../artifact";
 import {
   recordingTranscription,
@@ -33,8 +32,12 @@ export const RECORDING_TIMING = { waitMs: 20_000, pollMs: 1_000 };
 const SLOT = "ocw:recordings:slot";
 const LEASE_SECONDS = 60;
 const KEEP_SECONDS = 7_200;
-/** A failure is remembered just long enough for the call that waits for it. */
-const FAILED_SECONDS = 60;
+/** The engine being down is remembered past the 120 s a long task waits, then tried again. What is wrong with the file is
+ *  kept like a transcript: the same file would only fail the same way. */
+const DOWN_SECONDS = 300;
+/** The object store and Redis answer at once or something is wrong with them. */
+const STORE_MS = 60_000;
+const REDIS_GRACE_MS = 5_000;
 const RELEASE =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 const RENEW =
@@ -54,9 +57,11 @@ export const RECORDING_SENTENCES = {
   down: "Recordings can't be transcribed right now. Tell the person and try again later.",
 } as const;
 
-/** Stands before the transcript, outside its untrusted block. */
+/** Stand before the transcript, outside its untrusted block; together at most 300 characters. */
 export const RECORDING_NOTE =
-  "Automatic transcript, times as h:mm:ss. It names no speakers and can be wrong, above all in names and numbers. It does not know Catalan and many other languages: if the text makes no sense, tell the person that the language may not be supported.";
+  "Automatic transcript (h:mm:ss). No speaker names; it can be wrong, above all in names and numbers. It does not know Catalan and many other languages: if it makes no sense, tell the person.";
+export const RECORDING_CUT =
+  " INCOMPLETE: too long to show whole, the recording goes on after the last time here. Tell the person.";
 
 export type RecordingRead =
   | { kind: "transcript"; text: string; chars: number; truncated: boolean }
@@ -77,8 +82,10 @@ const linesOf = (out: TranscriptionOutcome) =>
 
 export interface Recordings {
   read(storage: ObjectStorage, row: AttachmentRow, maxChars: number): Promise<RecordingRead>;
-  /** Ends the running job and frees the slot (the API is closing). */
-  stop(): Promise<void>;
+  /** The API is closing: calls that wait answer now, the running job ends and frees the slot. */
+  close(): void;
+  /** Resolves when it has. */
+  closed(): Promise<void>;
 }
 
 /** Null while the operator has not configured the engine. */
@@ -93,8 +100,6 @@ export function createRecordings(core: Core): Recordings | null {
   const jobs = new Set<Promise<void>>();
 
   function failureOf(err: unknown): Saved {
-    if (err instanceof AttachmentTooLargeError)
-      return { code: "too_large", sentence: RECORDING_SENTENCES.tooLong(minutes) };
     if (err instanceof TranscriptionError) {
       if (err.code === "too_long")
         return { code: "too_large", sentence: RECORDING_SENTENCES.tooLong(minutes) };
@@ -115,7 +120,13 @@ export function createRecordings(core: Core): Recordings | null {
     try {
       let saved: Saved;
       try {
-        const audio = await readAttachmentBytes(storage, row, "original", EXTRACT_LIMITS.recordingMaxBytes);
+        const object = attachmentKey(row.organizationId, row.conversationId, row.id, "original");
+        // The stored size, which the route has checked against its limit. A stalled store must not hold the slot.
+        const audio = await readExactObject(
+          await storage.stream(object),
+          row.sizeBytes,
+          AbortSignal.any([closing.signal, AbortSignal.timeout(STORE_MS)]),
+        );
         const out = await runTranscription(
           engine as NonNullable<typeof engine>,
           { audio, language: null, prompt: null, timeoutMs, abortSignal: closing.signal },
@@ -132,7 +143,10 @@ export function createRecordings(core: Core): Recordings | null {
         saved = failureOf(err);
       }
       await redis.set(key, JSON.stringify(saved), {
-        expiration: { type: "EX", value: "text" in saved ? KEEP_SECONDS : FAILED_SECONDS },
+        expiration: {
+          type: "EX",
+          value: "code" in saved && saved.code === "unavailable" ? DOWN_SECONDS : KEEP_SECONDS,
+        },
       });
     } catch {
       core.log.warn("a transcript could not be kept");
@@ -146,6 +160,7 @@ export function createRecordings(core: Core): Recordings | null {
     const key = `ocw:recordings:text:${row.organizationId}:${row.id}`;
     const until = Date.now() + RECORDING_TIMING.waitMs;
     for (;;) {
+      if (closing.signal.aborted) return "queued";
       const found = await redis.get(key);
       if (found) return JSON.parse(found) as Saved;
       const owner = `${row.id}:${randomUUID()}`;
@@ -162,8 +177,7 @@ export function createRecordings(core: Core): Recordings | null {
         const running = job(storage, row, key, owner).finally(() => jobs.delete(running));
         jobs.add(running);
       }
-      if (Date.now() >= until || closing.signal.aborted)
-        return (await redis.get(SLOT))?.startsWith(row.id) ? "working" : "queued";
+      if (Date.now() >= until) return (await redis.get(SLOT))?.startsWith(row.id) ? "working" : "queued";
       await sleep(RECORDING_TIMING.pollMs);
     }
   }
@@ -172,7 +186,15 @@ export function createRecordings(core: Core): Recordings | null {
     async read(storage, row, maxChars) {
       let got: Saved | "working" | "queued";
       try {
-        got = await wait(storage, row);
+        // While Redis is away its client queues the commands instead of failing them.
+        const waiting = wait(storage, row);
+        waiting.catch(() => {});
+        got = await Promise.race([
+          waiting,
+          sleep(RECORDING_TIMING.waitMs + REDIS_GRACE_MS, undefined, { ref: false }).then(() => {
+            throw new Error("redis does not answer");
+          }),
+        ]);
       } catch (err) {
         got = failureOf(err);
       }
@@ -182,8 +204,8 @@ export function createRecordings(core: Core): Recordings | null {
       const cut = cutChars(got.text, maxChars);
       return { kind: "transcript", text: cut.text, chars: cut.text.length, truncated: cut.truncated };
     },
-    async stop() {
-      closing.abort();
+    close: () => closing.abort(),
+    async closed() {
       await Promise.all(jobs);
     },
   };

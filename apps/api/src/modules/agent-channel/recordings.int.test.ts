@@ -1,11 +1,19 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { ATTACHMENT_READ_SENTENCES } from "@ocw/contracts";
+import { Readable } from "node:stream";
+import { ATTACHMENT_READ_LIMITS, ATTACHMENT_READ_SENTENCES } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Json, ok, type Res, type SandboxStack, startSandboxStack } from "../../testing-sandbox";
 import { startTestStorage, type TestStorage, uploadAttachment } from "../../testing-storage";
-import { untrustedFileBlock } from "../artifact";
-import { RECORDING_NOTE, RECORDING_SENTENCES, RECORDING_TIMING } from "./recordings";
+import { type AttachmentRow, type ObjectStorage, untrustedFileBlock } from "../artifact";
+import {
+  createRecordings,
+  RECORDING_CUT,
+  RECORDING_NOTE,
+  RECORDING_SENTENCES,
+  RECORDING_TIMING,
+} from "./recordings";
 
 /**
  * ADR-0164: a bot reads an audio or video file of its conversation as text. The same route, decision, budget, taint and
@@ -27,16 +35,19 @@ interface Engine {
   gate: Promise<void> | null;
 }
 
-const spoken = (text = SPEECH) => ({
+const spoken = (text = SPEECH, plain = false) => ({
   status: 200,
   body: {
     task: "transcribe",
     text,
     duration: 3725,
-    segments: [
-      [0.4, 6.1, "Buenas tardes."],
-      [3671.2, 3700, "Empezamos con las ventas de noviembre."],
-    ].map(([start, end, line], id) => ({
+    segments: (plain
+      ? []
+      : [
+          [0.4, 6.1, "Buenas tardes."],
+          [3671.2, 3700, "Empezamos con las ventas de noviembre."],
+        ]
+    ).map(([start, end, line], id) => ({
       id,
       seek: 0,
       start,
@@ -131,7 +142,7 @@ beforeEach(() => {
 afterEach(async () => {
   // Every job ended: the slot is free again for the next case.
   await expect
-    .poll(() => s.stack.built.core.bus.pub.get("ocw:recordings:slot"), { timeout: 10_000 })
+    .poll(() => s.stack.built.core.bus.pub.get("ocw:recordings:slot").catch(() => null), { timeout: 10_000 })
     .toBeNull();
 });
 
@@ -254,13 +265,100 @@ describe("a recording attached in the conversation", () => {
     });
   });
 
-  it("another conversation's bot never reaches it, whatever is cached", async () => {
-    const { file } = await sent("private");
+  it("another conversation's bot never reaches it, even once it is transcribed", async () => {
+    const { file, ev } = await sent("private");
+    expect((await ok(read(ev, file))).kind).toBe("text");
+    // That bot has a recording of its own, so its turn carries the tool and only the row rule stands in the way.
     const other = await s.newBot("Outsider");
-    const ev = await s.turnOf(s.sam, other.dm, other.id, { body: "hola" });
-    expect(
-      await ok(s.cell("/attachments/read", { eventId: ev.eventId, agentId: other.id, attachmentId: file })),
-    ).toMatchObject({ kind: "refused" });
-    expect(engine.seen).toHaveLength(0);
+    const own = await sent("own", other);
+    expect(await ok(read(own.ev, file, other))).toEqual({
+      kind: "refused",
+      attachmentId: file,
+      code: "not_found",
+      sentence: ATTACHMENT_READ_SENTENCES.not_found,
+    });
+    expect(engine.seen).toHaveLength(1);
+  });
+
+  it("a transcript too long to show whole says so, inside the answer's bounds", async () => {
+    engine.answer = () => spoken("palabra ".repeat(20_000), true);
+    const { file, ev } = await sent("long");
+    const res = await ok(read(ev, file));
+    expect(res).toMatchObject({ kind: "text", truncated: true, chars: ATTACHMENT_READ_LIMITS.charsPerFile });
+    expect(String(res.text).startsWith(RECORDING_NOTE + RECORDING_CUT)).toBe(true);
+  });
+
+  it("the bounds hold with the longest file name", () => {
+    const text = untrustedFileBlock("n".repeat(120), "x".repeat(ATTACHMENT_READ_LIMITS.charsPerFile));
+    expect(`${RECORDING_NOTE}${RECORDING_CUT}\n${text}`.length).toBeLessThanOrEqual(
+      ATTACHMENT_READ_LIMITS.charsPerFile + 512,
+    );
+    for (const sentence of Object.values(RECORDING_SENTENCES))
+      expect((typeof sentence === "string" ? sentence : sentence(90)).length).toBeLessThanOrEqual(300);
+  });
+
+  it("what is wrong with the file outlives a long task's wait; the engine being down is tried again", async () => {
+    const redis = s.stack.built.core.bus.pub;
+    const ttl = async (file: string) => redis.ttl(`ocw:recordings:text:${s.orgA}:${file}`);
+    for (const [status, low, high] of [
+      [422, 7_000, 7_200],
+      [500, 200, 300],
+    ] as const) {
+      engine.answer = () => refusal(status);
+      const { file, ev } = await sent(`ttl-${status}`);
+      await ok(read(ev, file));
+      expect(await ttl(file)).toBeGreaterThan(low);
+      expect(await ttl(file)).toBeLessThanOrEqual(high);
+    }
+  });
+
+  it("an engine still busy for a replica that died is not a failure", async () => {
+    engine.answer = () => refusal(503);
+    const { file, ev } = await sent("busy-engine");
+    expect(await ok(read(ev, file))).toMatchObject({ code: "busy" });
+    engine.answer = spoken;
+    await expect
+      .poll(async () => (await ok(read(ev, file))).kind, { timeout: 15_000, interval: 100 })
+      .toBe("text");
+  });
+
+  it("a replica that died holds the slot only until its lease ends", async () => {
+    await s.stack.built.core.bus.pub.set("ocw:recordings:slot", "gone:1", {
+      expiration: { type: "PX", value: 2_000 },
+    });
+    const { file, ev } = await sent("after-a-crash");
+    expect(await ok(read(ev, file))).toMatchObject({ sentence: RECORDING_SENTENCES.queued });
+    expect((await ok(read(ev, file))).kind).toBe("text");
+  });
+
+  it("a store that stalls ends with the API, and the slot is free at once", async () => {
+    const recordings = createRecordings(s.stack.built.core);
+    const stalled = { stream: async () => new Readable({ read() {} }) } as unknown as ObjectStorage;
+    const row = {
+      id: randomUUID(),
+      organizationId: s.orgA,
+      conversationId: bot.dm,
+      sizeBytes: 10,
+    } as AttachmentRow;
+    expect(await recordings?.read(stalled, row, 10)).toMatchObject({ code: "busy", pending: true });
+    recordings?.close();
+    await recordings?.closed();
+    expect(await s.stack.built.core.bus.pub.get("ocw:recordings:slot")).toBeNull();
+  });
+
+  // Last: it closes the API.
+  it("closing the API answers a call that waits instead of waiting for it", async () => {
+    RECORDING_TIMING.waitMs = 60_000;
+    engine.gate = new Promise<void>(() => {});
+    const { file, ev } = await sent("closing");
+    const waiting = read(ev, file) as Promise<Res>;
+    await expect.poll(() => engine.seen.length).toBe(1);
+    const started = Date.now();
+    const closing = s.stack.built.app.close();
+    expect(await ok(waiting)).toMatchObject({ code: "busy" });
+    expect(Date.now() - started).toBeLessThan(8_000);
+    // The test client's idle keep-alive sockets, not a request (as in the harness's own stop).
+    s.stack.built.app.server.closeAllConnections();
+    await closing;
   });
 });
