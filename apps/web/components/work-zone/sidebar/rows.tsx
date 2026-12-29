@@ -445,7 +445,8 @@ export function RepoRow({
       <RowOrderMenu
         items={arrange}
         name={repo.name}
-        className="pointer-fine:hidden pointer-fine:data-popup-open:inline-flex pointer-fine:group-hover/repo:inline-flex pointer-fine:group-has-[:focus-visible]/repo:inline-flex"
+        // No width at rest, never `display: none`: Tab from the row before it must find it (the focus hides it on the way).
+        className="pointer-fine:-ml-2 pointer-fine:w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover/repo:ml-0 pointer-fine:group-hover/repo:w-6 pointer-fine:group-hover/repo:opacity-100 pointer-fine:group-has-[:focus-visible]/repo:ml-0 pointer-fine:group-has-[:focus-visible]/repo:w-6 pointer-fine:group-has-[:focus-visible]/repo:opacity-100 pointer-fine:data-popup-open:ml-0 pointer-fine:data-popup-open:w-6 pointer-fine:data-popup-open:opacity-100"
       />
       {plus ? (
         <Tooltip content={label}>

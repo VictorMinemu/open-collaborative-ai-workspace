@@ -315,6 +315,11 @@ test("a person arranges their Work Zone and finds it the same everywhere", async
     const sections = ["personal", departments.Engineering, departments.Operations];
     await expectOrder(nav, "wz:sections", sections);
     await shot(page, `sidebar-order-arranged-${mobile ? "390" : "1440"}`);
+    if (mobile) {
+      await page.emulateMedia({ colorScheme: "dark" });
+      await shot(page, "sidebar-order-dark-390");
+      await page.emulateMedia({ colorScheme: null });
+    }
 
     // ---- a placed session does not jump when it becomes the most recent; a new one shows above
     await asSuperuser("update app.work_sessions set updated_at = now() where id = $1", [
@@ -373,6 +378,8 @@ test("a person arranges their Work Zone and finds it the same everywhere", async
       // A hold that goes nowhere is the row's menu.
       await h.down(row);
       await h.up();
+      await page.waitForTimeout(500);
+      await expect(page).toHaveURL(/\/work-zone$/);
     } else {
       await row.hover();
       await row.getByTestId("row-order-menu").click();
@@ -385,7 +392,9 @@ test("a person arranges their Work Zone and finds it the same everywhere", async
 
     // ---- a swipe over the rows scrolls and picks nothing up
     if (touch) {
-      const start = await still(rowOf(nav, "wz:sections", departments.Operations));
+      const held = rowOf(nav, "wz:personal", repos["landing-page"]);
+      await held.scrollIntoViewIfNeeded();
+      const start = await still(held);
       const x = start.x + 90;
       await touch.send("Input.dispatchTouchEvent", {
         type: "touchStart",
@@ -400,7 +409,7 @@ test("a person arranges their Work Zone and finds it the same everywhere", async
       }
       await expect(page.getByTestId("sidebar-drag-ghost")).toHaveCount(0);
       await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      expect((await still(rowOf(nav, "wz:sections", departments.Operations))).y).toBeLessThan(start.y - 40);
+      expect((await still(held)).y).toBeLessThan(start.y - 40);
     }
 
     // ---- a click or a tap still opens and folds
@@ -454,6 +463,24 @@ test("Escape cancels, a list that changes mid-drag stays still, and the edges sc
     await h.up();
     await expectOrder(nav, E, auto);
     await expect(nav.getByTestId("sidebar-order-status")).toContainText("Move cancelled");
+    // Let go over its own row: neither the cancelled drag nor one that goes nowhere opens it.
+    for (const key of ["Escape", null]) {
+      await h.down(rowOf(nav, E, projects.Billing));
+      const own = await boxOf(rowOf(nav, E, projects.Billing));
+      await h.to(own.x + 80, own.y + 18);
+      await expect(page.getByTestId("sidebar-drag-ghost")).toBeVisible();
+      if (key) await page.keyboard.press(key);
+      await h.up();
+      await page.waitForTimeout(500);
+      await expect(page).toHaveURL(/\/work-zone$/);
+    }
+
+    // ---- Tab reaches a row's ⋯ although it shows only on hover or focus
+    await rowOf(nav, "wz:personal", repos["invoice-bot"]).getByTestId("repo-toggle").focus();
+    await page.keyboard.press("Tab");
+    const dots = rowOf(nav, "wz:personal", repos["invoice-bot"]).getByTestId("row-order-menu").first();
+    await expect(dots).toBeFocused();
+    await expect(dots).toHaveCSS("opacity", "1");
 
     // ---- the list is read again, with another order, while a row is in the hand
     await h.down(rowOf(nav, R, sessions["Upgrade the parser"]));
@@ -487,8 +514,9 @@ test("Escape cancels, a list that changes mid-drag stays still, and the edges sc
     await h.to(area.x + 90, area.y + area.height - 6);
     await expect.poll(() => scroller.evaluate((el) => el.scrollTop), { timeout: 10_000 }).toBeGreaterThan(60);
     await h.up();
-    const after = await drawn(nav, "wz:sections");
-    expect(after.indexOf(departments.Engineering)).toBeGreaterThan(0);
+    await expect
+      .poll(async () => (await drawn(nav, "wz:sections")).indexOf(departments.Engineering))
+      .toBeGreaterThan(0);
 
     // ---- a right-click and Shift+F10 still open the session's menu, now with the order in it
     await page.setViewportSize({ width: 1440, height: 900 });

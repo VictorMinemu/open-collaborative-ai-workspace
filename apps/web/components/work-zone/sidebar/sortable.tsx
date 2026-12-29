@@ -109,6 +109,33 @@ function openRowMenu(row: Element | null | undefined): void {
     ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 }
 
+/**
+ * The click that ends a drag opens nothing. dnd-kit stops watching at the release, before a finger's click arrives, and
+ * at Escape, while the button is still down. This one waits for the release and the click after it. A click from the
+ * keyboard (`detail` 0) is never that one.
+ */
+function swallowClick(): void {
+  const watch = new AbortController();
+  const { signal } = watch;
+  const stop = () => watch.abort();
+  const released = () => {
+    // A new press is a new gesture.
+    window.addEventListener("pointerdown", stop, { capture: true, signal });
+    setTimeout(stop, 400);
+  };
+  window.addEventListener(
+    "click",
+    (e) => {
+      if (e.detail === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    { capture: true, signal },
+  );
+  for (const type of ["pointerup", "pointercancel"])
+    window.addEventListener(type, released, { capture: true, once: true, signal });
+}
+
 const position = (shown: readonly string[], id: string) =>
   `position ${shown.indexOf(id) + 1} of ${shown.length}`;
 
@@ -307,6 +334,7 @@ export function SidebarOrderProvider({
             next: null,
           };
           track();
+          swallowClick();
           setGhost({ name: data.name, section: data.list === "wz:sections" });
           onDragging(true);
           say(`Moving ${data.name}. Press Escape to cancel.`);

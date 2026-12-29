@@ -195,7 +195,8 @@ function SectionFrame({
               <RowOrderMenu
                 items={arrange}
                 name={title}
-                className="pointer-fine:hidden pointer-fine:data-popup-open:inline-flex pointer-fine:group-hover/section:inline-flex pointer-fine:group-has-[:focus-visible]/section:inline-flex"
+                // No width at rest, never `display: none`: Tab from the row before it must find it (the focus hides it on the way).
+                className="pointer-fine:-ml-1 pointer-fine:w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover/section:ml-0 pointer-fine:group-hover/section:w-6 pointer-fine:group-hover/section:opacity-100 pointer-fine:group-has-[:focus-visible]/section:ml-0 pointer-fine:group-has-[:focus-visible]/section:w-6 pointer-fine:group-has-[:focus-visible]/section:opacity-100 pointer-fine:data-popup-open:ml-0 pointer-fine:data-popup-open:w-6 pointer-fine:data-popup-open:opacity-100"
               />
               {action}
             </>
