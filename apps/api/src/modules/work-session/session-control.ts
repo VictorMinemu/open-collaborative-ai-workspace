@@ -47,7 +47,7 @@ import type { DeviceHub } from "../device";
 import { AuthzDeniedError, agentResource, type PermissionService } from "../organization";
 import { sessionAdmission } from "./admission";
 import { readBotWorkSession } from "./bot-read";
-import { browserApproverRule } from "./browser-grant";
+import { browserApproverRule, browserRequestOf, isBrowserRequest } from "./browser-grant";
 import { followWorkSession } from "./chat-follow";
 import { loadControlsContext } from "./context";
 import {
@@ -354,9 +354,23 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       return { ok: false, code: "host_admission_required" };
     return { ok: true, approval };
   }
-  /** What the session asks for, whole, as the person reads it. */
-  const requestText = (r: { tool: string; summary: string }) =>
-    scrubHostPaths(redactSecrets(r.summary.trim() || r.tool));
+  type Request = (typeof workApprovals.$inferSelect)["request"];
+  const rawRequest = (r: Request) => r.summary.trim() || r.tool;
+  /** What the session asks for, as the person reads it. */
+  const requestText = (r: Request) => scrubHostPaths(redactSecrets(rawRequest(r)));
+  /**
+   * Whether the text says all of it. A runtime shortens long commands and arguments with an ellipsis, names a few files
+   * of many and cuts a plan at 4,000 characters. A site or a file outside the text is only on the card.
+   */
+  const saysAll = (r: Request) => {
+    const text = rawRequest(r);
+    return (
+      !isBrowserRequest(r) &&
+      !/…|\(\+\d+ more\)/u.test(text) &&
+      text.length < 4000 &&
+      r.paths.every((p) => text.includes(p))
+    );
+  };
 
   function item(w: WorkSession, userId: string): ManagedWorkSession {
     return {
@@ -568,7 +582,8 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         if (!found.ok) return refused(found.code);
         // What a card or the chat cannot show whole is answered where it is.
         const current = requestText(found.approval.request);
-        if (hasInvisible(current) || current.length > WORK_ZONE_PROPOSAL_LIMITS.promptChars)
+        const masked = c.decision === "once" && current !== rawRequest(found.approval.request);
+        if (masked || hasInvisible(current) || current.length > WORK_ZONE_PROPOSAL_LIMITS.promptChars)
           return refused("protected_text");
         return { ok: true, bound: { current } };
       }
@@ -746,6 +761,14 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     return { p, stored: parsed.data, sessionId: parsed.data.change.workSessionId };
   }
 
+  const requestOf = async (tx: Tx, c: { approvalId: string; workSessionId: string }) => {
+    const [row] = await tx
+      .select({ request: workApprovals.request })
+      .from(workApprovals)
+      .where(and(eq(workApprovals.id, c.approvalId), eq(workApprovals.workSessionId, c.workSessionId)));
+    return row?.request;
+  };
+
   /** What the owner is shown: the change's exact text and, live, the session it is for. */
   async function describe(tx: Tx, row: ApprovalRow) {
     const data = await load(tx, row);
@@ -762,8 +785,14 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     const text = textOf(data.stored);
     const fields: ApprovalField[] = [{ label: "Project", value: where.slice(0, 500) }];
     if (c.action === "prompt") fields.push({ label: "When", value: DELIVERY[c.delivery] });
-    if (c.action === "answer_approval")
+    if (c.action === "answer_approval") {
+      const request = await requestOf(tx, c);
       fields.push({ label: "Answer", value: c.decision === "once" ? "Allow this one time" : "Deny" });
+      if (request) fields.push({ label: "Tool", value: clean(request.tool, 100) });
+      if (request?.paths.length) fields.push({ label: "Files", value: clean(request.paths.join(", "), 500) });
+      const site = browserRequestOf((request as { browser?: unknown } | undefined)?.browser);
+      if (site) fields.push({ label: "Site", value: clean(site.origin, 200) });
+    }
     const effect = EFFECT[c.action];
     const verb =
       c.action === "answer_approval" && c.decision === "deny" ? "Deny a request of" : VERB[c.action];
@@ -809,9 +838,9 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     async consentText(tx, row) {
       const stored = (await load(tx, row))?.stored;
       if (stored?.change.action !== "answer_approval" || stored.change.decision !== "once") return null;
-      const asked = stored.bound.current ?? "";
-      // The runtime shortens a long command, and nobody read what it left out.
-      return { text: /…$/mu.test(asked) ? "" : asked, verbatim: true };
+      const request = await requestOf(tx, stored.change);
+      // Nobody read what the text leaves out.
+      return { text: request && saysAll(request) ? (stored.bound.current ?? "") : "", verbatim: true };
     },
     async sameAction(tx, row) {
       return (await load(tx, row))?.stored ?? [row.id];

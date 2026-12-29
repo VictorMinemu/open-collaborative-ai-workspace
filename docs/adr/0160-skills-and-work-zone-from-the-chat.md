@@ -39,7 +39,7 @@ ADR-0150 already settles when a person's words are permission. This decision use
 
 **What comes back.** The assistant gets a turn when the last thing it sent ends or fails, and when a permission request, a failed session or an offline computer stops it. Whatever the person does themselves in Work Zone wakes nobody. That turn may read that one session and nothing else of the Work Zone. It tells the result in the chat.
 
-**Answering a permission request.** `answer_approval` allows one request once, or denies it. It never allows for the rest of the session. The person's yes counts only when the assistant showed that exact request, character by character in a code block, just before the message this turn received. Anything else shows a card with the request. A no needs no such proof. The right to approve that tool, the browser rule (only the person it runs for) and the consent of the device's owner (ADR-0085, 0154) are checked when it is asked and again when it is applied.
+**Answering a permission request.** `answer_approval` allows one request once, or denies it. It never allows for the rest of the session. The person's yes counts only when the assistant showed that exact request, character by character in a code block, just before the message this turn received, and the text says all of it: nothing shortened, no file it does not name, no browser site. Anything else shows a card with the request, its tool, files and site. A request with a secret or a host path in it is allowed only in the session. A no needs no such proof. The right to approve that tool, the browser rule (only the person it runs for) and the consent of the device's owner (ADR-0085, 0154) are checked when it is asked and again when it is applied.
 
 **The chat stays free.** The turn ends when the session starts. The live card shows the state, and a question about it reads the session.
 
@@ -49,7 +49,7 @@ An undo in a chat that read outside content earlier relies on the agent having u
 
 A person whose team skill improves later does not get the improvement in their own copy. Undo on the receipt, or deleting the copy, returns to the shared one.
 
-A request the assistant paraphrases, or that the runtime itself shortened (a command over 300 characters), costs one card. A request with a secret or a host path in it is shown redacted, and one too long for the card is answered in the session.
+A request the assistant paraphrases, or that the runtime itself shortened (a command over 300 characters), costs one card. The API recognises a shortened text by the marks today's runtimes leave. A flag on the device's event would be firmer and can come with the next change of that protocol.
 
 Runtimes here have no tool to ask a question. A question is the text a turn ends with, and the assistant reports it like a result.
 

@@ -170,9 +170,9 @@ async function wakes(id: string) {
 }
 
 /** The session asks for permission in the middle of its turn. */
-async function asks(id: string, summary: string, tool = "Bash") {
+async function asks(id: string, summary: string, paths: string[] = []) {
   const approvalId = randomUUID();
-  device.emitApproval(id, { approvalId, tool, paths: [], summary });
+  device.emitApproval(id, { approvalId, tool: paths.length ? "Edit" : "Bash", paths, summary });
   await eventually(async () => (await statusOf(id)) === "waiting_approval");
   return approvalId;
 }
@@ -457,16 +457,46 @@ describe("what the session asks is answered in the chat", () => {
     expect(await decisionOf(approvalId)).toMatchObject({ status: "approved", decision: "once" });
   });
 
-  it("one the runtime shortened is never allowed by a message, however it was shown", async () => {
+  it.each([
+    ["shortened by the runtime", `$ npm run build ${"x".repeat(80)}…`, []],
+    ["shortened in the middle", "ask… $ npm run build", []],
+    ["with files it does not name", "Edit src/a.ts (+1 more)", ["src/a.ts", "src/b.ts"]],
+    ["with a file outside the text", "Edit src/a.ts", ["src/a.ts", "src/secrets.ts"]],
+  ] as const)(
+    "a request %s is never allowed by a message, however it was shown",
+    async (_, summary, paths) => {
+      const { id } = await launched();
+      const approvalId = await asks(id, summary, [...paths]);
+      const [wake] = await wakes(id);
+      await replies(wake?.eventId, `La sesión pide:\n\`\`\`\n${summary}\n\`\`\`\n¿Lo permito?`);
+      const answer = { action: "answer_approval", workSessionId: id, approvalId, decision: "once" };
+      const out = await cell(await says("sí, adelante"), "/work-zone/control", answer);
+      expect(out).toMatchObject({ status: "proposed", consent: "card;outside_content" });
+      expect((await decisionOf(approvalId)).status).toBe("pending");
+      // The card says what the text leaves out.
+      const detail = await ok(sam.request("GET", `/api/v1/approvals/${out.approvalId}`));
+      for (const path of paths) expect(JSON.stringify(detail.view.fields)).toContain(path);
+    },
+  );
+
+  it("one with a masked secret is allowed in the session only, and may be denied here", async () => {
     const { id } = await launched();
-    const summary = `$ npm run build ${"x".repeat(80)}…`;
-    const approvalId = await asks(id, summary);
-    const [wake] = await wakes(id);
-    await replies(wake?.eventId, `La sesión pide:\n\`\`\`\n${summary}\n\`\`\`\n¿Lo permito?`);
-    const answer = { action: "answer_approval", workSessionId: id, approvalId, decision: "once" };
-    const out = await cell(await says("sí, adelante"), "/work-zone/control", answer);
-    expect(out).toMatchObject({ status: "proposed", consent: "card;outside_content" });
-    expect((await decisionOf(approvalId)).status).toBe("pending");
+    const approvalId = randomUUID();
+    device.emitApproval(id, { approvalId, tool: "Bash", paths: [], summary: "$ deploy" });
+    await eventually(async () => (await statusOf(id)) === "waiting_approval");
+    // A device that did not mask it.
+    await su.query(
+      "update app.work_approvals set request = jsonb_set(request, '{summary}', $2) where id = $1",
+      [approvalId, JSON.stringify(`$ deploy --token ghp_${"a1B2".repeat(9)}`)],
+    );
+    const answer = { action: "answer_approval", workSessionId: id, approvalId };
+    const t = await says("sí");
+    expect(await cell(t, "/work-zone/control", { ...answer, decision: "once" })).toMatchObject({
+      ok: false,
+      code: "protected_text",
+    });
+    const no = await cell(await says("no"), "/work-zone/control", { ...answer, decision: "deny" });
+    expect(no.consent).toMatch(/^applied;/u);
   });
 
   it("a no needs no more than the no, and a request already closed is said so", async () => {
