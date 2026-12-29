@@ -12,7 +12,17 @@ import { queueOrDeliver, withBotQueue } from "./bot-queue";
 import { registerBotQueueRoutes } from "./bot-queue-routes";
 import { registerBotQueueSweep } from "./bot-queue-sweep";
 
-export { botChatKey, dispatchQueueHead, publishQueueChanged, TURN_RUNNING_MINUTES } from "./bot-queue";
+export {
+  botChatKey,
+  botQueueView,
+  dispatchQueueHead,
+  lockBotQueue,
+  lostTurnOf,
+  publishQueueChanged,
+  redeliverLostTurn,
+  runningTurnOf,
+  TURN_RUNNING_MINUTES,
+} from "./bot-queue";
 export { markSteering, settleSteer } from "./bot-steer";
 
 import {

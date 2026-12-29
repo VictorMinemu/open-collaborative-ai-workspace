@@ -104,7 +104,7 @@ export async function agentChatSummaries(
     select distinct t.conversation_id as id
     from app.agent_turns t
     where t.agent_id in (${agentIds}) and t.conversation_id in (${ids})
-      and t.done_at is null and t.stopped_at is null
+      and t.done_at is null and t.stopped_at is null and t.lost_at is null
       and t.created_at > now() - interval '30 minutes'`);
   const running = new Set((live.rows as Array<{ id: string }>).map((r) => r.id));
   return rows.map((row) => {

@@ -294,13 +294,25 @@ async function readGeneric(res: Response, active: () => boolean): Promise<unknow
   }
 }
 
+/**
+ * The status of a refused reply. The API explains every error in JSON, so a page of another type comes from a proxy
+ * that has no API behind it now (Traefik answers a plain 404 during a deploy): unavailable, never "not found".
+ */
+const refusedStatus = (res: Response) => {
+  const type = res.headers.get("content-type");
+  return res.status === 404 && type && !/^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(type)
+    ? 502
+    : res.status;
+};
+
 /** Only the standard error fields of the member's own request cross IPC, the same ones the web shows. */
 async function forwardedError(res: Response, active: () => boolean): Promise<WorkspaceReply> {
+  const status = refusedStatus(res);
   try {
     const raw = await readJson(res, active, errorBytes);
     const parsed = ApiError.safeParse(raw);
     if (!active()) return denied(403);
-    if (!parsed.success) return denied(res.status);
+    if (!parsed.success) return denied(status);
     const { code, message, details } = parsed.data.error;
     const denialId = (raw as { error: { denialId?: unknown } }).error.denialId;
     return {
@@ -315,7 +327,7 @@ async function forwardedError(res: Response, active: () => boolean): Promise<Wor
       },
     };
   } catch {
-    return active() ? denied(res.status) : denied(403);
+    return active() ? denied(status) : denied(403);
   }
 }
 
@@ -612,7 +624,9 @@ async function exchange(
       void res.body?.cancel().catch(() => {});
       if (!active()) return denied(403);
       return denied(
-        !res.redirected && (!res.url || res.url === permit.url) && res.status >= 400 ? res.status : 502,
+        !res.redirected && (!res.url || res.url === permit.url) && res.status >= 400
+          ? refusedStatus(res)
+          : 502,
       );
     }
     if (
@@ -1022,7 +1036,9 @@ async function sendPrompt(
       void res.body?.cancel().catch(() => {});
       if (!active()) return denied(403);
       return denied(
-        !res.redirected && (!res.url || res.url === permit.url) && res.status >= 400 ? res.status : 502,
+        !res.redirected && (!res.url || res.url === permit.url) && res.status >= 400
+          ? refusedStatus(res)
+          : 502,
       );
     }
     if (!(await sameLogin())) return denied(403);
@@ -1333,12 +1349,14 @@ function realtime(options: WorkspaceOptions, api: string) {
       if (live === binding) disconnect(code);
       return false;
     };
+    // 4401 ends the renderer's connection until sign-in, so only an answer about the session may say it.
+    const refused = (status: number) => fail(status === 401 || status === 403 ? 4401 : 1006);
     try {
       const me = await exchange(lease, api, { method: "GET", path: "/api/v1/me" }, active);
-      if (!active() || me.status !== 200 || !sameViewer(viewer, MeResponse.parse(me.data)))
-        return fail(me.status >= 500 ? 1006 : 4401);
+      if (!active() || me.status !== 200) return refused(me.status);
+      if (!sameViewer(viewer, MeResponse.parse(me.data))) return fail();
       const proof = await exchange(lease, api, { method: "GET", path: "/api/auth/token" }, active);
-      if (!active() || proof.status !== 200) return fail(proof.status >= 500 ? 1006 : 4401);
+      if (!active() || proof.status !== 200) return refused(proof.status);
       const { token } = ticket.parse(proof.data);
       const expiry = expiresAt(token, viewer, api);
       if (expiry - Date.now() < 1000) return fail();

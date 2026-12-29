@@ -635,12 +635,14 @@ it("schedules device reconciliation by tenant, device and owner only", () => {
     expect(JOB_QUEUES[queue].safeParse(item).success).toBe(false);
 });
 
-it("sweeps private bot queues with an empty global tick", () => {
-  const name: TickQueue = "bot_chat_queue.sweep";
-  expect(JOB_QUEUE_NAMES).toContain(name);
-  expect(JOB_QUEUES[name].parse({})).toEqual({});
-  expect(JOB_QUEUES[name].safeParse({ body: "private" }).success).toBe(false);
-});
+it.each<TickQueue>(["bot_chat_queue.sweep", "agent_turn.lost_sweep"])(
+  "%s is an empty global tick",
+  (name) => {
+    expect(JOB_QUEUE_NAMES).toContain(name);
+    expect(JOB_QUEUES[name].parse({})).toEqual({});
+    expect(JOB_QUEUES[name].safeParse({ body: "private" }).success).toBe(false);
+  },
+);
 
 it("accepts only IDs for scratch expiration, empty payloads for global sweeps", () => {
   for (const name of [

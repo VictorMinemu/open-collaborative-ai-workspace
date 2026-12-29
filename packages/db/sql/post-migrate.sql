@@ -3472,7 +3472,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
         SELECT 1 FROM app.agent_turns t
         WHERE t.organization_id = q.organization_id AND t.agent_id = q.agent_id
           AND t.conversation_id = q.conversation_id AND t.private_kind IS NULL
-          AND t.done_at IS NULL AND t.stopped_at IS NULL
+          AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
           AND t.created_at > c.at - interval '30 minutes')))
   GROUP BY q.organization_id, q.agent_id, q.conversation_id
   ORDER BY min(q.updated_at), q.conversation_id
@@ -3480,6 +3480,31 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_bot_chat_queues(timestamptz, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_bot_chat_queues(timestamptz, integer) TO ocw_app;
+
+-- ADR-0156. Private-chat turns nobody has reported done, minutes after they were sent: ids and their age only, for a
+-- pre-tenant tick. Whether the cell still works on one is the caller's question (its signs of life are in Redis).
+-- `answered` = the agent already wrote in the chat after the turn began.
+CREATE OR REPLACE FUNCTION app.silent_agent_turns(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 500)
+RETURNS TABLE (organization_id uuid, event_id uuid, stale boolean, answered boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT t.organization_id, t.event_id, t.created_at <= c.at - interval '30 minutes',
+    EXISTS (SELECT 1 FROM app.messages m
+      WHERE m.organization_id = t.organization_id AND m.conversation_id = t.conversation_id
+        AND m.author_kind = 'agent' AND m.author_id = t.agent_id AND m.created_at > t.created_at)
+  FROM app.agent_turns t
+  CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+  WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+    AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+    AND t.private_kind IS NULL AND t.task_id IS NULL
+    AND t.conversation_kind IN ('dm', 'agent_chat')
+    AND t.created_at <= c.at - interval '3 minutes'
+    AND t.created_at > c.at - interval '24 hours'
+  ORDER BY t.created_at DESC
+  LIMIT least(greatest(p_limit, 1), 1000)
+$fn$;
+REVOKE ALL ON FUNCTION app.silent_agent_turns(timestamptz, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.silent_agent_turns(timestamptz, integer) TO ocw_app;
 
 -- 07.30, ADR-0066. Tenant isolation AND ownership, including for organization admins.
 DROP POLICY IF EXISTS saved_file_revisions_owner_only ON app.saved_file_revisions;

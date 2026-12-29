@@ -229,7 +229,11 @@ export function useCreateAgentChat(agentId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: CreateAgentChatRequest) =>
-      api.post(`/api/v1/agents/${agentId}/chats`, { body, schema: CreateAgentChatResponse }),
+      api.post(`/api/v1/agents/${agentId}/chats`, {
+        body,
+        schema: CreateAgentChatResponse,
+        signal: AbortSignal.timeout(30_000),
+      }),
     onSuccess: ({ chat, message }) => {
       qc.setQueryData(agentKeys.chat(chat.id), chat);
       applyMessage(qc, message);

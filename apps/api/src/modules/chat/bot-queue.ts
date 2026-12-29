@@ -9,6 +9,7 @@ import {
   BOT_STEER_TIMEOUT_SECONDS,
   type BotQueueView,
   EventTypes,
+  type LostTurn,
   type Message,
   PRIVATE_BOT_CHAT_KINDS,
 } from "@ocw/contracts";
@@ -50,10 +51,12 @@ const belongs = (p: QueueKey) =>
   and(eq(queue.conversationId, p.conversationId), eq(queue.agentId, p.agentId));
 const BOT_QUEUE_NS = "961bc599-e290-4a06-9860-61297dd69d25";
 
-/** RFC 9562 v5, using the queue row's UUID as the name. A retried delivery always has the same turn identity. */
-function queueEventId(id: string) {
+const TURN_RETRY_NS = "5b0c1a52-6a0e-4c0e-9a0b-3f1f6d1f7c21";
+
+/** RFC 9562 v5, using a row's UUID as the name. A retried delivery always has the same turn identity. */
+function derivedEventId(namespace: string, id: string) {
   const bytes = createHash("sha1")
-    .update(Buffer.from((BOT_QUEUE_NS + id).replaceAll("-", ""), "hex"))
+    .update(Buffer.from((namespace + id).replaceAll("-", ""), "hex"))
     .digest();
   bytes[6] = ((bytes[6] ?? 0) & 15) | 80;
   bytes[8] = ((bytes[8] ?? 0) & 63) | 128;
@@ -81,6 +84,7 @@ export async function runningTurnOf(tx: Tx, p: QueueKey) {
         isNull(agentTurns.privateKind),
         isNull(agentTurns.doneAt),
         isNull(agentTurns.stoppedAt),
+        isNull(agentTurns.lostAt),
         sql`${agentTurns.createdAt}>now()-make_interval(mins=>${TURN_RUNNING_MINUTES})`,
       ),
     )
@@ -88,6 +92,34 @@ export async function runningTurnOf(tx: Tx, p: QueueKey) {
     .limit(1);
   return turn ?? null;
 }
+
+/** How long a lost turn is offered again. */
+const LOST_TURN_HOURS = 24;
+
+/**
+ * ADR-0156: the newest turn of this chat that was lost and is still owed: the person wrote its message, nobody stopped,
+ * finished or retried it, and they have not moved on (a message they wrote after the loss was delivered).
+ */
+export async function lostTurnOf(tx: Tx, p: QueueKey): Promise<LostTurn | null> {
+  const res = await tx.execute(sql`
+    select t.event_id, t.message_id
+    from app.agent_turns t
+    join app.messages m on m.organization_id = t.organization_id and m.id = t.message_id
+      and m.conversation_id = t.conversation_id and m.author_kind = 'user' and m.author_id = t.user_id
+      and m.deleted_at is null
+    where t.conversation_id = ${p.conversationId}::uuid and t.agent_id = ${p.agentId}::uuid
+      and t.private_kind is null and t.lost_at > now() - make_interval(hours => ${LOST_TURN_HOURS})
+      and t.done_at is null and t.stopped_at is null
+      and not exists (
+        select 1 from app.agent_turns n
+        join app.messages later on later.organization_id = n.organization_id and later.id = n.message_id
+        where n.conversation_id = t.conversation_id and n.agent_id = t.agent_id and later.created_at > t.lost_at)
+    order by t.created_at desc
+    limit 1`);
+  const row = (res.rows as Array<{ event_id: string; message_id: string }>)[0];
+  return row ? { eventId: row.event_id, messageId: row.message_id } : null;
+}
+
 export async function publishQueueChanged(
   tx: Tx,
   core: Core,
@@ -99,6 +131,7 @@ export async function publishQueueChanged(
 }
 export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<BotQueueView> {
   const turn = await runningTurnOf(tx, p);
+  const lostTurn = await lostTurnOf(tx, p);
   const rows = await tx
     .select()
     .from(queue)
@@ -121,6 +154,7 @@ export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<Bot
       intoEventId,
       steerRequestedAt: steerRequestedAt ? new Date(steerRequestedAt).toISOString() : null,
     })),
+    ...(lostTurn ? { lostTurn } : {}),
   };
 }
 export async function withBotQueue(tx: Tx, list: Message[]): Promise<Message[]> {
@@ -338,8 +372,10 @@ export async function editQueued(
   return botQueueView(tx, core, p);
 }
 
-async function queuedQuestion(tx: Tx, row: QueueRow): Promise<QuestionFile | undefined> {
-  if (!row.hasContext) return;
+async function questionOf(
+  tx: Tx,
+  row: Pick<QueueRow, "messageId" | "authorUserId">,
+): Promise<QuestionFile | undefined> {
   const [q] = await tx
     .select()
     .from(messageFileRefs)
@@ -420,7 +456,7 @@ async function drain(tx: Tx, core: Core, p: QueueKey, authorUserId: string, fini
       message.authorKind === "user" &&
       message.authorId === authorUserId
     ) {
-      const eventId = queueEventId(row.id);
+      const eventId = derivedEventId(BOT_QUEUE_NS, row.id);
       // Several turns can finish without a reply. Under the chat lock, preserve their delivery order
       // after the same stream event even if Run next changed the original message order.
       const [delivery] = await tx
@@ -446,7 +482,7 @@ async function drain(tx: Tx, core: Core, p: QueueKey, authorUserId: string, fini
         dir,
         { id: authorUserId },
         message,
-        await queuedQuestion(tx, row),
+        row.hasContext ? await questionOf(tx, row) : undefined,
         eventId,
       );
       const [created] = await tx
@@ -463,6 +499,31 @@ async function drain(tx: Tx, core: Core, p: QueueKey, authorUserId: string, fini
     await renumber(tx, p);
     await publishQueueChanged(tx, core, row);
   }
+}
+
+/**
+ * ADR-0156: the message of a lost turn, sent to the agent again as a new turn with an id derived from the lost one, so
+ * pressing twice is one turn. The caller locked the chat (`lockBotQueue`), decided the person and ended the lost turn.
+ * Answers the new turn's id, or null when the agent may no longer be asked.
+ */
+export async function redeliverLostTurn(
+  tx: Tx,
+  core: Core,
+  p: QueueKey & { authorUserId: string },
+  lost: LostTurn,
+): Promise<string | null> {
+  const message = await getMessage(tx, lost.messageId);
+  if (!message || message.deletedAt || message.authorKind !== "user" || message.authorId !== p.authorUserId)
+    return null;
+  const eventId = derivedEventId(TURN_RETRY_NS, lost.eventId);
+  const question = await questionOf(tx, { messageId: message.id, authorUserId: p.authorUserId });
+  const dir = await loadDirectory(tx);
+  await dispatchDmMessage(tx, core, p, dir, { id: p.authorUserId }, message, question, eventId);
+  const [created] = await tx
+    .select({ id: agentTurns.eventId })
+    .from(agentTurns)
+    .where(eq(agentTurns.eventId, eventId));
+  return created?.id ?? null;
 }
 
 /** A cell callback has no user. Resolve the author by ids, then acquire the stream and re-decide as that person. */

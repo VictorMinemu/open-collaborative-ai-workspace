@@ -748,8 +748,8 @@ describe("RealtimeClient", () => {
     const c = new RealtimeClient({
       url: "ws://x/ws",
       WebSocket: FakeWS,
-      backoffBaseMs: 60_000,
-      backoffMaxMs: 60_000,
+      backoffBaseMs: 20_000,
+      backoffMaxMs: 20_000,
     });
     c.subscribe(T, () => {});
     c.connect();
@@ -761,7 +761,8 @@ describe("RealtimeClient", () => {
     c.setNetwork(true);
     expect(FakeWS.all).toHaveLength(2);
     expect(c.status.getState().status).toBe("reconnecting");
-    vi.advanceTimersByTime(120_000); // the cancelled backoff timer never opens a third socket
+    FakeWS.last!.open();
+    vi.advanceTimersByTime(24_000); // the cancelled backoff timer never opens a third socket
     expect(FakeWS.all).toHaveLength(2);
     vi.restoreAllMocks();
   });
@@ -842,4 +843,172 @@ it("sends Work Zone activity only after foreground confirmation and leaves chat 
   c.sendEphemeral(T, "user.typing", {});
   expect(sent().map((f) => f.topic)).toEqual([topic, T]);
   c.close();
+});
+
+describe("a connection that looks open but is not", () => {
+  const setup = (over: Record<string, unknown> = {}) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS, ...over });
+    const got: number[] = [];
+    client.subscribe(T, (f) => f.op === "ev" && got.push(f.seq), { afterSeq: 3 });
+    client.connect();
+    return { client, got };
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("drops a socket that answers no ping, reconnects and resumes from the cursor", () => {
+    const { client, got } = setup();
+    const dead = FakeWS.last!;
+    dead.open();
+    dead.push({ op: "subscribed", topic: T, lastSeq: 3 });
+    dead.push(ev(4));
+    vi.advanceTimersByTime(25_000);
+    expect(dead.sent.at(-1)).toEqual({ op: "ping" });
+    vi.advanceTimersByTime(9_999);
+    expect(client.status.getState().status).toBe("open");
+    vi.advanceTimersByTime(1);
+    expect(client.status.getState().status).toBe("reconnecting");
+    vi.advanceTimersByTime(1);
+    const next = FakeWS.last!;
+    expect(next).not.toBe(dead);
+    next.open();
+    expect(next.sent[0]).toEqual({ op: "sub", topic: T, afterSeq: 4 });
+    // Whatever the dead socket still says is not delivered.
+    dead.push(ev(5));
+    next.push(ev(5));
+    expect(got).toEqual([4, 5]);
+    client.close();
+  });
+
+  it("any frame answers a ping, so a busy or healthy socket stays", () => {
+    const { client } = setup();
+    const ws = FakeWS.last!;
+    ws.open();
+    ws.push({ op: "subscribed", topic: T, lastSeq: 3 });
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(25_000);
+      ws.push(i % 2 ? { op: "pong" } : ev(4 + i));
+    }
+    vi.advanceTimersByTime(10_000);
+    expect(FakeWS.all).toHaveLength(1);
+    expect(client.status.getState().status).toBe("open");
+    client.close();
+  });
+
+  it("gives up on a socket that never opens and on a token that never comes", async () => {
+    const { client } = setup();
+    vi.advanceTimersByTime(15_000);
+    expect(client.status.getState().status).toBe("reconnecting");
+    vi.advanceTimersByTime(1);
+    expect(FakeWS.all).toHaveLength(2);
+    client.close();
+
+    FakeWS.all = [];
+    let calls = 0;
+    const withToken = new RealtimeClient({
+      url: "ws://x/ws",
+      WebSocket: FakeWS,
+      getToken: () => (++calls === 1 ? new Promise<string>(() => {}) : Promise.resolve("t")),
+    });
+    withToken.connect();
+    vi.advanceTimersByTime(15_000);
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(calls).toBe(2);
+    expect(FakeWS.all).toHaveLength(1);
+    withToken.close();
+  });
+
+  it("asks again for a topic the server could not decide, on the same socket", () => {
+    const { client, got } = setup();
+    const ws = FakeWS.last!;
+    ws.open();
+    ws.push({ op: "err", code: "subscribe_failed", topic: T });
+    expect(ws.sent.filter((f) => f.op === "sub")).toHaveLength(1);
+    vi.advanceTimersByTime(1_000);
+    expect(ws.sent.filter((f) => f.op === "sub")).toHaveLength(2);
+    ws.push({ op: "subscribed", topic: T, lastSeq: 3 });
+    ws.push(ev(4));
+    vi.advanceTimersByTime(20_000);
+    expect(ws.sent.filter((f) => f.op === "sub")).toHaveLength(2);
+    expect(got).toEqual([4]);
+    client.close();
+  });
+
+  it("asks again when nobody answered the sub, and never insists after a denial", () => {
+    const { client } = setup();
+    const ws = FakeWS.last!;
+    ws.open();
+    vi.advanceTimersByTime(15_000);
+    expect(ws.sent.filter((f) => f.op === "sub")).toHaveLength(2);
+    ws.push({ op: "err", code: "forbidden", topic: T });
+    vi.advanceTimersByTime(20_000);
+    expect(ws.sent.filter((f) => f.op === "sub")).toHaveLength(2);
+    client.close();
+  });
+
+  it("a gap whose replay failed does not leave the topic deaf", () => {
+    const { client, got } = setup();
+    const ws = FakeWS.last!;
+    ws.open();
+    ws.push({ op: "subscribed", topic: T, lastSeq: 3 });
+    ws.push(ev(6)); // gap: asks for a replay
+    ws.push({ op: "err", code: "subscribe_failed", topic: T });
+    vi.advanceTimersByTime(1_000);
+    for (const n of [4, 5, 6]) ws.push(ev(n));
+    ws.push({ op: "subscribed", topic: T, lastSeq: 6 });
+    expect(got).toEqual([4, 5, 6]);
+    client.close();
+  });
+
+  it("wake(): reconnects now, and checks an open socket with a short deadline", () => {
+    const { client } = setup();
+    const ws = FakeWS.last!;
+    ws.open();
+    client.wake();
+    expect(ws.sent.at(-1)).toEqual({ op: "ping" });
+    vi.mocked(Math.random).mockReturnValue(0.99);
+    vi.advanceTimersByTime(4_000);
+    expect(client.status.getState().status).toBe("reconnecting");
+    expect(FakeWS.all).toHaveLength(1);
+    client.wake();
+    expect(FakeWS.all).toHaveLength(2);
+    client.close();
+    client.wake();
+    expect(FakeWS.all).toHaveLength(2);
+  });
+});
+
+describe("4401 on a client without a token source (the installed app)", () => {
+  it("keeps going while the session is still good, and stops only when it is not", async () => {
+    vi.useFakeTimers();
+    let signedIn: boolean | Error = true;
+    const verifySession = vi.fn(async () => {
+      if (signedIn instanceof Error) throw signedIn;
+      return signedIn;
+    });
+    const client = new RealtimeClient({ url: "ws://x/ws", WebSocket: FakeWS, verifySession });
+    client.connect();
+    FakeWS.last!.drop(4401);
+    expect(client.status.getState().status).toBe("reconnecting");
+    await flush();
+    vi.advanceTimersByTime(1_000);
+    expect(FakeWS.all).toHaveLength(2);
+    signedIn = new Error("server restarting");
+    FakeWS.last!.drop(4401);
+    await flush();
+    vi.advanceTimersByTime(4_000);
+    expect(FakeWS.all).toHaveLength(3);
+    signedIn = false;
+    FakeWS.last!.drop(4401);
+    await flush();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWS.all).toHaveLength(3);
+    expect(client.status.getState().status).toBe("closed");
+    // The person comes back to the window: one more try.
+    client.wake();
+    expect(FakeWS.all).toHaveLength(4);
+    client.close();
+  });
 });

@@ -603,6 +603,49 @@ describe("consults (07.7 A2A-01, ocw_consult_agent) and the turn-done signal (P-
     await expect(failing.c.turnDone("e2", { agentId: "a1", outcome: "failed" })).rejects.toBeDefined();
     expect(failing.calls).toHaveLength(2);
   });
+
+  it("an answer and its done wait for an API that restarts, and give up on its own refusals", async () => {
+    vi.useFakeTimers();
+    try {
+      const away = Array.from({ length: 20 }, () => ({ status: 502 }));
+      const saved = { messageId: "m1", created: true, conversationId: "c", threadRootMessageId: "r" };
+      const post = client([...away, { status: 200, body: saved }]);
+      const message = {
+        agentId: "a1",
+        conversationId: "c",
+        threadRootMessageId: "r",
+        text: "The answer",
+        idempotencyKey: "evt:e1:0",
+      };
+      const posted = post.c.postMessage(message);
+      await vi.advanceTimersByTimeAsync(110_000);
+      await expect(posted).resolves.toMatchObject({ messageId: "m1" });
+      // The same key every time: the API stores it once.
+      expect(new Set(post.calls.map((c) => String(c.init.body))).size).toBe(1);
+
+      const done = client([...away, { status: 204 }]);
+      const reported = done.c.turnDone("e1", { agentId: "a1", outcome: "replied" }, undefined, 300_000);
+      await vi.advanceTimersByTimeAsync(110_000);
+      await expect(reported).resolves.toBeUndefined();
+
+      // The API's own answer is an answer: a 500 keeps its few tries, and an outage has an end.
+      const broken = client(Array.from({ length: 200 }, () => ({ status: 500 })));
+      const refused = broken.c.postMessage(message).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await refused).toMatchObject({ status: 500 });
+      expect(broken.calls).toHaveLength(6);
+      const gone = createAgentChannelClient({
+        apiUrl: "http://api",
+        token: () => "t",
+        fetch: (async () => new Response(null, { status: 503 })) as typeof fetch,
+      });
+      const lost = gone.postMessage(message).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(310_000);
+      expect(await lost).toMatchObject({ status: 503 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("approval refusal details (07.5-04)", () => {

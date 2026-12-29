@@ -3,14 +3,14 @@
 import type { Attachment, PersonalAgent } from "@ocw/contracts";
 import { LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
 import { ContextTray, ContextUnreadable } from "@/components/chat/context-tray";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
 import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
-import { errorMessage, isApiError } from "@/lib/api";
+import { errorMessage, isApiError, isUnavailable } from "@/lib/api";
 import { askContextBody, useContextHandoff } from "@/lib/ask-context-store";
 import { useMe } from "@/lib/queries";
 import { checkChatIntent } from "@/lib/secret-preflight";
@@ -81,7 +81,12 @@ export function NewAgentChat({
               composer.current?.restoreDraft?.(p.body);
               return;
             }
-            setPending({ ...p, failed: true });
+            if (isUnavailable(err)) {
+              // The API knows this `clientMessageId`, so the same send can never open a second chat.
+              setPending({ ...p, failed: false, waiting: true });
+              return;
+            }
+            setPending({ ...p, failed: true, waiting: false });
             toast.error(errorMessage(err));
           },
         },
@@ -89,6 +94,12 @@ export function NewAgentChat({
     },
     [mutate, router, agent.id],
   );
+
+  useEffect(() => {
+    if (!pending?.waiting || create.isPending) return;
+    const timer = setTimeout(() => submit(pending), 5_000);
+    return () => clearTimeout(timer);
+  }, [pending, create.isPending, submit]);
 
   const desk = useRef<DeskHandle | null>(null);
   const [working, setWorking] = useState(false);

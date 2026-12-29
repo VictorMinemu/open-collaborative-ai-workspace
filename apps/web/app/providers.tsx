@@ -4,6 +4,8 @@ import { INSTALLED_WORKSPACE_ORIGIN } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { type ReactNode, useEffect, useState } from "react";
+import { ChatOutboxDelivery } from "@/components/chat/chat-outbox-delivery";
+import { ConnectionNotice } from "@/components/shell/connection-notice";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { retryInstalledQuery } from "@/lib/api";
@@ -55,6 +57,8 @@ export function Providers({
         <QueryClientProvider client={queryClient}>
           <RealtimeProvider>
             <TooltipProvider delay={400}>{children}</TooltipProvider>
+            <ChatOutboxDelivery />
+            <ConnectionNotice />
           </RealtimeProvider>
           <Toaster />
         </QueryClientProvider>

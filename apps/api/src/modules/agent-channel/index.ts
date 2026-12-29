@@ -154,6 +154,7 @@ export { activeTaskIn, lockOrganizationTasks } from "./tasks";
 
 import { registerTaskWakes } from "./task-wakes";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
+import { registerLostTurns, turnAlive } from "./turn-lost";
 import { registerTurnSteerRoutes, registerTurnSteerUserRoute } from "./turn-steer";
 import { registerTurnStopUserRoute } from "./turn-stop";
 import { registerWebToolRoutes } from "./web-tools";
@@ -256,7 +257,7 @@ async function typingTurn(
   eventId: string,
   agentId: string,
   conversationId: string,
-): Promise<"stopped" | { eventId: string; requesterUserId: string } | null> {
+): Promise<"stopped" | { eventId: string; requesterUserId: string; lost: boolean } | null> {
   const [turn] = await tx
     .select({
       agentId: agentTurns.agentId,
@@ -264,13 +265,16 @@ async function typingTurn(
       userId: agentTurns.userId,
       privateKind: agentTurns.privateKind,
       stoppedAt: agentTurns.stoppedAt,
+      lostAt: agentTurns.lostAt,
     })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, eventId))
     .limit(1);
   if (!turn || turn.agentId !== agentId) return null;
   if (turn.stoppedAt || turn.privateKind) return "stopped";
-  return turn.conversationId === conversationId ? { eventId, requesterUserId: turn.userId } : null;
+  return turn.conversationId === conversationId
+    ? { eventId, requesterUserId: turn.userId, lost: turn.lostAt !== null }
+    : null;
 }
 
 /**
@@ -788,6 +792,7 @@ export function createAgentChannelModule(
               });
               // 07.23 (D-09): typing of a stopped turn is dropped (the readers already cleared it).
               if (turn === "stopped") return { ok: true as const };
+              if (body.typing && turn) await turnAlive(core, cell.organizationId, turn);
               const root = body.threadRootMessageId ?? null;
               // Chat publishes the ephemeral `agent.typing`; clients clear it on the agent's message or
               // after a timeout, so `typing: false` needs no signal. A typing that names its running turn carries
@@ -798,7 +803,7 @@ export function createAgentChannelModule(
                   body.agentId,
                   body.conversationId,
                   root,
-                  turn ?? undefined,
+                  turn ? { eventId: turn.eventId, requesterUserId: turn.requesterUserId } : undefined,
                 );
               }
               return { ok: true as const };
@@ -1056,6 +1061,8 @@ export function createAgentChannelModule(
       // Stop (07.23-19, D-09): the person who started a bot turn, the chat's owner or a channel moderator stops it.
       registerTurnStopUserRoute(app, core, perms);
       registerTurnSteerUserRoute(app, core);
+      // ADR-0156: a turn whose cell went silent ends as lost, and the person may ask again.
+      registerLostTurns(app, core);
       // 07.26 (D-25, D-27, D-33): a person's own connector search and their actions on connector cards (07.26-14, -28).
       registerConnectorFindUserRoutes(app, core, { perms });
       registerConnectorCardRoutes(app, core, { perms, proposals: connectorProposals });

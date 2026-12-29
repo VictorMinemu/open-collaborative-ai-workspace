@@ -180,7 +180,10 @@ export function registerAgentChatRoutes(
             const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
               ...(ref
                 ? { openKey: `coordination:${ref.id.toLowerCase()}:${ref.version}`, tainted: true }
-                : {}),
+                : // The same send again (its answer was lost while the API restarted) finds its own chat.
+                  req.body.clientMessageId
+                  ? { openKey: `client:${req.body.clientMessageId}` }
+                  : {}),
               agentId: bot.id,
               ownerUserId: me,
               title: heuristicChatTitle(req.body.body),
@@ -255,22 +258,25 @@ export function registerAgentChatRoutes(
                 });
             }
             // Files staged in the agent's DM become this chat's own copies before the message links them.
-            const body = req.body.attachmentIds?.length
-              ? {
-                  ...req.body,
-                  attachmentIds: await copyStagedUploads(
-                    tx,
-                    { db: core.db, storage },
-                    {
-                      agentId: bot.id,
-                      ownerUserId: me,
-                      conversationId,
-                      attachmentIds: req.body.attachmentIds,
-                    },
-                    stagedKeys,
-                  ),
-                }
-              : req.body;
+            // On a repeated send the message and its copies already exist.
+            const body = !req.body.attachmentIds?.length
+              ? req.body
+              : !fresh
+                ? { ...req.body, attachmentIds: undefined }
+                : {
+                    ...req.body,
+                    attachmentIds: await copyStagedUploads(
+                      tx,
+                      { db: core.db, storage },
+                      {
+                        agentId: bot.id,
+                        ownerUserId: me,
+                        conversationId,
+                        attachmentIds: req.body.attachmentIds,
+                      },
+                      stagedKeys,
+                    ),
+                  };
             const message = await postHumanMessageIn(
               req,
               tx,

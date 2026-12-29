@@ -1447,6 +1447,30 @@ describe("installed realtime transport", () => {
     expect(readCookie).not.toHaveBeenCalled();
     transport.close();
   });
+  it("says the session ended only when the API says so, never while a proxy answers for it", async () => {
+    const page = (status: number) =>
+      new Response("404 page not found", {
+        status,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    for (const [answer, code] of [
+      [page(404), 1006],
+      [page(502), 1006],
+      [Response.json({ error: { code: "rate_limited", message: "Slow down" } }, { status: 429 }), 1006],
+      [Response.json({ error: { code: "unauthorized", message: "Sign in" } }, { status: 401 }), 4401],
+    ] as const) {
+      for (const step of ["me", "token"]) {
+        const { socket, send, contents, connect, transport } = peer();
+        const open = op();
+        if (step === "token") send.mockResolvedValueOnce(Response.json(profile));
+        send.mockResolvedValueOnce(answer.clone());
+        expect(await socket(open)).toBe(false);
+        expect(contents.send.mock.calls.at(-1)?.[1]).toEqual({ op: "close", code, id: open.id });
+        expect(connect).not.toHaveBeenCalled();
+        transport.close();
+      }
+    }
+  });
   it("refuses missing, ambiguous, foreign, expired and unsafe session cookies before connecting", async () => {
     const { socket, connect, send, transport, readCookie } = peer();
     for (const list of [
@@ -4524,6 +4548,11 @@ describe("generic member operations (ADR-0116)", () => {
       new Response("<html>", { status: 500, headers: { "content-type": "text/html" } }),
     );
     expect(await request(post)).toEqual({ status: 500, data: null });
+    // A proxy without an API behind it says 404 in plain text. The API says it in JSON.
+    send.mockResolvedValueOnce(
+      new Response("404 page not found", { status: 404, headers: { "content-type": "text/plain" } }),
+    );
+    expect(await request(post)).toEqual({ status: 502, data: null });
     send.mockResolvedValueOnce(Response.json({ message: "loose" }, { status: 400 }));
     expect(await request(post)).toEqual({ status: 400, data: null });
     send.mockResolvedValueOnce(
