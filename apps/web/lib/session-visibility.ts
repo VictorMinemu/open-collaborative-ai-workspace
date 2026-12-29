@@ -271,6 +271,8 @@ export function choiceLines(
       projectCount: number | null;
       /** The team project has assigned teams. */
       hasTeams: boolean;
+      /** The viewer may share this personal project (ADR-0127): Teams says how instead of only refusing. */
+      canShare?: boolean;
     },
 ): {
   owner: ChoiceLine;
@@ -285,7 +287,11 @@ export function choiceLines(
   const teams = ctx.hidden
     ? { label: "Teams", line: `Teams of ${HIDDEN_PROJECT_PLACE}`, disabled: true }
     : ctx.personal
-      ? { label: "Teams", line: "Personal projects have no teams", disabled: true }
+      ? {
+          label: "Teams",
+          line: ctx.canShare ? "Share the project to add a team" : "Personal projects have no teams",
+          disabled: true,
+        }
       : ctx.hasTeams
         ? { label: "Teams", line: `Choose from ${ctx.projectName}'s teams`, disabled: false }
         : { label: "Teams", line: `${ctx.projectName} has no teams yet`, disabled: true };

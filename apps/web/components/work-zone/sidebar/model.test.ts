@@ -394,6 +394,43 @@ describe("Personal (D-06, UI-SPEC § 7, PD-07 (b))", () => {
     expect(model.personal?.repos[0]).toMatchObject({ hiddenProject: false, live: 0 });
   });
 
+  it("offers Share on the viewer's own folders and says why not on the others (ADR-0127)", () => {
+    const linked = session({
+      projectId: REPO_C,
+      projectName: "portal-api",
+      teamProject: at(project("Portal")),
+      createdBy: VIEWER,
+    });
+    const temporary = session({
+      projectId: uid("b9"),
+      projectName: "temp",
+      teamProject: null,
+      createdBy: VIEWER,
+    });
+    const given = {
+      index: index([], {
+        personalRepos: [
+          { ...personalRepo(REPO_A, "mine"), sharedWith: 0 },
+          { ...personalRepo(REPO_B, "theirs"), sharedBy: { userId: OTHER, name: "Leo Park" } },
+        ],
+      }),
+      sessions: [linked, temporary],
+    };
+    const share = Object.fromEntries((build(given).personal?.repos ?? []).map((r) => [r.name, r.share]));
+    expect(share).toEqual({
+      mine: { kind: "own" },
+      theirs: { kind: "blocked", reason: "Only Leo Park can share it: it's on their computer." },
+      "portal-api": {
+        kind: "blocked",
+        reason: "Its team project decides who can use it. Add people there.",
+      },
+      temp: {
+        kind: "blocked",
+        reason: "Temporary and removed folders can't be shared. Create a project to share.",
+      },
+    });
+  });
+
   it("orders repositories with an active session by their latest activity", () => {
     const older = session({ projectId: REPO_A, projectName: "older", updatedAt: "2026-10-27T10:00:00Z" });
     const newer = session({ projectId: REPO_B, projectName: "newer", updatedAt: "2026-10-27T11:30:00Z" });

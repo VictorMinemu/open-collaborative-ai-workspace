@@ -252,7 +252,7 @@ export function PersonalSection({
   /** A repository row's "+" (07.10-05, § 7); defaults to the Work Zone's new-session dialog on that repository. */
   onNewSession?: ((repoId: string) => void) | undefined;
 }) {
-  const { openNewSession } = useWorkZone();
+  const { openNewSession, openShareFolder } = useWorkZone();
   const start = onNewSession ?? openNewSession;
   const startable = useStartableTargets();
   const { collapsed, hidden, repos, moreRepos, expanded } = personal;
@@ -271,6 +271,7 @@ export function PersonalSection({
             repo={r}
             onToggle={() => ctx.onToggle(`repo:${r.projectId}`)}
             onNewSession={startable.repos.has(r.projectId) ? () => start(r.projectId) : undefined}
+            onShare={() => openShareFolder(r.projectId)}
           />
           <SessionList
             label={`Active sessions in ${r.name}`}
