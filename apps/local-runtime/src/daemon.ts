@@ -1941,7 +1941,11 @@ export class Daemon {
     }
     // 07.13.1.1 (PD-09): the API's answer to one of this device's renames (07.13.1.1.2 D-06: or settles); ephemeral,
     // never queued or acked.
-    if (frame.type === "session.rename.result" || frame.type === "session.settle.result") {
+    if (
+      frame.type === "session.rename.result" ||
+      frame.type === "session.settle.result" ||
+      frame.type === "session.child.result"
+    ) {
       this.sessionTools.onServerFrame(frame);
       return;
     }
