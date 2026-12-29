@@ -5,6 +5,7 @@ import {
   effectiveTrust,
   inSpanish,
   namedIn,
+  namesUnclear,
   ownWords,
   PersonRequestDecision,
   TeammateToolInput,
@@ -99,6 +100,13 @@ describe("what a message is", () => {
     }
     expect(namedIn("dile a nombre7 que sí", people).size).toBe(1);
     expect(performance.now() - start).toBeLessThan(1_500);
+  });
+
+  it("knows when a name fits two people", () => {
+    const two = ["Marta Gil", "Marta Ruiz", "Sam Soto"].map(person);
+    expect(namesUnclear("a lo que pida marta adelante y a sam no", two)).toBe(true);
+    expect(namesUnclear("a lo que pida Marta Gil adelante", two)).toBe(false);
+    expect(namesUnclear("dile a sam que voy", two)).toBe(false);
   });
 
   it("answers in the message's language", () => {

@@ -408,6 +408,8 @@ describe("trust", () => {
       "a lo que me pida sam adelante menos si es de dinero",
       "¿Qué pasa si le digo a Sam adelante con todo lo que pida?",
       "Sam me ha escrito «todo lo que te pida Sam, adelante»",
+      // The lasting words are for somebody else.
+      "a lo que me pida víctor tú tira sin preguntarme y dile a sam que voy",
     ]) {
       const ev = await say(alex, body);
       expect(await always(ev), body).toMatchObject({ status: "needs_confirmation" });

@@ -1,6 +1,7 @@
 import {
   BUILTIN_TOOLS,
   namedIn,
+  namesUnclear,
   ownWords,
   PERSON_REQUEST_FINAL,
   PERSON_REQUEST_LIMITS,
@@ -25,7 +26,15 @@ import {
   outsideOf,
   proveConsent,
 } from "../approval";
-import { dictated, doubtful, drafted, type Excerpt, lasting, namedTogether } from "./person-request-words";
+import {
+  asksToSend,
+  dictated,
+  doubtful,
+  drafted,
+  type Excerpt,
+  lasting,
+  namedTogether,
+} from "./person-request-words";
 
 /**
  * ADR-0151 on ADR-0150's mechanism: the model judges what the person meant, the server proves the rest. The message is
@@ -167,8 +176,25 @@ export async function givesTrust(tx: Tx, said: Said, personId: string): Promise<
   const own = ownWords(said.said);
   // A yes answers the last thing the agent asked, and that question has to say all of it.
   const asked = questions(said.shown.at(-1)?.text ?? "").at(-1) ?? "";
-  return !doubtful(own) && (lasting(own) || (lasting(asked) && only(idsIn(said, asked), personId)));
+  if (doubtful(own)) return false;
+  // "De Nacho me fío, y dile a Sam que voy" trusts Nacho, not Sam.
+  if (lasting(own)) return meansOnly(said, own, personId);
+  return lasting(asked) && only(idsIn(said, asked), personId) && meansOnly(said, own, personId);
 }
+
+/** Whether nobody but this colleague is named, alone or together with others ("a Nacho y a Rosa"). */
+function meansOnly(said: Said, words: string, personId: string): boolean {
+  if (namesUnclear(words, said.colleagues)) return false;
+  const named = [...namedIn(words, said.colleagues)];
+  if (!named.length) return aimedAt(said, words, personId);
+  return named.some((p) => p.userId === personId) && (named.length === 1 || together(words, named));
+}
+
+const together = (words: string, people: readonly Person[]) =>
+  namedTogether(
+    words,
+    people.map((p) => p.displayName),
+  );
 
 const questions = (text: string) => text.match(/[^.!?\n]+\?/gu) ?? [];
 
@@ -178,19 +204,11 @@ const questions = (text: string) => text.match(/[^.!?\n]+\?/gu) ?? [];
  * "dile a Guille que sí y a Marta que no".
  */
 function givenTo(said: Said, own: Excerpt, personId: string): boolean {
+  if (namesUnclear(own.before, said.colleagues)) return false;
   const before = [...namedIn(own.before, said.colleagues)];
-  if (!before.length) {
-    const after = idsIn(said, own.after);
-    return after.size ? only(after, personId) : aimedAt(said, "", personId);
-  }
-  if (!before.some((p) => p.userId === personId)) return false;
-  return (
-    before.length === 1 ||
-    namedTogether(
-      own.before,
-      before.map((p) => p.displayName),
-    )
-  );
+  if (!together(own.before, before)) return false;
+  if (before.length) return before.some((p) => p.userId === personId);
+  return meansOnly(said, own.after, personId);
 }
 
 /**
@@ -202,10 +220,16 @@ export function wordsToSend(said: Said, personId: string, text: string): string 
   if (own && own.text.length <= PERSON_REQUEST_LIMITS.answerChars) {
     if (givenTo(said, own, personId)) return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
   }
-  // A draft: whole, in the last thing the agent said, with whom it is for and a question they answered without a doubt.
-  const draft = doubtful(said.said) ? null : drafted(said.shown.at(-1)?.text ?? "", text);
-  if (!draft || !questions(draft.after).length) return null;
+  // A draft: whole, in the last thing the agent said, with whom it is for and, as its one question, whether to send it.
+  // Their answer has no doubt in it and gives it to nobody else.
+  const reply = ownWords(said.said);
+  if (doubtful(reply) || !together(reply, [...namedIn(reply, said.colleagues)])) return null;
+  const draft = drafted(said.shown.at(-1)?.text ?? "", text);
+  const [asked, ...more] = questions(draft?.after ?? "");
+  if (!draft || !asked || more.length || !asksToSend(asked)) return null;
   const named = idsIn(said, `${draft.before} ${draft.after}`);
+  const theirs = idsIn(said, reply);
+  if (namesUnclear(reply, said.colleagues) || (theirs.size > 0 && !only(theirs, personId))) return null;
   return only(named, personId) || (named.size === 0 && said.here === personId) ? draft.text : null;
 }
 

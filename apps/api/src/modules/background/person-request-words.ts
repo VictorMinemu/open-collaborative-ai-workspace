@@ -97,14 +97,31 @@ export function dictated(body: string, text: string): Excerpt | null {
   return found;
 }
 
-/** Whether the names stand together ("a Guille y a Marta"), with nothing said between the first and the last. */
+/** Somebody else to tell: "y a mi hermano", "and tell Joe"; not "a las cinco" or "tell him". */
+const ANOTHER =
+  / (?:(?:a|to) (?!(?:el|ella|ellos|ellas|la|las|los|lo|este|esta|ese|esa|eso|esto|ver|partir|him|her|them) )|al |(?:tell|ask) (?!(?:him|her|them|that|if|whether|to) ))(?=\S)/u;
+
+/**
+ * Whether what is said before a text gives it to the people named there: they stand together ("a Guille y a Marta"),
+ * and nobody whose name the server does not know follows them.
+ */
 export function namedTogether(text: string, names: readonly string[]): boolean {
   const known = names.flatMap((n) => plain(n).trim().split(" "));
   const words = plain(text).trim().split(" ");
   const isName = (w: string) => known.some((n) => n === w || (w.length > 3 && n.startsWith(w)));
-  const between = words.slice(words.findIndex(isName), words.findLastIndex(isName) + 1);
-  return between.every((w) => isName(w) || /^(?:y|e|o|u|a|al|and|or|to)$/u.test(w));
+  const last = words.findLastIndex(isName) + 1;
+  const between = last ? words.slice(words.findIndex(isName), last) : [];
+  return (
+    between.every((w) => isName(w) || /^(?:y|e|o|u|a|al|and|or|to)$/u.test(w)) &&
+    !ANOTHER.test(` ${words.slice(last).join(" ")} `)
+  );
 }
+
+/** Whether the agent's question is whether to send what it just showed. */
+export const asksToSend = (question: string): boolean =>
+  / (?:(?:se )?(?:lo|la|le|les) (?:env|mand|pas|dig|contest|respond)\w*|(?:envi|mand|contest|respond)\w*|send|tell|reply|answer) /u.test(
+    plain(question),
+  );
 
 /** A whole draft the agent showed: it starts a line or follows a colon, and ends with its line. */
 export function drafted(shown: string, text: string): Excerpt | null {

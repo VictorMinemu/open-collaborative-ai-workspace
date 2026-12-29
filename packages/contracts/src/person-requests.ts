@@ -272,6 +272,24 @@ export function namedIn<P extends { displayName: string }>(text: string, people:
   return named;
 }
 
+/** Whether the text has a first name that fits two of `people` and nothing else in it says which. */
+export function namesUnclear(text: string, people: readonly { displayName: string }[]): boolean {
+  const named = namedIn(text, people);
+  const firsts = people.map((person) => ({
+    person,
+    first: fold(person.displayName).trim().split(/\s+/u)[0] ?? "",
+  }));
+  return fold(text)
+    .split(/[\s?¿]+/u)
+    .some((word) => {
+      if (word.length < 2 || EVERYDAY.has(word) || ROLE.has(word)) return false;
+      const exact = firsts.filter((f) => f.first === word);
+      const hits =
+        exact.length || word.length < NICKNAME ? exact : firsts.filter((f) => f.first.startsWith(word));
+      return hits.length > 1 && !hits.some((h) => named.has(h.person));
+    });
+}
+
 const ASKS =
   /\b(?:pasame|pasale|mandame|enviame|envieme|necesito que|necesita que|hace falta que|te pide que|me puedes|puedes|podrias|puede usted|haz|hazme|prepara|preparame|revisa|dime|confirmame|avisame cuando|por favor|please|can you|could you|would you|send me|i need you to|let me know|prepare|review)\b/u;
 

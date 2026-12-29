@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { dictated, doubtful, drafted, excerpt, lasting, namedTogether } from "./person-request-words";
+import {
+  asksToSend,
+  dictated,
+  doubtful,
+  drafted,
+  excerpt,
+  lasting,
+  namedTogether,
+} from "./person-request-words";
 
 describe("what keeps a yes from being one (ADR-0151)", () => {
   it.each([
@@ -120,6 +128,23 @@ describe("whose words go out", () => {
     expect(namedTogether("dile a guille y a marta que", two)).toBe(true);
     expect(namedTogether("dile a Guillermo Soto, Marta Gil que", two)).toBe(true);
     expect(namedTogether("dile a guille que sí y a marta que", two)).toBe(false);
+  });
+
+  it("does not take somebody it does not know for the person named before", () => {
+    const one = ["Guillermo Soto"];
+    expect(namedTogether("dile a Guillermo Soto que", one)).toBe(true);
+    expect(namedTogether("dile a guille cuando puedas que", one)).toBe(true);
+    expect(namedTogether("dile a guille que sí y a mi hermano que", one)).toBe(false);
+    expect(namedTogether("tell guille yes and tell Joe that", one)).toBe(false);
+    expect(namedTogether("dile al jefe que", [])).toBe(false);
+    expect(namedTogether("tell him that", [])).toBe(true);
+    expect(namedTogether("dile que", [])).toBe(true);
+  });
+
+  it("knows the agent's question about a draft from any other", () => {
+    for (const q of ["¿Se lo envío?", "¿Lo mando así?", "¿Le digo esto?", "Shall I send it?"])
+      expect(asksToSend(q)).toBe(true);
+    for (const q of ["¿Quieres ver la agenda?", "¿Te lo resumo?"]) expect(asksToSend(q)).toBe(false);
   });
 
   it("finds nothing in an empty text", () => {
