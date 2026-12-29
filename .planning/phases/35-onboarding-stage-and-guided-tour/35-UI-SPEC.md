@@ -1,7 +1,8 @@
 ---
 phase: "35"
 slug: "onboarding-stage-and-guided-tour"
-status: draft
+status: approved
+reviewed_at: "2026-12-28"
 shadcn_initialized: true
 preset: "base-nova (components.json style, baseColor zinc, cssVariables, lucide)"
 created: "2026-12-28"
@@ -260,7 +261,7 @@ lead/echo → first card 24, card → card 16, last block → skip row 24. Panel
 | `waiting` (`running`, `stageView().waiting`: no agent text yet; agent `provisioning` or first turn not posted) | `FogOrb` + a heading at 26/32 px / 600 "{agent} se está preparando" / "{agent} is getting ready" + body at 16 px muted. The body switches to the slow sentence after 60 s | The stage's empty state. Composer enabled (a message queues, as in the chat) |
 | `step` | § 1.4 | The default state |
 | `typing` | § 1.4: lead muted, echo, typing line and activity line | |
-| `error`, load failed | Body 16 px: "No he podido cargar la entrevista." + `Button variant="outline"` `RefreshCw` "Reintentar" / "Try again" + `variant="link"` "Abrir el chat" / "Open the chat" | `role="alert"`; focus moves to "Reintentar" |
+| `error`, load failed | Body 16 px: "No he podido cargar la entrevista." + `Button variant="outline"` `RefreshCw` "Reintentar la carga" / "Reload the interview" + `variant="link"` "Abrir el chat" / "Open the chat" | `role="alert"`; focus moves to "Reintentar la carga" |
 | `error`, agent `error` or `disabled` | Body 16 px: "{agent} no puede responder ahora mismo. En el chat verás el motivo." + `Button` "Abrir el chat" | The chat already explains why (a bot in `error` answers why) |
 | Offline line (on top of any state) | First line of the panel, `role="status"`: `WifiOff` `size-4` + 33's sentence "Estás sin conexión. Inténtalo cuando vuelvas a tenerla." at 14 px muted | Shown while the browser is offline (`useConnectionMeta`). Realtime reconnecting alone shows nothing; data refetches on reconnect |
 | `completing` | § 2.3 | |
@@ -462,7 +463,7 @@ Both forms share one anatomy: `role="dialog"`, `aria-modal="true"`, `aria-labell
 1. Count: "{n} de {N}" / "{n} of {N}", 14 px / 400, muted, `tabular-nums`.
 2. Title: 16 px / 600, `mt-2` (8).
 3. Body: 14 px / 400 / 1.5, `text-muted-foreground`, `mt-1` (4), 1–2 sentences.
-4. Footer `mt-4` (16), `flex items-center gap-2`: "Saltar" (`ghost`, left, `mr-auto`) · "Atrás" (`outline`, `ArrowLeft`)
+4. Footer `mt-4` (16), `flex items-center gap-2`: "Saltar tutorial" (`ghost`, left, `mr-auto`) · "Atrás" (`outline`, `ArrowLeft`)
    · "Siguiente" (`default`).
    - On step 1, Back is **not rendered**.
    - On the last step, Next becomes "Listo" / "Done" and Skip is not rendered.
@@ -561,7 +562,7 @@ Exceptions, all on the 4 px grid:
 - **12 px:** column side and composer bottom < 640, the 12 px coachmark arrow, 33's completion heading → body.
 - **20 px:** panel padding < 640 and bottom-card padding (33's value).
 - **44 px:** touch targets (`h-11` / `size-11`) below 1024.
-- **56 px:** top bar height ≥ 640.
+- **56 px:** top bar height ≥ 640, the same `h-14` as `MobileTopBar` and `PageHeader` (inherited shell chrome).
 
 Card internals (`px-3.5`, 13/12 px) and the strip's `STRIP_FRAME` / `STRIP_BUTTON` values are inherited from 07.41 and
 07.26 and are not re-specified.
@@ -663,7 +664,7 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 | Waiting body | Suele tardar menos de un minuto. Puedes esperar aquí o salir y volver luego. | This usually takes under a minute. Wait here, or exit and come back later. |
 | Waiting body, after 60 s | Está tardando más de lo normal. Puedes salir: la entrevista te esperará. | This is taking longer than usual. You can exit; the interview will wait for you. |
 | Load error | No he podido cargar la entrevista. | Couldn't load the interview. |
-| Load error actions | Reintentar · Abrir el chat | Try again · Open the chat |
+| Load error actions | Reintentar la carga · Abrir el chat | Reload the interview · Open the chat |
 | Agent unavailable | {agent} no puede responder ahora mismo. En el chat verás el motivo. | {agent} can't answer right now. The chat shows why. |
 | Agent unavailable action | Abrir el chat | Open the chat |
 | Offline line | Estás sin conexión. Inténtalo cuando vuelvas a tenerla. | You're offline. Try again when you're back online. |
@@ -687,7 +688,7 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 | Key | ES | EN |
 |-----|----|----|
 | Count | {n} de {N} | {n} of {N} |
-| Buttons | Atrás · Siguiente · Saltar · Listo | Back · Next · Skip · Done |
+| Buttons | Atrás · Siguiente · Saltar tutorial · Listo | Back · Next · Skip tour · Done |
 | End status | Tutorial terminado. | Tour finished. |
 | Skip status | Tutorial saltado. Puedes verlo otra vez desde tu menú de usuario. | Tour skipped. You can take it again from your user menu. |
 | User-menu item | Ver tutorial | Take the tour |
@@ -699,7 +700,7 @@ the agent's name, rendered as plain text and truncated. Placeholders are in `{}`
 |---------|------|
 | Primary CTA | Hero: "Preparar mi Alter" (unchanged). Stage: the composer's send. Strip: "Seguir donde lo dejé". Tour: "Siguiente" / "Listo" |
 | Empty state | The `waiting` state: "{agent} se está preparando" + body, with the composer ready |
-| Error state | "No he podido cargar la entrevista." + "Reintentar"; the agent-unavailable line + "Abrir el chat"; the offline line |
+| Error state | "No he podido cargar la entrevista." + "Reintentar la carga"; the agent-unavailable line + "Abrir el chat"; the offline line |
 | Destructive confirmation | None. Skip ends the interview but can be restarted with `/perfil`, as in 07.26 |
 
 Removed: the hero success toast "{name} está listo. Empezamos en el chat." / "{name} is ready. Let's start in the chat."
@@ -714,7 +715,7 @@ Applicable state considerations resolved: 22 covered, 7 backstop, 0 unresolved.
 |----------|------------|--------|---------------------|
 | loading | Stage | ✅ covered | Skeleton panel, `aria-busy`, composer disabled (§ 1.7) |
 | empty | Stage before the first turn | ✅ covered | `waiting`: orb, heading, body; slow sentence after 60 s |
-| error | Stage load, agent error/disabled | ✅ covered | Alert body with "Reintentar" / "Abrir el chat" |
+| error | Stage load, agent error/disabled | ✅ covered | Alert body with "Reintentar la carga" / "Abrir el chat" |
 | offline | Stage | ✅ covered | Offline line on the panel, send disabled, draft kept |
 | streaming | Agent turn | ✅ covered | No token streaming: muted lead, echo, typing line and activity line, then the whole message (§ 1.4) |
 | error | Failed send | ✅ covered | Echo shows "No se ha enviado." + "Reintentar envío" |
