@@ -510,6 +510,8 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
     body: (t) => ({ ...turn(t), action: "pause", automationId: anyId(), expectedVersion: 1 }),
     expected: UNKNOWN,
   },
+  // ADR-0150: a stopped turn answers no waiting card.
+  "POST /approvals/answer": { body: (t) => ({ ...turn(t), outcome: "approved" }), expected: UNKNOWN },
   "POST /work/status": { body: (t) => ({ ...turn(t) }), expected: UNKNOWN },
   "POST /work-zone/sessions": { body: (t) => ({ ...turn(t), action: "list" }), expected: UNKNOWN },
   // ADR-0129: a stopped turn neither proposes a change to a session nor stops one.
