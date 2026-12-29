@@ -175,7 +175,9 @@ it("allows a single minted direct child while keeping the login document local a
   const { root } = bundle();
   const serve = loadWorkspaceAssets(root);
   const csp = serve(LOGIN, "GET", views).headers.get("content-security-policy");
-  expect(csp).toContain("frame-src https://api.example/api/v1/files/preview;");
+  expect(csp).toContain(
+    "frame-src https://api.example/api/v1/files/preview https://api.example/api/v1/apps/frame;",
+  );
   expect(csp).toContain("script-src 'self'");
   expect(serve(LOGIN, "GET").headers.get("content-security-policy")).toContain("frame-src 'none'");
   const mainFrame = { parent: null, origin, url: LOGIN, detached: false },

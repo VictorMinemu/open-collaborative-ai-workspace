@@ -182,7 +182,7 @@ describe("installed Files grants", () => {
     let current = true;
     const source = health(files);
     const frames = await createInstalledViewers(api, web, source.fn);
-    expect(frames.sources()).toEqual([`${files}/api/v1/files/preview`]);
+    expect(frames.sources()).toEqual([`${files}/api/v1/files/preview`, `${api}/api/v1/apps/frame`]);
     expect(frames.claim(target)).toBeNull();
     expect(await frames.approvePreview(grant(), () => current)).toBe(true);
     expect(source.calls).toHaveLength(2);
@@ -198,7 +198,7 @@ describe("installed Files grants", () => {
   });
   it("keeps a single-domain desktop installation working without allowing other resource kinds", async () => {
     const frames = await createInstalledViewers(api, web, health(null).fn);
-    expect(frames.sources()).toEqual([`${api}/api/v1/files/preview`]);
+    expect(frames.sources()).toEqual([`${api}/api/v1/files/preview`, `${api}/api/v1/apps/frame`]);
     const url = target.replace(files, api);
     expect(await frames.approvePreview({ ...grant(), url }, () => true)).toBe(true);
     expect(frames.claim(url)?.()).toBe(true);
@@ -229,10 +229,43 @@ describe("installed Files grants", () => {
       health("https://*.example"),
       health("https://user@files.example"),
     ]) {
-      expect((await createInstalledViewers(api, web, bad.fn)).sources()).toEqual([]);
+      expect((await createInstalledViewers(api, web, bad.fn)).sources()).toEqual([
+        `${api}/api/v1/apps/frame`,
+      ]);
     }
     const replaced = await createInstalledViewers(api, web, health("https://new.example").fn);
     expect(await replaced.approvePreview(grant(), () => true)).toBe(false);
+  });
+});
+
+describe("made app pages (ADR-0169)", () => {
+  const api = "https://api.example";
+  const url = `${api}/api/v1/apps/frame?t=mapp1.e30.${"a".repeat(43)}`;
+  const open = () => createInstalledViewers(api, "https://workspace.example", health(null).fn);
+  it("admits the exact minted address once, for the member it was minted for", async () => {
+    const frames = await open();
+    expect(frames.claim(url)).toBeNull();
+    let current = true;
+    expect(frames.approveApp(url, () => current)).toBe(true);
+    for (const other of [`${url}&x=1`, `${url}#x`, url.replace("/frame?", "/frames?")])
+      expect(frames.claim(other)).toBeNull();
+    const active = frames.claim(url);
+    expect(active?.()).toBe(true);
+    expect(frames.claim(url)).toBeNull();
+    current = false;
+    expect(active?.()).toBe(false);
+    expect(frames.approveApp(url, () => current)).toBe(false);
+  });
+  it("refuses another server, another path and anything that is not a page token", async () => {
+    const frames = await open();
+    for (const bad of [
+      url.replace(api, "https://other.example"),
+      url.replace("/apps/frame", "/files/preview"),
+      `${api}/api/v1/apps/frame?t=fpv1.e30.${"a".repeat(43)}`,
+      `${url}&next=https://other.example`,
+      "",
+    ])
+      expect(frames.approveApp(bad, () => true)).toBe(false);
   });
 });
 
@@ -277,7 +310,7 @@ it("accounts for exactly one bodyless private viewer discovery on the specified 
       res.end(JSON.stringify({ status: "ok", filePreviewOrigin: null }));
     });
     const approved = await createInstalledViewers(origin, origin);
-    expect(approved.sources()).toEqual([`${origin}/api/v1/files/preview`]);
+    expect(approved.sources()).toEqual([`${origin}/api/v1/files/preview`, `${origin}/api/v1/apps/frame`]);
     expect(metadata.seen()).toBe(true);
     expect(metadata.accepts(read)).toBe(false);
   } finally {
