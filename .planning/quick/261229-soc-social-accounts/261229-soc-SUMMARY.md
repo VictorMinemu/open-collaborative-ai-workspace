@@ -33,8 +33,12 @@ An automated review of the commits then gave 4 more, also fixed: button names wi
 recognised, a publication is taken before the click that sends it (a lost answer counts as sent), the text is compared
 with its signs, accents and emoji, and a name the bot itself wrote is never taken for the mention a site puts in a reply.
 
+A second one gave 3 on those fixes, also fixed: only the step itself decides whether the permission is given back, a name
+in front of an answer counts only right after the approved press on Reply on a page opened without data in its address,
+and mentions, hashtags and links must match exactly, in the message and on the page.
+
 ## Evidence
 
-- `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 8 cases.
-- `infra/sandbox/test/publication.test.mjs`: the browser agent alone on that network. 10 cases.
+- `publication-real.int.test.ts`: API, PostgreSQL, storage and a real Chromium on a local photo network. 9 cases.
+- `infra/sandbox/test/publication.test.mjs`: the browser agent alone on that network. 11 cases.
 - Not run: `pnpm verify`, CI, a real social network, a real model, the browser image on Linux or gVisor.
