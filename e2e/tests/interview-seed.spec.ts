@@ -22,7 +22,7 @@ const seedReply = (m: MentionPayload) => `Seed: ${m.message.text}${turnContextSu
 test("an interview ended by the seed helper leaves a normal agent", async ({ browser }, info) => {
   test.setTimeout(90_000);
   const { sam, samId } = await samApi();
-  const bot = await freshPersonalBot(SAM, samId);
+  const bot = await freshPersonalBot(SAM, samId, { interview: "running" });
   const onboarding = async () => {
     const res = await sam.get(`/api/v1/agents/${bot.id}/onboarding`);
     expect(res.ok(), `onboarding of ${bot.id}: ${res.status()}`).toBe(true);
@@ -58,7 +58,7 @@ test("an interview expired by the sweep ends on the open page with one paused no
 }, info) => {
   test.setTimeout(90_000);
   const { sam, samId } = await samApi();
-  const bot = await freshPersonalBot(SAM, samId);
+  const bot = await freshPersonalBot(SAM, samId, { interview: "running" });
   const cell = await startCell({ replyText: seedReply });
   const { page, context } = await openAs(browser, SAM, info.project.name);
   try {

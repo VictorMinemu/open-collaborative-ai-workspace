@@ -23,15 +23,16 @@ export type InterviewStep =
   | { calls: SimulatedCall[] };
 
 /**
- * The member's only personal agent, recreated (`freshPersonalBot`), once its interview runs: creating the agent starts
- * it (D-01), so this polls the owner's `GET /api/v1/agents/<id>/onboarding` until `status` is `running` (20 s) and
- * expects the interview to live in the agent's DM.
+ * The member's only personal agent, recreated (`freshPersonalBot` with `{ interview: "running" }`: the default ends
+ * the interview, 35-16), once its interview runs: creating the agent starts it (D-01), so this polls the owner's
+ * `GET /api/v1/agents/<id>/onboarding` until `status` is `running` (20 s) and expects the interview to live in the
+ * agent's DM.
  */
 export async function freshInterviewAgent(
   user: Actor,
   userId: string,
 ): Promise<{ id: string; dmId: string }> {
-  const agent = await freshPersonalBot(user, userId);
+  const agent = await freshPersonalBot(user, userId, { interview: "running" });
   const api = await apiAs(user);
   try {
     const state = async () => {
