@@ -2,7 +2,7 @@
 
 import type { AppCard, AppPerson, AppShareInput, AppShares, AppShareView, AppUnshare } from "@ocw/contracts";
 import { Building2, Check, Link2, Search, UsersRound, X } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { UserAvatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -286,6 +286,16 @@ function Find({
   const members = useMembers();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // On the click, not when the focus leaves: closing moves what is below, and a press on it would land beside it.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("click", outside);
+    return () => document.removeEventListener("click", outside);
+  }, [open]);
   const wanted = query.trim().toLocaleLowerCase();
   const has = new Set([owner, ...data.shares.map((s) => s.id)]);
   const all: Found[] = [
@@ -302,14 +312,7 @@ function Find({
     .filter((f) => !has.has(f.id) && f.name.toLocaleLowerCase().includes(wanted))
     .slice(0, wanted ? 20 : 8);
   return (
-    // Leaving it with the keyboard or a tap elsewhere closes the list.
-    // biome-ignore lint/a11y/noStaticElementInteractions: it only hears the focus leave the search and its results
-    <div
-      className="grid gap-1.5"
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
-      }}
-    >
+    <div ref={box} className="grid gap-1.5">
       <div className="relative">
         {members.isPending ? (
           <Spinner className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
@@ -326,7 +329,7 @@ function Find({
           className="h-11 pl-9 max-md:text-base"
           value={query}
           disabled={disabled}
-          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onChange={(e) => {
             setQuery(e.currentTarget.value);
             setOpen(true);

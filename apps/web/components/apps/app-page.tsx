@@ -46,7 +46,10 @@ export const reachLabel = (reach: string, owner: string | null | undefined, mine
 /** An app's page. `older` is shown when the id belongs to an app from before ADR-0173. */
 export function AppPage({ appId, older }: { appId: string; older: ReactNode }) {
   const app = useApp(appId);
-  if (isApiError(app.error, 404)) return older;
+  // The name stays for a moment after the app went: what was on screen says so instead of turning into something else.
+  const [had, setHad] = useState<string | null>(null);
+  if (app.data && had !== app.data.app.name) setHad(app.data.app.name);
+  if (isApiError(app.error, 404)) return had === null ? older : <AppGone name={had} />;
   // A failed refresh never takes an open app, and what somebody is writing in it, off the screen.
   if (app.data) return <OpenApp key={appId} detail={app.data} />;
   if (app.isError)
@@ -63,6 +66,21 @@ export function AppPage({ appId, older }: { appId: string; older: ReactNode }) {
       </AppShell>
     );
   return <AppShell title="Mini app" />;
+}
+
+function AppGone({ name }: { name: string }) {
+  return (
+    <AppShell title={name}>
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
+        <p role="status" className="text-sm">
+          You do not have this app any more.
+        </p>
+        <Link href="/mini-apps" prefetch={false} className={cn(buttonVariants(), "min-h-11")}>
+          See your mini apps
+        </Link>
+      </div>
+    </AppShell>
+  );
 }
 
 function AppShell({
