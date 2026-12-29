@@ -584,6 +584,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_work_status",
     "ocw_work_zone_read",
     "ocw_work_zone_control",
+    "ocw_settings",
   ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
@@ -662,6 +663,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_work_status: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
+        ocw_settings: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,
@@ -809,6 +811,7 @@ describe("per-turn policy (D-07, SC4)", () => {
       ["agent", samBotId, "ocw_automation_manage", "ocw_work_status"],
       ["user", samId, "ocw_work_zone_control", "ocw_work_zone_read"],
       ["agent", samBotId, "ocw_work_zone_read", "ocw_work_zone_control"],
+      ["user", samId, "ocw_settings", "ocw_work_status"],
     ] as const) {
       const drop = await rule("deny", kind, id, "bot.tool.use", denied);
       try {

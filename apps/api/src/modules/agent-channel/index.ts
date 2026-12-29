@@ -47,6 +47,7 @@ import {
   cellSubscriptions,
   findAgent,
 } from "../agent";
+import type { AgentSettings } from "../agent-settings";
 import type { ApprovalService } from "../approval";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
@@ -318,6 +319,8 @@ export function createAgentChannelModule(
       readWorkStatus: typeof import("../background").readWorkStatus;
       /** ADR-0129: absent = the `/work-zone/sessions` and `/work-zone/control` routes are not served. */
       sessions?: WorkSessionControl | null;
+      /** ADR-0161: absent = the `/settings` route is not served. */
+      settings?: AgentSettings;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];
       cancel: AutomationScheduled["cancel"];

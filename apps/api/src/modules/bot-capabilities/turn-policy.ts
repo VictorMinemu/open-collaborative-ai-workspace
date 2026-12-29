@@ -53,6 +53,7 @@ import {
   SANDBOX_TOOL_NAMES,
   SEARCH_TOOL_FLAGS,
   SEARCH_TOOL_NAMES,
+  SETTINGS_FLAGS,
   SKILL_DRAFT_FLAGS,
   SKILL_FIND_FLAGS,
   SKILL_READ_FLAGS,
@@ -2060,6 +2061,9 @@ export async function turnPolicy(
         if (name === BUILTIN_TOOLS.workStatus) reserve(name, WORK_STATUS_FLAGS);
         else if (name === BUILTIN_TOOLS.automationManage) {
           if (computed.effective.dateTime.effective) reserve(name, AUTOMATION_MANAGE_FLAGS);
+        } else if (name === BUILTIN_TOOLS.settings) {
+          // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
+          reserve(name, SETTINGS_FLAGS);
         } else if (usesWorkZone)
           reserve(
             name,

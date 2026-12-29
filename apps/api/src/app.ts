@@ -62,6 +62,7 @@ import {
   resumeKeyUse,
   type SandboxBudgets,
 } from "./modules/agent-channel";
+import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
 import { createAiChatModule } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
@@ -913,6 +914,11 @@ export async function buildApp(
       reminders: {
         manage: automation.manage,
         readWorkStatus,
+        settings: createAgentSettings(core, approvals.service, {
+          hr: hr.settings,
+          me: mySettings(core, perms),
+          company: companySettings(core, perms),
+        }), // ADR-0161: settings by chat, each area through its own module
         sessions: workSession.sessionControl, // ADR-0129: the owner's existing Work Zone sessions
         create: automation.reminders.create,
         list: automation.scheduled.list,
