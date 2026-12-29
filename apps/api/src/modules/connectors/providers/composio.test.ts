@@ -176,6 +176,71 @@ it("distinguishes plan and short limits even when scope is absent", async () => 
   ).toBe("plan_limit");
 });
 
+it("reads the provider's whole catalogue, page by page, and leaves out what nobody could sign in to", async () => {
+  const slugs = async () => (await provider.toolkits(ctx)).map((t) => t.slug);
+  const first = await slugs();
+  expect(first).toEqual(expect.arrayContaining(["gmail", "googleads", "zoho_books", "odoo", "fixture_mcp"]));
+  // Shopify needs an app of the company's own; Hacker News has no account at all.
+  expect(first).not.toContain("shopify");
+  expect(first).not.toContain("hackernews");
+  fake.control({
+    ownApps: ["shopify"],
+    toolkits: [
+      ...Array.from({ length: 1200 }, (_, i) => ({
+        slug: `extra_${i}`,
+        name: `Extra ${i}`,
+        schemes: ["API_KEY"],
+        managed: [],
+      })),
+      { slug: "Not a slug!", name: "Broken", schemes: ["API_KEY"], managed: [] },
+      { slug: "brand_new", name: "  Brand\u202e\n New ", schemes: ["OAUTH2"], managed: ["OAUTH2"] },
+    ],
+  });
+  const all = await provider.toolkits(ctx);
+  expect(all).toHaveLength(first.length + 1202);
+  expect(all.at(-1)).toEqual({ slug: "brand_new", name: "Brand New" });
+  expect(all.map((t) => t.slug)).toContain("shopify");
+  expect(fake.state().hits["GET /toolkits"]).toBe(3);
+});
+
+it.each([
+  ["odoo", "API_KEY"],
+  ["fixture_mcp", "DCR_OAUTH"],
+])("signs in to %s with the service's own %s, on one configuration of ours", async (toolkit, authScheme) => {
+  // Another configuration of the company may carry a shared key: it is never the one a member signs in with.
+  await egress.fetch(`${baseUrl}/api/v3.1/auth_configs`, {
+    method: "POST",
+    headers: { "x-api-key": key },
+    body: JSON.stringify({
+      toolkit: { slug: toolkit },
+      auth_config: { type: "use_custom_auth", authScheme, name: "Finance only", credentials: {} },
+    }),
+  });
+  await provider.connectLink(ctx, { ...input, toolkit });
+  expect(fake.state().lastConfig).toEqual({
+    toolkit: { slug: toolkit },
+    auth_config: {
+      type: "use_custom_auth",
+      authScheme,
+      name: `ocw-${toolkit}`,
+      credentials: {},
+      is_enabled_for_tool_router: true,
+    },
+  });
+  const ours = fake.state().lastLink?.auth_config_id;
+  await provider.connectLink(ctx, { ...input, toolkit });
+  expect(fake.state().lastLink?.auth_config_id).toBe(ours);
+  expect(fake.state().hits["POST /auth_configs"]).toBe(2);
+});
+
+it("uses the company's own app where the provider has none, and says so when there is none", async () => {
+  const shopify = { ...input, toolkit: "shopify" };
+  await expect(provider.connectLink(ctx, shopify)).rejects.toMatchObject({ code: "not_found" });
+  fake.control({ ownApps: ["shopify"] });
+  await provider.connectLink(ctx, shopify);
+  expect(fake.state().hits["POST /auth_configs"]).toBeUndefined();
+});
+
 function replying(...responses: Response[]) {
   return createComposioProvider({
     ...deps,

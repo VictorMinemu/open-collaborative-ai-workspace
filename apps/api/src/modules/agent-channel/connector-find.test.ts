@@ -265,6 +265,7 @@ describe("the offer (D-25, D-61, T-0726-14-S)", () => {
           usable: true,
           personalAllowed: false,
           registryName: null,
+          checked: true,
           unreviewed: null,
         },
       ],

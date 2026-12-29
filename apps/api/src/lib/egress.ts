@@ -30,7 +30,9 @@ import type { Env } from "../config/env";
  * - Private (RFC 1918, CGNAT 100.64/10, ULA fc00::/7): refused unless the exact `host:port` is in the call's
  *   `privateAllow`, which also admits plain http to it.
  * - Platform hosts (compose service names, the hosts of the API's own URLs, `127.0.0.1:<PORT>`): refused by name, by
- *   `host:port` and by resolved address, even when a caller allows them.
+ *   `host:port` and by resolved address, even when a caller allows them. The platform's own site (`publicHosts`) may
+ *   share a public address with other sites, as every site behind one CDN does: there another name is not the platform
+ *   (ADR-0179). Its own names, the bare address and any private address stay refused.
  * - Redirects are never followed (`redirect: "manual"` is forced), credentials in URLs and non-http(s) schemes are
  *   refused, https is required unless the host is explicitly allowed, and the response is capped in bytes and time.
  * - Errors carry a code and the host only: never a path, a query or a header.
@@ -117,6 +119,8 @@ export interface EgressResolver {
 
 export interface CreateEgressOptions {
   platformHosts: readonly string[];
+  /** The entries of `platformHosts` that are public web sites: they do not own the public address they answer at. */
+  publicHosts?: readonly string[];
   testHosts?: ReadonlyMap<string, string>;
   /** A test can trust its own loopback provider fixture, never another origin. */
   nativeFixtureCa?: Buffer;
@@ -157,6 +161,16 @@ export function platformHostsFromEnv(env: Env): string[] {
   return hosts;
 }
 
+/**
+ * ADR-0179: the platform hosts anyone on the internet already reaches by name over https, the API's public URL and the
+ * MCP issuer. Never a database, a store or an engine: those own their address, public or not.
+ */
+export function publicHostsFromEnv(env: Env): string[] {
+  const hosts = env.OCW_PUBLIC_API_URL ? [hostPortOf(env.OCW_PUBLIC_API_URL)] : [];
+  if (env.mcpOAuth?.enabled) hosts.push(new URL(env.mcpOAuth.issuer).hostname);
+  return hosts;
+}
+
 function ownPlatformHosts(env: Env): string[] {
   const hosts = new Set<string>([...PLATFORM_SERVICE_NAMES, "embeddings", "reranker"]);
   for (const url of [
@@ -191,7 +205,13 @@ interface Platform {
   names: Set<string>;
   hostPorts: Set<string>;
   /** Platform names and the hosts of platform host:port entries that need resolving. */
-  toResolve: Array<{ host: string; port: string | null }>;
+  toResolve: Array<{ host: string; port: string | null; site: boolean }>;
+}
+
+/** The addresses the platform answers at: its own, and the public ones its sites may share with other names. */
+interface PlatformAddresses {
+  own: Set<string>;
+  shared: Set<string>;
 }
 
 /**
@@ -211,7 +231,11 @@ export async function fetchMcpIssuer(
   if (!policy.enabled || !["discovery", "keys", "token", "introspection"].includes(request.purpose))
     throw new EgressRefusedError("bad_url", null);
   const endpoint = policy.profile[request.purpose];
-  const client = createEgress({ platformHosts: ownPlatformHosts(env), testHosts: env.OCW_EGRESS_TEST_HOSTS });
+  const client = createEgress({
+    platformHosts: ownPlatformHosts(env),
+    publicHosts: publicHostsFromEnv(env),
+    testHosts: env.OCW_EGRESS_TEST_HOSTS,
+  });
   const headers = new Headers({ accept: "application/json" });
   const init: RequestInit = { method: "GET", headers, ...(signal ? { signal } : {}) };
   if (request.purpose === "token" || request.purpose === "introspection") {
@@ -226,13 +250,14 @@ export async function fetchMcpIssuer(
   });
 }
 
-function compilePlatform(entries: readonly string[]): Platform {
+function compilePlatform(entries: readonly string[], publicHosts: readonly string[] = []): Platform {
+  const sites = new Set(publicHosts);
   const platform: Platform = { names: new Set(), hostPorts: new Set(), toResolve: [] };
   for (const entry of entries) {
     const hp = parseHostPort(entry);
     if (hp) {
       platform.hostPorts.add(formatHostPort(hp.host, hp.port));
-      if (!isIP(hp.host)) platform.toResolve.push({ host: hp.host, port: hp.port });
+      if (!isIP(hp.host)) platform.toResolve.push({ ...hp, site: sites.has(entry) });
       continue;
     }
     const name = normalizeHost(entry);
@@ -240,7 +265,7 @@ function compilePlatform(entries: readonly string[]): Platform {
     if (isIP(name)) platform.hostPorts.add(name);
     else {
       platform.names.add(name);
-      platform.toResolve.push({ host: name, port: null });
+      platform.toResolve.push({ host: name, port: null, site: sites.has(entry) });
     }
   }
   return platform;
@@ -304,7 +329,7 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
   const testHosts = new Map<string, string>();
   for (const [name, address] of opts.testHosts ?? [])
     testHosts.set(normalizeHost(name), normalizeHost(address));
-  const platform = compilePlatform(opts.platformHosts);
+  const platform = compilePlatform(opts.platformHosts, opts.publicHosts);
   const lookup: EgressLookup =
     opts.lookup ??
     (async (host) => {
@@ -315,19 +340,27 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
     });
 
   // Platform addresses: "address" (a compose service, any port) and "address:port" (a URL the API uses).
-  let platformCache: { at: number; addresses: Promise<Set<string>> } | null = null;
-  const platformAddresses = (): Promise<Set<string>> => {
-    if (platform.toResolve.length === 0) return Promise.resolve(new Set());
+  let platformCache: { at: number; addresses: Promise<PlatformAddresses> } | null = null;
+  const platformAddresses = (): Promise<PlatformAddresses> => {
     if (platformCache && Date.now() - platformCache.at < PLATFORM_TTL_MS) return platformCache.addresses;
     const addresses = Promise.all(
-      platform.toResolve.map(async ({ host, port }) => {
+      platform.toResolve.map(async ({ host, port, site }) => {
         const answer = await withTimeout(lookup(host), PLATFORM_LOOKUP_MS, []);
         return answer.map((a) => {
           const address = normalizeHost(a.address);
-          return port === null ? address : formatHostPort(address, port);
+          return {
+            entry: port === null ? address : formatHostPort(address, port),
+            shared: site && classifyAddress(address) === "public",
+          };
         });
       }),
-    ).then((lists) => new Set(lists.flat()));
+    ).then((lists) => {
+      const all = lists.flat();
+      return {
+        own: new Set(all.filter((a) => !a.shared).map((a) => a.entry)),
+        shared: new Set(all.filter((a) => a.shared).map((a) => a.entry)),
+      };
+    });
     platformCache = { at: Date.now(), addresses };
     return addresses;
   };
@@ -339,8 +372,10 @@ export function createEgress(opts: CreateEgressOptions): Egress & EgressResolver
     if (platform.hostPorts.has(address) || platform.hostPorts.has(addressPort)) {
       throw new EgressRefusedError("platform_host", target.host);
     }
-    const resolved = await platformAddresses();
-    if (resolved.has(address) || resolved.has(addressPort)) {
+    const { own, shared } = await platformAddresses();
+    const holds = (set: ReadonlySet<string>) => set.has(address) || set.has(addressPort);
+    // A shared address says nothing about the site: the name does, and `targetOf` already refused the platform's own.
+    if (holds(own) || (isIP(target.host) && holds(shared))) {
       throw new EgressRefusedError("platform_host", target.host);
     }
     if (testHosts.get(target.host) === address) return;
@@ -613,7 +648,11 @@ const memo = new WeakMap<Env, Egress & EgressResolver>();
 export function egressFor(env: Env): Egress & EgressResolver {
   let egress = memo.get(env);
   if (!egress) {
-    egress = createEgress({ platformHosts: platformHostsFromEnv(env), testHosts: env.OCW_EGRESS_TEST_HOSTS });
+    egress = createEgress({
+      platformHosts: platformHostsFromEnv(env),
+      publicHosts: publicHostsFromEnv(env),
+      testHosts: env.OCW_EGRESS_TEST_HOSTS,
+    });
     memo.set(env, egress);
   }
   return egress;

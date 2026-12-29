@@ -38,7 +38,11 @@ import {
   botConnectionFor,
   credentialKeyOf,
   credentialStatusFor,
+  isUnreviewedProviderServer,
+  matchToolkits,
   mayConfigureBotAccount,
+  mayUseUnreviewed,
+  providerToolkits,
   resolveAccount,
 } from "../connectors";
 import { effectiveVaultItems } from "../keychain";
@@ -114,6 +118,8 @@ export interface CatalogHit {
   personalAllowed: boolean;
   /** 07.41-15 review (K): the public-list row a member installed it from; null for a reviewed or admin server. */
   registryName: string | null;
+  /** False when nobody of the company reviewed it: a member brought it from the public list or the provider. */
+  checked: boolean;
   /** Its host and verified namespace, shown as "not reviewed" on its Connect card (`publicListGate`); null otherwise. */
   unreviewed: { host: string; publisher: string } | null;
 }
@@ -138,6 +144,8 @@ export interface FindGroups {
   registry: McpRegistryRecord[];
   registryState: ConnectorRegistryState;
   keys: Array<KeyMatch & { host: string }>;
+  /** ADR-0174: services of the company's connection provider, by name; `ocw_connect` signs in to them. */
+  hosted: Array<{ name: string; host: string }>;
 }
 
 /** The lowercase host of an https URL we hold (directory entries, catalog servers); null when it has none. */
@@ -162,6 +170,7 @@ export function mergeGroups(input: {
   entries: readonly ConnectorDirectoryEntry[];
   registry: McpRegistrySearch;
   keys: Array<KeyMatch & { host: string }>;
+  hosted?: Array<{ name: string; host: string }>;
 }): FindGroups {
   const directory: DirectoryHit[] = input.entries.map((entry) => ({ entry, record: null }));
   const byUrl = new Map<string, DirectoryHit>();
@@ -186,6 +195,10 @@ export function mergeGroups(input: {
     registry,
     registryState: input.registry.state,
     keys: input.keys,
+    // One already in the catalog reads as the catalog server it is, with the asker's own state.
+    hosted: (input.hosted ?? []).filter(
+      (h) => !input.catalog.some((c) => c.name.toLowerCase() === h.name.toLowerCase()),
+    ),
   };
 }
 
@@ -211,16 +224,18 @@ export function modelResultOf(
   card?: ConnectorFindModelResult["card"],
 ): ConnectorFindModelResult {
   return ConnectorFindModelResult.parse({
-    catalog: modelGroup(
-      groups.catalog.map((c) => ({
+    catalog: modelGroup([
+      ...groups.catalog.map((c) => ({
         name: c.name,
         host: c.host,
         auth: c.auth,
         state: c.state,
         // A member's public-list install was never checked by anyone (07.41-15 review K).
-        checked: c.registryName === null,
+        checked: c.checked,
       })),
-    ),
+      // The company turned these on together: each is one sign-in away.
+      ...groups.hosted.map((h) => ({ ...h, auth: "unknown", state: "not_connected", checked: false })),
+    ]),
     directory: modelGroup(
       groups.directory.map((d) => ({
         name: d.entry.name,
@@ -426,6 +441,7 @@ async function catalogHits(
     query: string;
     entries: readonly ConnectorDirectoryEntry[];
     tainted: boolean;
+    unreviewedAllowed: boolean;
   },
 ): Promise<CatalogHit[]> {
   const q = p.query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
@@ -468,6 +484,9 @@ async function catalogHits(
       });
       if ("account" in shared) askerState = shared.account.status;
     }
+    // ADR-0174: one a member brought in is offered to the others only while they could have brought it themselves.
+    if (askerState === "not_connected" && isUnreviewedProviderServer(server) && !p.unreviewedAllowed)
+      continue;
     const botAccount =
       p.agentId !== null && isPerMemberMode(server.authMode)
         ? await botConnectionFor(tx, p.agentId, server.id)
@@ -488,6 +507,7 @@ async function catalogHits(
       usable: !refusedSignIn,
       personalAllowed: server.personalAllowed,
       registryName: server.registryName,
+      checked: server.registryName === null && !isUnreviewedProviderServer(server),
       unreviewed: gate.unreviewed,
     });
     if (hits.length === PER_GROUP) break;
@@ -562,6 +582,8 @@ export async function findConnectors(
     registry: McpRegistrySearch;
     /** The turn's taint as it stands (a person's own find: false), for the public-list gate (07.41-15 review K). */
     tainted: boolean;
+    /** ADR-0174: the provider's services with this name, read by the caller outside any transaction. */
+    hosted?: Array<{ name: string; host: string }>;
   },
 ): Promise<FoundConnectors> {
   const entries = findDirectoryEntries(p.query);
@@ -572,6 +594,7 @@ export async function findConnectors(
     query: p.query,
     entries,
     tainted: p.tainted,
+    unreviewedAllowed: await mayUseUnreviewed(tx, perms, p.asker),
   });
   const restHosts = [...new Set(entries.flatMap((e) => (e.kind === "rest" ? (hostOf(e.url) ?? []) : [])))];
   const owned =
@@ -579,7 +602,13 @@ export async function findConnectors(
   const keys = owned
     ? restHosts.flatMap((host) => keyMatchesOf(owned, host).map((k) => ({ ...k, host })))
     : [];
-  const groups = mergeGroups({ catalog, entries, registry: p.registry, keys });
+  const groups = mergeGroups({
+    catalog,
+    entries,
+    registry: p.registry,
+    keys,
+    ...(p.hosted ? { hosted: p.hosted } : {}),
+  });
   const first = catalog.find(
     (c) =>
       c.perMember && c.usable && (c.askerState === "not_connected" || c.askerState === "needs_reconnect"),
@@ -587,7 +616,8 @@ export async function findConnectors(
   const setup =
     p.agentId === null ? null : await setupFor(tx, perms, { asker: p.asker, agentId: p.agentId, catalog });
   let offer: ConnectorOfferDraft | null = null;
-  if (catalog.length === 0) {
+  // Nobody is asked to add an unreviewed server for a service the company's provider already signs in to.
+  if (catalog.length === 0 && (groups.hosted.length === 0 || entries.length > 0)) {
     const principal = { kind: "user" as const, userId: p.asker };
     const canAdd = (await perms.decide(tx, principal, "mcp.manage")).allowed;
     const canPropose = canAdd || (await perms.decide(tx, principal, "connector.connect")).allowed;
@@ -641,6 +671,14 @@ export function registerConnectorFindRoutes(
   deps: { perms: PermissionService },
 ): void {
   const registry = registryClientOf(core);
+  const providerHost = hostOf(core.env.composioBaseUrl);
+
+  /** ADR-0174: the provider's services these words name; none when it is off or after outside content. */
+  async function hostedHits(ctx: { organizationId: string; userId: string }, query: string) {
+    if (!providerHost) return [];
+    const { exact, close } = matchToolkits(await providerToolkits(core, deps.perms, ctx, query), query);
+    return (exact ? [exact] : close).map((t) => ({ name: t.name, host: providerHost }));
+  }
 
   /** A refusal decided on a live turn, before the claim: recorded and audited, the turn not counted. */
   async function refuse(
@@ -775,6 +813,7 @@ export function registerConnectorFindRoutes(
       const answer: McpRegistrySearch = isOwnWhatsApp(body.query)
         ? { state: "ok", records: [] }
         : await registry.search(body.query);
+      const hosted = isOwnWhatsApp(body.query) || claimed.tainted ? [] : await hostedHits(ctx, body.query);
 
       const outcome = await core.db.withTenant(ctx, async (tx) => {
         const result = await findConnectors(tx, deps.perms, {
@@ -784,6 +823,7 @@ export function registerConnectorFindRoutes(
           query: body.query,
           registry: answer,
           tainted: claimed.tainted,
+          hosted,
         });
         await finishToolCall(tx, core, {
           cell,
