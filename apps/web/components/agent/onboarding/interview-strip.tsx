@@ -3,9 +3,10 @@
 import { SkipForward, UserRound } from "lucide-react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useOnboardingAction, useOnboardingPending } from "@/lib/onboarding-queries";
+import { cn } from "@/lib/utils";
 import { Routines } from "../background/routines";
 import { welcomePath } from "../model";
 import { failureText, STRIP_BUTTON, STRIP_FRAME } from "./interview-offer";
@@ -46,17 +47,16 @@ export function InterviewStrip({ agentId, onSettled }: { agentId: string; onSett
             {" · Answer, skip a question or ask anything."}
           </span>
         </p>
-        <Button
-          size="sm"
-          className={STRIP_BUTTON}
-          nativeButton={false}
-          render={<Link href={welcomePath(agentId)} />}
+        {/* The default Button's look on a real link: it navigates, so it keeps the link role. */}
+        <Link
+          href={welcomePath(agentId)}
+          className={cn(buttonVariants({ size: "sm" }), STRIP_BUTTON)}
           aria-label={copy.stripResume}
           data-testid="interview-resume"
         >
           <span className="max-sm:hidden">{copy.stripResume}</span>
           <span className="sm:hidden">{copy.stripResumeShort}</span>
-        </Button>
+        </Link>
         <Button
           size="sm"
           variant="ghost"
