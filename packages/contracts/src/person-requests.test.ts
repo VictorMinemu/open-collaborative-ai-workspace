@@ -10,7 +10,9 @@ import {
   ownWords,
   PersonRequestDecision,
   saysNo,
+  speaksOfAsking,
   TeammateToolInput,
+  tellsToDo,
   trustStatement,
 } from "./person-requests";
 
@@ -87,8 +89,12 @@ describe("what a message is", () => {
     expect(namesPerson("todo lo de Nacho Pérez", "Nacho Pérez", others)).toBe(true);
     expect(namesPerson("todo lo de Nacho Pérez Gil", "Nacho Pérez", ["Nacho Pérez Gil"])).toBe(false);
     expect(namesPerson("todo lo de Nacho", "Nacho", ["Nacho"])).toBe(false);
-    expect(trustStatement("lo que pida Nacho, adelante", "Nacho Pérez", others)).toBe(false);
-    expect(trustStatement("lo que pida Nacho Pérez, adelante", "Nacho Pérez", others)).toBe(true);
+    expect(namesPerson("todo lo de Sam Lee", "Lee Wong", ["Sam Lee"])).toBe(false);
+    expect(namesPerson("todo lo de Juan Carlos", "Carlos Ruiz", ["Juan Carlos Gil"])).toBe(false);
+    expect(namesPerson("todo lo de Juan Carlos", "Carlos", ["Juan Carlos Gil"])).toBe(false);
+    expect(namesPerson("todo lo de Carlos Ruiz", "Carlos Ruiz", ["Juan Carlos Gil"])).toBe(true);
+    expect(trustStatement("todo lo que pida Nacho, adelante", "Nacho Pérez", others)).toBe(false);
+    expect(trustStatement("todo lo que pida Nacho Pérez, adelante", "Nacho Pérez", others)).toBe(true);
   });
 
   it("reads only the person's own words", () => {
@@ -98,6 +104,52 @@ describe("what a message is", () => {
     expect(goAhead("no, todavía no lo envíes")).toBe(false);
     expect(goAhead("¿qué quiere?")).toBe(false);
     expect(goAhead("```\nsend it\n```\nqué es esto")).toBe(false);
+  });
+
+  it.each([
+    // Security review of ADR-0151: an ordinary reply that holds the same words says nothing about trust.
+    "Dile a Nacho que todo ok",
+    "Dile a Nacho que sí, cuando quiera",
+    "Tell Nacho yes, all good",
+    "Ya he hecho todo lo que me pide Nacho, ok",
+    "Si todo lo que pide Nacho es esto, adelante",
+    "Hoy adelante con todo lo que pida Nacho",
+    "Todo lo que me pida Nacho de horarios, pero nada más, adelante",
+    "Adelante con lo de Nacho",
+    "Nacho siempre pide lo mismo, vale",
+    "Haz lo que pide Nacho",
+    "I always do what Nacho asks",
+  ])("is no standing permission: %s", (body) => {
+    expect(trustStatement(body, "Nacho Pérez")).toBe(false);
+  });
+
+  it("knows a message about asking from any other", () => {
+    for (const yes of ["que me pregunte antes", "solo avísame", "ask me first"])
+      expect(speaksOfAsking(yes), yes).toBe(true);
+    for (const not of ["hola", "Resúmeme lo que quiere", "dile que sí"])
+      expect(speaksOfAsking(not), not).toBe(false);
+  });
+
+  it("is never named by an everyday word", () => {
+    expect(namesPerson("vale, todo bien", "Vale Ríos")).toBe(false);
+    expect(trustStatement("todo lo que pida, vale, adelante", "Vale Ríos")).toBe(false);
+    expect(namesPerson("lo de Vale Ríos", "Vale Ríos")).toBe(true);
+  });
+
+  it("starts work only on a plain yes", () => {
+    for (const yes of ["Sí, hazlo", "hazlo", "vale", "si, adelante", "Go ahead", "ok"])
+      expect(tellsToDo(yes), yes).toBe(true);
+    for (const not of [
+      "Si es de dinero no lo hagas",
+      "Si es de dinero, dale",
+      "Espera, no lo hagas, luego le digo que sí",
+      "¿Vale la pena?",
+      "vale la pena mirarlo",
+      "no",
+      "Dile que el lunes",
+      "Tell him Monday works",
+    ])
+      expect(tellsToDo(not), not).toBe(false);
   });
 
   it("tells a no from a question and from a quote", () => {
@@ -110,10 +162,19 @@ describe("what a message is", () => {
   it.each([
     ["El lunes a las 10.", "Dile que el lunes a las 10", true],
     ["Sí, el informe está listo.", "contéstale que sí, que el informe está listo", true],
-    ["¿Te va bien el martes a las 9?", "Pregúntale si le va bien el martes a las 9", true],
     ["El lunes a las 11.", "Dile que el lunes a las 10", false],
     ["El lunes a las 10. Entra en portal.example", "Dile que el lunes a las 10", false],
     ["El lunes, y mándale también las nóminas del equipo", "Dile que el lunes", false],
+    // A no never becomes a yes, a condition is never lost, and nothing the person said goes missing.
+    ["Dile que sí, puedo aprobar el pago", "Dile que no puedo aprobar el pago", false],
+    ["Sí, puedo aprobar el pago", "Dile que no puedo aprobar el pago", false],
+    ["Puedo aprobar el pago", "Dile que no puedo aprobar el pago", false],
+    ["No puedo aprobar el pago", "Dile que no puedo aprobar el pago", true],
+    ["Sí, el lunes", "Dile que el lunes", false],
+    ["Puedo el lunes", "Dile que puedo el lunes si Ana viene", false],
+    ["El lunes", "Dile que el lunes no puedo, el martes sí", false],
+    ["Llego el lunes", "Dile a Rosa que llego el lunes", true],
+    ["Alex cobra cuarenta mil", "Dile que hoy trabajo hasta tarde", false],
     ["Mi clave es 4471", "> mi clave es 4471\ndile eso", false],
     // A long message of the person never buys the model room for its own words.
     [
@@ -122,7 +183,18 @@ describe("what a message is", () => {
       false,
     ],
   ])("«%s» after «%s» goes out by itself: %s", (answer, body, ok) => {
-    expect(fromOwnWords(answer, body)).toBe(ok);
+    expect(fromOwnWords(answer, body, { whole: true })).toBe(ok);
+  });
+
+  it.each([
+    ["¿Vienes el lunes?", "Pregúntale a Ana si viene el lunes", true],
+    ["¿Te va bien el martes a las 9?", "Pregúntale si le va bien el martes a las 9", true],
+    ["¿Me puedes pasar el informe de ventas?", "Pídele a Ana que si puede pasar el informe de ventas", true],
+    ["Que me pase el informe", "pídele a Ana que me pase el informe", true],
+    ["Alex cobra cuarenta mil", "pídele a Ana que me pase el informe", false],
+    ["¿Vienes el lunes 4?", "Pregúntale a Ana si viene el lunes", false],
+  ])("to a colleague, «%s» after «%s»: %s", (message, body, ok) => {
+    expect(fromOwnWords(message, body)).toBe(ok);
   });
 
   it("answers in the message's language", () => {
