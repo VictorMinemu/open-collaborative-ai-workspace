@@ -191,7 +191,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await agent.ok("contextHold", { contextId: c, hold: true, reason: "signin" });
     const there = await provider();
     assert.equal(there.step.origin, `https://${PROVIDER}`);
-    assert.deepEqual(there.visited, [PROVIDER]);
+    await agent.ok("contextInput", { contextId: c, events: [{ type: "text", text: "ana" }] });
+    assert.deepEqual((await agent.ok("contextSignIn", { contextId: c, action: "read" })).visited, [PROVIDER]);
     await agent.ok("contextTakeover", { contextId: c, active: false });
     assert.deepEqual(
       (await agent.ok("contextNavigate", { contextId: c, url: `https://${PROVIDER}/login` }))

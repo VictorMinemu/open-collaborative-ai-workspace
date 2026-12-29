@@ -670,7 +670,14 @@ export function installSignInWorld() {
         if (near && REMEMBER.test(words) && !SIGN_UP.test(words)) box.click();
       }
     }
-    return { ok: true, captcha: last.captcha };
+    const once = last.fields.flatMap((f, i) =>
+      f.kind === "code" &&
+      values[ids[i]] !== undefined &&
+      f.els.every((el) => el.type !== "password" || STRICT_CODE.test(wordsOf(el)))
+        ? [ids[i]]
+        : [],
+    );
+    return { ok: true, captcha: last.captcha, once };
   }
 
   /** Points at one of the options `read` listed (same place in the list, same words). */
@@ -862,10 +869,11 @@ export function createSignInDriver({ cdp, world, click, enter, loading }) {
       const wrote = await call("fill", [origin, values, remember === true, site ?? null]);
       if (!wrote?.ok) return { ok: false, code: wrote?.code ?? "changed" };
       // A person must answer the CAPTCHA first: what they typed stays in the page, nothing is sent.
-      if (wrote.captcha) return { ok: true, step: { ...(await read()), kind: "captcha" } };
+      const { once } = wrote;
+      if (wrote.captcha) return { ok: true, once, step: { ...(await read()), kind: "captcha" } };
       await sleep(250);
       await submit().catch(() => {});
-      return { ok: true, step: await settled(before) };
+      return { ok: true, once, step: await settled(before) };
     },
     async choose({ origin, optionId, label }) {
       const before = await read();

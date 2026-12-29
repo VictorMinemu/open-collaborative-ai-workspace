@@ -44,6 +44,7 @@ const LIMITS = {
   jpegQuality: 55,
   idleStopMs: 5 * 60_000,
   holdMs: 15 * 60_000,
+  byHandMs: 60_000,
   opTimeoutMs: 45_000,
   navigationTimeoutMs: 30_000,
   downloadMaxBytes: 52_428_800,
@@ -291,7 +292,9 @@ const CLOSED_PAGE = {
 const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
 /** The bot's own words are about to reach the page: the typed secrets among them are not news to it. */
 const saidByBot = (ctx, text) => {
-  for (const s of knownFrom(text, ctx.typed)) ctx.known.add(s);
+  // With what it said just before: a text can be typed in pieces, or key by key.
+  ctx.said = (ctx.said + text).slice(-8_192);
+  for (const s of [...knownFrom(text, ctx.typed), ...knownFrom(ctx.said, ctx.typed)]) ctx.known.add(s);
 };
 
 async function pageState(ctx) {
@@ -313,11 +316,6 @@ function attachPage(ctx) {
     const url = frame.url();
     const host = hostOf(url);
     if (host !== ctx.approvedHost && !ctx.allowCrossSite) ctx.approvedHost = null;
-    // The hosts the person signs in on ("Continue with …"): their session is linked to them, as when the card types.
-    if (host && url.startsWith("https:") && signsInByHand(ctx)) {
-      ctx.visited.delete(host);
-      ctx.visited.add(host);
-    }
     if (host)
       emit("navigated", {
         contextId: ctx.id,
@@ -348,9 +346,16 @@ function isMainNavigation(req, page) {
 
 /**
  * ADR-0152: the person has control of a page whose sign-in waits for them. The lock keeps the bot, and a page it opened,
- * from taking the person's session elsewhere; here it would only stop them from reaching their identity provider.
+ * from taking the person's session elsewhere; here it would only stop them from reaching their identity provider. Only
+ * over https, and only where they are taking the page themselves: right after they touched it, or to a host they already
+ * used. A page left alone goes nowhere.
  */
-const signsInByHand = (ctx) => ctx.takeover && ctx.signInWaits && ctx.holdUntil > Date.now();
+const signsInByHand = (ctx, url) =>
+  ctx.takeover &&
+  ctx.signInWaits &&
+  ctx.holdUntil > Date.now() &&
+  url.startsWith("https:") &&
+  (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
 
 /** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 async function onRoute(ctx, route) {
@@ -367,7 +372,10 @@ async function onRoute(ctx, route) {
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
-  if ((ctx.signingIn || signsInByHand(ctx) || (ctx.allowCrossSite && host === ctx.approvedHost)) && host)
+  if (
+    (ctx.signingIn || signsInByHand(ctx, req.url()) || (ctx.allowCrossSite && host === ctx.approvedHost)) &&
+    host
+  )
     return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
   // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
@@ -395,7 +403,7 @@ async function onPopup(ctx, popup) {
   const allowed =
     !ctx.siteLock ||
     ctx.signingIn ||
-    signsInByHand(ctx) ||
+    signsInByHand(ctx, url) ||
     hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
   if (!ctx.privateOperation && host && allowed) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
@@ -443,6 +451,8 @@ async function contextOpen(input) {
     typed: new Set(),
     typedCodes: new Set(),
     known: new Set(),
+    said: "",
+    handAt: 0,
     signInWaits: false,
     visited: new Set(),
     framesMutedUntil: 0,
@@ -882,6 +892,7 @@ async function contextAct(input) {
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
     if (typeof input.text === "string") saidByBot(ctx, input.text);
+    else if (action === "press" && [...String(input.key ?? "")].length === 1) saidByBot(ctx, input.key);
     return withCrossSite(ctx, input, async () => {
       ctx.acting = true;
       try {
@@ -1100,6 +1111,17 @@ async function contextInput(input) {
     const events = Array.isArray(input.events) ? input.events : [];
     if (events.length < 1 || events.length > 64) fail("invalid_request", "1 to 64 input events");
     ctx.humanInput = true;
+    ctx.handAt = Date.now();
+    // The hosts the person signs in on ("Continue with …"): their session is linked to them, as when the card types.
+    const at = ctx.page.url();
+    if (
+      ctx.signInWaits &&
+      at.startsWith("https:") &&
+      !(ctx.siteLock && hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(at)))
+    ) {
+      ctx.visited.delete(hostOf(at));
+      ctx.visited.add(hostOf(at));
+    }
     for (const ev of events) await dispatchInput(ctx, ev);
     await reportFocus(ctx).catch(() => {});
     return { applied: events.length };
@@ -1233,10 +1255,7 @@ async function contextSignIn(input) {
           fail("invalid_request", "a value of 1 to 4096 characters");
         // A code is written without its spaces: hide what reaches the page too.
         if (id.startsWith("username")) continue;
-        for (const v of [value, value.replace(/\s+/g, "")]) {
-          if (id.startsWith("code") && !ctx.typed.has(v)) ctx.typedCodes.add(v);
-          ctx.typed.add(v);
-        }
+        for (const v of [value, value.replace(/\s+/g, "")]) ctx.typed.add(v);
       }
       out = await driver.fill({
         origin,
@@ -1251,6 +1270,11 @@ async function contextSignIn(input) {
         label: String(input.label ?? ""),
       });
     } else fail("invalid_request", "read, check, fill or choose");
+    // Only what the page itself calls a one-time code: a PIN asked in a masked field stays hidden for good.
+    for (const id of out.once ?? []) {
+      const value = input.values[id];
+      for (const v of [value, value.replace(/\s+/g, "")]) ctx.typedCodes.add(v);
+    }
     return out.ok ? { ok: true, step: stepOf(ctx, out.step) } : { ok: false, code: out.code };
   });
 }
