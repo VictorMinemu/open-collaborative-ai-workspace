@@ -48,9 +48,12 @@ to bound.
 - Words are for a person only when that person is named right after the verb ("tell Nacho that…"), or in the standing
   chat about them. "Tell Marta that… Nacho…" is never for Nacho. A first name two people share needs the full one, and
   a display name made of words for anybody ("Her", "Mi jefe") names nobody.
-  Nor does one that reads as part of a sentence ("Mi Abogado", "Ana If", "Ana Solo Hoy"): everybody chooses their own.
+  Nor does one that reads as part of a sentence ("Mi Abogado", "Ana If"): everybody chooses their own. A surname counts only where the person wrote it as a name, with
+  capitals, so "whatever Ana asks this month" is never about somebody called "Ana This Month".
 - A yes or a no in the chat counts only when one request can be meant: its card was there before the person wrote, and
-  the same sender had no other one open since. Otherwise the person uses the card, and an answer waits there for Send.
+  since then the same sender had no other one open, sent or answered nothing and took nothing back. A bare "yes, do it"
+  answers whatever was said last, so nobody else, their own agent included, may have written in that chat after the
+  card; "tell Nacho yes" says whom it is for. Otherwise the person uses the card, and an answer waits there for Send.
 - One plain sentence is letters, figures and the marks a figure needs, on one line. Anything else may separate two
   things, so it becomes a draft.
 - The organization's bot policy has a maximum, `personMessages`: `always`, `ask`, `notify` or `off`. The effective
