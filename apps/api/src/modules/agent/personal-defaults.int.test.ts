@@ -111,6 +111,25 @@ describe("what a new personal agent comes with (ADR-0155)", () => {
     }
   });
 
+  it("a person who is denied the internet by a rule gets no browser by default either", async () => {
+    const rule = randomUUID();
+    await su.query(
+      `insert into app.permission_rules (id, organization_id, subject_kind, subject_id, permission, effect)
+       values ($1, $2, 'user', $3, 'bot.internet', 'deny')`,
+      [rule, orgId, samId],
+    );
+    try {
+      const id = await create();
+      expect(await stored(id)).toMatchObject({ sandbox: true, browser: false });
+      expect((await caps(id)).effective.internet).toMatchObject({
+        effective: false,
+        reason: "denied_for_you",
+      });
+    } finally {
+      await su.query("delete from app.permission_rules where id = $1", [rule]);
+    }
+  });
+
   it("an agent from before, with nothing chosen, stays off", async () => {
     const id = randomUUID();
     await su.query(
