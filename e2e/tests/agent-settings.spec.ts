@@ -8,8 +8,8 @@ import { ADMIN, API_URL } from "./env";
 
 /**
  * ADR-0161: a person sets OCW up by asking their own agent. The simulated cell calls `ocw_settings` for real, the card
- * shows every value before and after, and only the person's approval changes anything: on the card in the chat, and in
- * the approval's own review. Human resources goes from nothing to configured without opening its settings.
+ * shows every value before and after, and only the person's approval changes anything: on the card in the chat, in the
+ * approval's own review, or in the words they already wrote (ADR-0150), except for who is paid and how. Human resources goes from nothing to configured without opening its settings.
  */
 
 type Policy = { typeKey: string; groupId: string | null; daysPerYearHalves: number | null };
@@ -59,7 +59,11 @@ test("a person sets Human resources up by asking their agent, one approval at a 
       expect(cell.workspaceRequests.length).toBeGreaterThan(start);
       const reply = cell.workspaceRequests[start];
       expect(reply?.body, JSON.stringify(reply?.body)).toMatchObject({ ok: true });
-      return reply?.body as { approvalId?: string; settings?: { missing: string[]; canChange: boolean } };
+      return reply?.body as {
+        approvalId?: string;
+        status?: string;
+        settings?: { missing: string[]; canChange: boolean };
+      };
     };
     const card = (text: string) =>
       page.locator('[data-testid="agent-card"][data-approval-status="pending"]').filter({ hasText: text });
@@ -135,6 +139,51 @@ test("a person sets Human resources up by asking their agent, one approval at a 
     await review.getByRole("button", { name: "Apply changes" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Apply changes" }).click();
     await expect(review).toContainText("Settings changed");
+
+    // ---- once they said it themselves, it is done: a receipt in the chat and nothing to accept (ADR-0150)
+    await page.goto(`${BASE_URL}/agent/${bot.id}/c/${bot.dmId}`);
+    const day = mobile ? 18 : 19;
+    const done = await ask(`Que las cuentas del mes se hagan el día ${day}`, {
+      action: "change",
+      changes: [{ op: "hr.settings", values: { calcDay: day } }],
+      allowed_by_message: "current",
+    });
+    expect(done).toMatchObject({ status: "applied" });
+    expect((await json<{ calcDay: number }>(admin, "/hr/settings")).calcDay).toBe(day);
+    const receipt = page.getByTestId("chat-receipt").last();
+    await expect(receipt).toContainText("Human resources");
+    await expect(card("Human resources")).toHaveCount(0);
+    await receipt.scrollIntoViewIfNeeded();
+    expect(await noSidewaysScroll(page)).toBe(true);
+    await reviewScreen(page, "adr0161-applied-receipt", { touch: receipt });
+
+    // ---- who is paid and how always shows its card, and their yes in the chat decides it
+    type Route = { id: string; name: string; commissionPercent: string };
+    const provider = async () =>
+      (await json<Route[]>(admin, "/hr/pay-routes")).find((route) => route.name === "Provider");
+    const commission = mobile ? "1.5" : "1.25";
+    const pay = await ask(`Sube la comisión del proveedor al ${commission} %`, {
+      action: "change",
+      changes: [
+        {
+          op: "hr.pay_route.update",
+          id: (await provider())?.id,
+          values: { commissionPercent: commission },
+        },
+      ],
+      allowed_by_message: "current",
+    });
+    expect(pay).toMatchObject({ status: "proposed" });
+    const waitingPay = card("Commission");
+    await expect(waitingPay).toHaveCount(1);
+    expect(Number((await provider())?.commissionPercent)).not.toBe(Number(commission));
+    await waitingPay.scrollIntoViewIfNeeded();
+    await reviewScreen(page, "adr0161-pay-card", { touch: waitingPay });
+    const box = page.getByTestId("composer");
+    await box.fill('Sí, adelante [[call ocw_approval_answer {"outcome":"approved"}]]');
+    await untilIdle(() => box.press("Enter"));
+    await expect.poll(async () => Number((await provider())?.commissionPercent)).toBe(Number(commission));
+    await expect(waitingPay).toHaveCount(0);
 
     // The agent hears each decision, so it can go on by itself.
     const answers = (await messagesOf(admin, bot.dmId)).filter((m) => m.authorKind === "agent");

@@ -2812,7 +2812,8 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
       expect(
         await plugin.simulateToolCalls(m, [
           { tool: "ocw_settings", args: { action: "read", area: "hr" } },
-          { tool: "ocw_settings", args: change },
+          // The permission never reaches the body.
+          { tool: "ocw_settings", args: { ...change, allowed_by_message: "current" } },
           { tool: "ocw_settings", args: { ...change, route: "/api/v1/hr" } },
         ]),
       ).toEqual([
