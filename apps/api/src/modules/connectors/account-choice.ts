@@ -16,8 +16,13 @@ import {
  *    grant (bound `null`, signed before the account atom) may use only the person's own default when they have own
  *    accounts, else the organization's account from before 07.40, else `account_not_found`.
  * 2. A named label (NFKD, case-insensitive, `connectorLabelKey`): "default" is reserved to the person's own default;
- *    otherwise own accounts first, then shared accounts by rank; no match refuses `account_not_found`.
+ *    otherwise own accounts first (by label, then by the address the provider says the account is), then shared
+ *    accounts by rank; no match refuses `account_not_found`.
  * 3. The server asks (`account_choice = 'ask'`) and the person has more than one own account: `account_choice_required`.
+ *    ADR-0166: a call that changes something (`mustName`) with several usable accounts and none named also refuses
+ *    `account_choice_required`, with `nameIt`: the model names the account the person meant, so nothing is ever sent
+ *    from a default nobody chose. The person's stored choice settles it. A tie among shared accounts alone stays the
+ *    person's (step 5).
  * 4. The person's own default. Only own (owner) accounts can be a default (R-05).
  * 5. The most specific shared account (people > units, deepest first > company: the SQL rank). A tie at the top rank
  *    refuses `account_choice_required` with the tied labels (at most 5): the model only ever sees labels, a person
@@ -41,6 +46,8 @@ export interface AccountCandidate {
   audienceKind: ConnectorAccountAudienceKind;
   rank: number;
   isDefault: boolean;
+  /** The person's own account only: what the provider calls it (a mailbox address), when it said so. */
+  address?: string | null;
   status: "connected" | "needs_reconnect";
   /** The organization's account from before 07.40 (AAD form 3). */
   legacyOrg: boolean;
@@ -54,7 +61,12 @@ export type AccountPickRefusal = Extract<
 
 export type AccountPick =
   | { account: AccountCandidate }
-  | { refused: AccountPickRefusal; accounts: string[] }
+  | {
+      refused: AccountPickRefusal;
+      accounts: string[];
+      /** ADR-0166: the caller names one of `accounts` and calls again; no person is asked on a card. */
+      nameIt?: true;
+    }
   | { none: true };
 
 export interface PickAccountInput {
@@ -67,6 +79,18 @@ export interface PickAccountInput {
   accountChoice?: ConnectorAccountChoice | undefined;
   /** 07.41-22: the person's stored choice in this conversation; settles a tie only (see the file's comment). */
   chosenAccountId?: string | null | undefined;
+  /** ADR-0166: the call changes something, so a default is not enough when several accounts could answer. */
+  mustName?: boolean | undefined;
+}
+
+/** How an account is named to its person and their agent: the label, and the address when it says more (ADR-0166). */
+export function accountName(a: { label: string; address?: string | null }): {
+  name: string;
+  address?: string;
+} {
+  const name = a.label.slice(0, 60);
+  const address = a.address?.trim().slice(0, 200);
+  return address && connectorLabelKey(address) !== connectorLabelKey(name) ? { name, address } : { name };
 }
 
 /** Labels returned with a refusal (the Agent Channel listing's bound). */
@@ -105,8 +129,18 @@ function mostSpecific(shared: readonly AccountCandidate[], chosenAccountId?: str
   return tieFor([...best].sort(byLabel), chosenAccountId);
 }
 
+/** The own account at that address; two of them (the same mailbox twice) are a tie, never the first one found. */
+function withAddress(
+  own: readonly AccountCandidate[],
+  key: string,
+  chosenAccountId: string | null | undefined,
+): AccountCandidate | Decided | undefined {
+  const at = own.filter((c) => c.address && connectorLabelKey(c.address) === key);
+  return at.length > 1 ? tieFor(at, chosenAccountId) : at[0];
+}
+
 function decide(input: PickAccountInput): Decided {
-  const { candidates, requestedLabel, boundAccountId, accountChoice, chosenAccountId } = input;
+  const { candidates, requestedLabel, boundAccountId, accountChoice, chosenAccountId, mustName } = input;
   const own = candidates.filter((c) => c.audienceKind === "owner").sort(byLabel);
   const shared = candidates.filter((c) => SHARED.has(c.audienceKind)).sort(byRank);
   const ownDefault = own.find((c) => c.isDefault);
@@ -139,13 +173,22 @@ function decide(input: PickAccountInput): Decided {
   if (requestedLabel !== undefined) {
     const key = connectorLabelKey(requestedLabel);
     if (key === DEFAULT_SELECTOR) return ownDefault ? decided({ account: ownDefault }) : notFound();
-    const named = own.find((c) => connectorLabelKey(c.label) === key);
-    if (named) return decided({ account: named });
+    const named =
+      own.find((c) => connectorLabelKey(c.label) === key) ?? withAddress(own, key, chosenAccountId);
+    if (named) return "accountId" in named ? decided({ account: named }) : named;
     return mostSpecific(shared.filter((c) => connectorLabelKey(c.label) === key)) ?? notFound();
   }
 
   // 3. The server asks when the person has several own accounts (the person's stored choice settles it).
   if (accountChoice === "ask" && own.length > 1) return tieFor(own, chosenAccountId);
+
+  // 3b. ADR-0166: a change never goes out from an account nobody named while another one could have been meant.
+  const usable = [...own, ...shared];
+  if (mustName && own.length > 0 && usable.length > 1) {
+    const chosen = usable.find((c) => c.accountId === chosenAccountId);
+    if (chosen) return decided({ account: chosen });
+    return decided({ refused: "account_choice_required", accounts: labelsOf(usable), nameIt: true });
+  }
 
   // 4. The person's own default.
   if (ownDefault) return decided({ account: ownDefault });

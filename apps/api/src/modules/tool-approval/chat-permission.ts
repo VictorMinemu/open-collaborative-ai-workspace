@@ -18,6 +18,7 @@ import { and, eq } from "drizzle-orm";
 import { actionTypeFor, approvalWords, forbiddenAction } from "../../lib/approval-actions";
 import { sha256Hex } from "../../lib/crypto";
 import {
+  accountNamed,
   consentScope,
   consentUsed,
   corrects,
@@ -28,6 +29,7 @@ import {
   reportConsent,
   textShown,
 } from "../approval";
+import { accountCandidates } from "../connectors";
 
 /**
  * ADR-0150: whether the person's message may stand for their tap on this one call. Only actions the API positively
@@ -53,7 +55,7 @@ const STANDING =
   /(filter|(?:^|_)rules?(?:_|$)|webhook|forwarding|redirect|delegat|integration|workflow|automation|hook|trigger|deploy|autorespon|auto_reply|vacation|(?:^|_)dns(?:_|$))/;
 /** A name with any of these changes something, whatever verb it starts with. */
 const CHANGES =
-  /(?:^|_)(?:add|append|approve|archive|assign|book|buy|cancel|clear|close|create|delete|disable|drop|edit|empty|enable|execute|insert|invite|merge|modify|move|new|post|publish|rename|replace|reply|reset|run|save|send|set|share|start|stop|submit|subscribe|sync|trigger|unsubscribe|update|upload|write)(?:_|$)/;
+  /(?:^|_)(?:add|append|approve|archive|assign|book|buy|cancel|clear|close|create|delete|disable|drop|edit|empty|enable|execute|insert|invite|mark|merge|modify|move|new|post|publish|rename|replace|reply|reset|run|save|send|set|share|start|stop|submit|subscribe|sync|trigger|unmark|unsubscribe|update|upload|write)(?:_|$)/;
 /** "list_and_…" does something else as well. */
 const CHAINED = /_(?:and|then|or|y|e)_/;
 const DELETES = /(delete|remove|trash|purge|destroy|erase|wipe|drop|truncate|revoke|borrar|eliminar)/g;
@@ -151,6 +153,14 @@ export async function chatPermission(
     if (!(await destinationsAllowed(tx, proof, { value: c.args.value, option: c.args.option }, "addresses")))
       return refuse("recipient");
   } else {
+    // ADR-0166: permission to act is not a choice of account. The card shows the one the agent chose.
+    if (action !== "read" && c.source.kind === "mcp" && c.source.id && c.connectionId) {
+      const { userId, agentId } = turn;
+      const accounts = await accountCandidates(tx, { serverId: c.source.id, userId, agentId });
+      const fixed = accounts.some((a) => a.audienceKind === "bot");
+      if (!fixed && accounts.length > 1 && !(await accountNamed(tx, proof, c.connectionId, accounts, c.args)))
+        return refuse("account");
+    }
     const now = proof.outside === "turn";
     const goesOut = action === "send" || action === "share" || action === "publish";
     const level = !now || action === "read" ? "addresses" : action === "write" ? "ids" : "strict";

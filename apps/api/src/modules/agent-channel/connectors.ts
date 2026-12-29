@@ -1,4 +1,5 @@
 import {
+  type AgentChannelAccount,
   AgentChannelConnectorCall,
   AgentChannelConnectorCallResponse,
   type AgentChannelConnectorEntry,
@@ -30,7 +31,7 @@ import {
 } from "@ocw/db";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { App, Core } from "../../core";
-import { personalMcpActions } from "../../lib/approval-actions";
+import { mayChange, personalMcpActions } from "../../lib/approval-actions";
 import { egressFor } from "../../lib/egress";
 import { HttpError } from "../../lib/errors";
 import { audienceOf } from "../ai-chat";
@@ -48,6 +49,7 @@ import {
   type AccountFilter,
   type AccountKey,
   type AccountReference,
+  accountName,
   type BotTurnPrincipal,
   botConfigurerName,
   botConnectionFor,
@@ -211,6 +213,9 @@ const MESSAGES: Record<Refusal | Failure, string> = {
 type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
 
+/** ADR-0166: several accounts could make this change and the call named none. */
+const NAME_IT = "Several accounts of the person can do this: name the one they mean in account";
+
 /** No account at all: the audience the server's mode would have answered with. */
 const noAccountAudit = (
   principal: BotTurnPrincipal,
@@ -266,11 +271,14 @@ async function hereOf(
  * holds them, in the custodies the server's mode runs with) and it keeps their order (bot, own, then shared by rank).
  */
 const usableHere =
-  ({ principal, group }: Here, tool: string): AccountFilter =>
+  ({ principal, group }: Here, tool: string, only: ReadonlySet<string> | undefined): AccountFilter =>
   async (tx, all) => {
     const { humanUserId, facts, audience } = principal;
     const here = { humanUserId, facts, audience, group: () => group(tool) };
-    return (await accountsUsableHere(tx, here, all)).kept;
+    // ADR-0166: a private default runs only with the accounts turn policy offered it for. A bot's fixed account still
+    // excludes every other one, so a default never reaches it.
+    const { kept } = await accountsUsableHere(tx, here, all);
+    return only ? kept.filter((a) => only.has(a.accountId)) : kept;
   };
 
 /**
@@ -421,6 +429,8 @@ type CallDecided =
         /** 07.40 (D-04): the account id, audience, surface and credential every audit row of this call carries. */
         audit: ConnectorCallAudit;
         api: PreparedApiConnectorCall | undefined;
+        /** ADR-0166: the account the answer names, so the agent can say which one it used. */
+        named: AgentChannelAccount | null;
       };
     };
 
@@ -498,6 +508,7 @@ async function listedConnectors(
     agentId: string;
     turn: AgentTurnRow;
     structureOnly: boolean;
+    connectorAccounts: ReadonlyMap<string, ReadonlySet<string>>;
   },
   tools: readonly string[],
   filter: ListFilter = {},
@@ -600,7 +611,7 @@ async function listedConnectors(
   // `ocw_connector_call`), own first, then shared by rank, at most five labels, never another person's; its status is the
   // one the call would meet without a label. A bot's fixed account is the only one used (07.26 D-31): no labels then.
   const statuses = new Map<string, AgentChannelConnectorEntry["status"]>();
-  const accountMap = new Map<string, { name: string; default: boolean }[]>();
+  const accountMap = new Map<string, NonNullable<AgentChannelConnectorEntry["accounts"]>>();
   const here = groups.some((g) => !isInventoryMode(g.server.authMode))
     ? await hereOf(tx, perms, ctx.organizationId, ctx.turn)
     : null;
@@ -616,7 +627,7 @@ async function listedConnectors(
       const usable = await calls.candidatesFor(tx, {
         principal: here.principal,
         server: g.server,
-        filter: usableHere(here, t.openclawName),
+        filter: usableHere(here, t.openclawName, ctx.connectorAccounts.get(t.openclawName)),
       });
       all = usable.all;
       const ids = new Set(kept.map((a) => a.accountId));
@@ -624,13 +635,19 @@ async function listedConnectors(
       if (kept.length === all.length) break;
     }
     const pick = pickAccount({ candidates: kept });
-    statuses.set(g.server.id, "account" in pick ? pick.account.status : (kept[0]?.status ?? "not_connected"));
+    // ADR-0166: one expired account does not make the others unusable; it says so on its own line.
+    const several = kept.some((a) => a.status === "connected") && !kept.some((a) => a.audienceKind === "bot");
+    statuses.set(
+      g.server.id,
+      several ? "connected" : "account" in pick ? pick.account.status : (kept[0]?.status ?? "not_connected"),
+    );
     if (kept.length > 0 && !kept.some((a) => a.audienceKind === "bot"))
       accountMap.set(
         g.server.id,
         kept.slice(0, ACCOUNT_CHOICE_LABELS_MAX).map((a) => ({
-          name: a.label.slice(0, 60),
+          ...accountName(a),
           default: a.audienceKind === "owner" && a.isDefault,
+          ...(a.status === "needs_reconnect" ? { needsReconnect: true as const } : {}),
         })),
       );
   }
@@ -764,6 +781,7 @@ export function registerConnectorRoutes(
               agentId: turn.agentId,
               turn,
               structureOnly: !flags.untrustedOutput,
+              connectorAccounts: now.connectorAccounts,
             },
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool, offset: body.offset },
@@ -996,10 +1014,19 @@ export async function callConnector(
               serverId: server.id,
             })
           : null,
-        filter: usableHere(here, logical),
+        // ADR-0166: nothing is sent or changed from a default while another account could have been meant.
+        mustName: mayChange(tool.name, !flags.sideEffecting),
+        filter: usableHere(here, logical, now.connectorAccounts.get(logical)),
       });
       if ("refused" in pick) {
         await refuse(pick.refused, flags);
+        // The model picks one by name and calls again (the request, the conversation and its memory tell it which).
+        if (pick.nameIt)
+          return {
+            refused: pick.refused,
+            details: { accounts: pick.accounts, nameIt: true },
+            message: NAME_IT,
+          };
         if (pick.refused === "account_choice_required" && asks) {
           // The tie the refusal names, for the person to choose on one card (never a model choice).
           const { tie } = pick;
@@ -1124,7 +1151,8 @@ export async function callConnector(
         outcome: claim.allowed ? "running" : "refused",
       });
       if (!claim.allowed) return { refused: claim.reason as Refusal };
-      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api } };
+      const named = !fixed && (pick.several || chosen.address) ? accountName(chosen) : null;
+      return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api, named } };
     },
   );
   if ("refused" in decided) {
@@ -1237,7 +1265,7 @@ export async function callConnector(
     const code = failure?.code ?? "upstream_error";
     throw new HttpError(502, code, MESSAGES[code]);
   }
-  return answer;
+  return decided.go.named ? { ...answer, account: decided.go.named } : answer;
 }
 
 async function runInventory(

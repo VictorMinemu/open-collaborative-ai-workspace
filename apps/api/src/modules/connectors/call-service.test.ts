@@ -477,10 +477,13 @@ describe("candidatesFor", () => {
 });
 
 describe("resolveCallAccount", () => {
-  const ask = (over: { requestedLabel?: string; chosenAccountId?: string | null } = {}) => ({
+  const ask = (
+    over: { requestedLabel?: string; chosenAccountId?: string | null; mustName?: boolean } = {},
+  ) => ({
     principal: bot,
     server: serverOf("per_member_oauth", "ask"),
     chosenAccountId: null,
+    mustName: false,
     filter: keepAll,
     ...over,
   });
@@ -493,7 +496,24 @@ describe("resolveCallAccount", () => {
       key: { ...keyFor("member"), accountId: own.accountId },
       reference: { id: own.accountId, serverId: SERVER, status: "connected", kind: "member" },
       status: "connected",
+      several: false,
     });
+  });
+
+  it("a change with several accounts and none named is refused for the caller to name one (ADR-0166)", async () => {
+    const own = account("Mine", "owner", { isDefault: true });
+    const work = account("Work", "owner");
+    const { service } = resolver([own, work]);
+    const server = serverOf("per_member_oauth", "default");
+    expect(await service.resolveCallAccount(tx, { ...ask({ mustName: true }), server })).toEqual({
+      refused: "account_choice_required",
+      accounts: ["Mine", "Work"],
+      nameIt: true,
+      tie: [],
+    });
+    expect(
+      await service.resolveCallAccount(tx, { ...ask({ mustName: true, requestedLabel: "work" }), server }),
+    ).toMatchObject({ account: work, several: true });
   });
 
   it("acts as the prompt's author for a Work Zone prompt", async () => {

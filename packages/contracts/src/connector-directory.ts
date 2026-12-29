@@ -59,6 +59,8 @@ export const ConnectorDirectoryEntry = z
     authNote: z.string().min(1).max(200).optional(),
     /** MCP only (07.41 D-04): omitted means `direct`. */
     route: ConnectorDirectoryRoute.optional(),
+    /** ADR-0166: the service signs in work or school accounts only (omitted: any), said before a person connects. */
+    accounts: z.literal("work").optional(),
   })
   .superRefine((v, ctx) => {
     if (v.kind === "mcp") {
@@ -406,6 +408,7 @@ const ENTRIES: ConnectorDirectoryEntry[] = [
     authNote:
       "Needs the company's own Microsoft Entra app registration (delegated sign-in) and Work IQ enabled.",
     route: "company_app_or_advanced",
+    accounts: "work",
   },
   {
     id: "slack-mcp",

@@ -90,7 +90,7 @@ const PLAIN_FENCE = /^(?:|text|txt|plain|markdown|md|email)$/i;
  * What a person surely read of a Markdown message. Anything that can hold text the page does not show (links,
  * references, tags, diagrams, formulas) drops its whole block, so an address there needs a card.
  */
-function visibleText(markdown: string): string {
+export function visibleText(markdown: string): string {
   const widget = readWidget(markdown);
   if (widget)
     return widget.source === "mail"

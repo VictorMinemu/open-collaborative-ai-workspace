@@ -43,6 +43,8 @@ export const ChatConsentRefusal = z.enum([
   "action",
   /** A recipient or destination the person neither wrote, saw nor named. */
   "recipient",
+  /** The person has several accounts of this service and did not say from which one (ADR-0166). */
+  "account",
   /** Outside content was read and the person neither wrote nor saw this text or change. */
   "outside_content",
   /** This message already approved this action, answered a card, or approved too many. */
