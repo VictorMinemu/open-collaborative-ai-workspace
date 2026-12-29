@@ -1,5 +1,7 @@
+import type { ConnectorAuthMode } from "@ocw/contracts";
 import { connectorAccounts, mcpServers, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
+import { isUnreviewedProviderServer } from "../connectors";
 import { allowedAfterOutsideContent, serverSourceOf, unreviewedOf } from "./connect-pipeline";
 
 /**
@@ -9,7 +11,9 @@ import { allowedAfterOutsideContent, serverSourceOf, unreviewedOf } from "./conn
  * - such a server is shown with its host and "not reviewed" (`unreviewedOf`), or not at all when that cannot be
  *   composed (`undisclosed`);
  * - after outside content it is the public list until the person has connected it (`serverSourceOf`): `outside_content`.
- * A server without public-list provenance passes with no disclosure.
+ * A service of the connection provider that a member brought in (ADR-0174) follows the same rule after outside content;
+ * its address is the provider the company chose, so it needs no disclosure.
+ * Any other server passes with no disclosure.
  */
 
 /** The member's custody (`connector_accounts.custody`). */
@@ -39,11 +43,20 @@ export async function hasOwnConnection(tx: Tx, serverId: string, userId: string)
 /** The gate for `server` and `userId` in a turn that is (`tainted`) or is not after outside content. */
 export async function publicListGate(
   tx: Tx,
-  server: { id: string; registryName: string | null; url: string | null },
+  server: {
+    id: string;
+    registryName: string | null;
+    url: string | null;
+    authMode: ConnectorAuthMode;
+    installOrigin: string;
+  },
   userId: string,
   tainted: boolean,
 ): Promise<PublicListGate> {
-  if (server.registryName === null) return { ok: true, unreviewed: null };
+  if (server.registryName === null)
+    return tainted && isUnreviewedProviderServer(server) && !(await hasOwnConnection(tx, server.id, userId))
+      ? { ok: false, reason: "outside_content" }
+      : { ok: true, unreviewed: null };
   const unreviewed = server.url ? unreviewedOf(server.registryName, server.url) : null;
   if (!unreviewed) return { ok: false, reason: "undisclosed" };
   if (tainted) {
