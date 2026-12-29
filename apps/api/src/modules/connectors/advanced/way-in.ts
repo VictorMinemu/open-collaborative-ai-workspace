@@ -38,7 +38,7 @@ export async function advancedWayIn(
   }
   if (!toolkit) return { kind: "unavailable" } as const;
   const { perms } = proposalDepsOf(core);
-  const isAdmin = async () =>
+  const mayManage = async () =>
     (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed;
   // ADR-0174: decided where the server is created, on every path to it: a card may be tapped long after it was posted.
   if (
@@ -53,13 +53,13 @@ export async function advancedWayIn(
       toolkit: toolkit.slug,
       name: toolkit.name,
       actorUserId: userId,
-      byAdmin: await isAdmin(),
+      byAdmin: await mayManage(),
     }));
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId));
   if (!server?.orgEnabled || !(await mcpServerUsable(tx, serverId, userId)))
     return { kind: "refused" } as const;
   if (!(await mayConnectProviderServer(tx, perms, server, userId))) return { kind: "refused" } as const;
-  const kind = state === "on" ? "ready" : (await isAdmin()) ? "turn_on" : "waiting_admin";
+  const kind = state === "on" ? "ready" : (await mayManage()) ? "turn_on" : "waiting_admin";
   return { kind, toolkit, server } as const;
 }
 
