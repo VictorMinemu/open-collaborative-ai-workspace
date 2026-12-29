@@ -298,3 +298,57 @@ it("recovery offers a failed shared account of a per-member server to the people
     await s.su.query("delete from app.connector_accounts where id=$1", [shared]);
   }
 });
+
+// A personal assistant uses its owner's account by default, without a stored grant (connected-tools.ts).
+it("recovery offers to reconnect the owner's account that their assistant uses by default", async () => {
+  const { core } = s.stack.built;
+  const perms = createPermissionService(core);
+  const agentId = (await ok(s.sam.request("POST", "/api/v1/agents/personal", {}))).agent.id as string;
+  const server = await registerConnector(s, { name: "Sales CRM" });
+  await s.su.query("update app.mcp_servers set personal_allowed=true where id=$1", [server.id]);
+  expect((await connectOAuth(s, s.sam, server.id)).status).toBe(302);
+  await markNeedsReconnect(core, {
+    organizationId: s.orgA,
+    userId: s.samId,
+    serverId: server.id,
+    code: "invalid_grant",
+  });
+  const {
+    rows: [account],
+  } = await s.su.query("select id from app.connector_accounts where server_id=$1 and owner_user_id=$2", [
+    server.id,
+    s.samId,
+  ]);
+  const f = {
+    id: randomUUID(),
+    organizationId: s.orgA,
+    userId: s.samId,
+    agentId,
+    cause: "connection_lost",
+    connectionKind: "member",
+    serverId: server.id,
+    connectionId: account.id,
+  } as unknown as Failure;
+  const recovered = async (userId: string, change: Partial<Failure> = {}) => {
+    const found = await core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+      recoveryConnections(tx, perms, [{ ...f, userId, ...change }], true),
+    );
+    return found.get(f.id);
+  };
+  expect(await recovered(s.samId)).toMatchObject({ kind: "member", serverId: server.id, connected: false });
+  // The default is the owner's with their own assistant: not a team bot's, and not another member's.
+  expect(await recovered(s.samId, { agentId: atlasId })).toBeUndefined();
+  expect(await recovered(s.alexId)).toBeUndefined();
+  expect(await recovered(s.victorId)).toBeUndefined();
+  // The tool layer still decides above it: a rule that denies the tool removes the offer.
+  const { rows } = await s.su.query(
+    `insert into app.permission_rules (organization_id, subject_kind, subject_id, permission, effect)
+     values ($1, 'user', $2, 'bot.tool.use', 'deny') returning id`,
+    [s.orgA, s.samId],
+  );
+  try {
+    expect(await recovered(s.samId)).toBeUndefined();
+  } finally {
+    await s.su.query("delete from app.permission_rules where id=$1", [rows[0].id]);
+  }
+});
