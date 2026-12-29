@@ -12,6 +12,8 @@ import { join } from "node:path";
 export const APP = "app.acme-login.test";
 export const ID = "id.acme-login.test";
 export const PROVIDER = "login.other-provider.test";
+/** Another host of the provider's: its cookies are good there too. */
+export const PROVIDER_MAIL = "mail.other-provider.test";
 export const EVIL = "evil-login.test";
 export const PASSWORD = "Corr3ct-Horse-Sentinel";
 export const OLD_PASSWORD = "Old-Password-Sentinel";
@@ -38,7 +40,7 @@ export async function startLoginSite() {
       "-subj",
       "/CN=acme-login.test",
       "-addext",
-      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${EVIL}`,
+      `subjectAltName=DNS:*.acme-login.test,DNS:acme-login.test,DNS:${PROVIDER},DNS:${PROVIDER_MAIL},DNS:${EVIL}`,
       "-keyout",
       join(dir, "key.pem"),
       "-out",
@@ -182,6 +184,8 @@ export async function startLoginSite() {
         );
       return html(page("Evil", "<h1>Evil</h1>"));
     }
+    if (host === PROVIDER_MAIL)
+      return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
     if (host === PROVIDER) {
       if (route === "GET /authorize")
         return jar.idp ? go(`https://${APP}/oidc?ok=1`) : go(`https://${PROVIDER}/login`);
@@ -189,7 +193,10 @@ export async function startLoginSite() {
         const b = await bodyOf(req);
         state.posts.push(b);
         if (b.pass !== state.password) return html(loginForm("Wrong password. Try again."), 401);
-        return go(`https://${APP}/oidc?ok=1`, ["idp=1; Path=/; Secure; HttpOnly; Max-Age=2592000"]);
+        return go(`https://${APP}/oidc?ok=1`, [
+          "idp=1; Path=/; Secure; HttpOnly; Max-Age=2592000",
+          "wide=1; Domain=other-provider.test; Path=/; Secure; HttpOnly; Max-Age=2592000",
+        ]);
       }
       return html(loginForm(null));
     }
@@ -208,6 +215,7 @@ export async function startLoginSite() {
         return html(
           page("Repeat", `<h1>Results</h1><p>You looked for ${esc(url.searchParams.get("q"))}</p>`),
         );
+      if (route === "GET /to-mail") return go(`https://${PROVIDER_MAIL}/`);
       if (route === "GET /sso") return go(`https://${PROVIDER}/authorize`);
       if (route === "POST /api/fresh") {
         const s = sessions.get(jar.sid);
@@ -237,6 +245,7 @@ export async function startLoginSite() {
         captcha: "/captcha",
         mailed: "/mailed",
         locked: "/locked",
+        refused: "/refused",
         slow: "/slow",
         masked: "/masked",
         consent: "/consent",
@@ -325,6 +334,10 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
       return html(page("Acme", "<h1>Check your inbox</h1><p>We sent a sign-in link to a•••@acme.test</p>"));
     if (route === "GET /locked")
       return html(page("Acme", "<h1>Acme</h1><p>Your account has been locked for security reasons.</p>"));
+    if (route === "GET /refused")
+      return html(
+        page("Acme", '<h1>Acme</h1><p>Invalid username or password.</p><a href="/login">Go back</a>'),
+      );
     if (route === "GET /slow")
       return html(
         page(

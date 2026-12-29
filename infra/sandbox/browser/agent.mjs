@@ -259,14 +259,15 @@ function serialize(ctx, fn) {
 }
 
 /**
- * ADR-0152: the page is at an identity provider the member signed in on for this site. Its state is there for the site's
- * own round trip, not for the bot: the bot neither reads nor drives it unless the member approved going there.
+ * ADR-0152: the page left the site, in a browser that also holds the member's identity provider. That state is there for
+ * the site's own round trip, not for the bot, and its cookies reach every host of the provider: the bot neither reads nor
+ * drives any page out of the site unless the member approved going there.
  */
 const closedToBot = (ctx) => {
   const host = hostOf(ctx.page.url());
   return (
     !!host &&
-    ctx.linkedHosts.includes(host) &&
+    ctx.linkedHosts.length > 0 &&
     !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
     ctx.approvedHost !== host
   );
@@ -284,7 +285,7 @@ async function readOpenPage(ctx, read) {
 }
 const CLOSED_PAGE = {
   nodes: [],
-  text: "This is the sign-in page of another service. Use ocw_browser_signin to continue.",
+  text: "This page is outside the site you are signed in to, so it is not shown. If a sign-in was expected, use ocw_browser_signin. To read this page, open its address: the person is asked first.",
   truncated: false,
 };
 

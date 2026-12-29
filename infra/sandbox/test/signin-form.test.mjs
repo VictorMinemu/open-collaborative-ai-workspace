@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { knownFrom, scrubTyped } from "../browser/signin-form.mjs";
-import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, startLoginSite } from "./login-site.mjs";
+import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, PROVIDER_MAIL, startLoginSite } from "./login-site.mjs";
 import { NativeAgent } from "./native-agent.mjs";
 
 let site;
@@ -155,6 +155,9 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.deepEqual([mailed.kind, mailed.error], ["unknown", null]);
     const locked = await next("locked");
     assert.match(locked.error, /has been locked/);
+    // A refusal on a page of its own, with only a link back.
+    const refused = await next("refused");
+    assert.match(refused.error, /Invalid username or password/);
     // Blank for a while, then "Signing you in…", then in.
     const slow = await next("slow");
     assert.deepEqual([slow.kind, slow.error, slow.origin], ["none", null, `https://${APP}`]);
@@ -358,6 +361,13 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       (await agent.call("contextAct", { contextId: c, action: "press", key: "Tab" })).error.code,
       "element_gone",
     );
+    // Nor another host of the provider's, where its cookies are just as good: the site sends the page there itself.
+    const mail = await agent.ok("contextNavigate", { contextId: c, url: `https://${APP}/to-mail` });
+    assert.deepEqual([mail.host, mail.title], [PROVIDER_MAIL, ""]);
+    const inbox = await agent.ok("contextSnapshot", { contextId: c });
+    assert.deepEqual([inbox.title, inbox.nodes], ["", []]);
+    assert.ok(!JSON.stringify(inbox).includes("Private mail"));
+    assert.equal((await agent.call("contextScreenshot", { contextId: c })).error.code, "paused");
     // The person approved another host: a page that sends the bot on to the provider opens nothing.
     const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
     const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });

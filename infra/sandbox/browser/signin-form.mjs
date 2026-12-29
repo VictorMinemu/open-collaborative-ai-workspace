@@ -68,6 +68,16 @@ export function installSignInWorld() {
   /** A page without a form that is not a way in: a locked account, a refused approval, a link that ran out. */
   const DEAD_END =
     /locked|suspended|disabled|deactivated|denied|rejected|declined|cancell?ed|too many|try again|expired|couldn.t|could not|unable to|not (allowed|authori[sz]ed)|(something|went) wrong|bloquead|suspendid|desactivad|deneg|rechazad|cancelad|demasiad|int[eé]ntalo|caducad|no (hemos podido|se pudo|se ha podido|tienes acceso)|algo (ha ido|fue|sali[oó]) mal/i;
+  /** A refusal on a page of its own, with only a link back. Narrow: a small dashboard may say "failed" or "required". */
+  const REFUSED = (() => {
+    const what = String.raw`(user ?name|user|e-?mail|password|passcode|credentials?|log-?in|sign-?in|account|authentication|code|usuario|correo|contraseña|clave|credenciales|cuenta|c[oó]digo|acceso|inicio de sesi[oó]n|autenticaci[oó]n|mot de passe|identifiants?|passwort|kennwort|benutzer(name)?|senha)`;
+    const bad = String.raw`(incorrec\w*|wrong|invalid|inv[aá]lid[oa]s?|err[oó]ne[oa]s?|equivocad[oa]s?|falsch\w*|ung[uü]ltig\w*)`;
+    const not = String.raw`(failed|unsuccessful|fallid[oa]|fehlgeschlagen|not (valid|correct|found|recogni[sz]ed|exist|match)|n.t (valid|correct|exist|match|recogni[sz]ed)|no (es|son) (v[aá]lid|correct)\w*|no (existe|coincide)n?)`;
+    return new RegExp(
+      `${bad}.{0,40}${what}|${what}.{0,40}(${bad}|${not})|contact your (system )?admin|contact[ae] con (tu|el) administrador`,
+      "i",
+    );
+  })();
   /** The site goes on somewhere else: a link in an e-mail opens in the person's own browser, not here. */
   const MAILED =
     /(check|open) your (e-?mail|inbox|mail)|(sent|e-?mailed) (you )?(an?|the) ([\w-]+ ){0,3}(link|e-?mail)|magic link|(revisa|mira|comprueba|abre) tu (correo|bandeja|buz[oó]n|e-?mail)|(hemos|he) enviado un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)|te enviamos un ([a-záéíóúñ]+ ){0,3}(enlace|correo|e-?mail)/i;
@@ -565,7 +575,10 @@ export function installSignInWorld() {
     if (empty || (main.length < 120 && LOADING.test(main))) return { ...base, kind: "none", busy: true };
     if (short && inputs.length === 0 && MAILED.test(main))
       return { ...base, kind: "unknown", hint: verifyHint() };
-    const error = short || loginContext ? errorIn(nodes, inputs, DEAD_END, short) : null;
+    const error =
+      short || loginContext
+        ? (errorIn(nodes, inputs, DEAD_END, short) ?? (short ? errorIn(nodes, inputs, REFUSED) : null))
+        : null;
     return { ...base, kind: "none", error };
   }
 
