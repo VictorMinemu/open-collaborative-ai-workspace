@@ -542,7 +542,12 @@ test("no agent yet: the hero offers Set up my Alter, the typed path still asks f
     await expect(empty).toContainText("Shall I create it?");
     await page.getByTestId("composer").fill("Yes");
     await page.getByTestId("composer").press("Enter");
-    await expect(page.getByText(/ is ready\. Let's start in the chat\.$/)).toBeVisible();
+    // Phase 35 (D-05): the typed yes opens the onboarding stage like the hero's tap, with no "is ready" toast; its Exit
+    // lands in the agent's first chat.
+    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/welcome$/, { timeout: 15_000 });
+    await expect(page.getByTestId("onboarding-stage")).toBeVisible();
+    await expect(page.getByText(/ is ready\./)).toHaveCount(0);
+    await page.getByTestId("stage-exit").click();
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
 

@@ -34,6 +34,14 @@ export function setupScenarios() {
           const result = await created;
           expect(result.ok()).toBe(true);
           const { agent, dmId } = CreatePersonalBotResponse.parse(await result.json());
+          // Phase 35 (D-05): the create opens the onboarding stage; its Exit, by keyboard, lands in the first chat.
+          await expect(page).toHaveURL(BASE_URL + "/agent/" + agent.id + "/welcome");
+          // The loading frame's top bar is replaced once the interview is read (focus held there would be lost), so
+          // the keyboard reaches Exit after the stage settles, as a person would.
+          await expect(page.getByTestId("onboarding-stage")).not.toHaveAttribute("data-state", "loading");
+          const exit = page.getByTestId("stage-exit");
+          await exit.focus();
+          await exit.press("Enter");
           await expect(page).toHaveURL(BASE_URL + "/agent/" + agent.id + "/c/" + dmId);
 
           await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
