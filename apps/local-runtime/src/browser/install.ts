@@ -386,8 +386,11 @@ async function download(opts: InstallBrowserOptions, platform: CftPlatform, pin:
 /** A9: CfT builds fetched by Node normally carry no quarantine flag; remove it when a copied zip brought one. */
 function stripMacQuarantine(dir: string): Promise<void> {
   return new Promise((resolveDone) => {
-    execFile("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dir], { timeout: 30_000 }, () =>
-      resolveDone(),
+    execFile(
+      "/usr/bin/xattr",
+      ["-dr", "com.apple.quarantine", dir],
+      { timeout: 30_000, windowsHide: true },
+      () => resolveDone(),
     );
   });
 }
@@ -397,7 +400,7 @@ function stripMacQuarantine(dir: string): Promise<void> {
 /** `ldd <exe>`'s stdout (ldd itself never runs the executable's code beyond the loader's listing). */
 function runLdd(exe: string): Promise<string> {
   return new Promise((resolveOut, reject) => {
-    execFile("ldd", [exe], { timeout: 10_000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+    execFile("ldd", [exe], { timeout: 10_000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout) => {
       // ldd may exit non-zero and still list what it found.
       if (err && !stdout) reject(err);
       else resolveOut(String(stdout));
