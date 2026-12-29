@@ -59,8 +59,9 @@ import { changePrompt, promptChoices } from "./queue-order";
 import { applyTitle } from "./rename";
 import type { SessionRow, WorkSessionService } from "./service";
 import { changeSettings } from "./settings-change";
+import { settingsDenied } from "./settings-denied";
 import { applySettled } from "./settle";
-import { isSessionCommand, settingsDenied } from "./start";
+import { isSessionCommand } from "./start";
 
 /**
  * ADR-0129: a personal agent finds, reads and governs its owner's existing Work Zone sessions from their private chat.
