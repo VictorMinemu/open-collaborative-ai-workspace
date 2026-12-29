@@ -32,7 +32,8 @@ export interface SidebarGroupsApi {
   rename: (group: SidebarGroup) => void;
   /** Null when the group has nowhere to go in that direction. */
   move: (groupId: string, to: "up" | "down" | { onto: string }) => (() => void) | null;
-  remove: (group: SidebarGroup) => void;
+  /** Deletes a group; one that shows chats asks first. */
+  remove: (group: SidebarGroup, empty: boolean) => void;
 }
 
 const Context = createContext<SidebarGroupsApi | null>(null);
@@ -90,10 +91,8 @@ export function SidebarGroupsProvider({
         return target && (() => change({ type: "move", id, ...target }));
       },
       // An empty group holds nothing to lose track of: no question.
-      remove: (group) =>
-        group.conversationIds.length > 0
-          ? setDialog({ kind: "delete", group })
-          : change({ type: "delete", id: group.id }),
+      remove: (group, empty) =>
+        !empty ? setDialog({ kind: "delete", group }) : change({ type: "delete", id: group.id }),
     };
   }, [area, groups, mutate]);
 

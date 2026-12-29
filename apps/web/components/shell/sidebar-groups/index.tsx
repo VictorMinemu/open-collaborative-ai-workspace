@@ -80,7 +80,7 @@ export function SidebarGroupSection({
           expanded={open}
           hidden={hidden.length}
           onToggle={() => toggle(key)}
-          action={api ? <GroupMenu group={group} api={api} /> : null}
+          action={api ? <GroupMenu group={group} empty={rows.length === 0} api={api} /> : null}
         />
       </div>
       {shown.map((r) => r.node)}
@@ -93,7 +93,7 @@ export function SidebarGroupSection({
   );
 }
 
-function GroupMenu({ group, api }: { group: SidebarGroup; api: SidebarGroupsApi }) {
+function GroupMenu({ group, empty, api }: { group: SidebarGroup; empty: boolean; api: SidebarGroupsApi }) {
   const [open, setOpen] = useState(false);
   const up = api.move(group.id, "up");
   const down = api.move(group.id, "down");
@@ -141,7 +141,7 @@ function GroupMenu({ group, api }: { group: SidebarGroup; api: SidebarGroupsApi 
         icon={<Trash2 />}
         variant="destructive"
         testId="sidebar-group-delete"
-        onSelect={later(() => api.remove(group))}
+        onSelect={later(() => api.remove(group, empty))}
       >
         Delete group
       </AiChatMenuItem>
