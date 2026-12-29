@@ -107,7 +107,15 @@ it("upgrades the immediate predecessor without altering existing Files, question
         : i === 1
           ? // 07.45: catalog skills add two nullable columns; an existing skill keeps them empty.
             records.map((row) => ({ ...row, catalog_key: null, catalog_sha256: null }))
-          : records,
+          : i === 4
+            ? // ADR-0150: an earlier request was approved by no message.
+              records.map((row) => ({
+                ...row,
+                consent_message_id: null,
+                consent_scope: null,
+                consent_digest: null,
+              }))
+            : records,
     );
     for (let pass = 0; pass < 2; pass++) {
       await runMigrations({ migratorUrl, log: () => {} });
