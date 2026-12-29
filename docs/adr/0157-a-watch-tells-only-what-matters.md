@@ -25,12 +25,15 @@ person's own agent, run as that person, with `alertsPerDay` (0 to 20, default 5)
 daily limit. The run limit follows the schedule, and a watch that plans more checks a day than its agent has turns is
 refused. When the turns of the day run out the watch skips its checks, says so once and goes on the next day.
 
-**The model reports and the API decides.** A check ends with one `ocw_watch_report`: items with their id at the source,
-a title, why it matters and whether it is urgent, plus the services it could not read. The API drops what was already
-told (a keyed hash per item, 180 days), sends one message per check at most, and keeps for the summary what is minor,
-over the cap or in quiet hours. Without a summary the agent is asked to report only what is worth an interruption, and
-all it reports is told: nothing else would ever carry it. An empty report ends the run in silence and is a success. A
-run without a report is a failure, never "nothing new": three pause the watch and its owner is told, at most once a day.
+**The model reports and the API decides.** A check ends with one `ocw_watch_report`: items with their id at the
+source, a title, why it matters and whether it is urgent, plus its status when it is something that changes, and the
+services it could not read. The API drops what was already told (a keyed hash per item, 180 days) unless its status is
+another one now: an order told as due on Friday is told again once it is cancelled. It sends one message per check at
+most, and keeps for the summary what is minor, over the cap or in quiet hours. Without a summary the agent is asked to
+report only what is worth an interruption, and all it reports is told: nothing else would ever carry it. An empty
+report ends the run in silence and is a success. A run without a report is a failure, never "nothing new": three pause
+the watch and its owner is told, at most once a day. The last run of a watch that ends tells all that was waiting. A
+summary missed while the server was down is written when it comes back.
 
 **One chat and one card per watch.** Checks add nothing there unless there is something to say. Every check starts in
 its own model session and without the chat's history, so what one mail said never reaches the next check.
@@ -41,8 +44,10 @@ other post from that turn is refused by the API and dropped by the plugin, and a
 for its own turn.
 
 **A missing or expired account is said once**, with how to fix it, until a check where everything worked. The other
-accounts go on. Checks post no connect card. The first check after the repair looks from before the account was lost, up
-to seven days.
+accounts go on. The API compares what the agent says with its own record of the turn's calls, so a service that failed
+is said also when the agent does not name it: at once when it needs a sign-in, at the second check in a row when it
+did not answer. One lost while the watch must stay silent is said afterwards. Checks post no connect card. The first
+check after the repair looks from before the account was lost, up to seven days.
 
 **What it tells is outside content.** Its chat is marked as such from its first message, so a turn there never proposes
 new work. Two changes stay possible in that chat because they carry no text: pausing the watch, and its alerts, summary
@@ -60,7 +65,8 @@ use.
 - Each check uses one of the agent's daily turns. The agent proposes hourly in working hours unless asked otherwise.
 - What is told is as good as the model's judgement and the person's instructions. "Not interested in these" rewrites
   them.
-- An item told under one id is told again if its source changes the id.
+- An item told under one id is told again if its source changes the id, or if the agent words its status another way.
+- While a service stays lost, every check looks up to seven days back and reads again what it already told.
 - A held item keeps its text in `automation_watch_items`, readable by its owner only, until it is told. Audit and
   notices carry ids and counts: "2 new alerts." and a link to the chat.
 - It speaks inside OCW, with the notices people already have. It does not send mail or messages elsewhere.
