@@ -62,7 +62,7 @@ async function signInAdmin(page: Page): Promise<void> {
     .getByTestId("login-form")
     .getByRole("button", { name: /sign in|log in/i })
     .click();
-  await expect(page).toHaveURL(/\/chat/, { timeout: 15_000 });
+  await expect(page).toHaveURL(/\/agent/, { timeout: 15_000 });
 }
 
 /** axe on `selector` in light and dark (serious and critical findings fail). */
