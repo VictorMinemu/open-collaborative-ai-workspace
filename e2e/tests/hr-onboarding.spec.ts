@@ -297,7 +297,7 @@ test("the hire signs up through the link and the HR agent welcomes them in their
   await page.getByLabel("Your name").fill(hire.name);
   await page.getByLabel("Choose a password").fill(hire.password);
   await form.getByRole("button", { name: /join/i }).click();
-  await expect(page).toHaveURL(/\/chat/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/agent/, { timeout: 30_000 });
 
   // ---- The accept links the account to the person (by invitation id), then the welcome is posted
   await waitFor<HrOnboardingView, true>(
@@ -623,6 +623,19 @@ test("history comes in from Excel through a preview the HR agent explains", asyn
   await pageChecks(page, '[data-testid="hr-import-preview"]', "import preview");
   await captureReview(page, `0721-import-preview-${tag}`);
 
+  // ---- ADMIN's DM with the HR agent holds the explanation (the upload went there). It is posted by a job a
+  // moment after the preview, and only while the import is still a preview: read it before confirming.
+  const firstLine = explanation.split("\n")[0]?.slice(0, 60) ?? "";
+  await expect
+    .poll(
+      async () =>
+        (await messagesIn(admin, adminDmId)).some(
+          (m) => m.authorKind === "agent" && m.body.replace(/\\/g, "").includes(firstLine),
+        ),
+      { timeout: 60_000, intervals: [1_000, 2_000], message: "the HR agent's explanation is in ADMIN's DM" },
+    )
+    .toBe(true);
+
   // ---- Confirm import → Import → "Imported."
   await preview.getByRole("button", { name: "Confirm import" }).click();
   const dialog = page.getByTestId("hr-import-confirm-dialog");
@@ -649,16 +662,4 @@ test("history comes in from Excel through a preview the HR agent explains", asyn
   await expect(page.getByTestId("hr-month-export")).toBeVisible({ timeout: 30_000 });
   await pageChecks(page, '[data-testid="hr-month-run"]', "imported month");
   await captureReview(page, `0721-import-month-${tag}`);
-
-  // ---- ADMIN's DM with the HR agent holds the explanation (the upload went there)
-  const firstLine = explanation.split("\n")[0]?.slice(0, 60) ?? "";
-  await expect
-    .poll(
-      async () =>
-        (await messagesIn(admin, adminDmId)).some(
-          (m) => m.authorKind === "agent" && m.body.replace(/\\/g, "").includes(firstLine),
-        ),
-      { timeout: 60_000, intervals: [1_000, 2_000], message: "the HR agent's explanation is in ADMIN's DM" },
-    )
-    .toBe(true);
 });

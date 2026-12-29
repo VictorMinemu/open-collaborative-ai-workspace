@@ -167,7 +167,7 @@ test.beforeAll(async () => {
   adminId = await userIdOf(admin);
   // Pat and Ivo operate the Provider route for both projects; Lena is this run's own member (one HR record per member).
   lenaActor = {
-    name: `Lena Ortiz ${tag}`,
+    name: `Lena Ferrer ${tag}`,
     email: `lena-${run}@ocw.test`,
     password: "lena-hr-e2e-password-123",
   };
@@ -329,7 +329,7 @@ test("the manager builds the month, sees one card with Confirm month and confirm
   await captureReview(page, `0719-hr-month-${tag}`);
 
   // ---- The managers' conversation with the HR agent holds exactly one card for the period, with Confirm month
-  const title = `Pay run · ${label}`;
+  const title = `Payments to confirm · ${label}`;
   const where = await findHrCardConversation(admin, title);
   await page.goto(`${BASE_URL}/chat/dm/${where.conversationId}`);
   const card = hrCardOf(page, where.messageId);

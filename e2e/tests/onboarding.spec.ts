@@ -440,7 +440,7 @@ test.describe("the interview", () => {
       const next = await turnFor(cell, nova.dmId, NEXT);
       expect(next.turn?.onboarding?.skill.name).toBe("onboarding");
       expect(next.turn?.onboarding?.skill.text).toMatch(
-        /^OCW note: the person pressed Save on the profile card/u,
+        /^Tandem note: the person pressed Save on the profile card/u,
       );
       expect(next.turn?.onboarding?.skill.text).toContain("## After Save");
       expect(next.turn?.memoryFiles?.[0]?.path).toBe(PROFILE_FILE_NAME);

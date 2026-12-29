@@ -491,7 +491,7 @@ test("an empty workspace offers Upload, and a bot that never ran says when it st
   await page.goto(`${BASE_URL}/bots/${id}?tab=sandbox`);
   await expect(page.getByTestId("sandbox-status")).toHaveAttribute("data-status", "absent");
   await expect(page.getByTestId("sandbox-notice")).toHaveText(
-    `No sandbox yet. It's created the first time ${EMPTY_BOT} needs it.`,
+    `This is ${EMPTY_BOT}'s own isolated computer, where it creates files and runs programs. No sandbox yet. It's created the first time ${EMPTY_BOT} needs it.`,
   );
   // Nothing runs yet, so no isolation is claimed.
   await expect(page.getByTestId("sandbox-isolation")).toHaveCount(0);

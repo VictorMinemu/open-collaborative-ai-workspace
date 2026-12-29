@@ -154,6 +154,9 @@ async function openPanel(page: Page): Promise<Locator> {
 }
 
 async function closePanel(page: Page): Promise<void> {
+  // In the people picker the first Escape closes the names still offered, the next one the panel: leave the field first.
+  if ((await page.getByTestId("people-input").count()) > 0)
+    await panel(page).locator("[data-visibility-title]").focus();
   await page.keyboard.press("Escape");
   await expect(panel(page)).toHaveCount(0);
 }
