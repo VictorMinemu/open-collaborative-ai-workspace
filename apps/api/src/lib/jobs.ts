@@ -304,6 +304,15 @@ export const JOB_QUEUES = {
   // Phase 07.45 (D-10, D-37): materialize the build's skill catalog into one organization (`skills/catalog-sync.ts`),
   // enqueued for every organization at API start and after setup. The payload key follows the repo's `organizationId`.
   "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
+  // ADR-0151: one step of a request between two people. `userId` is whose transaction it runs in: the recipient for all
+  // but `return`, which posts in the sender's own chat. The worker decides everything again from the rows.
+  "person_request.step": z.strictObject({
+    organizationId: Id,
+    requestId: Id,
+    userId: Id,
+    step: z.enum(["deliver", "run", "watch", "sync", "return"]),
+    run: z.int().min(0).max(50),
+  }),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -327,6 +336,7 @@ const QUEUE_RETRY: Partial<
   "background.reconcile": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
   "background.source": { retryLimit: 3, retryDelay: 10, retryBackoff: true },
   "bot_task.continue": { retryLimit: 2, retryDelay: 15, retryBackoff: true },
+  "person_request.step": { retryLimit: 5, retryDelay: 5, retryBackoff: true },
 };
 export type JobData<Q extends QueueName> = z.infer<(typeof JOB_QUEUES)[Q]>;
 

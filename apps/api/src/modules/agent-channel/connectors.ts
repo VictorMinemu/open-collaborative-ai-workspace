@@ -962,6 +962,12 @@ export async function callConnector(
           outcome: claim.allowed ? "running" : "refused",
         });
         if (!claim.allowed) return { refused: claim.reason as Refusal };
+        if (turn.originKind === "person_request" && turn.originRef)
+          await core.personRequests?.usesAccount(tx, {
+            requestId: turn.originRef,
+            serverId: server.id,
+            accountId: null,
+          });
         if (prepared.reserveAdaptiveCall) {
           const reservation = await prepared.reserveAdaptiveCall(tx, claim.callId);
           return {
@@ -1083,7 +1089,12 @@ export async function callConnector(
         (chosen.audienceKind === "owner" || !personalMcpActions(server)) &&
         !turn.tainted &&
         !turn.sessionOutputRead;
-      const requireOwner = api?.floor || rule === "always" || (rule === "when_tainted" && !direct);
+      // ADR-0151: trusting a colleague never answers a write. The owner sees each one on its card.
+      const requireOwner =
+        api?.floor ||
+        rule === "always" ||
+        (rule === "when_tainted" && !direct) ||
+        (turn.originKind === "person_request" && flags.sideEffecting);
       const prepared = await toolApproval.prepareApprovalForCall(tx, {
         turn: { eventId: turn.eventId, agentId: turn.agentId },
         tool: logical,
@@ -1124,6 +1135,13 @@ export async function callConnector(
         outcome: claim.allowed ? "running" : "refused",
       });
       if (!claim.allowed) return { refused: claim.reason as Refusal };
+      // ADR-0151: before anything is read, so an answer that used it can never leave without its owner.
+      if (turn.originKind === "person_request" && turn.originRef)
+        await core.personRequests?.usesAccount(tx, {
+          requestId: turn.originRef,
+          serverId: server.id,
+          accountId: chosen.accountId,
+        });
       return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api } };
     },
   );

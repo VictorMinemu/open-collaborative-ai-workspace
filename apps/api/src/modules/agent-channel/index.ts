@@ -153,6 +153,7 @@ export type { TaskWakesDeps } from "./task-wakes";
 export { activeTaskIn, lockOrganizationTasks } from "./tasks";
 
 import { registerTaskWakes } from "./task-wakes";
+import { registerTeammateRoute } from "./teammate";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
 import { registerTurnSteerRoutes, registerTurnSteerUserRoute } from "./turn-steer";
 import { registerTurnStopUserRoute } from "./turn-stop";
@@ -931,6 +932,7 @@ export function createAgentChannelModule(
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);
+          registerTeammateRoute(scope, core); // ADR-0151: messages between people through their agents
           if (opts.delegation) registerDelegationRoute(scope, core, opts.delegation);
           // Question cards (07.24-08, D-10, D-11, D-12, D-31, D-35): any bot asks its turn's human one structured
           // question; the platform posts the card, and the provider shows it per reader and records the one answer.

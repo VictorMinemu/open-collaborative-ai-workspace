@@ -1,0 +1,186 @@
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import type { TestClient } from "../../testing";
+import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
+import { connectOrgOAuth, fails, type Json, ok, registerOrgConnector } from "../../testing-connectors";
+
+/**
+ * ADR-0151 with real connected services: Ben asks Ana, who trusts him always. What her agent reads with an account only
+ * she has never leaves without her Send; what Ben could use himself does; and no write happens without her approval.
+ */
+
+let f: ConnectFixture;
+let notes: string;
+let drive: string;
+let benAgent: string;
+let benDm: string;
+
+const su = async (sql: string, values: unknown[] = []) => (await f.s.su.query(sql, values)).rows as Json[];
+const pump = () => f.s.stack.built.core.jobs.drain("person_request.step");
+const row = async (id: string) =>
+  (await su("select * from app.person_requests where id=$1", [id]))[0] as Json;
+const lastForBen = async () =>
+  (await su("select body from app.messages where conversation_id=$1 order by seq desc limit 1", [benDm]))[0]
+    ?.body as string;
+const runs = async (id: string) =>
+  (
+    await su(
+      `select payload from app.stream_events where stream_id=$1
+          and payload->'turn'->'personRequest'->>'requestId'=$2 order by seq`,
+      [`cell:${f.s.orgA}`, id],
+    )
+  ).map((r) => r.payload as Json);
+const call = (ev: Json, connector: string, tool: string, title = "Visita") =>
+  f.cell("/connectors/call", {
+    agentId: f.novaId,
+    eventId: ev.eventId,
+    connector,
+    tool,
+    arguments: tool === "create_record" ? { title } : {},
+  });
+const finish = async (ev: Json, text: string) => {
+  await ok(
+    f.cell("/messages", {
+      agentId: f.novaId,
+      conversationId: ev.conversation.id,
+      threadRootMessageId: ev.thread.rootMessageId,
+      text,
+      eventId: ev.eventId,
+      inReplyToMessageId: ev.message.id,
+      idempotencyKey: `evt:${ev.eventId}:0`,
+    }),
+  );
+  await ok(f.cell(`/turns/${ev.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  await pump();
+};
+const decide = (who: TestClient, id: string, body: Json) =>
+  who.request("POST", `/api/v1/person-requests/${id}/decision`, body);
+
+/** Ben asks through his agent; answers the request and the run it started. */
+async function ask(message: string): Promise<{ id: string; run: Json }> {
+  const ev = await f.turnOf(f.ben, benDm, benAgent, { text: `Pídele a Ana: ${message}` });
+  const sent = await ok(
+    f.cell("/teammate", {
+      agentId: benAgent,
+      eventId: ev.eventId,
+      call: { action: "send", person: "Ana Ruiz", kind: "request", message },
+    }),
+  );
+  expect(sent.status).toBe("sent");
+  await ok(f.cell(`/turns/${ev.eventId}/done`, { agentId: benAgent, outcome: "replied" }));
+  await pump();
+  const [run] = await runs(sent.requestId);
+  return { id: sent.requestId, run: run as Json };
+}
+
+beforeAll(async () => {
+  f = await startConnectFixture();
+  const made = await ok(f.ben.request("POST", "/api/v1/agents/personal", { name: "Luna" }));
+  benAgent = made.agent.id;
+  benDm = made.dmId;
+  await su("update app.agents set status='ready' where id=$1", [benAgent]);
+  const server = await f.registerService("Meeting Notes", { personalAllowed: true });
+  notes = server.safeName;
+  const asked = await f.turnOf(f.ana, f.novaDm, f.novaId);
+  await ok(f.connect(asked, { service: "Meeting Notes" }));
+  const request = (await f.requests()).find((r) => r.turn_event_id === asked.eventId);
+  const url = await f.signInViaCard(f.ana, request?.card_message_id);
+  expect((await f.finishSignIn(f.ana, url)).status).toBe(302);
+  await ok(f.cell(`/turns/${asked.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+
+  const shared = await registerOrgConnector(f.s, { name: "Company Drive", personalAllowed: true });
+  drive = shared.safeName;
+  expect((await connectOrgOAuth(f.s, f.s.victor, shared.id)).status).toBe(302);
+  await ok(
+    f.ana.request("PATCH", `/api/v1/agents/${f.novaId}/capabilities`, {
+      tools: [
+        { sourceKind: "mcp", sourceId: server.id, tool: `${notes}__whoami` },
+        { sourceKind: "mcp", sourceId: server.id, tool: `${notes}__create_record` },
+        { sourceKind: "mcp", sourceId: shared.id, tool: `${drive}__whoami` },
+      ],
+    }),
+  );
+  await ok(f.ana.request("PUT", `/api/v1/person-trust/${f.benId}`, { level: "always" }));
+}, 120_000);
+afterAll(() => f?.stop());
+beforeEach(() => su("delete from app.person_requests"));
+
+it("keeps an answer built from the owner's own account until they send it", async () => {
+  const { id, run } = await ask("mira tus notas y dime qué se decidió");
+  expect((await ok(call(run, notes, "whoami"))).isError).toBe(false);
+  await finish(run, "Se decidió la opción B.");
+  expect(await row(id)).toMatchObject({ phase: "review", hold: "private_source", private_source: true });
+  const told = await lastForBen();
+  expect(told).toContain("tiene que contestar en persona");
+  expect(told).not.toMatch(/opción B|Notes|privad/u);
+  // Ben learns that it waits, not why, and cannot send it himself.
+  expect(JSON.stringify(await ok(f.ben.request("GET", "/api/v1/coordination")))).not.toMatch(
+    /opción B|private_source/u,
+  );
+  expect((await decide(f.ben, id, { action: "send" })).status).toBeGreaterThanOrEqual(403);
+  await ok(decide(f.ana, id, { action: "send" }));
+  await pump();
+  expect(await row(id)).toMatchObject({ phase: "answered" });
+  expect(await lastForBen()).toContain("Se decidió la opción B.");
+}, 60_000);
+
+it("answers at once from a service the asker could use too", async () => {
+  const { id, run } = await ask("busca el plano en la carpeta de la empresa");
+  expect((await ok(call(run, drive, "whoami"))).isError).toBe(false);
+  await finish(run, "Está en Planos 2026.");
+  expect(await row(id)).toMatchObject({ phase: "answered", private_source: false });
+  expect(await lastForBen()).toContain("Está en Planos 2026.");
+}, 60_000);
+
+it("asks the owner for every write, trusted or not, and goes on with the same request once they approve", async () => {
+  const { id, run } = await ask("apúntame la visita en tus notas");
+  expect(run.turn.toolFlags[`${notes}__create_record`]).toMatchObject({ approval: "always" });
+  await fails(call(run, notes, "create_record"), 409, "approval_required");
+  await ok(f.cell(`/turns/${run.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  await pump();
+  expect(await row(id)).toMatchObject({ phase: "approval", answer: null });
+  expect(await lastForBen()).toContain("tiene que contestar en persona");
+
+  const [approval] = await su(
+    `select r.* from app.approval_requests r join app.tool_call_approvals t on t.id=r.resource_id where t.event_id=$1`,
+    [run.eventId],
+  );
+  const decision = { outcome: "approved", actionHash: approval?.action_hash };
+  const path = `/api/v1/approvals/${approval?.id}/decision`;
+  // The asker cannot approve what they asked for.
+  expect((await f.ben.request("POST", path, decision)).status).toBeGreaterThanOrEqual(403);
+  await ok(f.ana.request("POST", path, decision));
+  const [resumed] = (
+    await su(
+      `select payload from app.stream_events where stream_id=$1 and type='agent.card_action.v1'
+          and payload->'cardAction'->>'messageId'=$2`,
+      [`cell:${f.s.orgA}`, approval?.card_message_id],
+    )
+  ).map((r) => r.payload as Json);
+  expect(await row(id)).toMatchObject({ phase: "working", run_event_id: resumed?.eventId, runs: 2 });
+  expect(resumed?.turn).toMatchObject({ tainted: true, personRequest: { requestId: id } });
+  expect((await ok(call(resumed as Json, notes, "create_record"))).isError).toBe(false);
+  await finish(resumed as Json, "Apuntada.");
+  expect(await row(id)).toMatchObject({ phase: "review", hold: "private_source" });
+}, 60_000);
+
+it("gives the request back when the owner refuses the write", async () => {
+  const { id, run } = await ask("borra la nota de ayer");
+  await fails(call(run, notes, "create_record", "Otra"), 409, "approval_required");
+  await ok(f.cell(`/turns/${run.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  await pump();
+  const [approval] = await su(
+    `select r.* from app.approval_requests r join app.tool_call_approvals t on t.id=r.resource_id where t.event_id=$1`,
+    [run.eventId],
+  );
+  await ok(
+    f.ana.request("POST", `/api/v1/approvals/${approval?.id}/decision`, {
+      outcome: "denied",
+      actionHash: approval?.action_hash,
+    }),
+  );
+  const [, resumed] = await runs(id);
+  expect(resumed?.eventId).toBe((await row(id)).run_event_id);
+  await fails(call(resumed as Json, notes, "create_record", "Otra"), 409, "approval_denied");
+  await finish(resumed as Json, "No se ha hecho.");
+  expect(["review", "answered", "waiting"]).toContain((await row(id)).phase);
+}, 60_000);

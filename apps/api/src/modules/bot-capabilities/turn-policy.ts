@@ -59,6 +59,7 @@ import {
   TASK_TOOL_FLAGS,
   TASK_TOOL_NAMES,
   type TaskToolName,
+  TEAMMATE_FLAGS,
   TURN_CATALOG_TOOLS_MAX,
   TURN_PLATFORM_RESERVE,
   TURN_SKILLS_LISTED_MAX,
@@ -72,6 +73,7 @@ import {
   type TurnNow,
   type TurnOnboardingBlock,
   type TurnOriginKind,
+  type TurnPersonRequest,
   TurnSkillSummary,
   type TurnTask,
   type TurnToolFlags,
@@ -213,6 +215,16 @@ export interface TurnTaskOffer {
   helperScope?: string;
 }
 
+/** ADR-0151: all a run about a colleague's request may use, beside the owner's connected services. */
+const PERSON_REQUEST_TOOLS: ReadonlySet<string> = new Set<string>([
+  BUILTIN_TOOLS.search,
+  BUILTIN_TOOLS.recall,
+  BUILTIN_TOOLS.ocwWebSearch,
+  BUILTIN_TOOLS.ocwWebRead,
+  BUILTIN_TOOLS.connectorList,
+  BUILTIN_TOOLS.connectorCall,
+]);
+
 /** The task tools each offer carries (A-04: the start turn may continue in the same turn). */
 const TASK_OFFER_TOOLS: Readonly<Record<TurnTaskOffer["offer"], readonly TaskToolName[]>> = {
   start: TASK_TOOL_NAMES,
@@ -264,6 +276,7 @@ export const PLATFORM_RESERVE_TOOLS: ReadonlySet<string> = new Set<string>([
   BUILTIN_TOOLS.contextRead,
   BUILTIN_TOOLS.localFolder,
   BUILTIN_TOOLS.delegateBot,
+  BUILTIN_TOOLS.teammate,
   ...BOOTSTRAP_TOOL_NAMES,
   ...MINI_APP_TOOL_NAMES,
 ]);
@@ -1520,6 +1533,11 @@ export async function turnPolicy(
      */
     importReview?: TurnImportReview | null;
     /**
+     * ADR-0151: the colleague's request this run is about, from the module that owns it. Present = the closed tool set of
+     * such a run, whatever else the bot may do.
+     */
+    personRequest?: TurnPersonRequest | null;
+    /**
      * Phase 07.26 / 07.27 (D-21, D-22): the turn's skill listing (name, description, `required`), computed by the caller
      * (`skillListingForTurn`: listed system skills, then the subject's store skills the audience may read). Kept as `turn.skills` only when the turn offers `ocw_skill_read` (never the HR agent's
      * locked turn), so a listing never comes without its tool. Absent or empty = no `turn.skills`.
@@ -1722,7 +1740,9 @@ export async function turnPolicy(
   // says why the start is missing (`turn_full`). A turn of a running task (control) makes room for continue and
   // finish, as the conversation-open rule does: the last non-platform tools give their places, each listed as
   // withheld `turn_full`, so the persona knows a granted tool is missing.
-  const offered = computed.longTasks && !hrLocked ? (p.task ?? null) : null;
+  // ADR-0151: a run about a colleague's request never knows about a task or mission of the same chat.
+  const offered =
+    computed.longTasks && !hrLocked && p.origin?.kind !== "person_request" ? (p.task ?? null) : null;
   // Code review IN-02: no start where no task may run (`maxRunning` 0).
   const task = offered?.offer === "start" && !computed.longTaskStarts ? null : offered;
   if (task && !task.task?.research) {
@@ -2067,6 +2087,28 @@ export async function turnPolicy(
           );
       }
     }
+    // ADR-0151: messages to and from colleagues, whenever the owner is the one writing. A tainted turn keeps it (their
+    // standing chat with a colleague always is): the route then wants the person's own words for anything that counts.
+    if (
+      ownerMessage &&
+      computed.personalOwner &&
+      scopeKind === "dm" &&
+      !p.unattended &&
+      !p.chain &&
+      !p.invoked &&
+      !p.importReview &&
+      !p.briefOnly &&
+      (await loadPolicy(tx)).personMessages !== "off"
+    ) {
+      const [allowed] = await perms.filterFor(
+        tx,
+        { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
+        [BUILTIN_TOOLS.teammate],
+        "bot.tool.use",
+        (tool) => ({ ...computed.toolResource, tool }),
+      );
+      if (allowed) reserve(allowed, TEAMMATE_FLAGS);
+    }
     for (const name of SEARCH_TOOL_NAMES) reserve(name, SEARCH_TOOL_FLAGS);
     if (p.localFolder?.rights.length && !p.unattended && !p.chain)
       reserve(BUILTIN_TOOLS.localFolder, LOCAL_FOLDER_FLAGS);
@@ -2151,12 +2193,36 @@ export async function turnPolicy(
     }
   }
 
+  // ADR-0151: a colleague's request runs with a closed set, whatever this bot can do for its owner: what both people can
+  // read, the public web and the owner's connected services, whose writes always ask the owner. Built last, by keeping
+  // names, so a tool added elsewhere is out until it is listed here.
+  const personRequest = p.origin?.kind === "person_request";
+  if (personRequest) {
+    computed.tools = computed.tools.filter((name) => {
+      if (PERSON_REQUEST_TOOLS.has(name) || computed.connectorTools.has(name)) return true;
+      delete computed.toolFlags[name];
+      return false;
+    });
+    for (const name of computed.connectorTools) {
+      const flags = computed.toolFlags[name];
+      if (flags?.sideEffecting) computed.toolFlags[name] = { ...flags, approval: "always" };
+    }
+    computed.tools.push(BUILTIN_TOOLS.teammate);
+    computed.toolFlags[BUILTIN_TOOLS.teammate] = TEAMMATE_FLAGS;
+    computed.sandboxOffered = false;
+    computed.withheld = [];
+    memory = [];
+    memoryFiles = [];
+  }
+
   // 07.26 (D-22): the listing rides only with the tool that reads it.
   const skills =
     p.skills && p.skills.length > 0 && computed.toolFlags[BUILTIN_TOOLS.skillRead]
       ? TurnSkillSummary.array().max(TURN_SKILLS_LISTED_MAX).parse(p.skills)
       : null;
-  const connectorNotes = scopeKind === "dm" ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
+  // The person's own notes about their services are theirs: never beside a colleague's request.
+  const connectorNotes =
+    scopeKind === "dm" && !personRequest ? await connectorNotesFor(tx, p.humanUserId, computed.tools) : [];
   // A brief is a fresh private reading turn. The ledger and the event share the same empty tool set.
   const turn: TurnContext = p.briefOnly
     ? {
@@ -2220,6 +2286,7 @@ export async function turnPolicy(
         // 07.26 (D-03, D-18): the interview's blocks and an import's review, as the caller decided them (never the HR agent).
         ...(p.onboarding && !hrLocked ? { onboarding: p.onboarding } : {}),
         ...(p.importReview && !hrLocked ? { importReview: p.importReview } : {}),
+        ...(personRequest && p.personRequest ? { personRequest: p.personRequest } : {}),
         ...(skills ? { skills } : {}),
         ...(skills && p.moreInstalled && p.moreInstalled > 0 ? { moreInstalled: p.moreInstalled } : {}),
         // 07.45 (D-35): the plugin's catalog line rides only with the tool it names.

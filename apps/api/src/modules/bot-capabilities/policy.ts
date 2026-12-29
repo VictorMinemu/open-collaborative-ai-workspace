@@ -56,6 +56,7 @@ function fromRow(row: PolicyRow | undefined): BotPolicy {
     tasks: tasks.success ? tasks.data : { ...DEFAULT_BOT_POLICY.tasks },
     conversations: conversations.success ? conversations.data : { ...DEFAULT_BOT_POLICY.conversations },
     memberRegistryInstalls: row.memberRegistryInstalls,
+    personMessages: row.personMessages,
     updatedAt: new Date(row.updatedAt).toISOString(),
   };
 }
@@ -136,6 +137,7 @@ function changedKeys(before: BotPolicy, after: BotPolicy): string[] {
     if (before.conversations[key] !== after.conversations[key]) out.push(`conversations.${key}`);
   }
   if (before.memberRegistryInstalls !== after.memberRegistryInstalls) out.push("memberRegistryInstalls");
+  if (before.personMessages !== after.personMessages) out.push("personMessages");
   return out;
 }
 
@@ -163,6 +165,7 @@ export async function savePolicy(
     // Quick 261113-id6: merged per field, like the task limits.
     conversations: { ...before.conversations, ...patch.conversations },
     memberRegistryInstalls: patch.memberRegistryInstalls ?? before.memberRegistryInstalls,
+    personMessages: patch.personMessages ?? before.personMessages,
     updatedAt: before.updatedAt,
   };
   if (patch.searchProvider && patch.searchProvider !== before.searchProvider) {
@@ -188,6 +191,7 @@ export async function savePolicy(
     conversationKeepRecentTokens: next.conversations.keepRecentTokens,
     conversationFreshSessionOnFailure: next.conversations.freshSessionOnFailure,
     memberRegistryInstalls: next.memberRegistryInstalls,
+    personMessages: next.personMessages,
     updatedBy: actorUserId,
     updatedAt: now,
   };

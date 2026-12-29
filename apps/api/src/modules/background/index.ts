@@ -5,6 +5,10 @@ import { registerCompanyProcesses } from "./company-processes";
 import { registerCoordination } from "./coordination";
 import { verifyEvidence } from "./evidence";
 import { projectClaims } from "./evidence-view";
+import { requestRuns, requestStep } from "./person-request-run";
+import { teammateTool } from "./person-request-tool";
+import { registerPersonRequests } from "./person-requests";
+import { registerPersonTrust } from "./person-trust";
 import { registerPreparation } from "./preparation";
 import { registerRouting } from "./routing";
 import { registerSourceProof } from "./source-proof";
@@ -41,9 +45,14 @@ export function createBackgroundModule(deps: BackgroundDeps & TaskWakesDeps): Ap
   deps.core.followUpLinks = (tx, ids) => followUpLinks(tx, deps, ids);
   deps.core.missionCommands = missionCommands(deps);
   deps.core.missionForTurn = (tx, id) => missionForTurn(tx, deps, id);
+  // ADR-0151: requests between people through their agents.
+  deps.core.personRequests = { ...requestRuns(deps), call: teammateTool(deps) };
+  deps.core.jobs.work("person_request.step", (data, ctx) => requestStep(deps, data, ctx));
   return {
     name: "background",
     register(app) {
+      registerPersonRequests(app, deps);
+      registerPersonTrust(app, deps);
       registerCoordination(app, deps);
       registerCompanyProcesses(app, deps);
       registerPreparation(app, deps);

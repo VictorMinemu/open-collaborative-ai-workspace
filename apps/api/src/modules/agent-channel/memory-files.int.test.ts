@@ -251,6 +251,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_work_status",
   "ocw_work_zone_read",
   "ocw_work_zone_control",
+  // ADR-0151: a personal agent's turn for its owner may message their colleagues.
+  "ocw_teammate",
   "ocw_search",
   "ocw_recall",
   "ocw_memory_search",
