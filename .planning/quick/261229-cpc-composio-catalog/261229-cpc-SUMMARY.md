@@ -15,6 +15,8 @@ status: complete
 - Services that use a key ask for it on the provider's page. Those that need the company's own app appear once that app is
   in its Composio account.
 - The rules of the public list apply: nothing after outside content, and only while members may add public services.
+- Fixed after the security review: a service a member brings in no longer counts as reviewed by the company, and an
+  admin's restriction of a name is decided again when the card is tapped.
 
 **Checked**
 - Unit tests of the providers and the connect pipeline, the integration suites of advanced connections, connect and

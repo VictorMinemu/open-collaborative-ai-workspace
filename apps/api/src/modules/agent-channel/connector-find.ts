@@ -38,8 +38,10 @@ import {
   botConnectionFor,
   credentialKeyOf,
   credentialStatusFor,
+  isUnreviewedProviderServer,
   matchToolkits,
   mayConfigureBotAccount,
+  mayUseUnreviewed,
   providerToolkits,
   resolveAccount,
 } from "../connectors";
@@ -116,6 +118,8 @@ export interface CatalogHit {
   personalAllowed: boolean;
   /** 07.41-15 review (K): the public-list row a member installed it from; null for a reviewed or admin server. */
   registryName: string | null;
+  /** False when nobody of the company reviewed it: a member brought it from the public list or the provider. */
+  checked: boolean;
   /** Its host and verified namespace, shown as "not reviewed" on its Connect card (`publicListGate`); null otherwise. */
   unreviewed: { host: string; publisher: string } | null;
 }
@@ -227,7 +231,7 @@ export function modelResultOf(
         auth: c.auth,
         state: c.state,
         // A member's public-list install was never checked by anyone (07.41-15 review K).
-        checked: c.registryName === null,
+        checked: c.checked,
       })),
       // The company turned these on together: each is one sign-in away.
       ...groups.hosted.map((h) => ({ ...h, auth: "unknown", state: "not_connected", checked: false })),
@@ -437,6 +441,7 @@ async function catalogHits(
     query: string;
     entries: readonly ConnectorDirectoryEntry[];
     tainted: boolean;
+    unreviewedAllowed: boolean;
   },
 ): Promise<CatalogHit[]> {
   const q = p.query.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
@@ -479,6 +484,9 @@ async function catalogHits(
       });
       if ("account" in shared) askerState = shared.account.status;
     }
+    // ADR-0174: one a member brought in is offered to the others only while they could have brought it themselves.
+    if (askerState === "not_connected" && isUnreviewedProviderServer(server) && !p.unreviewedAllowed)
+      continue;
     const botAccount =
       p.agentId !== null && isPerMemberMode(server.authMode)
         ? await botConnectionFor(tx, p.agentId, server.id)
@@ -499,6 +507,7 @@ async function catalogHits(
       usable: !refusedSignIn,
       personalAllowed: server.personalAllowed,
       registryName: server.registryName,
+      checked: server.registryName === null && !isUnreviewedProviderServer(server),
       unreviewed: gate.unreviewed,
     });
     if (hits.length === PER_GROUP) break;
@@ -585,6 +594,7 @@ export async function findConnectors(
     query: p.query,
     entries,
     tainted: p.tainted,
+    unreviewedAllowed: await mayUseUnreviewed(tx, perms, p.asker),
   });
   const restHosts = [...new Set(entries.flatMap((e) => (e.kind === "rest" ? (hostOf(e.url) ?? []) : [])))];
   const owned =

@@ -26,15 +26,20 @@ Its services sign in in different ways (from the same documentation):
   through egress. Only services a person can sign in to now are kept: the first three rows above, and the last one when
   the company's Composio account already has its app. Services without accounts are left out.
 - **The copy is short-lived.** One copy per organization in Redis (slugs and names only) serves for 10 minutes. A service
-  it does not name is looked for in a new read, at most once a minute. If the provider does not answer, the last copy stays
-  in use for a day. A new or deleted key drops it.
+  it does not name is looked for in a new read, at most once a minute. Requests at the same time share one download. If the
+  provider does not answer, the last copy stays in use for a day. A new or deleted key drops it.
 - **Order.** The company's catalog, then the reviewed directory, then the provider's service with exactly that name, then a
   choice. The choice puts the provider's services that hold every word (most used first) before the public list's rows, six
   in all. Names are compared without case, accents, spaces or a final "MCP". Nothing is ever picked on a partial name.
 - **Who may use it.** A service found this way was reviewed by nobody of the company, so the rules of the public list
   apply: not after outside content, and only while members may add public services, or for an admin. An admin's
-  restriction of a name also hides the provider's service of that name. The server row, the account, its audience, the
-  approvals and the audit are the ones advanced connections already had.
+  restriction of a name also hides the provider's service of that name. Both are decided again in the transaction that
+  creates the server, because a card may be tapped long after it was posted. The account, its audience, the approvals and
+  the audit are the ones advanced connections already had.
+- **What a member brings in is not the company's decision.** Its server row is stored with `install_origin = 'member'`. For
+  a person who has not connected it, the same rules hold as if it were not there: not after outside content, and only
+  while members may add public services. An admin who asks for the service first, or who changes who may use it, makes it
+  the company's. The 17 reviewed names are the company's from the start.
 - **The configuration a person signs in with.** Composio's own app first. Otherwise one named `ocw-<slug>`, created with no
   credentials. Another configuration of the same service in the company's account is never used for a key, because it may
   carry one its admins did not mean to share. A company's OAuth app is used only when there is no other way in: each person

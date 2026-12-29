@@ -1067,6 +1067,7 @@ export function registerConnectConfirmRoutes(
             registryName: mcpServers.registryName,
             url: mcpServers.url,
             authMode: mcpServers.authMode,
+            installOrigin: mcpServers.installOrigin,
             transport: mcpServers.transport,
           })
           .from(mcpServers)

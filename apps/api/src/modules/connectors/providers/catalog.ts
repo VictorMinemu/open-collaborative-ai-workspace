@@ -2,11 +2,10 @@ import { ComposioToolkitSlug } from "@ocw/contracts";
 import { z } from "zod";
 import type { Core } from "../../../core";
 import type { PermissionService } from "../../organization";
-import { orgResource } from "../../organization";
-import { memberRegistryInstallsOn } from "../connect-api";
+import { mayUseUnreviewed } from "../advanced/servers";
 import { connectionProviderFor, markNeedsKey, providerState, TOOLKITS_PREFIX } from "./registry";
 import { matchToolkits } from "./toolkit-match";
-import { ConnectionProviderError, type ProviderToolkit } from "./types";
+import { type ConnectionProvider, ConnectionProviderError, type ProviderToolkit } from "./types";
 
 /**
  * ADR-0174: the services the company's connection provider offers, read from the provider itself. The copy in Redis only
@@ -53,16 +52,30 @@ export async function providerToolkits(
   if (!provider) return [];
   const open = await core.db.withTenant(
     ctx,
-    async (tx) =>
-      (await providerState(tx, core)) === "on" &&
-      ((await memberRegistryInstallsOn(tx)) ||
-        (await perms.decide(tx, { kind: "user", userId: ctx.userId }, "mcp.manage", orgResource())).allowed),
+    async (tx) => (await providerState(tx, core)) === "on" && (await mayUseUnreviewed(tx, perms, ctx.userId)),
   );
   if (!open) return [];
   const key = `${TOOLKITS_PREFIX}${ctx.organizationId}`;
   const copy = await readCopy(core, key);
   const age = copy ? Date.now() - copy.at : Number.POSITIVE_INFINITY;
   if (copy && age < (matchToolkits(copy.toolkits, said).exact ? FRESH_MS : RETRY_MS)) return copy.toolkits;
+  // Several people asking at once share one download: it is the same catalogue for the whole organization.
+  const running = downloads.get(key);
+  if (running) return running;
+  const started = download(core, provider, ctx, key, copy).finally(() => downloads.delete(key));
+  downloads.set(key, started);
+  return started;
+}
+
+const downloads = new Map<string, Promise<ProviderToolkit[]>>();
+
+async function download(
+  core: Core,
+  provider: ConnectionProvider,
+  ctx: { organizationId: string; userId: string },
+  key: string,
+  copy: Copy | null,
+): Promise<ProviderToolkit[]> {
   const started = new Date();
   try {
     const toolkits = (await provider.toolkits(ctx)).filter((t) => !NOT_OFFERED.has(t.slug));

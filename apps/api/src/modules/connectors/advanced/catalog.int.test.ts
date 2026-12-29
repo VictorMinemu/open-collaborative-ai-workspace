@@ -8,6 +8,8 @@ import {
 } from "../../../testing-advanced";
 import { type ConnectFixture, startConnectFixture } from "../../../testing-connect";
 import { type Json, ok } from "../../../testing-connectors";
+import { proposalDepsOf } from "../proposals";
+import { providerToolkits } from "../providers/catalog";
 
 /** ADR-0174: the services a person can ask for are the provider's, read from it; none of these is in our code. */
 let s: AdvancedStack;
@@ -32,6 +34,14 @@ const lastCard = async () => (await f.cardsIn(f.novaDm, "connect")).at(-1)?.mess
 const view = async (id: string) => (await ok(f.readCard(f.ana, id))).connect;
 const servers = async (toolkit: string) =>
   (await s.su.query("select name from app.mcp_servers where provider_toolkit=$1", [toolkit])).rows;
+const origin = async (toolkit: string) =>
+  (await s.su.query("select install_origin from app.mcp_servers where provider_toolkit=$1", [toolkit]))
+    .rows[0]?.install_origin;
+const membersAdd = (on: boolean) =>
+  s.su.query(
+    "insert into app.bot_policies (organization_id, member_registry_installs) values ($1,$2) on conflict (organization_id) do update set member_registry_installs=$2",
+    [s.orgA, on],
+  );
 const reads = () => s.fakeComposio.state().hits["GET /toolkits"] ?? 0;
 
 it("connects a service nobody wrote in the code, from the request to a connected account", async () => {
@@ -104,19 +114,94 @@ it("offers none of it after outside content, nor to a member while adding public
   expect(await ask("zoho books", ev)).not.toHaveProperty("card");
   const policy = await ok(s.victor.request("GET", "/api/v1/bot-policy"));
   expect(policy).toHaveProperty("memberRegistryInstalls", true);
-  await s.su.query(
-    "insert into app.bot_policies (organization_id, member_registry_installs) values ($1,false) on conflict (organization_id) do update set member_registry_installs=false",
-    [s.orgA],
-  );
+  await membersAdd(false);
   try {
     expect(await ask("zoho books")).not.toHaveProperty("card");
     expect(await servers("zoho_books")).toHaveLength(0);
   } finally {
-    await s.su.query("update app.bot_policies set member_registry_installs=true where organization_id=$1", [
-      s.orgA,
-    ]);
+    await membersAdd(true);
   }
   expect(await ask("zoho books")).toMatchObject({ card: "sign_in" });
+});
+
+it("treats a service a member brought in as unreviewed for whoever has not connected it", async () => {
+  expect(await ask("zoho books")).toMatchObject({ card: "sign_in" });
+  expect(await origin("zoho_books")).toBe("member");
+  const ev = await turn();
+  await s.su.query("update app.agent_turns set tainted=true where event_id=$1", [ev.eventId]);
+  expect(await ask("zoho books", ev)).not.toHaveProperty("card");
+  await membersAdd(false);
+  try {
+    expect(await ask("zoho books")).not.toHaveProperty("card");
+    const found = await f.cell("/connectors/find", {
+      eventId: (await turn()).eventId,
+      agentId: f.novaId,
+      query: "zoho books",
+    });
+    expect(found.body?.result.catalog).toEqual([]);
+    // Connected before the switch went off: still theirs.
+    expect(await ask("google ads")).toMatchObject({ outcome: "already_connected" });
+  } finally {
+    await membersAdd(true);
+  }
+  // An admin's decision on it makes it the company's.
+  const [{ id }] = (await s.su.query("select id from app.mcp_servers where provider_toolkit='zoho_books'"))
+    .rows;
+  await ok(s.victor.request("PUT", `/api/v1/mcp-servers/${id}/audience`, { kind: "user", userId: f.anaId }));
+  expect(await origin("zoho_books")).toBe("admin");
+  await membersAdd(false);
+  try {
+    expect(await ask("zoho books")).toMatchObject({ card: "sign_in" });
+  } finally {
+    await membersAdd(true);
+  }
+});
+
+it("keeps an admin's restriction of a name at the tap too", async () => {
+  s.fakeComposio.control({
+    toolkits: ["Acme Mail", "Acme Books"].map((name) => ({
+      slug: name.toLowerCase().replace(" ", "_"),
+      name,
+      schemes: ["OAUTH2"],
+      managed: ["OAUTH2"],
+    })),
+  });
+  await redis().del(copyKey());
+  expect(await ask("acme")).toMatchObject({ card: "choice" });
+  const id = await lastCard();
+  const asked = await view(id);
+  expect(asked.options.map((o: Json) => o.label)).toEqual(["Acme Mail", "Acme Books"]);
+  const held = await ok(
+    s.victor.request("POST", "/api/v1/mcp-servers", {
+      name: "Acme Mail",
+      transport: "streamable-http",
+      url: "https://mcp.acme-mail.test/mcp",
+      authMode: "per_member_secret",
+      memberHeaderName: "Authorization",
+      memberHeaderPrefix: "Bearer ",
+    }),
+  );
+  await ok(
+    s.victor.request("PUT", `/api/v1/mcp-servers/${held.id}/audience`, { kind: "user", userId: s.victorId }),
+  );
+  await f.ana.request("POST", `/api/v1/connect/${asked.requestId}/choose`, {
+    optionIds: [asked.options[0].id],
+    actionHash: asked.actionHash,
+  });
+  expect(await view(id)).not.toMatchObject({ widget: "sign_in" });
+  expect(await servers("acme_mail")).toHaveLength(0);
+});
+
+it("downloads the catalogue once for several people asking at the same time", async () => {
+  await redis().del(copyKey());
+  const before = reads();
+  const { core } = s.stack.built;
+  const ctx = { organizationId: s.orgA, userId: f.anaId };
+  const lists = await Promise.all(
+    ["Odoo", "Gmail", "Nowhere"].map((said) => providerToolkits(core, proposalDepsOf(core).perms, ctx, said)),
+  );
+  expect(lists.map((l) => l.length > 0)).toEqual([true, true, true]);
+  expect(reads()).toBe(before + 1);
 });
 
 it("tells the assistant by name what it can connect, and keeps each company's copy apart", async () => {

@@ -1,14 +1,43 @@
 import { randomBytes } from "node:crypto";
-import { ComposioToolkitSlug } from "@ocw/contracts";
+import {
+  ComposioToolkitSlug,
+  type ConnectorAuthMode,
+  isProviderHostedMode,
+  toolkitName,
+} from "@ocw/contracts";
 import { mcpServers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
 import { conflict } from "../../../lib/errors";
+import type { PermissionService } from "../../organization";
+import { orgResource } from "../../organization";
+import { memberRegistryInstallsOn } from "../connect-api";
+
+/**
+ * ADR-0174: a service of the provider's catalogue that a member brought in. Nobody of the company reviewed it, so until a
+ * person has connected it, it counts as the public list. An admin's own request, or an admin's change of who may use it
+ * (`updateMcpServer`), makes it the company's (`install_origin = 'admin'`).
+ */
+export const isUnreviewedProviderServer = (server: { authMode: ConnectorAuthMode; installOrigin: string }) =>
+  isProviderHostedMode(server.authMode) && server.installOrigin === "member";
+
+/** Whether the asker may use a service nobody of the company reviewed: the public list's switch, or an admin. */
+export async function mayUseUnreviewed(tx: Tx, perms: PermissionService, userId: string): Promise<boolean> {
+  return (
+    (await memberRegistryInstallsOn(tx)) ||
+    (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed
+  );
+}
 
 export async function ensureProviderServer(
   tx: Tx,
   core: Core,
-  { toolkit, name, actorUserId }: { toolkit: string; name: string; actorUserId: string },
+  {
+    toolkit,
+    name,
+    actorUserId,
+    byAdmin = false,
+  }: { toolkit: string; name: string; actorUserId: string; byAdmin?: boolean },
 ) {
   const { organizationId } = tenantOf(tx);
   const base = core.env.composioBaseUrl;
@@ -38,6 +67,7 @@ export async function ensureProviderServer(
       url: base,
       createdBy: actorUserId,
       personalAllowed: true,
+      installOrigin: byAdmin || toolkitName(toolkit) !== null ? "admin" : "member",
     })
     .returning({ id: mcpServers.id });
   if (!row) throw new Error("missing provider server");
