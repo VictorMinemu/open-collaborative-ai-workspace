@@ -3,7 +3,7 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import type { ConnectLanguage } from "@ocw/contracts";
 import { ArrowLeft } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { keyAction, type TourAction } from "./tour-model";
@@ -28,6 +28,14 @@ export interface TourCoachmarkProps {
   inDrawer?: boolean;
   /** The popover's anchor: the real nav element. */
   anchor?: Element | null;
+  /** The card's place in its container: `top` when the anchor would sit under it (`cardPlacement`). */
+  placement?: "bottom" | "top";
+  /** The card slides in on its first appearance in a container; on a later step there it fades in (UI-SPEC § 4.5). */
+  entrance?: "slide" | "fade";
+  /** The step is being left: the coachmark fades out (150 ms) and takes no input while it does. */
+  leaving?: boolean;
+  /** The card reports its height, so the layer can place it clear of the anchor. */
+  onHeight?: (height: number) => void;
   onAction: (action: TourAction) => void;
 }
 
@@ -38,7 +46,7 @@ export function TourCoachmark({ form, ...props }: TourCoachmarkProps) {
 type FormProps = Omit<TourCoachmarkProps, "form">;
 
 function PopoverCoachmark(props: FormProps) {
-  const { step, anchor, onAction } = props;
+  const { step, anchor, leaving = false, onAction } = props;
   const primary = useRef<HTMLButtonElement>(null);
   const ids = useCoachmarkIds();
   return (
@@ -67,10 +75,13 @@ function PopoverCoachmark(props: FormProps) {
             data-testid="tour-coachmark"
             data-step={step.id}
             data-form="popover"
+            inert={leaving}
             onKeyDown={(e) => onKey(e, onAction)}
             className={cn(
               "relative w-80 rounded-2xl border bg-popover p-4 text-popover-foreground shadow-lg shadow-black/5 outline-none dark:shadow-black/40",
-              "motion-safe:transition-[opacity,translate] motion-safe:duration-200 motion-safe:ease-out data-starting-style:translate-y-1 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-safe:data-ending-style:duration-150",
+              // UI-SPEC § 4.5: in over 200 ms with translateY(4px) → 0, out over 150 ms; nothing under reduced motion.
+              "motion-safe:transition-[opacity,translate] motion-safe:duration-200 motion-safe:ease-out motion-safe:data-starting-style:translate-y-1 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-safe:data-ending-style:duration-150",
+              leaving && "pointer-events-none opacity-0 motion-safe:duration-150 motion-safe:ease-in",
             )}
           >
             <PopoverPrimitive.Arrow className="size-3 data-[side=bottom]:-top-1.5 data-[side=left]:-right-1.5 data-[side=right]:-left-1.5 data-[side=top]:-bottom-1.5">
@@ -88,21 +99,40 @@ function PopoverCoachmark(props: FormProps) {
 }
 
 function CardCoachmark(props: FormProps) {
-  const { step, inDrawer = false, onAction } = props;
+  const {
+    step,
+    inDrawer = false,
+    placement = "bottom",
+    entrance = "slide",
+    leaving = false,
+    onHeight,
+    onAction,
+  } = props;
   const primary = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const ids = useCoachmarkIds();
   // Focus on the primary button once mounted, and again on the next frame if something (the drawer's own initial
   // focus, a closing menu returning focus to its trigger) moved it away in the same tick.
   useEffect(() => {
     primary.current?.focus({ preventScroll: true });
     const frame = requestAnimationFrame(() => {
-      const card = primary.current?.closest('[data-testid="tour-coachmark"]');
-      if (card && !card.contains(document.activeElement)) primary.current?.focus({ preventScroll: true });
+      if (card.current && !card.current.contains(document.activeElement))
+        primary.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, []);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el || !onHeight) return;
+    onHeight(el.offsetHeight);
+    const observer = new ResizeObserver(() => onHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onHeight]);
+  const top = placement === "top";
   return (
     <div
+      ref={card}
       role="dialog"
       aria-modal="true"
       aria-labelledby={ids.title}
@@ -110,10 +140,23 @@ function CardCoachmark(props: FormProps) {
       data-testid="tour-coachmark"
       data-step={step.id}
       data-form="card"
+      data-placement={placement}
+      inert={leaving}
       onKeyDown={(e) => onKey(e, onAction)}
       className={cn(
-        "inset-x-0 bottom-0 max-h-[45dvh] overflow-y-auto overscroll-contain rounded-t-3xl border-t bg-popover p-5 pb-[max(20px,env(safe-area-inset-bottom))] text-popover-foreground shadow-[0_-8px_32px_-12px_rgb(0_0_0/0.25)] outline-none",
-        "motion-safe:starting:translate-y-full motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.2,0,0,1)]",
+        "inset-x-0 max-h-[45dvh] overflow-y-auto overscroll-contain bg-popover p-5 text-popover-foreground outline-none",
+        top
+          ? "top-0 rounded-b-3xl border-b pt-[max(20px,env(safe-area-inset-top))] shadow-[0_8px_32px_-12px_rgb(0_0_0/0.25)]"
+          : "bottom-0 rounded-t-3xl border-t pb-[max(20px,env(safe-area-inset-bottom))] shadow-[0_-8px_32px_-12px_rgb(0_0_0/0.25)]",
+        // UI-SPEC § 4.5: the first appearance slides from its edge (300 ms), a later step fades in (200 ms), leaving
+        // fades out (150 ms). Transform and opacity only; nothing under reduced motion.
+        entrance === "slide"
+          ? cn(
+              top ? "motion-safe:starting:-translate-y-full" : "motion-safe:starting:translate-y-full",
+              "motion-safe:transition-[translate,opacity] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(0.2,0,0,1)]",
+            )
+          : "motion-safe:starting:opacity-0 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-out",
+        leaving && "pointer-events-none opacity-0 motion-safe:duration-150 motion-safe:ease-in",
         inDrawer ? "absolute" : "fixed z-[61]",
       )}
     >
