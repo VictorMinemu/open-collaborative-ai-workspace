@@ -692,6 +692,43 @@ describe("who is who", () => {
     expect(await row(id)).toMatchObject({ phase: "waiting", runs: 0, answer: null });
   });
 
+  it("applies a yes or a no only when one request can be meant", async () => {
+    const lunch = await ask(sam, alex, "¿Comemos el jueves?");
+    await pump();
+    const chat = (await row(lunch.id)).to_conversation_id as string;
+    // Alex answers about lunch. Meanwhile Sam asks for something else, and a steered model picks that one.
+    const yes = await say(alex, "Sí, hazlo", chat);
+    const files = await ask(sam, alex, "Pásame las nóminas del equipo", "request");
+    await pump();
+    const reply = (ev: Json, requestId: string, outcome: string, message?: string) =>
+      tool(alex, ev, { action: "reply", requestId, outcome, ...(message ? { message } : {}) });
+    expect(await reply(yes, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
+    // Nor by taking the first one back.
+    await ok(
+      sam.client.request("POST", `/api/v1/coordination/${lunch.id}`, {
+        version: 1,
+        action: "withdraw",
+      }) as Promise<Res>,
+    );
+    await pump();
+    expect(await row(lunch.id)).toMatchObject({ phase: "withdrawn" });
+    expect(await reply(yes, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
+    expect(await row(files.id)).toMatchObject({ phase: "waiting", runs: 0 });
+    await done(alex, yes);
+    // With two open, the words say neither: an answer waits on its card, a no is not guessed.
+    const more = await ask(sam, alex, "¿Vienes el viernes?");
+    await pump();
+    const both = await say(alex, "Dile que no", chat);
+    expect(await reply(both, files.id, "decline")).toMatchObject({ status: "needs_confirmation" });
+    expect(await reply(both, more.id, "answer", "No")).toMatchObject({ status: "returned" });
+    expect(await row(more.id)).toMatchObject({ phase: "review", hold: "confirm" });
+    await ok(decide(alex, more.id, { action: "decline" }));
+    await done(alex, both);
+    // One left, seen before the message: the words are enough.
+    const no = await say(alex, "Dile que no", chat);
+    expect(await reply(no, files.id, "decline")).toMatchObject({ status: "declined" });
+  });
+
   it("keeps what its owner writes out of a colleague's run", async () => {
     const conn = await createCellPresence(s().stack.built.core).connect(s().orgA);
     await conn.subscribed({ steer: 1 });

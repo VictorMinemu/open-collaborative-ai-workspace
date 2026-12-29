@@ -7,6 +7,7 @@ import {
   isTheirAnswer,
   namesPerson,
   ownWords,
+  PERSON_REQUEST_FINAL,
   type PersonRequestPhase,
   resolveDraftRecipient,
   saysNo,
@@ -22,12 +23,13 @@ import {
   agentChats,
   type agentTurns,
   coordinationCases,
+  messages,
   orgMembers,
   personRequests,
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, isNull, or } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
 import { orgResource } from "../organization";
 import type { RunDeps } from "./person-request-run";
@@ -51,6 +53,7 @@ import { maximumTrust, setTrust, storedTrust } from "./person-trust";
  */
 
 type Turn = typeof agentTurns.$inferSelect;
+type Request = typeof personRequests.$inferSelect;
 type Person = { userId: string; displayName: string };
 type Code = NonNullable<TeammateToolResult["code"]>;
 
@@ -136,6 +139,40 @@ const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee>
   here: await isTheirChat(tx, turn, person),
   others: await othersThan(tx, person),
 });
+
+/**
+ * Whether the person's message can only be about this request: its card was in front of them before they wrote, and no
+ * other request of the same sender was open since. The sender chooses how many there are and when one is taken back, and
+ * the model picks the id, so neither may decide what a "yes" was about.
+ */
+async function isTheOneMeant(tx: Tx, turn: Turn, row: Request): Promise<boolean> {
+  if (!row.cardMessageId) return false;
+  const [seen] = await tx
+    .select({
+      before: sql<boolean>`${messages.createdAt} < (select w.created_at from app.messages w where w.id = ${turn.messageId})`,
+    })
+    .from(messages)
+    .where(eq(messages.id, row.cardMessageId));
+  if (!seen?.before) return false;
+  const [rival] = await tx
+    .select({ id: personRequests.id })
+    .from(personRequests)
+    .where(
+      and(
+        eq(personRequests.recipientId, row.recipientId),
+        eq(personRequests.senderId, row.senderId),
+        ne(personRequests.id, row.id),
+        ne(personRequests.kind, "notice"),
+        isNotNull(personRequests.cardMessageId),
+        or(
+          notInArray(personRequests.phase, [...PERSON_REQUEST_FINAL]),
+          sql`${personRequests.updatedAt} >= (select w.created_at from app.messages w where w.id = ${turn.messageId})`,
+        ),
+      ),
+    )
+    .limit(1);
+  return !rival;
+}
 
 const listState = (phase: PersonRequestPhase): TeammateListItem["state"] =>
   isFinal(phase) ? (phase as "answered" | "declined" | "withdrawn" | "noted") : "open";
@@ -283,6 +320,11 @@ export function teammateTool(deps: RunDeps) {
       .where(eq(orgMembers.userId, row.senderId));
     if (!sender || !(await isAbout(tx, turn, own, sender)))
       return needsWord("Ask the person whose request they mean, by name, or point to the card.");
+    const meant = await isTheOneMeant(tx, turn, row);
+    if (!meant && call.outcome !== "answer")
+      return needsWord(
+        "This person has more than one message from them, or this one is newer than what they wrote. Point to its card.",
+      );
     if (call.outcome === "decline") {
       if (!saysNo(own, sender.displayName))
         return needsWord("The person has not said no in this message. Ask them, or point to the card.");
@@ -315,7 +357,7 @@ export function teammateTool(deps: RunDeps) {
     const answer = (call.message ?? "").trim();
     if (hasChatSecret(answer))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    if (!isTheirAnswer(answer, own, to)) {
+    if (!meant || !isTheirAnswer(answer, own, to)) {
       await holdForReview(tx, core, row, answer, "confirm");
       return {
         status: "returned",
