@@ -25,6 +25,10 @@ Point 24 of the review of 2026-12-28, the parts that need no decision. No migrat
 Two defects, both fixed with a test: HR pages that cannot decide were offered as the way out for three kinds, and a long
 title could be cut through an emoji.
 
+The commit security review found one more, also fixed with a test: raising the reader's limit had removed the margin
+between its cut and what is kept, so half a secret at the 1 MiB cut could reach the preview. The last 16 KiB of a cut file
+are now dropped, and a routine's instructions are cleaned before they are cut.
+
 ## Known limits
 
 - A change of terms whose managers' conversation is not private gets no card, so its review has nothing to link. That

@@ -70,6 +70,26 @@ describe("previewOf: long IDEM files", () => {
     expect(view.items.at(-1)?.text.endsWith("\n[cut: longer than 1 MB]")).toBe(true);
   });
 
+  it.each([
+    ["a URL's password", "postgres://bakery:Tr0ub4dor-and-3-horses@db.example/shop"],
+    ["a Google key", `AIza${"Sy7dK2mQ".repeat(5).slice(0, 35)}`],
+    ["a project key", `sk-proj-${"a1B2c3D4".repeat(8)}`],
+  ])("%s the reader cut in half never reaches the preview, wherever the cut falls", (_, secret) => {
+    for (let kept = 4; kept < secret.length; kept += 3) {
+      const text = `${"Line.\n".repeat(20_000)}${secret.slice(0, kept)}`;
+      const { view } = idem([item({ text, cut: true })]);
+      const last = view.items.at(-1)?.text ?? "";
+      expect(last.endsWith("Line.\n[cut: longer than 1 MB]"), `kept ${kept}`).toBe(true);
+    }
+  });
+
+  it("a routine's instructions are cleaned before they are cut", () => {
+    const secret = `sk-proj-${"a1B2c3D4".repeat(8)}`;
+    const text = `${"x".repeat(3_980)} ${secret} and more`;
+    const { meta } = idem([item({ kind: "routine", text, routine: { instructions: text.slice(0, 4_000) } })]);
+    expect(Object.values(meta)[0]?.routine?.instructions).not.toContain("sk-proj");
+  });
+
   it("a file goes in whole or not at all, and the ones left out are counted with the reader's", () => {
     const small = Array.from({ length: IMPORT_LIMITS.items - 1 }, (_, i) =>
       item({ kind: "topic", title: `T${i}` }),

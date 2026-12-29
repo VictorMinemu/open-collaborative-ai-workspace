@@ -191,8 +191,21 @@ function trimTo(text: string, max: number, cutLine: string): string {
   return `${text.slice(0, fitting(text, max - utf8(`\n${cutLine}`)))}\n${cutLine}`;
 }
 
+/** Longer than any secret we look for, a private key's block included. */
+const CUT_MARGIN_BYTES = 16 * 1024;
+
+/**
+ * Scrubbed text of a file the reader cut, without its last bytes: the cut may have left the start of a secret there that
+ * nothing recognises any more. Ends after a line when one is near.
+ */
+function withoutCutEnd(text: string): string {
+  const end = fitting(text, Math.max(0, utf8(text) - CUT_MARGIN_BYTES));
+  const line = text.lastIndexOf("\n", end);
+  return text.slice(0, line > end / 2 ? line : end);
+}
+
 /** At most `max` characters, never half of an emoji (`jsonb` refuses a lone surrogate). */
-const cutTitle = (title: string, max: number) => title.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "");
+const cutChars = (text: string, max: number) => text.slice(0, max).replace(/[\uD800-\uDBFF]$/u, "");
 
 /**
  * `text` in parts of at most `max` UTF-8 bytes that join back to it exactly. A part ends before a heading, else after a
@@ -283,6 +296,7 @@ export function previewOf(
   for (const { it, kind } of ordered) {
     const title = scrub(it.title);
     const body = scrub(it.text);
+    if (it.cut) body.text = withoutCutEnd(body.text);
     const conversation = kind === "conversation";
     const texts = conversation
       ? [trimTo(body.text, IMPORT_LIMITS.conversationBytes, CUT_LINES.conversation)]
@@ -293,10 +307,11 @@ export function previewOf(
       leftOut += 1;
       continue;
     }
-    const shown = cutTitle(conversation && it.date ? `${it.date} · ${title.text}` : title.text, 200);
+    const shown = cutChars(conversation && it.date ? `${it.date} · ${title.text}` : title.text, 200);
     let routine: z.infer<typeof StoredMeta>["routine"] = null;
     if (kind === "routine" && it.routine) {
-      const instructions = scrub(it.routine.instructions).text.slice(0, 4_000);
+      // The file's body, cleaned before it is cut: a secret across the cut would no longer be recognised.
+      const instructions = cutChars(body.text, 4_000);
       const scheduleText =
         it.routine.scheduleText === undefined ? undefined : scrub(it.routine.scheduleText).text.slice(0, 200);
       if (stillBlocks(instructions) || (scheduleText !== undefined && stillBlocks(scheduleText))) {
@@ -317,7 +332,7 @@ export function previewOf(
         item: {
           id: `i${n + i + 1}`,
           group: GROUP_OF_KIND[kind],
-          title: `${cutTitle(name, 200 - of.length)}${of}`,
+          title: `${cutChars(name, 200 - of.length)}${of}`,
           bytes: utf8(text),
           flag: removed ? "secret_removed" : null,
           text,
