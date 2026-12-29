@@ -279,6 +279,30 @@ describe("InterviewStrip", () => {
     expect(skip).toContain("max-lg:h-11");
   });
 
+  /** Phase 35 (D-05, D-17, UI-SPEC § 3.2): the strip's resume link back to the stage, after the strip's text. */
+  it("Continue where I left off links to the stage's welcome path after the strip's text, short below 640", () => {
+    const html = wrap(client(), <InterviewStrip agentId={NOVA} />);
+    const resume = elementOf(html, "interview-resume", "</a>");
+    expect(resume.startsWith("<a")).toBe(true);
+    expect(resume).toContain(`href="/agent/${NOVA}/welcome"`);
+    expect(resume).toContain('aria-label="Seguir donde lo dejé"');
+    expect(resume).toMatch(/<span class="max-sm:hidden">Seguir donde lo dejé<\/span>/);
+    expect(resume).toMatch(/<span class="sm:hidden">Seguir<\/span>/);
+    expect(resume).toContain("max-lg:h-11");
+    expect(resume).toContain("bg-primary");
+    expect(html.indexOf("Getting to know you")).toBeLessThan(html.indexOf('data-testid="interview-resume"'));
+    // The strip's own words stay as 07.26 wrote them.
+    expect(html).toContain("Getting to know you");
+  });
+
+  it("the resume link follows the browser's language: English", () => {
+    vi.stubGlobal("navigator", { language: "en-GB" });
+    const resume = elementOf(wrap(client(), <InterviewStrip agentId={NOVA} />), "interview-resume", "</a>");
+    expect(resume).toContain('aria-label="Continue where I left off"');
+    expect(resume).toMatch(/<span class="max-sm:hidden">Continue where I left off<\/span>/);
+    expect(resume).toMatch(/<span class="sm:hidden">Continue<\/span>/);
+  });
+
   it("while skipping, Skip is disabled with a spinner", () => {
     const qc = client();
     pendingAction(qc, "skip");

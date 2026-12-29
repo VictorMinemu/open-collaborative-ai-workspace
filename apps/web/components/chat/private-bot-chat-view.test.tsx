@@ -316,6 +316,35 @@ describe("the interview strip in the composer's note slot (07.26-31)", () => {
     ).toBe(false);
     expect(fog({ bot: NOVA, archived: true, onboarding: runningDm })).toBe(false);
   });
+
+  /** Phase 35 (D-05, D-07, UI-SPEC § 3.2): the resume link rides on the same running strip as the tray fog. */
+  it("the resume link to the stage shows exactly where the tray fog does", () => {
+    const link = `href="/agent/${NOVA.id}/welcome"`;
+    const here = privateBotChatParts({ bot: NOVA, chat: chat(), onboarding: onboarding(running(C1)) });
+    expect(here.trayFog).toBe(true);
+    expect(note(here)).toContain('data-testid="interview-resume"');
+    expect(note(here)).toContain(link);
+    const dm = privateBotChatParts({ bot: NOVA, onboarding: onboarding(running("dm-1"), "dm-1") });
+    expect(dm.trayFog).toBe(true);
+    expect(note(dm)).toContain('data-testid="interview-resume"');
+
+    const elsewhere = privateBotChatParts({
+      bot: NOVA,
+      chat: chat({ id: C2 }),
+      onboarding: onboarding(running(C1), C2),
+    });
+    expect(elsewhere.trayFog).toBe(false);
+    expect(note(elsewhere)).not.toContain("interview-resume");
+    for (const status of ["done", "skipped"] as const) {
+      const ended = privateBotChatParts({
+        bot: NOVA,
+        chat: chat(),
+        onboarding: onboarding({ offered: false, status, conversationId: C1 }),
+      });
+      expect(ended.trayFog).toBe(false);
+      expect(note(ended)).not.toContain("interview-resume");
+    }
+  });
 });
 
 describe("the composer's focus after the strip's act (07.26-31, UI-SPEC § 1.2)", () => {
