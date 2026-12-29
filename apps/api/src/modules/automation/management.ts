@@ -119,6 +119,12 @@ function approval(deps: Deps): ApprovalKind {
     mode: "server_apply",
     resourceType: "automation_draft",
     ttlMs: 3600000,
+    async sameAction(tx, row) {
+      const data = await load(tx, row);
+      if (!data) return [row.id];
+      const { eventId: _event, ...change } = data.change;
+      return [change, data.d.name, data.d.instructions, data.d.reminderNote, data.when];
+    },
     async hashInput(tx, row) {
       const data = await load(tx, row);
       if (!data) throw conflict("This proposal is no longer available", "proposal_gone");

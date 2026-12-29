@@ -725,6 +725,9 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     mode: "server_apply",
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: L.pendingTtlMs,
+    async sameAction(tx, row) {
+      return (await load(tx, row))?.stored ?? [row.id];
+    },
     async hashInput(tx, row) {
       const data = await load(tx, row);
       if (!data) throw conflict(GONE, "proposal_gone");

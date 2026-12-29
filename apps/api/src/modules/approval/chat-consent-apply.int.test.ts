@@ -444,6 +444,33 @@ describe("a start and the cards around it (ADR-0154)", () => {
   });
 });
 
+it("a no to a change is not a yes to proposing it again, and a yes closes the copy of an earlier turn", async () => {
+  const [{ id: automationId }] = (await rows("select id from app.automations limit 1")) as [Json];
+  const list = await cell(
+    await says("¿qué tengo programado?"),
+    "/automations/manage",
+    { action: "list" },
+    null,
+  );
+  const item = (list.items as Json[]).find((a) => a.automationId === automationId) as Json;
+  const pause = { action: "pause", automationId, expectedVersion: item.version };
+  const manage = async (t: Json, claim?: null) => cell(t, "/automations/manage", pause, claim);
+  const state = async () =>
+    (await rows("select status from app.automations where id = $1", [automationId]))[0]?.status as string;
+  const first = await manage(await says("¿la pausarías?"), null);
+  const no = await says("no, déjala");
+  expect(await cell(no, "/approvals/answer", { outcome: "denied" }, null)).toMatchObject({
+    status: "denied",
+  });
+  expect((await manage(no)).consent).toBe("card;used");
+  expect(await state()).toBe("active");
+  expect(first.approvalId).toBeTruthy();
+
+  expect((await manage(await says("vale, ahora sí, páusala"))).consent).toMatch(/^applied;/u);
+  expect(await state()).toBe("paused");
+  expect(await waiting()).toBe(0);
+});
+
 describe("the limits stay", () => {
   it("what one session printed cannot reach another one that runs unattended", async () => {
     await su.query(

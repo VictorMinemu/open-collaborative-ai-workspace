@@ -373,6 +373,13 @@ describe("what a message can never approve", () => {
     const t = await turn("no, mejor mándaselo a luis@cliente.es");
     expect(await answers(t, { outcome: "denied" })).toMatchObject({ ok: true, status: "denied" });
     expect((await call(t, email(ANA))).result).toMatchObject({ reason: "approval_denied" });
+    // The same person with other words, a person the message does not name, or both together: a card.
+    expectCard(await call(t, email(ANA, "Hola de nuevo")), "used");
+    expectCard(await call(t, email("marta@example.test")), "used");
+    expectCard(await call(t, { ...email("luis@cliente.es", "copia"), cc: ANA }), "used");
+    await f.su.query("delete from app.approval_requests where status = 'pending' and organization_id = $1", [
+      f.orgA,
+    ]);
     expectGrant(await call(t, email("luis@cliente.es")));
   });
 

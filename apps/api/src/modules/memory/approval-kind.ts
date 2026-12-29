@@ -286,6 +286,12 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
     resourceType: MEMORY_PROPOSAL_RESOURCE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row);
+      return p && !p.growthSuggestionId && !p.workspaceReview
+        ? [p.scopeId, p.path, p.op, p.baseVersion, p.content, p.spill]
+        : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row);
       if (!p) throw conflict(GONE_COPY, "scope_gone");

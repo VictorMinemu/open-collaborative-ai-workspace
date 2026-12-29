@@ -471,6 +471,24 @@ export function automationCreateKind(deps: {
     resourceType: RESOURCE_TYPE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const d = await visibleDraft(tx, row);
+      if (!d || d.growthSuggestionId) return [row.id];
+      const { name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate } = d;
+      const { scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays } =
+        d;
+      const when = [
+        scheduleKind,
+        scheduleCron,
+        timeZone,
+        runOnceAt,
+        endsOn,
+        boardDateField,
+        boardDateOffsetDays,
+      ];
+      const where = [d.targetKind, d.conversationId, d.threadRootMessageId];
+      return [name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate, when, where];
+    },
     async hashInput(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");

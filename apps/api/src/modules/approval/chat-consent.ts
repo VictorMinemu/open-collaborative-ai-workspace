@@ -271,10 +271,16 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
 }
 
 /**
- * The same message never approves the same action twice, and one that approved a waiting card was about that card, not
- * about another action of its kind. A no can carry the correction ("no, send it to Luis"), so it does not count here.
+ * The same message never approves the same action twice, and one that answered a waiting card was about that card, not
+ * about another action of its kind. `corrected`: a no was already checked by `corrects`.
  */
-export async function consentUsed(tx: Tx, messageId: string, kind: string, digest: string): Promise<boolean> {
+export async function consentUsed(
+  tx: Tx,
+  messageId: string,
+  kind: string,
+  digest: string,
+  corrected = false,
+): Promise<boolean> {
   const [used] = await tx
     .select({ id: approvalRequests.id })
     .from(approvalRequests)
@@ -282,7 +288,7 @@ export async function consentUsed(tx: Tx, messageId: string, kind: string, diges
       and(
         eq(approvalRequests.consentMessageId, messageId),
         eq(approvalRequests.kind, kind),
-        ne(approvalRequests.status, "denied"),
+        corrected ? ne(approvalRequests.status, "denied") : undefined,
         or(eq(approvalRequests.consentDigest, digest), eq(approvalRequests.consentScope, "answer")),
       ),
     )
@@ -465,6 +471,28 @@ function recipientEmails(value: unknown, key = ""): string[] {
       recipientEmails(v, k.replace(/([a-z0-9])([A-Z])/g, "$1_$2")),
     );
   return [];
+}
+
+/**
+ * "No, send it to Luis": whether a call only goes to people the very message that declined others names. Anything else
+ * after a no (the same recipient with another text, no recipient at all) could be what the person just refused.
+ */
+export async function corrects(
+  tx: Tx,
+  p: ConsentProof,
+  args: unknown,
+  declined: readonly unknown[],
+): Promise<boolean> {
+  const to = recipientEmails(args);
+  const refused = new Set(declined.flatMap((d) => recipientEmails(d)));
+  if (!to.length || !refused.size || to.some((email) => refused.has(email))) return false;
+  const [message] = await tx
+    .select({ body: messages.body })
+    .from(messages)
+    .where(eq(messages.id, p.messageId));
+  if (!message) return false;
+  const { people } = await evidenceFor(tx, p);
+  return targetsVerified({ to }, { own: [message.body], seen: [], people }, "strict");
 }
 
 /** Whether every destination in `args` is the person's own, once outside content reached the chat. */

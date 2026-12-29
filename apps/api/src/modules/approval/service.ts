@@ -763,11 +763,7 @@ export function createApprovalService(
     )
       return refuse({ card: "outside_content" });
     const digest = scopeDigest(scope, row.kind);
-    if (
-      (await consentUsed(tx, proof.messageId, row.kind, digest)) ||
-      (await declinedBy(tx, proof.messageId, row))
-    )
-      return refuse({ card: "used" });
+    if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
     return { proof, digest };
   }
 
@@ -814,40 +810,14 @@ export function createApprovalService(
     return true;
   }
 
-  /**
-   * What a request does, equal for two proposals of the same action: its hash input without the ids of the proposal and
-   * its turn, and without flags, which only say how it was proposed. Null when it is gone.
-   */
+  /** `sameAction` as text; null when the kind has none or the proposal is gone, which equals nothing. */
   async function actionOf(tx: Tx, kind: ApprovalKind, row: ApprovalRow): Promise<string | null> {
     try {
-      const atoms = await kind.hashInput(tx, row);
-      return canonicalJson(
-        atoms.filter((a) => a !== row.resourceId && a !== row.eventId && typeof a !== "boolean"),
-      );
+      return kind.sameAction ? canonicalJson(await kind.sameAction(tx, row)) : null;
     } catch (err) {
       if (err instanceof HttpError) return null;
       throw err;
     }
-  }
-
-  /** The person's message already said no to this very action. */
-  async function declinedBy(tx: Tx, messageId: string, row: ApprovalRow): Promise<boolean> {
-    const kind = registry.get(row.kind);
-    const no = await tx
-      .select()
-      .from(approvalRequests)
-      .where(
-        and(
-          eq(approvalRequests.consentMessageId, messageId),
-          eq(approvalRequests.kind, row.kind),
-          eq(approvalRequests.status, "denied"),
-        ),
-      )
-      .limit(20);
-    if (!kind || !no.length) return false;
-    const mine = await actionOf(tx, kind, row);
-    for (const other of no) if ((await actionOf(tx, kind, other)) === mine) return true;
-    return false;
   }
 
   /**
@@ -875,8 +845,9 @@ export function createApprovalService(
       .limit(20);
     if (!waiting.length) return [];
     const mine = await actionOf(tx, kind, row);
+    if (mine === null) return [];
     const same: string[] = [];
-    for (const other of waiting) if (mine && (await actionOf(tx, kind, other)) === mine) same.push(other.id);
+    for (const other of waiting) if ((await actionOf(tx, kind, other)) === mine) same.push(other.id);
     return same;
   }
 

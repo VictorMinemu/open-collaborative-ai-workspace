@@ -330,6 +330,10 @@ export function workZoneStartKind(deps: { perms: PermissionService; start: Propo
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: WORK_ZONE_PROPOSAL_LIMITS.pendingTtlMs,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row.resourceId);
+      return p ? [p.projectId, p.deviceId, p.runtime, p.prompt] : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");

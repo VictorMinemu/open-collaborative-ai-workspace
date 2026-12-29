@@ -12,6 +12,7 @@ export {
   type ConsentProof,
   consentScope,
   consentUsed,
+  corrects,
   destinationsAllowed,
   personNamed,
   proveConsent,

@@ -110,6 +110,13 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     async gone(tx, row) {
       return (await ctx.core.growthGuard?.closed(tx, row.id)) ? "memory_review_closed" : null;
     },
+    async sameAction(tx, row) {
+      const draft = await draftOf(tx, ctx, row);
+      const payload = draft ? payloadOf(draft) : null;
+      return draft && payload && !draft.growthSuggestionId
+        ? [draft.skillId, draft.baseVersionId, skillDraftHash(payload)]
+        : [row.id];
+    },
     async hashInput(tx, row) {
       const draft = await draftOf(tx, ctx, row);
       const payload = draft ? payloadOf(draft) : null;

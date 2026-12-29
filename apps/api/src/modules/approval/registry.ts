@@ -63,6 +63,11 @@ export interface ApprovalKind {
    * waiting card. Default: always before outside content reached the chat, and only when `link` says `exact` after it.
    */
   needsCard?(tx: Tx, row: ApprovalRow): Promise<boolean>;
+  /**
+   * ADR-0150: everything the request does, without the ids of the proposal and its turn, so two proposals of the same
+   * action are equal. Once one is approved in the chat, the others that wait close. Without it none ever does.
+   */
+  sameAction?(tx: Tx, row: ApprovalRow): Promise<unknown>;
   answerable?(tx: Tx, row: ApprovalRow, chat: { outside: boolean }): Promise<boolean>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;

@@ -218,6 +218,9 @@ function projectKind(deps: Deps, kind: "work_project.create" | "work_project.upd
     resourceType: "work_project_proposal",
     mode: "server_apply",
     ttlMs: 24 * 60 * 60 * 1000,
+    async sameAction(tx, row) {
+      return (await load(tx, row)).action;
+    },
     async hashInput(tx, row) {
       const { p, action } = await load(tx, row);
       return [p.requestedBy, p.agentId, p.conversationId, p.eventId, JSON.stringify(action)];
