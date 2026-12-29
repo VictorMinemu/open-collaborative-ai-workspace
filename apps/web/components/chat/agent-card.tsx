@@ -14,6 +14,7 @@ import {
   Id,
   type Message,
   researchPill,
+  SETTINGS_CHANGE_KIND,
   taskCardStatus,
   taskStatusLabel,
   type WorkZoneProposalView,
@@ -662,6 +663,7 @@ function LinkedDecisionButtons({
   const hr = card.kind === "hr";
   const project = card.kind === "work_project" || card.kind === "work_project_update";
   const session = link.kind === "work_zone.change";
+  const settings = link.kind === SETTINGS_CHANGE_KIND;
   const ask = (outcome: "approved" | "denied") => {
     setNote("");
     setAsking(outcome);
@@ -722,26 +724,30 @@ function LinkedDecisionButtons({
         >
           <DialogHeader>
             <DialogTitle>
-              {hr || project
+              {hr || project || settings
                 ? `${approving ? approveLabel : denyLabel}?`
                 : approving
                   ? "Approve and apply?"
                   : "Deny this proposal?"}
             </DialogTitle>
             <DialogDescription>
-              {project || session
+              {settings
                 ? approving
-                  ? `“${card.title}” runs once with your permissions.`
-                  : session
-                    ? "The session will stay as it is."
-                    : "Nothing changes if you cancel this proposal."
-                : hr
+                  ? "The settings on this card change now, with your permissions."
+                  : "The settings stay as they are."
+                : project || session
                   ? approving
-                    ? `“${card.title}” is applied once and recorded in the HR log.`
-                    : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
-                  : approving
-                    ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
-                    : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
+                    ? `“${card.title}” runs once with your permissions.`
+                    : session
+                      ? "The session will stay as it is."
+                      : "Nothing changes if you cancel this proposal."
+                  : hr
+                    ? approving
+                      ? `“${card.title}” is applied once and recorded in the HR log.`
+                      : `Nothing changes. Everyone in this conversation sees that you chose “${denyLabel}”.`
+                    : approving
+                      ? `“${card.title}” is saved to ${scopeText(card)}.${readers ? ` ${readers}` : ""}`
+                      : `Nothing changes in ${scopeText(card)}. Everyone in this conversation sees that you denied it.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
@@ -786,7 +792,7 @@ function LinkedDecisionButtons({
               onClick={() => void confirm()}
             >
               {busy ? <Spinner /> : approving ? <Check /> : <X />}
-              {hr || project
+              {hr || project || settings
                 ? approving
                   ? approveLabel
                   : denyLabel

@@ -87,3 +87,21 @@ it("names the session change it approves, shows its text and says why it failed"
     "odd_code",
   );
 });
+
+it("lets the person apply or reject the settings their agent proposed (ADR-0161)", () => {
+  const fields = [{ label: "Time zone", value: "Not set → America/Bogota" }];
+  const settings = (over: Partial<ApprovalDetail> = {}, isFetching = false) =>
+    show(
+      { kind: "settings.change", view: { type: "fields", title: "Your settings", fields }, ...over },
+      isFetching,
+    );
+  expect(settings()).toContain("Not set → America/Bogota");
+  expect(settings()).toContain("Apply changes");
+  expect(settings()).toContain("Reject");
+  expect(settings({ viewerCan: [] })).not.toContain("Apply changes");
+  expect(settings({}, true)).not.toContain("America/Bogota");
+  expect(settings({ status: "applied" })).toContain("Settings changed");
+  expect(settings({ status: "failed", resultCode: "settings_changed" })).toContain(
+    "propose the change again",
+  );
+});
