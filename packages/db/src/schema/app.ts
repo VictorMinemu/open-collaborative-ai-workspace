@@ -4150,6 +4150,8 @@ const NOTICE_KINDS = [
   "meeting.due",
   "usage.budget",
   "work_session.follow",
+  // ADR-0154: someone asks the owner of a device to allow a session on it. Never muted: the person waits for it.
+  "work_session.host_request",
 ] as const;
 const NOTICE_KINDS_SQL = sql.raw(`(${NOTICE_KINDS.map((k) => `'${k}'`).join(",")})`);
 /**
@@ -4252,6 +4254,7 @@ export const notices = appSchema.table(
         "follow_up",
         "messaging_queue",
         "messaging_thread",
+        "device_requests",
       ],
     }),
     linkConversationId: uuid("link_conversation_id"),
@@ -4308,7 +4311,7 @@ export const notices = appSchema.table(
         or (${t.linkKind} is not null
           and ((${t.linkKind} = 'conversation' and ${t.linkConversationId} is not null and ${t.linkRefId} is null)
             or (${t.linkKind} = 'message' and ${t.linkConversationId} is not null and ${t.linkRefId} is not null)
-            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting')
+            or (${t.linkKind} in ('automation','scheduled','connector_proposal','connector','skill','skill_review','follow_up','approval','work_approval','work_session','messaging_thread','meeting','device_requests')
               and ${t.linkConversationId} is null and ${t.linkRefId} is not null)
             or (${t.linkKind} in ('account_pool','messaging_queue','usage','advanced_connections') and ${t.linkConversationId} is null and ${t.linkRefId} is null)))`,
     ),
@@ -6365,6 +6368,8 @@ export const workZoneProposals = appSchema.table(
     createdAt: createdAt(),
     /** Phase 07.16 (D-18): the proposing turn had read outside content (its card says so). Set once, at insert. */
     tainted: boolean("tainted").notNull().default(false),
+    /** ADR-0154: the private request to the device's owner this start waits for. Set once, by the person's Start. */
+    admissionId: uuid("admission_id"),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS). The migration narrows the session action to
@@ -6389,6 +6394,14 @@ export const workZoneProposals = appSchema.table(
       columns: [t.organizationId, t.workSessionId],
       foreignColumns: [workSessions.organizationId, workSessions.id],
     }).onDelete("set null"),
+    foreignKey({
+      name: "work_zone_proposals_admission_fk",
+      columns: [t.organizationId, t.admissionId],
+      foreignColumns: [workSessionAdmissions.organizationId, workSessionAdmissions.id],
+    }),
+    uniqueIndex("work_zone_proposals_admission_uq")
+      .on(t.organizationId, t.admissionId)
+      .where(sql`admission_id is not null`),
     uniqueIndex("work_zone_proposals_request_uq").on(
       t.organizationId,
       t.eventId,
