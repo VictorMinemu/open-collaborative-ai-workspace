@@ -188,7 +188,13 @@ vi.mock("@/components/chat/composer", async (importOriginal) => {
       const on = h.dictation.available && !h.dictation.disabled;
       const shown =
         lead !== undefined &&
-        actual.voiceLeadShown({ active: lead.active, dictation: h.dictation, draft: "", files: 0 });
+        actual.voiceLeadShown({
+          active: lead.active,
+          dictation: h.dictation,
+          draft: "",
+          files: 0,
+          editing: false,
+        });
       return createElement(
         "div",
         {
@@ -342,7 +348,8 @@ describe("OnboardingStage, the step (task 1)", () => {
     expect(tagOf(html, "stage-lead")).toContain('data-size="display"');
     expect(tagOf(html, "stage-exit")).toContain('aria-label="Exit and continue later"');
     expect(html).toContain("Nova");
-    expect(tagOf(html, "composer-stub")).toContain('data-placeholder="Type or dictate your answer"');
+    // No dictation in this case: the no-dictation placeholder (35-25, D-19).
+    expect(tagOf(html, "composer-stub")).toContain('data-placeholder="Type your answer"');
     expect(tagOf(html, "composer-stub")).toContain('data-disabled="false"');
   });
 
@@ -464,7 +471,7 @@ describe("OnboardingStage, the non-step states (task 2)", () => {
     const html = render();
     expect(html).toContain(">Preparar tu Alter</h2>");
     expect(tagOf(html, "stage-exit")).toContain('aria-label="Salir y seguir más tarde"');
-    expect(tagOf(html, "composer-stub")).toContain('data-placeholder="Escribe o dicta tu respuesta"');
+    expect(tagOf(html, "composer-stub")).toContain('data-placeholder="Escribe tu respuesta"');
   });
 });
 
@@ -1183,5 +1190,28 @@ describe("OnboardingStage, I'd rather type, remembered for the interview (35-25 
     vi.stubGlobal("sessionStorage", fakeStorage(true));
     expect(render()).toContain('data-testid="stage-voice-start"');
     expect(() => leadOnType()()).not.toThrow();
+  });
+});
+
+describe("OnboardingStage, the placeholders (35-25 task 3, D-19)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("sessionStorage", fakeStorage());
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+  });
+
+  it("the composer gets the no-dictation sentence as its own and the dictation one through voiceLead", () => {
+    render();
+    const props = h.composer.at(-1);
+    expect(props?.placeholder).toBe("Type your answer");
+    expect((props?.voiceLead as { placeholder: string } | undefined)?.placeholder).toBe(
+      "Type or dictate your answer",
+    );
+  });
+
+  it("the 'dicta' wording shows only with dictation, in Spanish too", () => {
+    vi.stubGlobal("navigator", { language: "es-ES", onLine: true });
+    expect(tagOf(render(), "composer-stub")).toContain('data-placeholder="Escribe tu respuesta"');
+    h.dictation = dictationOf();
+    expect(tagOf(render(), "composer-stub")).toContain('data-placeholder="Escribe o dicta tu respuesta"');
   });
 });

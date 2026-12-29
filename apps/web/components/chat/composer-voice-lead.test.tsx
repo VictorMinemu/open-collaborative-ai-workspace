@@ -158,7 +158,7 @@ describe("Composer with voiceLead (the stage, D-19)", () => {
 });
 
 describe("voiceLeadShown, the one rule", () => {
-  const base = { active: true, dictation: dictation(), draft: "", files: 0 };
+  const base = { active: true, dictation: dictation(), draft: "", files: 0, editing: false };
   it("shows only with an active lead, dictation on, an empty draft, no file and an idle phase", () => {
     expect(voiceLeadShown(base)).toBe(true);
     expect(voiceLeadShown({ ...base, active: false })).toBe(false);
@@ -167,6 +167,10 @@ describe("voiceLeadShown, the one rule", () => {
     expect(voiceLeadShown({ ...base, files: 1 })).toBe(false);
     for (const phase of ["requesting", "recording", "transcribing"] as const)
       expect(voiceLeadShown({ ...base, dictation: dictation({ phase }) })).toBe(false);
+  });
+
+  it("never comes back over a field the person is editing (typed, then cleared), only after a send", () => {
+    expect(voiceLeadShown({ ...base, editing: true })).toBe(false);
   });
 
   it("a transcript in the draft shows the field for review (spaces alone do not)", () => {

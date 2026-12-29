@@ -538,7 +538,7 @@ export function StageLive({
   const voiceLead = useMemo(
     () => ({
       active: !typed,
-      placeholder: copy.placeholder,
+      placeholder: copy.voicePlaceholder,
       render: (dictation: Dictation) => (
         <StageVoiceLead
           dictation={dictation}

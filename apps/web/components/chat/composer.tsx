@@ -114,20 +114,26 @@ export interface ComposerVoiceLead {
   render: (dictation: Dictation) => ReactNode;
 }
 
-/** Whether the voice lead takes the field's place (35-25): the one rule, shared with the stage's tests. */
+/**
+ * Whether the voice lead takes the field's place (35-25): the one rule, shared with the stage's tests. `editing` is set
+ * by the person's own typing and cleared by a send, so a field they emptied to rewrite never vanishes under the caret.
+ */
 export function voiceLeadShown({
   active,
   dictation,
   draft,
   files,
+  editing,
 }: {
   active: boolean;
   dictation: Pick<Dictation, "available" | "disabled" | "phase">;
   draft: string;
   files: number;
+  editing: boolean;
 }): boolean {
   return (
     active &&
+    !editing &&
     dictation.available &&
     !dictation.disabled &&
     dictation.phase === "idle" &&
@@ -684,9 +690,10 @@ export function Composer({
 
   // 35-25 (D-19): the voice lead's one rule; without `voiceLead` none of this changes anything.
   const voiceOn = dictation.available && !dictation.disabled;
+  const [editing, setEditing] = useState(false);
   const leadShown =
     !!voiceLead &&
-    voiceLeadShown({ active: voiceLead.active, dictation, draft: value, files: queue.items.length });
+    voiceLeadShown({ active: voiceLead.active, dictation, draft: value, files: queue.items.length, editing });
   const fieldPlaceholder = voiceLead && voiceOn ? voiceLead.placeholder : placeholder;
   const leadRef = useRef<HTMLDivElement>(null);
 
@@ -723,6 +730,8 @@ export function Composer({
     setValue("");
     setQuery(null);
     lastTyping.current = 0;
+    // A sent answer: the voice lead may lead the next question again (35-25).
+    if (voiceLead) setEditing(false);
   };
 
   const send = () => {
@@ -1036,6 +1045,7 @@ export function Composer({
             {...slashFieldAria(slashOpen ? slashRowKey(slashMatches[slashActive]) : null)}
             {...growth.fields}
             onChange={(e) => {
+              if (voiceLead && !editing) setEditing(true);
               growth.change(e.nativeEvent);
               setValue(e.target.value);
               detect(e.target.value, e.target.selectionStart ?? e.target.value.length);

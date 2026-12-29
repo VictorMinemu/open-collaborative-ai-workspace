@@ -124,7 +124,9 @@ test("the hero opens the stage, an answer there moves the lead, and Exit lands i
 
     // ---- An answer in the stage's composer: the next turn becomes the lead
     const composer = page.getByTestId("composer");
-    await expect(composer).toHaveAttribute("placeholder", "Type or dictate your answer");
+    // No dictation engine in this organization: no voice lead and the no-dictation placeholder (35-25, D-19).
+    await expect(composer).toHaveAttribute("placeholder", "Type your answer");
+    await expect(page.getByTestId("stage-voice-start")).toHaveCount(0);
     await composer.click();
     await composer.fill(A1);
     await composer.press("Enter");
