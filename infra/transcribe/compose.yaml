@@ -1,0 +1,77 @@
+# Profile `transcribe`: recordings (audio and video files) to text on the CPU, for the agents' ocw_attachment_read
+# (ADR-0164). Included by compose.yaml; its services start only when COMPOSE_PROFILES names `transcribe`. Enable it with
+#   COMPOSE_PROFILES=transcribe OCW_TRANSCRIBE_URL=http://transcribe:8000   (in .env)
+#   docker compose up -d --build --wait
+# Cohere Transcribe 2.0 Nano (Apache-2.0, 14 languages, no Catalan) through transcribe.cpp (MIT), built locally from
+# hash-locked wheels. `transcribe-model` fetches the weights once (528 MB, sha256-checked) over its own egress network;
+# `transcribe` then works on an internal network shared only with the api, so audio never leaves the host.
+# No published port, no secret, read-only roots, no capabilities. One recording at a time.
+# No `cpus:` limit on purpose: a value above the host's core count makes `docker compose up` fail;
+# OCW_TRANSCRIBE_THREADS bounds the cores it uses.
+services:
+  transcribe-model:
+    profiles: ["transcribe"]
+    image: ocw-transcribe:${OCW_IMAGE_TAG:-local}
+    build: .
+    restart: "no"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    command: ["python", "-I", "/opt/ocw/fetch_model.py"]
+    volumes:
+      - type: volume
+        source: transcribe-models
+        target: /models
+    networks:
+      - transcribe-fetch
+
+  transcribe:
+    profiles: ["transcribe"]
+    image: ocw-transcribe:${OCW_IMAGE_TAG:-local}
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    # Measured: about 0.9 GB for the model at work plus the file and its decoded audio (230 MB per hour).
+    mem_limit: 2g
+    # Without its own swap allowance a too large file ends its process instead of slowing the host down.
+    memswap_limit: 2g
+    environment:
+      OCW_TRANSCRIBE_MAX_MINUTES: ${OCW_TRANSCRIBE_MAX_MINUTES:-60}
+      OCW_TRANSCRIBE_THREADS: ${OCW_TRANSCRIBE_THREADS:-2}
+    volumes:
+      - type: volume
+        source: transcribe-models
+        target: /models
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      transcribe-model:
+        condition: service_completed_successfully
+    networks:
+      - transcribe
+
+networks:
+  transcribe:
+    internal: true
+  transcribe-fetch: {}
+
+volumes:
+  transcribe-models: {}

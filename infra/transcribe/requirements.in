@@ -1,0 +1,4 @@
+# The transcription engine's Python packages (ADR-0164). Regenerate the lock and review licenses.json: `sh lock.sh`.
+av==19.1.0
+transcribe-cpp==0.6.0
+transcribe-cpp-native==0.6.0
