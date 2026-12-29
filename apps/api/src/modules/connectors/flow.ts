@@ -510,18 +510,18 @@ export async function startOAuthFlow(
       metadata: d.metadata as unknown as Record<string, unknown>,
     },
   };
-  if (flowId) {
-    const pending: InstalledFlowState = {
-      status: "pending",
-      userId: auth.userId,
-      organizationId: auth.organizationId,
-      sessionId: auth.sessionId,
-      serverId: server.id,
-    };
-    await core.bus.pub.set(installedFlowKey(flowId), JSON.stringify(pending), {
-      expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
-    });
-  }
+  if (flowId)
+    await openInstalledFlow(
+      core,
+      flowId,
+      {
+        userId: auth.userId,
+        organizationId: auth.organizationId,
+        sessionId: auth.sessionId,
+        serverId: server.id,
+      },
+      CONNECT_FLOW_TTL_S,
+    );
   await core.bus.pub.set(connectFlowKey(started.state), JSON.stringify(flow), {
     expiration: { type: "EX", value: CONNECT_FLOW_TTL_S },
   });
@@ -542,6 +542,27 @@ const releaseHash = z.string().regex(/^[0-9a-f]{64}$/u);
 export const InstalledFlowState = z.discriminatedUnion("status", [
   z.object({ status: z.literal("pending"), ...owner }),
   z.object({ status: z.literal("ready"), ...owner, releaseHash, flow: FlowRecord, code: z.string() }),
-  z.object({ status: z.literal("failed"), ...owner, releaseHash, code: ConnectorErrorCode }),
+  z.object({
+    status: z.literal("failed"),
+    ...owner,
+    releaseHash,
+    code: ConnectorErrorCode,
+    connect: FlowConnect.optional(),
+  }),
+  /** An advanced connection's return (ADR-0169): its own flow record and query, read again by `finishAdvancedSignIn`. */
+  z.object({ status: z.literal("hosted"), ...owner, releaseHash, flow: z.unknown(), returned: z.unknown() }),
 ]);
 export type InstalledFlowState = z.infer<typeof InstalledFlowState>;
+
+/** Opens the completion record for a starting session: whose it is, for the flow's own life. */
+export async function openInstalledFlow(
+  core: Core,
+  flowId: string,
+  owner: { userId: string; organizationId: string; sessionId: string; serverId: string },
+  ttlSeconds: number,
+): Promise<void> {
+  const pending: InstalledFlowState = { status: "pending", ...owner };
+  await core.bus.pub.set(installedFlowKey(flowId), JSON.stringify(pending), {
+    expiration: { type: "EX", value: ttlSeconds },
+  });
+}

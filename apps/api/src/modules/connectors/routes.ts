@@ -1,4 +1,3 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   type ConnectorErrorCode,
   ConnectorOAuthCompleteRequest,
@@ -24,7 +23,7 @@ import {
 } from "@ocw/contracts";
 import { connectorAccounts, mcpServers, mcpServerTools, type Tx, tenantOf } from "@ocw/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyBaseLogger, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { markDecided } from "../../authz";
 import { type App, type AuthContext, authOf, type Core, tenant } from "../../core";
@@ -39,6 +38,7 @@ import { pickAccount } from "./account-choice";
 import { accountCandidates } from "./account-store";
 import { registerAccountRoutes } from "./accounts";
 import { advancedLimit } from "./advanced/key-routes";
+import { finishAdvancedSignIn } from "./advanced/signin-routes";
 import { apiFlowCurrent, apiMemberTargetCurrent } from "./api-oauth";
 import { apiOAuthEgress } from "./api-oauth-egress";
 import { pinAccountVersion } from "./api-versions";
@@ -73,6 +73,7 @@ import {
   settingsUrl,
   startOAuthFlow,
 } from "./flow";
+import { CONSUME, parkInstalledOutcome, releaseMatches } from "./installed-completion";
 import {
   ConnectorOAuthError,
   checkCallbackIssuer,
@@ -354,39 +355,6 @@ async function redeemMemberCode(
   };
 }
 
-/** ADR-0116: an installed sign-in whose record is gone. Fixed text, no redirect, nothing from the query. */
-function installedExpiredPage(reply: FastifyReply) {
-  return reply
-    .code(200)
-    .header("cache-control", "no-store")
-    .header("referrer-policy", "no-referrer")
-    .header("content-security-policy", "default-src 'none'; frame-ancestors 'none'")
-    .header("x-content-type-options", "nosniff")
-    .type("text/html; charset=utf-8")
-    .send(
-      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Tandem</title></head><body><p>This sign-in expired. Return to Tandem and try again.</p></body></html>`,
-    );
-}
-
-/**
- * ADR-0116: the one-time release of an installed sign-in. Minted at the callback, stored only as its sha256, and sent
- * once to the starting machine's loopback; the completion must present it.
- */
-const mintRelease = () => randomBytes(32).toString("base64url");
-const releaseDigest = (release: string) => createHash("sha256").update(release).digest();
-/** Constant-time comparison of a presented release against the stored hash. */
-function releaseMatches(release: string, storedHex: string): boolean {
-  const stored = Buffer.from(storedHex, "hex");
-  const presented = releaseDigest(release);
-  return stored.length === presented.length && timingSafeEqual(stored, presented);
-}
-
-/** Deletes the completion record only if it is still the value read (one use, no race between two completions). */
-const CONSUME = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0";
-/** Replaces a still-pending installed record with its outcome, keeping its TTL (never revives an ended one). */
-const PARK =
-  "local v = redis.call('get',KEYS[1]) if v and cjson.decode(v).status == 'pending' then redis.call('set',KEYS[1],ARGV[1],'KEEPTTL') return 1 end return 0";
-
 /**
  * Member connector routes (Phase 07.4, D-01 … D-03, D-07 item 4; CONN-01, CONN-02). Each member reads and changes only
  * their own connection: every route keys on the session user, the connector is resolved inside the caller's tenant
@@ -557,47 +525,43 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
           sessionId: f.sessionId,
           serverId: f.serverId,
         };
-        const release = mintRelease();
-        const releaseHash = releaseDigest(release).toString("hex");
-        let outcome: InstalledFlowState;
-        try {
-          checkCallbackIssuer(
-            f.discovered.metadata as unknown as DiscoveredAuth["metadata"],
-            f.discovered.issuer,
-            q.iss ?? null,
-          );
-          outcome = q.error
-            ? {
-                status: "failed",
-                ...binding,
-                releaseHash,
-                code: q.error === "access_denied" ? "access_denied" : "token_exchange_failed",
-              }
-            : q.code
-              ? { status: "ready", ...binding, releaseHash, flow: f, code: q.code }
-              : { status: "failed", ...binding, releaseHash, code: "token_exchange_failed" };
-        } catch {
-          outcome = { status: "failed", ...binding, releaseHash, code: "issuer_mismatch" };
-        }
-        // Only a record still pending takes the outcome: a release presented before the callback already ended it.
-        const parked = await redis.eval(PARK, {
-          keys: [installedFlowKey(f.flowId)],
-          arguments: [JSON.stringify(outcome)],
-        });
-        if (parked !== 1) {
-          req.log.info({ serverId: f.serverId, code: "flow_expired" }, "connector callback refused");
-          return installedExpiredPage(reply);
-        }
-        if (outcome.status === "failed") await recordConnectFailed(core, req.log, f, outcome.code);
-        return reply
-          .code(303)
-          .header("cache-control", "no-store")
-          .header("referrer-policy", "no-referrer")
-          .header(
-            "location",
-            `http://127.0.0.1:${f.loopback.port}/ocw/connector/${f.loopback.flowToken}?release=${release}`,
-          )
-          .send();
+        const returned = (): { code: string } | { failed: ConnectorErrorCode } => {
+          try {
+            checkCallbackIssuer(
+              f.discovered.metadata as unknown as DiscoveredAuth["metadata"],
+              f.discovered.issuer,
+              q.iss ?? null,
+            );
+          } catch {
+            return { failed: "issuer_mismatch" };
+          }
+          if (q.error)
+            return { failed: q.error === "access_denied" ? "access_denied" : "token_exchange_failed" };
+          return q.code ? { code: q.code } : { failed: "token_exchange_failed" };
+        };
+        const outcome = returned();
+        return parkInstalledOutcome(
+          core,
+          reply,
+          { flowId: f.flowId, loopback: f.loopback },
+          (releaseHash) =>
+            "code" in outcome
+              ? { status: "ready", ...binding, releaseHash, flow: f, code: outcome.code }
+              : {
+                  status: "failed",
+                  ...binding,
+                  releaseHash,
+                  code: outcome.failed,
+                  ...(f.connect ? { connect: f.connect } : {}),
+                },
+          {
+            parked: async () => {
+              if ("failed" in outcome) await recordConnectFailed(core, req.log, f, outcome.failed);
+            },
+            expired: () =>
+              req.log.info({ serverId: f.serverId, code: "flow_expired" }, "connector callback refused"),
+          },
+        );
       }
       // The checks every principal shares fail on the flow's own page (a bot's on the bot's, 07.26).
       const sharedFailed = (code: "session_mismatch" | "issuer_mismatch") =>
@@ -808,12 +772,43 @@ export function registerConnectorRoutes(app: App, core: Core, perms: PermissionS
       }
       const used = await redis.eval(CONSUME, { keys: [key], arguments: [raw] });
       if (used !== 1) return { status: "failed", code: "flow_expired" };
-      if (state.status === "failed") return { status: "failed", code: state.code };
+      if (state.status === "hosted") {
+        const done = await finishAdvancedSignIn(core, perms, state.flow, state.returned);
+        return done.ok
+          ? { status: "connected", serverId: state.serverId, accountId: done.accountId }
+          : { status: "failed", code: done.code };
+      }
+      // ADR-0169: a sign-in tapped on a `connect` card answers that card too, as the cookie callback does.
+      const { serverId } = state;
+      const connect = state.status === "failed" ? state.connect : state.flow.connect;
+      const answer = (act: Parameters<typeof answerCard>[3]) =>
+        answerCard(core, req, { ...auth, serverId, connect }, act);
+      const failed = async (code: ConnectorErrorCode) => {
+        if (connect)
+          await answer((cards, tx) =>
+            cards.fail(tx, { ...connect, userId: auth.userId, code: connectFailureOf(code) }),
+          );
+        return { status: "failed" as const, code };
+      };
+      if (state.status === "failed") return failed(state.code);
       const f = state.flow;
       const redeemed = await redeemMemberCode(core, perms, f, auth, state.code);
       if (!redeemed.ok) {
         await recordConnectFailed(core, req.log, f, redeemed.code);
-        return { status: "failed", code: redeemed.code };
+        return failed(redeemed.code);
+      }
+      if (connect) {
+        const { accountId, accountVersion, providerLabel } = redeemed;
+        await answer((cards, tx) =>
+          cards.complete(tx, {
+            ...connect,
+            userId: auth.userId,
+            serverId,
+            accountId,
+            accountVersion,
+            providerLabel,
+          }),
+        );
       }
       return { status: "connected", serverId: redeemed.serverId, accountId: redeemed.accountId };
     },
