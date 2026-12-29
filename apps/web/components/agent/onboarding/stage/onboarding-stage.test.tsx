@@ -1,4 +1,4 @@
-import type { Message, PersonalAgent } from "@ocw/contracts";
+import { type Message, ONBOARDING_ANCHOR_TEXT, type PersonalAgent } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -41,12 +41,73 @@ const h = vi.hoisted(() => ({
   composer: [] as Array<Record<string, unknown>>,
   push: vi.fn(),
   replace: vi.fn(),
+  pending: [] as Array<Record<string, unknown>>,
+  cards: [] as Array<Record<string, unknown>>,
+  routines: [] as Array<Record<string, unknown>>,
+  lists: [] as Array<Record<string, unknown>>,
+  pendingAction: null as string | null,
 }));
 
 vi.mock("@/lib/onboarding-queries", () => ({
   useOnboarding: () => h.row,
-  useOnboardingPending: () => null,
+  useOnboardingPending: () => h.pendingAction,
+  useOnboardingAction: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
+vi.mock("@/components/chat/agent-card", () => ({
+  AgentCardView: (props: Record<string, unknown>) => {
+    h.cards.push(props);
+    return createElement("div", { "data-testid": "card-stub", "data-card-id": props.messageId });
+  },
+}));
+vi.mock("@/components/agent/background/routines", () => ({
+  Routines: (props: Record<string, unknown>) => {
+    h.routines.push(props);
+    return createElement("div", { "data-testid": "routines-stub" });
+  },
+}));
+vi.mock("@/components/chat/message-list", () => ({
+  MessageList: (props: Record<string, unknown>) => {
+    h.lists.push(props);
+    return createElement("div", { "data-testid": "message-list-stub" });
+  },
+}));
+// The drawer's Sheet renders inline when open (Base UI portals render nothing in static markup).
+vi.mock("@/components/ui/sheet", () => {
+  const pass =
+    (tag: string, extra: Record<string, unknown> = {}) =>
+    ({ children, className, ...rest }: { children?: unknown; className?: string } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        {
+          className,
+          ...extra,
+          ...Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith("data-") || k.startsWith("aria-"))),
+        },
+        children as never,
+      );
+  return {
+    Sheet: ({ open, children }: { open: boolean; children?: unknown }) =>
+      open ? createElement("div", { "data-sheet-open": "" }, children as never) : null,
+    SheetContent: ({
+      side,
+      children,
+      className,
+      ...rest
+    }: { side?: string; children?: unknown; className?: string } & Record<string, unknown>) =>
+      createElement(
+        "div",
+        {
+          "data-side": side,
+          className,
+          ...Object.fromEntries(Object.entries(rest).filter(([k]) => k.startsWith("data-"))),
+        },
+        children as never,
+      ),
+    SheetTitle: pass("h2"),
+    SheetDescription: pass("p"),
+    SheetCloseButton: pass("button", { "data-close": "" }),
+  };
+});
 vi.mock("@/components/chat/use-direct-chat-live", () => ({
   useDirectChatLive: (opts: Record<string, unknown>) => {
     h.liveCalls.push(opts);
@@ -62,7 +123,7 @@ vi.mock("@/components/chat/use-direct-chat-live", () => ({
 vi.mock("@/components/chat/use-direct-chat-send", () => ({
   useDirectChatSend: (opts: Record<string, unknown>) => {
     h.sendCalls.push(opts);
-    return { pending: [], send: vi.fn(), retry: vi.fn() };
+    return { pending: h.pending, send: vi.fn(), retry: vi.fn() };
   },
 }));
 vi.mock("@/lib/bot-queue-queries", () => ({
@@ -160,6 +221,12 @@ beforeEach(() => {
   h.liveCalls.length = 0;
   h.sendCalls.length = 0;
   h.composer.length = 0;
+  h.pending = [];
+  h.cards.length = 0;
+  h.routines.length = 0;
+  h.lists.length = 0;
+  h.pendingAction = null;
+  h.live = [];
   h.push.mockReset();
   h.replace.mockReset();
   vi.stubGlobal("navigator", { language: "en-US", onLine: true });
@@ -321,5 +388,170 @@ describe("OnboardingStage, the non-step states (task 2)", () => {
     expect(html).toContain(">Preparar tu Alter</h2>");
     expect(tagOf(html, "stage-exit")).toContain('aria-label="Salir y seguir más tarde"');
     expect(tagOf(html, "composer-stub")).toContain('data-placeholder="Escribe o dicta tu respuesta"');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ 35-07
+
+/** The platform's anchor card that opens the interview (07.26 D-43): never on the stage, only in the drawer. */
+const anchorMsg = () =>
+  msg({
+    authorKind: "agent",
+    body: `${ONBOARDING_ANCHOR_TEXT} Nova`,
+    card: {
+      kind: "generic",
+      platformOwned: true,
+      title: ONBOARDING_ANCHOR_TEXT,
+      actions: [],
+    } as unknown as Message["card"],
+  });
+const cardMsg = (kind: string, body: string) =>
+  msg({
+    body,
+    author: { kind: "agent", id: BOT, displayName: "Nova", avatarUrl: null },
+    card: { kind, title: body, actions: [] } as unknown as Message["card"],
+  });
+
+/** The text inside the element whose opening tag is `tag`, tags stripped. */
+const textAfter = (html: string, tag: string) => {
+  const at = html.indexOf(tag);
+  const name = /^<([a-z0-9]+)/.exec(tag)?.[1] ?? "div";
+  const end = html.indexOf(`</${name}>`, at);
+  return html.slice(at + tag.length, end).replace(/<[^>]+>/g, "");
+};
+
+describe("OnboardingStage, the full step (35-07 task 1)", () => {
+  it("renders earlier lines, the lead and every card in order, cards through AgentCardView, no anchor", () => {
+    const anchor = anchorMsg();
+    const answer = msg({ authorKind: "user", authorId: ME, body: "Invoices." });
+    const e1 = msg({ body: "Got it, invoices first." });
+    const e2 = msg({ body: "Most of that lives in one tool." });
+    const lead = msg({ body: "Which tool do you use for them?" });
+    const question = cardMsg("question", "Pick your tool");
+    const connect = cardMsg("connect", "Connect Holded");
+    h.messages.data = { messages: [anchor, answer, e1, e2, lead, question, connect], lastSeq: 7 };
+    const html = render();
+    const order = [
+      "Got it, invoices first.",
+      "Most of that lives in one tool.",
+      "Which tool do you use for them?",
+      `data-card-id="${question.id}"`,
+      `data-card-id="${connect.id}"`,
+    ].map((needle) => html.indexOf(needle));
+    for (const at of order) expect(at).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).toContain('data-testid="stage-step"');
+    // The cards are the chat's own: AgentCardView called exactly as MessageList calls it.
+    expect(h.cards.map((c) => c.messageId)).toEqual([question.id, connect.id]);
+    const first = h.cards[0] ?? {};
+    expect(first.card).toBe(question.card);
+    expect(first.summary).toBe("Pick your tool");
+    expect(first.workMessage).toBe(question);
+    expect(first.authorName).toBe("Nova");
+    expect(first.privateConversationId).toBe(DM);
+    expect(first.author).toEqual({ id: BOT, name: "Nova", avatarUrl: null });
+    // The anchor stays in the drawer.
+    expect(h.cards.some((c) => c.messageId === anchor.id)).toBe(false);
+    expect(html).not.toContain(`data-card-id="${anchor.id}"`);
+    // Routines while running, then the skip row.
+    expect(h.routines.at(-1)).toMatchObject({ agentId: BOT, compact: true });
+    expect(html.indexOf('data-testid="routines-stub"')).toBeGreaterThan(html.indexOf(`data-card-id="${connect.id}"`));
+    expect(html.indexOf('data-testid="stage-skip"')).toBeGreaterThan(html.indexOf('data-testid="routines-stub"'));
+  });
+
+  it("five earlier lines show the last two and 'See 3 earlier messages'", () => {
+    const lines = ["One.", "Two.", "Three.", "Four.", "Five."].map((body) => msg({ body }));
+    h.messages.data = { messages: [...lines, msg({ body: "And the lead?" })], lastSeq: 6 };
+    const html = render();
+    expect(html).toContain("Four.");
+    expect(html).toContain("Five.");
+    for (const hidden of ["One.", "Two.", "Three."]) expect(html).not.toContain(hidden);
+    expect(tagOf(html, "stage-earlier")).toMatch(/^<button /);
+    expect(html).toMatch(/data-testid="stage-earlier"[^>]*>See 3 earlier messages</);
+  });
+
+  it("the progress line: an unlabelled progressbar on scaleX, with the structured value", () => {
+    h.messages.data = {
+      messages: [
+        anchorMsg(),
+        msg({ body: "What do you do?" }),
+        msg({ authorKind: "user", authorId: ME, body: "Accounts." }),
+        cardMsg("connect", "Connect Holded"),
+        msg({ body: "Connect it so I can read invoices." }),
+      ],
+      lastSeq: 5,
+    };
+    const html = render();
+    const bar = /<div[^>]*role="progressbar"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(bar).toContain('aria-label="Interview progress"');
+    expect(bar).toContain('aria-valuetext="Interview in progress"');
+    // connect floor 0.25, one answer: 0.25 + 0.35 × 0.2 = 0.32.
+    expect(bar).toContain('aria-valuenow="32"');
+    expect(html).toMatch(/transform:scaleX\(0\.3[12]\d*\)/);
+    expect(textAfter(html, bar).trim()).toBe("");
+    expect(tagOf(html, "stage-top-bar")).toBeTruthy();
+    // The bar is the top bar's last child and nothing beside it carries text about steps.
+    expect(html).not.toMatch(/Step \d|\d+ ?%/);
+  });
+
+  it("at done the progress reads 'Interview finished'", () => {
+    h.row = { ...running(), data: { status: "done", conversationId: DM, offered: false } };
+    const html = render();
+    const bar = /<div[^>]*role="progressbar"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(bar).toContain('aria-valuetext="Interview finished"');
+    expect(bar).toContain('aria-valuenow="100"');
+  });
+
+  it("a failed send: the echo, 'Not sent.' and 'Retry sending'", () => {
+    h.messages.data = { messages: [msg({ body: "Which tools do you use?" })], lastSeq: 1 };
+    h.pending = [
+      {
+        clientMessageId: "c1",
+        body: "Holded and Sheets",
+        threadRootId: null,
+        failed: true,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    const html = render();
+    expect(textAfter(html, tagOf(html, "stage-echo"))).toContain("You · Holded and Sheets");
+    expect(html).toContain("Not sent.");
+    expect(html).toMatch(/data-testid="stage-retry"[^>]*>Retry sending</);
+    expect(tagOf(html, "stage-lead")).toContain("text-muted-foreground");
+  });
+
+  it("the agent typing: a status line '{agent} is writing…' and the lead muted", () => {
+    h.messages.data = { messages: [msg({ body: "Which tools do you use?" })], lastSeq: 1 };
+    h.typers = [{ kind: "agent", id: BOT }];
+    h.live = [{ agentId: BOT, phrase: "Reading your connected sources", eventId: "e1" }];
+    const html = render();
+    expect(tagOf(html, "stage-typing")).toContain('role="status"');
+    expect(html).toContain("Nova is writing…");
+    expect(textAfter(html, tagOf(html, "stage-activity"))).toBe("Reading your connected sources");
+    expect(tagOf(html, "stage-lead")).toContain("text-muted-foreground");
+  });
+
+  it("the skip row: 'Skip the interview'", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    const html = render();
+    expect(tagOf(html, "stage-skip")).toMatch(/^<button /);
+    expect(html).toMatch(/data-testid="stage-skip"[^>]*>.*Skip the interview</);
+  });
+
+  it("the top bar: Exit, the name and View conversation as a dialog trigger", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    const html = render();
+    const button = tagOf(html, "stage-conversation");
+    expect(button).toContain('aria-haspopup="dialog"');
+    expect(button).toContain('aria-expanded="false"');
+    expect(button).toContain('aria-label="View conversation"');
+  });
+
+  it("a card-only first turn shows the card, not the waiting state", () => {
+    const question = cardMsg("question", "Pick your tool");
+    h.messages.data = { messages: [anchorMsg(), question], lastSeq: 2 };
+    const html = render();
+    expect(tagOf(html, "onboarding-stage")).toContain('data-state="step"');
+    expect(html).toContain(`data-card-id="${question.id}"`);
   });
 });
