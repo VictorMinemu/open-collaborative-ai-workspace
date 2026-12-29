@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { useBackground } from "../../testing-background";
 import { followClient, followTerms } from "../../testing-follow-ups";
+import { endInterviewForTest } from "../../testing-onboarding";
 import { ok, type Res } from "../../testing-sandbox";
 import { startTaskFor } from "../../testing-tasks";
 import { createPermissionService } from "../organization";
@@ -77,9 +78,7 @@ it("keeps the current task and one durable new wake when a thread is busy and re
   const { s, core, personal, dm } = f.get();
   const deps = { core, perms: createPermissionService(core) },
     actor = { organizationId: s.orgA, userId: s.samId, agentId: personal };
-  await ok(
-    s.sam.request("POST", `/api/v1/agents/${personal}/onboarding`, { action: "skip" }) as Promise<Res>,
-  );
+  await endInterviewForTest(s.su, personal);
   const client = followClient(s.sam, personal);
   const row = await client.apply(await client.create(followTerms()), "confirm");
   const { taskId } = await startTaskFor(s, {
