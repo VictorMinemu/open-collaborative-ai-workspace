@@ -2046,7 +2046,8 @@ function WorkZoneProposalCard({
               data-testid="agent-card-wz-followup"
               className="min-w-0 text-muted-foreground text-xs leading-4"
             >
-              Ask {bot} again when it's fixed.
+              Ask {bot} again{" "}
+              {link.resultCode?.startsWith("host_request_") ? "if you still need it" : "when it's fixed"}.
             </p>
           ) : null}
           {fixedInDeviceSettings(block ?? link.resultCode, !!live && live.ownerUserId === me) && requester ? (

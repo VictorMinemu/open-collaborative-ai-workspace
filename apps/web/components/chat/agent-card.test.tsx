@@ -952,6 +952,11 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
   ])("ADR-0154: failed with %s reads in words", (resultCode, reason) => {
     const html = renderWz(wzCard({ status: "failed", viewerCan: [] }, { status: "failed", resultCode }));
     expect(textOf(html, "agent-card-failed-reason")).toBe(reason);
+    expect(textOf(html, "agent-card-wz-followup")).toBe(
+      resultCode.startsWith("host_request_")
+        ? "Ask Scout again if you still need it."
+        : "Ask Scout again when it's fixed.",
+    );
   });
 
   it("applied: Started, the started line and Open session to the result route", () => {
