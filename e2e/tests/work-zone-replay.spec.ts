@@ -1,4 +1,4 @@
-import { type Browser, expect, type Page } from "@playwright/test";
+import { type Browser, expect, type Page, type Request } from "@playwright/test";
 import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { ClientFrame, ServerFrame } from "../../packages/contracts/src/realtime";
 import { WorkSession, WorkSessionDetail } from "../../packages/contracts/src/work-session";
@@ -229,10 +229,10 @@ test("disconnect mid-answer and reopen on the committed prefix", async ({ browse
     const { owner, reader, device, seen, path } = pair;
     const url = `${API_URL}${path}/prompts`;
     let first = "";
-    let count = 0;
+    const posts: Request[] = [];
     let accepted = false;
     owner.on("request", (request) => {
-      if (request.url() === url && request.method() === "POST") count++;
+      if (request.url() === url && request.method() === "POST") posts.push(request);
     });
     await owner.route(
       url,
@@ -252,12 +252,12 @@ test("disconnect mid-answer and reopen on the committed prefix", async ({ browse
     await owner.unroute(url);
     expect(accepted, "the server accepted the first request").toBe(true);
     const original = await committed(pair, prefix);
-    const [retry] = await Promise.all([
-      owner.waitForRequest((r) => r.url() === url && r.method() === "POST", { timeout }),
-      owner.getByTestId("send-prompt").click(),
-    ]);
+    // The message whose reply was lost waits in this browser and goes out again by itself, once, as the same operation.
+    await expect.poll(() => posts.length, { timeout }).toBe(2);
+    const retry = posts[1]!;
     expect(!!first && retry.postDataJSON().operationId === first, "retry of the same intent").toBe(true);
     expect((await retry.response())?.ok(), "recover the accepted operation").toBe(true);
+    await expect(owner.getByTestId("held-prompt")).toHaveCount(0, { timeout });
     await rendered(reader, [prefix]);
     await pair.disconnect();
     const deliveries = seen.deliveries;
@@ -293,7 +293,7 @@ test("disconnect mid-answer and reopen on the committed prefix", async ({ browse
       await rendered(page, [answer], seq);
       await expect(page.getByTestId("streaming-caret")).toHaveCount(0);
     }
-    expect(count).toBe(2);
+    expect(posts.length).toBe(2);
     const receipt = await asSuperuser<{ receipts: number; executions: number }>(
       `select (select count(*)::int from app.work_prompt_operations
           where work_session_id=$1 and operation_id=$2 and verb='submit') receipts,
@@ -324,7 +324,7 @@ test("disconnect mid-answer and reopen on the committed prefix", async ({ browse
     }
     await editWhileSending(pair, "/config", "A draft after a command.");
     await editWhileSending(pair, "/config", "/config");
-    expect(count).toBe(3);
+    expect(posts.length).toBe(3);
     for (const page of [owner, reader]) {
       await page.reload();
       await rendered(page, [answer, answer], last);
