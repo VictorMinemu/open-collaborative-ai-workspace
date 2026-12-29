@@ -454,8 +454,11 @@ export class PersonalWindows {
         const found = await lockLink(tx, id).catch(() => null);
         if (found?.mode !== "personal" || found.provider !== "whatsapp") return { kind: "skipped" as const };
         if (!(await personalLinkAllowed(this.#d, tx, found))) return { kind: "denied" as const };
-        if (this.#wins.has(id) || this.#opening.has(id) || this.#hooks.running(id))
-          return { kind: "extended" as const };
+        // WR-06: a window that is closing is not extended (its work would be lost with it): busy, so the job
+        // retries, `ready` waits and a scope change is re-queued, and the next attempt opens a new window.
+        const current = this.#wins.get(id);
+        if (current?.closing) throw new PersonalBusy();
+        if (current || this.#opening.has(id) || this.#hooks.running(id)) return { kind: "extended" as const };
         let l = found;
         if (l.writer) {
           // A live lease without a worker here is another writer finishing; an expired one is fenced first.

@@ -3,6 +3,7 @@ import type { MessagingFrame, PersonalText } from "@ocw/contracts";
 import { afterAll, describe, expect, it } from "vitest";
 import { addMember } from "../../testing-hr";
 import { createPermissionService } from "../organization";
+import type { Lease } from "./leases";
 import { ingestPersonal, personalChatHandle } from "./personal-ingest";
 import { PERSONAL_SYNC_JOB, requestPersonalSync } from "./personal-state";
 import {
@@ -11,6 +12,7 @@ import {
   PERSONAL_HISTORY_PAGE,
   PERSONAL_WINDOW_IDLE_MS,
   PersonalBusy,
+  PersonalWindows,
 } from "./personal-window";
 import { eventually } from "./testing-telegram";
 import { personalFixture } from "./testing-whatsapp";
@@ -279,6 +281,48 @@ describe("sync windows", () => {
     ).toBe(1);
     await windows().close(ref.linkId);
     expect((await row(ref.linkId)).status).toBe("connected");
+  });
+
+  it("never extends a window that is closing: the sync waits (busy), then opens a new one (WR-06)", async () => {
+    const s = f.get();
+    const owner = await person();
+    const { ref } = await idleLink(owner.userId);
+    // A window manager whose worker stops slowly, so the closing window stays registered meanwhile.
+    const running = new Set<string>();
+    let unblock = () => {};
+    const blocked = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    let slow = true;
+    const w: PersonalWindows = new PersonalWindows(
+      { core: s.core, perms: createPermissionService(s.core) },
+      {
+        async start(lease: Lease) {
+          running.add(lease.linkId);
+          w.attach(lease);
+          w.frame(lease.linkId, { kind: "ready", available: true });
+          w.frame(lease.linkId, { kind: "drained" });
+        },
+        async stop(id: string) {
+          if (slow) await blocked;
+          running.delete(id);
+          w.detach(id);
+        },
+        running: (id: string) => running.has(id),
+        personalIds: () => running,
+        request: async () => null,
+      },
+      { idleMs: 600_000, maxLive: 5 },
+    );
+    expect(await w.sync(ref, "follow_up")).toBe("opened");
+    const closing = w.close(ref.linkId);
+    await expect(w.sync(ref, "follow_up")).rejects.toBeInstanceOf(PersonalBusy);
+    await expect(w.sync(ref, "scope")).rejects.toBeInstanceOf(PersonalBusy);
+    slow = false;
+    unblock();
+    await closing;
+    expect(await w.sync(ref, "follow_up")).toBe("opened");
+    await w.close(ref.linkId);
   });
 
   it("the module's sync job opens a window, ids only, retried with backoff", async () => {
