@@ -111,7 +111,7 @@ export async function prepareSessionActions(
       );
       return (await perms.decide(tx, principal, action, resource)).allowed;
     });
-  // Queue and steer come with the right to prompt (ADR-0170). Every other action needs its rule.
+  // Queue and steer come with the right to prompt (ADR-0172). Every other action needs its rule.
   const carried = (action: Action) => action === G.QUEUE || action === G.STEER;
   for (const action of actions) {
     expect(await allows(action, null), action).toBe(action === G.PROMPT || carried(action));

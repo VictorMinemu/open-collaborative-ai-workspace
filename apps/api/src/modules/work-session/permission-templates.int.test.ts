@@ -67,7 +67,7 @@ const admitted = {
 const actions = Object.values(G);
 const agentId = randomUUID();
 const fileId = randomUUID();
-/** What a person who may write in a session holds with no rule naming them (ADR-0170). */
+/** What a person who may write in a session holds with no rule naming them (ADR-0172). */
 const carried = (permission: string) =>
   ([G.VIEW, G.PROMPT, G.QUEUE, G.STEER] as string[]).includes(permission);
 
@@ -660,7 +660,7 @@ it("preserves prompt, queue, steer, interrupt and settings and requires an indep
     async () =>
       (await su.query("select status from app.work_sessions where id=$1", [id])).rows[0].status === "running",
   );
-  // No rule names this person: queue and steer come with writing (ADR-0170).
+  // No rule names this person: queue and steer come with writing (ADR-0172).
   {
     const queued = await peer.request("POST", `${path}/prompts`, { body: "second" });
     expect(queued.body!.status).toBe("queued");

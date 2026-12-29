@@ -169,7 +169,7 @@ export async function submitWorkPrompt(
       throw conflict("The running turn cannot accept this instruction.", "author_not_allowed");
     if (fallback || interrupt) {
       await authorize("work_session.queue");
-      // A steer the runtime cannot take runs next instead: their own message, ahead of nobody else's (ADR-0170).
+      // A steer the runtime cannot take runs next instead: their own message, ahead of nobody else's (ADR-0172).
       await authorize("work_session.reorder_queue", fallback ? "own" : undefined);
       if (fallback && !(await mayJump(tx, svc, s, actor.userId))) throw othersWaiting();
     }

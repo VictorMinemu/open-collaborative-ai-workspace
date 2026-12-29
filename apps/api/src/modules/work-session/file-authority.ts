@@ -42,7 +42,7 @@ import type { SessionRow } from "./service";
 import { audienceTarget, projectAccessDenial } from "./visibility";
 
 /**
- * ADR-0170: attaching your own file is input to your own prompt, so it needs what sending the prompt needs plus the
+ * ADR-0172: attaching your own file is input to your own prompt, so it needs what sending the prompt needs plus the
  * right to upload at all, never `files_share` (handing the session's files to other people). The upload, its
  * completion, the queued prompt and its dispatch all ask exactly this.
  */
@@ -87,7 +87,7 @@ function fileTarget(
 /**
  * Resolve a single viewer's current sources in one batch. A share is the live link to a prompt
  * in this exact session, made by the uploader. An unlinked draft belongs only to its uploader.
- * Whoever may prompt still sees the files they attached themselves, without `files_view` (ADR-0170).
+ * Whoever may prompt still sees the files they attached themselves, without `files_view` (ADR-0172).
  * Never use a message attachment, a caller-supplied rule id or another viewer's previous result.
  */
 export async function allowedPromptFiles(

@@ -294,7 +294,7 @@ beforeAll(async () => {
   await grantSessionActions(admin, adminId, [G.QUEUE, G.STEER], ownerUnit);
 }, 180_000);
 
-/** Sam may write here, so queue and steer come with it (ADR-0170): only a deny takes one away. */
+/** Sam may write here, so queue and steer come with it (ADR-0172): only a deny takes one away. */
 async function denySam(permission: string, subjectId = samId) {
   const res = await admin.request("POST", "/api/v1/permission-rules", {
     subjectKind: "user",

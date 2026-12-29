@@ -91,7 +91,7 @@ describe("uploadErrorText", () => {
       "Your session has ended. Sign in again to upload this file.",
     );
   });
-  it("a refusal names the right that is missing and never repeats the API's generic sentence (ADR-0170)", () => {
+  it("a refusal names the right that is missing and never repeats the API's generic sentence (ADR-0172)", () => {
     const denied = (permission?: string) =>
       uploadErrorText(
         new ApiRequestError(

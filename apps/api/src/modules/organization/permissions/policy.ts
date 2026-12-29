@@ -315,7 +315,7 @@ const SESSION_CEILING: Record<WorkSessionTemplate, ReadonlySet<Permission>> = {
 function sessionActionPrecondition(p: PrincipalFacts, r: ResourceFacts, perm: Permission): Denial | null {
   if (perm === G.APPROVE && p.kind === "agent") return { layer: "agent", reason: "human_approval_required" };
   if (r.type !== "work_session") return null;
-  // ADR-0170: taking back or moving one's own queued message is part of queueing, so a ceiling is asked for QUEUE.
+  // ADR-0172: taking back or moving one's own queued message is part of queueing, so a ceiling is asked for QUEUE.
   const asked = r.queuedPrompt === "own" && (perm === G.CANCEL || perm === G.REORDER_QUEUE) ? G.QUEUE : perm;
   if (r.sessionSourcePermissions && !r.sessionSourcePermissions.has(asked))
     return { layer: "resource", reason: "session_template" };

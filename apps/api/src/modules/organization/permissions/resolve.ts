@@ -149,7 +149,7 @@ export interface ResourceFacts {
   /** Original review ceiling, independent of mutable participant assignments. */
   sessionSourcePermissions?: ReadonlySet<string>;
   /**
-   * Work sessions only (ADR-0170): the decision is about one queued message, written by this person or by someone else.
+   * Work sessions only (ADR-0172): the decision is about one queued message, written by this person or by someone else.
    * Assigned by the server from the message's own row; absent = the session as a whole or a new message.
    */
   queuedPrompt?: "own" | "other";
@@ -327,7 +327,7 @@ function denyOf(rule: RuleFact, depth: number): ApplicableDeny {
 const EXACT_SESSION_ACTIONS: ReadonlySet<Permission> = new Set(WORK_SESSION_EXPLICIT_GRAINS);
 
 /**
- * What the right to write in a session brings by itself (ADR-0170): a person who may prompt may also queue and steer,
+ * What the right to write in a session brings by itself (ADR-0172): a person who may prompt may also queue and steer,
  * and cancel or move the queued messages they wrote. Someone else's queued message takes a rule naming the person.
  * Added as an ordinary grant before preconditions, denies and prerequisites, so every one of them still removes it.
  * Agents never get it: their mandate stays the rules that name them.

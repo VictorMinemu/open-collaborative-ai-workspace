@@ -20,7 +20,7 @@ test("on a phone the conversation owns the screen, working and idle", async ({ b
   const release = join(dir, "release");
   let device: FakeDeviceHandle | undefined;
   let sessionId: string | undefined;
-  // No rule is created: its creator may queue and steer (ADR-0170). Steer has a row of its own only over a written text.
+  // No rule is created: its creator may queue and steer (ADR-0172). Steer has a row of its own only over a written text.
   const { page, context } = await openAs(browser, ADMIN, info.project.name);
   await page.setViewportSize({ width: 380, height: 532 });
   try {

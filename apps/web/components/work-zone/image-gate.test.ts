@@ -128,7 +128,7 @@ describe("attachmentGate", () => {
   });
 });
 
-describe("why a session takes no files from this viewer (ADR-0170)", () => {
+describe("why a session takes no files from this viewer (ADR-0172)", () => {
   const ok = {
     archived: false,
     folder: false,

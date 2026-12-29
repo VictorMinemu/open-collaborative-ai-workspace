@@ -27,7 +27,7 @@ import {
 } from "../../testing-workzone";
 
 /**
- * ADR-0170: whoever may write in a session may also write while it works (queue), steer its turn, and take back or move
+ * ADR-0172: whoever may write in a session may also write while it works (queue), steer its turn, and take back or move
  * the queued messages they wrote. Every allow rule is deleted before the first test: suites that granted queue and
  * steer by hand hid that nobody, the session's creator on their own computer included, held them.
  */

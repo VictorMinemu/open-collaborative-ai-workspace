@@ -32,7 +32,7 @@ beforeAll(async () => {
   });
   expect(setup.status).toBe(200);
   core = await workSessionCore(stack, admin, su);
-  // Queue and steer come with prompting (ADR-0170), so the requester is denied both by name.
+  // Queue and steer come with prompting (ADR-0172), so the requester is denied both by name.
   for (const permission of [G.QUEUE, G.STEER]) {
     const denial = await admin.request("POST", "/api/v1/permission-rules", {
       subjectKind: "user",

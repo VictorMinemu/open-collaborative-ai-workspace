@@ -42,7 +42,7 @@ function humanAuthor(row: Evidence, userId: string) {
 
 export type PromptAuthor = Pick<Evidence, "authorUserId" | "authorAgentId">;
 
-/** Whose queued message this is for `userId` (ADR-0170). One a bot wrote is the bot's, whoever sponsors it. */
+/** Whose queued message this is for `userId` (ADR-0172). One a bot wrote is the bot's, whoever sponsors it. */
 export const queuedPromptOf = (row: PromptAuthor, userId: string) =>
   row.authorUserId === userId && !row.authorAgentId ? ("own" as const) : ("other" as const);
 
@@ -116,7 +116,7 @@ export async function promptChoices(
   prompts: WorkPrompt[],
   viewer: string,
   rights: readonly Permission[],
-  /** The same rights about a queued message of the viewer's own, and about someone else's (ADR-0170). */
+  /** The same rights about a queued message of the viewer's own, and about someone else's (ADR-0172). */
   about: Record<"own" | "other", readonly Permission[]>,
 ) {
   const result: Record<string, WorkPromptActions> = {};

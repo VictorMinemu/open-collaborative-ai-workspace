@@ -1,4 +1,4 @@
-# ADR-0170 · Files, queue and steer come with the right to prompt
+# ADR-0172 · Files, queue and steer come with the right to prompt
 
 **Status** Accepted. Supersedes one use of `work_session.files_share`, one of `work_session.files_view`, and the rule
 that only an exact allow grants `work_session.queue` and `work_session.steer`, in
