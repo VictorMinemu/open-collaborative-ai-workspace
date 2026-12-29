@@ -569,3 +569,82 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     expect(html).toContain(`data-card-id="${question.id}"`);
   });
 });
+
+describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)", () => {
+  it("the conversation sheet: title, description, close label, Open in the chat and MessageList over the same messages", async () => {
+    const { StageConversationSheet } = await import("./stage-conversation-sheet");
+    const messages = [msg({ body: "Hello." }), msg({ authorKind: "user", authorId: ME, body: "Hi." })];
+    const html = renderToStaticMarkup(
+      <StageConversationSheet
+        open
+        onOpenChange={() => {}}
+        agentName="Nova"
+        lang="en"
+        wide
+        messages={messages}
+        pending={[]}
+        me={{ id: ME, name: "Sam" }}
+        typers={[]}
+        live={[]}
+        onRetry={() => {}}
+        onOpenInChat={() => {}}
+      />,
+    );
+    expect(tagOf(html, "stage-conversation-sheet")).toContain('data-side="right"');
+    expect(html).toMatch(/<h2[^>]*>Conversation with Nova<\/h2>/);
+    expect(html).toContain("Only you can read it.");
+    expect(html).toMatch(/<button[^>]*aria-label="Close conversation"/);
+    expect(html).toMatch(/data-testid="stage-open-in-chat"[^>]*>Open in the chat</);
+    const list = h.lists.at(-1);
+    expect(list?.messages).toBe(messages);
+    expect(list?.privateAgent).toBe(true);
+    expect(list?.me).toEqual({ id: ME, name: "Sam" });
+    const narrow = renderToStaticMarkup(
+      <StageConversationSheet
+        open
+        onOpenChange={() => {}}
+        agentName="Nova"
+        lang="es"
+        wide={false}
+        messages={messages}
+        pending={[]}
+        me={{ id: ME, name: "Sam" }}
+        typers={[]}
+        live={[]}
+        onRetry={() => {}}
+        onOpenInChat={() => {}}
+      />,
+    );
+    expect(tagOf(narrow, "stage-conversation-sheet")).toContain('data-side="bottom"');
+    expect(narrow).toContain("Conversación con Nova");
+    expect(narrow).toContain("Abrir en el chat");
+  });
+
+  it("the stage's View conversation is enabled once the conversation is read", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    const html = render();
+    expect(tagOf(html, "stage-conversation")).not.toMatch(/\sdisabled/);
+  });
+
+  it("Skip in flight: 'Skipping…' with a spinner, disabled", () => {
+    h.pendingAction = "skip";
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    const html = render();
+    const button = tagOf(html, "stage-skip");
+    expect(button).toMatch(/\sdisabled/);
+    expect(html).toMatch(/data-testid="stage-skip"[^>]*>.*Skipping…</);
+    expect(html.slice(html.indexOf(button))).toMatch(/^<button[^>]*>(<svg|<span)[^>]*(role="status"|animate-spin)/);
+  });
+
+  it("the live region holds '{agent}: {plain lead text}' for the current lead", () => {
+    h.messages.data = {
+      messages: [msg({ body: "**Thanks.** Which [tools](https://example.com) do you use?" })],
+      lastSeq: 1,
+    };
+    const html = render();
+    const region = tagOf(html, "stage-announce");
+    expect(region).toContain('aria-live="polite"');
+    expect(region).toContain('class="sr-only"');
+    expect(textAfter(html, region)).toBe("Nova: Thanks. Which tools do you use?");
+  });
+});
