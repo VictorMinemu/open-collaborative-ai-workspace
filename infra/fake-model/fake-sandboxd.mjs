@@ -696,7 +696,7 @@ export function createFakeSandboxd(opts = {}) {
       secure: true,
       fields: (kinds[kind] ?? []).map((id) => ({ id, kind: id, label: labels[id] })),
       options: (at?.options ?? []).map((label, i) => ({ id: `o${i + 1}`, label })),
-      error,
+      error: error ?? at?.says ?? null,
       hint: at?.hint ?? null,
       number: at?.number ?? null,
       captcha: kind === "captcha",
@@ -1639,7 +1639,10 @@ export function createFakeSandboxd(opts = {}) {
         // Compared and dropped: what was typed is never kept, logged or counted.
         const right = Object.entries(at?.accept ?? {}).every(([id, want]) => body.values[id] === want);
         if (right) nextStep(ctx);
-        return { ok: true, step: stepOf(ctx, right ? null : (at?.error ?? "That is incorrect. Try again.")) };
+        return {
+          ok: true,
+          step: stepOf(ctx, right || at?.silent ? null : (at?.error ?? "That is incorrect. Try again.")),
+        };
       }
       case "contextPrivate": {
         const ctx = contextOf(body);
@@ -1794,7 +1797,8 @@ export function createFakeSandboxd(opts = {}) {
         return send(res, 200, { ok: true });
       }
       case "POST /__control/browser/flow": {
-        // ADR-0152: the sign-in a host shows: `steps` of `{ kind, accept, options, hint, number, confirm, error, host }`.
+        // ADR-0152: the sign-in a host shows: `steps` of `{ kind, accept, options, hint, number, confirm, error,
+        // silent, says, host }`: `error` a refusal's words (`silent`: none), `says` a dead end's own.
         const body = await readJson(req);
         if (typeof body?.host !== "string" || !Array.isArray(body.steps))
           return send(res, 400, { error: "flow" });

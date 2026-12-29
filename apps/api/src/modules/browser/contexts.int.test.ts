@@ -145,7 +145,9 @@ describe("pure rules", () => {
     const site = { ...page, sessionSite: "fake.test", linkedHosts: ["id.other.test"] };
     expect(sessionLoadedFor(site, "panel.fake.test")).toBe(true);
     expect(sessionLoadedFor(site, "id.other.test")).toBe(true);
-    expect(sessionLoadedFor(site, "www.other.test")).toBe(false);
+    // The provider's cookies reach its other hosts too: signed in there as well.
+    expect(sessionLoadedFor(site, "www.other.test")).toBe(true);
+    expect(sessionLoadedFor(site, "another.test")).toBe(false);
     expect(sessionLoadedFor(site, "notfake.test")).toBe(false);
     expect(sessionLoadedFor({ ...site, signInPending: true }, "panel.fake.test")).toBe(false);
     const soon = new Date(Date.now() + 60_000).toISOString();

@@ -11,7 +11,7 @@ import {
 } from "@ocw/db";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { inSite } from "../../lib/site";
+import { sessionCovers } from "../../lib/site";
 import type { SandboxEventHandler } from "../sandbox";
 import { stopSignIns } from "./signin-card";
 
@@ -189,15 +189,15 @@ export async function contextFor(
 }
 
 /**
- * A member's sealed session is loaded for this host: the context carries a session whose site covers it, or it is an
- * identity provider the member signed in on for that site (ADR-0152: an act there is an act with their account).
+ * A member's sealed session is loaded for this host: the context carries a session whose site covers it, or it is under
+ * an identity provider the member signed in on for that site (ADR-0152: an act there is an act with their account).
  */
 export function sessionLoadedFor(
   ctx: Pick<LoadedContext, "sessionId" | "sessionSite" | "linkedHosts" | "signInPending">,
   host: string | null,
 ): boolean {
   if (!ctx.sessionId || !ctx.sessionSite || !host || ctx.signInPending) return false;
-  return inSite(ctx.sessionSite, host) || ctx.linkedHosts.includes(host);
+  return sessionCovers(ctx.sessionSite, ctx.linkedHosts, host);
 }
 
 /** A person holds the takeover lease now (16): every bot operation on the page waits (`paused`). */
@@ -227,6 +227,16 @@ export async function updateHost(tx: Tx, id: string, host: string, secure?: bool
         isNull(browserContexts.privateGeneration),
       ),
     );
+}
+
+/** The bot was told to open `host` in this page: where it is meant to be, whatever it is redirected to (ADR-0152). */
+export async function askedFor(tx: Tx, id: string, host: string): Promise<void> {
+  const h = validHost(host);
+  if (h)
+    await tx
+      .update(browserContexts)
+      .set({ askedHost: h })
+      .where(and(eq(browserContexts.id, id), isNull(browserContexts.closedAt)));
 }
 
 /** The page is held while an approval waits (U-5): `paused` for `approval` until `untilMs`. */

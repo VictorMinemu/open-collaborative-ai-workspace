@@ -7,7 +7,7 @@ import {
   tenantOf,
   withSavepoint,
 } from "@ocw/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict } from "../../lib/errors";
 import { inSite, siteOf } from "../../lib/site";
@@ -104,10 +104,21 @@ export async function holdInSandboxd(
  * The step the page shows, or null when it cannot be read (an older browser image, a page that is still loading). A page
  * sandboxd no longer has is thrown: there is nothing left to sign in to.
  */
-export async function readStep(
+export const readStep = async (client: SandboxdClient | null, p: ReadAt): Promise<BrowserSignInStep | null> =>
+  (await readPage(client, p))?.step ?? null;
+
+interface ReadAt {
+  orgId: string;
+  agentId: string;
+  contextId: string;
+  action?: "read" | "check";
+}
+
+/** `readStep`, with the hosts the person went through while they signed in by hand. */
+export async function readPage(
   client: SandboxdClient | null,
-  p: { orgId: string; agentId: string; contextId: string; action?: "read" | "check" },
-): Promise<BrowserSignInStep | null> {
+  p: ReadAt,
+): Promise<{ step: BrowserSignInStep; visited: string[] } | null> {
   if (!client) return null;
   try {
     const out = await client.call(
@@ -119,7 +130,7 @@ export async function readStep(
       },
       { timeoutMs: OP_TIMEOUT_MS },
     );
-    return out.ok ? out.step : null;
+    return out.ok ? { step: out.step, visited: out.visited ?? [] } : null;
   } catch (err) {
     if (err instanceof SandboxdRefusedError && err.code === "no_context") throw err;
     return null;
@@ -237,11 +248,15 @@ export async function completeSignIn(
       { timeoutMs: OP_TIMEOUT_MS },
     );
   } catch (err) {
+    // The page was already bound to another site and the person ended somewhere else: nothing there becomes theirs, and
+    // the card goes on waiting.
+    if (err instanceof SandboxdRefusedError && err.code === "invalid_request") return "nothing";
     locked = false;
     // 07.8-28 (#284): never silent. The close and the decision are audited with `lockFailed`, and the bot's next open
     // loads the session into a new page locked from its start.
     core.log.error({ contextId, error: (err as Error | undefined)?.name }, "sign-in lock failed");
   }
+  const stale: string[] = [];
   const sealed = await core.db.withTenant(tenant, async (tx) => {
     await p.endLease?.(tx);
     const [r] = await tx
@@ -262,6 +277,25 @@ export async function completeSignIn(
       contextId,
       stateAt,
     });
+    // A page of another chat still holds what the site gave before: its next save would put it over this one. The bot's
+    // next open there loads the new session. One that somebody controls right now is left to them.
+    const others = await tx
+      .select({ id: browserContexts.id })
+      .from(browserContexts)
+      .where(
+        and(
+          eq(browserContexts.sessionId, session.sessionId),
+          ne(browserContexts.id, contextId),
+          isNull(browserContexts.closedAt),
+          isNull(browserContexts.controllerUserId),
+        ),
+      );
+    for (const other of others) {
+      const row = await closeContext(tx, other.id, "access_lost");
+      if (!row) continue;
+      await auditClosed(tx, core, row, "access_lost", { signedInAgain: true });
+      stale.push(row.id);
+    }
     const placeholder = r.filledAt ? r.sessionId : null;
     // The page moves to the real session before the placeholder goes: deleting it closes whatever still points at it.
     await tx
@@ -271,7 +305,7 @@ export async function completeSignIn(
     // What they typed is kept before the request ends: its draft goes with it. Never at the cost of the sign-in.
     await withSavepoint(
       tx,
-      (sp) => keepDraft(core, sp, client, r),
+      (sp) => keepDraft(core, sp, client, r, p.endLease !== undefined),
       () => true,
     ).catch((err: unknown) =>
       core.log.warn({ contextId, error: (err as Error | undefined)?.name }, "sign-in was not saved"),
@@ -309,6 +343,12 @@ export async function completeSignIn(
     await client.call("contextClose", { target, contextId }, { timeoutMs: OP_TIMEOUT_MS }).catch(() => {});
   }
   if (!sealed) return "gone";
+  for (const id of stale) {
+    await client
+      .call("contextClose", { target, contextId: id }, { timeoutMs: OP_TIMEOUT_MS })
+      .catch(() => {});
+    await announce(core.bus, tenant.organizationId, id);
+  }
   await holdInSandboxd(core, client, { ...target, contextId, hold: false });
   await announce(core.bus, tenant.organizationId, contextId);
   return "sealed";

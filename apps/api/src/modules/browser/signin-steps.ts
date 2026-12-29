@@ -12,13 +12,14 @@ import { agents, browserSigninRequests, conversations, signinProfiles, type Tx, 
 import { eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
+import { coversSubdomains, inSite, siteOf } from "../../lib/site";
 import { audienceOf } from "../ai-chat";
 import { memberAccountAllowed, memberAccountFacts } from "../bot-capabilities";
 import { announceCardMessage } from "../chat";
 import { SandboxdRefusedError } from "../sandbox";
 import { contextById, type LoadedContext, takeoverActive, validHost } from "./contexts";
 import { openProfile, type ProfileRow } from "./profile-seal";
-import { ownSignInsFor, signInRefused } from "./profiles";
+import { ownSignInsFor } from "./profiles";
 import { sessionExpiredFor } from "./sessions";
 import { signInCard } from "./signin";
 import { syncCard } from "./signin-card";
@@ -36,7 +37,7 @@ import {
   type SignInRequest,
   type SignInTenant,
 } from "./signin-complete";
-import { draftProfile, draftTyped, writeDraft } from "./signin-vault";
+import { draftTyped, refuseDraft, writeDraft } from "./signin-vault";
 import { announce } from "./takeover";
 
 /**
@@ -157,6 +158,12 @@ async function auditStep(
   });
 }
 
+/** The domain a page's form may post to besides its own address: only one the suffix list says is a single site's. */
+const siteOfOrigin = (origin: string): { site?: string } => {
+  const site = siteOf(hostOfOrigin(origin) ?? "");
+  return site && coversSubdomains(site) ? { site } : {};
+};
+
 const claimLive = (r: SignInRequest, nowMs = Date.now()) =>
   r.claimedAt !== null && Date.parse(r.claimedAt) > nowMs - CLAIM_MS;
 
@@ -198,27 +205,49 @@ const lockRequest = async (tx: Tx, id: string) =>
 
 // ---------------------------------------------------------------- after an answer
 
-/** The questions a sign-in ends with whose "yes" only makes it last: answered when the person chose to save it. */
+/**
+ * The questions a sign-in ends with whose "yes" only makes it last: answered when the person chose to save it. The page's
+ * heading must be that question and nothing else, at an address where they just typed. The reader's own check says it is
+ * no permission screen (`confirm`), and this one looks again: an app can call itself "Stay signed in".
+ */
 const REMEMBER =
-  /stay signed in|keep me (signed|logged) in|remember (me|this (device|browser|computer))|trust (this )?(device|browser|computer)|(mantener|dejar) (la )?sesi[oó]n|recordar(me| este)|confiar en este/i;
+  /^[¿"“]?(do you want to |would you like to |quieres )?(stay signed in|keep (me|you) (signed|logged) in|remember (me|this (device|browser|computer))|trust this (device|browser|computer)|(mantener|dejar) (la |tu )?sesi[oó]n( iniciada| abierta)?|recordar este (dispositivo|navegador|equipo)|confiar en este (dispositivo|navegador|equipo))( on this (device|browser|computer))?[?.”"]*(\s|$)/i;
 const IDENTITY =
   /(is|was) (it|this) (really )?you|did you|eres t[uú]|has sido t[uú]|new (sign|log).?in|unusual/i;
+const PERMISSION =
+  /\baccess\b|\ballow\b|permission|authori[sz]|\bgrant\b|wants to|would like to (access|use|see|read)|consent|\bacceso\b|\bacceder\b|permiso|permitir|autoriz/i;
 const YES =
-  /^(yes|s[ií]|ok|continue|trust|stay signed in|remember|keep|mantener|recordar|confiar|continuar)\b/i;
-export function rememberOption(step: Step): Step["options"][number] | null {
+  /^(yes|s[ií]|stay signed in|keep me signed in|trust( this (device|browser|computer))?|remember( me| this (device|browser|computer))?|mantener( la)? sesi[oó]n( iniciada)?|recordar( este (dispositivo|navegador|equipo))?|confiar( en este (dispositivo|navegador|equipo))?)[.!]?$/i;
+export function rememberOption(step: Step, typedHosts: readonly string[]): Step["options"][number] | null {
   if (step.kind !== "choice" || !step.confirm || !step.hint) return null;
+  if (!typedHosts.includes(hostOfOrigin(step.origin) ?? "")) return null;
   if (!REMEMBER.test(step.hint) || IDENTITY.test(step.hint)) return null;
+  if ([step.hint, ...step.options.map((o) => o.label)].some((s) => PERMISSION.test(s))) return null;
   const yes = step.options.filter((o) => YES.test(o.label.trim()));
   return yes.length === 1 ? (yes[0] ?? null) : null;
 }
 
-/** The page asks again for what it was just given. Another question of the same kind (a second password) is not that. */
+/**
+ * The page asks again for what it was just given, or sends the person back to the start. Another question of the same kind
+ * (a second password) is not that.
+ */
 export function rejectedBy(before: Step, after: Step): boolean {
   const family = FAMILY[before.kind];
-  if (!family || FAMILY[after.kind] !== family || before.origin !== after.origin) return false;
+  if (!family || before.origin !== after.origin) return false;
+  if (family !== "name" && after.kind === "identifier") return true;
+  if (family === "code" && after.kind === "credentials") return true;
+  if (FAMILY[after.kind] !== family) return false;
   if (after.error) return true;
   const labels = (s: Step) => s.fields.map((f) => `${f.kind}:${f.label}`).join("\n");
   return labels(before) === labels(after);
+}
+
+/** The sites this sign-in may end on: where the bot was sent, where the page was signed in, and where the person typed. */
+async function mayLandOn(tx: Tx, r: SignInRequest, typedHosts: readonly string[], host: string) {
+  const page = await contextById(tx, r.contextId);
+  return [r.host, page?.askedHost ?? page?.openedHost, page?.sessionSite, ...typedHosts].some(
+    (h) => !!h && inSite(siteOf(h), host),
+  );
 }
 
 interface Settled {
@@ -236,7 +265,7 @@ async function write(
   t: SignInTenant,
   r: SignInRequest,
   input:
-    | { action: "fill"; origin: string; values: Values; remember: boolean }
+    | { action: "fill"; origin: string; site?: string; values: Values; remember: boolean }
     | { action: "choose"; origin: string; optionId: string; label: string },
 ): Promise<Written> {
   const target = targetOf(t, r);
@@ -273,9 +302,14 @@ async function settle(
 ): Promise<Settled> {
   const { core, client } = deps;
   const answered = action !== "check" && written.note === null;
-  let step = written.step ?? unread(hostOfOrigin(before.origin) ?? r.host, before.secure);
+  const host = hostOfOrigin(before.origin) ?? r.host;
+  const typedHosts =
+    answered && !r.typedHosts.includes(host) ? [...r.typedHosts, host].slice(-6) : r.typedHosts;
+  // A look that could not read the page changes nothing.
+  let step = written.step ?? (action === "check" ? before : unread(host, before.secure));
+  let note = written.note;
   for (let i = 0; r.save && i < 2; i += 1) {
-    const yes = rememberOption(step);
+    const yes = rememberOption(step, typedHosts);
     if (!yes) break;
     const next = await write(deps, t, r, {
       action: "choose",
@@ -286,13 +320,16 @@ async function settle(
     if (!next.step) break;
     step = next.step;
   }
-  const host = hostOfOrigin(before.origin) ?? r.host;
-  const typedHosts =
-    answered && !r.typedHosts.includes(host) ? [...r.typedHosts, host].slice(-6) : r.typedHosts;
-  // "Nothing to sign in to" next to an error is a locked account or a dead end, not a way in.
-  // Nor is it one when nobody answered anything here.
-  if (step.kind === "none" && !step.error && r.filledAt) {
-    const landingHost = validHost(hostOfOrigin(step.origin)) ?? r.host;
+  // "Nothing to sign in to" next to an error is a locked account or a dead end, not a way in. Nor is it one when nobody
+  // answered anything here, without https, or right after a name alone (a link sent by e-mail).
+  const inside =
+    step.kind === "none" && !step.error && step.secure && !!r.filledAt && before.kind !== "identifier";
+  const landingHost = validHost(hostOfOrigin(step.origin)) ?? r.host;
+  const expected = inside && (await core.db.withTenant(t, (tx) => mayLandOn(tx, r, typedHosts, landingHost)));
+  // Somewhere nobody asked for: a sign-in page can be given any address to go on to. The page never becomes that site's
+  // by itself; the person looks at it in the live view and hands it back, or not.
+  if (inside && !expected) note = "elsewhere";
+  if (expected) {
     const done = await completeSignIn(deps, t, { ...r, typedHosts }, { landingHost, needsState: false });
     if (done !== "nothing") {
       if (done === "sealed")
@@ -307,10 +344,8 @@ async function settle(
   const out = await core.db.withTenant(t, async (tx) => {
     const now = await lockRequest(tx, r.id);
     if (!now || !live(now)) return null;
-    if (rejected) {
-      const used = await draftProfile(core, tx, now);
-      if (used) await signInRefused(tx, used.id);
-    }
+    // A refused code says nothing about the password before it.
+    if (rejected && FAMILY[before.kind] !== "code") await refuseDraft(core, tx, now);
     const attempts = now.attempts + (rejected ? 1 : 0);
     // A site locks the account after a few tries: from here the person does it on the page itself.
     if (attempts >= BROWSER_SIGNIN_LIMITS.attempts)
@@ -336,15 +371,16 @@ async function settle(
         action,
         kind: before.kind,
         host,
-        outcome: rejected ? "rejected" : (written.note ?? "next"),
+        outcome: rejected ? "rejected" : (note ?? "next"),
       });
     }
     return updated;
   });
-  if (!out) return { status: "gone", step, rejected, note: written.note };
+  if (rejected && !step.error) note ??= "rejected";
+  if (!out) return { status: "gone", step, rejected, note };
   if (step.kind === "approval") watchApproval(deps, t, r.id);
   if (answered) await holdInSandboxd(core, client, { ...targetOf(t, r), contextId: r.contextId, hold: true });
-  return { status: "waiting", step, rejected, note: written.note };
+  return { status: "waiting", step, rejected, note };
 }
 
 // ---------------------------------------------------------------- a saved sign-in
@@ -399,7 +435,10 @@ async function useSaved(
       if (claimed) await assertUsable(tx, r);
       const mine = claimed ? r : await claimIn(tx, r);
       const pending = await ensurePending(tx, core, mine);
-      return { values, request: await writeDraft(core, tx, pending, { profileId: profile.id }) };
+      return {
+        values,
+        request: await writeDraft(core, tx, pending, { profileId: profile.id, stepNo: pending.stepNo }),
+      };
     });
     claimed = false;
     if (!ready) break;
@@ -407,6 +446,7 @@ async function useSaved(
     const written = await write(deps, t, ready.request, {
       action: "fill",
       origin: at.origin,
+      ...siteOfOrigin(at.origin),
       values: ready.values,
       remember: ready.request.save,
     });
@@ -553,7 +593,7 @@ export async function beginSignIn(
     deps,
     t,
     { request, step: shown, claimed: true },
-    async (tx, origin) => (await ownSignInsFor(tx, origin, true))[0] ?? null,
+    async (tx, origin) => (await ownSignInsFor(tx, origin, turn.agentId))[0] ?? null,
     "auto",
     started + AUTO_MS,
   ).catch((err: unknown): Settled => {
@@ -625,8 +665,9 @@ export async function answerStep(
     let mine = r;
     const step = r.step ?? unread(r.host, false);
     if (answer.action === "check") return { request: r, step, input: null, profile: null };
-    if (!step.secure || r.origin !== step.origin || !ANSWERABLE.has(step.kind) || step.kind === "approval")
-      throw moved();
+    if (!step.secure || r.origin !== step.origin || !ANSWERABLE.has(step.kind)) throw moved();
+    // Nothing to type while the phone decides; "Try another way" is still there.
+    if (step.kind === "approval" && answer.action !== "choose") throw moved();
     let input: Parameters<typeof write>[3] | null = null;
     let profile: ProfileRow | null = null;
     if (answer.action === "submit") {
@@ -639,7 +680,7 @@ export async function answerStep(
       mine = save
         ? await draftTyped(core, tx, { ...r, save }, step, values)
         : await writeDraft(core, tx, { ...r, save }, null);
-      input = { action: "fill", origin: step.origin, values, remember: save };
+      input = { action: "fill", origin: step.origin, ...siteOfOrigin(step.origin), values, remember: save };
     } else if (answer.action === "choose") {
       const option = step.options.find((o) => o.id === answer.optionId);
       if (!option) throw moved();
@@ -690,9 +731,15 @@ export async function answerStep(
 
 /**
  * While a card says "approve it on your phone", this instance looks at the page every few seconds and moves on by itself.
- * In memory only: after a restart the card's own "I approved it" does the same.
+ * In memory only: after a restart the open card's next look starts it again (`watchCard`).
  */
 const watching = new WeakMap<Core, Map<string, NodeJS.Timeout>>();
+
+/** The person's card shows a phone approval: somebody must be looking at the page. */
+export async function watchCard(deps: SignInDeps, t: SignInTenant, messageId: string): Promise<void> {
+  const r = await deps.core.db.withTenant(t, (tx) => requestOfCard(tx, messageId, t.userId));
+  if (live(r) && r.filledAt) watchApproval(deps, t, r.id);
+}
 
 function watchApproval(from: SignInDeps, t: SignInTenant, requestId: string): void {
   const deps: SignInDeps = { core: from.core, client: from.watchClient ?? from.client };

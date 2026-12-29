@@ -18,7 +18,7 @@ import {
   hostOfOrigin,
   live,
   liveRequestOf,
-  readStep,
+  readPage,
   releaseSignInHold,
   type SignInDeps,
   type SignInRequest,
@@ -211,7 +211,8 @@ export async function onHandBack(
   const key = baselineKey(p.contextId, p.userId);
   const baseline = baselines.get(key);
   baselines.delete(key);
-  const step = await readStep(client, at).catch(() => null);
+  const page = await readPage(client, at).catch(() => null);
+  const step = page?.step ?? null;
   // ADR-0152: the page still asks for something (they typed their password and it wants a code): the card goes on from
   // there. "Unknown" is a page the reader cannot tell, so the state below decides, as it did before the reader existed.
   const asks = !!step && step.kind !== "none" && step.kind !== "unknown";
@@ -225,7 +226,7 @@ export async function onHandBack(
       const landingHost = validHost(step ? hostOfOrigin(step.origin) : null) ?? request.host;
       const done = await completeSignIn(deps, tenant, request, {
         landingHost,
-        usedHosts: [request.host],
+        usedHosts: [request.host, ...(page?.visited ?? [])],
         needsState: true,
         endLease,
       });

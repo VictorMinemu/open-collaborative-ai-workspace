@@ -640,8 +640,11 @@ export const BrowserSignInView = z.strictObject({
   save: z.boolean(),
   /** An answer is being written into the page now. */
   busy: z.boolean(),
-  /** Why the last answer was not written; platform words are the client's. */
-  note: z.enum(["changed", "insecure_form", "unavailable"]).nullable(),
+  /**
+   * What happened to the last answer when the page does not say it; platform words are the client's. `rejected`: the page
+   * asks the same again without a reason. `elsewhere`: the sign-in ended on a site nobody asked for.
+   */
+  note: z.enum(["changed", "insecure_form", "unavailable", "rejected", "elsewhere"]).nullable(),
   /** The person's own saved sign-ins for this exact address, by name only. */
   saved: z.array(z.strictObject({ id: Id, alias: z.string().max(80) })).max(20),
 });

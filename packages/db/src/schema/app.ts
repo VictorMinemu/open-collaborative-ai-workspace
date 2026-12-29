@@ -6599,8 +6599,8 @@ export const signinProfiles = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     revokedAt: ts("revoked_at"),
     createdAt: createdAt(),
-    /** ADR-0152: the bot's browser may sign in with it by itself in its owner's own turns. */
-    autoUse: boolean("auto_use").notNull().default(false),
+    /** ADR-0152: the bots its owner signed in with it for; each may use it by itself in its owner's own turns. */
+    autoAgentIds: uuid("auto_agent_ids").array().notNull().default(sql`'{}'::uuid[]`),
     lastUsedAt: ts("last_used_at"),
   },
   (t) => [
@@ -6762,6 +6762,8 @@ export const browserContexts = appSchema.table(
      * for a row written by code older than this column; readers fall back to `host`.
      */
     openedHost: text("opened_host"),
+    /** The host the bot last asked for in this page, whatever it was redirected to (ADR-0152). Null: `openedHost`. */
+    askedHost: text("asked_host"),
     secure: boolean("secure").notNull(),
     state: text("state", { enum: ["live", "idle", "paused", "ended"] }).notNull(),
     sessionId: uuid("session_id"),
@@ -6816,6 +6818,7 @@ export const browserContexts = appSchema.table(
       .where(sql`session_id is not null`),
     browserHostCheck("browser_contexts_host_check", t.host),
     browserHostCheck("browser_contexts_opened_host_check", t.openedHost),
+    browserHostCheck("browser_contexts_asked_host_check", t.askedHost),
     check("browser_contexts_state_check", sql`${t.state} in ('live','idle','paused','ended')`),
     check(
       "browser_contexts_paused_for_check",

@@ -19,6 +19,14 @@ export function siteOf(host: string): string {
 export const coversSubdomains = (site: string): boolean =>
   !site.includes(":") && siteOf(site) === site && siteOf(`x.${site}`) === site;
 
+/**
+ * Whether a session kept for `site`, with the identity provider hosts it is linked to, signs the page at `host` in. A
+ * provider's cookies are usually for its whole domain (`accounts.google.com` signs in `mail.google.com` too), so an act
+ * anywhere under it is an act with the person's account.
+ */
+export const sessionCovers = (site: string, linkedHosts: readonly string[], host: string): boolean =>
+  inSite(site, host) || linkedHosts.some((h) => inSite(siteOf(h), host));
+
 /** Whether `host` belongs to the saved `site`: that host, or one under a registrable domain. */
 export function inSite(site: string, host: string): boolean {
   const s = site.toLowerCase();

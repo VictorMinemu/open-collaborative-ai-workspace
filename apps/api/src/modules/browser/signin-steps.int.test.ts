@@ -224,7 +224,7 @@ describe("what was saved", () => {
   const HOST = "app.steps-two.test";
   const origin = `https://${HOST}`;
 
-  it("is used without a card when it is all the page asks, by any of the person's bots, and by nobody else's turn", async () => {
+  it("is used without a card by the bot it was given to, offered by name to the person's other bots, and by nobody else's turn", async () => {
     await flow(HOST, [
       { kind: "identifier", accept: { username: ANA.username } },
       { kind: "password", accept: { password: PASS } },
@@ -235,9 +235,20 @@ describe("what was saved", () => {
     expect(await submit(a.messageId, 2, { password: PASS })).toMatchObject({ status: "signed_in" });
     expect(await profilesOf(origin)).toHaveLength(1);
 
-    // Another of Sam's bots has no session there, and does not need to ask Sam anything.
+    // Another bot of Sam's never signed in there: it asks once, with the saved one a tap away.
+    const once = await ask(HOST, ops);
+    expect(once.answer).toEqual({ posted: true, status: "posted", host: HOST });
+    expect(fake(once.contextId)?.fills ?? 0).toBe(0);
+    const offered = await ok(view(once.messageId));
+    expect(offered.saved).toHaveLength(1);
+    expect(
+      await ok(answer(once.messageId, { action: "saved", stepNo: 1, profileId: offered.saved[0].id })),
+    ).toMatchObject({ status: "signed_in" });
+    expect((await profilesOf(origin))[0]?.auto_agent_ids.sort()).toEqual([l.s.scoutId, ops.id].sort());
+
+    // From then on that bot does not need to ask Sam anything either.
+    await control("/browser/expire");
     const b = await ask(HOST, ops);
-    expect(b.opened).toMatchObject({ signedIn: false });
     expect(b.answer).toEqual({ posted: false, status: "signed_in", host: HOST });
     expect(b.messageId).toBeNull();
     expect((await requestOf(b.contextId)).status).toBe("signed_in");
@@ -277,7 +288,7 @@ describe("what was saved", () => {
     const v = await ok(view(a.messageId));
     expect(v.step).toMatchObject({ kind: "credentials", error: "The password is incorrect." });
     expect(fake(a.contextId)?.fills).toBe(1);
-    expect((await profilesOf(origin))[0]).toMatchObject({ auto_use: false });
+    expect((await profilesOf(origin))[0]).toMatchObject({ auto_agent_ids: [] });
     // Still offered by name: the person may choose it.
     expect(v.saved).toHaveLength(1);
     expect(
@@ -285,7 +296,7 @@ describe("what was saved", () => {
     ).toMatchObject({ status: "signed_in" });
     const after = await profilesOf(origin);
     expect(after).toHaveLength(1);
-    expect(after[0]).toMatchObject({ auto_use: true });
+    expect(after[0]).toMatchObject({ auto_agent_ids: [l.s.scoutId] });
 
     await control("/browser/expire");
     expect((await ask(HOST)).answer).toMatchObject({ posted: false, status: "signed_in" });
@@ -352,6 +363,135 @@ describe("the other questions a sign-in asks", () => {
     await waitFor(() => fake(a.contextId)?.held === false, 9_000);
     expect(await ok(view(a.messageId))).toMatchObject({ status: "signed_in", step: null });
   }, 20_000);
+
+  it("what is no way in: a mailed link, a locked account, a site nobody asked for", async () => {
+    const cases: [string, Json[], string | undefined, Json, string | null][] = [
+      [
+        "app.steps-mail.test",
+        [{ kind: "identifier" }, { kind: "none" }],
+        undefined,
+        { username: ANA.username },
+        null,
+      ],
+      [
+        "app.steps-locked.test",
+        [{ kind: "credentials" }, { kind: "none", says: "Your account is locked" }],
+        undefined,
+        ANA,
+        null,
+      ],
+      ["app.steps-away.test", [{ kind: "credentials" }], "www.nobody-asked.test", ANA, "elsewhere"],
+    ];
+    for (const [host, steps, landing, values, note] of cases) {
+      await flow(host, steps, landing);
+      const a = await ask(host);
+      expect(await submit(a.messageId, 1, values), host).toMatchObject({
+        status: "waiting",
+        step: null,
+        note,
+      });
+      expect(await profilesOf(`https://${host}`)).toEqual([]);
+      expect(
+        await rows("select id from app.browser_sessions where site_key = $1 and not pending", [
+          landing ? "nobody-asked.test" : host.slice(4),
+        ]),
+      ).toEqual([]);
+      // Still theirs alone, and closed to the bot, until they look at it.
+      expect(codeOf(await bot("snapshot", a.ev, l.s.scoutId))).toBe("signin_pending");
+    }
+  });
+
+  it("a sign-in may end where the bot was sent, even when it began at a provider", async () => {
+    const [app, idp] = ["app.steps-sso.test", "login.steps-idp.test"];
+    await flow(app, [{ kind: "identifier" }, { kind: "password", host: idp }], app);
+    const a = await ask(app);
+    const second = await submit(a.messageId, 1, { username: ANA.username });
+    expect(second.step).toMatchObject({ kind: "password", origin: `https://${idp}` });
+    expect(await submit(a.messageId, second.stepNo, { password: PASS })).toMatchObject({
+      status: "signed_in",
+    });
+    expect(
+      await rows("select site_key, linked_hosts from app.browser_sessions where site_key = $1", [
+        "steps-sso.test",
+      ]),
+    ).toEqual([{ site_key: "steps-sso.test", linked_hosts: [idp] }]);
+  });
+
+  it("a refusal without a reason is said by the card, and another way is there while the phone waits", async () => {
+    const HOST = "app.steps-other.test";
+    await flow(HOST, [
+      { kind: "credentials", accept: ANA, silent: true },
+      { kind: "approval", options: ["Try another way"] },
+      { kind: "code", accept: { code: CODE } },
+    ]);
+    const a = await ask(HOST);
+    const wrong = await submit(a.messageId, 1, { ...ANA, password: "nope-nope" });
+    expect(wrong).toMatchObject({ note: "rejected", step: { kind: "credentials", error: null } });
+    const phone = await submit(a.messageId, wrong.stepNo, ANA);
+    expect(phone.step).toMatchObject({ kind: "approval", options: [{ id: "o1", label: "Try another way" }] });
+    const code = await ok(answer(a.messageId, { action: "choose", stepNo: phone.stepNo, optionId: "o1" }));
+    expect(code.step.kind).toBe("code");
+    expect(await submit(a.messageId, code.stepNo, { code: CODE })).toMatchObject({ status: "signed_in" });
+    expect(await profilesOf(`https://${HOST}`)).toHaveLength(1);
+  });
+
+  it("a password the site refused is not saved when the person finishes by hand; a wrong code spares the good one", async () => {
+    const HOST = "app.steps-hand.test";
+    await flow(HOST, [
+      { kind: "credentials", accept: ANA },
+      { kind: "code", accept: { code: CODE } },
+    ]);
+    const byHand = async (contextId: string) => {
+      const socket = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+      try {
+        socket.send({ type: "take" });
+        await waitFor(() => fake(contextId)?.takeover === true);
+        await control("/browser/signed-in", { contextId, cookieValue: `by-hand-${randomUUID()}` });
+        socket.send({ type: "release" });
+        await waitFor(() => fake(contextId)?.held === false);
+      } finally {
+        socket.close();
+      }
+    };
+    const a = await ask(HOST);
+    await submit(a.messageId, 1, { ...ANA, password: "refused-by-the-site" });
+    await byHand(a.contextId);
+    expect((await requestOf(a.contextId)).status).toBe("signed_in");
+    expect(await profilesOf(`https://${HOST}`)).toEqual([]);
+
+    await control("/browser/expire");
+    const b = await ask(HOST);
+    const code = await submit(b.messageId, 1, ANA);
+    await submit(b.messageId, code.stepNo, { code: "000000" });
+    await byHand(b.contextId);
+    // The site had taken this one before it asked for the code.
+    expect((await profilesOf(`https://${HOST}`))[0]).toMatchObject({ auto_agent_ids: [l.s.scoutId] });
+    await control("/browser/expire");
+    const c = await ask(HOST);
+    const v = await ok(view(c.messageId));
+    expect(v.step.kind).toBe("code");
+    await submit(c.messageId, v.stepNo, { code: "000000" });
+    expect((await profilesOf(`https://${HOST}`))[0]).toMatchObject({ auto_agent_ids: [l.s.scoutId] });
+  });
+
+  it("signing in again ends the pages that still hold what the site gave before", async () => {
+    const HOST = "app.steps-stale.test";
+    await flow(HOST, [{ kind: "credentials", accept: ANA }]);
+    const a = await ask(HOST);
+    await submit(a.messageId, 1, ANA);
+    const [old] = await rows(
+      `insert into app.browser_contexts (id, organization_id, agent_id, conversation_id, requested_for_user_id, event_id, host, secure, state, session_id)
+       select gen_random_uuid(), organization_id, agent_id, $2, requested_for_user_id, event_id, host, secure, 'live', session_id
+         from app.browser_contexts where id = $1 returning id`,
+      [a.contextId, l.ops],
+    );
+    await control("/browser/expire");
+    expect((await ask(HOST)).answer).toMatchObject({ status: "signed_in" });
+    const [row] = await rows("select end_reason, closed_at from app.browser_contexts where id = $1", [
+      old?.id,
+    ]);
+    expect(row).toMatchObject({ end_reason: "access_lost", closed_at: expect.anything() });
+  });
 
   it("a question about who the person is, is never answered for them", async () => {
     const HOST = "app.steps-four.test";

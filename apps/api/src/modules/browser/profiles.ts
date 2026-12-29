@@ -20,7 +20,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, arrayContains, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, notFound } from "../../lib/errors";
 import { confirmPrivateAction } from "../identity";
@@ -119,6 +119,9 @@ async function insertProfile(core: Core, tx: Tx, input: CreateSignInProfile, req
   return { id, revision: p.revision };
 }
 
+/** At most this many bots of one person sign in by themselves with one sign-in; the oldest asks again. */
+const AUTO_AGENTS_MAX = 50;
+
 /** `mail…@acme.com`: enough for its owner to tell two accounts apart, without the name in a plain column. */
 function masked(username: string) {
   const at = username.lastIndexOf("@");
@@ -140,6 +143,8 @@ export async function saveTypedSignIn(
   tx: Tx,
   client: SandboxdClient | null,
   typed: { origin: string; username: string; password: string },
+  /** The bot they signed in for; null: they finished by hand, so the site may have taken another password. */
+  agentId: string | null,
 ): Promise<string | null> {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
@@ -171,6 +176,7 @@ export async function saveTypedSignIn(
     const current = await openProfile(core, tx, p).catch(() => null);
     if (current?.username !== typed.username) continue;
     if (current.password !== typed.password) {
+      if (!agentId) return p.id;
       await revokeDerivedSessions(core, tx, p.id, client);
       await replaceProfileSeal(core, tx, p, { ...current, password: typed.password });
       const [updated] = await tx
@@ -180,20 +186,20 @@ export async function saveTypedSignIn(
         .returning();
       if (updated) await changed(core, tx, updated, [], "replace");
     }
-    await signInWorked(tx, p.id, true);
+    await signInWorked(tx, p.id, agentId);
     return p.id;
   }
   const { id } = await insertProfile(core, tx, input.data);
-  await signInWorked(tx, id, true);
+  await signInWorked(tx, id, agentId);
   return id;
 }
 
 /**
- * ADR-0152: a saved sign-in just worked. Its owner's agents may use it by themselves from now on if they said it may be
- * kept (`auto`). One that was saved for the organization's full term starts a new one, so what is in use does not run
+ * ADR-0152: a saved sign-in just worked. The bot its owner used it for may use it by itself from now on (`agentId`, null
+ * when they did not say it may be kept). Another bot asks them first, once: it may be run by somebody else. One that was saved for the organization's full term starts a new one, so what is in use does not run
  * out; a shorter term its owner chose stays as it is.
  */
-export async function signInWorked(tx: Tx, id: string, auto: boolean) {
+export async function signInWorked(tx: Tx, id: string, agentId: string | null) {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
   const mine = and(eq(profiles.id, id), eq(profiles.userId, userId), eq(profiles.kind, "personal"));
@@ -207,7 +213,9 @@ export async function signInWorked(tx: Tx, id: string, auto: boolean) {
     .update(profiles)
     .set({
       lastUsedAt: iso(new Date(now)),
-      ...(auto ? { autoUse: true } : {}),
+      ...(agentId && !p.autoAgentIds.includes(agentId)
+        ? { autoAgentIds: [...p.autoAgentIds, agentId].slice(-AUTO_AGENTS_MAX) }
+        : {}),
       ...(renews ? { issuedAt: iso(new Date(now)), expiresAt: fullTerm(now, days) } : {}),
     })
     .where(mine);
@@ -215,14 +223,14 @@ export async function signInWorked(tx: Tx, id: string, auto: boolean) {
 
 /** ADR-0152: the site refused a saved sign-in: the platform never tries it again by itself (a site locks accounts). */
 export async function signInRefused(tx: Tx, id: string) {
-  await tx.update(profiles).set({ autoUse: false }).where(eq(profiles.id, id));
+  await tx.update(profiles).set({ autoAgentIds: [] }).where(eq(profiles.id, id));
 }
 
 /**
- * ADR-0152: the person's own live sign-ins for one exact address, the last one that worked first. `autoOnly`: those the
- * platform may use by itself. Never a sign-in someone shared with them, and never another address of the same site.
+ * ADR-0152: the person's own live sign-ins for one exact address, the last one that worked first. `autoFor`: those the
+ * platform may use by itself for that bot. Never a sign-in someone shared with them, and never another address of the same site.
  */
-export async function ownSignInsFor(tx: Tx, origin: string, autoOnly = false): Promise<ProfileRow[]> {
+export async function ownSignInsFor(tx: Tx, origin: string, autoFor?: string): Promise<ProfileRow[]> {
   const { userId } = tenantOf(tx);
   if (!userId) throw notFound();
   const now = await nowMs(tx);
@@ -236,7 +244,7 @@ export async function ownSignInsFor(tx: Tx, origin: string, autoOnly = false): P
         eq(profiles.kind, "personal"),
         eq(profiles.origin, origin),
         isNull(profiles.revokedAt),
-        ...(autoOnly ? [eq(profiles.autoUse, true)] : []),
+        ...(autoFor ? [arrayContains(profiles.autoAgentIds, [autoFor])] : []),
       ),
     )
     .orderBy(sql`${profiles.lastUsedAt} desc nulls last`, desc(profiles.createdAt))

@@ -48,6 +48,7 @@ import {
   stickyMemberData,
 } from "../bot-capabilities";
 import {
+  askedFor,
   auditClosed,
   type BrowserContextRecord,
   beginSignIn,
@@ -1167,21 +1168,24 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           try {
             return await navigate();
           } catch (err) {
-            // sandboxd lost the context (its browser restarted): open it again with the member's sealed session, then
-            // navigate. Reopened signed out, the next seal would have replaced the good state with an empty one
-            // (ADR-0152). One that cannot be loaded any more reopens site-locked, signed out.
+            // sandboxd lost the context (its browser restarted): open it again with this very page's sealed session,
+            // then navigate. Reopened signed out, the next seal would have replaced the good state with an empty one
+            // (ADR-0152). One that cannot be loaded any more ends the page: the next open starts a clean one.
             if (!isNoContext(err)) throw err;
-            const again = d.context.sessionId
+            const { sessionId } = d.context;
+            const again = sessionId
               ? await core.db.withTenant(b.tenant, async (tx) =>
                   (await memberSessionAllowed(tx, d.turn))
                     ? loadSessionFor(tx, core, {
                         userId: d.turn.userId,
                         agentId: d.turn.agentId,
                         host: to.host,
+                        sessionId,
                       })
                     : null,
                 )
               : null;
+            if (sessionId && (!again || again === "expired")) throw err;
             await openInSandboxd(
               client,
               target,
@@ -1216,6 +1220,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         finish: async (tx, nav) => {
           const host = validHost(nav.host) ?? to.host;
           await updateHost(tx, d.context.id, host, nav.secure);
+          if (!d.created) await askedFor(tx, d.context.id, to.host);
           if (d.decision.claim.approvalId) await releaseHold(tx, d.context.id);
           return {
             response: {

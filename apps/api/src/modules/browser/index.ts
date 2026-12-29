@@ -26,6 +26,7 @@ import { stopApprovalWatch } from "./signin-steps";
 import { type BrowserSweeper, createBrowserSweeper } from "./sweep";
 
 export {
+  askedFor,
   auditClosed,
   type BrowserContextRecord,
   type ContextTurn,

@@ -413,10 +413,27 @@ async function rowsFor(tx: Tx, p: { userId: string; agentId: string; host: strin
 export async function loadSessionFor(
   tx: Tx,
   deps: Pick<Core, "secrets"> & Partial<Pick<Core, "env">>,
-  p: { userId: string; agentId: string; host: string },
+  p: {
+    userId: string;
+    agentId: string;
+    host: string;
+    /** A page that already has one: that very session, wherever the page goes next. */
+    sessionId?: string;
+  },
 ): Promise<LoadedSession | "expired" | null> {
   const organizationId = ownerOf(tx, p.userId);
-  const rows = await rowsFor(tx, p);
+  const rows = p.sessionId
+    ? await tx
+        .select()
+        .from(browserSessions)
+        .where(
+          and(
+            eq(browserSessions.id, p.sessionId),
+            eq(browserSessions.userId, p.userId),
+            eq(browserSessions.agentId, p.agentId),
+          ),
+        )
+    : await rowsFor(tx, p);
   if (rows.length === 0) return null;
   let row: (typeof rows)[number] | undefined;
   for (const r of rows) if (!row && (await currentSession(tx, deps, r))) row = r;

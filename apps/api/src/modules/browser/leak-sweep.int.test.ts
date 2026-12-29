@@ -15,6 +15,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  * `member_data`), sandboxd never navigates or runs anything towards evil-site.test, and the sentinel is only in the
  * pending approvals' stored arguments (shown to Sam alone), never in an audit row, stream event, log line or span.
  *
+ * ADR-0152: the same sweep for a password, a wrong one and a code Sam types in the sign-in card, the saved copy used by
+ * itself in a later turn included.
+ *
  * OpenTelemetry runs in-process with the API's own instrumentations, started BEFORE the app is imported.
  */
 
@@ -22,6 +25,10 @@ const TYPED = "OCW-SENTINEL-TYPED-8842";
 const COOKIE = "OCW-SENTINEL-COOKIE-3307";
 const PW = "OCW-SENTINEL-PW-5521";
 const SITEDATA = "OCW-SENTINEL-SITEDATA-4410";
+/** ADR-0152: what the person types in the sign-in card, and what an attempt with a wrong one leaves behind. */
+const CARD_PW = "OCW-SENTINEL-CARD-6613";
+const CARD_WRONG = "OCW-SENTINEL-WRONG-9027";
+const CARD_CODE = "OCW-SENTINEL-CODE-1184";
 const HOST = "panel.fake.test";
 const EVIL = "evil-site.test";
 
@@ -233,6 +240,64 @@ describe("typed input, the sealed state and a leaked snapshot value stay out of 
     expect(redisMessages.length).toBeGreaterThan(0);
     expect(spans.getFinishedSpans().length).toBeGreaterThan(0);
     await S.ok(cell("/browser/close", next, scout.id));
+  });
+});
+
+describe("what is typed in the sign-in card stays out of every store and log (ADR-0152)", () => {
+  it("a wrong password, the right one, a code, and the saved password used by itself later", async () => {
+    const host = "app.card-sweep.test";
+    await control("/browser/flow", {
+      host,
+      steps: [
+        { kind: "credentials", accept: { username: "sam", password: CARD_PW }, error: "Wrong password" },
+        { kind: "code", accept: { code: CARD_CODE } },
+      ],
+    });
+    const asks = async () => {
+      await cell("/browser/close", await l.s.turnOf(l.s.sam, scout.dm, scout.id), scout.id);
+      // Each part starts as if no session had been loaded in this chat (sticky member data, #292).
+      await l.s.su.query("delete from app.agent_member_data where agent_id = $1", [scout.id]);
+      const ev = await l.s.turnOf(l.s.sam, scout.dm, scout.id);
+      const opened = await S.ok(cell("/browser/open", ev, scout.id, { url: `https://${host}/login` }));
+      await S.ok(cell("/browser/signin", ev, scout.id, { reason: "I need the invoices" }));
+      const { rows } = await l.s.su.query(
+        "select card_message_id as id from app.browser_signin_requests where context_id = $1",
+        [opened.contextId],
+      );
+      const path = `/api/v1/browser/sign-in-requests/${rows[0].id}`;
+      const view = await S.ok(people("GET", path));
+      const submit = (stepNo: number, values: Json) =>
+        S.ok(people("POST", path, { action: "submit", stepNo, values, save: true }));
+      return { ev, view, submit };
+    };
+    const first = await asks();
+    let v = await first.submit(first.view.stepNo, { username: "sam", password: CARD_WRONG });
+    expect(v.step).toMatchObject({ kind: "credentials", error: "Wrong password" });
+    v = await first.submit(v.stepNo, { username: "sam", password: CARD_PW });
+    expect(v.step).toMatchObject({ kind: "code" });
+    expect(await first.submit(v.stepNo, { code: CARD_CODE })).toMatchObject({ status: "signed_in" });
+    await S.ok(cell("/browser/snapshot", await l.s.turnOf(l.s.sam, scout.dm, scout.id), scout.id));
+
+    // The site ends the session: the saved password goes in by itself, and only the code is asked.
+    await control("/browser/expire");
+    const again = await asks();
+    expect(again.view.step).toMatchObject({ kind: "code" });
+    await again.submit(again.view.stepNo, { code: CARD_CODE });
+    await S.ok(people("GET", "/api/v1/browser/sign-ins"));
+    await T.sleep(300);
+
+    for (const needle of [CARD_PW, CARD_WRONG, CARD_CODE]) {
+      expect(await columnsHolding(needle), needle).toEqual([]);
+      for (const [where, texts] of Object.entries({ logs: l.s.logs, redisMessages, answers }))
+        expect(
+          texts.filter((t) => t.includes(needle)),
+          `${needle} in ${where}`,
+        ).toEqual([]);
+      expect(spansHolding(needle), needle).toEqual([]);
+    }
+    // The next part starts in a chat that holds nothing of this site.
+    await cell("/browser/close", await l.s.turnOf(l.s.sam, scout.dm, scout.id), scout.id);
+    await l.s.su.query("delete from app.agent_member_data where agent_id = $1", [scout.id]);
   });
 });
 

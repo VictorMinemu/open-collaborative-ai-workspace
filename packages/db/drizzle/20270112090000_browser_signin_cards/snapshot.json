@@ -16392,6 +16392,19 @@
       "table": "browser_contexts"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "asked_host",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_contexts"
+    },
+    {
       "type": "boolean",
       "typeSchema": null,
       "notNull": true,
@@ -49035,14 +49048,14 @@
       "table": "signin_profiles"
     },
     {
-      "type": "boolean",
+      "type": "uuid",
       "typeSchema": null,
       "notNull": true,
-      "dimensions": 0,
-      "default": "false",
+      "dimensions": 1,
+      "default": "'{}'",
       "generated": null,
       "identity": null,
-      "name": "auto_use",
+      "name": "auto_agent_ids",
       "entityType": "columns",
       "schema": "app",
       "table": "signin_profiles"
@@ -116878,6 +116891,13 @@
     {
       "value": "\"opened_host\" = lower(\"opened_host\") and char_length(\"opened_host\") between 1 and 260\n      and position('/' in \"opened_host\") = 0 and position('@' in \"opened_host\") = 0",
       "name": "browser_contexts_opened_host_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_contexts"
+    },
+    {
+      "value": "\"asked_host\" = lower(\"asked_host\") and char_length(\"asked_host\") between 1 and 260\n      and position('/' in \"asked_host\") = 0 and position('@' in \"asked_host\") = 0",
+      "name": "browser_contexts_asked_host_check",
       "entityType": "checks",
       "schema": "app",
       "table": "browser_contexts"

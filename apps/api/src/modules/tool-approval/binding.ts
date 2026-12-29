@@ -26,7 +26,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { sha256Hex } from "../../lib/crypto";
 import { badRequest, HttpError } from "../../lib/errors";
-import { inSite } from "../../lib/site";
+import { sessionCovers } from "../../lib/site";
 import { watchedForTurn } from "../../lib/watched-target";
 import { type ApprovalRow, activeApprovalTask, approvalParent, approvalSourceTurn } from "../approval";
 import { accountAudience, apiToolFingerprint } from "../connectors";
@@ -185,7 +185,7 @@ async function sourceState(tx: Tx, a: Action, source: Turn, frozen?: FrozenRevie
           ),
         )
         .for("share");
-      if (!session || !(inSite(site, page.host) || session.linkedHosts.includes(page.host))) throw invalid();
+      if (!session || !sessionCovers(site, session.linkedHosts, page.host)) throw invalid();
       browserState = hash([
         session.id,
         session.profileId,
