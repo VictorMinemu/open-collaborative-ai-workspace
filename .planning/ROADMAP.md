@@ -3735,6 +3735,17 @@ Plans:
 - [ ] 34-20-PLAN.md — Browser spec, its support helpers and the personal-route isolation matrix (wave 5)
 - [ ] 34-21-PLAN.md — Local proof, flood check, cached verify, STATUS entry (wave 6)
 
+### Phase 35: Onboarding stage and guided tour
+
+**Goal:** The agent's first interview runs in a dedicated, full-screen onboarding stage (fog in our colors, one step at a time, connect, WhatsApp and profile steps inline, responsive and mobile first) backed by the same agent chat and skill, the person lands in the normal chat only when the profile is saved or they skip, and then a guided tour walks them through every main area they can use, re-runnable from the user menu.
+**Requirements**: TBD
+**Depends on:** Phase 33 (interview, hero, fog), Phase 34 (WhatsApp step)
+**Plans:** 0 plans
+
+Plans:
+
+- [ ] TBD (run /gsd-plan-phase 35 to break down)
+
 ---
 *Roadmap created: 2026-09-10*
 *Restructured: 2026-10-02 (Phase 1 → MVP 0 Multiplayer AI Chat Slice); 2026-10-04 (Phase 1 → MVP 0 Collaborative Workspace Demo Slice, requirements re-mapped after the code audit)*
