@@ -95,3 +95,10 @@ test("the operator guide documents personal WhatsApp and its running cap", () =>
   assert.ok(section.includes(`adr/${found[0]}`));
   assert.match(section, /never collects or keeps phone numbers/u);
 });
+
+test("the status page records Phase 34 once, linked to its ADR", () => {
+  const status = readFileSync("docs/STATUS.md", "utf8");
+  const entries = status.split("\n- **").filter((bullet) => bullet.startsWith("34 Personal WhatsApp for Alter"));
+  assert.equal(entries.length, 1, "exactly one STATUS bullet for Phase 34");
+  assert.ok(entries[0].startsWith(`34 Personal WhatsApp for Alter** ([ADR-${found[0].slice(0, 4)}](adr/${found[0]}))`));
+});
