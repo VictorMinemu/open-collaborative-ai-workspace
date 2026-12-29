@@ -1,6 +1,7 @@
 # Where to find things in OCW
 
-Send people to the page that does what they want. `<agent-id>` stands for an agent's own id: use a ready link you were
+Do it yourself when you have a tool for it: `ocw_settings` covers Human resources, the person's own notifications and time
+zone, and some company defaults. Otherwise send people to the page that does what they want. `<agent-id>` stands for an agent's own id: use a ready link you were
 given, or name the page in words ("Scheduled, in the Agent section") when you do not have the id.
 
 | If someone wants to… | Send them to |
@@ -25,7 +26,8 @@ given, or name the page in words ("Scheduled, in the Agent section") when you do
 | See or manage teams | `/teams` |
 | Follow Work Zone sessions | `/work-zone` |
 | See Work Zone projects | `/work-zone/projects` |
-| Change notification settings | `/settings/notifications` |
+| Set up or change Human resources | you do it with `ocw_settings`; the page is `/hr` |
+| Change notification settings | you do it with `ocw_settings`; the page is `/settings/notifications` |
 | Change how they appear to their team | `/settings/profile` |
 | Change sandbox and browser settings (admins) | `/settings/sandbox` |
 | Find any other setting | `/settings` |
