@@ -1446,7 +1446,11 @@ const BROWSER_DONE: Record<NonNullable<AgentCardApprovalLink["browser"]>["action
   press: "pressed",
   scroll: "done",
   open: "opened",
+  publish: "published",
 };
+
+/** ADR-0167: a publication's own fields (`browserActionView`): the exact text in as many parts as it needs. */
+const PUBLISHED_FIELD = /^(?:Text(?: \d+ of \d+)?|Files|For)$/;
 
 function ToolCallCard({
   privateChat,
@@ -1493,17 +1497,19 @@ function ToolCallCard({
   // 07.8 (UI-SPEC Surface 6, R8): a browser action's card is Action, Element, Page and Session, then what it types.
   const browser = link.browser ?? null;
   const browserVerb = browser ? BROWSER_DONE[browser.action] : null;
+  const publishes = browser?.action === "publish";
+  const isValue = (label: string) => (publishes ? PUBLISHED_FIELD.test(label) : label === "Value");
   const actionCount =
     display === "summary" ? card.fields.length : Math.min(link.actionFields ?? 2, card.fields.length);
   const actionFields = browser
     ? display === "summary"
       ? card.fields
-      : card.fields.filter((f) => f.label !== "Value")
+      : card.fields.filter((f) => !isValue(f.label))
     : card.fields.slice(0, actionCount);
   const valueFields = browser
     ? display === "summary"
       ? []
-      : card.fields.filter((f) => f.label === "Value")
+      : card.fields.filter((f) => isValue(f.label))
     : card.fields.slice(actionCount);
   const expires = link.expiresAt ? (
     <time dateTime={link.expiresAt} title={fullFmt.format(new Date(link.expiresAt))}>
@@ -1555,7 +1561,11 @@ function ToolCallCard({
       case "applied":
         return (
           <CardLine testId="agent-card-state-line" icon={CircleCheck}>
-            {link.usedAt ? `Ran once at ${clockOf(link.usedAt)}.` : "Ran once."}
+            {publishes
+              ? `Approved${link.usedAt ? ` at ${clockOf(link.usedAt)}` : ""}. ${bot} could publish only this, for 10 minutes.`
+              : link.usedAt
+                ? `Ran once at ${clockOf(link.usedAt)}.`
+                : "Ran once."}
           </CardLine>
         );
       case "expired":
@@ -1613,15 +1623,19 @@ function ToolCallCard({
             {valueFields.length > 0 ? (
               <div className="grid gap-2 border-t pt-3">
                 <SectionLabel>
-                  {privateChat
-                    ? browser
-                      ? "Text to enter"
-                      : "What will be sent"
-                    : browser
-                      ? `What ${bot} will type`
-                      : `What ${bot} will send`}
+                  {publishes
+                    ? privateChat
+                      ? "What will be published"
+                      : `What ${bot} will publish`
+                    : privateChat
+                      ? browser
+                        ? "Text to enter"
+                        : "What will be sent"
+                      : browser
+                        ? `What ${bot} will type`
+                        : `What ${bot} will send`}
                 </SectionLabel>
-                <ToolFieldList fields={valueFields} section="value" />
+                <ToolFieldList fields={valueFields} section="value" clamp={!publishes} />
               </div>
             ) : null}
           </>

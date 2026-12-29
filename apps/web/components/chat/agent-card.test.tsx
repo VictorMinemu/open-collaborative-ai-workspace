@@ -1132,7 +1132,47 @@ function browserCard(over: Partial<AgentCard> = {}, link: Partial<AgentCardAppro
 const renderBrowser = (card: AgentCard, me = ME) =>
   render(card, `${card.title}. Waiting.`, { me, authorName: "Scout" });
 
+/** ADR-0167: a publication on a network that forbids automating its website, with its whole text in two parts. */
+const publicationCard = (link: Partial<AgentCardApprovalLink> = {}, over: Partial<AgentCard> = {}) =>
+  browserCard(
+    {
+      title: "Publish on www.linkedin.com",
+      fields: [
+        { label: "Action", value: "Publish" },
+        { label: "Page", value: "www.linkedin.com" },
+        { label: "Session", value: "Signed in as you" },
+        { label: "Text 1 of 2", value: Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join("\n") },
+        { label: "Text 2 of 2", value: "The end" },
+        { label: "Files", value: "shop.jpg" },
+        { label: "For", value: "a new post" },
+      ],
+      ...over,
+    },
+    {
+      browser: { action: "publish", host: "www.linkedin.com", secure: true, signedIn: true },
+      warnings: ["LinkedIn does not allow automated use of its website and may restrict the account."],
+      ...link,
+    },
+  );
+
 describe("AgentCardView: a signed-in browser action (07.8-20, UI-SPEC Surface 6, R8)", () => {
+  it("a publication shows the site, all of its text, the files, where it goes and the site's own rule", () => {
+    const html = renderBrowser(publicationCard());
+    expect(html).toMatch(/role="heading" aria-level="4"[^>]*>What (?:Scout )?will (?:be )?publish(?:ed)?</);
+    expect(html).toContain("Line 12");
+    expect(html).toContain("The end");
+    expect(html).not.toContain("Show more");
+    expect(html).toContain("shop.jpg");
+    expect(html).toContain("a new post");
+    expect(html).toContain("LinkedIn does not allow automated use");
+    // The text is never among the facts about the page.
+    expect(html).not.toContain('data-testid="agent-card-action-field-text-1-of-2"');
+    // Its receipt never says that it was posted: only the page can.
+    const done = renderBrowser(publicationCard({ status: "applied", usedAt: new Date().toISOString() }));
+    expect(done).toContain("could publish only this, for 10 minutes.");
+    expect(done).not.toContain("Ran once");
+  });
+
   it("exact view: Action, Element, Page as the host chip, Session, What Scout will type, the explanation and the timer", () => {
     const html = renderBrowser(browserCard());
     expect(html).toContain(">Type into “Email” on shop.fake.test<");

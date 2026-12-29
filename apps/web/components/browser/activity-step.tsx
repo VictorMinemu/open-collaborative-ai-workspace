@@ -215,6 +215,10 @@ export function stepWords(step: ActivityStep, viewer: StepViewer): StepWords {
       return onHost("Pressed");
     case "scrolled":
       return onHost("Scrolled");
+    case "prepared_post":
+      return hostOnly("Prepared a post on");
+    case "attached":
+      return hostOnly("Added files on");
     case "asked_signin": {
       const who = person(viewer);
       return hostOnly(who ? `Asked ${who} to sign in to` : "Asked for a sign-in to");
@@ -262,6 +266,8 @@ const ICONS: Partial<Record<ActivityStep["verb"], LucideIcon>> = {
   chose: MousePointerClick,
   pressed: MousePointerClick,
   scrolled: MousePointerClick,
+  prepared_post: NotebookPen,
+  attached: Paperclip,
   waited: Hourglass,
   asked_signin: LogIn,
   closed: Globe,
