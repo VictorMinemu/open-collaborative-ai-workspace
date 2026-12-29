@@ -7,18 +7,25 @@ import {
   EMPTY_APPEARANCE,
   type MyAppearance,
 } from "@ocw/contracts";
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "./api";
 import {
+  adoptTheme,
   cachedAppearance,
   keepAppearance,
   lookOf,
   paint,
   paintCachedAppearance,
   paintedOf,
+  saveAppearance,
   themeToAdopt,
 } from "./appearance";
 import { APPEARANCE_BOOT, APPEARANCE_CACHE } from "./appearance-boot";
 import { currentClock } from "./clock";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 /** The parts of <html> and of the browser a look touches (the suite has no DOM; the e2e uses a real one). */
 const attrs = new Map<string, string>();
@@ -39,6 +46,7 @@ vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
 vi.stubGlobal("localStorage", {
   getItem: (k: string) => kept.get(k) ?? null,
   setItem: (k: string, v: string) => kept.set(k, v),
+  removeItem: (k: string) => kept.delete(k),
 });
 const page = () => ({ attrs: Object.fromEntries(attrs), vars: Object.fromEntries(vars) });
 const own = (
@@ -131,6 +139,36 @@ describe("how the app looks on the page (ADR-0163)", () => {
     expect(themeToAdopt(own({ theme: "light" }))).toBeNull();
     keepAppearance(paintedOf(DEFAULT_APPEARANCE));
     expect(themeToAdopt(own())).toBeNull();
+  });
+
+  describe("taking it over", () => {
+    const save = (adopting: boolean, theme: "dark" | null) => {
+      const observer = new MutationObserver(new QueryClient(), saveAppearance(new QueryClient(), adopting));
+      return observer.mutate({ theme }).catch(() => undefined);
+    };
+    beforeEach(() => {
+      localStorage.setItem("theme", "dark");
+      adoptTheme("dark");
+      keepAppearance(paintedOf({ ...DEFAULT_APPEARANCE, theme: "dark" }));
+      vi.mocked(toast.error).mockClear();
+    });
+
+    it("is kept until the server has it: a refused or cut save loses nothing and says nothing", async () => {
+      expect(themeToAdopt(own())).toBe("dark");
+      const put = vi.spyOn(api, "put").mockRejectedValue(new Error("restarting"));
+      await save(true, "dark");
+      expect(themeToAdopt(own())).toBe("dark");
+      expect(toast.error).not.toHaveBeenCalled();
+      put.mockResolvedValue({});
+      await save(true, "dark");
+      expect(themeToAdopt(own())).toBeNull();
+    });
+
+    it("ends when the person chooses, even to follow the company", async () => {
+      vi.spyOn(api, "put").mockResolvedValue({});
+      await save(false, null);
+      expect(themeToAdopt(own())).toBeNull();
+    });
   });
 });
 

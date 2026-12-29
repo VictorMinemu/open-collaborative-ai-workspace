@@ -11,7 +11,13 @@ import {
   type ResolvedAppearance,
   resolveAppearance,
 } from "@ocw/contracts";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  mutationOptions,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "./api";
 import { APPEARANCE_CACHE } from "./appearance-boot";
@@ -132,17 +138,32 @@ export function paintCachedAppearance(): void {
   paintTheme(theme);
 }
 
+/** The theme being taken over, until the server has it. Apart from the paint cache, which exists from the first paint. */
+const ADOPTING = "ocw.appearance.adopt";
+
 /**
  * The theme this browser chose before looks were kept on the server: taken over once as the person's own, so nobody's
- * page changes colour after the update. Only while nothing was painted here from the server yet.
+ * page changes colour after the update. Only while nothing was painted here from the server yet, or while the save that
+ * takes it over has not succeeded (`adoptTheme`).
  */
 export function themeToAdopt(appearance: MyAppearance): ResolvedAppearance["theme"] | null {
-  if (appearance.person.theme !== null || cachedAppearance()) return null;
+  if (appearance.person.theme !== null) return null;
   try {
-    const kept = localStorage.getItem(THEME_KEY);
+    const kept =
+      localStorage.getItem(ADOPTING) ?? (cachedAppearance() ? null : localStorage.getItem(THEME_KEY));
     return kept && themes.includes(kept) ? (kept as ResolvedAppearance["theme"]) : null;
   } catch {
     return null;
+  }
+}
+
+/** Remembers the theme being taken over, or (null) that it is done. */
+export function adoptTheme(theme: ResolvedAppearance["theme"] | null): void {
+  try {
+    if (theme) localStorage.setItem(ADOPTING, theme);
+    else localStorage.removeItem(ADOPTING);
+  } catch {
+    // No storage: there was no theme to take over either.
   }
 }
 
@@ -154,14 +175,16 @@ const SAVE = ["appearance", "save"] as const;
 /**
  * Changes the caller's own look: on the page at once, on the server after. Saves run one after another and only the last
  * answer is written back, so quick changes never flicker through older ones. A refused save goes back to the server's.
+ * `adopting` is the save nobody asked for (`themeToAdopt`): it fails in silence and the next load tries again.
  */
-export function useSetAppearance() {
-  const qc = useQueryClient();
-  return useMutation({
+export function saveAppearance(qc: QueryClient, adopting = false) {
+  return mutationOptions({
     mutationKey: SAVE,
     scope: { id: "appearance" },
     mutationFn: (body: AppearanceUpdate) => api.put("/api/v1/me/appearance", { body, schema: MeResponse }),
     onMutate: async (change) => {
+      // What the person chooses now wins over what this browser remembered.
+      if (!adopting && change.theme !== undefined) adoptTheme(null);
       await qc.cancelQueries({ queryKey: queryKeys.me });
       qc.setQueryData<MeResponse>(queryKeys.me, (me) =>
         me?.appearance
@@ -173,14 +196,17 @@ export function useSetAppearance() {
       );
     },
     onSuccess: (me) => {
+      if (adopting) adoptTheme(null);
       if (qc.isMutating({ mutationKey: SAVE }) === 1) qc.setQueryData(queryKeys.me, me);
     },
     onError: (err) => {
-      toast.error(errorMessage(err));
+      if (!adopting) toast.error(errorMessage(err));
       void qc.invalidateQueries({ queryKey: queryKeys.me });
     },
   });
 }
+
+export const useSetAppearance = (adopting = false) => useMutation(saveAppearance(useQueryClient(), adopting));
 
 const COMPANY = ["organization", "appearance"] as const;
 const COMPANY_PATH = "/api/v1/organization/appearance";

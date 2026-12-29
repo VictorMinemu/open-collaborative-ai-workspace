@@ -125,10 +125,10 @@
 :root[data-text-size="extra_large"] {
   --ocw-text-scale: 1.25;
 }
-/* A field under 16 px makes a phone zoom the page when it takes the focus. */
+/* A field under 16 px makes a phone zoom the page when it takes the focus. Not a plain px: that would be scaled too. */
 @media (pointer: coarse) {
   :root[data-text-size="small"] :is(input, textarea, select, [contenteditable="true"]) {
-    font-size: 16px;
+    font-size: max(16px, 1rem);
   }
 }
 

@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import {
+  adoptTheme,
   cachedAppearance,
   keepAppearance,
   lookOf,
@@ -25,7 +26,7 @@ import { queryKeys } from "@/lib/queries";
 export function AppearanceSync() {
   const qc = useQueryClient();
   const { setTheme } = useTheme();
-  const { mutate } = useSetAppearance();
+  const { mutate } = useSetAppearance(true);
   const themeRef = useRef(setTheme);
   themeRef.current = setTheme;
 
@@ -33,6 +34,7 @@ export function AppearanceSync() {
     const cached = cachedAppearance();
     if (cached) paint(cached);
     let last: MeResponse["appearance"];
+    let asked = false;
     const apply = () => {
       const appearance = qc.getQueryData<MeResponse>(queryKeys.me)?.appearance;
       // An older server says nothing about looks: the browser keeps its own, as before.
@@ -40,11 +42,16 @@ export function AppearanceSync() {
       last = appearance;
       const adopted = themeToAdopt(appearance);
       const painted = paintedOf({ ...lookOf(appearance), ...(adopted ? { theme: adopted } : {}) });
+      // Before the cache below, so a save that fails or never ends is tried again by the next load.
+      if (adopted) adoptTheme(adopted);
       paint(painted);
       paintTheme(painted.theme);
       keepAppearance(painted);
       themeRef.current(painted.theme);
-      if (adopted) mutate({ theme: adopted });
+      if (adopted && !asked) {
+        asked = true;
+        mutate({ theme: adopted });
+      }
     };
     apply();
     return qc.getQueryCache().subscribe((event) => {

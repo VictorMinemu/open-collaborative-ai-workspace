@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { textScale } from "./postcss-text-scale.mjs";
 
@@ -16,4 +17,11 @@ it("a person's text size reaches the text sizes written in px, and nothing else 
   expect(scaled("width", "13px")).toBe("13px");
   // Once: a second pass leaves it.
   expect(scaled("font-size", scaled("font-size", "13px"))).toBe(scaled("font-size", "13px"));
+});
+
+it("a phone's fields stay at 16 px in the small size: under that, taking the focus zooms the page", () => {
+  const css = readFileSync(new URL("../app/appearance.css", import.meta.url), "utf8");
+  const size = css.match(/:is\(input, textarea[^{]*\{\s*font-size: ([^;]+);/)?.[1] as string;
+  expect(size).toContain("16px");
+  expect(scaled("font-size", size)).toBe(size);
 });
