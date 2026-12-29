@@ -513,9 +513,8 @@ async function redactedSnapshot(ctx) {
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
   if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
-  // values, before the serializer collapses, cuts or quotes them.
-  const scrubbed = (v) =>
-    typeof v?.value === "string" ? { ...v, value: scrubTyped(v.value, ctx.typed) } : v;
+  // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
+  const scrubbed = (v) => (v?.value == null ? v : { ...v, value: scrubTyped(v.value, ctx.typed) });
   return serializeSnapshot(
     nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
     marks,

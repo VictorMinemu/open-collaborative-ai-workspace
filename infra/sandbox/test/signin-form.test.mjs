@@ -220,6 +220,13 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.match(snap, /Your password is \[redacted\]/);
     for (const part of ["pa\\", "two", "spaces", "xxxx"]) assert.ok(!snap.includes(part), part);
     await close(c);
+    const n = await open(`https://${ID}/echo`);
+    await fill(n, { username: "ana", password: "90817263" });
+    await lockAndExport(n);
+    const numeric = await agent.ok("contextSnapshot", { contextId: n });
+    assert.ok(numeric.nodes.some((x) => x.role === "spinbutton"));
+    assert.ok(!JSON.stringify(numeric).includes("90817263"));
+    await close(n);
     assert.equal(
       scrubTyped("code 481516 or 481 516", new Set(["481 516", "481516"])),
       "code [redacted] or [redacted]",

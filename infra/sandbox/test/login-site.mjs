@@ -250,7 +250,7 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
         page(
           "Sign in",
           `<h1>Sign in</h1><form id="f"><input name="user" autocomplete="username"><input type="password" name="pass" id="p"><button>Sign in</button></form><p id="o"></p>`,
-          `document.getElementById("f").onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("p").value; document.title = "Hi " + v; document.body.innerHTML = "<h1>Home</h1><p>Your password is " + v + "</p>"; };`,
+          `document.getElementById("f").onsubmit = (e) => { e.preventDefault(); const v = document.getElementById("p").value; document.title = "Hi " + v; document.body.innerHTML = "<h1>Home</h1><p>Your password is " + v + "</p>" + (/^\\d+$/.test(v) ? '<label>Amount <input type="number" value="' + v + '"></label>' : ""); };`,
         ),
       );
     if (!step && url.pathname !== "/captcha/anchor") return go("/login");
