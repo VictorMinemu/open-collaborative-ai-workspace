@@ -4,6 +4,9 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_TOUR_DELAY_MS,
+  chatTourOffer,
+  chatTourToast,
   composerAutoFocus,
   DM_SCROLL_A11Y,
   type PrivateBot,
@@ -360,5 +363,56 @@ describe("the composer's focus after the strip's act (07.26-31, UI-SPEC § 1.2)"
     expect(composerAutoFocus(false, false)).toBe(false);
     expect(composerAutoFocus(true, false)).toBe(true);
     expect(composerAutoFocus(undefined, false)).toBeUndefined();
+  });
+});
+
+/**
+ * Phase 35 (D-06, D-11, UI-SPEC § 3.4, § 4.1): a profile saved in the chat offers the tour by toast only, once per
+ * conversation; the stage's hand-over starts it 600 ms after the chat's first paint.
+ */
+describe("the tour after the interview, from the chat", () => {
+  const C1 = "00000000-0000-4000-8000-0000000000c1";
+  const offer = (over: Partial<Parameters<typeof chatTourOffer>[0]> = {}) =>
+    chatTourOffer({
+      before: "running",
+      after: "done",
+      tour: null,
+      rowConversationId: C1,
+      conversationId: C1,
+      ...over,
+    });
+
+  it("offers it when this chat saw running → done and the person has no stored tour", () => {
+    expect(offer()).toBe(true);
+  });
+
+  it("never for another conversation, a stored or unknown tour, or any other change", () => {
+    expect(offer({ rowConversationId: "00000000-0000-4000-8000-0000000000c2" })).toBe(false);
+    expect(offer({ rowConversationId: null })).toBe(false);
+    expect(offer({ tour: { state: "done" } })).toBe(false);
+    expect(offer({ tour: { state: "skipped" } })).toBe(false);
+    expect(offer({ tour: undefined })).toBe(false);
+    // A chat that mounts on a done row (first read), a skip or a system end, a done row read again.
+    expect(offer({ before: undefined })).toBe(false);
+    expect(offer({ before: null })).toBe(false);
+    expect(offer({ after: "skipped" })).toBe(false);
+    expect(offer({ before: "done" })).toBe(false);
+  });
+
+  it("the toast: one per conversation, 10 s, the chat-finish words and Take the tour", () => {
+    expect(chatTourToast(C1, "en")).toEqual({
+      id: `tour-offer:${C1}`,
+      duration: 10_000,
+      message: "Profile saved. Want a quick look around?",
+      action: "Take the tour",
+    });
+    expect(chatTourToast(C1, "es")).toMatchObject({
+      message: "Perfil guardado. ¿Te enseño dónde está cada cosa?",
+      action: "Ver tutorial",
+    });
+  });
+
+  it("the hand-over starts the tour 600 ms after the chat's first paint", () => {
+    expect(CHAT_TOUR_DELAY_MS).toBe(600);
   });
 });
