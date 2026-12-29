@@ -125,6 +125,9 @@ export function SignInPill({ status }: { status: BrowserSignInStatus }) {
 /** Re-renders on the countdown's steps while the card waits: each minute, each second under one. */
 function useCountdown(expiresAt: string, active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
+  // Each step of a sign-in moves the end: counted from now, not from the last tick.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new end is what asks for a new now
+  useEffect(() => setNow(Date.now()), [expiresAt]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `now` re-arms the timer after each step
   useEffect(() => {
     if (!active) return;
