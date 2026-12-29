@@ -20,7 +20,8 @@ had a standing permission, because nothing says that one is needed.
   is a server (`host_kind = 'service'`) with its current signed identity, its owner shared it (with the company or with
   named people or units), the folder is linked to a team project that is not archived, and that link is the owner's
   own act: they linked it, or the folder was created from the workspace on that server, which the owner allows
-  separately. A folder of the server that somebody else linked keeps asking its owner.
+  separately. Only the link that creation wrote counts, so linking that folder again is a new decision. A folder of
+  the server that somebody else linked keeps asking its owner.
 - **Every other check is unchanged and comes first:** project access, `device.use`, the role, the sharing's mode limit,
   the workspace policy and the device's own opt-in. Somebody outside the project gets what they got before.
 - **It is recorded as ADR-0085's ordinary standing permission.** The first start by somebody else writes one per agent

@@ -178,16 +178,21 @@ it("ends with its reason: a folder unlinked, or linked by someone else, asks its
       // Whoever manages a team project cannot answer for the server's owner by linking one of its folders.
       await link(core.requester.userId);
       await asks(core.requester.client);
-      // Unless the company created that folder there, which the server's owner allows separately.
+      // Unless that link is the one its creation there wrote, which the server's owner allows separately.
       await su.query(
-        `insert into app.work_project_creations
-           (organization_id,requested_by,parent_unit_id,device_id,name,slug,source,state,unit_id,project_id,expires_at)
-         values ($1,$2,$3,$4,'Created here','created-here','empty','done',$3,$5,now())`,
-        [rows[0].organization_id, core.requester.userId, rows[0].unit_id, core.deviceId, core.projectId],
+        `insert into app.work_project_creations (organization_id,requested_by,parent_unit_id,device_id,name,slug,source,
+           state,unit_id,project_id,expires_at,finished_at)
+         select r.organization_id,r.linked_by,r.unit_id,r.device_id,'Created here','created-here','empty',
+                'done',r.unit_id,r.project_id,now(),r.linked_at
+           from app.work_project_repos r where r.project_id=$1`,
+        [core.projectId],
       );
       await starts();
-      await su.query("delete from app.work_project_creations where project_id=$1", [core.projectId]);
+      // Linking it again is a new decision, by the same person and to the same project too.
+      await su.query("delete from app.work_project_repos where project_id=$1", [core.projectId]);
+      await link(core.requester.userId);
       await asks(core.requester.client);
+      await su.query("delete from app.work_project_creations where project_id=$1", [core.projectId]);
       await link(core.host.userId);
       await starts();
     } finally {

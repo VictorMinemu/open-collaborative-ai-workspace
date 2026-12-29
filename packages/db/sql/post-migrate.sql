@@ -13568,7 +13568,9 @@ BEGIN
                                     AND dg.device_id=d.id AND dg.revoked_at IS NULL))
          AND (r.linked_by=d.owner_user_id OR EXISTS (
            SELECT FROM app.work_project_creations c WHERE c.organization_id=p.organization_id AND c.project_id=p.id
-             AND c.device_id=d.id AND c.state='done' AND c.source IN ('empty','clone'))))
+             AND c.device_id=d.id AND c.state='done' AND c.source IN ('empty','clone')
+             -- Only the link that creation wrote, in its own transaction: a later one is somebody's new decision.
+             AND c.unit_id=r.unit_id AND c.requested_by=r.linked_by AND c.finished_at=r.linked_at)))
   $fn$;
   REVOKE ALL ON FUNCTION app._shared_team_folder(uuid) FROM PUBLIC, ocw_app;
 
