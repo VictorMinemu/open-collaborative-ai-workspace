@@ -192,6 +192,7 @@ const clientEntries = new Set([
   "(app)/settings/notifications/page",
   "(app)/settings/organization/page",
   "(app)/settings/page",
+  "(app)/settings/people/page",
   "(app)/settings/profile/page",
   "(app)/settings/sandbox/page",
   "(app)/settings/search/page",
