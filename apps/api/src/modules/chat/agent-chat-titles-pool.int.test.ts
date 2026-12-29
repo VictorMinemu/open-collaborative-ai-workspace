@@ -224,7 +224,8 @@ describe("ADR-0114: agent chat titles on the subscription pool", () => {
       (
         await su.query(
           `select title_attempts as attempts, title_retry_at is not null as owed,
-             title_retry_at > now() + interval '5 minutes' as later from app.agent_chats where conversation_id = $1`,
+             title_retry_at > now() + interval '5 minutes' as later,
+             title_retry_at > now() + interval '30 minutes' as patient from app.agent_chats where conversation_id = $1`,
           [id],
         )
       ).rows[0] as Json;
@@ -264,7 +265,8 @@ describe("ADR-0114: agent chat titles on the subscription pool", () => {
         title: heuristicChatTitle("Compare the supplier contracts"),
         title_source: "auto",
       });
-      expect(await owed(id)).toMatchObject({ attempts: 1, owed: true, later: true });
+      // The cell may have others to name first.
+      expect(await owed(id)).toMatchObject({ attempts: 1, owed: true, patient: true });
       const [asked, ...more] = await requests(id);
       expect(more).toEqual([]);
       expect(asked).toMatchObject({ conversationId: id, agentId: botB });
@@ -326,6 +328,7 @@ describe("ADR-0114: agent chat titles on the subscription pool", () => {
         expect(await owed(id)).toMatchObject({ attempts: attempt, owed: true });
         expect(await answer(asked?.requestId, { conversationId: id, agentId: botB, text: null })).toBe(200);
         if (attempt === 3) break;
+        expect(await owed(id)).toMatchObject({ owed: true, later: true, patient: false });
         await makeDue(id);
         expect(await due()).toContain(id);
         expect(await again(id)).toBe("asked");

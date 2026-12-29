@@ -42,7 +42,8 @@ Three things were reported by the people who use the product every day.
 - Only a cell that announced `caps.titles` is asked.
 - A title nobody could be asked for is **owed**: `agent_chats.title_retry_at`. A tick (`agent_chat.title_sweep`, every
   5 minutes) asks again for chats used in the last 90 days, so chats left without a title get one after an account is
-  added. At most three calls a model was really given (`title_attempts`); waiting for a model costs nothing.
+  added. At most three calls a model was really given (`title_attempts`); waiting for a model costs nothing. The cell
+  names one chat at a time, so a pass asks for at most ten and an answer is waited for up to an hour.
 - **Settings › Account pool** says it when nothing there can name chats (`AccountPoolView.namesChats`), and each kind of
   ChatGPT account says whether it names chats.
 
@@ -63,8 +64,10 @@ Three things were reported by the people who use the product every day.
   wakes or the network returns. When the API loses Redis it closes its sockets, so clients replay by cursor instead of
   keeping a gap. The desktop signs out only when the server says the session is invalid, never on a transient error.
 - What a person sends waits in an outbox on that device and is sent when the connection is back, with the same client
-  message id: the API stores it once. A new chat opened that way is idempotent too.
-- The web says "Reconnecting…", never "Request failed", while that happens.
+  message id: the API stores it once. It keeps waiting when the person moves to another chat or reloads the page. The
+  first message of a new chat waits the same way and opens that chat once.
+- The web says "Reconnecting…", never "Request failed", while that happens. What was already on screen stays there: a
+  refresh nobody answered is not an error of the screen and is repeated once the server is back.
 - A turn whose cell has given no sign of life is marked `lost_at` by a tick (`agent_turn.lost_sweep`): the queue moves on
   and the person sees it with **Try again**. Lost is not failed and not stopped. Trying again ends the lost turn's
   delegated work exactly as Stop does, then delivers the same message as a new turn, decided afresh with the asker's

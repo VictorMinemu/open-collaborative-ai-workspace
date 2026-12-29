@@ -67,6 +67,9 @@ export type AgentChatTitleOutcome = "titled" | "asked" | "fallback" | "skipped";
 export const TITLE_MAX_ATTEMPTS = 3;
 /** Nobody could be asked, or nobody answered yet: ask again after this. */
 const TITLE_RETRY_MINUTES = 10;
+/** How long a cell's answer is waited for: a pass asks for at most `TITLES_PER_PASS`, and each may take a minute. */
+const CELL_ANSWER_MINUTES = 60;
+const TITLES_PER_PASS = 10;
 const TITLE_NS = "7f0b6a7e-0d5c-4b0b-9a53-2f6b1f8f3c11";
 
 /** Still to be named by a model: a new chat, or one that got the rule's title meanwhile. */
@@ -289,10 +292,10 @@ async function askCell(
     if (bot?.status !== "ready") return false;
     const settled = await settleWithoutTitle(tx, { ...chat, ruleTitle: prompted.ruleTitle }, true);
     if (!settled) return false;
-    // The last answer allowed still has its time to arrive.
+    // The cell names one chat at a time: a request behind others still has its time to be answered, the last one too.
     await tx
       .update(agentChats)
-      .set({ titleRetryAt: nextTry })
+      .set({ titleRetryAt: sql`now() + make_interval(mins => ${CELL_ANSWER_MINUTES})` })
       .where(eq(agentChats.conversationId, chat.conversationId));
     await announceAgentChat(tx, { realtime: core.realtime }, chat.conversationId);
     await core.realtime.appendEvent(
@@ -345,11 +348,10 @@ export async function applyCellChatTitle(
       const emoji = ORIGIN_DEFAULT_EMOJI[row.originKind] ?? "chat";
       return (await storeTitle(tx, core, conversationId, parsed, emoji)) ? "titled" : "kept";
     }
-    if (row.titleAttempts >= TITLE_MAX_ATTEMPTS)
-      await tx
-        .update(agentChats)
-        .set({ titleRetryAt: null })
-        .where(eq(agentChats.conversationId, conversationId));
+    await tx
+      .update(agentChats)
+      .set({ titleRetryAt: row.titleAttempts >= TITLE_MAX_ATTEMPTS ? null : nextTry })
+      .where(eq(agentChats.conversationId, conversationId));
     return "kept";
   });
 }
@@ -529,7 +531,8 @@ export function registerAgentChatTitles(
   const titler: AgentChatTitler = {
     async sweep() {
       const due = await core.db.pool.query<{ organization_id: string; conversation_id: string }>(
-        "select * from app.owed_agent_chat_titles(20)",
+        "select * from app.owed_agent_chat_titles($1)",
+        [TITLES_PER_PASS],
       );
       for (const row of due.rows) {
         titler.schedule(row.organization_id, row.conversation_id, { sweep: true });
