@@ -6,11 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { legacyPairingId, receiveDesktopLaunch } from "../../../local-runtime/src/desktop-identity.js";
+import {
+  isLaunchDescriptor,
+  legacyPairingId,
+  receiveDesktopLaunch,
+} from "../../../local-runtime/src/desktop-identity.js";
 import * as runtime from "../../scripts/runtime-inputs.mjs";
 import {
   augmentPath,
   buildDaemonEnv,
+  daemonStdio,
   folderRestoreState,
   installRoot,
   killTreeCommand,
@@ -18,6 +23,35 @@ import {
   resolveDaemonCommand,
 } from "./daemon-launch";
 import { signedLaunchFixture } from "./testing-signed-launch.js";
+
+// Windows: the daemon reads descriptor 4 while it writes its challenge there. A plain "pipe" is synchronous in the child,
+// so the pending read blocks that write until the handoff times out and the runtime never starts.
+describe("daemonStdio", () => {
+  it("opens the two-way private descriptors for overlapped I/O", () => {
+    expect(daemonStdio(7, true)).toEqual(["ignore", 7, 7, "overlapped", "overlapped"]);
+  });
+
+  it("gives an unpaired daemon the handoff only", () => {
+    expect(daemonStdio("ignore", false)).toEqual(["ignore", "ignore", "ignore", "ignore", "overlapped"]);
+  });
+});
+
+// Node answers false from `Stats.isFIFO()` on Windows whatever the mode says, so the daemon reads the mode itself.
+describe("isLaunchDescriptor", () => {
+  const [fifo, socket, file, tty] = [0o010000, 0o140000, 0o100666, 0o020666];
+
+  it("accepts the named pipe Windows hands over, and nothing else there", () => {
+    expect(isLaunchDescriptor(fifo, "win32")).toBe(true);
+    for (const mode of [socket, file, tty, 0]) expect(isLaunchDescriptor(mode, "win32")).toBe(false);
+  });
+
+  it("accepts only a socket on macOS and Linux", () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(isLaunchDescriptor(socket, platform)).toBe(true);
+      for (const mode of [fifo, file, tty, 0]) expect(isLaunchDescriptor(mode, platform)).toBe(false);
+    }
+  });
+});
 
 // Review WR-03: the folder an update replaces, to tell whether a daemon started by hand runs from it.
 describe("installRoot", () => {
@@ -141,6 +175,16 @@ describe("buildDaemonEnv", () => {
       vi.unstubAllEnvs();
       rmSync(dir, { force: true, recursive: true });
     }
+  });
+  it("passes what the official Windows installers check before a missing CLI is installed", () => {
+    // Codex's install.ps1 refuses to run unless OS is Windows_NT; Claude's picks its build by the architecture.
+    const windows = {
+      OS: "Windows_NT",
+      PROCESSOR_ARCHITECTURE: "ARM64",
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      SystemDrive: "C:",
+    };
+    expect(buildDaemonEnv(windows, { apiUrl: null, electronAsNode: false })).toMatchObject(windows);
   });
   it("passes only runtime settings, never inspection hooks, loader settings or unrelated secrets", () => {
     const inherited = Object.fromEntries(
