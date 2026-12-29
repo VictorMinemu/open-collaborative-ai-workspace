@@ -97,6 +97,7 @@ export function UpdatePill({
   const pill = cn(
     "app-no-drag inline-flex h-6 min-w-0 items-center gap-1.5 rounded-md px-2 font-medium text-xs transition-colors",
     TONE[tone],
+    left && "max-[560px]:shrink-0",
   );
   const face = (
     <>
@@ -118,6 +119,7 @@ export function UpdatePill({
       <Popover>
         <PopoverTrigger
           data-testid="app-update"
+          data-slot="app-update"
           aria-label={`${label}. ${detail}`}
           className={cn(pill, HOVER[tone], FOCUS)}
         >
@@ -158,6 +160,7 @@ export function UpdatePill({
           <button
             type="button"
             data-testid="app-update"
+            data-slot="app-update"
             aria-label={`${label}. ${detail} ${primary.label}`}
             className={cn(pill, HOVER[tone], FOCUS)}
             onClick={() => onAction(primary.action)}
@@ -165,7 +168,7 @@ export function UpdatePill({
             {face}
           </button>
         ) : (
-          <span data-testid="app-update" className={pill}>
+          <span data-testid="app-update" data-slot="app-update" className={pill}>
             {face}
           </span>
         )}

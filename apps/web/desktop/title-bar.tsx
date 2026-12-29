@@ -73,6 +73,12 @@ export function DesktopTitleBar() {
 
   if (!api) return null;
 
+  const label = status?.pairAgain
+    ? "Pair this computer again"
+    : status?.state === "needs_pairing"
+      ? "Pair this computer"
+      : status?.label;
+
   if (!api.showAppMenu)
     return (
       <header
@@ -99,7 +105,7 @@ export function DesktopTitleBar() {
   return (
     <header
       data-testid="desktop-title-bar"
-      className="app-drag flex h-8 shrink-0 select-none items-center gap-1 border-sidebar-border border-b bg-sidebar pl-1.5 text-sidebar-foreground"
+      className="group/bar app-drag flex h-8 shrink-0 select-none items-center gap-1 border-sidebar-border border-b bg-sidebar pl-1.5 text-sidebar-foreground"
       // The system draws its window buttons over the right end; keep clear of them.
       style={{
         paddingRight: "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px)",
@@ -122,17 +128,13 @@ export function DesktopTitleBar() {
         <button
           type="button"
           onClick={openMenu}
+          aria-label={label}
           title={status.deviceName ? `This device: ${status.deviceName}` : undefined}
-          className="app-no-drag inline-flex h-6 min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="app-no-drag inline-flex h-6 min-w-0 max-w-[18rem] items-center gap-1.5 rounded-md px-2 text-muted-foreground text-xs max-[560px]:group-has-data-[slot=app-update]/bar:px-1 outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[status.state])} />
-          <span className="truncate">
-            {status.pairAgain
-              ? "Pair this computer again"
-              : status.state === "needs_pairing"
-                ? "Pair this computer"
-                : status.label}
-          </span>
+          {/* A narrow window has no room for both: the update keeps its words, the runtime its dot. */}
+          <span className="truncate max-[560px]:group-has-data-[slot=app-update]/bar:hidden">{label}</span>
         </button>
       ) : null}
     </header>
