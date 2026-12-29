@@ -41,12 +41,13 @@ to bound.
   it, and an answer leaves by itself only when it is letter by letter what the owner said after "tell them that". In
   every other case the card waits for a tap. We tried looser rules first; two security reviews turned a "no" into a
   "yes" and a reply into a standing permission. These lists are never widened into "contains".
-- A chat that holds a colleague's words is tainted, and its owner still answers there. In such a chat a new message to a
-  colleague may only carry the owner's words of that turn, turned to its reader: the same words in the same order, with
-  the same figures. Otherwise the agent offers a draft that the owner sends.
+- A chat that holds a colleague's words is tainted, and its owner still answers there. In such a chat a new message to
+  a colleague is the owner's own text, taken by the API from their message ("ask Ana if she comes on Monday" sends "If
+  she comes on Monday"), never a text of the agent. It has to be the whole message and one clause: what follows an
+  "and", a comma or a full stop may be meant for the agent. Otherwise the agent offers a draft that the owner sends.
 - Words are for a person only when that person is named right after the verb ("tell Nacho that…"), or in the standing
-  chat about them. "Tell Marta that… Nacho…" is never for Nacho. A display name made only of words for anybody ("Her",
-  "Mi jefe") names nobody.
+  chat about them. "Tell Marta that… Nacho…" is never for Nacho. A first name two people share needs the full one, and
+  a display name made of words for anybody ("Her", "Mi jefe") names nobody.
 - The organization's bot policy has a maximum, `personMessages`: `always`, `ask`, `notify` or `off`. The effective
   level is the stricter of the two and is read again when the run starts.
 

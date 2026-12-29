@@ -38,6 +38,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   await su("delete from app.person_trust");
   await su("delete from app.person_requests");
+  // An answer in a chat taints it (tested below); every test starts without one.
+  await su("delete from app.messages where origin_kind='person_request'");
   await su("update app.bot_policies set person_messages='always'");
   // A personal bot answers 30 turns a day; one test never spends another's.
   await su("delete from app.agent_usage_daily");
@@ -808,7 +810,7 @@ describe("who is who", () => {
          where c.subject = 'x' on conflict do nothing`,
       [alex.agent],
     );
-    const more = await say(sam, "Pregúntale a Alex otra cosa");
+    const more = await say(sam, "Pregúntale a Alex: ¿otra cosa?");
     expect(await tool(sam, more, { ...call, message: "¿Otra cosa?" })).toMatchObject({ code: "limit" });
     // The home desk has the same limit: the message is there, and nobody's agent works or posts because of it.
     const desk = await ok(

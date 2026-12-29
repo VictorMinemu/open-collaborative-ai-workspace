@@ -5,7 +5,6 @@ import {
   effectiveTrust,
   hasChatSecret,
   isTheirAnswer,
-  isTheirMessage,
   namesPerson,
   ownWords,
   type PersonRequestPhase,
@@ -16,6 +15,7 @@ import {
   type TeammateToolResult,
   tellsToAnswer,
   tellsToDo,
+  theirMessage,
   trustStatement,
 } from "@ocw/contracts";
 import {
@@ -130,10 +130,11 @@ const isAbout = async (tx: Tx, turn: Turn, own: string | null, person: Person): 
   (namesPerson(ownWords(own), person.displayName, await othersThan(tx, person)) ||
     (await isTheirChat(tx, turn, person)));
 
-/** Whom the person's words are for. The caller has asked `isAbout`; a name two people share needs the full one. */
+/** Whom the person's words are for. */
 const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee> => ({
   name: person.displayName,
   here: await isTheirChat(tx, turn, person),
+  others: await othersThan(tx, person),
 });
 
 const listState = (phase: PersonRequestPhase): TeammateListItem["state"] =>
@@ -154,27 +155,31 @@ export function teammateTool(deps: RunDeps) {
     }
     const person = await whois(tx, call.person);
     if (isResult(person)) return person;
-    if (hasChatSecret(call.message))
-      return refused("secret", "The text looks like it holds a password or key. Remove it and try again.");
-    // After outside content, the person's own words choose who hears from them and what: a text in this chat can neither
-    // pick the reader nor put its own words, or something the agent knows, in the message.
+    // After outside content, the person's own words choose who hears from them and are what goes out: a text in this chat
+    // can neither pick the reader nor put its own words, or something the agent knows, in the message.
+    let { kind, message } = call;
     if (turn.tainted) {
       if (!own || !(await isAbout(tx, turn, own, person)))
         return refused(
           "say_who",
           `Ask the person to say it in the chat, naming ${person.displayName.slice(0, 120)}. Nothing was sent.`,
         );
-      if (!isTheirMessage(call.message, own, await addressee(tx, turn, person)))
+      const words = theirMessage(own, await addressee(tx, turn, person));
+      if (!words)
         return refused(
           "say_it",
-          "Nothing was sent. This chat holds other people's words, so only what the person wrote in this message can go out: send it in their words, or offer your text as a draft message they can send themselves.",
+          "Nothing was sent. This chat holds other people's words, so only one plain sentence of the person goes out by itself. Offer your text as a draft message they can send themselves.",
         );
+      kind = words.kind ?? kind;
+      message = words.text;
     }
+    if (hasChatSecret(message))
+      return refused("secret", "The text looks like it holds a password or key. Remove it and try again.");
     const out = await sendRequest(tx, core, {
-      requestId: sendKey(turn.eventId, person.userId, call.message),
+      requestId: sendKey(turn.eventId, person.userId, message),
       recipientId: person.userId,
-      kind: call.kind,
-      text: call.message,
+      kind,
+      text: message,
       from: { agentId: turn.agentId, conversationId: turn.conversationId, eventId: turn.eventId },
     });
     if (out === "org_off")

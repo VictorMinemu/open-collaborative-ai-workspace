@@ -148,7 +148,7 @@ test.describe("a colleague's request through the agents (ADR-0151)", () => {
     await reviewScreen(r.page, "0151-answer-received");
 
     // The next one starts by itself, in the same chat.
-    await send(r.page, "Pídele a Hugo Confírmame que la sala está reservada");
+    await send(r.page, "Pídele a Hugo: Confírmame que la sala está reservada");
     await expect(cards(h.page)).toHaveCount(2, WAIT);
     await expect(lastCard(h.page)).toHaveAttribute("data-phase", "answered", WAIT);
     await expect(r.page.getByText("Sí, está reservada.")).toBeVisible(WAIT);
