@@ -104,7 +104,7 @@ describe("tracer: a recorded interview becomes one step, one progress number and
     ).toEqual({
       kind: "stay",
     });
-    expect(stageTransition({ before: "running", after: "done", skipPending: false })).toBe("complete");
+    expect(stageTransition({ before: "running", after: "done" })).toBe("complete");
     expect(stageProgress({ status: "done", messages, ownerAnswers: 1 })).toBe(1);
   });
 });
@@ -304,19 +304,21 @@ describe("stageGuard (UI-SPEC § 1.7)", () => {
 
 describe("stageTransition (UI-SPEC § 1.7, § 2.3)", () => {
   it("calls running → done the completion", () => {
-    expect(stageTransition({ before: "running", after: "done", skipPending: false })).toBe("complete");
+    expect(stageTransition({ before: "running", after: "done" })).toBe("complete");
   });
 
-  it("calls running → skipped 'ended' unless the stage's own Skip is pending", () => {
-    expect(stageTransition({ before: "running", after: "skipped", skipPending: false })).toBe("ended");
-    expect(stageTransition({ before: "running", after: "skipped", skipPending: true })).toBe("skipped-here");
+  it("calls running → skipped 'ended' always: the stage has no Skip of its own (D-16)", () => {
+    expect(stageTransition({ before: "running", after: "skipped" })).toBe("ended");
+    // The input is the two statuses only: nothing on the stage flags a skip of its own.
+    const input: Parameters<typeof stageTransition>[0] = { before: "running", after: "skipped" };
+    expect(Object.keys(input).sort()).toEqual(["after", "before"]);
   });
 
   it("is null for no change and for the initial load", () => {
-    expect(stageTransition({ before: "done", after: "done", skipPending: false })).toBeNull();
-    expect(stageTransition({ before: "running", after: "running", skipPending: false })).toBeNull();
-    expect(stageTransition({ before: undefined, after: "done", skipPending: false })).toBeNull();
-    expect(stageTransition({ before: undefined, after: "skipped", skipPending: false })).toBeNull();
+    expect(stageTransition({ before: "done", after: "done" })).toBeNull();
+    expect(stageTransition({ before: "running", after: "running" })).toBeNull();
+    expect(stageTransition({ before: undefined, after: "done" })).toBeNull();
+    expect(stageTransition({ before: undefined, after: "skipped" })).toBeNull();
   });
 });
 
@@ -353,10 +355,6 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
       echoFailed: "No se ha enviado.",
       echoRetry: "Reintentar envío",
       typing: "{agent} está escribiendo…",
-      skip: "Saltar la entrevista",
-      skipBusy: "Saltando…",
-      skipToast: "Entrevista saltada. Escribe /perfil cuando quieras retomarla.",
-      skipFailed: "No he podido saltar la entrevista. Inténtalo de nuevo.",
       endedToast: "La entrevista ha terminado. Escribe /perfil cuando quieras retomarla.",
       loading: "Cargando la entrevista…",
       waitingHeading: "{agent} se está preparando",
@@ -373,7 +371,6 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
       completionStatus: "Perfil guardado. Abriendo el chat.",
       drawerTitle: "Conversación con {agent}",
       drawerDescription: "Solo tú puedes leerla.",
-      drawerOpenInChat: "Abrir en el chat",
       drawerClose: "Cerrar conversación",
       stripResume: "Seguir donde lo dejé",
       stripResumeShort: "Seguir",
@@ -394,10 +391,6 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
       echoFailed: "Not sent.",
       echoRetry: "Retry sending",
       typing: "{agent} is writing…",
-      skip: "Skip the interview",
-      skipBusy: "Skipping…",
-      skipToast: "Interview skipped. Type /profile any time to start it again.",
-      skipFailed: "Couldn't skip the interview. Try again.",
       endedToast: "The interview has ended. Type /profile any time to start it again.",
       loading: "Loading the interview…",
       waitingHeading: "{agent} is getting ready",
@@ -414,7 +407,6 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
       completionStatus: "Profile saved. Opening the chat.",
       drawerTitle: "Conversation with {agent}",
       drawerDescription: "Only you can read it.",
-      drawerOpenInChat: "Open in the chat",
       drawerClose: "Close conversation",
       stripResume: "Continue where I left off",
       stripResumeShort: "Continue",
@@ -427,6 +419,16 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
     expect(STAGE_COPY.es).toEqual(expected.es);
     expect(STAGE_COPY.en).toEqual(expected.en);
     expect(Object.keys(STAGE_COPY.es).sort()).toEqual(Object.keys(STAGE_COPY.en).sort());
+  });
+
+  it("has no skip copy and no drawer footer copy (D-16, D-17); Exit stays", () => {
+    for (const lang of ["es", "en"] as const) {
+      for (const key of ["skip", "skipBusy", "skipToast", "skipFailed", "drawerOpenInChat"]) {
+        expect(Object.hasOwn(STAGE_COPY[lang], key), `${lang}.${key}`).toBe(false);
+      }
+    }
+    expect(STAGE_COPY.es.exit).toBe("Salir");
+    expect(STAGE_COPY.en.exit).toBe("Exit");
   });
 
   it("no longer carries the removed hero toast", () => {

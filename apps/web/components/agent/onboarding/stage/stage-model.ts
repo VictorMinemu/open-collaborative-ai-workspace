@@ -241,25 +241,22 @@ export function stageGuard({
   return { kind: "replace", href: chat ? agentChatPath(botId, chat) : agentPath(botId) };
 }
 
-export type StageTransition = "complete" | "ended" | "skipped-here" | null;
+export type StageTransition = "complete" | "ended" | null;
 
 /**
- * A change of the row observed while the stage is mounted: running → done is the completion (§ 2.3), running →
- * skipped by another cause (the turn limit, the idle sweep, another tab) is `ended`, and the stage's own Skip is
- * `skipped-here`. `before` undefined is the initial load, never a transition.
+ * A change of the row observed while the stage is mounted: running → done is the completion (§ 2.3), and running →
+ * skipped is always a system end (`ended`: the turn limit, the idle sweep, another tab), because the stage has no skip
+ * of its own (D-16). `before` undefined is the initial load, never a transition.
  */
 export function stageTransition({
   before,
   after,
-  skipPending,
 }: {
   before: OnboardingStatus | null | undefined;
   after: OnboardingStatus | null | undefined;
-  skipPending: boolean;
 }): StageTransition {
   if (before !== "running" || after === undefined || after === "running") return null;
-  if (after === "done") return "complete";
-  return skipPending ? "skipped-here" : "ended";
+  return after === "done" ? "complete" : "ended";
 }
 
 export type StageState = "loading" | "waiting" | "step" | "typing" | "error" | "completing";

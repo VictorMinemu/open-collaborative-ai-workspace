@@ -24,13 +24,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { markAgentChatRead } from "@/lib/agent-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
-import { useOnboarding, useOnboardingAction, useOnboardingPending } from "@/lib/onboarding-queries";
+import { useOnboarding } from "@/lib/onboarding-queries";
 import { useMe } from "@/lib/queries";
 import { leaveTourHandover, shouldOfferTour } from "@/lib/tour-handover";
 import { cn } from "@/lib/utils";
 import { agentChatPath } from "../../model";
 import { FogBackground } from "../fog-background";
-import { failureText } from "../interview-offer";
 import { FogOrb } from "../onboarding-hero";
 import { StageCompletion } from "./stage-completion";
 import { StageConversationSheet } from "./stage-conversation-sheet";
@@ -57,9 +56,10 @@ import { StageTopBar } from "./stage-top-bar";
  *
  * Routing (§ 1.7) is `stageGuard` once the row is read and `stageTransition` on every later change: a row that is done,
  * skipped or absent replaces to the agent's chat, a 404 (`null`, the onboarding route's answer to anyone but the owner)
- * to `/agent`, and a skip by another cause while open to the chat with the "ended" toast; the stage's own Skip flags
- * itself so the same change reads `skipped-here`. Plan 07 (D-03, D-04, D-05) composes the step (`StageStep`: earlier
- * lines, lead, echo, typing and activity lines, cards through `AgentCardView`, routines, Skip), the top bar with the
+ * to `/agent`, and a skip while open (always a system end: the stage has no skip of its own, D-16) to the chat with the
+ * "ended" toast. Exit is `router.push("/chat")`, Team chat, with the row still `running` (D-17). Plan 07 (D-03, D-04,
+ * D-05) composes the step (`StageStep`: earlier lines, lead, echo, typing and activity lines, cards through
+ * `AgentCardView`, routines), the top bar with the
  * unlabelled progress line and the "View conversation" drawer. Plan 10 (D-06, D-11; § 2.3) plays the completion
  * moment on `complete` instead of replacing at once: the step and composer leave in the same frame (`data-phase=
  * "settle"`, the clouds pause in place because the live tree, fog included, stays mounted), `data-leaving` at 300 ms,
@@ -120,16 +120,14 @@ export interface StageCompletionView {
 export function completionFor({
   before,
   after,
-  skipPending,
   tour,
 }: {
   before: OnboardingStatus | null | undefined;
   after: OnboardingStatus | null | undefined;
-  skipPending: boolean;
   /** `me.tour`: null = no stored tour; undefined = unknown (an older server), which offers none. */
   tour: PersonTour | null | undefined;
 }): { offerTour: boolean } | null {
-  if (stageTransition({ before, after, skipPending }) !== "complete") return null;
+  if (stageTransition({ before, after }) !== "complete") return null;
   return { offerTour: shouldOfferTour({ before, after, tour }) };
 }
 
@@ -187,31 +185,26 @@ const stepCopy = (copy: Copy) => ({
   echoFailed: copy.echoFailed,
   echoRetry: copy.echoRetry,
   typing: copy.typing,
-  skip: copy.skip,
-  skipBusy: copy.skipBusy,
 });
+
+/** Exit's target (D-17): Team chat, which every member can open; the interview stays `running`. */
+export const STAGE_EXIT_HREF = "/chat";
 
 export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; isDesktop: boolean }) {
   const lang = stageLanguage();
   const copy = STAGE_COPY[lang];
   const router = useRouter();
   const row = useOnboarding(agent.id);
-  const pendingAction = useOnboardingPending(agent.id);
-  const act = useOnboardingAction(agent.id);
   const online = useBrowserOnline();
   const me = useMe({ enabled: false }).data;
   // The highest progress value shown in this visit: the line never moves back, even across a remount (§ 1.3).
   const highest = useRef(0);
-  // The stage's own Skip, flagged before the call so the row's change reads `skipped-here`, not `ended`.
-  const skippingHere = useRef(false);
-  const skipPending = pendingAction === "skip" || skippingHere.current;
 
   // `undefined` = not read yet; `null` (the whole state) = the route's 404; a state with `status: null` = no row.
   const notFound = row.data === null;
   const status: OnboardingStatus | null | undefined =
     row.data === undefined ? undefined : (row.data?.status ?? null);
   const conversationId = row.data?.conversationId ?? null;
-  const exitHref = conversationId ? agentChatPath(agent.id, conversationId) : "/agent";
   const chatId = conversationId ?? agent.dmId;
   const chatHref = chatId ? agentChatPath(agent.id, chatId) : "/agent";
 
@@ -232,9 +225,7 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
   const [prevStatus, setPrevStatus] = useState(status);
   if (status !== prevStatus) {
     setPrevStatus(status);
-    const plan = completion
-      ? null
-      : completionFor({ before: prevStatus, after: status, skipPending, tour: me?.tour });
+    const plan = completion ? null : completionFor({ before: prevStatus, after: status, tour: me?.tour });
     if (plan) {
       const active = typeof document === "undefined" ? null : document.activeElement;
       const inCard = active && active !== document.body ? active.closest(CARD) !== null : cardFocus.current;
@@ -243,8 +234,6 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
   }
 
   const seen = useRef<OnboardingStatus | null | undefined>(undefined);
-  const skipRef = useRef(skipPending);
-  skipRef.current = skipPending;
   const completing = useRef(false);
   const cancelCompletion = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelCompletion.current?.(), []);
@@ -254,13 +243,11 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
     if (status === undefined && !notFound) return;
     const before = seen.current;
     seen.current = status;
-    const change = stageTransition({ before, after: status, skipPending: skipRef.current });
+    const change = stageTransition({ before, after: status });
     if (change === "complete" && conversationId) {
       completing.current = true;
       const offerTour =
-        completion?.tourNext ??
-        completionFor({ before, after: status, skipPending: false, tour: me?.tour })?.offerTour ??
-        false;
+        completion?.tourNext ?? completionFor({ before, after: status, tour: me?.tour })?.offerTour ?? false;
       cancelCompletion.current = startCompletion({
         viewer: me?.user.id ?? "",
         conversationId,
@@ -273,10 +260,6 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
     }
     if (change === "ended") {
       toast(copy.endedToast);
-      router.replace(chatHref);
-      return;
-    }
-    if (change) {
       router.replace(chatHref);
       return;
     }
@@ -302,26 +285,11 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
     me?.user.id,
   ]);
 
-  const onSkip = async () => {
-    if (skippingHere.current) return;
-    skippingHere.current = true;
-    skipRef.current = true;
-    try {
-      await act.mutateAsync({ action: "skip" });
-      toast(copy.skipToast);
-      router.replace(chatHref);
-    } catch (err) {
-      skippingHere.current = false;
-      skipRef.current = false;
-      toast.error(failureText(err, copy.skipFailed));
-    }
-  };
-
   const frame = {
     agentName: agent.name,
     copy,
     offline: !online,
-    onExit: () => router.push(exitHref),
+    onExit: () => router.push(STAGE_EXIT_HREF),
     highest,
     done: status === "done",
   };
@@ -362,7 +330,6 @@ export function OnboardingStage({ agent, isDesktop }: { agent: PersonalAgent; is
       lang={lang}
       online={online}
       isDesktop={isDesktop}
-      skip={{ busy: skipPending || act.isPending, onSkip: () => void onSkip() }}
       completion={
         completion ? { tourNext: completion.tourNext, focusHeading: completion.focusHeading, leaving } : null
       }
@@ -379,7 +346,6 @@ export function StageLive({
   lang,
   online,
   isDesktop,
-  skip,
   completion = null,
 }: {
   agent: PersonalAgent;
@@ -389,7 +355,6 @@ export function StageLive({
   lang: ConnectLanguage;
   online: boolean;
   isDesktop: boolean;
-  skip: { busy: boolean; onSkip: () => void };
   completion?: StageCompletionView | null;
 }) {
   const copy = STAGE_COPY[lang];
@@ -504,7 +469,6 @@ export function StageLive({
         activity={activity}
         echo={echo}
         running
-        skip={skip}
         onOpenConversation={() => setDrawerOpen(true)}
         leadRef={leadEl}
       />
@@ -539,10 +503,6 @@ export function StageLive({
             live={live}
             queue={queue}
             onRetry={retry}
-            onOpenInChat={() => {
-              setDrawerOpen(false);
-              frame.onExit();
-            }}
             finalFocus={drawerButton}
           />
         </>

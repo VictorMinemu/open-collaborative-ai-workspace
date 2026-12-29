@@ -3,6 +3,7 @@ import type { ProfileSectionsValue } from "../../packages/contracts/src/memory";
 import { BASE_URL, openAs, SAM } from "../support/actors";
 import { messagesOf, removePersonalAgents, samApi, startCell, tagOf } from "../support/agent-section";
 import type { FakeCellPlugin } from "../support/fake-cell-plugin";
+import { expireInterview } from "../support/interview-seed";
 import { captureReview } from "../support/layout";
 import { answerInterview, type InterviewStep } from "../support/onboarding";
 import { writesScreenshots } from "../support/screenshots";
@@ -12,12 +13,14 @@ import { shot } from "./env";
  * Phase 35 (D-01, D-02, D-03, D-05; POS-01, POS-02, POS-05; UI-SPEC § 1): the onboarding stage at
  * `/agent/<botId>/welcome`, in the desktop and mobile projects. The tracer: Sam without a personal agent taps "Set up my
  * Alter" on the hero, lands on the stage (no "is ready" toast), reads the interview's first message as the lead over the
- * fog, answers in the stage's composer, reads the next message as the new lead, and Exit lands in the interview's chat,
- * where the whole exchange is and the interview strip still shows. The fake cell answers the interview's turns in plain
+ * fog, answers in the stage's composer, reads the next message as the new lead, and Exit lands in Team chat (D-17) with
+ * the interview still running; the interview's chat holds the whole exchange and the strip still shows. The fake cell answers the interview's turns in plain
  * words (spec-local, after onboarding.spec.ts's `interviewCell`). Plans 07, 10 and 13 extend this spec; the immersive
  * frame is plan 05's and is proven in plan 13. Plan 07 adds a question card answered on the stage (the card's own call)
  * moving the step and the unlabelled progress line. Plan 10 adds the completion moment (D-06): the profile card's Save on
- * the stage plays "{agent} knows you now" and lands in the chat, where the whole interview is.
+ * the stage plays "{agent} knows you now" and lands in the chat, where the whole interview is. Plan 18 (D-16, D-17): no
+ * skip on the stage or in its drawer, an interview the platform ends while the stage is open lands in the chat with the
+ * ended toast, and focus on Exit survives the interview's arrival (one top bar across loading and live).
  */
 
 test.describe.configure({ mode: "serial" });
@@ -30,6 +33,8 @@ const A1 = "Code reviews in the morning and planning with the team after lunch."
 const WAIT = { timeout: 30_000 };
 const STAGE_URL = /\/agent\/([0-9a-f-]{36})\/welcome$/;
 const CHAT_URL = /\/agent\/([0-9a-f-]{36})\/c\/([0-9a-f-]{36})$/;
+/** Exit's target (D-17): Team chat. */
+const TEAM_CHAT_URL = /^[^?#]*\/chat(?:[?#].*)?$/;
 
 /** One scripted interview turn: plain words, a question card (`ocw_ask`, 35-07) or a profile proposal (35-10). */
 type Turn = string | Extract<InterviewStep, { ask: unknown } | { propose: unknown }>;
@@ -84,7 +89,7 @@ async function captureStage(page: Page, name: string, project: string): Promise<
   await holdFog(page, false);
 }
 
-test("the hero opens the stage, an answer there moves the lead, and Exit lands in the chat with the whole exchange", async ({
+test("the hero opens the stage, an answer there moves the lead, and Exit lands in Team chat with the interview running", async ({
   browser,
 }, info) => {
   test.setTimeout(180_000);
@@ -130,21 +135,28 @@ test("the hero opens the stage, an answer there moves the lead, and Exit lands i
     await page.reload();
     await expect(page.getByTestId("stage-lead")).toHaveText(Q2, WAIT);
 
-    // ---- Exit: the interview keeps running and the chat holds both messages and the answer
+    // ---- Exit: Team chat, never the agent chat; the interview keeps running
     await page.getByTestId("stage-exit").click();
-    await expect(page).toHaveURL(CHAT_URL, { timeout: 15_000 });
-    const [, chatBot, dmId] = CHAT_URL.exec(new URL(page.url()).pathname) ?? [];
-    expect(chatBot, "the chat of the stage's agent").toBe(botId);
+    await expect(page).toHaveURL(TEAM_CHAT_URL, { timeout: 15_000 });
+    const row = await api.get(`/api/v1/agents/${botId}/onboarding`);
+    expect(row.ok()).toBe(true);
+    const read = (await row.json()) as { status: string; conversationId: string };
+    expect(read.status, "Exit never ends the interview").toBe("running");
+    const dmId = read.conversationId;
+
+    // ---- Browser Back still goes back in history, to the stage at the same step
+    await page.goBack();
+    await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+    await expect(page.getByTestId("stage-lead")).toHaveText(Q2, WAIT);
+
+    // ---- The interview's chat stays reachable and holds both messages and the answer
+    await page.goto(`${BASE_URL}/agent/${botId}/c/${dmId}`);
     const said = page.locator('[data-testid="message"]');
     await expect(said.filter({ hasText: Q1 })).toHaveCount(1, WAIT);
     await expect(said.filter({ hasText: A1 })).toHaveCount(1);
     await expect(said.filter({ hasText: Q2 })).toHaveCount(1);
     await expect(page.getByTestId("interview-strip")).toBeVisible();
-
-    const row = await api.get(`/api/v1/agents/${botId}/onboarding`);
-    expect(row.ok()).toBe(true);
-    expect(await row.json()).toMatchObject({ status: "running", conversationId: dmId });
-    const bodies = (await messagesOf(api, dmId ?? "")).map((m) => m.body);
+    const bodies = (await messagesOf(api, dmId)).map((m) => m.body);
     for (const text of [Q1, A1, Q2]) expect(bodies, `the chat holds "${text}"`).toContain(text);
   } finally {
     await sam.context.close();
@@ -156,7 +168,7 @@ test("the hero opens the stage, an answer there moves the lead, and Exit lands i
 const ASK = "Where do most of your working hours go?";
 const ASK_OPTIONS = ["Meetings", "Deep work"];
 
-test("a question card answered on the stage moves the step and the progress line; the drawer and Skip", async ({
+test("a question card answered on the stage moves the step and the progress line; the drawer; no skip, and a system end", async ({
   browser,
 }, info) => {
   test.setTimeout(180_000);
@@ -196,7 +208,9 @@ test("a question card answered on the stage moves the step and the progress line
         return (copy.textContent ?? "").trim();
       }),
     ).toBe("");
-    await expect(page.getByTestId("stage-skip")).toHaveText("Skip the interview");
+    // No skip on the stage (D-16).
+    await expect(page.getByTestId("stage-skip")).toHaveCount(0);
+    await expect(page.getByText("Skip the interview")).toHaveCount(0);
     const before = await progressOf(page);
     await card.scrollIntoViewIfNeeded();
     await captureStage(page, "0035-stage-card", info.project.name);
@@ -229,28 +243,25 @@ test("a question card answered on the stage moves the step and the progress line
     await expect(sheet.locator('[data-testid="message"]').filter({ hasText: Q2 })).toHaveCount(1, WAIT);
     await expect(sheet.getByTestId("question-card")).toHaveAttribute("data-state", /answered|decided/);
     await expect(sheet.getByRole("button", { name: "Close conversation" })).toBeVisible();
-    await expect(sheet.getByTestId("stage-open-in-chat")).toHaveText("Open in the chat");
+    // No footer and no skip in the drawer (D-16, D-17).
+    await expect(sheet.getByTestId("stage-open-in-chat")).toHaveCount(0);
+    await expect(sheet.getByTestId("stage-skip")).toHaveCount(0);
+    await expect(sheet.getByText("Skip the interview")).toHaveCount(0);
     await captureStage(page, "0035-stage-drawer", info.project.name);
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     await expect(open).toBeFocused();
 
-    // ---- Skip: ends the interview, lands in the chat with the skip toast
-    const skip = page.getByTestId("stage-skip");
-    await skip.scrollIntoViewIfNeeded();
-    await captureStage(page, "0035-stage-skip", info.project.name);
-    await skip.click();
+    // ---- A system end while the stage is open (the idle sweep, plan 16's helper): the chat and the ended toast
+    await expireInterview(api, botId);
     await expect(page).toHaveURL(CHAT_URL, { timeout: 15_000 });
+    const [, chatBot, chatId] = CHAT_URL.exec(new URL(page.url()).pathname) ?? [];
+    expect(chatBot, "the chat of the stage's agent").toBe(botId);
+    expect(chatId, "the interview's own conversation").toBe(row.conversationId);
     await expect(
-      page.getByText("Interview skipped. Type /profile any time to start it again."),
-    ).toBeVisible();
-    await expect(page.getByText(/The interview has ended/)).toHaveCount(0);
-    await expect
-      .poll(
-        async () =>
-          ((await (await api.get(`/api/v1/agents/${botId}/onboarding`)).json()) as { status: string }).status,
-      )
-      .toBe("skipped");
+      page.getByText("The interview has ended. Type /profile any time to start it again."),
+    ).toBeVisible(WAIT);
+    await expect(page.getByText(/Interview skipped/)).toHaveCount(0);
   } finally {
     await sam.context.close();
     await cell.stop();
@@ -390,6 +401,74 @@ test("saving the profile on the stage plays the completion and lands in the chat
     await expect(saved.getByTestId("profile-card-decided")).toContainText("Saved by you", WAIT);
     const row = await api.get(`/api/v1/agents/${botId}/onboarding`);
     expect(await row.json()).toMatchObject({ status: "done", conversationId: dmId });
+  } finally {
+    await sam.context.close();
+    await cell.stop();
+    await api.dispose();
+  }
+});
+
+test("focus on Exit survives the interview's arrival: one top bar across loading and live", async ({
+  browser,
+}, info) => {
+  test.setTimeout(180_000);
+  const { sam: api, samId } = await samApi();
+  await removePersonalAgents(api, samId);
+  const cell = await interviewCell([Q1]);
+  const sam = await openAs(browser, SAM, info.project.name);
+  try {
+    const { page } = sam;
+    await page.goto(`${BASE_URL}/agent`);
+    await expect(page.getByTestId("agent-empty")).toHaveAttribute("data-case", "create");
+    await page.getByTestId("onboarding-start").click();
+    await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+    const botId = STAGE_URL.exec(new URL(page.url()).pathname)?.[1] ?? "";
+    const stage = page.getByTestId("onboarding-stage");
+    await expect(page.getByTestId("stage-lead")).toHaveText(Q1, WAIT);
+
+    // The onboarding read is held after a reload so the loading frame shows; Exit is focused and marked there. Once the
+    // step renders, the focused element is the same node: not a new Exit, not the composer's mount focus (35-11).
+    const ONBOARDING_READ = "**/api/v1/agents/*/onboarding";
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(ONBOARDING_READ, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.reload();
+    await expect(stage).toHaveAttribute("data-state", "loading", WAIT);
+    const exit = page.getByTestId("stage-exit");
+    await exit.focus();
+    await exit.evaluate((el) => {
+      (el as HTMLElement & { ocwMark?: boolean }).ocwMark = true;
+    });
+    release();
+    await expect(page.getByTestId("stage-lead")).toHaveText(Q1, WAIT);
+    await expect(stage).not.toHaveAttribute("data-state", "loading");
+    // The composer's own focus rule may run a frame later: give it the chance to (wrongly) take focus.
+    await page.waitForTimeout(500);
+    expect(
+      await page.evaluate(() => {
+        const active = document.activeElement as (HTMLElement & { ocwMark?: boolean }) | null;
+        return { testId: active?.getAttribute("data-testid") ?? null, same: active?.ocwMark === true };
+      }),
+      "focus stays on the same Exit node",
+    ).toEqual({ testId: "stage-exit", same: true });
+    await page.unroute(ONBOARDING_READ);
+    // The drawer button and the progress line carry their live values in the same top bar.
+    await expect(page.getByTestId("stage-conversation")).toBeEnabled();
+    await expect(page.getByTestId("stage-top-bar").getByRole("progressbar")).toHaveAttribute(
+      "aria-valuetext",
+      "Interview in progress",
+    );
+
+    // Enter on the focused Exit: Team chat, and the interview still runs.
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(TEAM_CHAT_URL, { timeout: 15_000 });
+    const read = (await (await api.get(`/api/v1/agents/${botId}/onboarding`)).json()) as { status: string };
+    expect(read.status).toBe("running");
   } finally {
     await sam.context.close();
     await cell.stop();

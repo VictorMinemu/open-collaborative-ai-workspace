@@ -48,14 +48,28 @@ const h = vi.hoisted(() => ({
   routines: [] as Array<Record<string, unknown>>,
   lists: [] as Array<Record<string, unknown>>,
   pendingAction: null as string | null,
-  me: { data: { user: { id: "", name: "Sam" } } } as { data: { user: { id: string; name: string }; tour?: unknown } },
+  act: vi.fn(),
+  topBars: [] as Array<Record<string, unknown>>,
+  me: { data: { user: { id: "", name: "Sam" } } } as {
+    data: { user: { id: string; name: string }; tour?: unknown };
+  },
 }));
 
 vi.mock("@/lib/onboarding-queries", () => ({
   useOnboarding: () => h.row,
   useOnboardingPending: () => h.pendingAction,
-  useOnboardingAction: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useOnboardingAction: () => ({ mutateAsync: h.act, mutate: h.act, isPending: false }),
 }));
+// The real top bar, recording the props each render gives it (Exit's handler, the drawer button, the progress).
+vi.mock("./stage-top-bar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./stage-top-bar")>();
+  return {
+    StageTopBar: (props: Parameters<typeof actual.StageTopBar>[0]) => {
+      h.topBars.push(props as unknown as Record<string, unknown>);
+      return actual.StageTopBar(props);
+    },
+  };
+});
 vi.mock("@/components/chat/agent-card", () => ({
   AgentCardView: (props: Record<string, unknown>) => {
     h.cards.push(props);
@@ -235,6 +249,8 @@ beforeEach(() => {
   h.routines.length = 0;
   h.lists.length = 0;
   h.pendingAction = null;
+  h.act.mockReset();
+  h.topBars.length = 0;
   h.live = [];
   h.me = { data: { user: { id: ME, name: "Sam" } } };
   useTourHandover.setState({ pending: null });
@@ -423,6 +439,9 @@ const cardMsg = (kind: string, body: string) =>
     card: { kind, title: body, actions: [] } as unknown as Message["card"],
   });
 
+/** The removed skip row's test id (D-16), written so no live reference to it is left in the stage's files. */
+const SKIP_ROW = /data-testid="stage-ski[p]"/;
+
 /** The text inside the element whose opening tag is `tag`, tags stripped. */
 const textAfter = (html: string, tag: string) => {
   const at = html.indexOf(tag);
@@ -464,13 +483,10 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     // The anchor stays in the drawer.
     expect(h.cards.some((c) => c.messageId === anchor.id)).toBe(false);
     expect(html).not.toContain(`data-card-id="${anchor.id}"`);
-    // Routines while running, then the skip row.
+    // Routines while running, after the cards.
     expect(h.routines.at(-1)).toMatchObject({ agentId: BOT, compact: true });
     expect(html.indexOf('data-testid="routines-stub"')).toBeGreaterThan(
       html.indexOf(`data-card-id="${connect.id}"`),
-    );
-    expect(html.indexOf('data-testid="stage-skip"')).toBeGreaterThan(
-      html.indexOf('data-testid="routines-stub"'),
     );
   });
 
@@ -554,11 +570,34 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     expect(tagOf(html, "stage-lead")).toContain("text-muted-foreground");
   });
 
-  it("the skip row: 'Skip the interview'", () => {
+  it("no skip on a running stage, in either language (D-16)", () => {
     h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
-    const html = render();
-    expect(tagOf(html, "stage-skip")).toMatch(/^<button /);
-    expect(html).toMatch(/data-testid="stage-skip"[^>]*>.*Skip the interview</);
+    const en = render();
+    expect(en).not.toMatch(SKIP_ROW);
+    expect(en).not.toContain("Skip the interview");
+    vi.stubGlobal("navigator", { language: "es-ES", onLine: true });
+    const es = render();
+    expect(es).not.toMatch(SKIP_ROW);
+    expect(es).not.toContain("Saltar la entrevista");
+  });
+
+  it("Exit goes to Team chat with the interview still running: no onboarding action (D-17)", () => {
+    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
+    render();
+    const onExit = h.topBars.at(-1)?.onExit as () => void;
+    onExit();
+    expect(h.push).toHaveBeenCalledWith("/chat");
+    expect(h.push).toHaveBeenCalledTimes(1);
+    expect(h.replace).not.toHaveBeenCalled();
+    expect(h.act).not.toHaveBeenCalled();
+  });
+
+  it("Exit goes to Team chat from the loading frame too", () => {
+    h.row = { isPending: true, isError: false, refetch: vi.fn() };
+    render();
+    const onExit = h.topBars.at(-1)?.onExit as () => void;
+    onExit();
+    expect(h.push).toHaveBeenCalledWith("/chat");
   });
 
   it("the top bar: Exit, the name and View conversation as a dialog trigger", () => {
@@ -580,8 +619,8 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
   });
 });
 
-describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)", () => {
-  it("the conversation sheet: title, description, close label, Open in the chat and MessageList over the same messages", async () => {
+describe("OnboardingStage, the drawer and the announcement (35-07 task 2)", () => {
+  it("the conversation sheet: title, description, close label, no footer, and MessageList over the same messages", async () => {
     const { StageConversationSheet } = await import("./stage-conversation-sheet");
     const messages = [msg({ body: "Hello." }), msg({ authorKind: "user", authorId: ME, body: "Hi." })];
     const html = renderToStaticMarkup(
@@ -597,14 +636,17 @@ describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)"
         typers={[]}
         live={[]}
         onRetry={() => {}}
-        onOpenInChat={() => {}}
       />,
     );
     expect(tagOf(html, "stage-conversation-sheet")).toContain('data-side="right"');
     expect(html).toMatch(/<h2[^>]*>Conversation with Nova<\/h2>/);
     expect(html).toContain("Only you can read it.");
     expect(html).toMatch(/<button[^>]*aria-label="Close conversation"/);
-    expect(html).toMatch(/data-testid="stage-open-in-chat"[^>]*>Open in the chat</);
+    // No footer (D-17): Exit is the only way out, and nothing here ends the interview (D-16).
+    expect(html).not.toContain("stage-open-in-chat");
+    expect(html).not.toContain("Open in the chat");
+    expect(html).not.toMatch(SKIP_ROW);
+    expect(html).not.toContain("Skip the interview");
     const list = h.lists.at(-1);
     expect(list?.messages).toBe(messages);
     expect(list?.privateAgent).toBe(true);
@@ -622,30 +664,17 @@ describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)"
         typers={[]}
         live={[]}
         onRetry={() => {}}
-        onOpenInChat={() => {}}
       />,
     );
     expect(tagOf(narrow, "stage-conversation-sheet")).toContain('data-side="bottom"');
     expect(narrow).toContain("Conversación con Nova");
-    expect(narrow).toContain("Abrir en el chat");
+    expect(narrow).not.toContain("Abrir en el chat");
   });
 
   it("the stage's View conversation is enabled once the conversation is read", () => {
     h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
     const html = render();
     expect(tagOf(html, "stage-conversation")).not.toMatch(/\sdisabled=""/);
-  });
-
-  it("Skip in flight: 'Skipping…' with a spinner, disabled", () => {
-    h.pendingAction = "skip";
-    h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
-    const html = render();
-    const button = tagOf(html, "stage-skip");
-    expect(button).toMatch(/\sdisabled=""/);
-    expect(html).toMatch(/data-testid="stage-skip"[^>]*>.*Skipping…</);
-    expect(html.slice(html.indexOf(button))).toMatch(
-      /^<button[^>]*>(<svg|<span)[^>]*(role="status"|animate-spin)/,
-    );
   });
 
   it("the live region holds '{agent}: {plain lead text}' for the current lead", () => {
@@ -683,7 +712,6 @@ function renderCompleting(tourNext: boolean, lang: "en" | "es" = "en") {
         lang={lang}
         online
         isDesktop
-        skip={{ busy: false, onSkip: vi.fn() }}
         completion={{ tourNext, focusHeading: false, leaving: false }}
       />
     </QueryClientProvider>,
@@ -750,12 +778,19 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
   const play = (offerTour: boolean, reduced = false) => {
     const onLeave = vi.fn();
     const onReplace = vi.fn();
-    const cancel = startCompletion({ viewer: ME, conversationId: DM, offerTour, reduced, onLeave, onReplace });
+    const cancel = startCompletion({
+      viewer: ME,
+      conversationId: DM,
+      offerTour,
+      reduced,
+      onLeave,
+      onReplace,
+    });
     return { onLeave, onReplace, cancel };
   };
 
   it("running → done with no stored tour: the finish, one hand-over for (viewer, conversation), the replace at 900 ms", () => {
-    const plan = completionFor({ before: "running", after: "done", skipPending: false, tour: null });
+    const plan = completionFor({ before: "running", after: "done", tour: null });
     expect(plan).toEqual({ offerTour: true });
     const { onLeave, onReplace } = play(plan?.offerTour ?? false);
     vi.advanceTimersByTime(299);
@@ -776,7 +811,6 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
     const plan = completionFor({
       before: "running",
       after: "done",
-      skipPending: false,
       tour: { state: "done", at: "2026-12-01T10:00:00.000Z" },
     });
     expect(plan).toEqual({ offerTour: false });
@@ -787,15 +821,15 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
   });
 
   it("an unknown tour state (an older server) offers no tour", () => {
-    expect(completionFor({ before: "running", after: "done", skipPending: false, tour: undefined })).toEqual({
+    expect(completionFor({ before: "running", after: "done", tour: undefined })).toEqual({
       offerTour: false,
     });
   });
 
   it("running → skipped (a system end) plays no completion and leaves no hand-over", () => {
-    expect(completionFor({ before: "running", after: "skipped", skipPending: false, tour: null })).toBeNull();
-    expect(completionFor({ before: undefined, after: "done", skipPending: false, tour: null })).toBeNull();
-    expect(completionFor({ before: "done", after: "done", skipPending: false, tour: null })).toBeNull();
+    expect(completionFor({ before: "running", after: "skipped", tour: null })).toBeNull();
+    expect(completionFor({ before: undefined, after: "done", tour: null })).toBeNull();
+    expect(completionFor({ before: "done", after: "done", tour: null })).toBeNull();
     expect(useTourHandover.getState().pending).toBeNull();
   });
 
@@ -837,7 +871,6 @@ describe("OnboardingStage, the completion's timeline and hand-over (35-10 task 2
           lang="en"
           online
           isDesktop
-          skip={{ busy: false, onSkip: vi.fn() }}
           completion={{ tourNext: false, focusHeading: true, leaving: true }}
         />
       </QueryClientProvider>,

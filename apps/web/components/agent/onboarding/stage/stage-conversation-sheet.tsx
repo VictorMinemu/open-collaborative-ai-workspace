@@ -5,7 +5,6 @@ import { type RefObject, useCallback } from "react";
 import type { LiveActivityRow } from "@/components/browser/bot-activity";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
 import type { Typer } from "@/components/chat/typing";
-import { Button } from "@/components/ui/button";
 import { Sheet, SheetCloseButton, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import type { BotQueueController } from "@/lib/bot-queue-queries";
 import { STAGE_COPY } from "./stage-copy";
@@ -14,8 +13,8 @@ import { STAGE_COPY } from "./stage-copy";
  * Phase 35 (D-03, D-05, UI-SPEC § 1.6): "View conversation", the whole interview as the chat shows it, over the stage.
  * The body is the conversation's own `MessageList` over the same hook data the stage reads (no second fetch, no fork):
  * cards are interactive as in the chat and a decision here is the same call. A side sheet from 640 px, a bottom sheet
- * below. Esc and Close return focus to the stage's "View conversation" button (`finalFocus`); "Open in the chat"
- * behaves like Exit (the row stays `running`).
+ * below. Esc and Close return focus to the stage's "View conversation" button (`finalFocus`). There is no footer (D-17):
+ * Exit is the stage's only way out, and nothing here ends the interview (D-16). The list stays readable in full.
  */
 export function StageConversationSheet({
   open,
@@ -30,7 +29,6 @@ export function StageConversationSheet({
   live,
   queue,
   onRetry,
-  onOpenInChat,
   finalFocus,
 }: {
   open: boolean;
@@ -46,7 +44,6 @@ export function StageConversationSheet({
   live: LiveActivityRow[];
   queue?: BotQueueController;
   onRetry: (p: PendingMessage) => void;
-  onOpenInChat: () => void;
   finalFocus?: RefObject<HTMLElement | null>;
 }) {
   const copy = STAGE_COPY[lang];
@@ -103,16 +100,6 @@ export function StageConversationSheet({
             live={live}
             {...(queue ? { queue } : {})}
           />
-        </div>
-        <div className="shrink-0 border-t px-4 py-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-          <Button
-            variant="outline"
-            data-testid="stage-open-in-chat"
-            onClick={onOpenInChat}
-            className="w-full max-lg:h-11"
-          >
-            {copy.drawerOpenInChat}
-          </Button>
         </div>
       </SheetContent>
     </Sheet>

@@ -1,7 +1,6 @@
 "use client";
 
 import type { Message } from "@ocw/contracts";
-import { SkipForward } from "lucide-react";
 import { type Ref, useRef } from "react";
 import { Routines } from "@/components/agent/background/routines";
 import { AgentCardView } from "@/components/chat/agent-card";
@@ -14,8 +13,8 @@ import { leadSize, type StageView } from "./stage-model";
 /**
  * Phase 35 (D-03, UI-SPEC § 1.4, § 2.2): one interview step on the stage, in this order: at most two earlier agent
  * lines, the lead, the echo of the owner's unanswered message (with Retry after a failed send), the typing and activity
- * lines while the agent works, every card of the step, the routines disclosure and the skip row (where "See {n} earlier
- * messages" sits, so focus runs lead → cards → earlier → Skip, § Accessibility).
+ * lines while the agent works, every card of the step, the routines disclosure and "See {n} earlier messages" (focus runs
+ * lead → cards → earlier, § Accessibility). There is no skip (D-16): nothing on the stage ends the interview.
  *
  * Cards are never forked (D-03, T-35-07-01): each card message renders `AgentCardView` exactly as `MessageList` calls
  * it, so a decision taken here is the card's own hash-bound call. Agent text goes through the shared `Markdown` only;
@@ -28,8 +27,6 @@ export interface StageStepCopy {
   echoFailed: string;
   echoRetry: string;
   typing: string;
-  skip: string;
-  skipBusy: string;
 }
 
 export interface StageEcho {
@@ -113,7 +110,6 @@ export function StageStep({
   activity,
   echo,
   running,
-  skip,
   onOpenConversation,
   leadRef,
 }: {
@@ -126,7 +122,6 @@ export function StageStep({
   activity: string | null;
   echo: StageEcho | null;
   running: boolean;
-  skip: { busy: boolean; onSkip: () => void };
   onOpenConversation: () => void;
   leadRef?: Ref<HTMLDivElement>;
 }) {
@@ -236,33 +231,15 @@ export function StageStep({
           <Routines agentId={agentId} compact />
         </div>
       ) : null}
-      {running ? (
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-          {view.hiddenEarlier > 0 ? (
-            <Button
-              variant="link"
-              data-testid="stage-earlier"
-              onClick={onOpenConversation}
-              className="h-11 text-muted-foreground text-sm hover:text-foreground lg:h-9"
-            >
-              {fill(copy.earlier, { n: view.hiddenEarlier })}
-            </Button>
-          ) : (
-            <span aria-hidden="true" />
-          )}
+      {running && view.hiddenEarlier > 0 ? (
+        <div className="mt-6 flex flex-wrap items-center gap-2">
           <Button
-            variant="ghost"
-            data-testid="stage-skip"
-            disabled={skip.busy}
-            onClick={skip.onSkip}
-            className="ml-auto h-11 gap-1.5 px-3 text-muted-foreground hover:text-foreground lg:h-9"
+            variant="link"
+            data-testid="stage-earlier"
+            onClick={onOpenConversation}
+            className="h-11 text-muted-foreground text-sm hover:text-foreground lg:h-9"
           >
-            {skip.busy ? (
-              <Spinner className="size-4" />
-            ) : (
-              <SkipForward className="size-4" aria-hidden="true" />
-            )}
-            {skip.busy ? copy.skipBusy : copy.skip}
+            {fill(copy.earlier, { n: view.hiddenEarlier })}
           </Button>
         </div>
       ) : null}
