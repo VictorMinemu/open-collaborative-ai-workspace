@@ -167,6 +167,11 @@ export function startBlockedText(
   }
 }
 
+/** The next step under a failed proposal. Nothing is broken when the device's owner did not allow it (ADR-0154). */
+export function askAgainText(bot: string, code: string | null | undefined): string {
+  return `Ask ${bot} again ${code?.startsWith("host_request_") ? "if you still need it" : "when it's fixed"}.`;
+}
+
 /** Why a Start failed, in words (UI-SPEC "Failed reasons"); never an API code. */
 export function failedStartText(
   code: string | null | undefined,

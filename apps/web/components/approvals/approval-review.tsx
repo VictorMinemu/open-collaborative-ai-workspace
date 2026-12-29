@@ -60,6 +60,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useToastClearance } from "@/hooks/use-toast-clearance";
 import { isApiError } from "@/lib/api";
 import { isProtectedReview } from "@/lib/approval-cache";
 import {
@@ -87,6 +88,7 @@ import { matchesPrivateReview, QuorumProgress, type ReviewPointer } from "./quor
 import { ReviseEmail } from "./revise-email";
 import { browserNotUsedText, shortToolName, ToolCallView, waitingFor } from "./tool-call-view";
 import {
+  askAgainText,
   type DeviceStateKind,
   deviceStateOf,
   failedStartText,
@@ -715,10 +717,16 @@ function ReviewFrame({
   );
 }
 
-/** Desktop: content lined up with the 880 column; phone: a bottom bar with safe-area padding (UI-SPEC). */
+/**
+ * Desktop: content lined up with the 880 column; phone: a bottom bar with safe-area padding (UI-SPEC). Toasts stack above
+ * it: one that lands under the pointer never times out, and would keep Open session covered after a one-press Start.
+ */
 function FooterBar({ stacked, state, children }: { stacked: boolean; state: string; children: ReactNode }) {
+  const bar = useRef<HTMLDivElement>(null);
+  useToastClearance(bar);
   return (
     <div
+      ref={bar}
       data-testid="approval-footer"
       data-state={state}
       className={cn(
@@ -1101,7 +1109,7 @@ function WorkZoneFooter({
   } else if (status === "failed") {
     body = (
       <p data-testid="approval-decision-line" data-status="failed" className="text-muted-foreground text-xs">
-        Ask {bot} again when it's fixed.
+        {askAgainText(bot, detail.resultCode)}
       </p>
     );
   } else {
