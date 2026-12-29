@@ -9,12 +9,14 @@
 // Made for several agents in several worktrees of one machine: they share what already passed (`shared-cache.mjs`),
 // long test runs take turns (`verify-queue.mjs`), passes are kept every two minutes, and containers of killed runs are
 // removed (`test-containers.mjs`). Runs at a lower priority, so it never slows the person's other apps.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { setPriority, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { acquireLock } from "./gate/lib.mjs";
 import { reapQuietly } from "./test-containers.mjs";
 import { forgetRuns, storeRuns, testsStillPassing } from "./used-code-store.mjs";
@@ -159,11 +161,29 @@ export async function planTestBatch(root, options) {
 const basesOf = (entries, files) =>
   new Map([...files].map((file) => [file, entries.get(file)?.base]).filter(([, base]) => base));
 
+/** Migrates a database of its own (some 8 s) and reads what is in it, to tell which tests new migrations concern. */
+async function readMigratedDatabase(root, key) {
+  console.log("verify: the migrations changed, comparing the databases they make");
+  const folder = mkdtempSync(join(tmpdir(), "ocw-verify-database-"));
+  try {
+    const out = join(folder, "database.json");
+    const tsx = pathToFileURL(createRequire(join(root, "packages/db/package.json")).resolve("tsx")).href;
+    const args = ["--import", tsx, join(root, "scripts/vitest/read-database.ts"), out];
+    await promisify(execFile)(process.execPath, args, { cwd: root, timeout: 180_000 });
+    if (computeTestFingerprints(root).tree.databaseKey !== key)
+      throw new Error("the migrations are being edited");
+    return JSON.parse(readFileSync(out, "utf8"));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 /** Also reuses tests that ran nothing of what changed, and keeps them as passes of this tree. */
 async function addUsedCodePasses(root, plan) {
   let passing;
   try {
-    passing = await testsStillPassing(verifyCacheDir(root), basesOf(plan.entries, plan.toRun), plan.tree);
+    const tree = { ...plan.tree, readDatabase: () => readMigratedDatabase(root, plan.tree.databaseKey) };
+    passing = await testsStillPassing(verifyCacheDir(root), basesOf(plan.entries, plan.toRun), tree);
   } catch (error) {
     console.log(`verify: recorded runs not used (${error.message})`);
     return plan;
@@ -347,6 +367,7 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
     await withResultsLock(root, () =>
       recordResults(root, results, plan.entries, plan.meta, { forced, current }),
     );
+    if (tree.databaseKey !== plan.tree.databaseKey) return; // the tests ran on other migrations
     try {
       const passed = passedFiles(root, results, plan.entries, current);
       const wanted = [...passed].filter((file) => recorded.has(file));
