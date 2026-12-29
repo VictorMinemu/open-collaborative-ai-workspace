@@ -210,6 +210,7 @@ import {
   type LegacyDeviceCredential,
   type SignedDeviceCredential,
 } from "./device-link.js";
+import { DeviceRefusals } from "./device-refusals.js";
 import { boundDiffFrame } from "./diff-frame.js";
 import { findExecutable } from "./exec-path.js";
 import { FakeRuntime } from "./fake/fake-runtime.js";
@@ -454,7 +455,10 @@ export const FILE_TRANSFER_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000];
 
 /** The signed exchange was refused. A later attempt must start with a fresh challenge. */
 export class DeviceTokenRejectedError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly step?: "challenge" | "token",
+  ) {
     super(`device token rejected by server (HTTP ${status})`);
   }
 }
@@ -701,7 +705,7 @@ export async function signedExchange(
     endpoint: toDeviceTokenUrl(config.serverUrl),
     timeoutMs: TOKEN_EXCHANGE_TIMEOUT_MS,
     refreshMarginMs: ACCESS_TOKEN_REFRESH_MARGIN_MS,
-    rejected: (status) => new DeviceTokenRejectedError(status),
+    rejected: (status, step) => new DeviceTokenRejectedError(status, step),
   });
 }
 
@@ -1018,6 +1022,8 @@ export class Daemon {
   private legacy: LegacyDevice | null = null;
   private legacyRefusedLogged = false;
   private revoked = false;
+  /** The workspace keeps refusing this device's proof: shown to the person, never acted on here. */
+  private readonly refusals = new DeviceRefusals();
   private supervisedIdentity = false;
   private shutdownTask?: Promise<void>;
   private startup?: Promise<void>;
@@ -1738,7 +1744,11 @@ export class Daemon {
         admitted = false;
         proof = undefined;
         if (!keys) return this.legacyCredential(legacy as LegacyDevice, signal);
-        const credential = await signedExchange(this.config, keys, signal);
+        const credential = await signedExchange(this.config, keys, signal).catch((error: unknown) => {
+          if (!signal.aborted) this.refusals.note(error, Date.now());
+          throw error;
+        });
+        this.refusals.clear();
         return {
           ...credential,
           sign: (challenge) => {
@@ -2132,6 +2142,7 @@ export class Daemon {
     return {
       paired: !this.revoked && (!!this.keys || !!this.legacy),
       connected: this.isConnected,
+      ...(!this.isConnected && this.refusals.refused ? { refused: true } : {}),
       serverUrl: this.config.serverUrl,
       deviceName: deviceName(this.config),
       queuedFrames: this.link?.queuedFrames ?? 0,

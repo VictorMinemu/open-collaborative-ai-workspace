@@ -2891,6 +2891,28 @@ describe("Daemon <-> Device Link", () => {
     return { fixture, options };
   }
 
+  it("says the workspace keeps refusing a removed device, keeps its key and recovers by itself", async () => {
+    const { fixture } = await signedDaemon();
+    fixture.control.removed = true;
+    const real = Date.now;
+    let ahead = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+    try {
+      await daemon.start();
+      await vi.waitFor(() => expect(fixture.counts.failures).toBeGreaterThanOrEqual(3));
+      expect(await daemon.status()).not.toHaveProperty("refused");
+      ahead = 31_000;
+      await vi.waitFor(async () =>
+        expect(await daemon.status()).toMatchObject({ paired: true, connected: false, refused: true }),
+      );
+      fixture.control.removed = false;
+      await vi.waitFor(async () => expect(await daemon.status()).toMatchObject({ connected: true }));
+      expect(await daemon.status()).not.toHaveProperty("refused");
+    } finally {
+      clock.mockRestore();
+    }
+  }, 15_000);
+
   it.each([
     { selected: true, committed: true },
     { selected: true, committed: false },
