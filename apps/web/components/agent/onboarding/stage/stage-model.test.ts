@@ -423,10 +423,9 @@ describe("STAGE_COPY (UI-SPEC § Copywriting: Stage, Strip and chat)", () => {
   });
 
   it("has no skip copy and no drawer footer copy (D-16, D-17); Exit stays", () => {
+    // No skip label, busy label or toast, and no drawer footer key, in either language.
     for (const lang of ["es", "en"] as const) {
-      for (const key of ["skip", "skipBusy", "skipToast", "skipFailed", "drawerOpenInChat"]) {
-        expect(Object.hasOwn(STAGE_COPY[lang], key), `${lang}.${key}`).toBe(false);
-      }
+      expect(Object.keys(STAGE_COPY[lang]).filter((key) => /^skip|^drawerOpen/.test(key))).toEqual([]);
     }
     expect(STAGE_COPY.es.exit).toBe("Salir");
     expect(STAGE_COPY.en.exit).toBe("Exit");
