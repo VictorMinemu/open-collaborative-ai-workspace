@@ -12,10 +12,12 @@ import {
   MeetingRanges,
   type PrivateEntry,
   SkillPath,
+  StartCheckInput,
   TITLE_PROMPT_MAX_CHARS,
 } from "@ocw/contracts";
 import type { FilePart, ModelMessage, TextPart } from "ai";
 import { z } from "zod";
+import { START_CHECK_INSTRUCTIONS } from "./start-check-instructions";
 
 /**
  * THE prompt builder (P-05, AGENTS.md): persisted rows or ADR-0075's bounded transient inputs. Nothing else may assemble model input:
@@ -628,9 +630,10 @@ function externalPrompt({ profile, history }: ExternalSource): BuiltPrompt {
   };
 }
 export function buildModelMessages(
-  input: BuildInput | GrowthBuildInput | ExternalSource | MeetingBuildInput,
+  input: BuildInput | GrowthBuildInput | ExternalSource | MeetingBuildInput | StartCheckBuildInput,
 ): BuiltPrompt & { maxOutputTokens?: number } {
   if ("ranges" in input) return buildMeetingMessages(input);
+  if (input.purpose === "start_check") return buildStartCheck(input);
   if (input.purpose === "external") return externalPrompt(input);
   if (input.purpose === "memory_review" || input.purpose === "skill_evaluation") return buildGrowth(input);
   // An older conversation may predate chat preflight. Never replay an unsafe human message to a provider.
@@ -670,6 +673,19 @@ export function buildModelMessages(
   while (drafts[0]?.role === "assistant") drafts.shift();
 
   return fitBudget(instructions, drafts.map(toMessage), input.maxContextTokens);
+}
+
+/** ADR-0181: whether a person's own words ask for one exact Work Zone session. Built by the API from its own records. */
+export type StartCheckBuildInput = { purpose: "start_check"; input: StartCheckInput };
+
+function buildStartCheck({ input }: StartCheckBuildInput): BuiltPrompt {
+  const parsed = StartCheckInput.safeParse(input);
+  if (!parsed.success) throw new Error("Invalid check input");
+  return {
+    instructions: START_CHECK_INSTRUCTIONS,
+    messages: [{ role: "user", content: JSON.stringify(parsed.data) }],
+    truncated: false,
+  };
 }
 
 // ADR-0065. A review never accepts a chat prompt, a viewer, a tool or mixed scopes.

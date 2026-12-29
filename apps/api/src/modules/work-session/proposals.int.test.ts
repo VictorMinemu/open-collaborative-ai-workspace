@@ -502,7 +502,7 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
     stanDmId = personal.dmId;
   });
 
-  it("tainted: a turn that read untrusted content cannot propose (the claim refuses it)", async () => {
+  it("ADR-0181: a turn that read untrusted content gets a marked card, never a start", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
@@ -512,9 +512,50 @@ describe("refusals before any card (D-03, P-08, APPROVE-04)", () => {
         targets: [webFixture.page()],
       });
       expect(web.body).toMatchObject({ pages: [{ outcome: "read" }] });
-      await refused(eventId, {}, "tainted");
+      const sessions = (await rowOf("work_sessions", "true", [])).length;
+      const long = `${PROMPT} ${"Check every invoice line. ".repeat(40)}LAST WORDS`;
+      const r = await propose(eventId, { prompt: long, another: true });
+      expect(r.body, JSON.stringify(r.body)).toMatchObject({ created: true, state: "pending" });
+      const [row] = await rowOf("approval_requests", "id = $1", [r.body.approvalId]);
+      const [stored] = await rowOf("work_zone_proposals", "id = $1", [row!.resource_id]);
+      expect(stored).toMatchObject({ tainted: true, prompt: long });
+      const card = await ok(sam.request("GET", `/api/v1/cards/${row!.card_message_id}`));
+      expect(card.notices).toHaveLength(1);
+      expect(card.approval).toMatchObject({ display: "summary" });
+      // The card shows an excerpt, so it starts only where the whole order was on screen.
+      const cut = await sam.request("POST", `/api/v1/cards/${row!.card_message_id}/decision`, {
+        outcome: "approved",
+        actionHash: row!.action_hash,
+      });
+      expect(cut.status, JSON.stringify(cut.body)).toBe(409);
+      expect((await rowOf("work_sessions", "true", [])).length).toBe(sessions);
+      const whole = await detail(sam, r.body.approvalId);
+      expect(whole.view).toMatchObject({ prompt: long });
+      const started = await decide(sam, r.body.approvalId, {
+        outcome: "approved",
+        actionHash: whole.actionHash,
+      });
+      expect(started.body, JSON.stringify(started.body)).toMatchObject({ status: "applied" });
+      expect((await rowOf("work_sessions", "true", [])).length).toBe(sessions + 1);
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }));
+    }
+  });
+
+  it("ADR-0181: with nobody present a marked turn proposes nothing and says why", async () => {
+    for (const origin of ["automation", "work_session", "task"] as const) {
+      const eventId = await freshTurn();
+      await su.query("update app.agent_turns set tainted = true, origin_kind = $2 where event_id = $1", [
+        eventId,
+        origin,
+      ]);
+      const before = await traces();
+      const r = await propose(eventId, { another: true });
+      expect(r.body, JSON.stringify(r.body)).toEqual({ refused: "unattended" });
+      expect(await traces()).toEqual(before);
+      expect(await rowOf("agent_tool_calls", "event_id = $1", [eventId])).toEqual([
+        expect.objectContaining({ decision: "denied", reason: "tainted" }),
+      ]);
     }
   });
 
@@ -1016,7 +1057,7 @@ describe("POST /work-zone/projects: names and ids, devices Sam may use (principl
     ]);
   });
 
-  it("a tainted turn may still list (read-only), but no longer propose", async () => {
+  it("a tainted turn may still list (read-only)", async () => {
     await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: true }));
     try {
       const eventId = await freshTurn();
@@ -1029,7 +1070,6 @@ describe("POST /work-zone/projects: names and ids, devices Sam may use (principl
       const r = await cell("/work-zone/projects", { eventId, agentId: samBotId });
       expect(r.status).toBe(200);
       expect((r.body.projects as Json[]).length).toBeGreaterThan(0);
-      await refused(eventId, {}, "tainted");
     } finally {
       await ok(sam.request("PATCH", `/api/v1/agents/${samBotId}/capabilities`, { internet: false }));
     }

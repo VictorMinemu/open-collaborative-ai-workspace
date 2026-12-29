@@ -95,6 +95,7 @@ import { registerProjectRemovalRoutes } from "./projects-remove";
 import { createProposalStarts } from "./proposal-starts";
 import {
   listProposableProjects,
+  prepareProposal,
   proposeWorkZone,
   startProposal,
   type WorkZoneProposalService,
@@ -513,6 +514,7 @@ export function createWorkSessionModule(
     service.proposalStarts = createProposalStarts(core, approvals);
     const proposalDeps = { core, perms, approvals };
     proposals = {
+      prepare: (tx, p) => prepareProposal(tx, proposalDeps, p),
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
       start: (tx, p) => startProposal(tx, approvals, p),
       listProjects: (tx, p) => listProposableProjects(tx, proposalDeps, p),

@@ -1,4 +1,4 @@
-import { GROWTH_LIMITS } from "@ocw/contracts";
+import { GROWTH_LIMITS, START_CHECK_LIMITS } from "@ocw/contracts";
 import { streamText } from "ai";
 import type { ResolvedModel } from "../model-gateway";
 import {
@@ -6,6 +6,7 @@ import {
   buildModelMessages,
   type GrowthBuildInput,
   type MeetingBuildInput,
+  type StartCheckBuildInput,
 } from "./build-model-messages";
 import { type InvocationBilling, observedModel } from "./observed-model";
 import type { ReportedUsage } from "./usage";
@@ -26,7 +27,8 @@ export async function runOneShot(
   build:
     | (BuildInput & { purpose: "session_summary" | "digest_summary" | "agent_chat_title" })
     | GrowthBuildInput
-    | MeetingBuildInput,
+    | MeetingBuildInput
+    | StartCheckBuildInput,
   opts: { timeoutMs: number; signal?: AbortSignal; billing?: InvocationBilling },
 ): Promise<{ text: string; usage: ReportedUsage | null; promptText: string; incomplete?: true }> {
   // A string id would route through the metered Vercel AI Gateway (P-04): never.
@@ -36,6 +38,8 @@ export async function runOneShot(
     throw new Error("A meeting call requires an authorized reservation");
   const prompt = buildModelMessages(build);
   if (prompt.messages.length === 0) throw new Error("nothing to send");
+  /** ADR-0181: the smallest answer of all, under its own caps. */
+  const check = build.purpose === "start_check";
   const review = build.purpose === "memory_review" || build.purpose === "skill_evaluation";
   // A member's own plan never runs a review; the organization's subscription pool does (ADR-0115), bounded by the
   // output byte cap below because the plan route rejects `max_output_tokens`.
@@ -50,6 +54,7 @@ export async function runOneShot(
   );
   const controller = new AbortController();
   const abort = AbortSignal.any([deadline, controller.signal, ...(opts.signal ? [opts.signal] : [])]);
+  const caps = review ? GROWTH_LIMITS : check ? START_CHECK_LIMITS : null;
   const promptText = meeting
     ? ""
     : [prompt.instructions, ...prompt.messages.map((m) => String(m.content))].join("\n");
@@ -60,7 +65,7 @@ export async function runOneShot(
   let bytes = 0;
   try {
     const result = streamText({
-      ...(review && resolved.allowsMaxOutputTokens ? { maxOutputTokens: GROWTH_LIMITS.outputTokens } : {}),
+      ...(caps && resolved.allowsMaxOutputTokens ? { maxOutputTokens: caps.outputTokens } : {}),
       model: opts.billing ? observedModel(resolved, opts.billing) : resolved.model,
       ...(meeting
         ? {
@@ -80,17 +85,17 @@ export async function runOneShot(
     });
     for await (const part of result.stream) {
       if (part.type === "text-delta") {
-        if (review || meeting) bytes += Buffer.byteLength(part.text);
+        if (caps || meeting) bytes += Buffer.byteLength(part.text);
         if (meeting && bytes > 65536) {
           controller.abort();
           throw new RangeError("Meeting output is too large");
         }
-        if (review && bytes > GROWTH_LIMITS.outputBytes) {
+        if (caps && bytes > caps.outputBytes) {
           controller.abort();
           break;
         }
         text += part.text;
-      } else if (review && part.type.startsWith("tool-")) {
+      } else if (caps && part.type.startsWith("tool-")) {
         controller.abort();
         break;
       } else if (part.type === "finish") {
@@ -107,7 +112,7 @@ export async function runOneShot(
     if (abort.aborted) throw new DOMException("one-shot deadline", "TimeoutError");
     if (error !== null) throw error;
     if (meeting && !finished) throw new Error("Incomplete meeting response");
-    if (review && !finished) return { text, usage, promptText, incomplete: true };
+    if (caps && !finished) return { text, usage, promptText, incomplete: true };
     return { text, usage, promptText };
   } catch (error) {
     // An interrupted review still needs its own usage record. Neither a partial object nor a provider

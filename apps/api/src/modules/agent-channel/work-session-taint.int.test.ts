@@ -950,8 +950,8 @@ describe("every tainted outcome is audited with the outside-content mark and nev
   });
 });
 
-describe("bots without a profile keep today's behaviour after outside content (BWZ-06, D-14, P7, E16)", () => {
-  it("ocw_start_work_zone on a tainted turn is still refused tainted and posts no card", async () => {
+describe("bots without a profile after outside content (BWZ-06, ADR-0181)", () => {
+  it("ocw_start_work_zone on a tainted turn posts one marked card and starts nothing", async () => {
     const eventId = await taintedAsk("kit");
     const [turn] = await rowsOf("select tools from app.agent_turns where event_id = $1", [eventId]);
     expect(turn!.tools).toContain("ocw_start_work_zone");
@@ -965,20 +965,14 @@ describe("bots without a profile keep today's behaviour after outside content (B
       prompt: PROMPT,
     });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toEqual({ refused: "tainted" });
-    expect(await counts()).toEqual(before);
+    expect(r.body).toMatchObject({ created: true, state: "pending" });
+    expect(await counts()).toEqual({ ...before, proposals: before!.proposals + 1 });
     expect(await toolCallsOf(eventId, "ocw_start_work_zone")).toEqual([
-      { decision: "denied", reason: "tainted" },
+      { decision: "allowed", reason: null },
     ]);
-    expect(
-      await rowsOf("select 1 from app.approval_requests where event_id = $1 or requested_by_agent_id = $2", [
-        eventId,
-        kitId,
-      ]),
-    ).toEqual([]);
-    expect(
-      await rowsOf("select id from app.messages where author_kind = 'agent' and author_id = $1", [kitId]),
-    ).toEqual([]);
+    const { proposal, approval } = await proposalOf(eventId);
+    expect(proposal).toMatchObject({ agent_id: kitId, tainted: true, work_session_id: null });
+    expect(approval).toMatchObject({ status: "pending", requested_for_user_id: anaId });
     expect(await botAuditsOf(eventId)).toEqual([]);
   });
 

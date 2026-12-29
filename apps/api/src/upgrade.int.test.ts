@@ -264,6 +264,7 @@ const PERSONAL_WHATSAPP_PREVIOUS_NAME = "20270122091000_personal_whatsapp_previo
 const SHARED_HOST_GRANTS = "20270123090000_shared_host_grants";
 const SIDEBAR_ORDERS = "20270125090000_sidebar_orders";
 const WORK_ZONE_CONTINUE = "20270127090000_work_zone_continue";
+const START_CHECK = "20270130090000_start_check";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -423,6 +424,7 @@ const HEAD_ONLY = [
   SHARED_HOST_GRANTS,
   SIDEBAR_ORDERS,
   WORK_ZONE_CONTINUE,
+  START_CHECK,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2708,6 +2710,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SHARED_HOST_GRANTS,
         SIDEBAR_ORDERS,
         WORK_ZONE_CONTINUE,
+        START_CHECK,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
