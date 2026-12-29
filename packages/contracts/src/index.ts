@@ -138,6 +138,7 @@ export * from "./slash-commands";
 export * from "./source-proof";
 export * from "./tool-approvals";
 export * from "./transfers";
+export * from "./watch-reports";
 export * from "./watched-records";
 export * from "./web-research";
 export * from "./widget-panel";

@@ -24,7 +24,13 @@ import { A2A_MAX_DEPTH, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
 import { APPROVAL_NOTE_MAX, ApprovalNote } from "./approvals";
 import { EscalationTargetView, FAN_OUT_LIMITS } from "./automation-fan-out";
-import { AUTOMATION_LIMITS, AutomationRunTrigger, AutomationSchedule, JsonPointer } from "./automations";
+import {
+  AUTOMATION_LIMITS,
+  AutomationRunTrigger,
+  AutomationSchedule,
+  AutomationWatch,
+  JsonPointer,
+} from "./automations";
 import {
   BOARD_CARD_DESCRIPTION_MAX,
   BOARD_MAX_COLUMNS,
@@ -77,6 +83,7 @@ import { ServerFrame } from "./realtime";
 import { SANDBOX_LIMITS, SandboxFilePath } from "./sandbox";
 import { WorkSessionStatus } from "./session-events";
 import { TOOL_APPROVAL_LIMITS } from "./tool-approvals";
+import { AutomationRunWatch } from "./watch-reports";
 
 /**
  * Agent Channel API v1 — the ONLY surface the OpenClaw channel plugin talks to (AGENTS principle 9).
@@ -457,6 +464,8 @@ export const AgentAutomationRunEvent = AgentMentionEvent.omit({ type: true }).ex
      * when the work is done or needs help, resolved at delivery (gone or no longer valid targets dropped).
      */
     escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+    /** ADR-0157: present only on a watch's run, whose turn answers with `ocw_watch_report`. Older plugins strip it. */
+    watch: AutomationRunWatch.optional(),
   }),
 });
 export type AgentAutomationRunEvent = z.infer<typeof AgentAutomationRunEvent>;
@@ -1885,7 +1894,13 @@ export const AgentChannelAutomationPropose = z
       z.strictObject({ kind: z.literal("dm") }),
     ]),
     maxRunsPerDay: z.number().int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling).optional(),
+    /** ADR-0157: a watch over the person's sources, in its own chat. */
+    watch: AutomationWatch.optional(),
   })
+  .refine(
+    (v) => !v.watch || (!v.routineTemplate && v.target.kind === "dm" && "cron" in v.schedule),
+    "A watch repeats in the person's own chat.",
+  )
   .refine(
     (v) => !v.routineTemplate || (v.target.kind === "dm" && "cron" in v.schedule && !v.schedule.endsOn),
     "Routines use a recurring private schedule.",

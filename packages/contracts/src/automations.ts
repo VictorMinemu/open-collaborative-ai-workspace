@@ -197,6 +197,10 @@ export const AutomationErrorCode = z.enum([
   "board_date_field_unknown",
   /** 07.24 (D-26): the automation already ended (once, end date, missed or cancelled). */
   "automation_ended",
+  /** ADR-0157: watch settings on something that cannot be a watch (a team bot, another target or a one-off). */
+  "watch_not_allowed",
+  /** ADR-0157: every check falls inside the quiet hours and there is no summary, so it would never run. */
+  "watch_never_runs",
 ]);
 export type AutomationErrorCode = z.infer<typeof AutomationErrorCode>;
 
@@ -684,6 +688,82 @@ export type AutomationModel = z.infer<typeof AutomationModel>;
  */
 export const MODEL_PER_AUTOMATION_ENABLED: boolean = true;
 
+// ---------------------------------------------------------------- watches (ADR-0157)
+
+export const WATCH_LIMITS = {
+  /** Interruptions a day, not items: what one check finds is one alert. */
+  alertsPerDayMax: 20,
+  alertsPerDayDefault: 5,
+  keyMax: 200,
+  titleMax: 160,
+  reasonMax: 300,
+  /** Items of one report. */
+  itemsMax: 20,
+  summaryMax: 1500,
+  servicesMax: 5,
+  serviceMax: 80,
+  /** Waiting items one message lists at most; the rest wait for the next one. */
+  heldPerMessage: 20,
+  /** How long an item stays "already told". */
+  memoryDays: 180,
+} as const;
+
+/**
+ * ADR-0157: a watch is an ordinary schedule that looks at its owner's sources and speaks only when it matters. The
+ * schedule says when it checks. `quiet` hours (in the schedule's zone; may cross midnight) have no checks and no alerts.
+ * Past `alertsPerDay` alerts, and for minor items, it waits for the summary at `summaryAt` on the schedule's own days.
+ * `alertsPerDay: 0` = the summary only. The person chose `summaryAt`, so quiet hours never move it.
+ */
+const watchShape = {
+  quiet: z
+    .strictObject({ from: ClockTime, to: ClockTime })
+    .refine((q) => q.from !== q.to, "quiet hours need a start and a different end")
+    .nullable(),
+  alertsPerDay: z.number().int().min(0).max(WATCH_LIMITS.alertsPerDayMax),
+  summaryAt: ClockTime.nullable(),
+};
+const speaks = (w: { alertsPerDay: number; summaryAt: string | null }) =>
+  w.alertsPerDay > 0 || w.summaryAt !== null;
+export const AutomationWatch = z
+  .strictObject({
+    quiet: watchShape.quiet.default(null),
+    alertsPerDay: watchShape.alertsPerDay.default(WATCH_LIMITS.alertsPerDayDefault),
+    summaryAt: watchShape.summaryAt.default(null),
+  })
+  .refine(speaks, "a watch without alerts needs a summary time");
+export type AutomationWatch = z.infer<typeof AutomationWatch>;
+
+/** What a change says ("fewer", "at eight"): only the settings named; the rest keep their value. */
+export const AutomationWatchChange = z
+  .strictObject({
+    quiet: watchShape.quiet.optional(),
+    alertsPerDay: watchShape.alertsPerDay.optional(),
+    summaryAt: watchShape.summaryAt.optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), "Include at least one change");
+export type AutomationWatchChange = z.infer<typeof AutomationWatchChange>;
+
+/** The settings after a change, or null when the result would never speak. */
+export function applyWatchChange(
+  current: AutomationWatch,
+  change: AutomationWatchChange,
+): AutomationWatch | null {
+  const next = {
+    quiet: change.quiet === undefined ? current.quiet : change.quiet,
+    alertsPerDay: change.alertsPerDay ?? current.alertsPerDay,
+    summaryAt: change.summaryAt === undefined ? current.summaryAt : change.summaryAt,
+  };
+  return AutomationWatch.safeParse(next).data ?? null;
+}
+
+/** Whether a local time ("HH:MM") falls in quiet hours: the start is quiet, the end is not. */
+export function inQuietHours(quiet: AutomationWatch["quiet"], time: string): boolean {
+  if (!quiet) return false;
+  return quiet.from < quiet.to
+    ? time >= quiet.from && time < quiet.to
+    : time >= quiet.from || time < quiet.to;
+}
+
 /** 07.24 (D-26): why an automation ended (decided at the tick, or by the owner's Cancel). */
 export const AutomationEndReason = z.enum(["once", "end_date", "missed", "cancelled"]);
 export type AutomationEndReason = z.infer<typeof AutomationEndReason>;
@@ -732,6 +812,7 @@ interface ActionFields {
   dmDelivery?: AutomationDmDelivery | undefined;
   fanOut?: { enabled: boolean } | undefined;
   escalation?: readonly unknown[] | undefined;
+  watch?: AutomationWatch | undefined;
 }
 
 /**
@@ -780,6 +861,17 @@ function checkActionFields(body: ActionFields, ctx: z.RefinementCtx, creating: b
       issue("model", "model_needs_new_chat");
     }
   }
+  if (
+    body.watch &&
+    (reminder ||
+      (body.trigger && body.trigger.kind !== "schedule") ||
+      (schedule && !isCronSchedule(schedule)) ||
+      (body.target && body.target.kind !== "dm") ||
+      body.dmDelivery === "same" ||
+      body.fanOut?.enabled)
+  ) {
+    issue("watch", "a watch repeats in your own agent's chat");
+  }
   const target = body.target;
   if (target?.kind === "board") {
     // An update without its trigger keeps the stored schedule: the API re-checks the column against it.
@@ -818,6 +910,8 @@ export const CreateAutomationRequest = z
     escalation: EscalationTargets.optional(),
     /** 07.23 (D-15): only with a `dm` target; absent = the server decides (`new_chat` for a personal bot). */
     dmDelivery: AutomationDmDelivery.optional(),
+    /** ADR-0157: makes it a watch; absent = an ordinary automation. */
+    watch: AutomationWatch.optional(),
   })
   .superRefine((body, ctx) => {
     checkInbound(body.trigger, body.inbound, ctx, true);
@@ -847,6 +941,8 @@ export const UpdateAutomationRequest = z
     escalation: EscalationTargets.optional(),
     /** 07.23 (D-15): applies from the next run; absent = unchanged. */
     dmDelivery: AutomationDmDelivery.optional(),
+    /** ADR-0157: new settings of a watch; absent = unchanged. An automation never becomes, or stops being, a watch. */
+    watch: AutomationWatch.optional(),
   })
   .superRefine((body, ctx) => {
     const { expectedVersion: _version, ...changes } = body;
@@ -929,6 +1025,8 @@ export const Automation = z.object({
   model: AutomationModel.nullable().optional(),
   /** 07.24 (D-16): a reminder's note; null or absent otherwise. */
   reminderNote: z.string().max(REMINDER_NOTE_MAX).nullable().optional(),
+  /** ADR-0157: a watch's settings; null or absent = an ordinary automation. */
+  watch: AutomationWatch.nullable().optional(),
 });
 export type Automation = z.infer<typeof Automation>;
 
@@ -969,6 +1067,8 @@ export const AutomationDraftView = z.object({
        */
       target: AutomationTargetView,
       maxRunsPerDay: MaxRunsPerDay,
+      /** ADR-0157: absent = an ordinary automation. */
+      watch: AutomationWatch.nullable().optional(),
       status: z.enum(["pending", "applied", "discarded", "expired"]),
       /** The automation it created (applied only). */
       automationId: Id.nullable(),
@@ -1448,9 +1548,13 @@ export const AutomationManagementChange = z.discriminatedUnion("action", [
       reminderNote: ReminderNote.optional(),
       when: AutomationSchedule.optional(),
       maxRunsPerDay: MaxRunsPerDay.optional(),
+      watch: AutomationWatchChange.optional(),
     })
     .refine(
-      (v) => [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay].some((x) => x !== undefined),
+      (v) =>
+        [v.name, v.instructions, v.reminderNote, v.when, v.maxRunsPerDay, v.watch].some(
+          (x) => x !== undefined,
+        ),
       "Include at least one change",
     ),
   z.strictObject({ ...revision, action: z.enum(["pause", "resume", "run"]) }),
@@ -1490,6 +1594,7 @@ export const AgentChannelAutomationManageResponse = z.union([
       reminderNote: ReminderNote.nullable(),
       maxRunsPerDay: MaxRunsPerDay,
       preapprovedToolCount: z.int().nonnegative(),
+      watch: AutomationWatch.nullable().optional(),
     }),
   }),
   z.strictObject({
