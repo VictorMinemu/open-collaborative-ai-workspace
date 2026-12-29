@@ -274,9 +274,11 @@ export function guardInstalledFrames(contents: WebContents, live: () => boolean,
   };
   contents.once("destroyed", reset);
   contents.on("will-frame-navigate", (event) => {
+    // The top frame is will-navigate's, which refuses it and hands a link to the system browser (`installedActions`).
+    // Electron never emits will-navigate for a navigation refused here.
+    if (event.isMainFrame) return;
     const top = contents.mainFrame;
     if (
-      event.isMainFrame ||
       !current() ||
       !event.frame ||
       event.frame.parent !== top ||

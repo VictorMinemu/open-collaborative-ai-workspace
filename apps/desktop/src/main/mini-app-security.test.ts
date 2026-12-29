@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { isAllowedMiniAppFrame } from "../shared/urls";
 import { createInstalledViewers } from "./preview-origin";
 import {
+  guardInstalledFrames,
   hardenedPreferences,
   installedActions,
   installGlobalGuards,
@@ -192,4 +193,53 @@ it("rechecks installed media decisions after the OS answer and confines links to
   current = false;
   open({ url, referrer: { url: mainFrame.url } });
   expect(hooks.open).toHaveBeenCalledOnce();
+});
+
+// Electron asks will-frame-navigate first, for the top frame too, and never emits will-navigate once that is refused. The
+// frame guard refused every top-frame navigation there, so a sign-in page (location.assign) never reached the browser.
+it("hands a top-frame navigation to the system browser and still refuses every other frame", () => {
+  const { wc, contents, mainFrame, child } = fixture();
+  const webRequest = Object.fromEntries(
+    ["onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived", "onCompleted", "onErrorOccurred"].map(
+      (name) => [name, vi.fn()],
+    ),
+  );
+  contents.removeAllListeners();
+  Object.assign(contents, {
+    isDestroyed: () => false,
+    session: { webRequest, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() },
+  });
+  Object.assign(mainFrame, { url: "ocw-app://workspace/login", origin: "ocw-app://workspace" });
+  let member = true;
+  guardInstalledFrames(wc, () => true);
+  installedActions(wc, "main", () => (member ? () => member : null));
+  hooks.open.mockClear();
+  const navigate = (url: string, isMainFrame: boolean, initiator: unknown) => {
+    for (const name of isMainFrame ? ["will-frame-navigate", "will-navigate"] : ["will-frame-navigate"]) {
+      const event = {
+        url,
+        isMainFrame,
+        initiator,
+        frame: isMainFrame ? mainFrame : child,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      contents.emit(name, event, url);
+      if (event.defaultPrevented) return "refused";
+    }
+    return "committed";
+  };
+  const provider = "https://accounts.example/authorize?state=s";
+  expect(navigate(provider, true, mainFrame)).toBe("refused");
+  expect(hooks.open).toHaveBeenCalledExactlyOnceWith(provider);
+  hooks.open.mockClear();
+  expect(navigate(provider, true, child)).toBe("refused");
+  expect(navigate(provider, false, mainFrame)).toBe("refused");
+  expect(navigate("ocw-app://workspace/other", true, mainFrame)).toBe("refused");
+  expect(navigate("file:///etc/hosts", true, mainFrame)).toBe("refused");
+  member = false;
+  expect(navigate(provider, true, mainFrame)).toBe("refused");
+  expect(hooks.open).not.toHaveBeenCalled();
 });
