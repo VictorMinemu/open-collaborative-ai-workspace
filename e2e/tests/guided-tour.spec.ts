@@ -42,6 +42,33 @@ async function storedTour(api: APIRequestContext): Promise<string | null> {
 const focusInCoachmark = (page: Page) =>
   page.evaluate((sel) => !!document.activeElement?.closest(sel), COACHMARK);
 
+/**
+ * 35-08 (UI-SPEC § 4.2): the spotlight cuts out the anchor's box grown by 8 px, give or take the 4 px grid, and kept 4 px
+ * inside the viewport so its ring is never cut at an edge. Polled: the hole is re-measured a frame after a change.
+ */
+async function expectSpotlightAround(page: Page, testId: string): Promise<void> {
+  const anchor = page.getByTestId(testId).filter({ visible: true }).first();
+  await expect
+    .poll(async () => {
+      const a = await anchor.boundingBox();
+      const s = await page.getByTestId("tour-spotlight").boundingBox();
+      const view = page.viewportSize();
+      if (!a || !s || !view) return "not measured";
+      const want = {
+        left: Math.max(4, a.x - 8),
+        top: Math.max(4, a.y - 8),
+        right: Math.min(view.width - 4, a.x + a.width + 8),
+        bottom: Math.min(view.height - 4, a.y + a.height + 8),
+      };
+      const got = { left: s.x, top: s.y, right: s.x + s.width, bottom: s.y + s.height };
+      const close = (["left", "top", "right", "bottom"] as const).every(
+        (k) => Math.abs(got[k] - want[k]) <= 4,
+      );
+      return close ? "around" : JSON.stringify({ want, got });
+    }, `the spotlight sits around ${testId}`)
+    .toBe("around");
+}
+
 /** Phone, the spike: step 1 inside the modal drawer holds focus, passes axe and swallows taps; Esc stores skipped. */
 async function phoneFirstStep(browser: Browser, project: string): Promise<void> {
   const { api } = await samWithAgent();
@@ -71,6 +98,8 @@ async function phoneFirstStep(browser: Browser, project: string): Promise<void> 
     await expect(card).toHaveAccessibleName("Your Alter");
     await expect(card.getByTestId("tour-next")).toBeFocused();
     await expect(card.getByTestId("tour-back")).toHaveCount(0);
+    // ---- 35-08: the spotlight sits on the real drawer entry, its ring inside the drawer's edge
+    await expectSpotlightAround(page, "nav-agent");
 
     // ---- Tab and Shift+Tab stay inside the coachmark
     for (const key of ["Tab", "Tab", "Tab", "Shift+Tab"]) {
@@ -181,6 +210,7 @@ async function desktopFirstStep(browser: Browser, project: string): Promise<void
     expect(box?.x ?? 0, "the popover sits to the right of the rail entry").toBeGreaterThanOrEqual(
       (anchor?.x ?? 0) + (anchor?.width ?? Number.POSITIVE_INFINITY),
     );
+    await expectSpotlightAround(page, "nav-agent");
     await captureReview(page, "0035-tour-popover-1440");
     for (const key of ["Tab", "Tab", "Shift+Tab"]) {
       await page.keyboard.press(key);
@@ -192,6 +222,11 @@ async function desktopFirstStep(browser: Browser, project: string): Promise<void
     const url = page.url();
     await page.getByTestId("tour-scrim").click({ position: { x: 900, y: 400 } });
     await expect(page).toHaveURL(url);
+    await expect(card).toHaveAttribute("data-step", "alter");
+
+    // ---- 35-08: the spotlight follows its anchor when the window changes size
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expectSpotlightAround(page, "nav-agent");
     await expect(card).toHaveAttribute("data-step", "alter");
 
     // ---- → is Next; Esc ends as skipped

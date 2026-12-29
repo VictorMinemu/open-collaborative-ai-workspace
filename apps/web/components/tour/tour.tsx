@@ -1,12 +1,13 @@
 "use client";
 
 import { connectLanguage, type MeResponse } from "@ocw/contracts";
-import { type CSSProperties, type SyntheticEvent, useEffect, useMemo, useState } from "react";
+import { type SyntheticEvent, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { visibleNavItems } from "@/components/shell/nav";
 import { useShell } from "@/components/shell/shell-context";
 import { usePermissionCheck, usePermissions } from "@/lib/permissions";
 import { useSaveTour } from "@/lib/tour-queries";
+import { holeFor, type Rect, type Size } from "./spotlight";
 import { TourCoachmark } from "./tour-coachmark";
 import { dispatchTour, endTour, type TourAction, useTour } from "./tour-model";
 import { anchorFor, stepsFor, type TourStep } from "./tour-steps";
@@ -25,8 +26,6 @@ const DRAWER = "[data-mobile-nav]";
 const SLOT = `${DRAWER} [data-tour-slot]`;
 /** How long a step waits for the drawer (or its closing) before it is dropped: about two seconds of frames. */
 const MAX_FRAMES = 120;
-/** The spotlight's padding around the anchor (UI-SPEC § 4.2). */
-const PAD = 8;
 
 /** True while a phone drawer step shows: the shell then ignores the drawer's own close requests (outside press). */
 export function tourHoldsDrawer(): boolean {
@@ -123,7 +122,7 @@ export function TourLayer({ me }: { me: MeResponse }) {
         onClick={swallow}
         className={inDrawer ? "absolute inset-0" : "fixed inset-0 z-[60]"}
       >
-        <Spotlight anchor={placed.anchor} container={inDrawer ? placed.container : null} />
+        <PlacedSpotlight anchor={placed.anchor} container={placed.container} />
       </div>
       <TourCoachmark
         key={step.id}
@@ -141,44 +140,90 @@ export function TourLayer({ me }: { me: MeResponse }) {
   );
 }
 
+/** The hole's container: the drawer's tour slot (its own box), or the page's viewport (without scrollbars). */
+function frameOf(container: HTMLElement): Rect {
+  if (container === document.body) {
+    const root = document.documentElement;
+    return { x: 0, y: 0, width: root.clientWidth, height: root.clientHeight };
+  }
+  const r = container.getBoundingClientRect();
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
+}
+
 /**
- * A first spotlight: the anchor's rect plus 8 px, 12 px corners, the scrim colour as a spread shadow around it and the
- * ring with a background offset; measured again on resize and scroll. Plan 08 replaces the measuring (`holeFor`,
- * clamping, the 4 px grid, a ResizeObserver) and the motion.
+ * UI-SPEC § 4.2: the hole around the anchor (`holeFor`) in the container's coordinates, measured again when the anchor
+ * or the container changes size (ResizeObserver) and on any scroll or resize (capture listeners), one measure per frame.
  */
-function Spotlight({ anchor, container }: { anchor: HTMLElement; container: HTMLElement | null }) {
-  const [box, setBox] = useState<CSSProperties | null>(null);
-  useEffect(() => {
+function useHole(anchor: HTMLElement, container: HTMLElement): { hole: Rect | null; frame: Size } {
+  const [state, setState] = useState<{ hole: Rect | null; frame: Size }>(() =>
+    measureHole(anchor, container),
+  );
+  useLayoutEffect(() => {
     let raf = 0;
+    const apply = () => {
+      const next = measureHole(anchor, container);
+      setState((prev) => (sameHole(prev, next) ? prev : next));
+    };
     const measure = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const r = anchor.getBoundingClientRect();
-        const o = container?.getBoundingClientRect() ?? { left: 0, top: 0 };
-        setBox({
-          width: r.width + PAD * 2,
-          height: r.height + PAD * 2,
-          transform: `translate(${r.left - o.left - PAD}px, ${r.top - o.top - PAD}px)`,
-        });
-      });
+      raf = requestAnimationFrame(apply);
     };
-    measure();
+    apply();
+    const observer = new ResizeObserver(measure);
+    observer.observe(anchor);
+    observer.observe(container === document.body ? document.documentElement : container);
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
     return () => {
       cancelAnimationFrame(raf);
+      observer.disconnect();
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", measure, true);
     };
   }, [anchor, container]);
+  return state;
+}
+
+function measureHole(anchor: HTMLElement, container: HTMLElement): { hole: Rect | null; frame: Size } {
+  const f = frameOf(container);
+  const r = anchor.getBoundingClientRect();
+  const frame = { width: f.width, height: f.height };
+  return {
+    hole: holeFor({ x: r.left - f.x, y: r.top - f.y, width: r.width, height: r.height }, frame),
+    frame,
+  };
+}
+
+function sameHole(a: { hole: Rect | null; frame: Size }, b: { hole: Rect | null; frame: Size }): boolean {
+  const h = a.hole;
+  const k = b.hole;
+  const holes =
+    h === k || (!!h && !!k && h.x === k.x && h.y === k.y && h.width === k.width && h.height === k.height);
+  return holes && a.frame.width === b.frame.width && a.frame.height === b.frame.height;
+}
+
+/**
+ * The spotlight: one element over the hole, 12 px corners, the scrim colour as a spread shadow around it and the ring
+ * with a background offset (the ring alone is too faint against the scrim). Placed by `transform` only; its size is
+ * set without a transition.
+ */
+function Spotlight({ hole }: { hole: Rect | null }) {
   return (
     <div
       data-testid="tour-spotlight"
       aria-hidden
-      style={box ?? { opacity: 0 }}
+      style={
+        hole
+          ? { width: hole.width, height: hole.height, transform: `translate(${hole.x}px, ${hole.y}px)` }
+          : { opacity: 0 }
+      }
       className="pointer-events-none absolute top-0 left-0 rounded-xl shadow-[0_0_0_100vmax_var(--tour-scrim)] ring-2 ring-ring ring-offset-2 ring-offset-background"
     />
   );
+}
+
+function PlacedSpotlight({ anchor, container }: { anchor: HTMLElement; container: HTMLElement }) {
+  return <Spotlight hole={useHole(anchor, container).hole} />;
 }
 
 /** The step's container: the drawer's tour slot once the drawer is open and settled, or the body once it is gone. */
