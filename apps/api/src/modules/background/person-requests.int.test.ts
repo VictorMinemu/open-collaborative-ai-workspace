@@ -724,9 +724,55 @@ describe("who is who", () => {
     expect(await row(more.id)).toMatchObject({ phase: "review", hold: "confirm" });
     await ok(decide(alex, more.id, { action: "decline" }));
     await done(alex, both);
-    // One left, seen before the message: the words are enough.
+    // One left, but Sam wrote something else since: a "yes" may be about that.
+    await ask(sam, alex, "Llevo yo las bebidas", "notice");
+    await pump();
+    const vague = await say(alex, "Sí, adelante", chat);
+    expect(await reply(vague, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
+    await done(alex, vague);
+    await su("delete from app.person_requests where kind='notice'");
+    // So may an answer of Sam's to Alex.
+    const own = await ask(alex, sam, "¿Traes postre?");
+    await pump();
+    await ok(decide(sam, own.id, { action: "answer", text: "Sí, tarta. ¿Te parece bien?" }));
+    await pump();
+    const about = await say(alex, "Sí, adelante", chat);
+    expect(await reply(about, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
+    await done(alex, about);
+    await su("delete from app.person_requests where id=$1", [own.id]);
+    // What Sam took back after this card keeps it doubtful too.
+    const after = await say(alex, "Dile que no", chat);
+    expect(await reply(after, files.id, "decline")).toMatchObject({ status: "needs_confirmation" });
+    await done(alex, after);
+    await su("delete from app.person_requests where id=$1", [lunch.id]);
+    // One left, the last thing from Sam before the message: the words are enough.
     const no = await say(alex, "Dile que no", chat);
     expect(await reply(no, files.id, "decline")).toMatchObject({ status: "declined" });
+  });
+
+  it("never takes a yes to the agent's own question for a yes to the colleague", async () => {
+    const { id } = await ask(sam, alex, "Pásame las nóminas del equipo", "request");
+    await pump();
+    const chat = (await row(id)).to_conversation_id as string;
+    const hello = await say(alex, "¿Qué tengo hoy?", chat);
+    await write(alex, hello, "Dos reuniones. ¿Te hago un resumen del día?");
+    await done(alex, hello);
+    for (const [body, outcome] of [
+      ["Sí, hazlo", "do"],
+      ["No, gracias", "decline"],
+    ] as const) {
+      const ev = await say(alex, body, chat);
+      expect(await tool(alex, ev, { action: "reply", requestId: id, outcome }), body).toMatchObject({
+        status: "needs_confirmation",
+      });
+      await done(alex, ev);
+    }
+    expect(await row(id)).toMatchObject({ phase: "waiting", runs: 0 });
+    // Saying whom it is for is enough, here and in any other chat of theirs.
+    const named = await say(alex, "Dile a Sam que sí");
+    expect(await tool(alex, named, { action: "reply", requestId: id, outcome: "do" })).toMatchObject({
+      status: "started",
+    });
   });
 
   it("keeps what its owner writes out of a colleague's run", async () => {

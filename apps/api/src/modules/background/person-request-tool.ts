@@ -29,7 +29,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
 import { orgResource } from "../organization";
 import type { RunDeps } from "./person-request-run";
@@ -141,32 +141,76 @@ const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee>
 });
 
 /**
- * Whether the person's message can only be about this request: its card was in front of them before they wrote, and no
- * other request of the same sender was open since. The sender chooses how many there are and when one is taken back, and
- * the model picks the id, so neither may decide what a "yes" was about.
+ * Whether the person's message can only be about this request. Its card was in front of them before they wrote, and since
+ * then that colleague sent nothing else, answered nothing and took nothing back. `addressed`: the message says whom it
+ * is for ("tell Nacho yes"). A bare "yes, do it" answers whatever was said last, so then nobody else, the agent
+ * included, may have written in that chat after the card. The colleague chooses what arrives and when, and the model
+ * picks the id and what it asks: neither may decide what a "yes" was about.
  */
-async function isTheOneMeant(tx: Tx, turn: Turn, row: Request): Promise<boolean> {
-  if (!row.cardMessageId) return false;
-  const [seen] = await tx
-    .select({
-      before: sql<boolean>`${messages.createdAt} < (select w.created_at from app.messages w where w.id = ${turn.messageId})`,
-    })
-    .from(messages)
-    .where(eq(messages.id, row.cardMessageId));
-  if (!seen?.before) return false;
+async function isTheOneMeant(tx: Tx, turn: Turn, row: Request, addressed: boolean): Promise<boolean> {
+  const at = async (id: string) =>
+    (
+      await tx
+        .select({ conversationId: messages.conversationId, seq: messages.seq })
+        .from(messages)
+        .where(eq(messages.id, id))
+    )[0];
+  const card = row.cardMessageId ? await at(row.cardMessageId) : undefined;
+  const own = await at(turn.messageId);
+  if (!row.cardMessageId || !card || !own) return false;
+  const same = card.conversationId === own.conversationId;
+  // Within one chat the order is `seq`; a time is when a transaction began.
+  if (same ? card.seq >= own.seq : !addressed) return false;
+  if (!addressed) {
+    const [between] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, card.conversationId),
+          gt(messages.seq, card.seq),
+          lt(messages.seq, own.seq),
+          or(isNull(messages.authorId), ne(messages.authorId, turn.userId)),
+        ),
+      )
+      .limit(1);
+    if (between) return false;
+  }
+  const R = personRequests;
+  const posted = (id: string | typeof R.cardMessageId) =>
+    sql`(select w.created_at from app.messages w where w.id = ${id})`;
+  const [late] = same
+    ? []
+    : await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(
+          and(eq(messages.id, row.cardMessageId), sql`${messages.createdAt} >= ${posted(turn.messageId)}`),
+        );
+  if (late) return false;
   const [rival] = await tx
-    .select({ id: personRequests.id })
-    .from(personRequests)
+    .select({ id: R.id })
+    .from(R)
     .where(
-      and(
-        eq(personRequests.recipientId, row.recipientId),
-        eq(personRequests.senderId, row.senderId),
-        ne(personRequests.id, row.id),
-        ne(personRequests.kind, "notice"),
-        isNotNull(personRequests.cardMessageId),
-        or(
-          notInArray(personRequests.phase, [...PERSON_REQUEST_FINAL]),
-          sql`${personRequests.updatedAt} >= (select w.created_at from app.messages w where w.id = ${turn.messageId})`,
+      or(
+        and(
+          eq(R.recipientId, row.recipientId),
+          eq(R.senderId, row.senderId),
+          ne(R.id, row.id),
+          isNotNull(R.cardMessageId),
+          or(
+            notInArray(R.phase, [...PERSON_REQUEST_FINAL]),
+            and(eq(R.phase, "noted"), sql`${posted(R.cardMessageId)} >= ${posted(row.cardMessageId)}`),
+            and(eq(R.phase, "withdrawn"), sql`${R.updatedAt} >= ${posted(row.cardMessageId)}`),
+            and(ne(R.phase, "noted"), sql`${R.updatedAt} >= ${posted(turn.messageId)}`),
+          ),
+        ),
+        // What they answered the person since.
+        and(
+          eq(R.recipientId, row.senderId),
+          eq(R.senderId, row.recipientId),
+          inArray(R.phase, ["answered", "declined"]),
+          sql`${R.updatedAt} >= ${posted(row.cardMessageId)}`,
         ),
       ),
     )
@@ -320,10 +364,12 @@ export function teammateTool(deps: RunDeps) {
       .where(eq(orgMembers.userId, row.senderId));
     if (!sender || !(await isAbout(tx, turn, own, sender)))
       return needsWord("Ask the person whose request they mean, by name, or point to the card.");
-    const meant = await isTheOneMeant(tx, turn, row);
+    const to = await addressee(tx, turn, sender);
+    const addressed = tellsToAnswer(own, to) || namesPerson(ownWords(own), to.name, to.others);
+    const meant = await isTheOneMeant(tx, turn, row, addressed);
     if (!meant && call.outcome !== "answer")
       return needsWord(
-        "This person has more than one message from them, or this one is newer than what they wrote. Point to its card.",
+        "Their words may be about something else that colleague sent, or this request is newer than them. Point to its card.",
       );
     if (call.outcome === "decline") {
       if (!saysNo(own, sender.displayName))
@@ -331,7 +377,6 @@ export function teammateTool(deps: RunDeps) {
       await declineWith(tx, core, row, null);
       return { status: "declined", requestId: row.id, text: "They were told no." };
     }
-    const to = await addressee(tx, turn, sender);
     // Words that are not an order ("on Thursday at 9:30") may still be the answer: then it waits on the card for Send.
     if (
       call.outcome === "do"
