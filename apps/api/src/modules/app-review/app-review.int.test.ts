@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RuntimeId } from "@ocw/contracts";
+import { BUILTIN_TOOLS, type RuntimeId } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -16,6 +16,7 @@ import { connectWithProject, invite, pairDevice } from "../../testing-workzone";
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON access keeps the assertions readable
 type Json = Record<string, any>;
 const MINUTE = 60_000;
+const CELL_TOKEN = "ocw-test-cell-token-app-review-0123456789";
 
 let stack: HrStack;
 let su: pg.Client;
@@ -207,7 +208,7 @@ const unplug = async () => {
 };
 
 beforeAll(async () => {
-  stack = await startHrStack();
+  stack = await startHrStack({ OCW_CELL_TOKEN: CELL_TOKEN });
   su = new pg.Client({ connectionString: stack.db.superuserUrl });
   await su.connect();
   const admin = await setupAdmin(stack);
@@ -349,6 +350,51 @@ describe("the review of a mini app", () => {
     await query("update app.work_sessions set settled_at=null where id=$1", [session]);
     await step(appId);
     expect((await work(appId))["Dates are wrong"]?.state).toBe("in_progress");
+  });
+
+  it("is started on Tandem's own screen, never by words in the chat", async () => {
+    const { automationId, card } = await told("Rounding is wrong");
+    expect(
+      JSON.stringify(
+        (await query("select * from app.message_cards where message_id=$1", [card.card_message_id]))[0],
+      ),
+    ).toContain("See the prompt before you start it");
+    const [said] = await chatOf(automationId);
+    const says = async (body: string) => {
+      const message = await ok(
+        ana.request("POST", `/api/v1/conversations/${said!.conversation_id}/messages`, { body }),
+      );
+      const eventId = await eventually(
+        async () =>
+          (
+            await query(
+              "select payload from app.stream_events where type='agent.mention.v1' and payload->'message'->>'id'=$1",
+              [message.id],
+            )
+          )[0]?.payload.eventId as string | undefined,
+      );
+      // Even in a turn that read nothing itself and holds the tool, which this chat does not offer.
+      await query("update app.agent_turns set tainted=false, tools=tools || $2::text[] where event_id=$1", [
+        eventId,
+        [BUILTIN_TOOLS.approvalAnswer],
+      ]);
+      return eventId;
+    };
+    const answer = async (eventId: string, outcome: "approved" | "denied") => {
+      const res = await fetch(`${stack.baseUrl}/agent-channel/v1/approvals/answer`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ eventId, agentId, outcome }),
+      });
+      return (await res.json()) as Json;
+    };
+    expect(await answer(await says("Yes, start it"), "approved")).toMatchObject({
+      ok: false,
+      code: "review_needed",
+    });
+    expect((await query("select status from app.approval_requests where id=$1", [card.id]))[0]!.status).toBe(
+      "pending",
+    );
   });
 
   it("does not bring back what was discarded, until its words change", async () => {

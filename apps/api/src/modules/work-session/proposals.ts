@@ -152,6 +152,8 @@ const OWNER_ANSWER_MS = 24 * 60 * 60 * 1000;
 /** 07.16 D-18 (PD-15): the notice of a proposal made after the bot read outside content. */
 export const TAINTED_PROPOSAL_NOTICE =
   "Proposed after reading outside content. Read the prompt before you start it.";
+/** ADR-0173: every finding was written from entries of an app, whoever wrote them. */
+const FINDING_NOTICE = "It was written from what people put in the app. See the prompt before you start it.";
 const MAX_PROJECTS = 50;
 
 const runtimesOf = (d: DeviceRow): RuntimeInfo[] => z.array(RuntimeInfo).catch([]).parse(d.runtimeInfo);
@@ -591,6 +593,7 @@ function findingCard(row: ApprovalRow, title: string, live: LiveState, f: WorkFi
       ],
       status: "pending",
       actions: [{ kind: "open", label: "See prompt", target: `/approvals/${row.id}` }],
+      notices: [{ tone: "warning", text: FINDING_NOTICE }],
       summary: excerpt(f.cause),
     },
     labels: { approve: "Start", deny: "Discard", open: "See prompt" },

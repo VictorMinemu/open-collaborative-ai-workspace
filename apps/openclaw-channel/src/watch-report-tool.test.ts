@@ -286,6 +286,20 @@ describe("parity with packages/contracts (ADR-0157)", () => {
     expect(automations.WATCH_LIMITS).toMatchObject(mirror.WATCH_REPORT_LIMITS);
   });
 
+  it("both copies take and refuse the same changes of an app's review", async () => {
+    const { AppReviewChange } = await contracts("app-review");
+    for (const [change, ok] of [
+      [{ tellAt: "07:30", perNight: 10, runtime: "codex" }, true],
+      [{ tellAt: "24:00" }, false],
+      [{ perNight: 0 }, false],
+      [{ perNight: 11 }, false],
+      [{ runtime: "opencode" }, false],
+      [{ projectId: BOT }, false],
+    ] as const)
+      for (const schema of [mirror.AppReviewChange, AppReviewChange])
+        expect(schema.safeParse(change).success, JSON.stringify(change)).toBe(ok);
+  });
+
   it("both copies take and refuse the same reports, settings and changes", async () => {
     const { AgentChannelWatchReport } = await contracts("watch-reports");
     const { changesOnlyWatch, AutomationWatchChange } = await contracts("automations");
@@ -321,6 +335,8 @@ describe("parity with packages/contracts (ADR-0157)", () => {
       [{ action: "update", watch: { alertsPerDay: 1 } }, true],
       [{ action: "update", watch: { alertsPerDay: 1 }, instructions: "x" }, false],
       [{ action: "update", watch: { alertsPerDay: 1 }, name: "x" }, false],
+      [{ action: "update", appReview: { perNight: 1 } }, true],
+      [{ action: "update", appReview: { perNight: 1 }, instructions: "x" }, false],
       [{ action: "update", instructions: "x" }, false],
       [{ action: "resume" }, false],
       [{ action: "run" }, false],
