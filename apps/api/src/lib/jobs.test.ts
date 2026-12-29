@@ -635,7 +635,7 @@ it("schedules device reconciliation by tenant, device and owner only", () => {
     expect(JOB_QUEUES[queue].safeParse(item).success).toBe(false);
 });
 
-it.each<TickQueue>(["bot_chat_queue.sweep", "agent_turn.lost_sweep"])(
+it.each<TickQueue>(["bot_chat_queue.sweep", "agent_turn.lost_sweep", "agent_chat.title_sweep"])(
   "%s is an empty global tick",
   (name) => {
     expect(JOB_QUEUE_NAMES).toContain(name);

@@ -3506,6 +3506,22 @@ $fn$;
 REVOKE ALL ON FUNCTION app.silent_agent_turns(timestamptz, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.silent_agent_turns(timestamptz, integer) TO ocw_app;
 
+-- ADR-0156. The chats whose title is still owed and due, for a pre-tenant tick: ids only.
+CREATE OR REPLACE FUNCTION app.owed_agent_chat_titles(p_limit integer DEFAULT 20)
+RETURNS TABLE (organization_id uuid, conversation_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  SELECT c.organization_id, c.conversation_id
+  FROM app.agent_chats c
+  WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+    AND nullif(current_setting('app.user_id', true), '') IS NULL
+    AND c.title_retry_at <= now() AND c.title_source IN ('pending', 'auto')
+    AND c.last_activity_at > now() - interval '90 days'
+  ORDER BY c.title_retry_at
+  LIMIT least(greatest(p_limit, 1), 200)
+$fn$;
+REVOKE ALL ON FUNCTION app.owed_agent_chat_titles(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
+
 -- 07.30, ADR-0066. Tenant isolation AND ownership, including for organization admins.
 DROP POLICY IF EXISTS saved_file_revisions_owner_only ON app.saved_file_revisions;
 CREATE POLICY saved_file_revisions_owner_only ON app.saved_file_revisions AS RESTRICTIVE FOR ALL

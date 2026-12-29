@@ -90,6 +90,7 @@ import { cellExtraModelRefs } from "./cell-models";
 import { applyCellTokenHealth, cellAccountPool } from "./cell-pool";
 import { registerChainUserRoutes } from "./chain-routes";
 import { recordChainReply, registerChainCellRoutes } from "./chains";
+import { registerChatTitleRoute } from "./chat-title";
 import { registerChatOpenRoute } from "./chats-open";
 import { registerCompactRoutes, registerConversationCompactRoutes } from "./compact";
 import { registerConnectRoutes } from "./connect";
@@ -965,6 +966,8 @@ export function createAgentChannelModule(
           registerMiniAppToolRoutes(scope, { ctx: opts.miniApps, toolApproval: opts.toolApproval });
           // 07.27 (D-60): the cell reports how a `/compact` ended (07.27-18).
           registerCompactRoutes(scope, core);
+          // ADR-0156: a chat's name from the bot's own model.
+          registerChatTitleRoute(scope, core);
           // 07.26 (D-25, D-26): a bot looks for a connector for what its turn's human wants to do (07.26-14).
           registerConnectorFindRoutes(scope, core, { perms });
           // 07.45 (D-23, D-24): a person's own agent looks up OCW catalog skills and posts one suggestion card (07.45-18).

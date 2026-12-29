@@ -20,6 +20,7 @@ import {
   AgentChannelBoardReadResponse,
   type AgentChannelChatOpen,
   AgentChannelChatOpenResponse,
+  AgentChannelChatTitleResult,
   AgentChannelCompactionResult,
   type AgentChannelConnect,
   type AgentChannelConnections,
@@ -1739,6 +1740,15 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     ): Promise<void> {
       const checked = AgentChannelCompactionResult.parse(body);
       await request("POST", `/compactions/${encodeURIComponent(compactionId)}/result`, checked, signal, 3);
+    },
+    /** ADR-0156: what the bot's model answered for a chat's name. The API takes one answer per request. */
+    async chatTitleResult(
+      requestId: string,
+      body: AgentChannelChatTitleResult,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const checked = AgentChannelChatTitleResult.parse(body);
+      await request("POST", `/chat-titles/${encodeURIComponent(requestId)}/result`, checked, signal, 3);
     },
     /**
      * A marketplace install / uninstall outcome (D-14). Three attempts at most: the API applies a report only to the

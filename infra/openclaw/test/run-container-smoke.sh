@@ -69,6 +69,9 @@
 # profile the cell does not hold reaches the plugin's keep-alive, which loads OpenClaw's own `agent-runtime` SDK module
 # in the real gateway, finds no such profile and reports it on `POST /pool-health` as `needs_sign_in` / `missing` (log
 # line `account pool keep-alive <requestId>: …`). No account, no token and no network to OpenAI.
+# Scenario chat_title (ADR-0156): an `agent.chat_title.v1` is one plain completion of OpenClaw's own `runtime.llm` on the
+# bot's model: the plugin may name the bot (`llm.allowAgentIdOverride`), the request offers no tools and opens no session,
+# and the answer reaches `POST /chat-titles/:requestId/result` with the counts, never as a message.
 # Scenario breaker (stability 2026-10-06): SIGKILLed boots trip OpenClaw's restart-loop breaker, which refuses the ocw
 # channel's automatic start; the plugin reports the pause to the API and starts the channel itself after its back-off.
 # Scenario automation (07.6-24 / AUTO-01, AUTO-02, C-01, D-02, D-03): an `agent.automation_run.v1` (a scheduled run)
@@ -136,7 +139,7 @@
 # clean cell.
 #
 # Usage (repo root):  infra/openclaw/test/run-container-smoke.sh [--keep]
-#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, keepalive, dm, capabilities,
+#   SMOKE_ONLY=<comma list>  run only these scenarios (unset = all): mention, signin, keepalive, chat_title, dm, capabilities,
 #                            dm-isolation, memory, memory-files, card, board, connectors, mcp, approval, work_zone,
 #                            marketplace, breaker, bot_sandbox, bot_browser, bot_attachments, automation,
 #                            automation-tools, consult, bot_work_sessions, automation-fan-out, bot_tasks,
@@ -273,6 +276,21 @@ cp "$ROOT/infra/openclaw/plugin-runtime/package.json" "$ROOT/infra/openclaw/plug
 (cd "$SECRETS/plugin-deps" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null)
 rm -rf "$PLUGIN/node_modules"
 cp -R "$SECRETS/plugin-deps/node_modules" "$PLUGIN/node_modules"
+# The fake API runs the TypeScript sources under plain `node` (type stripping only), where a relative `./x.js` import
+# has no file: resolve it to its `.ts` source.
+cat >"$PLUGIN/resolve-ts.mjs" <<'EOF'
+import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, next) {
+    try {
+      return next(specifier, context);
+    } catch (err) {
+      if (!/^\.{1,2}\/.*\.js$/.test(specifier)) throw err;
+      return next(specifier.replace(/\.js$/, ".ts"), context);
+    }
+  },
+});
+EOF
 # The official search plugins, same pins + integrity check as the image build, bind-mounted read-only
 # (an image built before Phase 3.1 has no /opt/ocw/plugins; the mount works on either).
 echo "== bundled search plugins (pinned, sha512-checked)"
@@ -351,7 +369,7 @@ docker run -d --name "${P}-api" "${OOM[@]}" --network "$NET" --network-alias api
   -e FAKE_MCP_SERVERS="$(mcp_servers_json '["echo"]')" \
   -e FAKE_CONNECTOR_TOKEN="$CONN_TOKEN" \
   -e FAKE_WEB_SEARCH_PROVIDER=searxng \
-  node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 node /plugin/src/testing/run-fake-api.ts >/dev/null
+  node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 node --import /plugin/resolve-ts.mjs /plugin/src/testing/run-fake-api.ts >/dev/null
 
 # A freshly built image (SMOKE_BUILD=1, e.g. CI) already contains this tree's plugin, entrypoint and bundled
 # plugins owned by root. Bind-mounting the checkout over them would hand OpenClaw directories owned by the
@@ -3286,6 +3304,43 @@ console.log("   report     :", r ? `${r.state} ${r.error?.code ?? ""}` : "none")
 if (!r || r.state !== "error" || !["failed", "unsupported"].includes(r.error?.code)) {
   console.log("FAIL: expected a classified sign-in error from the cell"); process.exit(1);
 }
+'
+fi
+
+if want chat_title; then
+echo "== [chat_title] agent.chat_title.v1 → one completion on the bot's own model → POST /chat-titles/:id/result"
+CT_REQUEST=0199a6f0-0000-7000-8000-0000000fc156
+CT_MARK="$(docker exec "${P}-model" sh -c 'mkdir -p /tmp/capture && ls /tmp/capture | wc -l' | tr -d ' ')"
+api_exec "
+const body = JSON.stringify({ type: 'agent.chat_title.v1', data: {
+  requestId: '$CT_REQUEST', conversationId: '0199a6f0-0000-7000-8000-00000000c156',
+  agentId: '0199a6f0-0000-7000-8000-00000000a001',
+  instructions: 'Answer with one emoji key and a short title.', prompt: 'Compare supplier contracts today' } });
+await fetch('http://127.0.0.1:4000/__test/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+"
+CT_STATE='{"chatTitles":[],"messages":[]}'
+for i in $(seq 1 60); do
+  CT_STATE="$(api_exec "const r = await fetch('http://127.0.0.1:4000/__test/state'); const s = await r.json(); console.log(JSON.stringify({ chatTitles: s.chatTitles, messages: s.messages }));")"
+  if grep -q "$CT_REQUEST" <<<"$CT_STATE"; then break; fi
+  sleep 1
+done
+CELL_LOG="$(docker logs "${P}-openclaw" 2>&1)"
+grep -E "chat title $CT_REQUEST" <<<"$CELL_LOG" | tail -n 1 | cut -c1-200 | sed 's/^/   /' || true
+CT_REQUEST="$CT_REQUEST" node -e '
+const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const [title, ...more] = s.chatTitles.filter((t) => t.requestId === process.env.CT_REQUEST);
+console.log("   answer     :", JSON.stringify(title ?? null));
+if (!title || more.length || title.text !== "rocket Compare supplier contracts" || !(title.usage?.outputTokens > 0)) {
+  console.log("FAIL: expected one title from the bot model, with its counts"); process.exit(1);
+}
+if (s.messages.some((m) => m.text.includes("Compare supplier"))) { console.log("FAIL: a title was posted as a message"); process.exit(1); }
+' <<<"$CT_STATE"
+docker exec "${P}-model" sh -c "cd /tmp/capture && ls -tr | tail -n +$((CT_MARK + 1)) | xargs cat" |
+  node -e '
+const text = require("fs").readFileSync(0, "utf8");
+if (!text.includes("Compare supplier contracts today")) { console.log("FAIL: the model never saw the request"); process.exit(1); }
+if (/"tools"\s*:\s*\[\s*\{/.test(text)) { console.log("FAIL: a title request offered tools"); process.exit(1); }
+console.log("   request    : no tools");
 '
 fi
 

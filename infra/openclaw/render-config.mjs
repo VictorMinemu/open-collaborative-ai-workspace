@@ -126,7 +126,13 @@ export function renderConfig(env, opts = {}) {
   const useSearxng = searxngUrl !== undefined && bundled.includes("searxng");
 
   const entries = {
-    ocw: { enabled: true, hooks: { allowConversationAccess: true, allowPromptInjection: false } },
+    ocw: {
+      enabled: true,
+      hooks: { allowConversationAccess: true, allowPromptInjection: false },
+      // ADR-0156: our plugin asks a bot's own model for a chat's name. It names the bot, never a model or a profile
+      // (both overrides stay off), and no other plugin gets this.
+      llm: { allowAgentIdOverride: true },
+    },
     // No OpenAI "friendly personality" layer on top of each bot's own instructions.
     openai: { enabled: true, config: { personality: "off" } },
   };

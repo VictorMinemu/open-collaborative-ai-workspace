@@ -210,6 +210,8 @@ export {
   announceAgentChat,
   type CreateAgentChatInput,
   createAgentChat,
+  FIRST_CHAT_TITLE,
+  heuristicChatTitle,
   touchAgentChat,
   unreadAgentChatCounts,
 } from "./agent-chats";

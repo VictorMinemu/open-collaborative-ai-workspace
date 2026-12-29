@@ -305,6 +305,7 @@ export const JOB_QUEUES = {
   // enqueued for every organization at API start and after setup. The payload key follows the repo's `organizationId`.
   "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
   "agent_turn.lost_sweep": Empty,
+  "agent_chat.title_sweep": Empty,
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -356,6 +357,7 @@ export type TickQueue =
   | "bot_task.tick"
   | "bot_chat_queue.sweep"
   | "agent_turn.lost_sweep"
+  | "agent_chat.title_sweep"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"

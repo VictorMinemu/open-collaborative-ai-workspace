@@ -9,6 +9,7 @@ import {
   type AgentCardActionEvent as AgentCardActionEventType,
   AgentChannelEventTypes,
   type AgentChannelTurnDone,
+  AgentChatTitleEvent,
   AgentConsultReplyEvent,
   type AgentConsultReplyEvent as AgentConsultReplyEventType,
   AgentConversationCompactEvent,
@@ -33,6 +34,7 @@ import {
 import { type AgentChannelClient, AgentChannelHttpError, API_OUTAGE_MS, isApiAway } from "./api-client.js";
 import { createPrivateDelivery } from "./background-delivery.js";
 import { sleep } from "./backoff.js";
+import type { ChatTitler } from "./chat-titler.js";
 import { type ConversationCompactor, handleConversationCompact } from "./compactor.js";
 import type { DurableFrame, EventStreamLogger } from "./event-stream.js";
 import {
@@ -183,6 +185,8 @@ export type BridgeOptions = {
    * those events are ignored and nothing is reported. Runs in the background; never throws.
    */
   compactor?: ConversationCompactor;
+  /** ADR-0156: names a chat on the bot's own model; omitted → those events are ignored. */
+  titler?: ChatTitler;
 };
 
 /**
@@ -1733,6 +1737,23 @@ export function createBridge(opts: BridgeOptions) {
           },
           parsed.data,
         ).catch(() => undefined);
+        return;
+      }
+      case AgentChannelEventTypes.chatTitle: {
+        const titler = opts.titler;
+        const parsed = AgentChatTitleEvent.safeParse(frame.data);
+        if (!titler || !parsed.success || !agents.has(parsed.data.agentId)) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored`);
+          return;
+        }
+        const event = parsed.data;
+        // In the background, like a compaction: never holds the cursor or the turns behind it.
+        void titler
+          .title(event)
+          .then((result) => opts.client.chatTitleResult(event.requestId, result, opts.signal))
+          .catch(() =>
+            log.warn?.(`chat title ${readableId(event.requestId) ? event.requestId : "?"}: not reported`),
+          );
         return;
       }
       default:
