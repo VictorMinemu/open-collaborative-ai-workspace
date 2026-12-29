@@ -573,7 +573,7 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     let headingAt = -1;
     for (const heading of [
       "Goal",
-      "Start from what OCW knows",
+      "Start from what Tandem knows",
       "How to ask",
       "The flow",
       "Never ask",

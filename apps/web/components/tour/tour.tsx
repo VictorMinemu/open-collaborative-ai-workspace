@@ -454,8 +454,11 @@ function measureHole(anchor: HTMLElement, container: HTMLElement): { hole: Rect 
   const f = frameOf(container);
   const r = anchor.getBoundingClientRect();
   const frame = { width: f.width, height: f.height };
+  // An anchor packed between rows may ask for a tighter hole (`data-tour-pad`, px); otherwise the 8 px default.
+  const asked = Number(anchor.dataset.tourPad);
+  const pad = Number.isFinite(asked) && asked >= 0 ? asked : undefined;
   return {
-    hole: holeFor({ x: r.left - f.x, y: r.top - f.y, width: r.width, height: r.height }, frame),
+    hole: holeFor({ x: r.left - f.x, y: r.top - f.y, width: r.width, height: r.height }, frame, pad),
     frame,
   };
 }
