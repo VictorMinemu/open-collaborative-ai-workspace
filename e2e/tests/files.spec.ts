@@ -580,7 +580,8 @@ test.describe("Uploads", () => {
           w.kickoff.attachmentId,
         ]);
         await expect(inChats(page).nth(0)).toContainText(new RegExp(`in «${CONTRACT_CHAT}» · ${date}`));
-        await expect(inChats(page).nth(1)).toContainText(new RegExp(`in «First chat» · ${date}`));
+        // The DM is named by its first message (ADR-0113); a file alone gives it no words.
+        await expect(inChats(page).nth(1)).toContainText(new RegExp(`in «New chat» · ${date}`));
         await reviewScreen(page, "0725-files-uploads");
         // Saved: its folder, its top file, and the quota line as the level's last row
         await page.goto(`${BASE_URL}${filesUrl(w.nova.id, "saved")}`);
@@ -599,7 +600,7 @@ test.describe("Uploads", () => {
         await expect(inChats(page).nth(0)).toHaveAccessibleName(
           new RegExp(`^${CONTRACT}, from «${CONTRACT_CHAT}», `),
         );
-        await expect(inChats(page).nth(1)).toHaveAccessibleName(/^kickoff-notes\.txt, from «First chat», /);
+        await expect(inChats(page).nth(1)).toHaveAccessibleName(/^kickoff-notes\.txt, from «New chat», /);
         await expect(inChats(page).nth(0)).toContainText(new RegExp(date));
         await expandByKey(page, treeNode(page, "saved", "group", ""));
         await expect(treeNode(page, "saved", "folder", "contracts/")).toBeVisible();
