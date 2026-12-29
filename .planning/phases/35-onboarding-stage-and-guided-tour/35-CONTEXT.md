@@ -102,6 +102,14 @@ Víctor: "y sobre todo que incite a dictar, ya que la gente da mucho más contex
   - **Voice is never required.** Audio handling is exactly ADR-0052's: in memory only, never stored, logged or audited.
   - **Phrasing:** the onboarding skill text may add one neutral line saying long, spoken-style answers are welcome. It must not claim dictation exists, because the skill cannot know whether it is enabled.
 
+### Re-runs and language (added 2026-12-28, from the meeting follow-ups)
+- **D-20:** Only the first interview locks the agent, the one before any confirmed `PROFILE.md` exists.
+  - A `/perfil` re-run, after a profile was confirmed once, never locks "My Alter" and never redirects to the stage. The person keeps using Alter while the re-run interview runs in that chat. They may also open it on the stage through "Seguir donde lo dejé".
+  - The no-skip server rule (D-16) also targets only that first interview. A re-run can be left unfinished; the old profile stays until a new one is saved.
+- **D-21:** The interview speaks the owner's language from its first message.
+  - The start card and the first turn use the owner's locale. That is the locale the hero/stage sends, or the person's saved language preference, or else the browser locale the web already passes.
+  - It is never English by default for a Spanish-speaking owner.
+
 ### Claude's Discretion
 - File and component names, the exact route segment, and the animation curves within D-13.
 - Whether the stage is a route or a full-screen layer over the agent section, as long as D-01's behavior holds and the URL is shareable and restorable.
