@@ -23,8 +23,8 @@ head: af33f5a87
 - Browser on the final app code: `agent-chats-recover` 9/9 (desktop, mobile, setup); `agent-chat-header` 2/2;
   `agent-row-menu` phone 1/1, desktop 2/2 after its spec was corrected. `af33f5a87` came later; it only moves SQL
   functions and is covered by the integration run.
-- Integration on real PostgreSQL and Redis: 144/144 in 10 files on `af33f5a87`, the upgrade suite included; the eight
-  files of the previous batch not in that run had passed just before it.
+- Integration on real PostgreSQL and Redis: a batch of 12 files gave 177/191; the 14 failures (13 in the upgrade
+  suite, 1 in chat search) were fixed, and the rerun of 10 files, both included, gave 144/144 on `af33f5a87`.
 - `web` 6972/6972. `unit` for the touched areas 6414/6414. `tsc` clean in the 8 touched projects. Biome clean.
   `pnpm guard` ok.
 
