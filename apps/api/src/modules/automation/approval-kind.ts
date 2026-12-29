@@ -172,6 +172,8 @@ export const proposalSentences = {
     `I posted a card for the watch “${name}”. It starts when ${person} confirms it. Tell them in one or two sentences what you will look at, in which accounts and when.`,
   watchNotAllowed: (person: string) =>
     `Only a personal agent can watch its owner's services, on a repeating schedule. Tell ${person} to ask their own agent.`,
+  watchNoSource:
+    "A watch takes no source: propose the WhatsApp follow-up and the watch as two separate automations.",
   watchNeverRuns: (person: string) => `Those quiet hours cover every check. Ask ${person} for other hours.`,
   tainted: (person: string) =>
     `I can't propose an automation after reading outside content in this turn. Tell ${person} to ask again in a new message.`,
@@ -1086,6 +1088,8 @@ async function proposeAutomation(
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
   if (watch && (!decided.personal || target.kind !== "dm" || input.routineTemplate))
     return refuse("watch_not_allowed", proposalSentences.watchNotAllowed(person));
+  // A follow-up is never a watch (FOLLOW_UP_NOT_WATCH): the body schema refuses the pair first; this guards other callers.
+  if (watch && input.source) return refuse("watch_not_allowed", proposalSentences.watchNoSource);
 
   // Phase 34 (D-04, T-34-13-01): a follow-up reads the member's own WhatsApp, so only their own personal agent
   // proposes it (decideTarget: a personal agent's owner is the turn's human), in a private chat with them, as a

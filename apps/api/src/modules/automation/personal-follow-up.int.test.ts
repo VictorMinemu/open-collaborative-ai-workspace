@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { CHAT_CONSENT_HEADER } from "@ocw/contracts";
+import { CHAT_CONSENT_HEADER, FOLLOW_UP_NOT_WATCH } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   type Json,
@@ -310,6 +310,35 @@ describe("a follow-up is proposed by the member's own personal agent and confirm
     expect(await status(spanish)).toEqual({ status: "pending", result_code: null });
     expect(await status(plain)).toEqual({ status: "pending", result_code: null });
     await s.su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  });
+
+  it("a follow-up is never a watch: the proposal and an edit either way are refused by the API", async () => {
+    const ev = await s.turnOf(s.victor, victorDm, personalId);
+    const both = await propose(ev.eventId as string, personalId, {
+      name: "Watching follow-up",
+      watch: { alertsPerDay: 3 },
+    });
+    expect(both.status).toBe(400);
+    expect(JSON.stringify(both.body)).toContain(FOLLOW_UP_NOT_WATCH);
+    expect(await draftsOf(ev.eventId as string)).toEqual([]);
+
+    const view = await ok(s.victor.request("GET", `/api/v1/automations/${automationId}`) as Promise<Res>);
+    const edit = (body: Json) =>
+      s.victor.request("PATCH", `/api/v1/automations/${automationId}`, {
+        expectedVersion: view.version,
+        ...body,
+      }) as Promise<Res>;
+    const watched = await edit({ watch: { alertsPerDay: 3 } });
+    expect(watched.status).toBe(400);
+    expect(watched.body).toMatchObject({ error: { code: "follow_up_shape" } });
+    // The source is fixed at creation: an edit carrying one (a watch gaining it, or any other) is refused, not dropped.
+    const sourced = await edit({ source: "personal_whatsapp" });
+    expect(sourced.status).toBe(400);
+    expect(sourced.body).toMatchObject({ error: { code: "validation_error" } });
+    const [row] = (
+      await s.su.query("select watch, version from app.automations where id = $1", [automationId])
+    ).rows as [Json];
+    expect(row).toEqual({ watch: null, version: view.version });
   });
 
   describe("the pre-check before any turn (no model while nothing is new)", () => {

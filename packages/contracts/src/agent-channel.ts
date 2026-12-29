@@ -30,6 +30,7 @@ import {
   AutomationSchedule,
   AutomationSource,
   AutomationWatch,
+  FOLLOW_UP_NOT_WATCH,
   FollowUpLanguage,
   followUpEveryMinutes,
   JsonPointer,
@@ -2230,6 +2231,7 @@ export const AgentChannelAutomationPropose = z
     if (!("cron" in v.schedule) || followUpEveryMinutes(v.schedule.cron) === null)
       issue("schedule", "a follow-up checks every 5 to 15 minutes");
     if (v.routineTemplate) issue("routineTemplate", "a follow-up is not a routine");
+    if (v.watch) issue("watch", FOLLOW_UP_NOT_WATCH);
   });
 export type AgentChannelAutomationPropose = z.infer<typeof AgentChannelAutomationPropose>;
 

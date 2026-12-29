@@ -44,7 +44,9 @@ import {
   digestCron,
   FAILURE_SENTENCES,
   FOLLOW_UP_EVERY,
+  FOLLOW_UP_NOT_WATCH,
   followUpEveryMinutes,
+  followUpIssues,
   isCronSchedule,
   JsonPointer,
   Mailbox,
@@ -1652,6 +1654,45 @@ describe("personal WhatsApp follow-ups (phase 34 D-04)", () => {
     // A language only travels with a follow-up.
     const { source: _s, ...plain } = propose;
     expect(AgentChannelAutomationPropose.safeParse(plain).success).toBe(false);
+  });
+
+  it("a follow-up is never a watch: the REST body, the agent's proposal and an edit refuse it on the server", () => {
+    const watch = { alertsPerDay: 3 };
+    const watched = CreateAutomationRequest.safeParse({ ...followUp, watch });
+    expect(watched.success).toBe(false);
+    expect(watched.error?.issues).toContainEqual(
+      expect.objectContaining({ path: ["watch"], message: FOLLOW_UP_NOT_WATCH }),
+    );
+    expect(followUpIssues({ ...followUp, watch })).toContainEqual({
+      path: "watch",
+      message: FOLLOW_UP_NOT_WATCH,
+    });
+    expect(followUpIssues(followUp)).toEqual([]);
+
+    const propose = {
+      eventId: ID,
+      agentId: ID2,
+      name: "Feature requests",
+      instructions: "When someone asks me for a feature, open a chat with research.",
+      schedule: { cron: "*/10 * * * *", timeZone: "Europe/Madrid" },
+      target: { kind: "dm" },
+      source: "personal_whatsapp",
+    };
+    const both = AgentChannelAutomationPropose.safeParse({ ...propose, watch });
+    expect(both.success).toBe(false);
+    expect(both.error?.issues).toContainEqual(
+      expect.objectContaining({ path: ["watch"], message: FOLLOW_UP_NOT_WATCH }),
+    );
+    // Either alone still parses.
+    const { source: _s, ...plain } = propose;
+    expect(AgentChannelAutomationPropose.safeParse({ ...plain, watch }).success).toBe(true);
+    expect(AgentChannelAutomationPropose.safeParse(propose).success).toBe(true);
+
+    // The source is fixed at creation: an edit that carries one is refused, never silently dropped.
+    const edit = UpdateAutomationRequest.safeParse({ expectedVersion: 1, source: "personal_whatsapp" });
+    expect(edit.success).toBe(false);
+    expect(edit.error?.issues[0]?.path).toEqual(["source"]);
+    expect(UpdateAutomationRequest.safeParse({ expectedVersion: 1, watch }).success).toBe(true);
   });
 
   it("the run reason and the view", () => {

@@ -633,6 +633,12 @@ export function followUpEveryMinutes(cron: string): number | null {
   return n >= FOLLOW_UP_EVERY.min && n <= FOLLOW_UP_EVERY.max ? n : null;
 }
 
+/**
+ * A follow-up reads the member's WhatsApp; a watch (ADR-0157) reads their connected services. One automation is never
+ * both: the contracts, `followUpIssues` and the API refuse the pair, as `ocw_automation_propose` does before sending.
+ */
+export const FOLLOW_UP_NOT_WATCH = "a watch takes no source";
+
 /** What a follow-up must be, as a create carries it (the API checks the same for a confirmed draft). */
 export interface FollowUpShape {
   actionKind?: "agent_turn" | "reminder" | "digest" | undefined;
@@ -640,6 +646,8 @@ export interface FollowUpShape {
   target?: { kind: string } | undefined;
   dmDelivery?: AutomationDmDelivery | undefined;
   fanOut?: { enabled: boolean } | undefined;
+  /** A watch's settings: present (not null) = the body or the row is a watch. */
+  watch?: unknown;
 }
 
 /** The fields of a `personal_whatsapp` create that break the follow-up shape (empty = it is one). */
@@ -656,6 +664,8 @@ export function followUpIssues(body: FollowUpShape): Array<{ path: string; messa
     out.push({ path: "dmDelivery", message: "a follow-up opens a new chat" });
   if (body.fanOut?.enabled !== true)
     out.push({ path: "fanOut", message: "a follow-up opens one chat per message" });
+  if (body.watch !== undefined && body.watch !== null)
+    out.push({ path: "watch", message: FOLLOW_UP_NOT_WATCH });
   return out;
 }
 
@@ -1039,6 +1049,8 @@ export const UpdateAutomationRequest = z
     dmDelivery: AutomationDmDelivery.optional(),
     /** ADR-0157: new settings of a watch; absent = unchanged. An automation never becomes, or stops being, a watch. */
     watch: AutomationWatch.optional(),
+    /** Phase 34 (D-04): the source is fixed at creation; an edit that carries one is refused, never dropped. */
+    source: z.never({ error: "the source is fixed at creation" }).optional(),
   })
   .superRefine((body, ctx) => {
     const { expectedVersion: _version, ...changes } = body;

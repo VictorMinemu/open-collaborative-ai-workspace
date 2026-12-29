@@ -1346,6 +1346,8 @@ export function createAutomationService(
           target: input.target ?? { kind: before.targetKind },
           dmDelivery: input.dmDelivery ?? before.dmDelivery,
           fanOut: { enabled: input.fanOut?.enabled ?? before.fanOutEnabled },
+          // A follow-up never becomes a watch (the contracts refuse a source on an edit, so no watch gains one).
+          watch: input.watch ?? before.watch,
         });
         if (issues.length > 0) throw followUpShape();
       }
