@@ -96,6 +96,7 @@ const RUN_OPS = new Set([
   "contextSignIn",
   "contextResize",
   "contextInput",
+  "contextFile",
   // Package runs start review and installer containers (sandboxd's POLICY_GATE "run", 07.8-17).
   "packageReview",
   "packageInstall",
@@ -152,6 +153,7 @@ const OPS = {
   "GET /v1/browsers/contexts/frames": "contextFrames",
   "POST /v1/browsers/contexts/input": "contextInput",
   "POST /v1/browsers/contexts/download": "contextDownload",
+  "POST /v1/browsers/contexts/file": "contextFile",
   "POST /v1/packages/review": "packageReview",
   "POST /v1/packages/install": "packageInstall",
   "POST /v1/packages/remove": "packageRemove",
@@ -1547,13 +1549,16 @@ export function createFakeSandboxd(opts = {}) {
       }
       case "contextAct": {
         const ctx = botContext(body);
-        if (!["click", "type", "select", "press", "scroll"].includes(body.action)) throw invalid("action");
+        if (!["click", "type", "select", "press", "scroll", "attach"].includes(body.action))
+          throw invalid("action");
         const needsRef = body.action !== "press" && body.action !== "scroll";
         if (needsRef || body.ref !== undefined) {
           if (!pageOf(ctx).nodes.some((n) => n.ref === body.ref)) {
             throw new OpError(409, "element_gone", "the element is gone; take a new snapshot");
           }
         }
+        if (body.only?.files.some((id) => !ctx.files?.has(id)))
+          throw new OpError(404, "not_found", "no such file");
         if (body.action === "click") ctx.focusRef = body.ref;
         if (body.action === "click" && body.ref === "export-link") {
           const blocked = go(ctx, EXPORT_HOST, body.allowCrossSite);
@@ -1705,6 +1710,13 @@ export function createFakeSandboxd(opts = {}) {
           ctx.inputs[type] = (ctx.inputs[type] ?? 0) + 1;
         }
         return { accepted: list.length };
+      }
+      case "contextFile": {
+        const ctx = botContext(body);
+        const size = Buffer.from(body.data, "base64").length;
+        ctx.files ??= new Map();
+        ctx.files.set(body.fileId, { name: body.name, size });
+        return { size };
       }
       case "contextDownload": {
         const ctx = contextOf(body);
