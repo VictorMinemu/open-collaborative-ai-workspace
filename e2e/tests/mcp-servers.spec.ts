@@ -490,8 +490,9 @@ async function seedConnections(serverId: string, n: number) {
   ).rows[0]?.organization_id;
   for (let i = 0; i < n; i++) {
     await asSuperuser(
-      `insert into app.connector_connections (organization_id, user_id, server_id, status)
-       values ($1, gen_random_uuid(), $2, 'connected')`,
+      `insert into app.connector_accounts
+         (organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, aad_form, status)
+       values ($1, $2, 'member', 'oauth', 'owner', gen_random_uuid(), 'Personal', 'personal', 2, 'connected')`,
       [org, serverId],
     );
   }
@@ -1020,8 +1021,11 @@ const CARD_COPY: Record<string, [string, string]> = {
 /** Seeds the organization's connection on a server (UI state only: no token is sealed, ids and labels only). */
 async function seedOrgConnection(serverId: string, method: "oauth" | "client_credentials") {
   await asSuperuser(
-    `insert into app.connector_org_connections (organization_id, server_id, method, status, account_label, client_id)
-     select organization_id, id, $2, 'connected', $3, $4 from app.mcp_servers where id = $1`,
+    `insert into app.connector_accounts
+       (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, account_label,
+        client_id)
+     select organization_id, id, 'org', $2, 'company', 'Company', 'company', 3, 'connected', $3, $4
+       from app.mcp_servers where id = $1`,
     [
       serverId,
       method,

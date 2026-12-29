@@ -269,9 +269,7 @@ function expectOwnKeyRefused(r: { body: string; call: { status: number; body: un
 /** The G3 sheet for Holded, from the bot's Tools settings (Details on the Holded source). */
 async function openHoldedSheet(page: Page): Promise<Locator> {
   const settings = await openTeamBotSheet(page, BOT);
-  const source = settings
-    .getByTestId("tool-source")
-    .filter({ has: page.getByText("Holded", { exact: true }) });
+  const source = settings.locator('[data-testid="tool-source"][data-source="Holded"]');
   await source.getByTestId("tool-source-details").click();
   const sheet = page.locator(SHEET);
   await expect(sheet).toBeVisible();
@@ -291,11 +289,11 @@ async function setupOf(s: Seed): Promise<{
   return res.json();
 }
 
-/** Finanzas's stored fixed account (superuser read of `app.connector_bot_connections`). */
+/** Finanzas's stored fixed account (superuser read of its row in `app.connector_accounts`, ADR-0062). */
 async function botRows(agentId: string) {
   return (
     await asSuperuser<{ status: string; secret_id: string | null }>(
-      "select status, secret_id from app.connector_bot_connections where agent_id = $1",
+      "select status, secret_id from app.connector_accounts where custody = 'bot' and agent_id = $1",
       [agentId],
     )
   ).rows;
@@ -562,11 +560,7 @@ test("Sam's Disconnect returns Finanzas to each person's account; deleting Holde
     expect(secretId, "the fixed key's secret").not.toBe("");
     const deleted = await seeded.sam.delete(`/api/v1/mcp-servers/${seeded.holded.id}?clearConnections=true`);
     expect(deleted.ok(), `delete Holded: ${deleted.status()}`).toBe(true);
-    const rows = await asSuperuser<{ n: number }>(
-      "select count(*)::int as n from app.connector_bot_connections where agent_id = $1",
-      [seeded.finanzasId],
-    );
-    expect(rows.rows[0]?.n, "no connector_bot_connections row for Finanzas").toBe(0);
+    expect(await botRows(seeded.finanzasId), "no fixed account for Finanzas").toEqual([]);
     const secrets = await asSuperuser<{ n: number }>(
       "select count(*)::int as n from app.secrets where id = $1",
       [secretId],

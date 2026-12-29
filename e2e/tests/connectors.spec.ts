@@ -805,7 +805,7 @@ test("admin: Re-probe a per-member connector with your own connection, or be sen
 
     // A sign-in that stopped working asks to reconnect, not to connect (07.4-14, WINDOWS #196).
     await asSuperuser(
-      "update app.connector_connections set status = 'needs_reconnect', last_error = 'invalid_grant' where server_id = $1",
+      "update app.connector_accounts set status = 'needs_reconnect', last_error = 'invalid_grant' where server_id = $1",
       [crm.id],
     );
     await card.getByTestId("mcp-reprobe").click();
