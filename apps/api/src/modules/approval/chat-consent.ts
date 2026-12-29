@@ -10,6 +10,7 @@ import {
   canonicalJson,
   isPrivateBotChat,
   parseChatConsent,
+  socialSiteOf,
   WORK_SESSION_FILE_TOOL_NAMES,
 } from "@ocw/contracts";
 import {
@@ -17,6 +18,7 @@ import {
   agentToolCalls,
   agentTurns,
   approvalRequests,
+  attachments,
   botChatQueue,
   browserSigninRequests,
   conversationMembers,
@@ -37,6 +39,7 @@ import {
   contentShown,
   correctsTargets,
   ownWords,
+  publicationShown,
   type Said,
   type TargetEvidence,
   type TargetLevel,
@@ -460,6 +463,69 @@ export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise
   return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
 }
 
+/** ADR-0167: whether the person wrote this publication's text, or read it in the chat, whole and in one message. */
+export async function publicationRead(tx: Tx, p: ConsentProof, text: string): Promise<boolean> {
+  const { said } = await exchangeOf(tx, p);
+  return publicationShown(text, said, await evidenceFor(tx, p), p.outside === "turn");
+}
+
+/**
+ * ADR-0167: whether the person means each of these files: they sent it with this message or the one before, the agent
+ * showed it to them in between, or the agent named it there and no other file here has that name.
+ */
+export async function filesGiven(tx: Tx, p: ConsentProof, ids: readonly string[]): Promise<boolean> {
+  if (ids.length === 0) return true;
+  const { previous, shown } = await exchangeOf(tx, p);
+  const colleague = new Set(shown.filter((m) => m.text === "").map((m) => m.seq));
+  const rows = await tx
+    .select({
+      id: attachments.id,
+      name: attachments.filename,
+      seq: messages.seq,
+      by: messages.authorKind,
+      author: messages.authorId,
+    })
+    .from(attachments)
+    .innerJoin(messages, eq(messages.id, attachments.messageId))
+    .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        isNull(messages.deletedAt),
+        isNull(transferOrigins.id),
+        lte(messages.seq, p.seq),
+        sql`${attachments.filename} in (select a.filename from app.attachments a where ${inArray(sql`a.id`, [...ids])})`,
+      ),
+    );
+  return ids.every((id) => {
+    const file = rows.find((r) => r.id === id);
+    if (!file) return false;
+    if (file.by === "agent")
+      return file.author === p.turn.agentId && file.seq > previous && !colleague.has(file.seq);
+    if (file.by !== "user" || file.author !== p.turn.userId) return false;
+    if (file.seq >= previous) return true;
+    const alone = rows.every((r) => r.id === id || r.name !== file.name);
+    return alone && shown.some((m) => m.text.includes(file.name));
+  });
+}
+
+/** ADR-0167: what this message already let the agent publish. */
+export async function publishedWith(tx: Tx, p: ConsentProof): Promise<Record<string, unknown>[]> {
+  const rows = await tx
+    .select({ args: toolCallApprovals.argumentsCanonical })
+    .from(approvalRequests)
+    .innerJoin(toolCallApprovals, eq(toolCallApprovals.id, approvalRequests.resourceId))
+    .where(
+      and(
+        eq(approvalRequests.consentMessageId, p.messageId),
+        eq(toolCallApprovals.tool, BUILTIN_TOOLS.browserAct),
+      ),
+    );
+  return rows
+    .map((r) => JSON.parse(r.args) as Record<string, unknown>)
+    .filter((args) => args.action === "publish");
+}
+
 /** ADR-0161: whether the person wrote, or was shown, every one of these values. */
 export async function valuesSaid(tx: Tx, p: ConsentProof, said: Said): Promise<boolean> {
   return said.length === 0 || valuesShown(said, await evidenceFor(tx, p));
@@ -536,11 +602,15 @@ const HOSTS = /(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]{2,}/gu;
 
 /**
  * Whether the person named this site: its host, or the name people use for it ("holded" for app.holded.com). A name
- * alone fits any domain that contains it, so it only counts for a site the person signed in to.
+ * alone fits any domain that contains it, so it only counts for a site the person signed in to. `answered`: what the
+ * agent told them right before counts too, as the site of a publication they then agreed to (ADR-0167).
  */
-export async function personNamed(tx: Tx, p: ConsentProof, host: string): Promise<boolean> {
-  const { own } = await evidenceFor(tx, p);
-  const said = own.map(ownWords).join("\n").normalize("NFKC").toLowerCase();
+export async function personNamed(tx: Tx, p: ConsentProof, host: string, answered = false): Promise<boolean> {
+  const { own, seen } = await evidenceFor(tx, p);
+  const words = [...own.map(ownWords), ...(answered ? seen.map(visibleText) : [])]
+    .join("\n")
+    .normalize("NFKC");
+  const said = words.toLowerCase();
   const bare = host
     .toLowerCase()
     .replace(/:\d+$/, "")
@@ -549,7 +619,12 @@ export async function personNamed(tx: Tx, p: ConsentProof, host: string): Promis
   const hosts = (said.match(HOSTS) ?? []).map((h) => h.replace(/^www\./, ""));
   if (hosts.includes(bare) || (domain && hosts.includes(domain))) return true;
   const name = getDomainWithoutSuffix(bare, domains);
-  if (!domain || !name || name.length < 3 || !said.split(/[^\p{L}\p{N}-]+/u).includes(name)) return false;
+  const social = socialSiteOf(bare);
+  const called =
+    social?.names.some((n) => says(fold(said), n)) ||
+    social?.exactNames?.some((n) => words.split(/[^\p{L}\p{N}@.-]+/u).includes(n));
+  const named = !!name && name.length >= 3 && said.split(/[^\p{L}\p{N}-]+/u).includes(name);
+  if (!domain || !(called || named)) return false;
   const signedIn = await tx
     .selectDistinct({ host: browserSigninRequests.host })
     .from(browserSigninRequests)

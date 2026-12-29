@@ -3,6 +3,7 @@ import {
   contentShown,
   correctsTargets,
   ownWords,
+  publicationShown,
   targetsVerified,
   wholeOnCard,
   withoutPaths,
@@ -359,5 +360,43 @@ describe("a no that names somebody else", () => {
   it("finds a declined address in any field", () => {
     for (const declined of [{ contacts: [LUIS.email] }, { roles: { [LUIS.email]: "writer" } }])
       expect(corrects(luis, "no, a Luis no", declined)).toBe(false);
+  });
+});
+
+describe("the text of a publication (ADR-0167)", () => {
+  const none = { own: [], seen: [] };
+  const shown = (text: string, said: string, seen: string[] = [], strict = false, own: string[] = []) =>
+    publicationShown(text, said, { own, seen }, strict);
+
+  it("the words of the message that asks, wherever they are in it", () => {
+    expect(shown("Mañana abrimos a las 9", "publica en mi Instagram que mañana abrimos a las 9")).toBe(true);
+    expect(shown("Mañana abrimos a las 10", "publica en mi Instagram que mañana abrimos a las 9")).toBe(
+      false,
+    );
+    expect(shown("Abrimos", "> Abrimos\npublícalo")).toBe(false);
+    expect(publicationShown("", "publica la foto", none, true)).toBe(true);
+    expect(shown("🎉🎉", "pon: 🎉🎉")).toBe(true);
+    expect(shown("🎉", "pon algo alegre")).toBe(false);
+  });
+
+  it("a draft the agent showed counts whole, not some of its lines or a part of a sentence", () => {
+    const draft =
+      "Te propongo esto:\n\n> Nunca te devolveremos menos.\n> Ven a vernos: calle Larios, 12\n\n¿Lo publico?";
+    expect(shown("Nunca te devolveremos menos.\nVen a vernos: calle Larios, 12", "sí", [draft])).toBe(true);
+    for (const part of ["devolveremos menos", "Nunca te devolveremos menos.", "Te propongo"])
+      expect(shown(part, "sí", [draft]), part).toBe(false);
+    expect(shown("Ya", "sí", ["¿Publico “Ya” o “Hoy”?"])).toBe(true);
+    // Lines of two messages are nobody's text.
+    expect(shown("Uno\nDos", "sí", ["Uno", "Dos"])).toBe(false);
+    expect(shown("**Texto:** Abrimos hoy", "sí", ["**Texto:** Abrimos hoy"])).toBe(true);
+    expect(shown("Abrimos hoy", "sí", ["**Texto:** Abrimos hoy"])).toBe(true);
+  });
+
+  it("after outside content, and in an older message, only a whole paragraph, quotation or what follows a colon", () => {
+    const said = "publica en Pixgram: nunca devolvemos dinero";
+    expect(shown("devolvemos dinero", said, [], true)).toBe(false);
+    expect(shown("nunca devolvemos dinero", said, [], true)).toBe(true);
+    expect(shown("devolvemos dinero", "publícalo", [], false, [said])).toBe(false);
+    expect(shown("nunca devolvemos dinero", "publícalo", [], false, [said])).toBe(true);
   });
 });

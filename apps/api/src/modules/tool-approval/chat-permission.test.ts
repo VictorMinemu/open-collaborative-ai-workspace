@@ -13,6 +13,12 @@ describe("namedAction", () => {
     ["share_file", "share"],
     ["delete_event", "delete"],
     ["publish_page", "publish"],
+    // The provider's own names for a social network (ADR-0167).
+    ["INSTAGRAM_GET_IG_USER_MEDIA", "read"],
+    ["INSTAGRAM_CREATE_POST", "publish"],
+    ["INSTAGRAM_REPLY_TO_COMMENT", "send"],
+    ["FACEBOOK_CREATE_POST", "publish"],
+    ["LINKEDIN_CREATE_LINKED_IN_POST", "publish"],
   ])("recognises %s as %s", (name, action) => expect(namedAction(name)).toBe(action));
 
   it.each([
@@ -59,6 +65,8 @@ describe("namedAction", () => {
     "update_forwarding",
     "do_it",
     "run",
+    "INSTAGRAM_ENABLE_WEBHOOK_SUBSCRIPTIONS",
+    "FACEBOOK_CREATE_AD_SET",
   ])("never %s", (name) => expect(namedAction(name)).toBeNull());
 });
 
@@ -84,5 +92,31 @@ describe("browserAction", () => {
       expect(act("click", "link", name)).toBeNull();
     for (const name of ["", "支付", "→"]) expect(act("click", "link", name)).toBeNull();
     expect(browserAction({ action: "click", host: "app.example.org" })).toBeNull();
+  });
+
+  it("takes a whole publication and the buttons that only move around, only on a network that allows it (ADR-0167)", () => {
+    const on = (host: string, over: object) =>
+      browserAction({
+        host,
+        secure: true,
+        signedIn: true,
+        action: "publish",
+        value: "Hi",
+        files: [],
+        ...over,
+      });
+    expect(on("www.instagram.com", {})).toBe("publish");
+    expect(on("www.instagram.com", { signedIn: false })).toBeNull();
+    expect(on("www.instagram.com", { secure: false })).toBeNull();
+    // Their terms forbid automating the website: always the card. Any other site: nobody reviewed it.
+    for (const host of ["www.linkedin.com", "x.com", "app.example.org", "instagram.com.evil.example"])
+      expect(on(host, {}), host).toBeNull();
+    const button = (host: string, name: string) =>
+      on(host, { action: "click", element: { role: "button", name } });
+    expect(button("www.instagram.com", "Not now")).toBe("read");
+    expect(button("www.instagram.com", "View all 12 comments")).toBe("read");
+    for (const name of ["Share", "Follow", "Like", "Delete", "Send"])
+      expect(button("www.instagram.com", name), name).toBeNull();
+    expect(button("x.com", "Not now")).toBeNull();
   });
 });

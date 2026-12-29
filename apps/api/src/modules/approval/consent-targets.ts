@@ -254,6 +254,50 @@ export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
   return true;
 }
 
+/** Where a text can start or end inside a line: a quotation mark, or what follows a colon. */
+const EDGE = /["“”„«»]|:(?=[\s*_])/u;
+/** ... and between lines: an empty line, or where a Markdown quotation starts or ends. */
+const paragraphs = (s: string) => {
+  const parts: string[][] = [[]];
+  let quoted = false;
+  for (const line of s.split(/\r?\n/)) {
+    const [mark = ""] = /^\s*(?:>\s?)+/.exec(line) ?? [];
+    const text = line.slice(mark.length);
+    if (!text.trim() || quoted !== (mark !== "")) parts.push([]);
+    quoted = mark !== "";
+    if (text.trim()) parts.at(-1)?.push(text);
+  }
+  return parts.map((p) => p.join("\n")).flatMap((p) => p.split(EDGE));
+};
+const pieces = (s: string) => {
+  const parts = paragraphs(straight(s))
+    .map((part) => wordsOf(part).join(" "))
+    .filter((part) => part !== "");
+  return ` | ${parts.join(" | ")} | `;
+};
+
+/**
+ * ADR-0167: whether a text that everyone will read stands in one message, whole: a part of it can say the
+ * opposite. `said`: the message that gives permission. Its own words may name the text anywhere in it, unless outside
+ * content was read after it (`strict`).
+ */
+export function publicationShown(
+  text: string,
+  said: string,
+  evidence: Pick<TargetEvidence, "own" | "seen">,
+  strict: boolean,
+): boolean {
+  if (text.trim() === "") return true;
+  const now = ownWords(said);
+  const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)];
+  const words = wordsOf(straight(text)).join(" ");
+  // Only signs or emoji: nothing to compare but the signs themselves.
+  if (words === "") return messages.some((m) => paragraphs(m).some((part) => part.trim() === text.trim()));
+  if (!strict && ` ${wordsOf(straight(now)).join(" ")} `.includes(` ${words} `)) return true;
+  const whole = pieces(text);
+  return messages.some((m) => pieces(m).includes(whole));
+}
+
 /** Values an action sets, each as the ways a person may write it. All of them must be found. */
 export type Said = readonly (readonly string[])[];
 
