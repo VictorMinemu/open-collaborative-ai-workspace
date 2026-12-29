@@ -419,7 +419,10 @@ describe("D-35: a question asked after outside content gives a tainted answer tu
     const turn = await deliveredFor(res.messageId as string, novaId);
     expect(turn.turn.tainted).toBe(true);
     expect(await turnRow(turn.eventId)).toMatchObject({ tainted: true, origin_kind: "question_answer" });
-    for (const name of PERSONAL_WORK_TOOL_NAMES) expect(turn.turn.tools).not.toContain(name);
+    // ADR-0181: the mark only came with the question, so their yes may still answer the card of a new session.
+    for (const name of PERSONAL_WORK_TOOL_NAMES)
+      if (name === BUILTIN_TOOLS.approvalAnswer) expect(turn.turn.tools).toContain(name);
+      else expect(turn.turn.tools).not.toContain(name);
     // D-31: the tainted answer turn may ask again.
     expect(turn.turn.tools).toContain(ASK);
   });

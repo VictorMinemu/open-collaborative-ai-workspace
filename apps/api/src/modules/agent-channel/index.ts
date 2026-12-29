@@ -48,6 +48,7 @@ import {
   findAgent,
 } from "../agent";
 import type { AgentSettings } from "../agent-settings";
+import type { StartJudge } from "../ai-chat";
 import { type ApprovalService, registerChatConsent } from "../approval";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
@@ -299,6 +300,8 @@ export function createAgentChannelModule(
     memory: MemoryService;
     /** Work Zone proposals (07.5-08): the work-session module's service; absent = the two routes are not served. */
     workZone?: WorkZoneProposalService | null;
+    /** ADR-0181: the separate model that reads a person's words after outside content; absent = the card decides. */
+    startJudge?: StartJudge;
     projectTools?: import("../work-session").ProjectToolService | null;
     /**
      * A bot's own Work Zone sessions (07.16-15, PD-03): the work-session module, whose `bots` start sessions in the bot's
@@ -352,7 +355,7 @@ export function createAgentChannelModule(
      * (`/tool-calls`, `/connectors/call`, `/http-requests`) inside its claim transaction.
      */
     toolApproval: ToolApprovalGate;
-    delegation?: Pick<ApprovalService, "request" | "answerWaiting">;
+    delegation?: Pick<ApprovalService, "request" | "answerWaiting" | "prepareAnswer">;
     /**
      * Bot sandboxes (07.8-05, D-02 (b)): the sandboxd client of the sandbox module, null when `OCW_SANDBOX_URL` is not
      * configured (every sandbox call then answers `service_unavailable` after its decision).
@@ -933,7 +936,7 @@ export function createAgentChannelModule(
           // Memory files (07.2-11, MEM-04): list, read, write own scopes, propose; agent ∩ human ∩ the audience.
           registerMemoryFileRoutes(scope, { core, perms, memory: opts.memory });
           // Work Zone proposals (07.5-08, D-03): the projects a turn's human may use, and a session proposed as a card.
-          if (opts.workZone) registerWorkZoneRoutes(scope, core, opts.workZone);
+          if (opts.workZone) registerWorkZoneRoutes(scope, core, opts.workZone, opts.startJudge);
           if (opts.projectTools) registerWorkProjectToolRoutes(scope, core, opts.projectTools);
           // A bot's own Work Zone sessions (07.16-15, D-05, PD-03): started in its sponsor's name, within its profile.
           if (opts.workSession) {
@@ -1002,6 +1005,7 @@ export function createAgentChannelModule(
               reminders: opts.reminders,
               proposals: opts.automations,
               approvals: opts.delegation,
+              judge: opts.startJudge,
             });
           }
           // Long bot tasks (07.17.1.1.2-08, D-02, PD-08): start, continue and finish the bot's own task in its thread,
