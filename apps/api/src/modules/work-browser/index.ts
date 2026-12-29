@@ -53,7 +53,14 @@ const SESSION_DEVICE_TTL_MS = 5_000;
 
 export function createWorkBrowserModule(
   core: Core,
-  deps: { hub: DeviceHub; allowedOrigins?: Set<string> },
+  deps: {
+    hub: DeviceHub;
+    allowedOrigins?: Set<string>;
+    /** ADR-0153: true once this API is shutting down (its closed live views are dropped connections). */
+    stopping?(): boolean;
+    /** Test hook: how long a holder whose connection dropped may come back. */
+    graceMs?: number;
+  },
 ): WorkBrowserModule {
   let live: WorkLiveHub | null = null;
   const perms = createPermissionService(core);
@@ -106,6 +113,8 @@ export function createWorkBrowserModule(
           perms,
           hub: deps.hub,
           allowedOrigins: deps.allowedOrigins ?? new Set(),
+          ...(deps.stopping ? { stopping: deps.stopping } : {}),
+          ...(deps.graceMs ? { graceMs: deps.graceMs } : {}),
           // D-33: this instance's frames transit (one per instance; its id only tells its own messages apart).
           relay: createLiveRelay({ bus: core.bus, instanceId: randomUUID(), log: core.log }),
         });

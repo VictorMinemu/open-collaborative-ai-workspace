@@ -1,0 +1,1 @@
+ALTER TABLE "app"."browser_contexts" ADD COLUMN "lease_id" uuid;

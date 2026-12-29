@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { type BrowserLeaseFrame, WORK_BROWSER_AUDIT } from "@ocw/contracts";
 import { type Tx, workBrowsers, workPrompts, workSessions } from "@ocw/db";
-import { and, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { RedisBus } from "../../lib/redis";
-import { TAKEOVER_MS, TAKEOVER_WARN_MS } from "../browser";
+import { TAKEOVER_MS } from "../browser";
 import type { DeviceHub } from "../device";
 import type { PermissionService } from "../organization";
 import { sessionFacts } from "../work-session";
-
-export { TAKEOVER_MS, TAKEOVER_WARN_MS };
 
 /**
  * The takeover lease of a Work Zone session's page (07.13-18; D-20, D-22, D-28, PD-14, PD-15; WZB-08, WZB-09): the
@@ -24,10 +22,12 @@ export { TAKEOVER_MS, TAKEOVER_WARN_MS };
  * - **One holder:** `take` is one conditional UPDATE, winning only while nobody holds a lease (a lapsed lease without
  *   input is taken over; a lapsed one WITH input waits for the sweep, which closes that page first).
  * - **How it ends** (`endWorkLease`): the hand back (`released`, with or without `save`), the socket closing
- *   (`closed`), 10 minutes without input (`idle`), lost access (`access_lost`), or the device unreachable at take
+ *   (`closed`), an hour without input with the view open (`idle`), lost access (`access_lost`), or the device unreachable at take
  *   (`upstream_failed`). An end that is no hand back (`ABANDONING`) after input is ABANDONED (ADR-0029): the page row is
  *   closed in the same transaction (`work_browser.closed { endReason: takeover_abandoned }`), so no viewer ever sees
  *   what the person left in it, and the device is told `browser.lease { abandoned }` (it closes the page).
+ * - **A dropped connection** (ADR-0153) ends nothing at once: `detachWorkLease` leaves the lease to its holder for the
+ *   grace, and `resumeWorkLease` brings the same person back to the same lease (`lease_id` is their key).
  * - **The hand back that saves** (D-22, PD-15): `release { save: true }` mints the one-use upload in the same
  *   transaction (the four `upload_*` columns together: the member, the page's origin, 5 minutes); the device then gets
  *   `browser.handback { save: true, uploadId }` and PUTs the site's state (07.13-17 seals it).
@@ -220,6 +220,43 @@ const held = (p: { sessionId: string; leaseId: string; userId: string }) =>
     eq(workBrowsers.leaseId, p.leaseId),
     eq(workBrowsers.controllerUserId, p.userId),
   );
+
+/**
+ * ADR-0153: the holder comes back to the lease they hold after a dropped connection: the same person, the same lease,
+ * still live, on a page that holds no other member's sign-in (HI-03). Nothing is taken. `input` says whether they
+ * already sent input in it.
+ */
+export async function resumeWorkLease(
+  tx: Tx,
+  p: { sessionId: string; leaseId: string; userId: string; nowMs?: number },
+): Promise<{ input: boolean } | null> {
+  const now = p.nowMs ?? Date.now();
+  const [row] = await tx
+    .update(workBrowsers)
+    .set({ leaseExpiresAt: iso(now + TAKEOVER_MS), updatedAt: sql`now()` })
+    .where(
+      and(
+        held(p),
+        gt(workBrowsers.leaseExpiresAt, iso(now)),
+        or(isNull(workBrowsers.signinUserId), eq(workBrowsers.signinUserId, p.userId)),
+      ),
+    )
+    .returning({ input: workBrowsers.leaseInput });
+  return row ?? null;
+}
+
+/** ADR-0153: the holder's connection dropped: the lease stays theirs for `forMs`, whatever happens to this instance. */
+export async function detachWorkLease(
+  tx: Tx,
+  p: { sessionId: string; leaseId: string; userId: string; forMs: number; nowMs?: number },
+): Promise<boolean> {
+  const rows = await tx
+    .update(workBrowsers)
+    .set({ leaseExpiresAt: iso((p.nowMs ?? Date.now()) + p.forMs), updatedAt: sql`now()` })
+    .where(held(p))
+    .returning({ sessionId: workBrowsers.workSessionId });
+  return rows.length > 0;
+}
 
 /** Pushes the holder's lease to 10 minutes after `nowMs`; null when they no longer hold it. */
 export async function keepWorkLease(

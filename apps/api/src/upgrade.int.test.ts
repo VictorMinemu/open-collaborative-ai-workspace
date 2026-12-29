@@ -220,6 +220,8 @@ const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 /** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
 const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
+/** ADR-0153: the id of a browser takeover lease (one nullable column). */
+const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
 const POST_MIGRATE = join(
@@ -360,6 +362,7 @@ const HEAD_ONLY = [
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
   CHAT_TITLES_LOST_TURNS,
+  TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
@@ -2611,6 +2614,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
         CHAT_TITLES_LOST_TURNS,
+        TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });

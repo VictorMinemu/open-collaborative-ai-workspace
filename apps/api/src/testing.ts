@@ -73,6 +73,8 @@ export interface TestStackOptions {
   deviceFrameMaxBytes?: number;
   /** A compatibility manifest other than the bundled one, e.g. with a broken range (07.11 PD-12 start tests). */
   runtimeManifest?: RuntimeCompatibilityManifest;
+  /** A shorter wait for a live view's holder whose connection dropped (ADR-0153). */
+  liveGraceMs?: number;
   /** Shorter bot browser call deadlines for this stack (CI p64/p66 deadline tests). */
   browserBudgetsMs?: BrowserBudgets;
   /** Shorter bot sandbox call budgets for this stack (CI p142/p164/p178 cold-start tests). */
@@ -225,6 +227,7 @@ async function buildStack(
     ...(opts.messagingWorker ? { messagingWorker: opts.messagingWorker } : {}),
     ...(opts.deviceFrameMaxBytes ? { deviceFrameMaxBytes: opts.deviceFrameMaxBytes } : {}),
     ...(opts.runtimeManifest ? { runtimeManifest: opts.runtimeManifest } : {}),
+    ...(opts.liveGraceMs ? { liveGraceMs: opts.liveGraceMs } : {}),
     ...(opts.browserBudgetsMs ? { browserBudgetsMs: opts.browserBudgetsMs } : {}),
     ...(opts.sandboxBudgetsMs ? { sandboxBudgetsMs: opts.sandboxBudgetsMs } : {}),
     ...(opts.botFileDeadlineMs ? { botFileDeadlineMs: opts.botFileDeadlineMs } : {}),

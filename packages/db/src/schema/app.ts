@@ -6788,6 +6788,12 @@ export const browserContexts = appSchema.table(
      * sweep ends it. Reset when a lease starts or ends.
      */
     leaseInput: boolean("lease_input").notNull().default(false),
+    /**
+     * ADR-0153: names the CURRENT lease. Its holder comes back to it with this id after a dropped connection, and every
+     * write of a live view is for this lease only. Means nothing while `controller_user_id` is null; never shown to
+     * anyone but the holder. Null for a lease taken by code older than this column.
+     */
+    leaseId: uuid("lease_id"),
     pausedFor: text("paused_for", { enum: ["approval", "signin"] }),
     heldUntil: ts("held_until"),
     openedAt: ts("opened_at").notNull().defaultNow(),
