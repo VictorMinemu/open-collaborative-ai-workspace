@@ -260,6 +260,8 @@ const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe")
 <form>${field("Palabras clave", "")}${field("Código", 'name="codigo"')}${field("Boarding pass", "")}${field("Clave", 'name="k"')}</form>
 <form><p>Give the 3rd letter of your password</p>${["Third", "Listed"].map((n, i) => `<label>${n} <select${i ? ' size="12"' : ""}>${[..."-abcdefghij"].map((x) => `<option>${x}</option>`).join("")}</select></label>`).join("")}</form>
 <form>${field("Repeat it", 'name="user_pass"')}${field("Wi-Fi", 'type="password" id="wifi"')}<button type="button" onclick="document.getElementById('wifi').type='text'">Show it</button></form>
+<form>${field("Event password", 'name="e1"')}${field("Monthly password", 'name="e3"')}</form>
+<div role="group" aria-label="Around" style="width:24px"><select size="12" aria-label="Your password, letter 3">${[..."-abcdefghij"].map((x) => `<option>${x}</option>`).join("")}</select></div>
 <div contenteditable="true" aria-label="Editor">text</div>
 <form><label>Size <select><option>small</option><option>large</option></select></label>${field("Email two", 'id="e2"')}${field("Then", 'type="password"')}</form>
 <form><p>We sent a text to your phone.</p>${field("Your code here", 'name="c"')}</form>

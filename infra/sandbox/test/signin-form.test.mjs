@@ -290,6 +290,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       Then: no,
       "Repeat it": no,
       "Wi-Fi": no,
+      "Event password": no,
+      "Monthly password": no,
       "Email two": "typed",
     });
     const pick = async (name, option) => {
@@ -305,6 +307,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.ok(picks.length > 0 && picks.every((n) => n.secret === true));
     for (const n of picks) assert.notEqual(await act({ action: "click", ref: n.ref }), undefined);
     assert.ok((await Promise.all([act({ action: "click", ref: picks.at(-1).ref })])).includes(no));
+    const around = nodes.find((n) => n.name === "Around").ref;
+    assert.equal(await act({ action: "click", ref: around }), no);
     // Shown, it is still the password.
     await agent.ok("contextAct", {
       contextId: c,

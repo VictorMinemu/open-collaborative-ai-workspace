@@ -255,7 +255,7 @@ export function installSignInWorld() {
     /one.?time|\botp\b|\bmfa\b|\b2fa\b|\btotp\b|verification code|(security|access|auth(entication|enticator)?|login|sign.?in|sms|text|phone|mobile|e-?mail|app|backup|recovery|\d.?digit) code|\bpasscode\b|c[oó]digo (de |por |del )?(verificaci[oó]n|seguridad|acceso|un solo uso|sms|correo|m[oó]vil|tel[eé]fono|respaldo|recuperaci[oó]n)/i;
   /** Words that hold "pass" or "clave" and are no password. */
   const NOT_PASSWORD =
-    /palabras? clave|clave (de )?(producto|art[ií]culo|pa[ií]s|p[uú]blica|sat)|(boarding|day|season|travel|bus|train|ski|parking|event|month(ly)?|week(ly)?) pass|pass (rate|type|number)/gi;
+    /\bpalabras? clave\b|\bclave (de )?(producto|art[ií]culo|pa[ií]s|p[uú]blica|sat)\b|\b(boarding|day|season|travel|bus|train|ski|parking|event|month(ly)?|week(ly)?) pass\b(?! ?(word|phrase|code))|\bpass (rate|type|number)\b/gi;
   const JUST_PIN = /^((enter|introduce|escribe) )?((the|your|el|tu) )?(\d.?(digit|d[ií]gitos) )?pin\W*$/i;
   /** One character of something the person knows ("the 3rd letter of your password"). */
   const oneCharacter = (el) =>
@@ -819,7 +819,7 @@ export function installSignInWorld() {
 
   /** A click that picks from such a list: an option of it, or the open list itself. */
   const secretPick = (el) => {
-    const list = el?.closest?.("select");
+    const list = (el?.nodeType === 3 ? el.parentElement : el)?.closest?.("select");
     return !!list && (el !== list || list.multiple || list.size > 1) && secret(list);
   };
 

@@ -873,7 +873,9 @@ async function perform(ctx, action, backendNodeId, input, still) {
   const cdp = ctx.cdp;
   if (action === "click") {
     const b = await boxOf(ctx, backendNodeId);
-    await mouseClick(cdp, b.x + b.width / 2, b.y + b.height / 2, still);
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    await notSecretPick(ctx, at);
+    await mouseClick(cdp, at.x, at.y, still);
   } else if (action === "type") {
     const text = String(input.text ?? "");
     if (text.length > 2000) fail("invalid_request", "text over 2000 characters");
@@ -964,6 +966,22 @@ async function notSecret(ctx, action, backendNodeId, input) {
     picks
       ? "function () { return __ocwSignIn.secretPick(this); }"
       : "function () { return __ocwSignIn.secret(this); }",
+  );
+  if (secret !== false) fail("secret_field", SECRET_FIELD);
+}
+
+/** The same for what lies under the click, whatever the bot named: a list of a password's characters may be there. */
+async function notSecretPick(ctx, { x, y }) {
+  // The click is placed in the viewport, this query in the document.
+  const { cssLayoutViewport: at } = await ctx.cdp.send("Page.getLayoutMetrics");
+  const hit = await ctx.cdp
+    .send("DOM.getNodeForLocation", { x: Math.round(x + at.pageX), y: Math.round(y + at.pageY) })
+    .catch(() => null);
+  if (!hit?.backendNodeId) return;
+  const secret = await callOnElement(
+    ctx,
+    hit.backendNodeId,
+    "function () { return __ocwSignIn.secretPick(this); }",
   );
   if (secret !== false) fail("secret_field", SECRET_FIELD);
 }
