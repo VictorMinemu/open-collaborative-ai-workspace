@@ -4610,7 +4610,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
  IF OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL AND (OLD.private_generation IS NOT NULL OR EXISTS(
    SELECT FROM app.browser_sessions s WHERE s.organization_id=OLD.organization_id AND s.id=OLD.session_id
-     AND s.profile_id IS NOT NULL)) THEN
+     AND (s.profile_id IS NOT NULL OR s.pending))) THEN
    NEW.private_close_pending := true;
  END IF;
  RETURN NEW;
@@ -4624,7 +4624,7 @@ CREATE TRIGGER track_private_close BEFORE UPDATE OF closed_at ON app.browser_con
 CREATE OR REPLACE FUNCTION app.end_derived_contexts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
 BEGIN
- IF OLD.profile_id IS NOT NULL THEN
+ IF OLD.profile_id IS NOT NULL OR OLD.pending THEN
    UPDATE app.browser_contexts SET state='ended',end_reason='access_lost',closed_at=clock_timestamp(),
      paused_for=NULL,held_until=NULL,controller_user_id=NULL,lease_expires_at=NULL,lease_input=false,
      private_close_pending=true
@@ -4637,6 +4637,46 @@ REVOKE ALL ON FUNCTION app.end_derived_contexts() FROM PUBLIC,ocw_app,ocw_auth;
 DROP TRIGGER IF EXISTS end_derived_contexts ON app.browser_sessions;
 CREATE TRIGGER end_derived_contexts BEFORE DELETE ON app.browser_sessions
  FOR EACH ROW EXECUTE FUNCTION app.end_derived_contexts();
+
+-- ADR-0152: a sign-in request that ends, on any path, keeps nothing of what the person was typing. Its step goes, its
+-- sealed draft goes, and its placeholder session goes, which first closes the page (`end_derived_contexts`): a page where
+-- something was typed never stays open for a sign-in that did not succeed. A success has already moved the page to the
+-- site's own session, so no placeholder is left to close it. Never touches a session that is not a placeholder.
+CREATE OR REPLACE FUNCTION app.end_signin_request() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF OLD.status NOT IN ('waiting','signing_in') OR NEW.status IN ('waiting','signing_in') THEN RETURN NULL; END IF;
+   UPDATE app.browser_signin_requests SET step=NULL,claimed_at=NULL
+    WHERE organization_id=OLD.organization_id AND id=OLD.id;
+ END IF;
+ DELETE FROM app.browser_sessions s
+  WHERE s.organization_id=OLD.organization_id AND s.pending AND s.user_id=OLD.requester_user_id
+    AND s.id=CASE WHEN TG_OP='UPDATE' THEN NEW.session_id ELSE OLD.session_id END;
+ DELETE FROM app.secrets x
+  WHERE x.organization_id=OLD.organization_id AND x.kind='signin_profile' AND x.created_by=OLD.requester_user_id
+    AND x.id=CASE WHEN TG_OP='UPDATE' THEN NEW.draft_secret_id ELSE OLD.draft_secret_id END;
+ RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION app.end_signin_request() FROM PUBLIC,ocw_app,ocw_auth;
+DROP TRIGGER IF EXISTS end_signin_request ON app.browser_signin_requests;
+CREATE TRIGGER end_signin_request AFTER UPDATE OF status OR DELETE ON app.browser_signin_requests
+ FOR EACH ROW EXECUTE FUNCTION app.end_signin_request();
+
+-- ADR-0152: the open pages whose state the API keeps up to date (ids only, keyset-paged by page). It then exports and
+-- seals each inside its owner's own withTenant() transaction.
+CREATE OR REPLACE FUNCTION app.browser_signed_in_pages(p_after uuid, p_limit integer)
+RETURNS TABLE (organization_id uuid, user_id uuid, context_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+ SELECT c.organization_id,s.user_id,c.id FROM app.browser_contexts c
+ JOIN app.browser_sessions s ON s.organization_id=c.organization_id AND s.id=c.session_id
+ WHERE c.closed_at IS NULL AND c.private_generation IS NULL AND NOT s.pending AND s.profile_id IS NULL
+   AND s.expires_at>clock_timestamp() AND (p_after IS NULL OR c.id>p_after)
+ ORDER BY c.id LIMIT least(greatest(p_limit,1),500)
+$fn$;
+REVOKE ALL ON FUNCTION app.browser_signed_in_pages(uuid,integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
 
 -- Internal only. The preceding triggers retire the page and its lease before
 -- foreign keys can detach the session. No ordinary member sign-in is touched.
