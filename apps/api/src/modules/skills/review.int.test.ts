@@ -17,7 +17,9 @@ import {
   seedUnit,
   skillMd,
   startSkillsStack,
+  syncCatalogFor,
 } from "../../testing-skills";
+import { effectiveSkillsForUser } from "./access";
 
 /**
  * 07.27-17 (D-04, D-05, D-26, D-27, D-28, D-35, D-36, D-45, D-58; T-0727-17-T, -E, -I, -T2, -R): publishing a personal
@@ -720,5 +722,70 @@ describe("isolation (D-06, D-37; T-0727-17-I)", () => {
       "skill_not_found",
     );
     await fails(header(s.sam, randomUUID()), 404, "skill_not_found");
+  });
+});
+
+describe("a built-in catalog skill does not take its name (ADR-0131, skills_scoped_name_uq)", () => {
+  it("a company skill named like a catalog one publishes and wins; a real same-name company skill is still refused, at request and at apply", async () => {
+    // Last in the file: the catalog rows it syncs stay out of every test above.
+    await syncCatalogFor(s, s.orgA);
+    const builtIn = await one(
+      "select id, scope, catalog_key from app.skills where organization_id = $1 and catalog_key = 'brand-voice'",
+      [s.orgA],
+    );
+    expect(builtIn).toMatchObject({ scope: "org", catalog_key: "brand-voice" });
+
+    // Ana and Mia each ask to publish their own brand-voice to the company: only the built-in row has the name.
+    const anas = await personal(s.anaId, "brand-voice");
+    const anaReview = await ok(publish(s.ana, anas.skillId, { kind: "org" }));
+    const mias = await personal(s.miaId, "brand-voice");
+    const miaReview = await ok(publish(s.mia, mias.skillId, { kind: "org" }));
+
+    // Sam approves Ana's: the company's own brand-voice stands beside the built-in one.
+    await ok(
+      decide(s.sam, anaReview.reviewId as string, { outcome: "approve", manifestSha: anas.manifestSha256 }),
+    );
+    expect(await skillRow(anas.skillId)).toMatchObject({
+      scope: "org",
+      scope_unit_id: null,
+      catalog_key: null,
+    });
+    expect(await skillRow(builtIn?.id as string)).toMatchObject({ scope: "org", catalog_key: "brand-voice" });
+
+    // Now the company holds its own brand-voice: Mia's approval is refused, and so is a new request.
+    await fails(
+      decide(s.sam, miaReview.reviewId as string, { outcome: "approve", manifestSha: mias.manifestSha256 }),
+      409,
+      "skill_name_taken",
+    );
+    expect(await skillRow(mias.skillId)).toMatchObject({ scope: "personal" });
+    expect(await reviewRow(miaReview.reviewId as string)).toMatchObject({ status: "pending" });
+    const another = await personal(s.liaId, "brand-voice");
+    await fails(publish(s.lia, another.skillId, { kind: "org" }), 409, "skill_name_taken");
+    // A name only an own company skill holds (canary-company, no catalog row) stays refused as before.
+    const clash = await personal(s.anaId, "canary-company");
+    await fails(publish(s.ana, clash.skillId, { kind: "org" }), 409, "skill_name_taken");
+
+    // ADR-0131 (D-17, D-34): with both Required for everyone, Sam's effective set resolves to the published company
+    // skill and hides the built-in one behind it (catalog-conflicts.int.test.ts covers a seeded company row).
+    for (const skillId of [builtIn?.id as string, anas.skillId]) {
+      await s.su.query(
+        `insert into app.skill_installs
+           (organization_id, skill_id, subject, subject_id, channel, pinned_version_id, mandatory, installed_by)
+         values ($1, $2, 'org', null, 'stable', null, true, $3)`,
+        [s.orgA, skillId, s.samId],
+      );
+    }
+    const brandVoice = (await as(s.samId, (tx) => effectiveSkillsForUser(tx, { userId: s.samId }))).filter(
+      (e) => e.name === "brand-voice",
+    );
+    expect(brandVoice.find((e) => e.skillId === anas.skillId)).toMatchObject({
+      mandatory: true,
+      hiddenBy: null,
+    });
+    expect(brandVoice.find((e) => e.skillId === builtIn?.id)).toMatchObject({
+      mandatory: true,
+      hiddenBy: anas.skillId,
+    });
   });
 });
