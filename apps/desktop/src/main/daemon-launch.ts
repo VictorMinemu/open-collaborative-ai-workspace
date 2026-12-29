@@ -124,6 +124,10 @@ const INHERIT = new Set([
   "SystemRoot",
   "SYSTEMROOT",
   "WINDIR",
+  "OS",
+  "PROCESSOR_ARCHITECTURE",
+  "ComSpec",
+  "SystemDrive",
   "APPDATA",
   "LOCALAPPDATA",
   "ProgramData",
@@ -202,6 +206,15 @@ export function buildDaemonEnv(
     env.OCW_APP_VERSION = opts.appVersion;
   }
   return env;
+}
+
+/**
+ * The daemon's descriptors: its log on 1 and 2, the folder channel on 3 (paired only) and the one-shot handoff on 4.
+ * Both channels are two-way. Windows opens the child's end of a plain "pipe" for synchronous I/O, where the daemon's
+ * pending read blocks the challenge it must write first; "overlapped" is the same as "pipe" everywhere else.
+ */
+export function daemonStdio(log: number | "ignore", paired: boolean): ("ignore" | "overlapped" | number)[] {
+  return ["ignore", log, log, paired ? "overlapped" : "ignore", "overlapped"];
 }
 
 export function prepareDesktopLaunch(identity: DesktopIdentity | null, control?: DesktopControl) {
