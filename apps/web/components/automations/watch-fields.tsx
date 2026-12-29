@@ -43,7 +43,7 @@ export function watchOf(v: WatchValue): AutomationWatch | string {
 }
 
 const ROW = "flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2";
-const TIME = "w-28 max-md:h-11";
+const TIME = "w-30 px-2 max-md:h-11";
 
 /** Alerts, the daily summary and quiet hours of a watch: the three things a person tunes by talking too. */
 export function WatchFields({
