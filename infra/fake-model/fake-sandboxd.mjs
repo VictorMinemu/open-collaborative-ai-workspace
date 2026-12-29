@@ -795,7 +795,7 @@ export function createFakeSandboxd(opts = {}) {
     if (ctx.siteLock && !inSite(ctx.siteLock, ctx.siteLockSubdomains, host) && allowCrossSite !== true)
       return { host };
     // Past the lock only with the person's approval of that host.
-    if (ctx.siteLock && allowCrossSite === true) ctx.sentTo = [...(ctx.sentTo ?? []), host];
+    if (ctx.siteLock && allowCrossSite === true) ctx.sentTo = host;
     ctx.host = host;
     ctx.navigations += 1;
     browserEvent(ctx, "navigated", { host });
@@ -1630,7 +1630,7 @@ export function createFakeSandboxd(opts = {}) {
           ctx.siteLock &&
           ctx.siteLock !== lock &&
           !ctx.signingIn &&
-          !(ctx.typedAway && ctx.sentTo?.some((h) => inSite(lock, subdomains, h))) &&
+          !(ctx.typedAway && ctx.sentTo && inSite(lock, subdomains, ctx.sentTo)) &&
           !inSite(lock, subdomains, ctx.siteLock)
         )
           throw invalid("siteLock");
@@ -1639,7 +1639,7 @@ export function createFakeSandboxd(opts = {}) {
         ctx.siteLockSubdomains = subdomains;
         ctx.linkedHosts = body.linkedHosts ?? [];
         ctx.signingIn = false;
-        ctx.sentTo = [];
+        ctx.sentTo = null;
         ctx.typedAway = false;
         ctx.memberId = body.memberId;
         return { locked: true };
