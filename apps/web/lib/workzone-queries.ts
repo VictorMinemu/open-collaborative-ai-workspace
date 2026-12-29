@@ -22,6 +22,7 @@ import {
   SessionCommandResult,
   SessionControls,
   type SessionSettingsPatch,
+  type SwitchSessionRuntimeRequest,
   topic,
   type UpdateDeviceRequest,
   type UpdatePromptRequest,
@@ -1388,6 +1389,24 @@ export function useUpdateSessionSettings(sessionId: string) {
         api.patch(`/api/v1/work-sessions/${sessionId}/settings`, { body, schema: WorkSession, signal }),
       () => {
         void qc.invalidateQueries({ queryKey: wzKeys.preferences });
+        return qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
+      },
+    ),
+  );
+}
+
+/** ADR-0158: continue the session on another agent of its device, or drop a waiting change by naming its own. */
+export function useSwitchSessionRuntime(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation(
+    sessionAction(
+      qc,
+      sessionId,
+      "runtime",
+      (body: SwitchSessionRuntimeRequest, signal) =>
+        api.put(`/api/v1/work-sessions/${sessionId}/runtime`, { body, schema: WorkSession, signal }),
+      () => {
+        void qc.invalidateQueries({ queryKey: wzKeys.session(sessionId), exact: true });
         return qc.invalidateQueries({ queryKey: wzKeys.controls(sessionId) });
       },
     ),

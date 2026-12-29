@@ -19,7 +19,12 @@
 // settled sentence with no frame, and calls made while it waits share its answer (review WR-03: no Device Link frame
 // and no session lock per call of a looping agent); a refused or unanswered settle may be tried again.
 //
-// A title, a rule or the call's arguments are never logged: log lines carry the session id and the refusal code only.
+// ADR-0158: `start_child`, `children`, `message_child` and `stop_child` while the newest grant names agents
+// (`children`); the turn's own grant decides a call. Each is one `session.child` frame, its texts through
+// `sanitizeString` first, answered by `session.child.result` within 12 s. No answer to a call that changes something is
+// `unknown`, never `not_available`: the API may have done it.
+//
+// A title, a task, a rule or the call's arguments are never logged: log lines carry the session id and the refusal code only.
 // The Codex shim reaches the relay through the control socket with the session's 0600 token (`shimList`, `shimCall`).
 //
 // 07.27 (D-24, D-57 answer (b)): while the Codex adapter says the session's app-server lists skills (`useSkills`, set
@@ -31,9 +36,14 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   normalizeSessionTitle,
+  SESSION_CHILD_TIMEOUT_MS,
   SESSION_RENAME_TIMEOUT_MS,
   SESSION_TITLE_MAX_CHARS,
   SESSION_TITLE_MAX_WORDS,
+  SessionChildCall,
+  type SessionChildFrame,
+  type SessionChildRefusal,
+  type SessionChildResultFrame,
   type SessionRenameFrame,
   SessionRenameInput,
   type SessionRenameRefusal,
@@ -52,10 +62,16 @@ import type { Logger } from "../logger.js";
 import type { SessionSkillsDelivery, SessionToolResult, SessionToolsHandle } from "../runtime.js";
 import { sanitizeString } from "../sanitize.js";
 import {
+  childRefusalResult,
+  childResult,
+  childToolDescription,
+  isChildTool,
   notAvailableResult,
   refusalResult,
   renameDescription,
   renameResult,
+  SESSION_CHILD_TOOLS,
+  type SessionChildTool,
   SKILL_READ_TOOL,
   type SkillReadTool,
   settleDescription,
@@ -76,12 +92,12 @@ const MAX_PENDING = 64;
 
 export interface SessionToolRelayOptions {
   /** The Device Link's send: false when the frame could not go out now (offline), so the call ends at once. */
-  send: (frame: SessionRenameFrame | SessionSettleFrame) => boolean;
+  send: (frame: RequestFrame) => boolean;
   /** The session's roots for `sanitizeString` (project, worktree and their realpaths). */
   rootsFor: (sessionId: string) => readonly string[];
   /** The daemon's OCW home: shim tokens live under `<ocwHome>/run/sessions/<sessionId>/`. */
   ocwHome: string;
-  /** How long a rename or a settle waits for the API (default `SESSION_RENAME_TIMEOUT_MS`). */
+  /** How long a call waits for the API (default `SESSION_RENAME_TIMEOUT_MS`; a child's `SESSION_CHILD_TIMEOUT_MS`). */
   timeoutMs?: number;
   /** `contain()`'s home (tests); default the OS user's. */
   home?: string;
@@ -89,7 +105,8 @@ export interface SessionToolRelayOptions {
 }
 
 /** The API's answers this relay waits for. */
-type ResultFrame = SessionRenameResultFrame | SessionSettleResultFrame;
+type ResultFrame = SessionRenameResultFrame | SessionSettleResultFrame | SessionChildResultFrame;
+type RequestFrame = SessionRenameFrame | SessionSettleFrame | SessionChildFrame;
 
 interface Turn {
   promptId: string;
@@ -207,7 +224,7 @@ export class SessionToolRelay {
   }
 
   /**
-   * `session.rename.result` / `session.settle.result`: the answer to one of this device's calls (by request id and of
+   * `session.rename.result` / `session.settle.result` / `session.child.result`: the answer to one of this device's calls (by request id and of
    * the call's own kind); any other is dropped.
    */
   onServerFrame(frame: ResultFrame): boolean {
@@ -314,7 +331,11 @@ export class SessionToolRelay {
       },
       tools: () => relay.tools(s),
       description: (tool) =>
-        tool === "settle" ? settleDescription() : renameDescription(s.latestGrant?.namingRules ?? null),
+        isChildTool(tool)
+          ? childToolDescription(tool, s.latestGrant?.children)
+          : tool === "settle"
+            ? settleDescription()
+            : renameDescription(s.latestGrant?.namingRules ?? null),
       call: (tool, args, signal) => this.call(s, tool, args, signal),
       markUnavailable: (reason) => {
         s.unavailable = reason;
@@ -343,10 +364,17 @@ export class SessionToolRelay {
     );
   }
 
-  /** 07.13.1.1.2 (D-06): none while not offered, else `rename`, plus `settle` while the newest grant says so. */
+  /**
+   * 07.13.1.1.2 (D-06): none while not offered, else `rename`, plus `settle` and the child tools while the newest grant
+   * says so.
+   */
   private tools(s: SessionState): readonly WorkSessionTool[] {
     if (!this.offered(s)) return [];
-    return s.latestGrant?.settle === true ? ["rename", "settle"] : ["rename"];
+    return [
+      "rename",
+      ...(s.latestGrant?.settle === true ? (["settle"] as const) : []),
+      ...(s.latestGrant?.children ? SESSION_CHILD_TOOLS : []),
+    ];
   }
 
   private seen(s: SessionState): string {
@@ -404,7 +432,62 @@ export class SessionToolRelay {
     args: unknown,
     signal?: AbortSignal,
   ): Promise<SessionToolResult> {
+    if (isChildTool(tool)) return this.child(s, tool, args, signal);
     return tool === "settle" ? this.settle(s, args, signal) : this.rename(s, args, signal);
+  }
+
+  private refuseChild(s: SessionState, reason: SessionChildRefusal, message?: string): SessionToolResult {
+    this.opts.log?.debug("child session call refused on the device", { sessionId: s.id, reason });
+    return childRefusalResult(reason, message);
+  }
+
+  /** ADR-0158: one child-session call. */
+  private async child(
+    s: SessionState,
+    tool: SessionChildTool,
+    args: unknown,
+    signal?: AbortSignal,
+  ): Promise<SessionToolResult> {
+    if (!this.offered(s)) return this.refuseChild(s, "not_available");
+    const turn = s.turn;
+    if (!turn) return this.refuseChild(s, "no_turn");
+    if (!turn.grant?.children) return this.refuseChild(s, "not_available");
+    const roots = this.opts.rootsFor(s.id);
+    // Only relative paths and no secret cross the wire, whatever the agent wrote.
+    const clean =
+      args && typeof args === "object"
+        ? Object.fromEntries(
+            Object.entries(args).map(([key, value]) => [
+              key,
+              typeof value === "string" ? sanitizeString(value, roots, this.opts.home) : value,
+            ]),
+          )
+        : args;
+    const call = SessionChildCall.safeParse({ tool, input: clean });
+    if (!call.success) return this.refuseChild(s, "refused", "The arguments do not fit the tool's input.");
+    let sent = false;
+    const reply = await this.request(
+      s.id,
+      turn.promptId,
+      "session.child.result",
+      (requestId) => ({
+        type: "session.child",
+        requestId,
+        sessionId: s.id,
+        promptId: turn.promptId,
+        call: call.data,
+      }),
+      signal,
+      {
+        timeoutMs: SESSION_CHILD_TIMEOUT_MS,
+        onSent: () => {
+          sent = true;
+        },
+      },
+    );
+    if (reply?.type !== "session.child.result")
+      return this.refuseChild(s, sent && tool !== "children" ? "unknown" : "not_available");
+    return childResult(tool, reply.result);
   }
 
   private async rename(s: SessionState, args: unknown, signal?: AbortSignal): Promise<SessionToolResult> {
@@ -468,13 +551,14 @@ export class SessionToolRelay {
     sessionId: string,
     promptId: string,
     answer: ResultFrame["type"],
-    frame: (requestId: string) => SessionRenameFrame | SessionSettleFrame,
+    frame: (requestId: string) => RequestFrame,
     signal?: AbortSignal,
+    { timeoutMs = SESSION_RENAME_TIMEOUT_MS, onSent }: { timeoutMs?: number; onSent?: () => void } = {},
   ): Promise<ResultFrame | null> {
     if (!UUID.test(sessionId) || promptId.length < 1 || promptId.length > 128) return Promise.resolve(null);
     const requestId = randomUUID();
     return new Promise<ResultFrame | null>((resolve) => {
-      const timer = setTimeout(() => finish(null), this.opts.timeoutMs ?? SESSION_RENAME_TIMEOUT_MS);
+      const timer = setTimeout(() => finish(null), this.opts.timeoutMs ?? timeoutMs);
       timer.unref?.();
       const onAbort = () => finish(null);
       const finish = (reply: ResultFrame | null) => {
@@ -486,7 +570,8 @@ export class SessionToolRelay {
       this.waiting.set(requestId, { sessionId, answer, resolve: finish });
       if (signal?.aborted) return finish(null);
       signal?.addEventListener("abort", onAbort, { once: true });
-      if (!this.opts.send(frame(requestId))) finish(null);
+      if (this.opts.send(frame(requestId))) onSent?.();
+      else finish(null);
     });
   }
 }

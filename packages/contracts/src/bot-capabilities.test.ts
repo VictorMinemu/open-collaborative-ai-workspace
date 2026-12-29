@@ -128,6 +128,7 @@ it("reserves private work tools without making changes eligible for reusable app
     "ocw_work_status",
     "ocw_work_zone_read",
     "ocw_work_zone_control",
+    "ocw_approval_answer",
   ]);
   expect(AUTOMATION_MANAGE_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: true });
   expect(WORK_STATUS_FLAGS).toEqual({ untrustedOutput: false, sideEffecting: false });
@@ -1256,11 +1257,12 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     expect(ASK_NOTICE_REMINDER_TOOL_NAMES).toHaveLength(5);
     // 36 since 07.26 (D-36): ocw_profile_propose, ocw_skill_read and ocw_connector_find keep their own slots; 37 since
     // 07.27 (D-11): ocw_skill_draft keeps one more. 64 since 07.44: API drafting takes one more. The four personal work
-    // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more: 69, so the catalog maximum is 59.
+    // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more, and ADR-0150
+    // ocw_approval_answer another: 70, so the catalog maximum is 58.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
-    expect(TURN_PLATFORM_RESERVE).toBe(69);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(59);
+    expect(TURN_PLATFORM_RESERVE).toBe(70);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(58);
     expect(TURN_CATALOG_TOOLS_MAX).toBeGreaterThan(0);
   });
 
@@ -1814,7 +1816,7 @@ describe("07.41 and 07.44 connect by talking: three reserved bootstrap slots (D-
     // 61 before 07.41, plus two for connect, one for API drafting, one for the 07.45 skill find (D-36) and the personal
     // work tools.
     expect(TURN_PLATFORM_RESERVE).toBe(61 + 2 + 1 + 1 + PERSONAL_WORK_TOOL_NAMES.length);
-    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 69);
+    expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 70);
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     const names = Object.values(BUILTIN_TOOLS) as string[];
     for (const name of ["ocw_connect", "ocw_connections", "ocw_api_draft"]) {

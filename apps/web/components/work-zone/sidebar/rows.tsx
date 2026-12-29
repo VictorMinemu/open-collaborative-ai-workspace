@@ -140,7 +140,7 @@ export function ProjectRow({
 }
 
 /** The sub-row's glyph (UI-SPEC § 6): no spinner in the tree; the status text carries the meaning. */
-function StatusGlyph({ s }: { s: WorkSession }) {
+export function StatusGlyph({ s }: { s: WorkSession }) {
   let glyph: ReactNode;
   if (needsApproval(s)) glyph = <Hand className="size-3 text-amber-700 dark:text-amber-400" />;
   else if (s.status === "running" || s.status === "provisioning")
@@ -182,11 +182,14 @@ export function SessionSubRow({
   now,
   active,
   viewerId,
+  nested = false,
 }: {
   s: WorkSession;
   now: number;
   active: boolean;
   viewerId: string | null;
+  /** ADR-0158: it sits under the session that started it. */
+  nested?: boolean;
 }) {
   const status = rowStatusText(s, now);
   const folderLabel = useSessionFolderLabel(s.id);
@@ -200,11 +203,13 @@ export function SessionSubRow({
         data-testid="session-row"
         data-status={s.status}
         aria-current={active ? "page" : undefined}
-        aria-label={`${s.title}, ${folderLabel ?? status.text}${srSuffix}`}
+        aria-label={`${s.title}, ${nested ? "child session, " : ""}${folderLabel ?? status.text}${srSuffix}`}
+        data-nested={nested || undefined}
         title={subRowDetail(s)}
         className={cn(
           sectionItemClass(active),
           "h-7 gap-2 pr-2.5 pl-8 max-md:h-11",
+          nested && "pl-13",
           ROW_LINK_RESERVE,
           settled && !active && "text-muted-foreground",
         )}

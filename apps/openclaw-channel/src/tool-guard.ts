@@ -42,6 +42,7 @@ import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 // Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
   API_DRAFT_TOOL_NAME,
+  APPROVAL_ANSWER_TOOL,
   ASK_TOOL,
   AUTOMATION_MANAGE_TOOL,
   BOARD_TOOL_NAME,
@@ -377,6 +378,8 @@ const WORK_SESSION_FLAGS: Record<WorkSessionToolName, TurnToolFlags> = {
 const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
+  // ADR-0150: the route refuses an answer after outside content and says to use the card.
+  APPROVAL_ANSWER_TOOL,
   WORK_SESSION_START_TOOL,
   WORK_SESSION_PROMPT_TOOL,
   WORK_SESSION_STOP_TOOL,
@@ -490,6 +493,8 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   [WORK_STATUS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_SESSIONS_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [WORK_ZONE_CONTROL_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
+  [APPROVAL_ANSWER_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },

@@ -90,7 +90,7 @@ export function AgentChatRow({
       data-needs-you={action ? "true" : undefined}
       className={cn(
         agentRowClass(active),
-        "rounded-lg",
+        "relative rounded-lg",
         active && "bg-primary/[0.075] ring-1 ring-primary/10 ring-inset dark:bg-primary/15",
         !active && "has-[[data-popup-open]]:bg-sidebar-accent/60",
         !active && editing && "bg-sidebar-accent/60",

@@ -19,10 +19,16 @@ export class RedisBus {
     string,
     { listeners: Set<(message: string) => void>; dispatch: (message: string) => void }
   >();
+  private readonly gaps = new Set<() => void>();
   private constructor(
     readonly pub: RedisClient,
     private readonly sub: RedisClient,
-  ) {}
+  ) {
+    // Built after the first `ready`, so every later one is a reconnect.
+    sub.on("ready", () => {
+      for (const listener of this.gaps) listener();
+    });
+  }
 
   static async connect(url: string): Promise<RedisBus> {
     const pub = makeClient(url);
@@ -69,6 +75,16 @@ export class RedisBus {
       this.channels.delete(channel);
       await this.sub.unsubscribe(channel, mine.dispatch).catch(() => {});
     };
+  }
+
+  /**
+   * Runs every time the subscriber connection comes back. Pub/sub keeps nothing: whatever was published while it was
+   * away never arrives, and no local listener can tell. Durable frames are in PostgreSQL, so the holders of a cursor
+   * have to ask for them again.
+   */
+  onGap(listener: () => void): () => void {
+    this.gaps.add(listener);
+    return () => void this.gaps.delete(listener);
   }
 
   async ping(): Promise<void> {

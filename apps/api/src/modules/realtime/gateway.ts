@@ -627,8 +627,16 @@ export function registerGateway(
     return invalidations;
   };
 
+  // Redis forgets what it published while our subscriber was away, and no socket can tell. 1012 (service restart)
+  // makes each client reconnect and replay from its own cursor.
+  const stopGaps = deps.realtime.onGap(() => {
+    if (open.size) app.log.warn({ sockets: open.size }, "redis subscriber reconnected; sockets resume");
+    for (const conn of open) conn.socket.close(1012, "resume");
+  });
+
   app.addHook("onClose", async () => {
     clearInterval(heartbeat);
+    stopGaps();
     // Leave every joined entry so watchers on other instances see this one's people go at once.
     const leaving: Promise<void>[] = [];
     for (const conn of open) {

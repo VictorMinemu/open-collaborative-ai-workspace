@@ -135,6 +135,12 @@ function approval(deps: Deps): ApprovalKind {
     mode: "server_apply",
     resourceType: "automation_draft",
     ttlMs: 3600000,
+    async sameAction(tx, row) {
+      const data = await load(tx, row);
+      if (!data) return [row.id];
+      const { eventId: _event, ...change } = data.change;
+      return [change, data.d.name, data.d.instructions, data.d.reminderNote, data.when];
+    },
     async hashInput(tx, row) {
       const data = await load(tx, row);
       if (!data) throw conflict("This proposal is no longer available", "proposal_gone");
@@ -208,6 +214,11 @@ function approval(deps: Deps): ApprovalKind {
         fields,
         automationText: { action: change.action, current, ...(proposed !== undefined ? { proposed } : {}) },
       };
+    },
+    // ADR-0150: the title says the whole of a pause, a run or an end; an edit is only shown on the review.
+    async answerable(tx, row, { outside }) {
+      const data = await load(tx, row);
+      return !!data && (!outside || data.change.action !== "update");
     },
     async headline(tx, row) {
       const data = await load(tx, row);
@@ -426,6 +437,7 @@ export function registerManagement(deps: Deps): ManageAutomation {
         and(eq(approvalRequests.resourceId, automationDrafts.id), eq(approvalRequests.kind, kind)),
       )
       .where(and(eq(automationDrafts.eventId, eventId), eq(automationDrafts.management, management)));
+    if (prior?.status === "pending" && prior.active) await deps.approvals.consentPending(tx, prior.id);
     if (prior)
       return prior.status === "pending" && prior.active
         ? { ok: true, action, status: "proposed", approvalId: prior.id }

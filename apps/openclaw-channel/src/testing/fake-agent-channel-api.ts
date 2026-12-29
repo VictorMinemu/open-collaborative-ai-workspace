@@ -165,6 +165,7 @@
  *   POST /agent-channel/v1/pool-health   (07.13.1.1.1) validates the body with the plugin's mirror
  *                                          (`AgentChannelPoolHealthReport`; 400 when it does not parse) and records every
  *                                          accepted report (`poolHealth`), Claude token health and ChatGPT keep-alive alike
+ *   POST /agent-channel/v1/chat-titles/:requestId/result  (ADR-0156) validates and records the answer (`chatTitles`)
  *   POST /agent-channel/v1/plugins/report     records the report (`pluginReports`) and moves the row's status
  *   POST /agent-channel/v1/plugins/verify-install  approves only a row `installing` with the same package, version
  *                                          and sha256 (`verifyCalls`); like the real API, the install gate's authority
@@ -210,6 +211,7 @@ import type {
 } from "../agent-channel-protocol.js";
 // A value import runs under plain `node` in the smoke (type stripping, no extension rewrite): hence `.ts`.
 import {
+  AgentChannelChatTitleResult,
   AgentChannelDelegate,
   AgentChannelMissionProgress,
   AgentChannelMissionPropose,
@@ -914,6 +916,8 @@ export type FakeAgentChannelApi = {
   mcpProbes: AgentChannelMcpProbeResult[];
   /** Every accepted POST /pool-health, in order (07.13.1.1.1). */
   poolHealth: AgentChannelPoolHealthReport[];
+  /** Every accepted POST /chat-titles/:requestId/result, in order (ADR-0156). */
+  chatTitles: Array<AgentChannelChatTitleResult & { requestId: string }>;
   /** Every accepted POST /runtime-heal, in order (07.13.1.1.1 D-03). */
   runtimeHeal: AgentChannelRuntimeHealReport[];
   /** Number of GET /cell requests served. */
@@ -1184,6 +1188,7 @@ export async function startFakeAgentChannelApi(
     mcpServers: opts.mcpServers ?? ([] as CellMcpServer[]),
     mcpProbes: [] as AgentChannelMcpProbeResult[],
     poolHealth: [] as AgentChannelPoolHealthReport[],
+    chatTitles: [] as Array<AgentChannelChatTitleResult & { requestId: string }>,
     runtimeHeal: [] as AgentChannelRuntimeHealReport[],
     cellReads: 0,
     plugins: opts.plugins ?? ([] as CellApprovedPlugin[]),
@@ -1454,6 +1459,7 @@ export async function startFakeAgentChannelApi(
             turnsDone: state.turnsDone,
             mcpProbes: state.mcpProbes,
             poolHealth: state.poolHealth,
+            chatTitles: state.chatTitles,
             runtimeHeal: state.runtimeHeal,
             cellReads: state.cellReads,
             plugins: state.plugins,
@@ -1483,6 +1489,13 @@ export async function startFakeAgentChannelApi(
         const parsed = AgentChannelPoolHealthReport.safeParse(await readJson(req));
         if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
         state.poolHealth.push(parsed.data);
+        return json(res, 200, { ok: true });
+      }
+      const titled = /^\/chat-titles\/([0-9a-f-]{36})\/result$/.exec(route)?.[1];
+      if (req.method === "POST" && titled) {
+        const parsed = AgentChannelChatTitleResult.safeParse(await readJson(req));
+        if (!parsed.success) return json(res, 400, { error: { code: "bad_request" } });
+        state.chatTitles.push({ requestId: titled, ...parsed.data });
         return json(res, 200, { ok: true });
       }
       if (req.method === "POST" && route === "/runtime-heal") {
@@ -2760,6 +2773,9 @@ export async function startFakeAgentChannelApi(
     },
     get poolHealth() {
       return state.poolHealth;
+    },
+    get chatTitles() {
+      return state.chatTitles;
     },
     get runtimeHeal() {
       return state.runtimeHeal;

@@ -47,13 +47,14 @@ Checks post no connect card. The first check after the repair looks from before 
 new work. Two changes stay possible in that chat because they carry no text: pausing the watch, and its alerts, summary
 and quiet hours. Both are an approval card. Instructions change in the direct chat or in the editor.
 
-**Approvals stay.** Starting is an `automation.create` card and changing an `automation.change` card, both bound to the
-settings by their hash. That is where ADR-0150 (permission given in the chat) can later accept the person's own
-words: a request in their own chat, on a turn that has read nothing from outside.
+**Permission follows [ADR-0150](0150-permission-given-in-the-chat.md).** Starting is an `automation.create` request and
+changing an `automation.change` one, both bound to the settings by their hash. In the direct chat the person's own words
+decide them, so asking for a watch starts it and leaves a receipt. A card appears where that ADR still asks: after outside
+content, which includes the chat where the watch reports. The run itself has nobody present and no permission to use.
 
 ## Consequences
 
-- Asking takes one sentence and one tap. The card says what it looks at, when, and how many alerts at most.
+- Asking takes one sentence. The receipt, or the card, says what it looks at, when, and how many alerts at most.
 - Each check uses one of the agent's daily turns. The agent proposes hourly in working hours unless asked otherwise.
 - What is told is as good as the model's judgement and the person's instructions. "Not interested in these" rewrites them.
 - An item told under one id is told again if its source changes the id.

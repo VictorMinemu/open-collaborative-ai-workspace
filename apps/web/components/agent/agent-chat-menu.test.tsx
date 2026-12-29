@@ -164,18 +164,26 @@ describe("the chat menu's items (one shared set)", () => {
     ]);
   });
 
-  it("labels follow the chat: Unpin from top, Mark as read, Unarchive", () => {
+  it("labels follow the chat: Unpin from top, Mark as read, Restore", () => {
     const items = agentChatMenuItems(
       chat({ pinnedAt: "2026-12-09T08:00:00.000Z", unread: true, archived: true }),
       actionsStub,
     );
     expect(items.map((i) => i.label)).toEqual([
-      "Unarchive",
+      "Restore",
       "Unpin from top",
       "Rename",
       "Change icon",
       "Mark as read",
     ]);
+  });
+
+  it("never offers to archive the agent's first chat, only to restore one that already was (ADR-0156)", () => {
+    const items = agentChatMenuItems(chat({ isFirstChat: true }), { ...actionsStub, settings: noop });
+    expect(items.map((i) => i.id)).toEqual(["pin", "rename", "emoji", "unread", "settings"]);
+    expect(items[0]?.separatorBefore).toBe(false);
+    const old = agentChatMenuItems(chat({ isFirstChat: true, archived: true }), actionsStub);
+    expect(old[0]).toMatchObject({ id: "archive", label: "Restore" });
   });
 
   it("each item runs its action", () => {
@@ -364,6 +372,15 @@ describe("AgentChatHeader", () => {
     const title = /<button\b[^>]*data-testid="agent-chat-title"[^>]*>([^<]*)</.exec(html);
     expect(title?.[1]).toBe("New chat");
     expect(title?.[0]).toContain("text-muted-foreground");
+  });
+
+  it("archives in one tap beside the menu; Restore once archived; never the first chat (ADR-0156)", () => {
+    const header = (over: Partial<AgentChatSummary>) =>
+      wrap(<AgentChatHeader agent={AGENT} chat={chat(over)} backHref={null} />);
+    const live = header({});
+    expect(live).toMatch(/title="Archive"[^>]*data-testid="agent-chat-archive-button"/);
+    expect(header({ archived: true })).toMatch(/title="Restore"[^>]*data-testid="agent-chat-archive-button"/);
+    expect(header({ isFirstChat: true })).not.toContain("agent-chat-archive-button");
   });
 
   it("an archived chat shows the Archived badge after the title", () => {

@@ -10,6 +10,7 @@ import {
   PoolSignInErrorCode,
 } from "./account-pool";
 import { LiveInputFrame } from "./browser";
+import { SessionChildCall, SessionChildResult } from "./child-sessions";
 import { Id, IsoDateTime, RelativePath } from "./common";
 import { DeviceHostKind, RuntimeInfo } from "./device";
 import { DeviceProof, DeviceSocketChallenge } from "./device-pairing";
@@ -1211,6 +1212,20 @@ export const SessionSettleFrame = z.strictObject({
 export type SessionSettleFrame = z.infer<typeof SessionSettleFrame>;
 
 /**
+ * ADR-0158: the session's agent called one of its child-session tools during a turn. The API decides it as that turn's
+ * author and answers `session.child.result` on the same socket. `requestId` is the operation's identity: the same id
+ * never starts a second child. Sent only while the turn's grant offers child sessions.
+ */
+export const SessionChildFrame = z.strictObject({
+  type: z.literal("session.child"),
+  requestId: z.uuid(),
+  sessionId: z.uuid(),
+  promptId: z.string().min(1).max(128),
+  call: SessionChildCall,
+});
+export type SessionChildFrame = z.infer<typeof SessionChildFrame>;
+
+/**
  * 07.22 (D-07, D-21): the folder a `project.create` command created (`requestId` = the command id = the creation id),
  * sent before the ok ack. `folder` is relative to the managed root and for display only; `suffixed` when the name was
  * taken and `-2`… was added. Strict, so a field that could carry an absolute path is refused, not stripped
@@ -1287,6 +1302,7 @@ export const DeviceToServerFrame = z.discriminatedUnion("type", [
   BrowserFocusFrame,
   SessionRenameFrame,
   SessionSettleFrame,
+  SessionChildFrame,
   WorkspaceMcpCallFrame,
   ConnectorCallFrame,
   ProjectCreateResultFrame,
@@ -1504,6 +1520,14 @@ export const SessionSettleResultFrame = z.strictObject({
 });
 export type SessionSettleResultFrame = z.infer<typeof SessionSettleResultFrame>;
 
+/** ADR-0158: the answer to `session.child`, on the same socket only. */
+export const SessionChildResultFrame = z.strictObject({
+  type: z.literal("session.child.result"),
+  requestId: z.uuid(),
+  result: SessionChildResult,
+});
+export type SessionChildResultFrame = z.infer<typeof SessionChildResultFrame>;
+
 /** A single connection has processed the preceding ordered frames. This is
  * neither a command acknowledgement nor proof that a specific write succeeded. */
 export const DrainAckFrame = z.strictObject({ type: z.literal("drain.ack"), requestId: z.uuid() });
@@ -1593,6 +1617,7 @@ export const ServerToDeviceFrame = z.discriminatedUnion("type", [
   BrowserSignInStateFrame,
   SessionRenameResultFrame,
   SessionSettleResultFrame,
+  SessionChildResultFrame,
   WorkspaceMcpResultFrame,
   WorkspaceMcpRevokeFrame,
   ConnectorResultFrame,

@@ -10,6 +10,7 @@ import { registerBoardTool } from "./board-tool.js";
 import { registerBrowserTools } from "./browser-tools.js";
 import { registerCardTool } from "./card-tool.js";
 import { registerChatOpenTool } from "./chat-open-tool.js";
+import { withChatPermission } from "./chat-permission.js";
 import { registerConnectTools } from "./connect-tools.js";
 import { registerConnectorFindTool } from "./connector-find-tool.js";
 import { registerConnectorTools } from "./connector-tools.js";
@@ -66,11 +67,13 @@ import { registerWorkspaceTools } from "./workspace-tools.js";
  * index.ts so it is testable without the OpenClaw runtime.
  */
 export function registerFull(
-  api: OpenClawPluginApi,
+  host: OpenClawPluginApi,
   guard: ToolGuard = toolGuard,
   client: () => AgentChannelClient | null = sharedToolGuardClient,
   autostart: AutostartGuardDeps = {},
 ): void {
+  // ADR-0150: tools that may post a card also say which message of the person already allowed the action.
+  const api = withChatPermission(host, guard);
   registerMemoryTool(api, { guard, client });
   registerMemoryFileTools(api, { guard, client });
   registerCardTool(api, { guard, client });

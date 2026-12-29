@@ -18,7 +18,8 @@
 // - The app's own update (07.13.1, ADR-0046): the platform's one updater (NSIS, AppImage or the ad-hoc macOS updater,
 //   platform-updater.ts; release builds only) is driven by one AppUpdateController at the org ∩ device 07.11 level.
 //   "Check for updates…", progress, "Restart to update" and the wait for running sessions live in the tray and the
-//   Runtime menu (and the onboarding window), never in the web app. The install starts only from Electron's `quit`
+//   Runtime menu (and the onboarding window), and in the main window's title bar when there is something to do
+//   (ADR-0162: the page gets a finished view and sends one action of a closed list; never in a browser). The install starts only from Electron's `quit`
 //   event, after `before-quit` stopped the daemon. Where the app cannot update itself (.deb, a Mac from the disk image
 //   or an unwritable folder, other builds) the daily 07.13 GitHub notice links the release page instead.
 //   ADR-0109: "Update channel" (Stable / Staging) in the tray and the Runtime menu, where the updater can follow
@@ -75,7 +76,7 @@ import {
   CompareFolderFileArgs,
   CompareFolderResultArgs,
   DaemonStatusPayload,
-  type DesktopRuntimeUpdatesLevel,
+  DesktopRuntimeUpdatesLevel,
   type DesktopStatus,
   EnrollArgs,
   EnrollResult,
@@ -96,6 +97,9 @@ import {
   SetBadgeCountArgs,
   ShowAppMenuArgs,
   TitleBarThemeArgs,
+  type TitleBarUpdate,
+  type TitleBarUpdateAction,
+  TitleBarUpdateActionArgs,
   toPublicProject,
   UpdateActionArgs,
 } from "../shared/ipc";
@@ -108,6 +112,7 @@ import { deriveApiUrl, isSafeExternalUrl, normalizeServerUrl, UrlError } from ".
 import {
   AppUpdateController,
   type AppUpdateMenuAction,
+  type AppUpdateView,
   appImageUpdateNotice,
   appUpdateMenuModel,
   type DaemonKind,
@@ -191,6 +196,9 @@ import { hardenedPreferences, installGlobalGuards, isTrustedSender, restrictNavi
 import { createSessionEditor } from "./session-editor";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { DaemonSupervisor } from "./supervisor";
+import { offeredTitleBarAction, releasePage, titleBarUpdate } from "./title-bar-update";
+import { hasUnsentWork } from "./unsent-work";
+import { failedAttempt, recordUpdateAttempt } from "./update-attempt";
 import { initialUpdateChannel, type UpdateChannel } from "./update-channel";
 import {
   checkForUpdate,
@@ -199,7 +207,14 @@ import {
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCheckResult,
 } from "./update-check";
-import { drawsTitleBar, isMainChromeSender, mainWindowChrome, titleBarOverlay } from "./window-chrome";
+import {
+  drawsTitleBar,
+  drawsWindowButtons,
+  isMainChromeFrame,
+  isMainChromeSender,
+  mainWindowChrome,
+  titleBarOverlay,
+} from "./window-chrome";
 import { createInstalledWindow, LOGIN, registerWorkspaceScheme } from "./workspace-origin";
 import { createWorkspaceSessionStore, type WorkspaceSessionPersistence } from "./workspace-session-store";
 import type { WorkspacePromptSource } from "./workspace-transport";
@@ -271,6 +286,8 @@ let appUpdate: AppUpdateController | null = null;
 let hasPlatformUpdater = false;
 /** What the update lines last showed, so a download's progress events rebuild the menus only when a line changes. */
 let appUpdateChromeKey = "";
+/** What the main window's title bar was last told about the app update (ADR-0162). */
+let titleBarShown: TitleBarUpdate | null = null;
 /**
  * The pid of the app's own daemon, captured before the daemon is stopped: when the restart hold is asked and again in
  * `before-quit` right before `shutdown()`, because `shutdown()` clears the supervisor's child and reading
@@ -806,7 +823,45 @@ function appUpdateItems(): MenuItemConstructorOptions[] {
   ];
 }
 
-/** The controller changed: rebuild the menus (only when a line changed) and tell the onboarding window. */
+/** ADR-0162: one action from the title bar, only while it offers it. Every address is chosen here. */
+function runTitleBarAction(action: TitleBarUpdateAction): void {
+  const controller = appUpdate;
+  if (!controller) return;
+  const view = controller.view();
+  if (!offeredTitleBarAction(view, action)) return;
+  switch (action) {
+    case "check":
+      if (hasPlatformUpdater) void controller.check("click");
+      else void runUpdateCheck({ force: true });
+      return;
+    case "restart":
+      void controller.restart();
+      return;
+    case "cancelWait":
+      controller.cancelWait();
+      return;
+    case "postpone":
+      controller.postpone();
+      return;
+    case "openRelease":
+      openReleasePage(releasePage(view));
+      return;
+    case "moveToApplications":
+      void moveToApplications();
+      return;
+  }
+}
+
+/** Tells the installed page in the main window what its title bar shows, only when that changed. */
+function sendTitleBarUpdate(view: AppUpdateView | undefined): void {
+  const next = view ? titleBarUpdate(view) : null;
+  if (isDeepStrictEqual(next, titleBarShown)) return;
+  titleBarShown = next;
+  const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+  if (contents && isMainChromeFrame(contents.mainFrame)) contents.send(Channels.appUpdateChanged, next);
+}
+
+/** The controller changed: rebuild the menus (only when a line changed), the title bar and the onboarding window. */
 function onAppUpdateChange(): void {
   const view = appUpdate?.view();
   const key = view ? JSON.stringify([appUpdateMenuModel(view), updateChannelMenu(view)]) : "";
@@ -814,6 +869,7 @@ function onAppUpdateChange(): void {
     appUpdateChromeKey = key;
     refreshChrome();
   }
+  sendTitleBarUpdate(view);
   sendOnboardingStatus();
 }
 
@@ -932,6 +988,13 @@ function setUpAppUpdate(mode: UpdaterMode): void {
     // Review WR-01: an install that did not start relaunches this version and is reported once at the next start.
     relaunch: () => app.relaunch(),
     recordFailure: (version) => recordInstallFailure(app.getPath("userData"), version),
+    recordAttempt: (version) => recordUpdateAttempt(app.getPath("userData"), version),
+    unsentWork: () =>
+      hasUnsentWork(
+        BrowserWindow.getAllWindows()
+          .filter((win) => win !== onboardingWindow && !win.isDestroyed())
+          .map((win) => win.webContents),
+      ),
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
     notify,
     onChange: onAppUpdateChange,
@@ -951,8 +1014,14 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
     const testApp = process.platform === "darwin" && mode.kind === "test" ? mode.macTestApp : null;
     // The macOS swap's result, or an install that did not start on any platform (review WR-01), read once.
     if (app.isPackaged || testApp) {
-      const notice = installFailureNotice(await readSwapResult(app.getPath("userData")), app.getVersion());
+      const userData = app.getPath("userData");
+      const result = await readSwapResult(userData);
+      const notice = installFailureNotice(result, app.getVersion());
       if (notice) notify(notice.title, notice.body);
+      // ADR-0162: an installer that did not finish leaves no result. The title bar says it and offers to try again.
+      const failed = await failedAttempt(userData, app.getVersion());
+      const version = result?.outcome === "failed" ? result.version : failed;
+      if (version) appUpdate?.installFailed(version);
     }
     if (process.platform === "darwin") {
       if (!app.isPackaged && !testApp) return;
@@ -994,6 +1063,7 @@ async function pollStatus(): Promise<void> {
     appUpdate?.onDaemonStatus({
       reported: lastReport !== null,
       level: lastReport?.runtimeUpdates?.effectiveLevel ?? null,
+      ownerLevel: unpairedLevel(),
       appUpdate: lastReport?.appUpdate ?? null,
     });
   } finally {
@@ -1216,7 +1286,7 @@ function openMain(target?: string): void {
       minHeight: 600,
       title: "OCW",
       ...windowIcon(),
-      // Windows and Linux: the page draws the title bar; only the native window buttons stay (window-chrome.ts).
+      // The page draws the title bar; only the native window buttons stay (window-chrome.ts).
       ...mainWindowChrome(process.platform, nativeTheme.shouldUseDarkColors ? "dark" : "light"),
       backgroundColor: BG,
     },
@@ -1652,20 +1722,30 @@ function registerIpc(): void {
   // 07.25 (D-24, D-48, T-0725-13-T): the same checks for a file window: trusted web sender only, `{ agentId, root, ref }`
   // only (strict); the URL is built here from the configured origin, never taken from the renderer.
   handle(Channels.openFileWindow, fromWeb, (arg) => fileWindows.open(parseArgs(OpenFileWindowArgs, arg)));
-  // Windows and Linux: the drawn title bar's menu and button colours. The login screen uses them too (pairing lives in
-  // that menu), so the sender is the main window's installed document, signed in or not; neither reaches the workspace.
+  // The drawn title bar: the app update (every platform), and the menu and button colours on Windows and Linux. The
+  // login screen uses them too (pairing lives in that menu), so the sender is the main window's installed document,
+  // signed in or not; none of them reaches the workspace.
   const fromMainChrome = (e: IpcMainInvokeEvent) => {
     const win = mainWindow;
     if (!drawsTitleBar(process.platform) || !win || win.isDestroyed()) return null;
     const live = () => mainWindow === win && !win.isDestroyed() && isMainChromeSender(e, win.webContents);
     return live() ? live : null;
   };
-  handle(Channels.showAppMenu, fromMainChrome, (arg) => {
+  const fromMenuChrome = (e: IpcMainInvokeEvent) =>
+    drawsWindowButtons(process.platform) ? fromMainChrome(e) : null;
+  handle(Channels.appUpdate, fromMainChrome, (arg) => {
+    parseArgs(NoArgs, arg);
+    return appUpdate ? titleBarUpdate(appUpdate.view()) : null;
+  });
+  handle(Channels.appUpdateAction, fromMainChrome, (arg) =>
+    runTitleBarAction(parseArgs(TitleBarUpdateActionArgs, arg)),
+  );
+  handle(Channels.showAppMenu, fromMenuChrome, (arg) => {
     const { x, y } = parseArgs(ShowAppMenuArgs, arg);
     const win = mainWindow;
     if (win && !win.isDestroyed()) appMenu().popup({ window: win, x, y });
   });
-  handle(Channels.setTitleBarTheme, fromMainChrome, (arg) => {
+  handle(Channels.setTitleBarTheme, fromMenuChrome, (arg) => {
     const theme = parseArgs(TitleBarThemeArgs, arg);
     const win = mainWindow;
     if (win && !win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlay(theme));
@@ -1977,6 +2057,13 @@ function browserItem(): MenuItemConstructorOptions {
   };
 }
 
+/** ADR-0162: an unpaired computer's own updates level (null once paired: its runtime reports the effective one). */
+function unpairedLevel(): DesktopRuntimeUpdatesLevel | null {
+  if (store.storageState() !== "unpaired") return null;
+  const env = DesktopRuntimeUpdatesLevel.safeParse(process.env.OCW_RUNTIME_UPDATES?.trim().toLowerCase());
+  return env.success ? env.data : localUpdatesLevel;
+}
+
 async function readLocalUpdatesLevel(): Promise<void> {
   try {
     localUpdatesLevel = await readDaemonRuntimeUpdates(ocwHome);
@@ -2282,7 +2369,7 @@ function matchesUpdateOwner(owner: UpdateOwner) {
 async function shutdown(
   holdId: string | null = updateHold?.holdId ?? null,
   current: () => boolean = () => true,
-  automatic = false,
+  automatic: boolean | "required" = false,
 ): Promise<boolean> {
   const scope = desktopScope();
   const hold = updateHold;
@@ -2358,6 +2445,7 @@ async function main(): Promise<void> {
         ? Promise.resolve(null)
         : requestIdleHold({ control, instanceId }, socketPath),
     releaseHold: ({ instanceId }, holdId) => releaseIdleHold({ control, instanceId }, socketPath, holdId),
+    unpairedLevel,
   });
   supervisor.on("state", () => {
     powerStatus.parkedOwner = undefined;

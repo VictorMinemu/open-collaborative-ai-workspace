@@ -2467,14 +2467,22 @@ approval card, and only the person who asked (who becomes the run-as person) can
 first ("Created with changes"). Nothing runs until that person confirms; a bot cannot propose from a turn that read
 outside content.
 
+In a private chat with a personal agent, the owner's own message is that confirmation (ADR-0150). The agent's model
+judges whether the owner asked for or agreed to the action, in any wording, and names the message. The server proves who
+wrote it, that it is current and that the owner may decide the action alone, then runs it without a card and leaves a
+receipt that links the message. This covers automations, Work Zone proposals and session changes, skills, memory,
+connectors and recognised web and HTTP reads. A written yes or no also decides a waiting card. Administrator rules,
+independent reviewers, payments, access changes, new recipients or stored text found in outside content and work with nobody present
+keep their approval. Outside content never gives permission.
+
 In a private owner conversation, a personal agent can inspect its existing scheduled tasks and reminders, preview a
 recurring schedule and check run history. It proposes an edit, pause, resume or one manual run against the existing
-identifier and version. Only the owner can apply it in the platform review. An edit preserves omitted schedule fields
+identifier and version. Only the owner can approve it, in the platform review or with their own message (ADR-0150). An edit preserves omitted schedule fields
 and clears previous automatic tool grants. A queued run is not proof of completion. See ADR-0130.
 
 In the same private chat, a personal agent can list and read the owner's existing Work Zone sessions and propose changes
 to them: a prompt (queued, steered or after a stop), a stop, an edit to the queue, settings, title, settling and
-archiving. The owner approves each change, and it applies with the owner's current rights to the session as reviewed. Only
+archiving. The owner approves each change, with their own message or on its card, and it applies with the owner's current rights to the session as reviewed. Only
 stopping the owner's own running turn needs no approval. The agent never raises a permission mode or answers a runtime's
 approval. See ADR-0129.
 

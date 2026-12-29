@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { AutomationWatch } from "@ocw/contracts";
+import { type AutomationWatch, CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { sha256Hex } from "../../lib/crypto";
-import { type ConnectFixture, startConnectFixture } from "../../testing-connect";
+import { CONNECT_CELL_TOKEN, type ConnectFixture, startConnectFixture } from "../../testing-connect";
 import { fails, type Json, ok, type Res } from "../../testing-connectors";
 import { recordBackgroundFailure } from "./automation-failure";
 import { tickOnce } from "./runner";
@@ -699,6 +699,77 @@ it("starts from one sentence and one tap, and changes the same way", async () =>
   expect(
     await plainly({ action: "update", expectedVersion: ordinary.version, watch: { alertsPerDay: 1 } }),
   ).toMatchObject({ code: "watch_not_allowed" });
+});
+
+/** The same call with the person's latest message as its permission (ADR-0150): the outcome the API tells the plugin. */
+async function allowed(ev: Json, path: string, body: Json) {
+  const res = await fetch(`${f.s.stack.baseUrl}/agent-channel/v1${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${CONNECT_CELL_TOKEN}`,
+      "content-type": "application/json",
+      [CHAT_CONSENT_HEADER]: `${ev.eventId};current;once`,
+    },
+    body: JSON.stringify({ eventId: ev.eventId, agentId: f.novaId, ...body }),
+  });
+  return {
+    status: res.status,
+    body: (await res.json()) as Json,
+    consent: res.headers.get(CHAT_CONSENT_HEADER),
+  };
+}
+
+it("asking for it in the chat is enough: it starts and changes with a receipt and no card to accept", async () => {
+  // A chat whose agent has read nothing from outside.
+  await f.s.su.query(
+    "update app.agent_turns set tainted=false, member_data=false, session_output_read=false where conversation_id=$1",
+    [f.novaDm],
+  );
+  const waiting = () =>
+    query("select 1 from app.approval_requests where status='pending' and requested_for_user_id=$1", [
+      f.anaId,
+    ]);
+  const before = (await waiting()).length;
+  const ev = await asks("avísame de los pedidos que se retrasen");
+  await ok(f.cell("/connectors/list", { eventId: ev.eventId, agentId: f.novaId }));
+  const started = await allowed(ev, "/automations/propose", {
+    name: "Pedidos con retraso",
+    instructions: "Mira Meeting Notes. Avisa de los pedidos que se retrasen.",
+    schedule: { cron: "0 9-18 * * 1-5", timeZone: "Europe/Madrid" },
+    target: { kind: "dm" },
+    watch: { summaryAt: "08:30" },
+  });
+  expect(started).toMatchObject({ status: 200, body: { ok: true } });
+  expect(started.consent).toMatch(/^applied;/u);
+  const [made] = await query("select * from app.automations where name='Pedidos con retraso'", []);
+  expect(made).toMatchObject({
+    status: "active",
+    watch: { alertsPerDay: 5, summaryAt: "08:30", quiet: null },
+  });
+  const id = made?.id as string;
+
+  const fewer = await asks("mejor solo un aviso al día");
+  const changed = await allowed(fewer, "/automations/manage", {
+    action: "update",
+    automationId: id,
+    expectedVersion: made?.version,
+    watch: { alertsPerDay: 1 },
+  });
+  expect(changed.consent).toMatch(/^applied;/u);
+  expect((await automation(id)).watch).toMatchObject({ alertsPerDay: 1, summaryAt: "08:30" });
+  expect(await waiting()).toHaveLength(before);
+
+  // Where it told something from outside, their words still need the card, and the run itself has no permission to use.
+  const run = await fire(id);
+  expect((await allowed(run.ev, "/watch-reports", { items: [item("H1")] })).consent).toBeNull();
+  const there = await f.turnOf(f.ana, run.ev.conversation.id, f.novaId, { text: "páralo" });
+  const paused = await allowed(there, "/automations/manage", {
+    action: "pause",
+    automationId: id,
+    expectedVersion: Number((await automation(id)).version),
+  });
+  expect(paused.consent).toBe("card;outside_content");
+  expect((await automation(id)).status).toBe("active");
 });
 
 it("what it told is outside content: there it only changes its rhythm or stops, on a card", async () => {

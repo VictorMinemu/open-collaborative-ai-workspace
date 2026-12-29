@@ -58,7 +58,7 @@ import { WorkGrowthFeedback } from "./growth-feedback";
 import { HeldPrompts } from "./held-prompts";
 import { attachmentGate, SLASH_REASON, TOO_MANY_REASON } from "./image-gate";
 import { RUNTIMES } from "./meta";
-import { currentModelControl, ModelPicker } from "./model-picker";
+import { ModelPicker, nextAgent } from "./model-picker";
 import { PermissionMenu } from "./permission-menu";
 import { queueTarget } from "./prompt-state";
 import { ReasoningMenu } from "./reasoning-menu";
@@ -288,7 +288,7 @@ export function Composer({
     [canAttach, maxBytes],
   );
   // The API refuses the same cases (the device, the deny list, the size, the slash guard); this only says why early.
-  const model = currentModelControl(session, controls.data);
+  const model = nextAgent(session, controls.data).model ?? undefined;
   const filesControl = controls.data?.files;
   /** Refusals the API gave for files already uploaded (by attachment id), until the file is removed or sent. */
   const [serverRefusals, setServerRefusals] = useState<Record<string, string>>({});
@@ -665,7 +665,7 @@ export function Composer({
           ? "This session is archived"
           : !actions.editable
             ? "Read-only session"
-            : `Ask ${RUNTIMES[session.runtime].label} to…`
+            : `Ask ${RUNTIMES[session.pendingRuntime?.runtime ?? session.runtime].label} to…`
       }
       aria-label="Prompt"
       className={cn(

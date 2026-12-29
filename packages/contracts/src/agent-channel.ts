@@ -20,7 +20,7 @@ import {
   AgentCardPatch,
   BrowserHost,
 } from "./agent-cards";
-import { A2A_MAX_DEPTH, ConsultMode } from "./agent-chains";
+import { A2A_MAX_DEPTH, AgentAggregateUsage, ConsultMode } from "./agent-chains";
 import { AgentReactionSignal } from "./approval-consent";
 import { APPROVAL_NOTE_MAX, ApprovalNote } from "./approvals";
 import { EscalationTargetView, FAN_OUT_LIMITS } from "./automation-fan-out";
@@ -175,6 +175,13 @@ export const AgentChannelEventTypes = {
    * plugins skip the unknown type.
    */
   conversationCompact: "agent.conversation_compact.v1",
+  /**
+   * ADR-0156: name a chat the person started with this bot, with one plain completion on the bot's own model and
+   * sign-in, no tools and no session (`AgentChannelChatTitle`). Sent only to a cell whose subscription says `titles`,
+   * and only when neither the owner nor the organization's pool has a model for it. The answer goes to
+   * `POST /agent-channel/v1/chat-titles/:requestId/result` (`AgentChannelChatTitleResult`).
+   */
+  chatTitle: "agent.chat_title.v1",
 } as const;
 
 const UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -263,7 +270,7 @@ export const AboutFile = z.discriminatedUnion("root", [
 export type AboutFile = z.infer<typeof AboutFile>;
 
 /** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
-export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional(), titles: z.literal(1).optional() });
 export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
 export const AgentTurnSteerEvent = z.strictObject({
   /** Added by the gateway after the durable event is appended. */
@@ -633,6 +640,25 @@ export const AgentChannelCompactionResult = z.strictObject({
   outcome: z.enum(["done", "failed", "busy"]),
 });
 export type AgentChannelCompactionResult = z.infer<typeof AgentChannelCompactionResult>;
+
+/** ADR-0156: `prompt` holds the person's first message, delimited as untrusted data; the API parses what comes back. */
+export const AgentChannelChatTitle = z.strictObject({
+  requestId: Id,
+  conversationId: Id,
+  agentId: Id,
+  instructions: z.string().min(1).max(4_000),
+  prompt: z.string().min(1).max(10_000),
+});
+export type AgentChannelChatTitle = z.infer<typeof AgentChannelChatTitle>;
+
+/** `text` null = the model gave nothing; never an error text. The API prices the counts by its own model of the bot. */
+export const AgentChannelChatTitleResult = z.strictObject({
+  conversationId: Id,
+  agentId: Id,
+  text: z.string().max(500).nullable(),
+  usage: AgentAggregateUsage.optional(),
+});
+export type AgentChannelChatTitleResult = z.infer<typeof AgentChannelChatTitleResult>;
 
 export const CellConfigChangedEvent = z.object({
   type: z.literal(AgentChannelEventTypes.configChanged),

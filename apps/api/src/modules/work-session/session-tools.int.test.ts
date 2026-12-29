@@ -57,6 +57,8 @@ const storedPayload = async (commandId: string) =>
   ((await su.query("select payload from app.device_commands where id = $1", [commandId])).rows[0] as Json)
     .payload as Json;
 
+// ADR-0158: the agents a child session may run on; this device has Claude Code only.
+const CHILDREN = { agents: [{ agent: "claude-code", models: ["opus", "sonnet", "haiku"] }] };
 const grantOf = (cmd: Cmd) => SessionToolsGrant.parse(cmd.payload.sessionTools);
 
 /** Pia creates a session (with `body`), the device acks its start and reports it idle; answers the start frame. */
@@ -173,10 +175,10 @@ afterAll(async () => {
 describe("the session tool grant on start and prompt frames (D-07, PD-10)", () => {
   it("without rules: rename on, no rules; the stored commands never hold the grant", async () => {
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true, children: CHILDREN });
     expect(await storedPayload(s.id)).not.toHaveProperty("sessionTools");
     const p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true, children: CHILDREN });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
   });
@@ -192,9 +194,9 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     const both = joinNamingRules(ORG_RULE, PROJECT_RULE);
 
     const { id, start: s } = await start(atlasRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: both, settle: true });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: both, settle: true, children: CHILDREN });
     let p = await prompt(id);
-    expect(grantOf(p)).toEqual({ rename: true, namingRules: both, settle: true });
+    expect(grantOf(p)).toEqual({ rename: true, namingRules: both, settle: true, children: CHILDREN });
     expect(await storedPayload(p.id)).not.toHaveProperty("sessionTools");
     await finish(id, p);
 
@@ -213,7 +215,7 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
     );
     p = await prompt(id);
     // CR-01: the rules are shown only beside the rename tool, so none once it is off.
-    expect(grantOf(p)).toEqual({ rename: false, namingRules: null, settle: true });
+    expect(grantOf(p)).toEqual({ rename: false, namingRules: null, settle: true, children: CHILDREN });
 
     // Neither an interrupt nor a settings change nor a diff request carries it.
     device.ack(p.id);
@@ -249,7 +251,7 @@ describe("the session tool grant on start and prompt frames (D-07, PD-10)", () =
 
   it("a personal repository gets the organization's rule only", async () => {
     const { id, start: s } = await start(notesRepo);
-    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE, settle: true });
+    expect(grantOf(s)).toEqual({ rename: true, namingRules: ORG_RULE, settle: true, children: CHILDREN });
     const p = await prompt(id);
     expect(grantOf(p).namingRules).toBe(ORG_RULE);
     await finish(id, p);
@@ -380,7 +382,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       const id = res.body!.id as string;
       const s = (await device.command("session.start", id)) as Cmd;
       expect(s.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true });
+      expect(grantOf(s)).toEqual({ rename: true, namingRules: null, settle: true, children: CHILDREN });
       const title = (await device.command("session.title", id)) as Cmd;
       expect(title.payload.namingRules).toBe(joinNamingRules(ORG_RULE, PROJECT_RULE));
       device.ack(s.id);
@@ -393,7 +395,7 @@ describe("no naming rules in the agent's context while its turn runs in Full acc
       device.event(id, { type: "session.state", status: "idle" });
       const p = (await device.command("prompt", id)) as Cmd;
       expect(p.payload.permissionMode).toBe("fullAccess");
-      expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true });
+      expect(grantOf(p)).toEqual({ rename: true, namingRules: null, settle: true, children: CHILDREN });
       await finish(id, p);
     } finally {
       expect(

@@ -9,6 +9,7 @@ import {
   type AgentCardActionEvent as AgentCardActionEventType,
   AgentChannelEventTypes,
   type AgentChannelTurnDone,
+  AgentChatTitleEvent,
   AgentConsultReplyEvent,
   type AgentConsultReplyEvent as AgentConsultReplyEventType,
   AgentConversationCompactEvent,
@@ -30,9 +31,10 @@ import {
   ProviderAuthRevokeEvent,
   ProviderAuthStartEvent,
 } from "./agent-channel-protocol.js";
-import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
+import { type AgentChannelClient, AgentChannelHttpError, API_OUTAGE_MS, isApiAway } from "./api-client.js";
 import { createPrivateDelivery } from "./background-delivery.js";
 import { sleep } from "./backoff.js";
+import type { ChatTitler } from "./chat-titler.js";
 import { type ConversationCompactor, handleConversationCompact } from "./compactor.js";
 import type { DurableFrame, EventStreamLogger } from "./event-stream.js";
 import {
@@ -183,6 +185,8 @@ export type BridgeOptions = {
    * those events are ignored and nothing is reported. Runs in the background; never throws.
    */
   compactor?: ConversationCompactor;
+  /** ADR-0156: names a chat on the bot's own model; omitted → those events are ignored. */
+  titler?: ChatTitler;
 };
 
 /**
@@ -713,8 +717,8 @@ export function createBridge(opts: BridgeOptions) {
    * turns, so it knows which chats are working and offers Stop only while a turn runs; an older API ignores it for turns
    * outside a chain or task). Before 07.23 only the turns that may belong to a consult chain (07.7 D-04, P-09) or a task
    * (07.17.1.1.2 PD-06, PD-17: the API delivers the task's next turn only after this one reported done) sent it.
-   * Best effort: the turn never fails or retries on it (the `consult.tick` timeout and the lost-turn tick are the
-   * backstops).
+   * Best effort: the turn never fails or retries on it (the `consult.tick` timeout and the lost-turn sweep are the
+   * backstops). When the API is away (an update), the report goes on in the background, so nothing waits on it.
    */
   async function reportDone(
     event: ChainFacts,
@@ -722,6 +726,11 @@ export function createBridge(opts: BridgeOptions) {
     label: string,
     outcome: AgentChannelTurnDone["outcome"],
   ) {
+    const notReported = (error: unknown) => {
+      // The status only: an error body never reaches the logs.
+      const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
+      log.warn?.(`${label} ${event.eventId}: turn done not reported (${status})`);
+    };
     try {
       const entry = turnAborts.get(event.eventId);
       if (entry) {
@@ -729,15 +738,18 @@ export function createBridge(opts: BridgeOptions) {
         await Promise.all(entry.steers.values());
       }
       const usage = turnUsage.take(event.eventId);
-      await opts.client.turnDone(
-        event.eventId,
-        { agentId, outcome, ...(usage ? { usage } : {}) },
-        opts.signal,
-      );
+      const body = { agentId, outcome, ...(usage ? { usage } : {}) };
+      try {
+        await opts.client.turnDone(event.eventId, body, opts.signal);
+      } catch (error) {
+        if (opts.signal.aborted || !isApiAway(error)) throw error;
+        void opts.client
+          .turnDone(event.eventId, body, opts.signal, API_OUTAGE_MS)
+          .then(() => log.info?.(`${label} ${event.eventId}: turn done reported late`))
+          .catch(notReported);
+      }
     } catch (error) {
-      // The status only: an error body never reaches the logs.
-      const status = error instanceof AgentChannelHttpError ? String(error.status) : "unreachable";
-      log.warn?.(`${label} ${event.eventId}: turn done not reported (${status})`);
+      notReported(error);
     }
   }
 
@@ -1740,6 +1752,23 @@ export function createBridge(opts: BridgeOptions) {
           },
           parsed.data,
         ).catch(() => undefined);
+        return;
+      }
+      case AgentChannelEventTypes.chatTitle: {
+        const titler = opts.titler;
+        const parsed = AgentChatTitleEvent.safeParse(frame.data);
+        if (!titler || !parsed.success || !agents.has(parsed.data.agentId)) {
+          log.info?.(`seq=${frame.seq}: ${frame.type} ignored`);
+          return;
+        }
+        const event = parsed.data;
+        // In the background, like a compaction: never holds the cursor or the turns behind it.
+        void titler
+          .title(event)
+          .then((result) => opts.client.chatTitleResult(event.requestId, result, opts.signal))
+          .catch(() =>
+            log.warn?.(`chat title ${readableId(event.requestId) ? event.requestId : "?"}: not reported`),
+          );
         return;
       }
       default:

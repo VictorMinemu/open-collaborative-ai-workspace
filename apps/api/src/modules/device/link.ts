@@ -388,6 +388,14 @@ export function registerDeviceLink(app: App, core: Core, hub: DeviceHub): void {
               (reply) => hub.replyOn(socket, reply),
               receivedAt,
             );
+          // ADR-0158: the agent's child sessions, decided the same way; the answer goes on this socket only.
+          case "session.child":
+            return hub.sessionToolHandler?.onSessionChild?.(
+              device,
+              frame,
+              (reply) => hub.replyOn(socket, reply),
+              receivedAt,
+            );
           // 07.22 (D-07, D-21): the work-session module accepts it only for a pending creation of this device.
           case "project.create.result":
             return hub.projectHandler?.onProjectCreateResult?.(device, frame);

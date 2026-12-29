@@ -40,10 +40,15 @@ it("only teaches available workspace tools, including an edit after an earlier r
   }
   expect(text).toContain("expectedVersion");
   expect(text).toContain("duplicate");
-  expect(text).toContain("proposed");
+  expect(text).toContain("only when the tool says so");
   expect(text).toContain("empty result");
   expect(text).toContain("unavailable");
   expect(text).not.toContain("ok hazlo");
+  // ADR-0150: recurring work goes through its tool when the turn has one.
+  expect(text).toContain("teammate messages, new recurring work,");
+  expect(workGuidance("ok hazlo", true, ["ocw_reminder_create"])).not.toContain(
+    "messages, new recurring work,",
+  );
 });
 
 it("turns 'tell me about important mail' into one watch, never a draft line (ADR-0157)", () => {

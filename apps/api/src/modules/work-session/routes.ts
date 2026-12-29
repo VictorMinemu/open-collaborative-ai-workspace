@@ -23,6 +23,7 @@ import {
   SessionCommandResult,
   SessionControls,
   type SessionSettingsPatch,
+  SwitchSessionRuntimeRequest,
   UpdatePromptRequest,
   UpdateWorkSessionParticipantRequest,
   UpdateWorkSessionSettingsRequest,
@@ -145,9 +146,11 @@ import { createWorkProject, creationError } from "./projects-create";
 import { lockPromptOperation } from "./prompt-identity";
 import { changePrompt, promptChoices, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
+import { cancelSwitch, requestSwitch, switchChoices } from "./runtime-switch";
 import { assertConvertible } from "./scratch";
 import { type SessionRow, type WorkSessionService, wsTopic } from "./service";
 import { changeSettings } from "./settings-change";
+import { settingsDenied } from "./settings-denied";
 import { registerSettleRoutes } from "./settle";
 import { runSessionCommand } from "./slash";
 import {
@@ -155,7 +158,6 @@ import {
   createWorkSession,
   deviceUnusableMessage,
   releaseAdmission,
-  settingsDenied,
   type WorkSessionStartDeps,
   type WorkSessionStartFailure,
 } from "./start";
@@ -1755,6 +1757,7 @@ export function registerWorkSessionRoutes(
         const limit = await loadBotFileLimit(tx, null, fileCeiling);
         return {
           ...controls,
+          switchTo: await switchChoices(tx, svc.runtimeSwitch, session.id, auth.userId),
           files: {
             supported: !source?.folderReserved && d?.promptFilesVersion != null,
             maxBytes: limit.bytes,
@@ -1778,6 +1781,30 @@ export function registerWorkSessionRoutes(
       core.db.withTenant(tenant(req), async (tx) => {
         const s = await lockedFor(req, tx, req.params.id, "work_session.configure");
         return (await applySettingsChange(req, tx, s, req.body, "user")).session;
+      }),
+  );
+
+  // ADR-0158: continue the session on another agent of its computer, between turns.
+  app.put(
+    "/work-sessions/:id/runtime",
+    {
+      ...user,
+      schema: {
+        tags,
+        params: SessionParams,
+        body: SwitchSessionRuntimeRequest,
+        response: { 200: WorkSession },
+      },
+    },
+    async (req) =>
+      core.db.withTenant(tenant(req), async (tx) => {
+        const s = await lockedFor(req, tx, req.params.id, "work_session.configure");
+        const { runtime, model, effort } = req.body;
+        if (runtime !== s.runtime) return requestSwitch(tx, svc.runtimeSwitch, svc, authOf(req), s, req.body);
+        const cancelled = await cancelSwitch(tx, svc.runtimeSwitch, s);
+        const patch = { model, ...(effort !== undefined ? { effort } : {}) };
+        const { session, changed } = await applySettingsChange(req, tx, s, patch, "user");
+        return cancelled && !changed ? (await svc.emitSession(tx, s.id))! : session;
       }),
   );
 
