@@ -202,6 +202,9 @@ afterAll(async () => {
 });
 
 const MEMORY_DM_TOOLS = [
+  // ADR-0155: a new personal agent comes with Internet on.
+  "ocw_web_search",
+  "ocw_web_read",
   "ocw_memory_save",
   "ocw_memory_list",
   "ocw_memory_read",
@@ -254,6 +257,8 @@ const MEMORY_DM_TOOLS = [
   "ocw_search",
   "ocw_recall",
   "ocw_memory_search",
+  // A turn that may start a task and use the web may start a research one.
+  "ocw_research_start",
 ];
 const READ_FLAGS = { untrustedOutput: false, sideEffecting: false };
 const WRITE_FLAGS = { untrustedOutput: false, sideEffecting: true };

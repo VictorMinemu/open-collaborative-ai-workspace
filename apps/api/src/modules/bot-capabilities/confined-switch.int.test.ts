@@ -79,7 +79,7 @@ describe("the per-bot switches go through PATCH /agents/:id/capabilities (D-12)"
     ).toBe(true);
   });
 
-  it("a member turns their own personal bot's Sandbox on", async () => {
+  it("a member turns their own personal bot's Sandbox off and on", async () => {
     const created = await ok(
       s.sam.request("POST", "/api/v1/agents/personal", {
         name: "Echo",
@@ -89,7 +89,11 @@ describe("the per-bot switches go through PATCH /agents/:id/capabilities (D-12)"
       }) as Promise<Res>,
     );
     const echo = created.agent.id as string;
-    expect((await ok(patch(s.sam, echo, {}))).capabilities).toMatchObject({ sandbox: false });
+    // ADR-0155: a new personal agent comes with both on.
+    expect((await ok(patch(s.sam, echo, {}))).capabilities).toMatchObject({ sandbox: true, browser: true });
+    const off = await ok(patch(s.sam, echo, { sandbox: false, browser: false }));
+    expect(off.capabilities).toMatchObject({ sandbox: false, browser: false });
+    expect(confined(await cellTools(echo))).toEqual([]);
     const on = await ok(patch(s.sam, echo, { sandbox: true }));
     expect(on.capabilities).toMatchObject({ sandbox: true, browser: false });
     expect(confined(await cellTools(echo))).toEqual([...SANDBOX_TOOL_NAMES].sort());
