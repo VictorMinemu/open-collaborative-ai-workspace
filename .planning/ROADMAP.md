@@ -3789,7 +3789,7 @@ Plans:
 - [x] 36-01-PLAN.md — The screen works; the agent creates, changes and opens private apps
 - [x] 36-02-PLAN.md — Sharing, live data, photos and files
 - [x] 36-03-PLAN.md — The same from Work Zone
-- [ ] 36-04-PLAN.md — The night loop and the morning list
+- [x] 36-04-PLAN.md — The night loop and the morning list
 - [ ] 36-05-PLAN.md — Connectors inside apps
 
 ## Agent-first operations
