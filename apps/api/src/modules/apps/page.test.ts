@@ -1,4 +1,4 @@
-import { AppCollections } from "@ocw/contracts";
+import { AppCollections, AppDraft } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { framePage, pageProblems, splitPage } from "./page";
 
@@ -103,4 +103,11 @@ describe("hostile sources", () => {
     pageProblems(html, []);
     expect(performance.now() - started).toBeLessThan(1500);
   });
+});
+
+it("accepts the example every agent learns from", async () => {
+  const { readFileSync } = await import("node:fs");
+  const file = (name: string) => readFileSync(new URL(`./guide/${name}`, import.meta.url), "utf8");
+  const draft = AppDraft.parse({ ...JSON.parse(file("example.json")), html: file("example.html") });
+  expect(pageProblems(draft.html, draft.collections)).toEqual([]);
 });

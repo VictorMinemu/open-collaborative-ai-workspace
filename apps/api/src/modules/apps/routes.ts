@@ -89,11 +89,14 @@ export function registerAppRoutes(app: App, ctx: Apps) {
   const write = paced("write", APP_LIMITS.writesPerMinute);
   const save = { ...paced("save", 30), bodyLimit: APP_LIMITS.sourceBytes * 2 + 256 * 1024 };
 
-  app.get("/apps", { ...read, schema: { tags, querystring: AppListQuery, response: { 200: AppList } } }, (req) =>
-    as(req, "use", async (tx, actor) => ({
-      apps: await listApps(tx, actor, req.query.deleted === "true"),
-      canCreate: (await appAuthority(tx, ctx.perms, { userId: actor.userId })).draft,
-    })),
+  app.get(
+    "/apps",
+    { ...read, schema: { tags, querystring: AppListQuery, response: { 200: AppList } } },
+    (req) =>
+      as(req, "use", async (tx, actor) => ({
+        apps: await listApps(tx, actor, req.query.deleted === "true"),
+        canCreate: (await appAuthority(tx, ctx.perms, { userId: actor.userId })).draft,
+      })),
   );
   app.post("/apps", { ...save, schema: { tags, body: AppDraft, response: { 200: Saved } } }, (req) =>
     as(req, "draft", (tx, actor) => saveApp(tx, ctx, actor, { draft: req.body })),

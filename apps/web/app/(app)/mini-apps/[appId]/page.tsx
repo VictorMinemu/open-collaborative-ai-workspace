@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AppPage } from "@/components/apps/app-page";
 import { ReviewLink } from "@/components/mini-apps/mini-app-approval";
 import { MiniAppPanel } from "@/components/mini-apps/mini-app-panel";
 import { PrivateReview } from "@/components/mini-apps/private-review";
@@ -23,7 +24,7 @@ export default async function MiniAppPage({
       ) : typeof review === "string" ? (
         <ReviewLink appId={appId} id={review} />
       ) : (
-        <MiniAppPanel appId={appId} viewer={configuredAppViewer()} />
+        <AppPage appId={appId} older={<MiniAppPanel appId={appId} viewer={configuredAppViewer()} />} />
       )}
     </ModuleGate>
   );

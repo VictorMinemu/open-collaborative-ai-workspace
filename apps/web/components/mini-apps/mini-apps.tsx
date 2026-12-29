@@ -2,9 +2,11 @@
 
 import { HealthResponse, miniAppSample, workspaceViewerKey } from "@ocw/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PageHeader } from "@/components/shell/page-header";
+import { AppsPage } from "@/components/apps/apps-page";
 import { Button } from "@/components/ui/button";
 import { useRuntimeConfig } from "@/lib/config";
+import { useAppDrafts, useAppIndex } from "@/lib/mini-app-queries";
+import { useCan } from "@/lib/permissions";
 
 export function useVerifiedViewer(viewer: string | null) {
   const { apiUrl, workspace } = useRuntimeConfig();
@@ -127,16 +129,31 @@ export function ViewerCheck({
   );
 }
 
-export function MiniApps({ viewer }: { viewer: string | null }) {
+/** The apps made before ADR-0169. Nothing shows when there are none; only an administrator reads how to set them up. */
+function OlderApps({ viewer }: { viewer: string | null }) {
   const origin = useVerifiedViewer(viewer);
   const [checking, setChecking] = useState(false);
+  const admin = useCan("rule.manage");
+  const index = useAppIndex(true);
+  const drafts = useAppDrafts(!!index.data?.canDraft);
+  const any = !!index.data?.apps.length || !!drafts.data?.drafts.length;
+  if (!any && !(admin && origin)) return null;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="Mini apps" description="Published apps and private drafts" />
-      <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 sm:p-6">
-        {origin && !checking && <MiniAppList />}
-        <ViewerCheck key={origin ?? "checking"} origin={origin} onDisplay={setChecking} />
-      </div>
-    </div>
+    <section aria-label="Older mini apps" className="flex min-h-72 flex-1 flex-col gap-3 border-t pt-4">
+      <h2 className="font-semibold text-sm">Older mini apps</h2>
+      {any && !checking ? <MiniAppList /> : null}
+      {any && origin === null ? (
+        <p className="text-muted-foreground text-sm">
+          {admin
+            ? "These need an address of their own to open. Set OCW_APP_VIEWER_ORIGIN on the server."
+            : "These cannot be opened right now. Ask an administrator."}
+        </p>
+      ) : null}
+      {admin && origin ? <ViewerCheck key={origin} origin={origin} onDisplay={setChecking} /> : null}
+    </section>
   );
+}
+
+export function MiniApps({ viewer }: { viewer: string | null }) {
+  return <AppsPage older={<OlderApps viewer={viewer} />} />;
 }

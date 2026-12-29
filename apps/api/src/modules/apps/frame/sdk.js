@@ -146,7 +146,8 @@
     const note = document.createElement("div");
     note.className = `ocw-toast ${kind}`;
     note.textContent = String(text);
-    tray.append(note);
+    // The last one says it all; several of the same would pile up.
+    tray.replaceChildren(note);
     setTimeout(() => note.remove(), 4000);
   }
 
@@ -180,11 +181,31 @@
     });
   }
 
+  const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  class Markup {
+    constructor(text) {
+      this.text = text;
+    }
+    toString() {
+      return this.text;
+    }
+  }
+  const piece = (value) => {
+    if (Array.isArray(value)) return value.map(piece).join("");
+    if (value instanceof Markup) return value.text;
+    if (value === null || value === undefined || value === false) return "";
+    return String(value).replace(/[&<>"']/g, (c) => ESCAPES[c]);
+  };
+  /** ocw.html`<b>${text}</b>`: values show as text, other ocw.html pieces and lists of them as markup. */
+  const html = (strings, ...values) =>
+    new Markup(strings.map((s, i) => s + (i < values.length ? piece(values[i]) : "")).join(""));
+
   const ocw = {
     me: null,
     role: "view",
     can_edit: false,
     db,
+    html,
     /** The name of a person whose id came with a row. */
     name: (id) => names.get(id) ?? "",
     people: async () => {
@@ -255,8 +276,12 @@
     report(event.reason, line);
   });
 
-  const theme = (value) => {
-    document.documentElement.dataset.theme = value === "dark" ? "dark" : "light";
+  // The person's light or dark, and their accent colour.
+  const theme = ({ theme: value, accent, onAccent }) => {
+    const root = document.documentElement;
+    root.dataset.theme = value === "dark" ? "dark" : "light";
+    if (accent) root.style.setProperty("--accent", accent);
+    if (onAccent) root.style.setProperty("--on-accent", onAccent);
   };
   let waitingToRefresh = false;
   const touched = new Set();
@@ -274,7 +299,7 @@
       }, 80);
       return;
     }
-    if (data.theme) return theme(data.theme);
+    if (data.theme) return theme(data);
     const call = waiting.get(data.id);
     waiting.delete(data.id);
     if (data.error) call?.reject(new AppError(data.error));
@@ -290,7 +315,7 @@
     ocw.can_edit = event.data.role === "owner" || event.data.role === "edit";
     if (event.data.lang) document.documentElement.lang = event.data.lang;
     learn([event.data.me]);
-    theme(event.data.theme);
+    theme(event.data);
     Object.freeze(ocw);
     port.postMessage({ id: 0, op: "ready" });
     start();

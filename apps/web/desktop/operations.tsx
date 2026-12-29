@@ -39,6 +39,7 @@ const MemoryShell = lazy(() =>
 const ReviewLink = lazy(() =>
   import("@/components/mini-apps/mini-app-approval").then((m) => ({ default: m.ReviewLink })),
 );
+const AppPage = lazy(() => import("@/components/apps/app-page").then((m) => ({ default: m.AppPage })));
 const MiniAppPanel = lazy(() =>
   import("@/components/mini-apps/mini-app-panel").then((m) => ({ default: m.MiniAppPanel })),
 );
@@ -219,7 +220,7 @@ function Operations({ route }: { route: LocalRoute }) {
           ) : review ? (
             <ReviewLink appId={appId} id={review} />
           ) : (
-            <MiniAppPanel key={appId} appId={appId} viewer={null} />
+            <AppPage key={appId} appId={appId} older={<MiniAppPanel appId={appId} viewer={null} />} />
           )}
         </ModuleGate>
       );
