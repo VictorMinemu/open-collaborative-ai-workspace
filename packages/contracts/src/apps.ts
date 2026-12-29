@@ -29,6 +29,12 @@ export const APP_LIMITS = Object.freeze({
   problems: 10,
   restoreDays: 30,
   frameTokenSeconds: 120,
+  /** People, teams and the company an app is shared with. */
+  shares: 100,
+  /** Files on one row's field, bytes of one file and of all files of an app. */
+  rowFiles: 10,
+  fileBytes: 25 * MiB,
+  filesBytes: 2 * 1024 * MiB,
   /** Per person and app. */
   readsPerMinute: 600,
   writesPerMinute: 240,
@@ -59,6 +65,7 @@ export const APP_FIELD_TYPES = [
   "person",
   "link",
   "json",
+  "files",
 ] as const;
 export const AppFieldType = z.enum(APP_FIELD_TYPES);
 export type AppFieldType = z.infer<typeof AppFieldType>;
@@ -195,6 +202,13 @@ export function appValueProblem(field: AppField, value: unknown): string | null 
         new TextEncoder().encode(JSON.stringify(value)).byteLength <= APP_LIMITS.jsonBytes
         ? null
         : says("takes an object or a list of up to 32 KB");
+    case "files":
+      return Array.isArray(value) &&
+        value.length <= APP_LIMITS.rowFiles &&
+        new Set(value).size === value.length &&
+        value.every((v) => Id.safeParse(v).success)
+        ? null
+        : says(`takes a list of up to ${APP_LIMITS.rowFiles} files`);
   }
 }
 
@@ -316,16 +330,22 @@ export function appQueryProblems(collection: AppCollection, query: AppQuery | Ap
   const known = (key: string) => fields.has(key) || (SORTABLE_ROW_KEYS as readonly string[]).includes(key);
   const problems: string[] = [];
   const missing = (key: string) => problems.push(`"${key}" is not a field of ${collection.key}`);
+  const files = (key: string) => fields.get(key)?.type === "files";
+  const unordered = (key: string) => {
+    if (!known(key)) missing(key);
+    else if (files(key)) problems.push(`"${key}" holds files, so rows cannot be sorted or grouped by it`);
+  };
   for (const f of query.where) {
     if (!known(f.field)) missing(f.field);
     const alone = f.op === "empty" || f.op === "not_empty";
-    if (alone !== (f.value === undefined))
+    if (files(f.field) && !alone) problems.push(`"${f.field}" holds files: use "empty" or "not_empty"`);
+    else if (alone !== (f.value === undefined))
       problems.push(alone ? `"${f.op}" takes no value` : `"${f.op}" needs a value`);
     else if ((f.op === "in") !== Array.isArray(f.value) && !alone)
       problems.push(f.op === "in" ? '"in" needs a list' : `"${f.op}" takes one value`);
   }
-  if ("sort" in query) for (const s of query.sort) if (!known(s.field)) missing(s.field);
-  if ("by" in query && query.by && !known(query.by)) missing(query.by);
+  if ("sort" in query) for (const s of query.sort) unordered(s.field);
+  if ("by" in query && query.by) unordered(query.by);
   if ("sum" in query && query.sum && fields.get(query.sum)?.type !== "number")
     problems.push(`"${query.sum}" is not a number field`);
   return problems;
@@ -356,6 +376,29 @@ export const AppProblemReport = z.strictObject({
   line: z.number().int().positive().max(100_000).optional(),
 });
 
+/** Who an app can be shared with. `company` needs an administrator. */
+export const APP_SHARE_KINDS = ["person", "team", "company"] as const;
+export const AppShareKind = z.enum(APP_SHARE_KINDS);
+export type AppShareKind = z.infer<typeof AppShareKind>;
+export const AppShareRole = z.enum(["view", "use", "edit"]);
+export type AppShareRole = z.infer<typeof AppShareRole>;
+export const AppShareInput = z
+  .strictObject({ kind: AppShareKind, id: Id.optional(), role: AppShareRole })
+  .refine((s) => (s.kind === "company") === (s.id === undefined), "a person or a team needs its id")
+  .refine(
+    (s) => s.kind !== "company" || s.role !== "edit",
+    "the whole company cannot be given the right to edit",
+  );
+export type AppShareInput = z.infer<typeof AppShareInput>;
+export const AppSharesPut = z.strictObject({ shares: z.array(AppShareInput).min(1).max(50) });
+export const AppUnshare = z
+  .strictObject({ kind: AppShareKind, id: Id.optional() })
+  .refine((s) => (s.kind === "company") === (s.id === undefined), "a person or a team needs its id");
+export type AppUnshare = z.infer<typeof AppUnshare>;
+/** `POST /apps/:appId/files`: the bytes are the body, as `application/octet-stream`. */
+export const AppFileUpload = z.strictObject({ name: z.string().trim().min(1).max(255) });
+export const AppTransfer = z.strictObject({ userId: Id });
+
 // ---------------------------------------------------------------- answers (tolerant: clients strip what they do not know)
 
 export const AppPerson = z.object({
@@ -377,6 +420,8 @@ export const AppCard = z.object({
   reach: z.string(),
   rows: z.number(),
   updatedAt: z.string(),
+  /** Its owner left the company; an administrator can give it to somebody who already uses it. */
+  ownerLeft: z.boolean().default(false),
   /** Set only in the list of deleted apps, which their owner can bring back for a while. */
   deletedAt: z.string().nullable().default(null),
 });
@@ -429,14 +474,64 @@ export const AppRow = z.object({
   work: z.record(z.string(), z.unknown()).nullable().default(null),
 });
 export type AppRow = z.infer<typeof AppRow>;
+export const AppFile = z.object({
+  id: Id,
+  name: z.string(),
+  type: z.string(),
+  size: z.number(),
+  /** Has a preview picture. */
+  image: z.boolean(),
+  width: z.number().nullable().default(null),
+  height: z.number().nullable().default(null),
+});
+export type AppFile = z.infer<typeof AppFile>;
 export const AppRowPage = z.object({
   rows: z.array(AppRow),
   total: z.number(),
   people: z.array(AppPerson),
+  /** The files the rows name. */
+  files: z.array(AppFile).default([]),
 });
 export type AppRowPage = z.infer<typeof AppRowPage>;
-export const AppRowReply = z.object({ row: AppRow });
+export const AppRowReply = z.object({ row: AppRow, files: z.array(AppFile).default([]) });
 export const AppSummary = z.object({
   groups: z.array(z.object({ key: z.unknown(), count: z.number(), sum: z.number().nullable() })),
 });
 export type AppSummary = z.infer<typeof AppSummary>;
+
+export const AppShareView = z.object({
+  /** `person`, `team` or `company`. */
+  kind: z.string(),
+  id: Id.nullable(),
+  name: z.string(),
+  avatarUrl: z.string().nullable().default(null),
+  /** Of a team. */
+  members: z.number().nullable().default(null),
+  role: z.string(),
+  /** Waits for an administrator; nobody has it yet. */
+  waiting: z.boolean().default(false),
+});
+export type AppShareView = z.infer<typeof AppShareView>;
+export const AppShares = z.object({
+  shares: z.array(AppShareView),
+  /** The person may add people and teams. Anyone who sees this may remove, except where the API refuses. */
+  canShare: z.boolean(),
+  /** Sharing with the company takes effect at once: the person is an administrator. */
+  companyNow: z.boolean(),
+  /** People an app can be given to: those who have it already. */
+  canTransfer: z.boolean(),
+  /** Teams the person belongs to. */
+  teams: z.array(z.object({ id: Id, name: z.string(), members: z.number() })),
+});
+export type AppShares = z.infer<typeof AppShares>;
+export const AppPeople = z.object({ people: z.array(AppPerson) });
+
+/** Ephemeral, on `app:<id>` and, for collections not everyone sees, on `user:<id>`. No values and no authors. */
+export const AppChangedEvent = z.object({
+  appId: Id,
+  /** Keys of the collections whose rows changed. */
+  collections: z.array(z.string()).default([]),
+  /** The app itself changed: its page, name or who has it. */
+  app: z.boolean().default(false),
+});
+export type AppChangedEvent = z.infer<typeof AppChangedEvent>;

@@ -1326,7 +1326,8 @@ function allowedTopic(name: string, viewer: WorkspaceViewer, lease: Lease) {
     name === topic("org", viewer.organizationId) ||
     (parsed?.prefix === "map" && !!liveMount(lease, parsed.id)) ||
     parsed?.prefix === "ws" ||
-    parsed?.prefix === "conv"
+    parsed?.prefix === "conv" ||
+    parsed?.prefix === "app"
   );
 }
 

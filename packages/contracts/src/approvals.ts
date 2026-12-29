@@ -61,6 +61,10 @@ export const MINI_APP_APPROVAL_KINDS = [
 /** ADR-0161: applies the settings change a person's agent proposed. Its review shows every value before and after. */
 export const SETTINGS_CHANGE_KIND = "settings.change";
 
+/** ADR-0173: the owner's agent proposes to share a mini app; an administrator lets an owner share one with everybody. */
+export const APP_SHARE_KIND = "app.share";
+export const APP_COMPANY_KIND = "app.company";
+
 /** The full action inbox is one fixed filter, shared by the page and its nav badge. */
 export const ACTION_APPROVAL_KINDS = [
   "tool.call",
@@ -72,6 +76,8 @@ export const ACTION_APPROVAL_KINDS = [
   // Phase 34 (D-03): a send to the member's own WhatsApp, approved by that member.
   "whatsapp.send",
   SETTINGS_CHANGE_KIND,
+  APP_SHARE_KIND,
+  APP_COMPANY_KIND,
 ] as const;
 export const KNOWN_APPROVAL_KINDS = [
   "memory.write",
@@ -89,6 +95,8 @@ export const KNOWN_APPROVAL_KINDS = [
   WORK_ZONE_CHANGE_KIND,
   "whatsapp.send",
   SETTINGS_CHANGE_KIND,
+  APP_SHARE_KIND,
+  APP_COMPANY_KIND,
 ] as const;
 export type KnownApprovalKind = (typeof KNOWN_APPROVAL_KINDS)[number];
 
@@ -297,13 +305,14 @@ export type ApprovalView = z.infer<typeof ApprovalView>;
 export const ApprovalDetail = ApprovalSummary.extend({ view: ApprovalView });
 export type ApprovalDetail = z.infer<typeof ApprovalDetail>;
 
-/** `?kinds=tool.call,work_zone.start`: 1–4 kind ids, or the exact full action inbox. */
+/** `?kinds=tool.call,work_zone.start`: 1–4 kind ids, or the full action inbox as this or an older client knows it. */
 export const ApprovalKindsParam = z
   .string()
-  .max(300)
+  .max(600)
   .transform((v) => v.split(","))
   .pipe(z.array(ApprovalKindId).min(1).max(ACTION_APPROVAL_KINDS.length))
-  .refine((kinds) => kinds.length <= 4 || kinds.join(",") === ACTION_APPROVAL_KINDS.join(","));
+  // The list only grows at its end, and an installed app keeps asking with the list it was built with.
+  .refine((kinds) => kinds.length <= 4 || kinds.every((kind, i) => kind === ACTION_APPROVAL_KINDS[i]));
 export type ApprovalKindsParam = z.infer<typeof ApprovalKindsParam>;
 
 /** `GET /api/v1/approvals`: what the caller may decide, or what the caller's agents asked for. */

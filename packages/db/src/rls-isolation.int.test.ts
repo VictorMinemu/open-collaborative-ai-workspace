@@ -167,6 +167,14 @@ async function seedMadeApp(c: pg.Client, org: string, user: string) {
     "insert into app.app_rows(organization_id,app_id,collection,author_id,updated_by,values) values($1,$2,'trucks',$3,$3,'{}')",
     [org, app, user],
   );
+  await c.query(
+    "insert into app.app_share_requests(organization_id,app_id,requested_by,target_kind,target_id,role) values($1,$2,$3,'organization',$1,'use')",
+    [org, app, user],
+  );
+  await c.query(
+    "insert into app.app_files(organization_id,app_id,uploader_id,name,type,size) values($1,$2,$3,'photo.png','image/png',10)",
+    [org, app, user],
+  );
 }
 
 async function seedOrg(c: pg.Client, org: string) {

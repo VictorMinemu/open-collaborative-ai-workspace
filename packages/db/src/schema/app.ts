@@ -18574,6 +18574,88 @@ export const appRows = appSchema.table(
   ],
 );
 
+/**
+ * A wish to share that somebody has to approve: the owner's agent proposes (the owner decides), or the owner asks for the
+ * whole company (an administrator decides). The approval carries the decision; this row is what was asked.
+ */
+export const appShareRequests = appSchema.table(
+  "app_share_requests",
+  {
+    ...madeAppKey(),
+    id: id(),
+    requestedBy: uuid("requested_by").notNull(),
+    targetKind: text("target_kind", { enum: ["person", "team", "organization"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    role: text("role", { enum: ["view", "use", "edit"] }).notNull(),
+    /** Set on an agent's proposal, with its turn. Null on a request to an administrator. */
+    agentId: uuid("agent_id"),
+    eventId: uuid("event_id"),
+    conversationId: uuid("conversation_id"),
+    approvalId: uuid("approval_id"),
+    createdAt: createdAt(),
+    /** Applied, refused, withdrawn or overtaken. */
+    closedAt: ts("closed_at"),
+  },
+  (t) => [
+    madeAppParent("app_share_requests", t),
+    foreignKey({
+      name: "app_share_requests_owner_fk",
+      columns: [t.organizationId, t.requestedBy],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    uniqueIndex("app_share_requests_approval_uq").on(t.approvalId),
+    // One question to the administrators at a time.
+    uniqueIndex("app_share_requests_open_uq")
+      .on(t.organizationId, t.appId)
+      .where(sql`closed_at is null and agent_id is null`),
+    index("app_share_requests_event_idx").on(t.organizationId, t.eventId),
+    check(
+      "app_share_requests_ck",
+      sql`${t.targetKind} in ('person','team','organization') and ${t.role} in ('view','use','edit') and (${t.targetKind}<>'organization' or (${t.targetId}=${t.organizationId} and ${t.role}<>'edit')) and (${t.agentId} is null)=(${t.eventId} is null) and (${t.agentId} is null)=(${t.conversationId} is null) and (${t.agentId} is not null or ${t.targetKind}='organization')`,
+    ),
+  ],
+);
+
+/**
+ * A photo or file of a row. Its bytes are in object storage under ids only. Read by whoever reads its row, and before it
+ * belongs to one, by the person who added it.
+ */
+export const appFiles = appSchema.table(
+  "app_files",
+  {
+    ...madeAppKey(),
+    id: id(),
+    uploaderId: uuid("uploader_id").notNull(),
+    rowId: uuid("row_id"),
+    name: text("name").notNull(),
+    type: text("type").notNull(),
+    size: integer("size").notNull(),
+    sha256: text("sha256"),
+    image: boolean("image").notNull().default(false),
+    width: integer("width"),
+    height: integer("height"),
+    /** Null until every byte arrived and was checked. */
+    readyAt: ts("ready_at"),
+    /** Since when no row holds it. */
+    looseAt: ts("loose_at").defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_files", t),
+    foreignKey({
+      name: "app_files_uploader_fk",
+      columns: [t.organizationId, t.uploaderId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }),
+    index("app_files_row_idx").on(t.organizationId, t.appId, t.rowId),
+    index("app_files_loose_idx").on(t.looseAt).where(sql`loose_at is not null`),
+    check(
+      "app_files_ck",
+      sql`char_length(${t.name}) between 1 and 255 and char_length(${t.type}) between 3 and 127 and ${t.size} between 1 and 26214400 and (${t.rowId} is null)=(${t.looseAt} is not null) and (${t.rowId} is null or ${t.readyAt} is not null)`,
+    ),
+  ],
+);
+
 /** One locked counter row per app; only the database writes it. */
 export const appUsage = appSchema.table(
   "app_usage",
@@ -18581,10 +18663,12 @@ export const appUsage = appSchema.table(
     ...madeAppKey(),
     rows: integer("rows").notNull().default(0),
     bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+    fileBytes: bigint("file_bytes", { mode: "number" }).notNull().default(0),
   },
   (t) => [
     madeAppParent("app_usage", t),
     primaryKey({ columns: [t.organizationId, t.appId] }),
     check("app_usage_ck", sql`${t.rows} between 0 and 50000 and ${t.bytes} between 0 and 268435456`),
+    check("app_usage_files_ck", sql`${t.fileBytes} between 0 and 2147483648`),
   ],
 );

@@ -9,6 +9,7 @@ import {
   AppKey,
   AppName,
   AppNote,
+  AppShareRole,
   AppSource,
   AppValuesInput,
 } from "./apps";
@@ -58,6 +59,14 @@ export const AppsCall = z.discriminatedUnion("action", [
   /** What the page reported while people used it. */
   z.strictObject({ action: z.literal("problems"), ...app }),
   z.strictObject({ action: z.literal("restore"), ...app, versionId: Id }),
+  /** `with`: a person's or a team's name or id, or `company`. */
+  z.strictObject({
+    action: z.literal("share"),
+    ...app,
+    with: z.string().trim().min(1).max(120),
+    role: AppShareRole.default("use"),
+  }),
+  z.strictObject({ action: z.literal("unshare"), ...app, with: z.string().trim().min(1).max(120) }),
   z.strictObject({ action: z.literal("delete"), ...app }),
   z.strictObject({ action: z.literal("undelete"), ...app }),
 ]);
