@@ -2472,7 +2472,7 @@ judges whether the owner asked for or agreed to the action, in any wording, and 
 wrote it, that it is current and that the owner may decide the action alone, then runs it without a card and leaves a
 receipt that links the message. This covers automations, Work Zone proposals and session changes, skills, memory,
 connectors and recognised web and HTTP reads. A written yes or no also decides a waiting card. Administrator rules,
-independent reviewers, payments, access changes, new recipients found in outside content and work with nobody present
+independent reviewers, payments, access changes, new recipients or stored text found in outside content and work with nobody present
 keep their approval. Outside content never gives permission.
 
 In a private owner conversation, a personal agent can inspect its existing scheduled tasks and reminders, preview a

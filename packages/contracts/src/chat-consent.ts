@@ -43,9 +43,9 @@ export const ChatConsentRefusal = z.enum([
   "action",
   /** A recipient or destination the person neither wrote, saw nor named. */
   "recipient",
-  /** The turn read outside content, so a stored proposal needs the person's tap. */
+  /** Outside content was read and the person neither wrote nor saw this text or change. */
   "outside_content",
-  /** This message already approved this action, or too many. */
+  /** This message already approved this action, answered a card, or approved too many. */
   "used",
   /** Applying it failed; the card says what to check. */
   "failed",

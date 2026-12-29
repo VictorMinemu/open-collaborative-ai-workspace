@@ -38,8 +38,9 @@ export const CARD_REASONS: Record<string, string> = {
   action:
     "payments, access changes and actions OCW cannot recognise always show a card, and a deletion needs its own request",
   recipient: "the recipient or destination was not in the person's own words",
-  outside_content: "this turn read outside content first",
-  used: "that message already allowed this action or too many",
+  outside_content:
+    "outside content was read in this chat and the person has not seen this exact text or change",
+  used: "that message already allowed this action, answered another card, or allowed too many",
   failed: "it could not be applied, and the card says what to check",
 };
 
