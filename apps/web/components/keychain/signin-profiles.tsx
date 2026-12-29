@@ -5,6 +5,7 @@ import { KeyRound, Plus } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { useSignInProfiles } from "@/lib/signin-profiles";
 import { KeyImportDialog } from "./import-dialog";
 import { type ProfileDialogMode, SignInProfileDialog } from "./signin-profile-dialog";
@@ -28,7 +29,7 @@ export function SignInProfileRow({
         </div>
         <span className="break-all text-sm">{item.origin}</span>
         <p className="text-muted-foreground text-xs">
-          {expired ? "Expired" : "Expires"} {new Date(item.expiresAt).toLocaleString()}
+          {expired ? "Expired" : "Expires"} {dateTimeText(new Date(item.expiresAt))}
           {item.access === "shared" ? ` · ${item.recipientIds.length} selected` : null}
           {item.access !== "recipient" && item.factorEnabled ? " · Two-factor enabled" : null}
           {!expired && item.status === "manual" ? " · Manual control only" : null}

@@ -44,6 +44,7 @@ import {
   unpinMessage,
   unsaveMessage,
 } from "@/lib/chat-queries";
+import { clockFormat, useClock } from "@/lib/clock";
 import type { AskContext } from "@/lib/open-context";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { useGrowthInput } from "@/lib/use-growth-input";
@@ -95,8 +96,8 @@ export interface PendingMessage extends QuoteSubmission {
 
 const GROUP_WINDOW_MS = 5 * 60_000;
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 export function formatTime(iso: string) {
   return timeFmt.format(new Date(iso));
@@ -405,6 +406,7 @@ const MessageRow = memo(function MessageRow({
   steered,
 }: RowProps) {
   const author = message.author ?? {
+  useClock();
     kind: message.authorKind,
     id: message.authorId,
     displayName: "Unknown",

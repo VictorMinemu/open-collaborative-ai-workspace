@@ -18,6 +18,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import type { FileItem, ViewerLocator } from "@/lib/file-actions";
 import { fileKeys } from "@/lib/file-query-keys";
 import { locatorKey } from "@/lib/file-refs";
@@ -85,7 +86,7 @@ function HistoryRow({ row, active, select }: { row: HistoryEntry; active: boolea
       </span>
       <span className="flex min-w-0 items-center gap-2 text-muted-foreground text-xs">
         {row.who ? <span className="truncate">{row.who}</span> : null}
-        <time className="ml-auto shrink-0" dateTime={row.when} title={new Date(row.when).toLocaleString()}>
+        <time className="ml-auto shrink-0" dateTime={row.when} title={dateTimeText(new Date(row.when))}>
           {shortAge(row.when)}
         </time>
       </span>

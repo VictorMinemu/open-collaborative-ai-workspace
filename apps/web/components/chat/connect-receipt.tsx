@@ -11,6 +11,7 @@ import { type ReactNode, useId } from "react";
 import { zoneCity } from "@/components/agent/time";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { clockFormat } from "@/lib/clock";
 import { type ConnectHost, useConnectDecision } from "@/lib/connect-queries";
 import { useMe } from "@/lib/queries";
 import { deviceTimeZone } from "@/lib/time-zone";
@@ -38,7 +39,7 @@ export function undoTimeText(
   { timeZone, browserZone }: { timeZone: string | null | undefined; browserZone: string | null | undefined },
 ): string {
   const zone = timeZone && isKnownTimeZone(timeZone) ? timeZone : (browserZone ?? "UTC");
-  const time = new Intl.DateTimeFormat(language, {
+  const time = clockFormat(language, {
     hour: "numeric",
     minute: "2-digit",
     timeZone: zone,

@@ -125,6 +125,7 @@ import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useApproval } from "@/lib/approval-queries";
 import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
+import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
 import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
@@ -239,7 +240,7 @@ const STATUS: Record<AgentCardStatus, { label: string; tone: string; dot: string
   },
 };
 
-const decidedFmt = new Intl.DateTimeFormat("en", {
+const decidedFmt = clockFormat("en", {
   month: "short",
   day: "numeric",
   hour: "numeric",
@@ -884,8 +885,8 @@ function linkedKindOf(link: AgentCardApprovalLink | null): LinkedKind | null {
   return null;
 }
 
-const clockFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+const clockFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "medium", timeStyle: "short" });
 /** "10:33 AM". */
 const clockOf = (iso: string) => clockFmt.format(new Date(iso));
 

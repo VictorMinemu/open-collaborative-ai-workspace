@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCopy } from "@/hooks/use-copy";
 import { errorMessage } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useCreateResetLink } from "@/lib/member-queries";
 
 function hoursUntil(iso: string): number {
@@ -120,7 +121,7 @@ export function ResetLinkDialog({
             </div>
             <p
               className="text-muted-foreground text-xs"
-              title={new Date(result.expiresAt).toLocaleString()}
+              title={dateTimeText(new Date(result.expiresAt))}
               data-testid="reset-link-expiry"
             >
               Expires in {hoursUntil(result.expiresAt)} hours.

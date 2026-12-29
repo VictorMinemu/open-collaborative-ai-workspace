@@ -20,6 +20,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/panel-dialog";
+import { dateTimeText } from "@/lib/clock";
 import { useAudiencePeople } from "@/lib/visibility-queries";
 import type { LaunchChoice } from "@/lib/work-launch";
 import { permissionModeMeta, RUNTIMES } from "./meta";
@@ -388,7 +389,7 @@ export function LaunchReviewPanel({
         </section>
         <div>
           <p className="text-muted-foreground">
-            Expires <time dateTime={review.expiresAt}>{new Date(review.expiresAt).toLocaleString()}</time>
+            Expires <time dateTime={review.expiresAt}>{dateTimeText(new Date(review.expiresAt))}</time>
           </p>
           <label className="flex min-h-11 items-start gap-3 py-2">
             <input

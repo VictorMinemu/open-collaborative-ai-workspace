@@ -1,4 +1,5 @@
 import type { CoordinationCase, CoordinationContent, Member } from "@ocw/contracts";
+import { dateTimeText } from "@/lib/clock";
 
 export type Say = (es: string, en: string) => string;
 export function language(es: boolean): Say {
@@ -116,7 +117,7 @@ export function pick<T>(values: T[], body: string, name: (t: T) => string) {
   return parts.length === 1 ? parts[0] : undefined;
 }
 export const format = (date: string, say: Say) =>
-  new Date(date).toLocaleString(say("es-ES", "en-US"), { dateStyle: "medium", timeStyle: "short" });
+  dateTimeText(new Date(date), say("es-ES", "en-US"), { dateStyle: "medium", timeStyle: "short" });
 export function dateOf(text: string) {
   const parts = plain(text)
     .replace(/^for /, "")

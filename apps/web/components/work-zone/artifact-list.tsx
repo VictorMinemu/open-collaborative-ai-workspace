@@ -6,6 +6,7 @@ import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "re
 import { sendTargets } from "@/components/files/send-to-chat-dialog";
 import { Button } from "@/components/ui/button";
 import { loadOlder, useChannels, useMessages } from "@/lib/chat-queries";
+import { dateTimeText } from "@/lib/clock";
 import {
   canPostResult,
   type ResultReview,
@@ -59,7 +60,7 @@ function ArtifactRow({
       </h4>
       <p className="text-muted-foreground">
         {item.sizeBytes} {item.sizeBytes === 1 ? "byte" : "bytes"} · Expires{" "}
-        <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString()}</time>
+        <time dateTime={item.expiresAt}>{dateTimeText(new Date(item.expiresAt))}</time>
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -385,8 +386,7 @@ function ResultPicker({ pending, choose }: { pending: boolean; choose: (target: 
             <option value="">Post in the channel</option>
             {roots.map((message) => (
               <option key={message.id} value={message.id}>
-                {message.body.trim().slice(0, 72) || "Message"} ·{" "}
-                {new Date(message.createdAt).toLocaleString()}
+                {message.body.trim().slice(0, 72) || "Message"} · {dateTimeText(new Date(message.createdAt))}
               </option>
             ))}
           </select>

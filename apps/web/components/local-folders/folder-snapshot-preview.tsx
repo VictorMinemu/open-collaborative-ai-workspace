@@ -2,6 +2,7 @@
 
 import type { FolderExportPreview } from "@ocw/contracts/folder-native";
 import { FileCheck2, Server } from "lucide-react";
+import { timeText } from "@/lib/clock";
 
 export function FolderSnapshotPreview({ preview: p }: { preview: FolderExportPreview }) {
   const { selection: s, exclusions: e } = p;
@@ -51,10 +52,8 @@ export function FolderSnapshotPreview({ preview: p }: { preview: FolderExportPre
       </p>
       <p className="text-muted-foreground">
         This preview expires at{" "}
-        <time dateTime={new Date(p.expiresAt).toISOString()}>
-          {new Date(p.expiresAt).toLocaleTimeString()}
-        </time>
-        . Confirm the same details on this computer to send.
+        <time dateTime={new Date(p.expiresAt).toISOString()}>{timeText(new Date(p.expiresAt))}</time>. Confirm
+        the same details on this computer to send.
       </p>
     </div>
   );

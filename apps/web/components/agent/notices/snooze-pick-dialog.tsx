@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { wallTimeText } from "@/lib/clock";
 import { useNoticeZone } from "@/lib/notice-queries";
 import { calendarDayLabel, inPersonZone, localDateOf, snoozePresets, zoneCity, zonedInstant } from "../time";
 
@@ -55,7 +56,7 @@ export function pickSnoozeError(date: string, time: string, zone: string, now: D
 export function snoozeReturnText(at: Date, zone: string, now: Date): string {
   const p = inPersonZone(at, zone);
   const day = calendarDayLabel(localDateOf(at, zone), inPersonZone(now, zone).year);
-  return `${day}, ${pad(p.hour)}:${pad(p.minute)}`;
+  return `${day}, ${wallTimeText(`${pad(p.hour)}:${pad(p.minute)}`)}`;
 }
 
 /**

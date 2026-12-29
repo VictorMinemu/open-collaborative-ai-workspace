@@ -25,6 +25,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { RUNTIMES } from "@/components/work-zone/meta";
 import { isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useUnits } from "@/lib/org-queries";
 import { signedInMe, useMe, useMembers } from "@/lib/queries";
 import { canHost, type HostAction, useWorkHost } from "@/lib/work-host-queries";
@@ -68,7 +69,7 @@ export function ReviewList({ deviceId, reviews, projectName, requesterName, busy
               {RUNTIMES[row.runtime].label} · {PERMISSION_MODE_LABELS[row.permissionMode]}
             </p>
             <p className="text-muted-foreground text-xs">
-              Request expires <time dateTime={row.expiresAt}>{new Date(row.expiresAt).toLocaleString()}</time>
+              Request expires <time dateTime={row.expiresAt}>{dateTimeText(new Date(row.expiresAt))}</time>
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

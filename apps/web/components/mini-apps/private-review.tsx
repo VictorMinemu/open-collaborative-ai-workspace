@@ -22,6 +22,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { dateTimeText } from "@/lib/clock";
 import { useMemberProfile } from "@/lib/member-queries";
 import { discardAppDraft, draftSourceUrl, loadDraftSource, useAppDraft } from "@/lib/mini-app-queries";
 import { MiniAppFrame } from "./mini-app-frame";
@@ -63,7 +64,7 @@ export function DraftDetails({ draft, author }: { draft: MiniAppDraft; author?: 
         <dd>{author ?? draft.authorId}</dd>
         <dt>Submitted</dt>
         <dd>
-          <time dateTime={draft.submittedAt}>{new Date(draft.submittedAt).toLocaleString()}</time>
+          <time dateTime={draft.submittedAt}>{dateTimeText(new Date(draft.submittedAt))}</time>
         </dd>
         <dt>Status</dt>
         <dd>{state}</dd>

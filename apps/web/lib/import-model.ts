@@ -9,6 +9,7 @@ import {
   type ImportStatus,
 } from "@ocw/contracts";
 import { formatBytes } from "@/components/chat/attachments/files";
+import { clockFormat } from "./clock";
 
 /**
  * The Import page's pure model (07.26 D-14 … D-19, D-61; UI-SPEC § 4): which step an import's status shows, the
@@ -364,7 +365,7 @@ export function routinePrefill(routine: ImportRoutine): {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
-const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const timeFormat = clockFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** "11 Dec" in the browser's zone (Past imports, Undo's date). */
 export function importDate(iso: string): string {

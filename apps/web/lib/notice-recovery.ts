@@ -6,6 +6,7 @@ import {
   NoticeRecovery,
   recoveryName,
 } from "@ocw/contracts";
+import { dateTimeText } from "./clock";
 
 export function recoveryHref(input: unknown): string | null {
   const parsed = NoticeRecovery.safeParse(input);
@@ -63,7 +64,7 @@ export function recoveryGuidance({ action, cause, target }: NoticeRecovery) {
   if (action.kind === "resume") return "The connection is ready. Review the schedule before resuming.";
   if (action.kind === "manage_connection") return "The shared connection needs attention.";
   if (action.kind === "check_limit" && action.resetAt)
-    return `The limit resets ${new Date(action.resetAt).toLocaleString()}.`;
+    return `The limit resets ${dateTimeText(new Date(action.resetAt))}.`;
   return FAILURE_SENTENCES[cause];
 }
 
