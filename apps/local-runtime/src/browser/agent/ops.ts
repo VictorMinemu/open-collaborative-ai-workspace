@@ -527,6 +527,8 @@ export const SCREENCAST = {
   maxHeight: WORK_BROWSER_LIMITS.frameHeight,
   quality: WORK_BROWSER_LIMITS.jpegQuality,
   fps: WORK_BROWSER_LIMITS.fps,
+  /** While a person controls the page (ADR-0153). */
+  controlFps: WORK_BROWSER_LIMITS.controlFps,
 } as const;
 
 /** One page in one in-memory context of one Chromium. Ops run one at a time, in order. */
@@ -542,7 +544,8 @@ export function createBrowserAgent(opts: BrowserAgentOptions): BrowserAgent {
   async function startFrames(s: Session): Promise<void> {
     if (s.frames || !opts.onJpeg || session !== s) return;
     const onJpeg = opts.onJpeg;
-    s.frames = await startScreencast(s.cdp, SCREENCAST, (jpeg, size) => {
+    const fps = () => (s.takeover ? SCREENCAST.controlFps : SCREENCAST.fps);
+    s.frames = await startScreencast(s.cdp, { ...SCREENCAST, fps }, (jpeg, size) => {
       if (session === s && s.frames) onJpeg(jpeg, size);
     });
     // Stopped or closed while the screencast was starting.
@@ -1125,7 +1128,10 @@ export function createBrowserAgent(opts: BrowserAgentOptions): BrowserAgent {
         // From now on whole frames are masked in screenshots too (fields inside frames are not in the marks).
         s.humanInput = true;
         for (const ev of events) await dispatchInput(s, ev);
-        await reportFocus(s).catch(() => {});
+        // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
+        const moved = (ev: LiveInputFrame) =>
+          ev.type === "wheel" || (ev.type === "mouse" && ev.event === "move");
+        if (!events.every(moved)) await reportFocus(s).catch(() => {});
         return { applied: events.length };
       });
     },

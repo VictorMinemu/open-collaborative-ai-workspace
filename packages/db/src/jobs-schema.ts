@@ -144,6 +144,8 @@ export const JOB_QUEUE_NAMES = [
   "agent_turn.lost_sweep",
   // ADR-0156. Chats that still carry the rule-based title.
   "agent_chat.title_sweep",
+  // ADR-0158: a child session's answer on its way to its parent (ids only).
+  "work_session.child_result",
 ] as const;
 export type JobQueueName = (typeof JOB_QUEUE_NAMES)[number];
 

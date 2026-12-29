@@ -39,7 +39,13 @@ import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError, notFound } from "../../lib/errors";
 import { previewAccountSources } from "../account-pool";
-import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService } from "../approval";
+import {
+  type ApplyResult,
+  type ApprovalKind,
+  type ApprovalRow,
+  type ApprovalService,
+  reportConsent,
+} from "../approval";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import { orgResource, type PermissionService } from "../organization";
 import { isProjectArchived, projectFacts } from "./projects";
@@ -83,7 +89,7 @@ export type ProposalStartFn = (...args: Parameters<WorkSessionStartFn>) => Promi
 export interface WorkZoneProposalDeps {
   core: Pick<Core, "audit">;
   perms: PermissionService;
-  approvals: Pick<ApprovalService, "request">;
+  approvals: Pick<ApprovalService, "request" | "consentPending">;
 }
 
 /** Where a person's Start left the proposal (ADR-0154). */
@@ -324,6 +330,10 @@ export function workZoneStartKind(deps: { perms: PermissionService; start: Propo
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: WORK_ZONE_PROPOSAL_LIMITS.pendingTtlMs,
 
+    async sameAction(tx, row) {
+      const p = await loadProposal(tx, row.resourceId);
+      return p ? [p.projectId, p.deviceId, p.runtime, p.prompt] : [row.id];
+    },
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
@@ -411,6 +421,12 @@ export function workZoneStartKind(deps: { perms: PermissionService; start: Propo
         waitingFor: wait?.ownerName ?? null,
         ...(wait ? { useBy: wait.until } : {}),
       };
+    },
+
+    // ADR-0150: the card cuts a long prompt.
+    async answerable(tx, row, { outside }) {
+      const p = await loadProposal(tx, row.resourceId);
+      return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
     },
 
     async card(tx, row) {
@@ -618,6 +634,7 @@ export async function proposeWorkZone(
       approvalId: approvalRequests.id,
       status: approvalRequests.status,
       expired: sql<boolean>`${approvalRequests.expiresAt} <= now()`,
+      samePrompt: sql<boolean>`${samePrompt}`,
     })
     .from(workZoneProposals)
     .innerJoin(
@@ -661,7 +678,24 @@ export async function proposeWorkZone(
       desc(workZoneProposals.createdAt),
     )
     .limit(1);
-  if (same) return { approvalId: same.approvalId, created: false, state: stateOf(same) };
+  const stateNow = async (approvalId: string): Promise<WorkZoneProposalState> => {
+    const [row] = await tx
+      .select({
+        status: approvalRequests.status,
+        expired: sql<boolean>`${approvalRequests.expiresAt} <= now()`,
+      })
+      .from(approvalRequests)
+      .where(eq(approvalRequests.id, approvalId));
+    return row ? stateOf(row) : "failed";
+  };
+  if (same) {
+    // ADR-0150: the person's message may start the card that waits. With other instructions it is not surely about it.
+    if (same.status === "pending" && !same.expired) {
+      if (same.samePrompt) await deps.approvals.consentPending(tx, same.approvalId);
+      else reportConsent({ card: "waiting" });
+    }
+    return { approvalId: same.approvalId, created: false, state: await stateNow(same.approvalId) };
+  }
 
   const [pending] = await tx
     .select({ n: sql<number>`count(*)::int` })
@@ -726,7 +760,7 @@ export async function proposeWorkZone(
     deviceId: input.deviceId,
     metadata: { proposalId: proposal.id, approvalId, ...ids, promptChars: prompt.length },
   });
-  return { approvalId, created: true, state: "pending" };
+  return { approvalId, created: true, state: await stateNow(approvalId) };
 }
 
 /** D-13: whether `userId` has access to the team project repository `projectId` is linked to (true when personal). */

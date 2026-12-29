@@ -431,6 +431,11 @@ export const SessionEvent = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("connector.card"), cardId: Id }),
   ev("runtime.thread_reset", { projectName: z.string().max(200), runtime: RuntimeId }),
+  /**
+   * ADR-0158: the session moved to another agent between turns (`model` null = its default). Written by the API only;
+   * what comes before it happened in the previous agent's thread. Old webs ignore it.
+   */
+  ev("runtime.switched", { from: RuntimeId, to: RuntimeId, model: z.string().max(200).nullable() }),
   RuntimeRawEvent,
 ]);
 export type SessionEvent = z.infer<typeof SessionEvent>;
@@ -467,6 +472,7 @@ export const EPHEMERAL_SESSION_EVENTS: ReadonlySet<SessionEventType | "participa
 export const SERVER_ONLY_SESSION_EVENTS: ReadonlySet<SessionEventType> = new Set([
   "assistant.checkpoint",
   "runtime.thread_reset",
+  "runtime.switched",
   "account.switched",
   "session.owner_changed",
   "connector.call",

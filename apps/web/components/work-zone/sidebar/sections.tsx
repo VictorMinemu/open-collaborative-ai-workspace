@@ -98,7 +98,13 @@ function SessionList({
     <ul role="list" aria-label={label} className="grid grid-cols-1 gap-px">
       {sessions.map((s) => (
         <li key={s.id}>
-          <SessionSubRow s={s} now={ctx.now} active={s.id === ctx.openSessionId} viewerId={ctx.viewerId} />
+          <SessionSubRow
+            s={s}
+            now={ctx.now}
+            active={s.id === ctx.openSessionId}
+            viewerId={ctx.viewerId}
+            nested={sessions.some((parent) => parent.id === s.parentSessionId)}
+          />
         </li>
       ))}
       {more ? <li>{more}</li> : null}

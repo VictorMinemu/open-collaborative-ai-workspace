@@ -39,7 +39,14 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import { conflict, HttpError } from "../../lib/errors";
-import type { ApplyResult, ApprovalKind, ApprovalRow, ApprovalService, HashAtom } from "../approval";
+import {
+  type ApplyResult,
+  type ApprovalKind,
+  type ApprovalRow,
+  type ApprovalService,
+  type HashAtom,
+  wholeOnCard,
+} from "../approval";
 import { createConversationAccess } from "../chat";
 import type { PermissionService } from "../organization";
 import { canCreate, decideTarget, dmTargetLabel, type TargetCode } from "./access";
@@ -464,6 +471,24 @@ export function automationCreateKind(deps: {
     resourceType: RESOURCE_TYPE,
     ttlMs: TTL_MS,
 
+    async sameAction(tx, row) {
+      const d = await visibleDraft(tx, row);
+      if (!d || d.growthSuggestionId) return [row.id];
+      const { name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate } = d;
+      const { scheduleKind, scheduleCron, timeZone, runOnceAt, endsOn, boardDateField, boardDateOffsetDays } =
+        d;
+      const when = [
+        scheduleKind,
+        scheduleCron,
+        timeZone,
+        runOnceAt,
+        endsOn,
+        boardDateField,
+        boardDateOffsetDays,
+      ];
+      const where = [d.targetKind, d.conversationId, d.threadRootMessageId];
+      return [name, instructions, reminderNote, actionKind, maxRunsPerDay, routineTemplate, when, where];
+    },
     async hashInput(tx, row) {
       const d = await visibleDraft(tx, row);
       if (!d) throw conflict(GONE_TITLE, "proposal_gone");
@@ -586,6 +611,12 @@ export function automationCreateKind(deps: {
         resultRoute: row.status === "applied" && d?.automationId ? automationRoute(d.automationId) : null,
         edited: d?.edited ?? false,
       };
+    },
+
+    // ADR-0150: the chat card cuts long instructions.
+    async answerable(tx, row, { outside }) {
+      const d = await visibleDraft(tx, row);
+      return !!d && (!outside || wholeOnCard(d.instructions ?? ""));
     },
 
     async card(tx, row) {
@@ -1007,8 +1038,10 @@ async function proposeAutomation(
       r.d.actionKind === columns.actionKind &&
       r.d.reminderNote === columns.reminderNote,
   );
-  if (again)
+  if (again) {
+    await approvals.consentPending(tx, again.approvalId);
     return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
+  }
 
   if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
     return refuse(
@@ -1042,16 +1075,18 @@ async function proposeAutomation(
       ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
       threadRootMessageId,
     },
+    async linked(current, r) {
+      if (input.routineTemplate)
+        await current.insert(routineBindings).values({
+          organizationId: tenantOf(current).organizationId,
+          userId: human,
+          agentId: turn.agentId,
+          templateId: input.routineTemplate,
+          requestId: draft.id,
+          pendingApprovalId: r.id,
+        });
+    },
   });
-  if (input.routineTemplate)
-    await tx.insert(routineBindings).values({
-      organizationId: tenantOf(tx).organizationId,
-      userId: human,
-      agentId: turn.agentId,
-      templateId: input.routineTemplate,
-      requestId: draft.id,
-      pendingApprovalId: approvalId,
-    });
   await core.audit.record(tx, {
     action: "automation.proposed",
     resourceType: RESOURCE_TYPE,

@@ -9971,6 +9971,66 @@ $fn$;
 REVOKE ALL ON FUNCTION app.work_session_consent(uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.work_session_consent(uuid,uuid) TO ocw_app;
 
+-- ADR-0158: a session moves to another agent between turns. The owner of the host consented per agent (ADR-0085), so an
+-- activated admission follows only onto the owner's live standing grant for the new agent and the same requester. An
+-- approval of one start, or a grandfathered session, covers the agent it named and no other. `allowed` says whether the
+-- consent holds, `ceiling` its highest mode (null = no host consent is involved). With `p_mode` the row also takes the
+-- mode decided for the new agent, never above that ceiling: delivery compares a first start with exactly that mode.
+-- `work_session_consent` decides again on every use; this never extends a deadline or creates an admission.
+CREATE OR REPLACE FUNCTION app.switch_work_admission(p_session uuid,p_runtime text,p_mode text)
+RETURNS TABLE(allowed boolean, ceiling text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE
+  a app.work_session_admissions%ROWTYPE;
+  g record;
+  modes CONSTANT text[] := ARRAY['plan','default','acceptEdits','auto','fullAccess'];
+BEGIN
+  IF p_runtime IS NULL OR p_runtime NOT IN ('claude-code','codex') OR p_mode<>ALL(modes) OR NOT EXISTS (
+    SELECT FROM app.work_sessions s
+     WHERE s.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND s.id=p_session
+       AND s.started_by_agent_id IS NULL AND s.folder_preparation_id IS NULL AND s.status<>'archived'
+       AND (nullif(current_setting('app.user_id',true),'') IS NULL
+         OR app.work_session_access(p_session,nullif(current_setting('app.user_id',true),'')::uuid)
+           && ARRAY['creator','creator_left','device_owner','viewer','admin']::text[])
+     FOR UPDATE OF s
+  ) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT * INTO a FROM app.work_session_admissions r
+   WHERE r.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND r.session_id=p_session
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT true, NULL::text;
+    RETURN;
+  END IF;
+  IF a.state<>'activated' OR a.activated_session_id IS DISTINCT FROM p_session OR a.grant_id IS NULL THEN
+    RETURN QUERY SELECT a.runtime=p_runtime AND a.state='activated', a.permission_mode;
+    RETURN;
+  END IF;
+  -- A session assigned to somebody else keeps its first requester here, and only that person may start it afresh.
+  IF EXISTS (SELECT FROM app.work_sessions s WHERE s.organization_id=a.organization_id AND s.id=p_session
+               AND s.created_by<>a.requester_id) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  SELECT h.id,h.revision,h.max_mode INTO g
+    FROM app._work_host_authority(a.project_id,p_runtime,a.requester_id) h
+   ORDER BY array_position(modes,h.max_mode) DESC, h.id
+   LIMIT 1;
+  IF NOT FOUND OR array_position(modes,p_mode)>array_position(modes,g.max_mode) THEN
+    RETURN QUERY SELECT false, NULL::text;
+    RETURN;
+  END IF;
+  UPDATE app.work_session_admissions r
+     SET runtime=p_runtime, permission_mode=coalesce(p_mode,r.permission_mode), grant_id=g.id,
+         grant_revision=g.revision, updated_at=clock_timestamp()
+   WHERE r.organization_id=a.organization_id AND r.session_id=a.session_id;
+  RETURN QUERY SELECT true, g.max_mode;
+END $fn$;
+REVOKE ALL ON FUNCTION app.switch_work_admission(uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.switch_work_admission(uuid,text,text) TO ocw_app;
+
 -- The signed socket's system transaction can compare the exact admission for an outstanding
 -- command. It cannot list drafts, read input, or choose a different requester or grant.
 CREATE OR REPLACE FUNCTION app.work_command_admission(p_device uuid, p_command uuid)

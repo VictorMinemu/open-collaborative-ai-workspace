@@ -411,6 +411,18 @@ describe.skipIf(!executable)("takeover input on a real Chromium (07.13-15 Task 2
     await agent.input({ events: click(TAKEOVER_LAYOUT.username) });
     expect(focus().at(-1)).toBe(false);
 
+    // A pointer that only moves or scrolls asks the page nothing (ADR-0153); a click right after it is still seen.
+    const reports = events.length;
+    expect(
+      await agent.input({
+        events: [
+          { type: "mouse", event: "move", x: 3, y: 3, button: "none" },
+          { type: "wheel", x: 3, y: 3, dx: 0, dy: 0 },
+        ],
+      }),
+    ).toEqual({ applied: 2 });
+    expect(events).toHaveLength(reports);
+
     const typed = await agent.input({
       events: [
         { type: "text", text: "fixture-user" },

@@ -1637,6 +1637,214 @@ describe("installed realtime transport", () => {
     ).toHaveLength(2);
     transport.close();
   });
+
+  describe("live views (ADR-0153)", () => {
+    const state = {
+      type: "state",
+      state: "live",
+      pausedFor: null,
+      activity: null,
+      host: "panel.example",
+      secure: true,
+      controller: null,
+    };
+    /** One peer whose every connection is its own native socket. */
+    function views() {
+      const p = peer();
+      const natives: (ReturnType<typeof peer>["native"] & { binaryType: string })[] = [];
+      p.connect.mockImplementation(() => {
+        const native = { ...p.native, send: vi.fn(), close: vi.fn(), binaryType: "" };
+        natives.push(native);
+        return native;
+      });
+      p.send.mockImplementation(async (url: string) =>
+        Response.json(url === base + me.path ? profile : { token: ticket() }),
+      );
+      const live = (kind: "browser" | "work_browser" = "browser") => ({
+        ...op(),
+        live: { kind, id: randomUUID() },
+      });
+      const events = () => p.contents.send.mock.calls.map(([, event]) => event);
+      const opened = async (command: ReturnType<typeof live>) => {
+        expect(await p.socket(command)).toBe(true);
+        const native = natives.at(-1)!;
+        native.onopen();
+        return native;
+      };
+      const wire = (id: string, frame: unknown) => p.socket({ op: "send", id, data: JSON.stringify(frame) });
+      return { ...p, natives, live, events, opened, wire };
+    }
+
+    it("builds the address, the origin and the proof itself, one path per kind", async () => {
+      const { live, opened, connect, readCookie, jars, events, transport } = views();
+      for (const [kind, path] of [
+        ["browser", "browser"],
+        ["work_browser", "work-browser"],
+      ] as const) {
+        const command = live(kind);
+        await opened(command);
+        const [url, options] = connect.mock.calls.at(-1)!;
+        expect(url).toBe(`ws://127.0.0.1:4000/api/v1/live/${path}/${command.live.id}`);
+        expect(options.origin).toBe(origin);
+        expect(options.session === jars[0]).toBe(true);
+        expect(options.useSessionCookies).toBe(false);
+        expect(options.protocols).toHaveLength(2);
+        expect(readCookie.mock.lastCall?.[0].url).toBe(`${base}/api/v1/live/${path}/${command.live.id}`);
+        expect(events().at(-1)).toEqual({ op: "open", id: command.id });
+        const token = options.protocols[1].slice(WS_AUTH_PROTOCOL_PREFIX.length);
+        expect(JSON.stringify(events()).includes(token)).toBe(false);
+      }
+      transport.close();
+    });
+
+    it("refuses anything but a kind and an id, before any request", async () => {
+      const { live, socket, send, transport } = views();
+      for (const target of [
+        { kind: "browser", id: "../../ws" },
+        { kind: "terminal", id: randomUUID() },
+        { kind: "browser", id: randomUUID(), url: "wss://elsewhere.example" },
+        "wss://elsewhere.example",
+      ])
+        expect(await socket({ ...live(), live: target })).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+      transport.close();
+    });
+
+    it("hands on frames as exact bytes and only control messages of the contract", async () => {
+      const { live, opened, events, transport } = views();
+      const command = live();
+      const native = await opened(command);
+      expect(native.binaryType).toBe("nodebuffer");
+      const pool = Buffer.from([1, 2, 0xff, 0xd8, 3]);
+      native.onmessage({ data: pool.subarray(2, 4) });
+      native.onmessage({ data: JSON.stringify(state) });
+      const before = events().length;
+      for (const data of [
+        "not json",
+        '{"type":"eval"}',
+        JSON.stringify({ ...state, extra: 1 }),
+        Buffer.alloc(0),
+        Buffer.alloc(4 * 1024 * 1024 + 1),
+      ])
+        native.onmessage({ data });
+      expect(events()).toHaveLength(before);
+      const frame = events().at(-2);
+      expect(frame).toEqual({ op: "frame", id: command.id, data: new Uint8Array([0xff, 0xd8]) });
+      expect(frame.data.buffer.byteLength).toBe(2);
+      expect(events().at(-1)).toEqual({ op: "message", id: command.id, data: JSON.stringify(state) });
+      transport.close();
+    });
+
+    it("sends only what each view accepts", async () => {
+      const { live, opened, wire, transport } = views();
+      const bot = live();
+      const work = live("work_browser");
+      const botNative = await opened(bot);
+      const workNative = await opened(work);
+      expect(await wire(bot.id, { type: "take", resume: null })).toBe(true);
+      expect(await wire(bot.id, { type: "text", text: "x" })).toBe(true);
+      expect(await wire(work.id, { type: "release", save: true })).toBe(true);
+      // The sign-in choice belongs to a session's page, the page size to a bot's.
+      expect(await wire(work.id, { type: "resize", mode: "small" })).toBe(false);
+      for (const frame of [{ op: "sub", topic: "x" }, { type: "take", url: "x" }, null, "x"])
+        expect(await wire(bot.id, frame)).toBe(false);
+      expect(botNative.send).toHaveBeenCalledTimes(2);
+      expect(workNative.send).toHaveBeenCalledTimes(1);
+      transport.close();
+    });
+
+    it("runs beside the realtime connection, four at most, and frees the place of a closed one", async () => {
+      const { live, opened, socket, natives, transport } = views();
+      expect(await socket(op())).toBe(true);
+      const open = [live(), live(), live(), live()];
+      for (const command of open) await opened(command);
+      expect(await socket(live())).toBe(false);
+      expect(await socket(open[0])).toBe(false);
+      expect(await socket({ op: "close", id: open[0]!.id })).toBe(true);
+      expect(natives[1]!.close).toHaveBeenCalledExactlyOnceWith(1000);
+      expect(natives[0]!.close).not.toHaveBeenCalled();
+      expect(await socket({ op: "close", id: open[1]!.id, lost: true })).toBe(true);
+      expect(natives[2]!.close).toHaveBeenCalledExactlyOnceWith(4000);
+      await opened(live());
+      transport.close();
+      for (const native of natives) expect(native.close).toHaveBeenCalledOnce();
+    });
+
+    it("tells a final end from a drop, and says nothing about a view the window closed", async () => {
+      const { live, opened, socket, events, transport } = views();
+      for (const [code, event] of [
+        [1000, { op: "ended", code: 1000 }],
+        [4403, { op: "ended", code: 4403 }],
+        [4401, { op: "close", code: 4401 }],
+        [1008, { op: "close", code: 4401 }],
+        [1001, { op: "close", code: 1006 }],
+        [1006, { op: "close", code: 1006 }],
+      ] as const) {
+        const command = live();
+        const native = await opened(command);
+        native.onclose({ code });
+        expect(events().at(-1)).toEqual({ ...event, id: command.id });
+        const before = events().length;
+        native.onclose({ code: 1006 });
+        native.onmessage({ data: JSON.stringify(state) });
+        expect(events()).toHaveLength(before);
+      }
+      const command = live();
+      const native = await opened(command);
+      await socket({ op: "close", id: command.id });
+      const before = events().length;
+      native.onclose({ code: 1000 });
+      expect(events()).toHaveLength(before);
+      transport.close();
+    });
+
+    it.each(["navigate", "replace", "sign-out", "another member"])(
+      "ends with the window's page, its frame or its account: %s",
+      async (action) => {
+        const { live, opened, send, request, wire, events, contents, transport } = views();
+        const command = live();
+        const native = await opened(command);
+        if (action === "navigate") transport.navigate();
+        if (action === "replace") contents.mainFrame = frame();
+        if (action === "sign-out") {
+          send.mockImplementation(async () => Response.json({ success: true }));
+          await request(signOut);
+        }
+        if (action === "another member") {
+          send.mockImplementation(async () =>
+            Response.json({
+              ...profile,
+              sessionId: randomUUID(),
+              user: { ...profile.user, id: randomUUID() },
+            }),
+          );
+          await request(me);
+        }
+        native.onmessage({ data: Buffer.from([0xff, 0xd8]) });
+        expect(events().some((event) => event.op === "frame")).toBe(false);
+        expect(await wire(command.id, { type: "text", text: "x" })).toBe(false);
+        expect(native.send).not.toHaveBeenCalled();
+        expect(native.close).toHaveBeenCalledOnce();
+        transport.close();
+      },
+    );
+
+    it("opens nothing for another member, a stale session or an expired token", async () => {
+      const { live, socket, send, connect, events, transport } = views();
+      expect(await socket({ ...live(), viewer: { ...viewer, userId: randomUUID() } })).toBe(true);
+      expect(events().at(-1)).toMatchObject({ op: "close", code: 4401 });
+      send.mockImplementation(async (url: string) =>
+        url === base + me.path ? Response.json(profile) : Response.json({ token: ticket({ exp: 1 }) }),
+      );
+      expect(await socket(live())).toBe(true);
+      expect(events().at(-1)).toMatchObject({ op: "close", code: 4401 });
+      send.mockImplementation(async () => new Response(null, { status: 503 }));
+      expect(await socket(live())).toBe(true);
+      expect(events().at(-1)).toMatchObject({ op: "close", code: 1006 });
+      expect(connect).not.toHaveBeenCalled();
+      transport.close();
+    });
+  });
 });
 
 describe("installed resource transfers", () => {

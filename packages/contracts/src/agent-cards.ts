@@ -18,6 +18,7 @@ import {
   TASK_RESEARCH_DEPTHS,
 } from "./bot-tasks";
 import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
+import { ApprovalConsent } from "./chat-consent";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
@@ -238,6 +239,8 @@ export const AgentCardApprovalLink = z.object({
    * "Created with changes" (`automation.create` only; absent on every other card).
    */
   edited: z.boolean().optional(),
+  /** ADR-0150: the requester's own message that approved it in the chat; the card is then a quiet receipt. */
+  consent: ApprovalConsent.optional(),
 });
 export type AgentCardApprovalLink = z.infer<typeof AgentCardApprovalLink>;
 

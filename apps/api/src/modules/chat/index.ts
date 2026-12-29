@@ -1115,18 +1115,19 @@ export function createChatModule(
         await touchAgentChat(tx, deps, { conversationId: conv.id, by: "agent", messageId: result.row.id });
       }
       // Observers (notifications) in the same transaction; a bot is never a recipient, only an actor.
-      await core.chatEvents.messagePosted(tx, {
-        conv: {
-          id: conv.id,
-          kind: conv.kind === "ai_chat" ? "ai_chat" : messageKindOf(conv),
-          organizationId: conv.organizationId,
-        },
-        message: result.message,
-        author: { kind: "agent", id: agent.id },
-        mentions: result.row.mentions,
-        mentionAll: null,
-        threadRootId: result.root?.id ?? null,
-      });
+      if (!input.silent)
+        await core.chatEvents.messagePosted(tx, {
+          conv: {
+            id: conv.id,
+            kind: conv.kind === "ai_chat" ? "ai_chat" : messageKindOf(conv),
+            organizationId: conv.organizationId,
+          },
+          message: result.message,
+          author: { kind: "agent", id: agent.id },
+          mentions: result.row.mentions,
+          mentionAll: null,
+          threadRootId: result.root?.id ?? null,
+        });
       await core.audit.record(tx, {
         action: "agent.message.posted",
         resourceType: "message",
