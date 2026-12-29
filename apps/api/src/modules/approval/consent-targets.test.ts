@@ -391,6 +391,8 @@ describe("the text of a publication (ADR-0167)", () => {
       "Rebajas del 50% con ana, este año 🖕",
       "Rebajas del 50% con ana, este año\u202e",
       "Rebajas del 50% con a\u200bna, este año",
+      "Rebajas del 50%\ufeff\ufeff con ana, este año",
+      "Rebajas del 50%\u2003con ana, este año",
     ])
       for (const strict of [true, false]) expect(shown(other, said, [], strict), other).toBe(false);
   });

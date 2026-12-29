@@ -286,7 +286,7 @@ const inked = (s: string) =>
     .replace(/^\s*(?:>\s?)+/gm, "")
     .toLowerCase()
     .replace(/(?<![\p{L}\p{N}])[.,;:!¡¿…*_`"“”„«»]+|[.,;:!¡¿…*_`"“”„«»]+(?![\p{L}\p{N}])/gu, "")
-    .replace(/\s/gu, "");
+    .replace(/[ \u00a0\t\r\n]/g, "");
 /** Mentions, hashtags, addresses and links lead somewhere: each must stand in the message as it is. */
 const leads = (s: string) => {
   const text = s.normalize("NFC");
