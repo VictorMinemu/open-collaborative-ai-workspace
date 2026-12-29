@@ -137,6 +137,8 @@ export type ImportItem = z.infer<typeof ImportItem>;
 export const ImportPreview = z.strictObject({
   source: ImportSource,
   items: z.array(ImportItem).max(IMPORT_LIMITS.items),
+  /** How many files or items of the export did not fit or could not be cleaned of secrets; absent when none. */
+  leftOut: z.int().min(1).optional(),
   hash: HexHash,
   bytes: z.number().int().min(0).max(IMPORT_LIMITS.previewBytes),
 });

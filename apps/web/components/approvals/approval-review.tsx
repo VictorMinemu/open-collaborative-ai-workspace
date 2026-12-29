@@ -17,6 +17,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Check,
   CircleCheck,
   CircleSlash,
@@ -509,7 +510,8 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       </ReviewFrame>
     );
   }
-  // Any other kind: the title and the generic fields.
+  // Any other kind: the title and the generic fields, and the way to where it is decided.
+  const about = detail.headline?.open ? detail.headline.context : null;
   return (
     <ReviewFrame
       detail={detail}
@@ -521,8 +523,9 @@ export function ApprovalReview({ id, stacked, onBack, inboxHref, announce }: App
       back={back}
       testId="approval-review"
       meta={<MetaLine detail={detail} origin={detail.headline?.origin ?? null} />}
-      footer={null}
+      footer={<WayOut detail={detail} stacked={stacked} />}
     >
+      {about && about !== detail.headline?.requester ? <p className="text-sm">{about}</p> : null}
       {detail.view.type === "fields" ? <FieldsView view={detail.view} /> : null}
     </ReviewFrame>
   );
@@ -736,6 +739,33 @@ function FooterBar({ stacked, state, children }: { stacked: boolean; state: stri
     >
       <div className={cn(!stacked && "mx-auto w-full max-w-[880px] px-6")}>{children}</div>
     </div>
+  );
+}
+
+/**
+ * Where a request this page cannot decide is decided: the page the server names (HR's month, D-36's rule: only for a
+ * viewer who may open it), else the message of its card, only from the pointer the inbox sent. Neither: nothing.
+ */
+function WayOut({ detail, stacked }: { detail: ApprovalDetail; stacked: boolean }) {
+  const inbox = useInbox();
+  const item = inbox.data?.items.find((entry) => inboxItemId(entry) === detail.id);
+  const message = item?.type === "approval" ? item.pointer?.route : undefined;
+  const way =
+    detail.headline?.open ?? (message ? { label: "Decide in the conversation", target: message } : null);
+  if (!way) return null;
+  return (
+    <FooterBar stacked={stacked} state="open">
+      <div className={cn("flex justify-end", !stacked && "py-3")}>
+        <Link
+          href={way.target}
+          data-testid="approval-open"
+          className={cn(buttonVariants(), stacked && "h-11 w-full")}
+        >
+          <ArrowUpRight />
+          {way.label}
+        </Link>
+      </div>
+    </FooterBar>
   );
 }
 

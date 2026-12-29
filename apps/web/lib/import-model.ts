@@ -58,7 +58,7 @@ export const IMPORT_SENTENCES = {
     "ChatGPT's export doesn't include the memories it saved about you. Also ask ChatGPT with the prompt below and paste its answer.",
   claudeAlsoPaste: "Also paste an answer from Claude",
   idemNote:
-    "IDEM's own system files are skipped. Your memory, topics, skills, jobs, loops and missions are read.",
+    "Your memory, topics, skills, jobs, loops and missions are read. IDEM's own system files and heartbeat are skipped, and so are images, PDFs and other files that aren't Markdown.",
   promptTitle: "Prompt for your old assistant",
   promptLanguage: "Prompt language",
   promptRegion: "Export prompt",
@@ -96,7 +96,9 @@ export const IMPORT_SENTENCES = {
   show: "Show",
   hide: "Hide",
   secretRemoved: "Secret removed",
-  cutTo: (kb: "16" | "64") => `Cut to ${kb} KB`,
+  cutTo: (size: CutSize) => `Cut to ${size}`,
+  leftOut: (n: number) =>
+    `${n} ${n === 1 ? "item was" : "items were"} left out: too big for one import, or with a secret we couldn't remove. ${n === 1 ? "It's" : "They're"} still in your export.`,
   servicesNote: "These aren't saved. After the import you can look for a connector for each.",
   andMore: (n: number) => `and ${n} more`,
   landsIn: (agent: string, folder: string) => `Saved in ${agent}'s private memory for you, under ${folder}.`,
@@ -319,13 +321,15 @@ export function pasteMeter(text: string): { kb: number; show: boolean; warn: boo
 }
 
 /** The fixed last lines the parser appends to a trimmed item (plan 11, `CUT_LINES`). */
-const CUT_LINES: ReadonlyArray<readonly [string, "16" | "64"]> = [
-  ["[cut: longer than 16 KB]", "16"],
-  ["[cut: longer than 64 KB]", "64"],
+export type CutSize = "16 KB" | "64 KB" | "1 MB";
+const CUT_LINES: ReadonlyArray<readonly [string, CutSize]> = [
+  ["[cut: longer than 16 KB]", "16 KB"],
+  ["[cut: longer than 64 KB]", "64 KB"],
+  ["[cut: longer than 1 MB]", "1 MB"],
 ];
 
-/** "16" / "64" when the text's last line is one of the parser's cut lines (§ 4.8 flags), else null. */
-export function cutOf(text: string): "16" | "64" | null {
+/** "16 KB", "64 KB" or "1 MB" when the text's last line is one of the parser's cut lines (§ 4.8 flags), else null. */
+export function cutOf(text: string): CutSize | null {
   const lines = text.replace(/\s+$/, "").split("\n");
   const last = lines[lines.length - 1]?.trim() ?? "";
   for (const [line, kb] of CUT_LINES) if (last === line) return kb;

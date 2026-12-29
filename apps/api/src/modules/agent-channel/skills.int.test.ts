@@ -101,10 +101,12 @@ describe("tracer: Finanzas and Nova read about-ocw (D-21, D-22)", () => {
         name: "about-ocw",
         file: "SKILL.md",
         version: listed?.version,
-        text: main,
+        // The personal agent gets its own pages as real links, so it can send the person to Import.
+        text: agentId === novaId ? main.replaceAll("/agent/<agent-id>/", `/agent/${novaId}/`) : main,
         files: ["SKILL.md", "where-to-find.md"],
       });
       expect(res.body?.version).toMatch(/^[0-9a-f]{64}$/);
+      expect(String(res.body?.text).includes(`(\`/agent/${novaId}/import\`)`)).toBe(agentId === novaId);
       expect(String(res.body?.text ?? "").length).toBeGreaterThan(0);
 
       expect(await toolCalls(ev.eventId)).toEqual([{ decision: "allowed", reason: null }]);

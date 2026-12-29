@@ -320,7 +320,11 @@ export function registerSkillRoutes(scope: App, core: Core, deps: SkillReadDeps)
               name: found.name,
               file: found.file,
               version: found.version,
-              text: found.text,
+              // A personal agent's own pages, as links it can send (the text says never to guess an id).
+              text:
+                turnOf.personalOwnerId === null
+                  ? found.text
+                  : found.text.replaceAll("/agent/<agent-id>/", `/agent/${turn.agentId}/`),
               files: [...found.files],
             };
           }
