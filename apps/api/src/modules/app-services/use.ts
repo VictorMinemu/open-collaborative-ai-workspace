@@ -159,9 +159,10 @@ export async function allowService(
   key: string,
   { versionId, accountId, tools }: AppServiceAllow,
 ) {
+  // Before the version: somebody who saves in between then fails its check, or is not among those allowed.
+  const authorIds = await authorsOf(tx, appId);
   const open = await openApp(tx, appId);
   const service = serviceOf(open, key);
-  const authorIds = await authorsOf(tx, appId);
   const view = await viewOf(tx, ctx, actor, open, authorIds, service, key);
   const shown = new Set(tools);
   if (

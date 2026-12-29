@@ -265,6 +265,25 @@ describe("a call", () => {
     expect((await call(ben, appId, "whoami")).status).toBe("ok");
   });
 
+  it("remembers everybody who wrote in the page, also when only the newest versions are kept", async () => {
+    const appId = await make();
+    await ok(
+      ana.request("POST", `/api/v1/apps/${appId}/shares`, {
+        shares: [{ kind: "person", id: cleoId, role: "edit" }],
+      }),
+    );
+    await ok(cleo.request("POST", `/api/v1/apps/${appId}/versions`, { ...example(), services: uses() }));
+    await s.su.query(
+      `insert into app.app_versions select (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid()))).*
+         from app.app_versions v, generate_series(1, 205) where v.app_id = $1 and v.number = 1`,
+      [appId],
+    );
+    const kept = await query("select author_id, number from app.app_versions where app_id = $1", [appId]);
+    expect(kept.length).toBe(201);
+    expect(kept.filter((r) => r.author_id === cleoId)).toEqual([{ author_id: cleoId, number: 2 }]);
+    expect((await ok(ben.request("GET", path(appId)))).writtenBy).toEqual(["Ana Prieto", "Cleo Marin"]);
+  });
+
   it("never uses an account of somebody else, or another one of theirs", async () => {
     const appId = await make();
     const theirs = (await view(ana, appId)).accounts[0].id;

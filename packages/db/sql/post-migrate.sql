@@ -13848,7 +13848,10 @@ BEGIN
         WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id;
       NEW.number:=last+1;
       DELETE FROM app.app_versions v WHERE v.organization_id=NEW.organization_id AND v.app_id=NEW.app_id
-        AND v.number<=last-199;
+        AND v.number<=last-199
+        -- The last one of each author stays: who wrote in it is never forgotten (app-services/use.ts).
+        AND EXISTS(SELECT FROM app.app_versions n WHERE n.organization_id=v.organization_id AND n.app_id=v.app_id
+          AND n.author_id=v.author_id AND n.number>v.number);
     ELSIF TG_TABLE_NAME='app_collections' THEN
       IF (NEW.app_id,NEW.organization_id,NEW.key) IS DISTINCT FROM (OLD.app_id,OLD.organization_id,OLD.key) THEN
         RAISE EXCEPTION 'app_identity' USING ERRCODE='23514';
