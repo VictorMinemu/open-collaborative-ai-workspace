@@ -828,6 +828,8 @@ test("a role change clears cached actions before the next operation", async ({ b
       // stale submission above so its visible receipt cannot be supplied by a second denial.
       expect((await peer.request.get(`${API_URL}${path}/diff`, { headers: origin })).status()).toBe(404);
       await assign("collaborator", 3);
+      // A docked panel comes back with the right. A phone forgot its sheet, so the person opens it again.
+      if (onPhone(peer)) await openPhonePanel(peer, "changes");
       await expect(patch).toBeVisible({ timeout });
       await expect(changed).toHaveCount(1);
       await branchShown(true);
