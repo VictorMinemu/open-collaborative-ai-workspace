@@ -1,22 +1,14 @@
 "use client";
 
 import type { ConnectionStatus } from "@ocw/realtime-client";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { isUnavailable } from "@/lib/api";
+import { refetchUnanswered } from "@/lib/queries";
 import { useRealtime, useRealtimeStatus } from "@/lib/realtime";
 
 /** A blip, or the installed app renewing its proof, is over sooner than this and is nobody's business. */
 export const NOTICE_DELAY_MS = 3_000;
-
-/** What failed because nobody answered is read again once the server is back; a refusal is an answer and stays. */
-export function refetchUnanswered(qc: QueryClient): void {
-  void qc.refetchQueries({
-    type: "active",
-    predicate: (q) => q.state.status === "error" && isUnavailable(q.state.error),
-  });
-}
 
 /** True once `down` has lasted `NOTICE_DELAY_MS`; false at once when it ends. */
 function useLasting(down: boolean): boolean {
@@ -57,7 +49,7 @@ export function ConnectionNotice() {
   return (
     <div
       role="status"
-      className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 flex justify-center px-4 max-lg:top-[calc(env(safe-area-inset-top)+4rem)]"
+      className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+4rem)] z-50 flex justify-center px-4 max-lg:top-[calc(env(safe-area-inset-top)+7.5rem)]"
     >
       {show ? (
         <div

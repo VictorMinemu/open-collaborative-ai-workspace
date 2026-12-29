@@ -6,6 +6,10 @@ import {
   deliverWaiting,
   discardPending,
   holdUnanswered,
+  newChatAgent,
+  newChatKey,
+  newChatOpened,
+  onNewChatOpened,
   readOutbox,
   saveOutbox,
   updatePending,
@@ -107,7 +111,32 @@ describe("messages the server has not confirmed", () => {
     expect(useChatOutbox.getState()).toEqual({ scope: "other", pending: {} });
   });
 
-  it("survive a reload without callbacks, in-flight copies or secrets", () => {
+  it("each is sent only while this is still the person's session", async () => {
+    for (const id of ["1", "2"]) write(A, message(id, { waiting: true }));
+    let account = "me";
+    const send = vi.fn(async () => {
+      account = "other";
+    });
+    expect(await deliverWaiting("me", async () => account, send, vi.fn())).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(rows(A)).toEqual([["2", "waiting"]]);
+  });
+
+  it("the first message of a new chat waits like any other, and only the screen on show opens the chat", () => {
+    const key = newChatKey("bot");
+    expect([newChatAgent(key), newChatAgent(A)]).toEqual(["bot", null]);
+    const opened = vi.fn();
+    const leave = onNewChatOpened("bot", opened);
+    write(key, message("1", { waiting: true }));
+    newChatOpened("bot", "chat-1", message("1"));
+    expect(opened).toHaveBeenCalledExactlyOnceWith("chat-1", message("1"));
+    expect(rows(key)).toEqual([]);
+    leave();
+    newChatOpened("bot", "chat-2", message("2"));
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("survive a reload, one still on its way too, without callbacks or secrets", () => {
     const values = new Map<string, string>();
     const storage = {
       getItem: (k: string) => values.get(k) ?? null,
@@ -121,7 +150,10 @@ describe("messages the server has not confirmed", () => {
     saveOutbox(storage, useChatOutbox.getState());
     expect(readOutbox(storage)).toEqual({
       scope: "me",
-      pending: { [A]: [message("1", { waiting: true })], [B]: [message("4", { failed: true })] },
+      pending: {
+        [A]: [message("1", { waiting: true }), message("2", { waiting: true })],
+        [B]: [message("4", { failed: true })],
+      },
     });
     for (const id of ["1", "2", "3"]) discardPending(A, id);
     discardPending(B, "4");

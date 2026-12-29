@@ -78,6 +78,28 @@ export function claimOutbox(scope: string): void {
   useChatOutbox.setState((s) => (s.scope === null ? { scope } : { scope, pending: {} }));
 }
 
+const NEW_CHAT = "new:";
+/** The place of an agent's next chat: its first message waits here until the API opens the chat. */
+export const newChatKey = (agentId: string) => `${NEW_CHAT}${agentId}`;
+/** The agent whose next chat waits under `key`, or null: `key` is a conversation. */
+export const newChatAgent = (key: string) => (key.startsWith(NEW_CHAT) ? key.slice(NEW_CHAT.length) : null);
+
+type Opened = (chatId: string, first: PendingMessage) => void;
+const screens = new Map<string, Opened>();
+
+/** The new-chat screen on show hears that its message opened a chat, whoever sent it. */
+export function onNewChatOpened(agentId: string, opened: Opened): () => void {
+  screens.set(agentId, opened);
+  return () => {
+    if (screens.get(agentId) === opened) screens.delete(agentId);
+  };
+}
+
+export function newChatOpened(agentId: string, chatId: string, first: PendingMessage): void {
+  screens.get(agentId)?.(chatId, first);
+  discardPending(newChatKey(agentId), first.clientMessageId);
+}
+
 let delivering = false;
 
 /**
@@ -94,9 +116,9 @@ export async function deliverWaiting(
   if (delivering) return false;
   delivering = true;
   try {
-    if ((await signedIn()) !== scope) return true;
     const blocked = new Set<string>();
     for (;;) {
+      if ((await signedIn()) !== scope) return true;
       const state = useChatOutbox.getState();
       if (state.scope !== scope) return true;
       const entry = Object.entries(state.pending).find(([id, list]) => !blocked.has(id) && hasWaiting(list));
@@ -125,12 +147,15 @@ export async function deliverWaiting(
 
 type OutboxStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-/** Only undelivered messages survive a reload, without their callbacks and never with a secret in the text. */
+/**
+ * What a reload keeps: every unconfirmed message, without its callbacks and never with a secret in the text. One that
+ * was still on its way waits afterwards: nobody is left to hear its answer, and the same id never posts it twice.
+ */
 export function saveOutbox(storage: OutboxStorage, { scope, pending }: ChatOutboxState): void {
   const kept = Object.entries(pending).flatMap(([id, list]) => {
     const rows = list
-      .filter((p) => (p.waiting || p.failed) && persistable(p.body))
-      .map(({ restoreQuote: _callback, ...p }) => p);
+      .filter((p) => persistable(p.body))
+      .map(({ restoreQuote: _callback, ...p }) => (p.failed ? p : { ...p, waiting: true }));
     return rows.length ? [[id, rows] as const] : [];
   });
   if (scope && kept.length)

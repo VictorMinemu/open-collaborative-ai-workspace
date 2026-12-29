@@ -1,12 +1,13 @@
 "use client";
 
-import { MeResponse } from "@ocw/contracts";
+import { type CreateAgentChatRequest, MeResponse } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { toast } from "sonner";
+import { createAgentChat } from "@/lib/agent-queries";
 import { api } from "@/lib/api";
 import { askContextBody } from "@/lib/ask-context-store";
-import { claimOutbox, deliverWaiting, useChatOutbox } from "@/lib/chat-outbox";
+import { claimOutbox, deliverWaiting, newChatAgent, newChatOpened, useChatOutbox } from "@/lib/chat-outbox";
 import { applyMessage, markRead, postMessage, setReadHold } from "@/lib/chat-queries";
 import { queryKeys, signedInMe, useMe } from "@/lib/queries";
 import { useRealtimeStatus } from "@/lib/realtime";
@@ -27,6 +28,17 @@ export function pendingPost(p: PendingMessage): Parameters<typeof postMessage>[1
     ...askContextBody(p.attachedContext ?? []),
     ...(p.attachedFile ? { fileRef: p.attachedFile.ref } : {}),
     ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
+  };
+}
+
+/** The body that opens an agent's next chat with `p`. One's own agent answers everything: nobody is mentioned. */
+export function newChatBody(p: PendingMessage): CreateAgentChatRequest {
+  return {
+    body: p.body,
+    mentions: [],
+    clientMessageId: p.clientMessageId,
+    ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
+    ...askContextBody(p.attachedContext ?? []),
   };
 }
 
@@ -58,6 +70,12 @@ export function ChatOutboxDelivery() {
           return now;
         },
         async (conversationId, p) => {
+          const agentId = newChatAgent(conversationId);
+          if (agentId) {
+            const { chat } = await createAgentChat(qc, agentId, newChatBody(p));
+            newChatOpened(agentId, chat.id, p);
+            return;
+          }
           const message = await postMessage(conversationId, pendingPost(p));
           applyMessage(qc, message);
           if (message.threadId) return;

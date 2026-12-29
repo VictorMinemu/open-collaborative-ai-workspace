@@ -5,13 +5,22 @@ import { LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { newChatBody } from "@/components/chat/chat-outbox-delivery";
 import { Composer, type ComposerApi } from "@/components/chat/composer";
 import { ContextTray, ContextUnreadable } from "@/components/chat/context-tray";
 import { MessageList, type PendingMessage } from "@/components/chat/message-list";
 import { InactiveLine } from "@/components/chat/private-bot-chat-view";
 import { useCreateAgentChat } from "@/lib/agent-queries";
-import { errorMessage, isApiError, isUnavailable } from "@/lib/api";
-import { askContextBody, useContextHandoff } from "@/lib/ask-context-store";
+import { errorMessage, isApiError } from "@/lib/api";
+import { useContextHandoff } from "@/lib/ask-context-store";
+import {
+  holdUnanswered,
+  newChatKey,
+  newChatOpened,
+  onNewChatOpened,
+  updatePending,
+  useChatPending,
+} from "@/lib/chat-outbox";
 import { useMe } from "@/lib/queries";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { agentChatPath } from "./model";
@@ -27,7 +36,8 @@ function newId(): string {
 /**
  * `/agent/<botId>/new` (UI-SPEC § 5.8, U-10): the chat is created by its first message (`POST /agents/:id/chats`), so
  * no empty chat ever piles up. The message shows as sending at once; on success the URL becomes the new chat's
- * (`router.replace`, so Back skips this screen); a failed create keeps the message with the failed-send retry row.
+ * (`router.replace`, so Back skips this screen); a failed create keeps the message with the failed-send retry row. A
+ * message the server did not answer waits in the outbox like any other and opens its chat by itself, here or not.
  *
  * Files (quick 261228-grd): with no chat yet, the paperclip, a paste and a drop upload into the agent's DM (`dmId`:
  * the owner and the same agent, the audience of every chat with it); the create copies them into the new chat.
@@ -53,59 +63,56 @@ export function NewAgentChat({
     () => ({ id: meQ.data?.user.id ?? "", name: meQ.data?.user.name ?? "You" }),
     [meQ.data?.user.id, meQ.data?.user.name],
   );
-  const [pending, setPending] = useState<PendingMessage | null>(null);
-  const { mutate } = create;
+  const key = newChatKey(agent.id);
+  const [[written], setPending] = useChatPending(key);
+  // The chat is open and its page on the way: the message stays on screen until then.
+  const [opened, setOpened] = useState<PendingMessage | null>(null);
+  const pending = written ?? opened;
+  const { mutateAsync } = create;
   const composer = useRef<ComposerApi | null>(null);
   const { attached, setAttached } = useContextHandoff(askHref ?? "", !!askHref, composer);
   const [unreadable, setUnreadable] = useState(false);
 
-  const submit = useCallback(
-    (p: PendingMessage) => {
-      if (!checkChatIntent(p.body)) return;
-      setPending(p);
-      mutate(
-        // A chat with one's own agent mentions nobody: the agent answers every message (D-02).
-        {
-          body: p.body,
-          mentions: [],
-          clientMessageId: p.clientMessageId,
-          ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
-          ...askContextBody(p.attachedContext ?? []),
-        },
-        {
-          onSuccess: ({ chat }) => router.replace(agentChatPath(agent.id, chat.id)),
-          onError: (err) => {
-            if (isApiError(err) && err.code === "context_unreadable") {
-              setPending(null);
-              setUnreadable(true);
-              composer.current?.restoreDraft?.(p.body);
-              return;
-            }
-            if (isUnavailable(err)) {
-              // The API knows this `clientMessageId`, so the same send can never open a second chat.
-              setPending({ ...p, failed: false, waiting: true });
-              return;
-            }
-            setPending({ ...p, failed: true, waiting: false });
-            toast.error(errorMessage(err));
-          },
-        },
-      );
-    },
-    [mutate, router, agent.id],
+  useEffect(
+    () =>
+      onNewChatOpened(agent.id, (chatId, first) => {
+        setOpened(first);
+        router.replace(agentChatPath(agent.id, chatId));
+      }),
+    [agent.id, router],
   );
+  // A refused message has been seen here; the next visit starts a new chat.
+  useEffect(() => () => updatePending(key, (list) => list.filter((p) => !p.failed)), [key]);
 
-  useEffect(() => {
-    if (!pending?.waiting || create.isPending) return;
-    const timer = setTimeout(() => submit(pending), 5_000);
-    return () => clearTimeout(timer);
-  }, [pending, create.isPending, submit]);
+  // Not the mutation's callbacks: they are dropped when the person leaves, and the message is still on its way.
+  const submit = useCallback(
+    async (p: PendingMessage) => {
+      if (!checkChatIntent(p.body)) return;
+      setPending([p]);
+      try {
+        const { chat } = await mutateAsync(newChatBody(p));
+        newChatOpened(agent.id, chat.id, p);
+      } catch (err) {
+        // The API knows this `clientMessageId`, so sending it again can never open a second chat.
+        if (holdUnanswered(key, p, err)) return;
+        if (composer.current && isApiError(err) && err.code === "context_unreadable") {
+          setPending([]);
+          setUnreadable(true);
+          composer.current.restoreDraft?.(p.body);
+          return;
+        }
+        setPending([{ ...p, failed: true }]);
+        toast.error(errorMessage(err));
+      }
+    },
+    [mutateAsync, agent.id, key, setPending],
+  );
 
   const desk = useRef<DeskHandle | null>(null);
   const [working, setWorking] = useState(false);
   const send = (body: string, files: Attachment[] = []) => {
     if (!attached.length && !files.length && desk.current?.send(body)) return;
-    submit({
+    void submit({
       clientMessageId: newId(),
       attachedContext: attached,
       ...(files.length ? { attachments: files } : {}),
@@ -127,7 +134,7 @@ export function NewAgentChat({
               pending={[pending]}
               me={me}
               typers={[]}
-              onRetry={(p) => submit({ ...p, failed: false })}
+              onRetry={(p) => void submit({ ...p, failed: false })}
               showThreadSummary={false}
             />
           </div>
@@ -177,7 +184,7 @@ export function NewAgentChat({
             candidates={[]}
             {...(agent.dmId ? { conversationId: agent.dmId } : {})}
             onSend={(body, _ids, files) => send(body, files)}
-            disabled={create.isPending || working}
+            disabled={(pending && !pending.failed) || working}
             autoFocus={autoFocus}
             footer={unreadable ? <ContextUnreadable /> : null}
           />

@@ -10,7 +10,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { retryInstalledQuery } from "@/lib/api";
 import { ConfigProvider, type RuntimeConfig } from "@/lib/config";
-import { recheckSessionOnUnauthorized } from "@/lib/queries";
+import { keepLoadedCache, recheckSessionOnUnauthorized } from "@/lib/queries";
 import { RealtimeProvider } from "@/lib/realtime";
 
 export function Providers({
@@ -25,6 +25,7 @@ export function Providers({
   const [queryClient] = useState(
     () =>
       new QueryClient({
+        queryCache: keepLoadedCache(),
         defaultOptions: {
           queries: {
             refetchOnWindowFocus: false,

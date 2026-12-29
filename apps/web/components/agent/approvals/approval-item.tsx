@@ -363,16 +363,17 @@ export function ApprovalItem({
         View conversation
       </Link>
     ) : null;
-  // ADR-0156: put the chat away from here too. The agent's first chat always stays.
+  // ADR-0156: put the chat away from here too. An agent's first chat always stays, and a deleted agent's has no list.
+  const bot = personal.data?.bots.find((b) => b.id === facts.agent?.id);
   const archiveChat =
     pointer &&
     item.type !== "connection_request" &&
     pointer.where.kind === "agent_chat" &&
-    personal.data &&
-    !personal.data.bots.some((b) => b.dmId === pointer.conversationId) ? (
+    bot &&
+    bot.dmId !== pointer.conversationId ? (
       <ArchiveChatButton
         chatId={pointer.conversationId}
-        agentId={facts.agent?.id ?? ""}
+        agentId={bot.id}
         onArchived={() => announce("Chat archived. Nothing was decided.")}
       />
     ) : null;
