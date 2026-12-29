@@ -8,6 +8,8 @@ import { agentKeys } from "@/lib/agent-queries";
 import type * as ApiModule from "@/lib/api";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { noticeKeys } from "@/lib/notice-queries";
+import { queryKeys } from "@/lib/queries";
+import { sidebarKeys } from "@/lib/sidebar-state";
 import { AgentChatList, agentChatSections } from "./agent-chat-list";
 import { AGENT_ROW_LINK_CLASS, AgentChatRow, agentRowClass } from "./agent-chat-row";
 import { agentSearch } from "./agent-chat-search";
@@ -403,6 +405,71 @@ describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
     expect(out).toContain('data-testid="agent-chats-empty"');
     expect(out).toContain("Your chats will appear here.");
     expect(out).not.toContain('aria-label="Chats with');
+  });
+});
+
+describe("folds and personal groups (ADR-0159)", () => {
+  const GROUP = "5d0c9b1e-2a3f-4b6c-8d7e-00000000aa01";
+  const EMPTY = "5d0c9b1e-2a3f-4b6c-8d7e-00000000aa02";
+  const ORG = "5d0c9b1e-2a3f-4b6c-8d7e-00000000aa03";
+  const ME = "5d0c9b1e-2a3f-4b6c-8d7e-00000000aa04";
+  const LOST = "5d0c9b1e-2a3f-4b6c-8d7e-00000000aa05";
+  const today = chat(41);
+  const older = chat(42, { lastActivityAt: local(2026, 9, 1) });
+  const pinned = chat(43, { lastActivityAt: local(2026, 8, 1), pinnedAt: local(2026, 12, 1) });
+
+  function draw(sections: Record<string, boolean>, over: { unread?: boolean; path?: string | null } = {}) {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.me, { organization: { id: ORG }, user: { id: ME } });
+    qc.setQueryData(agentKeys.list(AGENT, false), {
+      pages: [
+        { pinned: [pinned], chats: [today, { ...older, unread: over.unread ?? false }], nextCursor: null },
+      ],
+      pageParams: [null],
+    });
+    qc.setQueryData(sidebarKeys.state(`${ORG}:${ME}`), {
+      sections,
+      groups: [
+        {
+          id: GROUP,
+          area: "agent",
+          agentId: AGENT,
+          name: "Company trip",
+          conversationIds: [older.id, pinned.id, LOST],
+        },
+        { id: EMPTY, area: "agent", agentId: AGENT, name: "Later", conversationIds: [] },
+        { id: ORG, area: "chats", agentId: null, name: "Team things", conversationIds: [] },
+      ],
+    });
+    return renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <AgentChatList agent={agent} activeChatId={null} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("draws the agent's groups after Pinned, pinned chats first, and takes their chats out of the dates", () => {
+    const html = draw({});
+    expect(rowIdsOf(html)).toEqual([pinned.id, older.id, today.id]);
+    expect(groupsOf(html)).toEqual(["today"]);
+    expect(html).toContain("Company trip");
+    expect(html).toContain("No chats yet");
+    // Another list's group, and a chat the person can no longer read, leave no trace.
+    expect(html).not.toContain("Team things");
+    expect(html).not.toContain(LOST);
+  });
+
+  it("a closed group hides its chats and counts them, but keeps the unread one", () => {
+    expect(rowIdsOf(draw({ [`group:${GROUP}`]: false }))).toEqual([today.id]);
+    const html = draw({ [`group:${GROUP}`]: false }, { unread: true });
+    expect(rowIdsOf(html)).toEqual([older.id, today.id]);
+    expect(html).toContain('<span class="sr-only">, 1 hidden</span>');
+  });
+
+  it("a date folds the same way", () => {
+    const html = draw({ "agent:today": false });
+    expect(rowIdsOf(html)).toEqual([pinned.id, older.id]);
+    expect(html).toMatch(/data-group="today" data-collapsed="true"/);
   });
 });
 

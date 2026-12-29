@@ -15,6 +15,7 @@ import {
   ArchiveRestore,
   Bot,
   CircleDot,
+  FolderInput,
   type LucideIcon,
   MailOpen,
   NotebookPen,
@@ -57,6 +58,7 @@ export type AgentChatMenuItemId =
   | "pin"
   | "rename"
   | "emoji"
+  | "group"
   | "invite"
   | "handoff"
   | "unread"
@@ -80,6 +82,8 @@ export interface AgentChatMenuActions {
   togglePin: () => void;
   rename: () => void;
   emoji: () => void;
+  /** Move to group (the list row, where the person has groups; ADR-0159). */
+  group?: () => void;
   toggleUnread: () => void;
   transfer?: (mode: TransferMode) => void;
   toggleArchive: () => void;
@@ -116,6 +120,17 @@ export function agentChatMenuItems(
     },
     { id: "rename", label: "Rename", icon: Pencil, onSelect: actions.rename, separatorBefore: false },
     { id: "emoji", label: "Change icon", icon: Shapes, onSelect: actions.emoji, separatorBefore: false },
+    ...(actions.group
+      ? [
+          {
+            id: "group" as const,
+            label: "Move to group",
+            icon: FolderInput,
+            onSelect: actions.group,
+            separatorBefore: false,
+          },
+        ]
+      : []),
     {
       id: "unread",
       label: chat.unread ? "Mark as read" : "Mark as unread",
@@ -393,6 +408,8 @@ export interface AgentChatMenuHandlers {
   onTransfer?: ((mode: TransferMode) => void) | undefined;
   onRename: () => void;
   onEmoji: () => void;
+  /** Offers Move to group (the list row). */
+  onGroup?: (() => void) | undefined;
   /** Offers Memory as a row (the header below 1024 px, where its button does not show). */
   onMemory?: (() => void) | undefined;
   /** Offers Agent settings (the header). */
@@ -423,6 +440,7 @@ export function useAgentChatMenuItems(chat: AgentChatSummary, handlers: AgentCha
     emoji: handlers.onEmoji,
     toggleUnread: () => void actions.toggleUnread(),
     toggleArchive: () => void actions.toggleArchive(),
+    ...(handlers.onGroup ? { group: handlers.onGroup } : {}),
     ...(handlers.onTransfer ? { transfer: handlers.onTransfer } : {}),
     ...(handlers.onMemory ? { memory: handlers.onMemory } : {}),
     ...(handlers.onSettings ? { settings: handlers.onSettings } : {}),

@@ -24,6 +24,15 @@ import { useEffect, useRef, useState } from "react";
 import { useModule } from "@/components/shell/module-gate";
 import { NeedsYouMarker } from "@/components/shell/needs-you-marker";
 import { SectionSidebar, sectionItemClass } from "@/components/shell/section-sidebar";
+import {
+  GroupableRow,
+  type GroupRow,
+  NewGroupButton,
+  SidebarGroupSection,
+  SidebarGroupsProvider,
+  UngroupedArea,
+} from "@/components/shell/sidebar-groups";
+import { SidebarSectionHeader } from "@/components/shell/sidebar-section-header";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -32,6 +41,9 @@ import {
   applyAiChatNotification,
   applyAiChatRead,
   applyAiChatUpdated,
+  useAiChats,
+  useAiChatsById,
+  useSharedAiChats,
 } from "@/lib/ai-chat-queries";
 import {
   applyConversationRead,
@@ -62,14 +74,15 @@ import {
 import { usePermissionCheck } from "@/lib/permissions";
 import { useMe } from "@/lib/queries";
 import { useTopic } from "@/lib/realtime";
+import { useSidebarGroups, useSidebarSections } from "@/lib/sidebar-state";
 import { cn } from "@/lib/utils";
-import { AiChatsSection } from "./ai-chats-section";
+import { AiChatRow, AiChatsSection, activeAiChat, unreadOf as unreadAiOf } from "./ai-chats-section";
 import { ChannelIcon, isUnread } from "./channel-icon";
 import { ConversationBadge } from "./conversation-badge";
 import { CreateChannelDialog } from "./create-channel-dialog";
 import { NewDmDialog } from "./new-dm-dialog";
 import { GroupAvatars, PrincipalAvatar } from "./principal-avatar";
-import { MutedIcon, rowBadge, SidebarSections } from "./sidebar-sections";
+import { ChannelRow, channelHasNews, MutedIcon, rowBadge, SidebarSections } from "./sidebar-sections";
 import { SidebarViews } from "./sidebar-views";
 
 export { ChannelIcon, isUnread } from "./channel-icon";
@@ -291,102 +304,206 @@ function DmRowView({ d, active, needsYou }: { d: DmSummary; active: boolean; nee
   const c = d.counterpart;
   const label = c.name;
   return (
-    <Link
-      href={`/chat/dm/${d.id}`}
-      data-testid="dm-link"
-      data-dm-kind={c.kind}
-      {...(c.kind === "agent" ? { "data-bot-name": c.name } : {})}
-      data-unread={unread || undefined}
-      data-muted={d.muted || undefined}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        sectionItemClass(active),
-        unread && "font-semibold text-foreground",
-        d.muted && !active && style !== "mention" && "opacity-60",
-      )}
-    >
-      {c.kind === "group" ? (
-        <GroupAvatars members={c.members} />
-      ) : (
-        <PrincipalAvatar
-          kind={c.kind}
-          name={c.name}
-          avatarUrl={c.avatarUrl}
-          seed={c.id}
-          compact
-          className="size-5 text-[11px]"
-        />
-      )}
-      <span className={cn("truncate", c.kind === "user" && c.deactivated && "text-muted-foreground")}>
-        {label}
-      </span>
-      {c.kind === "group" ? (
-        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-          {c.members.length + 1}
+    <GroupableRow button chat={{ id: d.id, title: label }}>
+      <Link
+        href={`/chat/dm/${d.id}`}
+        data-testid="dm-link"
+        data-dm-kind={c.kind}
+        {...(c.kind === "agent" ? { "data-bot-name": c.name } : {})}
+        data-unread={unread || undefined}
+        data-muted={d.muted || undefined}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          sectionItemClass(active),
+          unread && "font-semibold text-foreground",
+          d.muted && !active && style !== "mention" && "opacity-60",
+        )}
+      >
+        {c.kind === "group" ? (
+          <GroupAvatars members={c.members} />
+        ) : (
+          <PrincipalAvatar
+            kind={c.kind}
+            name={c.name}
+            avatarUrl={c.avatarUrl}
+            seed={c.id}
+            compact
+            className="size-5 text-[11px]"
+          />
+        )}
+        <span className={cn("truncate", c.kind === "user" && c.deactivated && "text-muted-foreground")}>
+          {label}
         </span>
-      ) : null}
-      {d.muted ? <MutedIcon /> : null}
-      {needsYou ? (
-        <span className={cn("flex shrink-0", d.muted ? "ml-1" : "ml-auto")}>
-          <NeedsYouMarker variant="icon" />
-        </span>
-      ) : null}
-      <ConversationBadge {...input} className={d.muted || needsYou ? "ml-1" : undefined} />
-    </Link>
+        {c.kind === "group" ? (
+          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+            {c.members.length + 1}
+          </span>
+        ) : null}
+        {d.muted ? <MutedIcon /> : null}
+        {needsYou ? (
+          <span className={cn("flex shrink-0", d.muted ? "ml-1" : "ml-auto")}>
+            <NeedsYouMarker variant="icon" />
+          </span>
+        ) : null}
+        <ConversationBadge {...input} className={d.muted || needsYou ? "ml-1" : undefined} />
+      </Link>
+    </GroupableRow>
   );
 }
 
+/** Whether a DM has something new for the member, or (a team bot's) something waiting for them. */
+const dmHasNews = (d: DmSummary, inbox: Readonly<Record<string, number>>) =>
+  rowBadge(d, hasUnread(d)).style !== "none" || (d.counterpart.kind === "agent" && (inbox[d.id] ?? 0) > 0);
+
+const NONE: ReadonlySet<string> = new Set();
+
 /**
  * "Direct messages" under Channels (CHAT-04): the caller's private chats with team bots, people and groups; "+" opens
- * the New message picker. A personal agent's chats, and creating one, live in the Agent section (07.23, D-01).
+ * the New message picker. A personal agent's chats, and creating one, live in the Agent section (07.23, D-01). It
+ * collapses like the channel sections; a chat in one of the person's groups (`grouped`) shows there (ADR-0159).
  */
-export function DirectMessagesSection({ activeId, onNew }: { activeId: string | null; onNew: () => void }) {
+export function DirectMessagesSection({
+  activeId,
+  onNew,
+  grouped = NONE,
+}: {
+  activeId: string | null;
+  onNew: () => void;
+  grouped?: ReadonlySet<string>;
+}) {
   const dms = useDms();
+  const inbox = useInboxByConversation();
+  const { isOpen, toggle } = useSidebarSections();
+  const open = isOpen("chat:dms");
   // Bot DMs leave the list once Bots is decided off for the member (07.3, D-05 (3)); people and groups stay. A
   // personal agent's DM is in the Agent section (07.23, D-01); team bots stay exactly as they were.
-  const list = withoutPersonalAgentDms(withoutBotDms(dms.data?.dms ?? [], useModule("bots") !== "off"));
+  const list = withoutPersonalAgentDms(
+    withoutBotDms(dms.data?.dms ?? [], useModule("bots") !== "off"),
+  ).filter((d) => !grouped.has(d.id));
+  const shown = open ? list : list.filter((d) => d.id === activeId || dmHasNews(d, inbox));
   return (
-    <section aria-labelledby="dm-heading" className="mt-5" data-testid="dm-section">
-      <div className="flex h-8 items-center justify-between gap-2 px-2 max-md:h-11">
-        <h3 id="dm-heading" className="truncate font-semibold text-muted-foreground text-xs">
-          Direct messages
-        </h3>
-        <Tooltip content="New message">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="max-md:size-11"
-            aria-label="New message"
-            data-testid="new-dm"
-            onClick={onNew}
-          >
-            <Plus />
-          </Button>
-        </Tooltip>
-      </div>
-      {dms.isPending ? (
+    <section
+      aria-labelledby="dm-heading"
+      className="mt-5"
+      data-testid="dm-section"
+      data-collapsed={open ? undefined : "true"}
+    >
+      <SidebarSectionHeader
+        touch
+        announceHidden
+        id="dm-heading"
+        title="Direct messages"
+        expanded={open}
+        hidden={list.length - shown.length}
+        onToggle={() => toggle("chat:dms")}
+        action={
+          <Tooltip content="New message">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="max-md:size-11"
+              aria-label="New message"
+              data-testid="new-dm"
+              onClick={onNew}
+            >
+              <Plus />
+            </Button>
+          </Tooltip>
+        }
+      />
+      {dms.isPending && open ? (
         <div className="grid gap-1.5 px-2.5 pt-1">
           <Skeleton className="h-5" style={{ width: "64%" }} />
         </div>
       ) : (
         <nav aria-label="Direct messages" className="grid gap-px" data-testid="dm-list">
-          {list.map((d) => (
+          {shown.map((d) => (
             <DmRow key={d.id} d={d} active={d.id === activeId} />
           ))}
-          <button
-            type="button"
-            onClick={onNew}
-            data-testid="new-dm-row"
-            className={cn(sectionItemClass(false), "text-muted-foreground")}
-          >
-            <span className="flex size-5 items-center justify-center rounded-[30%] bg-muted">
-              <MessageSquarePlus className="size-3" />
-            </span>
-            New message
-          </button>
+          {open ? (
+            <button
+              type="button"
+              onClick={onNew}
+              data-testid="new-dm-row"
+              className={cn(sectionItemClass(false), "text-muted-foreground")}
+            >
+              <span className="flex size-5 items-center justify-center rounded-[30%] bg-muted">
+                <MessageSquarePlus className="size-3" />
+              </span>
+              New message
+            </button>
+          ) : null}
         </nav>
       )}
     </section>
+  );
+}
+
+/**
+ * The person's own groups (ADR-0159), under the views: channels, people, team bots and AI chats side by side, each with
+ * its usual row. A chat of a group that no list returned (no longer readable, archived, its module off) is not drawn.
+ */
+export function ChatGroups({
+  channels,
+  dms,
+  activeId,
+  showAiChats,
+}: {
+  channels: readonly ChannelSummary[] | undefined;
+  dms: readonly DmSummary[] | undefined;
+  activeId: string | null;
+  showAiChats: boolean;
+}) {
+  const { groups } = useSidebarGroups("chats");
+  const inbox = useInboxByConversation();
+  const openAiChat = activeAiChat(usePathname());
+  const own = useAiChats(false, { enabled: showAiChats });
+  const shared = useSharedAiChats({ enabled: showAiChats });
+  const listed = new Map<string, GroupRow>();
+  for (const c of channels ?? []) {
+    const subLabel = c.unit && c.unit.path.length > 1 ? c.unit.name : null;
+    listed.set(c.id, {
+      id: c.id,
+      keep: c.id === activeId || (c.isMember && channelHasNews(c)),
+      node: <ChannelRow key={c.id} c={{ ...c, subLabel }} active={c.id === activeId} />,
+    });
+  }
+  for (const d of dms ?? []) {
+    listed.set(d.id, {
+      id: d.id,
+      keep: d.id === activeId || dmHasNews(d, inbox),
+      node: <DmRow key={d.id} d={d} active={d.id === activeId} />,
+    });
+  }
+  const addAiChats = (data: typeof own.data) => {
+    for (const c of (data?.pages ?? []).flatMap((p) => p.chats)) {
+      listed.set(c.id, {
+        id: c.id,
+        keep: c.id === openAiChat || unreadAiOf(c, false) > 0,
+        node: <AiChatRow key={c.id} c={c} active={c.id === openAiChat} />,
+      });
+    }
+  };
+  if (showAiChats) {
+    addAiChats(own.data);
+    addAiChats(shared.data);
+  }
+  // Older AI chats are not in the loaded pages. Asked only once the other lists are here: what is left can be one.
+  const settled = channels !== undefined && dms !== undefined && !own.isPending && !shared.isPending;
+  const missing = groups.flatMap((g) => g.conversationIds).filter((id) => !listed.has(id));
+  const older = useAiChatsById(missing, settled && showAiChats);
+  if (missing.length > 0 && showAiChats) addAiChats(older.data);
+  if (groups.length === 0) return null;
+  return (
+    <div className="mb-4 grid grid-cols-1 gap-3" data-testid="chat-groups">
+      {groups.map((g) => (
+        <SidebarGroupSection
+          key={g.id}
+          group={g}
+          rows={g.conversationIds.flatMap((id) => listed.get(id) ?? [])}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -404,8 +521,14 @@ export function ChatSidebar() {
   const threads = useThreadList();
   const mentions = useNotifications("mentions");
   const [creating, setCreating] = useState<{ unitId: string | null } | null>(null);
-  const [browseOpen, setBrowseOpen] = useState(false);
   const [newDmOpen, setNewDmOpen] = useState(false);
+
+  const { groups, ready: groupsReady } = useSidebarGroups("chats");
+  const sections = useSidebarSections();
+  const browseOpen = sections.isOpen("chat:more");
+  // Until the person's folds and groups are known, the lists would only move on their own (ADR-0159).
+  const ready = groupsReady && sections.ready;
+  const grouped = new Set(groups.flatMap((g) => g.conversationIds));
 
   const list = channels.data?.channels ?? [];
   const memberUnitIds = new Set(channels.data?.memberUnitIds ?? []);
@@ -416,7 +539,7 @@ export function ChatSidebar() {
     (c) => !c.isMember && !c.archivedAt && c.unit != null && memberUnitIds.has(c.unit.id),
   );
   const suggestedIds = new Set(suggested.map((c) => c.id));
-  const others = list.filter((c) => !c.isMember && !suggestedIds.has(c.id));
+  const others = list.filter((c) => !c.isMember && !suggestedIds.has(c.id) && !grouped.has(c.id));
   // View badges: conversations with unread messages (All) and threads with unread replies (Threads).
   // A muted conversation counts only while something addresses the member (CHAT-10: same rule as its badge).
   const unreadAll =
@@ -433,95 +556,110 @@ export function ChatSidebar() {
     unitId === null || can("unit.manage") || memberUnitIds.has(unitId);
 
   return (
-    <>
+    <SidebarGroupsProvider area="chats">
       <SectionSidebar
         title="Team chat"
         actions={
-          <Tooltip content="Create channel">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="max-md:size-11"
-              aria-label="Create channel"
-              data-testid="create-channel"
-              onClick={() => setCreating({ unitId: null })}
-            >
-              <Plus />
-            </Button>
-          </Tooltip>
+          <>
+            <NewGroupButton />
+            <Tooltip content="Create channel">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                className="max-md:size-11"
+                aria-label="Create channel"
+                data-testid="create-channel"
+                onClick={() => setCreating({ unitId: null })}
+              >
+                <Plus />
+              </Button>
+            </Tooltip>
+          </>
         }
       >
         <SidebarViews
           activePath={pathname}
           counts={{ all: unreadAll, mentions: unreadOf(mentions.data), threads: unreadThreads }}
         />
-        {showAiChats ? <AiChatsSection /> : null}
-        {channels.isPending ? (
-          <div className="grid gap-1.5 px-2.5 pt-1">
-            {[72, 56, 64].map((w) => (
-              <Skeleton key={w} className="h-5" style={{ width: `${w}%` }} />
-            ))}
-          </div>
+        {!ready ? (
+          <ListSkeleton />
         ) : (
-          <nav aria-label="Channels" className="grid grid-cols-1 gap-px" data-testid="channel-list">
-            <SidebarSections
-              channels={[...joined, ...suggested]}
+          <>
+            <ChatGroups
+              channels={channels.data?.channels}
+              dms={dms.data && withoutPersonalAgentDms(withoutBotDms(dms.data.dms, showBots))}
               activeId={activeId}
-              memberUnitIds={memberUnitIds}
-              onCreate={(unitId) => setCreating({ unitId })}
-              canPlace={canPlace}
+              showAiChats={showAiChats}
             />
-            {others.length > 0 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setBrowseOpen((o) => !o)}
-                  aria-expanded={browseOpen}
-                  data-testid="more-channels"
-                  className="mt-3 mb-0.5 flex h-7 items-center gap-1 px-2.5 text-left font-medium text-muted-foreground text-xs outline-none hover:text-foreground"
-                >
-                  <ChevronRight className={cn("size-3.5 transition-transform", browseOpen && "rotate-90")} />
-                  More channels
-                  <span className="ml-1 rounded-full bg-muted px-1.5 text-[10.5px] tabular-nums">
-                    {others.length}
-                  </span>
-                </button>
-                {browseOpen
-                  ? others.map((c) => (
-                      <Link
-                        key={c.id}
-                        href={`/chat/${c.id}`}
-                        data-testid="channel-link"
-                        data-channel-name={c.name}
-                        data-joined="false"
-                        aria-current={c.id === activeId ? "page" : undefined}
-                        className={cn(sectionItemClass(c.id === activeId), "text-muted-foreground")}
+            <UngroupedArea>
+              {showAiChats ? <AiChatsSection grouped={grouped} /> : null}
+              {channels.isPending ? (
+                <ListSkeleton />
+              ) : (
+                <nav aria-label="Channels" className="grid grid-cols-1 gap-px" data-testid="channel-list">
+                  <SidebarSections
+                    channels={[...joined, ...suggested].filter((c) => !grouped.has(c.id))}
+                    activeId={activeId}
+                    memberUnitIds={memberUnitIds}
+                    onCreate={(unitId) => setCreating({ unitId })}
+                    canPlace={canPlace}
+                  />
+                  {others.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => sections.toggle("chat:more")}
+                        aria-expanded={browseOpen}
+                        data-testid="more-channels"
+                        className="mt-3 mb-0.5 flex h-7 items-center gap-1 px-2.5 text-left font-medium text-muted-foreground text-xs outline-none hover:text-foreground"
                       >
-                        <ChannelIcon channel={c} />
-                        <span className="truncate">{c.name}</span>
-                        {c.unit ? (
-                          <span className="ml-auto max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground/80">
-                            {c.unit.name}
-                          </span>
-                        ) : null}
-                      </Link>
-                    ))
-                  : null}
-              </>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => setCreating({ unitId: null })}
-              className={cn(sectionItemClass(false), "mt-1 text-muted-foreground")}
-            >
-              <span className="flex size-4 items-center justify-center rounded-[4px] bg-muted">
-                <Plus className="size-3" />
-              </span>
-              Add a channel
-            </button>
-          </nav>
+                        <ChevronRight
+                          className={cn("size-3.5 transition-transform", browseOpen && "rotate-90")}
+                        />
+                        More channels
+                        <span className="ml-1 rounded-full bg-muted px-1.5 text-[10.5px] tabular-nums">
+                          {others.length}
+                        </span>
+                      </button>
+                      {browseOpen
+                        ? others.map((c) => (
+                            <Link
+                              key={c.id}
+                              href={`/chat/${c.id}`}
+                              data-testid="channel-link"
+                              data-channel-name={c.name}
+                              data-joined="false"
+                              aria-current={c.id === activeId ? "page" : undefined}
+                              className={cn(sectionItemClass(c.id === activeId), "text-muted-foreground")}
+                            >
+                              <ChannelIcon channel={c} />
+                              <span className="truncate">{c.name}</span>
+                              {c.unit ? (
+                                <span className="ml-auto max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground/80">
+                                  {c.unit.name}
+                                </span>
+                              ) : null}
+                            </Link>
+                          ))
+                        : null}
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setCreating({ unitId: null })}
+                    className={cn(sectionItemClass(false), "mt-1 text-muted-foreground")}
+                  >
+                    <span className="flex size-4 items-center justify-center rounded-[4px] bg-muted">
+                      <Plus className="size-3" />
+                    </span>
+                    Add a channel
+                  </button>
+                </nav>
+              )}
+              <DirectMessagesSection activeId={activeId} onNew={() => setNewDmOpen(true)} grouped={grouped} />
+            </UngroupedArea>
+          </>
         )}
-        <DirectMessagesSection activeId={activeId} onNew={() => setNewDmOpen(true)} />
       </SectionSidebar>
 
       {me.data && channels.data ? (
@@ -547,6 +685,16 @@ export function ChatSidebar() {
         defaultUnitId={creating?.unitId ?? null}
       />
       <NewDmDialog open={newDmOpen} onOpenChange={setNewDmOpen} />
-    </>
+    </SidebarGroupsProvider>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div className="grid gap-1.5 px-2.5 pt-1">
+      {[72, 56, 64].map((w) => (
+        <Skeleton key={w} className="h-5" style={{ width: `${w}%` }} />
+      ))}
+    </div>
   );
 }
