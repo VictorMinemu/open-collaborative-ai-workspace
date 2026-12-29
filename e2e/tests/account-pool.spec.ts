@@ -15,13 +15,16 @@ import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { startFakeDeviceAuthServer } from "../support/fake-device-auth-server";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
 import {
+  closeSurface,
   openNewSession,
+  openSurface,
   pickAgentModel,
   pickFolder,
   pickMode,
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
+import { inDetails } from "../support/session-controls";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { authorizeProjectLaunch, shareDevice } from "../support/work-zone-projects";
 import { ADMIN, API_URL } from "./env";
@@ -36,8 +39,8 @@ import { ADMIN, API_URL } from "./env";
  *   `OCW_RUNTIME_FAKE_LIMIT_PREFIX=limited-`, so the first turn on limited-a hits a five-hour limit (as a Claude
  *   subscription does); the platform cools it and re-runs the same turn on b: the timeline says "Switched to account b:
  *   limited-a reached its limit until <time>", the answer comes from b, the header reads "Account: b", and Settings
- *   shows limited-a cooling. With b turned off and no fallback to the device's login, nothing is free: the dialog's
- *   account line says so in plain words, with limited-a's reset time.
+ *   shows limited-a cooling. With b turned off and no fallback to the device's login, nothing is free: the dialog
+ *   moves to Codex and Claude Code's group in the Model surface says "No pool account is ready".
  * - ChatGPT for bots: the organization's existing ChatGPT sign-in (Settings › Models) is the pool's first account
  *   (adopted, E14), also after the cell restarts and lists the profiles it holds; the admin adds "bots-2" for bots with
  *   the device code; removing it signs out only its profile in the cell, and the adopted one stays (E15).
@@ -205,7 +208,8 @@ test("Claude pool: a member's session moves to the next account when the first o
     await expect(s.getByTestId("assistant-message").filter({ hasText: `(account: ${LIMITED})` })).toHaveCount(
       0,
     );
-    await expect(s.getByTestId("session-account")).toContainText(`Account: ${NEXT}`);
+    // A phone keeps the account with the rest of the session's details, behind ⋯.
+    await inDetails(s, () => expect(s.getByTestId("session-account")).toContainText(`Account: ${NEXT}`));
     // The session after the switch: the header chip and the switch line, readable in both themes.
     await axeBothThemes(s, '[data-testid="session-header"]');
     await axeBothThemes(s, '[data-testid="event-stream"]');
@@ -232,8 +236,9 @@ test("Claude pool: a member's session moves to the next account when the first o
     expect(Date.parse(limited.cooldownUntil ?? "")).toBeGreaterThan(Date.now());
     expect((await poolAccount(adminApi, "claude", NEXT)).status).toBe("ready");
 
-    // ---- nothing free: b turned off, limited-a cooling, no fallback to the device's login → the dialog's one line
-    // says so plainly, with limited-a's reset in Sam's clock (07.22 D-11, UI-SPEC § 1.6)
+    // ---- nothing free: b turned off, limited-a cooling, no fallback to the device's login → the dialog moves to the
+    // agent that can start, and Claude Code says why it can't in the Model surface, with no model to pick. The line with
+    // the reset time (UI-SPEC § 1.6) is only for a device where no agent can start (account-problem-line's unit tests).
     await setFallback(adminApi, false);
     fallbackChanged = true;
     const off = await adminApi.patch(
@@ -246,21 +251,20 @@ test("Claude pool: a member's session moves to the next account when the first o
     previews.length = 0;
     const again = await openNewSession(s);
     await pickFolder(s, device.projectName);
-    await pickAgentModel(s, "claude-code");
     await expect
       .poll(() => previews.find((p) => p.deviceId === device?.deviceId)?.preview, { timeout: 15_000 })
       .toMatchObject({ "claude-code": { source: "none" } });
-    const problem = again.getByTestId("new-session-account");
-    await expect(problem).toHaveText(
-      /^No shared Claude Code account is free right now · resets at \d{2}:\d{2}\. Try the other agent or wait\.$/,
-      { timeout: 15_000 },
-    );
+    await expect(again.getByTestId("chip-model")).toHaveAccessibleName(/, Codex$/);
+    await expect(again.getByTestId("new-session-account")).toHaveCount(0);
+    const claude = (await openSurface(s, "model")).getByRole("group", { name: "Claude Code", exact: true });
+    await expect(claude.getByTestId("model-agent-note")).toHaveText("No pool account is ready");
+    await expect(claude.getByTestId("model-option")).toHaveCount(0);
+    await blur(s);
+    await captureReview(s, `0722-new-session-account-problem-${tag}`);
+    await closeSurface(s, "model");
     await axeBothThemes(s, '[data-testid="new-session-dialog"]');
     await expectNoSidewaysScroll(s, "New session dialog, no account free");
     if (mobile) await expectTouchTargets(s, '[data-testid="new-session-dialog"]');
-    await problem.scrollIntoViewIfNeeded();
-    await blur(s);
-    await captureReview(s, `0722-new-session-account-problem-${tag}`);
   } finally {
     if (fallbackChanged) await setFallback(adminApi, true).catch(() => undefined);
     await sam?.context.close().catch(() => undefined);
