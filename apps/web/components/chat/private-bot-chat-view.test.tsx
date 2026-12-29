@@ -1,8 +1,10 @@
 import type { AgentChatSummary, OnboardingState } from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
+import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
 import {
   CHAT_TOUR_DELAY_MS,
   chatTourOffer,
@@ -250,6 +252,35 @@ describe("the interview strip in the composer's note slot (07.26-31)", () => {
     expect(out).toContain('data-testid="agent-chat-archived-note"');
     expect(out).toContain('data-testid="interview-strip"');
     expect(out.indexOf("agent-chat-archived-note")).toBeLessThan(out.indexOf("interview-strip"));
+  });
+
+  /** Phase 35 (D-16, D-18): the offer keeps settling the composer's focus; the strip has nothing to settle. */
+  it("the offer gets onSettled; the running strip gets none", () => {
+    const settled = () => {};
+    const find = (node: ReactNode, type: unknown): ReactElement<Record<string, unknown>>[] => {
+      if (Array.isArray(node)) return node.flatMap((child) => find(child, type));
+      if (!isValidElement<{ children?: ReactNode }>(node)) return [];
+      const here = node.type === type ? [node as ReactElement<Record<string, unknown>>] : [];
+      return [...here, ...find(node.props.children, type)];
+    };
+    const offer = privateBotChatParts({
+      bot: NOVA,
+      chat: chat({ isFirstChat: true }),
+      onboarding: { state: OFFERED, conversationId: C1, onSettled: settled },
+    });
+    const offers = find(offer.composerNote, InterviewOffer);
+    expect(offers).toHaveLength(1);
+    expect(offers[0]?.props.onSettled).toBe(settled);
+    for (const archived of [false, true]) {
+      const strip = privateBotChatParts({
+        bot: NOVA,
+        chat: chat({ archived }),
+        onboarding: { state: running(C1), conversationId: C1, onSettled: settled },
+      });
+      const strips = find(strip.composerNote, InterviewStrip);
+      expect(strips).toHaveLength(1);
+      expect(strips[0]?.props).toEqual({ agentId: NOVA.id });
+    }
   });
 
   it("never in BotDmIntro or the agent chat intro", () => {

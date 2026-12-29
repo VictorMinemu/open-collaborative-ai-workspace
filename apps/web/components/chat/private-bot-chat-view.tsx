@@ -987,7 +987,7 @@ export function privateBotChatParts({
       {strip === "offer" ? (
         <InterviewOffer agentId={bot.id} onSettled={onboarding?.onSettled} />
       ) : (
-        <InterviewStrip agentId={bot.id} onSettled={onboarding?.onSettled} />
+        <InterviewStrip agentId={bot.id} />
       )}
     </div>
   ) : null;

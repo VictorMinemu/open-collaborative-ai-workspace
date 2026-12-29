@@ -30,8 +30,10 @@ import { cellToken, freshTeamBot, openPersonalAgentChat } from "../support/bot-t
 import { postAs } from "../support/chat";
 import { seedHoldedCatalog } from "../support/connector-find";
 import type { FakeCellOptions, FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
+import { expireInterview } from "../support/interview-seed";
 import { captureReview } from "../support/layout";
 import { putMemoryFile } from "../support/memory";
+import { noticesOf } from "../support/notices";
 import { answerInterview, freshInterviewAgent, type InterviewStep } from "../support/onboarding";
 import { asSuperuser } from "../support/superuser";
 import { ADMIN } from "./env";
@@ -196,6 +198,13 @@ async function deleteOnboardingRow(agentId: string): Promise<void> {
   await asSuperuser("delete from app.agent_onboarding where agent_id = $1", [agentId]);
 }
 
+/** The bodies of the owner's open `onboarding.paused` notices for one chat (the system end's word on how to resume). */
+async function pausedNotices(api: APIRequestContext, conversationId: string): Promise<string[]> {
+  return (await noticesOf(api))
+    .filter((n) => n.kind === "onboarding.paused" && n.link?.conversationId === conversationId)
+    .map((n) => n.body ?? "");
+}
+
 async function onboardingState(api: APIRequestContext, agentId: string) {
   const res = await api.get(`/api/v1/agents/${agentId}/onboarding`);
   expect(res.ok(), `onboarding of ${agentId}: ${res.status()}`).toBe(true);
@@ -349,7 +358,9 @@ test.describe("the interview", () => {
       if (info.project.name === "desktop") {
         await expect(strip(page)).toContainText("Answer, skip a question or ask anything.");
       }
-      await expect(page.getByTestId("interview-skip")).toHaveAccessibleName("Skip interview");
+      // D-16: the owner cannot skip the interview; the strip's only action is the resume link.
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expect(strip(page).getByTestId("interview-resume")).toBeVisible();
       // Nothing in the DM is Ana's: the interview started without a message of hers (D-01, D-43).
       expect((await messagesOf(ana, nova.dmId)).filter((m) => m.authorKind === "user")).toEqual([]);
       await reviewScreen(page, "0726-interview-start");
@@ -612,14 +623,16 @@ test.describe("the interview", () => {
       await expect(agentMessage(page, GREETING)).toBeVisible(WAIT);
       await expect(strip(page)).toBeVisible(WAIT);
 
-      // ---- (f) Skip interview: one tap, the strip leaves, later turns carry no interview
-      await page.getByTestId("interview-skip").click();
-      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
-      await expect(strip(page)).toHaveCount(0);
+      // ---- (f) No Skip (D-16): the system ends the interview, the strip leaves, later turns carry no interview
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
       expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
-      const AFTER_SKIP = "Remind me what you can do.";
-      await exchange(ana, nova.dmId, AFTER_SKIP);
-      expect((await turnFor(cell, nova.dmId, AFTER_SKIP)).turn?.onboarding).toBeUndefined();
+      // The system end says how to start again: one paused notice for this chat, naming /profile.
+      expect(await pausedNotices(ana, nova.dmId)).toEqual([expect.stringContaining("/profile")]);
+      const AFTER_END = "Remind me what you can do.";
+      await exchange(ana, nova.dmId, AFTER_END);
+      expect((await turnFor(cell, nova.dmId, AFTER_END)).turn?.onboarding).toBeUndefined();
 
       // ---- (e) "/" lists both commands, profile first
       // 07.27 (D-31, D-32): the Commands group now ends with `/compact`, followed by a Skills group with the agent's
