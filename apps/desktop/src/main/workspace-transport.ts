@@ -16,6 +16,9 @@ import {
   EphemeralTypes,
   Id,
   IssueWorkHostGrant,
+  LIVE_LOST_CLOSE,
+  LiveClientFrame,
+  LiveServerFrame,
   LocalEditorOperation,
   LocalSessionEditorResult,
   MeResponse,
@@ -58,6 +61,8 @@ import {
   topic,
   UpdateWorkSessionVisibilityRequest,
   UpdateWorkSessionVisibilityResult,
+  WORKSPACE_LIVE_FRAME_BYTES,
+  WORKSPACE_LIVE_MAX,
   WorkAdmissionStatus,
   WorkApproval,
   WorkHistoryPage,
@@ -70,6 +75,7 @@ import {
   type WorkLaunchReviewRef,
   WorkLaunchReviewRequest,
   WorkLaunchStatus,
+  WorkLiveClientFrame,
   WorkProjectCreation,
   WorkProjectCreationRequest,
   WorkProjectCreationTargets,
@@ -82,6 +88,7 @@ import {
   WorkSessionFileLookupResult,
   WorkSessionFollow,
   WorkSessionVisibilityView,
+  type WorkspaceLiveTarget,
   type WorkspaceReply,
   WorkspaceRequest,
   WorkspaceSocketCommand,
@@ -91,6 +98,7 @@ import {
   WorkTranscriptPage,
   WS_AUTH_PROTOCOL_PREFIX,
   WS_PROTOCOL,
+  workspaceLivePath,
   workspaceOperation,
   workspaceViewerKey,
 } from "@ocw/contracts";
@@ -1303,6 +1311,181 @@ function allowedTopic(name: string, viewer: WorkspaceViewer, lease: Lease) {
   );
 }
 
+/** Fresh proof of one socket: the live viewer, a token of theirs and the cookie of the same session. A number is the
+ * close code of a socket that has none. */
+async function socketProof(
+  lease: Lease,
+  api: string,
+  viewer: WorkspaceViewer,
+  path: string,
+  active: () => boolean,
+): Promise<{ token: string; cookie: string; expiry: number } | 1006 | 4401> {
+  const me = await exchange(lease, api, { method: "GET", path: "/api/v1/me" }, active);
+  if (!active() || me.status !== 200 || !sameViewer(viewer, MeResponse.parse(me.data)))
+    return me.status >= 500 ? 1006 : 4401;
+  const proof = await exchange(lease, api, { method: "GET", path: "/api/auth/token" }, active);
+  if (!active() || proof.status !== 200) return proof.status >= 500 ? 1006 : 4401;
+  const { token } = ticket.parse(proof.data);
+  const expiry = expiresAt(token, viewer, api);
+  if (expiry - Date.now() < 1000) return 4401;
+  const cookie = await sessionCookie(lease.session, api, path);
+  if (!active() || !cookie || expiry - Date.now() < 1000) return 4401;
+  return { token, cookie, expiry };
+}
+
+/** Main-process net.WebSocket goes directly to the network context.
+ * Supply the installed origin even when no webRequest hook is called. */
+const socketOptions = (lease: Lease, proof: { token: string; cookie: string }) => ({
+  origin,
+  session: lease.session,
+  protocols: [WS_PROTOCOL, WS_AUTH_PROTOCOL_PREFIX + proof.token],
+  useSessionCookies: false,
+  headers: { "x-ocw-client": "desktop", "x-ocw-workspace": "installed", Cookie: proof.cookie },
+});
+
+type LiveBinding = {
+  id: string;
+  target: WorkspaceLiveTarget;
+  viewer: WorkspaceViewer;
+  lease: Lease;
+  active: () => boolean;
+  permit?: Pending;
+  native?: NativeSocket;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+/** The largest control message of a live view. */
+const LIVE_TEXT_MAX = 64 * 1024;
+
+/**
+ * ADR-0153: the live views of a window (a bot's page, a Work Zone session's page), beside its one realtime connection
+ * and with the same proof. The window names a kind and an id; the address, the token and the cookie stay here. Frames
+ * cross as bytes, control messages only when they fit their contract, and nothing of either is kept or logged.
+ *
+ * A live view is not cut when its token expires, unlike the realtime connection: the API checks the session of an open
+ * view every five minutes, as it does for the web's, and cutting it would interrupt a person typing into a page.
+ */
+function liveViews(options: WorkspaceOptions, api: string) {
+  const connect = options.connect ?? ((url, init) => new net.WebSocket(url, init));
+  const views = new Map<string, LiveBinding>();
+  function drop(view: LiveBinding, end?: { code: 1006 | 4401 } | { ended: 1000 | 4403 }, close = 1000) {
+    if (views.get(view.id) !== view) return;
+    const notify = end !== undefined && view.active();
+    views.delete(view.id);
+    clearTimeout(view.timer);
+    if (view.permit) view.lease.pending.delete(view.permit);
+    view.native?.close(close);
+    if (!notify) return;
+    const event: WorkspaceSocketEvent =
+      "ended" in end
+        ? { op: "ended", id: view.id, code: end.ended }
+        : { op: "close", id: view.id, code: end.code };
+    options.contents.send(WORKSPACE_IPC.event, event);
+  }
+  return {
+    has: (id: string) => views.has(id),
+    async open(
+      lease: Lease,
+      command: { id: string; viewer: WorkspaceViewer; live: WorkspaceLiveTarget },
+      valid: () => boolean,
+    ) {
+      const { id, viewer, live: target } = command;
+      if (
+        views.has(id) ||
+        views.size >= WORKSPACE_LIVE_MAX ||
+        lease.switching ||
+        lease.pending.size >= (lease.viewer ? memberLimit : guestLimit)
+      )
+        return false;
+      if (lease.viewer && workspaceViewerKey(lease.viewer) !== workspaceViewerKey(viewer)) return false;
+      const active = () => views.get(id) === view && valid();
+      const view: LiveBinding = { id, target, viewer, lease, active };
+      views.set(id, view);
+      const fail = (code: 1006 | 4401) => {
+        drop(view, { code });
+        return true;
+      };
+      try {
+        const path = workspaceLivePath(target);
+        const proof = await socketProof(lease, api, viewer, path, active);
+        if (typeof proof === "number") return fail(proof);
+        const url = api.replace(/^http/, "ws") + path;
+        const permit = { method: "GET", url, active: () => active() && Date.now() < proof.expiry };
+        view.permit = permit;
+        lease.pending.add(permit);
+        const socket = connect(url, socketOptions(lease, proof));
+        view.native = socket;
+        socket.binaryType = "nodebuffer";
+        view.timer = setTimeout(() => fail(1006), 15000);
+        const emit = (event: WorkspaceSocketEvent) => {
+          if (active()) options.contents.send(WORKSPACE_IPC.event, event);
+          else drop(view);
+        };
+        socket.onopen = () => {
+          if (!active() || socket.protocol !== WS_PROTOCOL) return fail(4401);
+          lease.pending.delete(permit);
+          clearTimeout(view.timer);
+          emit({ op: "open", id });
+        };
+        socket.onmessage = ({ data }: { data: unknown }) => {
+          if (typeof data === "string") {
+            if (data.length > LIVE_TEXT_MAX) return;
+            try {
+              const frame = LiveServerFrame.safeParse(JSON.parse(data));
+              if (frame.success) emit({ op: "message", id, data: JSON.stringify(frame.data) });
+            } catch {
+              // Not a control message: dropped, as the web does.
+            }
+          } else if (
+            data instanceof Uint8Array &&
+            data.byteLength > 0 &&
+            data.byteLength <= WORKSPACE_LIVE_FRAME_BYTES
+          ) {
+            // A copy of exactly the frame: a pooled buffer would cross whole.
+            emit({ op: "frame", id, data: new Uint8Array(data) });
+          }
+        };
+        socket.onerror = () => fail(1006);
+        socket.onclose = ({ code }: { code: number }) => {
+          if (code === 1000 || code === 4403) drop(view, { ended: code });
+          else fail(code === 4401 || code === 1008 ? 4401 : 1006);
+        };
+        return true;
+      } catch {
+        return fail(1006);
+      }
+    },
+    dispatch(command: Exclude<WorkspaceSocketCommand, { op: "open" }>) {
+      const view = views.get(command.id);
+      if (!view) return false;
+      if (!view.active()) {
+        drop(view);
+        return false;
+      }
+      if (command.op === "close") {
+        drop(view, undefined, command.lost ? LIVE_LOST_CLOSE : 1000);
+        return true;
+      }
+      const socket = view.native;
+      if (socket?.readyState !== 1 || socket.protocol !== WS_PROTOCOL) return false;
+      try {
+        const contract = view.target.kind === "browser" ? LiveClientFrame : WorkLiveClientFrame;
+        socket.send(JSON.stringify(contract.parse(JSON.parse(command.data))));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    disconnect() {
+      for (const view of [...views.values()]) drop(view);
+    },
+    check(me: MeResponse | null) {
+      for (const view of [...views.values()])
+        if (!me || !sameViewer(view.viewer, me)) drop(view, { code: 4401 });
+    },
+  };
+}
+
 function realtime(options: WorkspaceOptions, api: string) {
   const connect = options.connect ?? ((url, init) => new net.WebSocket(url, init));
   let live: SocketBinding | undefined;
@@ -1334,30 +1517,15 @@ function realtime(options: WorkspaceOptions, api: string) {
       return false;
     };
     try {
-      const me = await exchange(lease, api, { method: "GET", path: "/api/v1/me" }, active);
-      if (!active() || me.status !== 200 || !sameViewer(viewer, MeResponse.parse(me.data)))
-        return fail(me.status >= 500 ? 1006 : 4401);
-      const proof = await exchange(lease, api, { method: "GET", path: "/api/auth/token" }, active);
-      if (!active() || proof.status !== 200) return fail(proof.status >= 500 ? 1006 : 4401);
-      const { token } = ticket.parse(proof.data);
-      const expiry = expiresAt(token, viewer, api);
-      if (expiry - Date.now() < 1000) return fail();
-      const cookie = await sessionCookie(lease.session, api);
-      if (!active() || !cookie || expiry - Date.now() < 1000) return fail();
+      const proof = await socketProof(lease, api, viewer, "/ws", active);
+      if (typeof proof === "number") return fail(proof);
+      const { expiry } = proof;
       binding.expiresAt = expiry;
       const url = `${api.replace(/^http/, "ws")}/ws`;
       const permit = { method: "GET", url, active: () => active() && Date.now() < expiry };
       binding.permit = permit;
       lease.pending.add(permit);
-      // Main-process net.WebSocket goes directly to the network context.
-      // Supply the installed origin even when no webRequest hook is called.
-      const socket = connect(url, {
-        origin,
-        session: lease.session,
-        protocols: [WS_PROTOCOL, WS_AUTH_PROTOCOL_PREFIX + token],
-        useSessionCookies: false,
-        headers: { "x-ocw-client": "desktop", "x-ocw-workspace": "installed", Cookie: cookie },
-      });
+      const socket = connect(url, socketOptions(lease, proof));
       binding.native = socket;
       binding.timer = setTimeout(() => fail(1006), 15000);
       const emit = (event: WorkspaceSocketEvent) => {
@@ -1504,6 +1672,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     throw new Error("Invalid workspace session");
   let checked = false;
   const channel = realtime(options, api);
+  const views = liveViews(options, api);
   const used = new WeakSet<Session>();
   let closed = false;
   let generation = 0;
@@ -1643,6 +1812,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
 
   function retire() {
     channel.disconnect();
+    views.disconnect();
     invalidate();
     const previous = current;
     current = undefined;
@@ -1728,6 +1898,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     if (signingOut) {
       forget();
       channel.disconnect();
+      views.disconnect();
       invalidate();
       lease.transfers?.close();
       lease.cancel.abort();
@@ -1843,6 +2014,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
     if ((call.path === "/api/v1/me" || op?.scope === "join") && (res.status === 200 || res.status === 401)) {
       const member = res.status === 200 ? MeResponse.parse(res.data) : null;
       channel.check(member);
+      views.check(member);
       // A stored cookie never reached a public or password-reset jar, so only a restorable jar's 401 disproves it.
       if (call.path === "/api/v1/me" && res.status === 401 && lease.restore !== null) forget();
       if (lease.viewer && (!member || !sameViewer(lease.viewer, member))) {
@@ -1967,7 +2139,8 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
       const parsed = WorkspaceSocketCommand.safeParse(input);
       if (!parsed.success) return false;
       const command = parsed.data;
-      if (command.op !== "open") return channel.dispatch(command);
+      if (command.op !== "open")
+        return views.has(command.id) ? views.dispatch(command) : channel.dispatch(command);
       const version = generation;
       try {
         const lease = acquire(true);
@@ -1975,17 +2148,17 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
           await lease.restore;
           if (generation !== version || current !== lease || !trusted(event)) return false;
         }
-        return await channel.open(
-          lease,
-          command,
-          () => generation === version && current === lease && trusted(event),
-        );
+        const valid = () => generation === version && current === lease && trusted(event);
+        return command.live
+          ? await views.open(lease, { ...command, live: command.live }, valid)
+          : await channel.open(lease, command, valid);
       } catch {
         return false;
       }
     },
     navigate() {
       channel.disconnect();
+      views.disconnect();
       const lease = current;
       if (
         lease?.pending.size &&
