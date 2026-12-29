@@ -31,7 +31,8 @@ import { chromium } from "playwright-core";
 import { maskedScreenshot, startScreencast } from "./capture.mjs";
 import { allowPublicOutput, privateStep } from "./private-signin.mjs";
 import { backendIdFromRef, isSensitive, isSensitiveField, serializeSnapshot } from "./redact.mjs";
-import { domainMatch, parseStorageState } from "./site.mjs";
+import { createSignInDriver, installSignInWorld, knownFrom, scrubTyped } from "./signin-form.mjs";
+import { domainMatch, filterStateForScope, hostInSite, parseStorageState } from "./site.mjs";
 import { createWorld, replaceWorldScript } from "./world.mjs";
 
 // ---------------------------------------------------------------- limits (mirror BROWSER_LIMITS / SANDBOX_LIMITS)
@@ -39,11 +40,14 @@ import { createWorld, replaceWorldScript } from "./world.mjs";
 const LIMITS = {
   fps: 8,
   controlFps: 20,
+  waysMax: 500,
+  wayHopsMax: 50,
   small: { width: 960, height: 600 },
   expanded: { width: 1280, height: 800 },
   jpegQuality: 55,
   idleStopMs: 5 * 60_000,
   holdMs: 15 * 60_000,
+  byHandMs: 60_000,
   opTimeoutMs: 45_000,
   navigationTimeoutMs: 30_000,
   downloadMaxBytes: 52_428_800,
@@ -52,6 +56,10 @@ const LIMITS = {
   titleMax: 200,
   hostMax: 260,
   maxContexts: 8,
+  linkedHosts: 3,
+  stateMaxBytes: 2 * 1024 * 1024,
+  // Longer than the live view's poll: by then every viewer who may not see a member's page is gone.
+  signInFramesMutedMs: 5_000,
   screenshotMaxBytes: 5_242_880,
 };
 const DOWNLOAD_DIR = "/tmp/downloads";
@@ -130,7 +138,7 @@ async function backendIds(cdp, arrayObjectId) {
   return ids;
 }
 
-/** `{ facts: Map<backendId, facts>, marks: Set<backendId> }` of the main frame's current document. */
+/** `{ facts: Map<backendId, facts>, marks, secrets: Set<backendId> }` of the main frame's current document. */
 async function readFieldState(ctx) {
   const contextId = await worldContextId(ctx);
   const cdp = ctx.cdp;
@@ -142,6 +150,7 @@ async function readFieldState(ctx) {
       objectGroup: group,
     });
     const facts = new Map();
+    const secrets = new Set();
     if (fields.result?.objectId) {
       const ids = await backendIds(cdp, fields.result.objectId);
       const { result } = await cdp.send("Runtime.callFunctionOn", {
@@ -153,6 +162,22 @@ async function readFieldState(ctx) {
       ids.forEach((id, i) => {
         if (list[i]) facts.set(id, list[i]);
       });
+      await cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+      const own = await cdp.send("Runtime.callFunctionOn", {
+        objectId: fields.result.objectId,
+        functionDeclaration: "function () { return Array.from(this, (el) => __ocwSignIn.secret(el)); }",
+        returnByValue: true,
+      });
+      ids.forEach((id, i) => {
+        if (own.result?.value?.[i]) secrets.add(id);
+      });
+      const { result: options } = await cdp.send("Runtime.callFunctionOn", {
+        objectId: fields.result.objectId,
+        functionDeclaration:
+          "function () { return Array.from(this).filter((el) => el.localName === 'select' && __ocwSignIn.secret(el)).flatMap((el) => Array.from(el.options).slice(0, 100)); }",
+        objectGroup: group,
+      });
+      if (options?.objectId) for (const id of await backendIds(cdp, options.objectId)) secrets.add(id);
     }
     const marked = await cdp.send("Runtime.evaluate", {
       contextId,
@@ -160,7 +185,7 @@ async function readFieldState(ctx) {
       objectGroup: group,
     });
     const marks = new Set(marked.result?.objectId ? await backendIds(cdp, marked.result.objectId) : []);
-    return { facts, marks, contextId };
+    return { facts, marks, secrets, contextId };
   } finally {
     await cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
   }
@@ -230,6 +255,8 @@ const hostOf = (url) => {
     return null;
   }
 };
+/** A download's address keeps its `#…`, its request's may not. */
+const withoutHash = (url) => String(url).replace(/#.*$/s, "");
 const clip = (s, max) => String(s ?? "").slice(0, max);
 
 function getContext(input) {
@@ -242,6 +269,8 @@ function getContext(input) {
 
 const notPaused = (ctx) => {
   if (ctx.takeover) fail("paused", "a person is in control of this browser");
+  // ADR-0152: from the first value the platform wrote until the sign-in ends, the bot neither sees nor touches the page.
+  if (ctx.signingIn) fail("paused", "a sign-in is in progress on this browser");
 };
 
 /** Run `fn` after every earlier op of the same context (ops on one page never interleave). */
@@ -251,9 +280,50 @@ function serialize(ctx, fn) {
   return run;
 }
 
+/**
+ * ADR-0152: the page left the site, in a browser that also holds the member's identity provider. That state is there for
+ * the site's own round trip, not for the bot, and its cookies reach every host of the provider: the bot neither reads nor
+ * drives any page out of the site unless the member approved going there.
+ */
+const closedToBot = (ctx) => {
+  const host = hostOf(ctx.page.url());
+  return (
+    !!host &&
+    ctx.linkedHosts.length > 0 &&
+    !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
+    ctx.approvedHost !== host
+  );
+};
+/** What `read` found on a page that was the bot's throughout, or null: a page that moved meanwhile is read again. */
+async function readOpenPage(ctx, read) {
+  if (ctx.linkedHosts.length === 0) return read();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const at = ctx.navCount;
+    if (closedToBot(ctx)) return null;
+    const out = await read();
+    if (ctx.navCount === at && !closedToBot(ctx)) return out;
+  }
+  return null;
+}
+const CLOSED_PAGE = {
+  nodes: [],
+  text: "This page is outside the site you are signed in to, so it is not shown. If a sign-in was expected, use ocw_browser_signin. To read this page, open its address: the person is asked first.",
+  truncated: false,
+};
+
+/** What a person typed that the bot must not read back; not what the bot wrote itself (`knownFrom`). */
+const hiddenFrom = (ctx) => new Set([...ctx.typed].filter((s) => !ctx.known.has(s)));
+/** The bot's own words are about to reach the page: the typed secrets among them are not news to it. */
+const saidByBot = (ctx, text) => {
+  // With what it said just before: a text can be typed in pieces, or key by key.
+  ctx.said = (ctx.said + text).slice(-8_192);
+  for (const s of [...knownFrom(text, ctx.typed), ...knownFrom(ctx.said, ctx.typed)]) ctx.known.add(s);
+};
+
 async function pageState(ctx) {
+  const said = await readOpenPage(ctx, () => ctx.page.title().catch(() => ""));
+  const title = clip(scrubTyped(said ?? "", hiddenFrom(ctx)), LIMITS.titleMax);
   const url = ctx.page.url();
-  const title = clip(await ctx.page.title().catch(() => ""), LIMITS.titleMax);
   return {
     host: clip(hostOf(url) ?? "about:blank", LIMITS.hostMax),
     secure: url.startsWith("https:"),
@@ -268,6 +338,7 @@ function attachPage(ctx) {
     ctx.navCount += 1;
     const url = frame.url();
     const host = hostOf(url);
+    if (host !== ctx.approvedHost && !ctx.allowCrossSite) ctx.approvedHost = null;
     if (host)
       emit("navigated", {
         contextId: ctx.id,
@@ -281,6 +352,7 @@ function attachPage(ctx) {
   });
   page.on("download", (download) => onDownload(ctx, download));
   ctx.context.on("request", (req) => {
+    if (req.isNavigationRequest()) noteWay(ctx, req);
     if (isMainNavigation(req, page)) ctx.pendingNav.add(req);
   });
   const done = (req) => ctx.pendingNav.delete(req);
@@ -296,6 +368,19 @@ function isMainNavigation(req, page) {
   }
 }
 
+/**
+ * ADR-0152: the person has control of a page whose sign-in waits for them. The lock keeps the bot, and a page it opened,
+ * from taking the person's session elsewhere; here it would only stop them from reaching their identity provider. Only
+ * over https, and only where they are taking the page themselves: right after they touched it, or to a host they already
+ * used. A page left alone goes nowhere.
+ */
+const signsInByHand = (ctx, url) =>
+  ctx.takeover &&
+  ctx.signInWaits &&
+  ctx.holdUntil > Date.now() &&
+  url.startsWith("https:") &&
+  (Date.now() - ctx.handAt < LIMITS.byHandMs || ctx.visited.has(hostOf(url)));
+
 /** D-13 site lock: a top-level or pop-up navigation to another host is aborted (the page stays) and reported. */
 async function onRoute(ctx, route) {
   const req = route.request();
@@ -310,8 +395,16 @@ async function onRoute(ctx, route) {
   }
   if (!topLevel) return route.fallback();
   const host = hostOf(req.url());
-  if (host === ctx.siteLock) return route.fallback();
-  if (ctx.allowCrossSite && host) return route.fallback();
+  if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
+  if (
+    (ctx.signingIn || signsInByHand(ctx, req.url()) || (ctx.allowCrossSite && host === ctx.approvedHost)) &&
+    host
+  )
+    return route.fallback();
+  // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
+  // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
+  const linked = ctx.linkedHosts.includes(host ?? "");
+  if (linked && ctx.openingHost !== host && !ctx.acting) return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -331,7 +424,12 @@ async function onPopup(ctx, popup) {
   const url = popup.url();
   await popup.close().catch(() => {});
   const host = hostOf(url);
-  if (!ctx.privateOperation && host && (!ctx.siteLock || host === ctx.siteLock)) {
+  const allowed =
+    !ctx.siteLock ||
+    ctx.signingIn ||
+    signsInByHand(ctx, url) ||
+    hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host ?? "");
+  if (!ctx.privateOperation && host && allowed) {
     await serialize(ctx, () => ctx.page.goto(url, { timeout: LIMITS.navigationTimeoutMs })).catch(() => {});
   }
 }
@@ -351,6 +449,7 @@ async function contextOpen(input) {
   if (contexts.has(id)) fail("exists", "the browser context exists");
   if (contexts.size >= LIMITS.maxContexts) fail("limit_reached", "too many browser contexts");
   const siteLock = input.siteLock ? String(input.siteLock).toLowerCase() : null;
+  const linkedHosts = linkedHostsOf(input.linkedHosts);
   const viewport = viewportOf(input.viewport);
   const storageState = storageStateOf(input.storageState);
   const phase = (name, since) => diag("open_phase", { ctx: id, phase: name, ms: Date.now() - since });
@@ -369,7 +468,21 @@ async function contextOpen(input) {
     page: null,
     cdp: null,
     siteLock,
+    siteLockSubdomains: input.siteLockSubdomains === true,
+    linkedHosts,
     signInHost: siteLock,
+    signingIn: false,
+    typed: new Set(),
+    typedCodes: new Set(),
+    known: new Set(),
+    said: "",
+    handAt: 0,
+    signInWaits: false,
+    visited: new Set(),
+    framesMutedUntil: 0,
+    openingHost: null,
+    acting: false,
+    approvedHost: null,
     routed: false,
     memberId: input.memberId ?? null,
     viewport,
@@ -380,6 +493,8 @@ async function contextOpen(input) {
     allowCrossSite: false,
     opBlocked: null,
     opDownload: null,
+    /** Address of a navigation → what of the identity provider was on its way (`noteWay`, `fetchedAsMember`). */
+    ways: new Map(),
     navCount: 0,
     pendingNav: new Set(),
     pendingDownloads: 0,
@@ -417,6 +532,14 @@ async function contextOpen(input) {
   return { contextId: id, host: "about:blank" };
 }
 
+const HOST_RE = /^[a-z0-9.\-[\]:]{1,260}$/;
+function linkedHostsOf(list) {
+  const hosts = (Array.isArray(list) ? list : []).map((h) => String(h).toLowerCase());
+  if (hosts.length > LIMITS.linkedHosts || hosts.some((h) => !HOST_RE.test(h)))
+    fail("invalid_request", "linkedHosts is not a list of hosts");
+  return hosts;
+}
+
 function viewportOf(v) {
   const width = Number(v?.width ?? LIMITS.small.width);
   const height = Number(v?.height ?? LIMITS.small.height);
@@ -433,14 +556,17 @@ function viewportOf(v) {
   return { width, height };
 }
 
-async function withCrossSite(ctx, allow, fn) {
-  ctx.allowCrossSite = allow === true;
+async function withCrossSite(ctx, { allowCrossSite, crossSiteHost }, fn) {
+  ctx.allowCrossSite = allowCrossSite === true;
+  // The person approved one host, for one visit: it ends with the first page elsewhere.
+  if (ctx.allowCrossSite) ctx.approvedHost = typeof crossSiteHost === "string" ? crossSiteHost : null;
   ctx.opBlocked = null;
   ctx.opDownload = null;
   try {
     return await fn();
   } finally {
     ctx.allowCrossSite = false;
+    if (hostOf(ctx.page.url()) !== ctx.approvedHost) ctx.approvedHost = null;
   }
 }
 
@@ -451,8 +577,10 @@ async function contextNavigate(input) {
     const url = String(input.url ?? "");
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
-    return withCrossSite(ctx, input.allowCrossSite, async () => {
+    saidByBot(ctx, url);
+    return withCrossSite(ctx, input, async () => {
       let response = null;
+      ctx.openingHost = host;
       try {
         response = await ctx.page.goto(url, { waitUntil: "load", timeout: LIMITS.navigationTimeoutMs });
       } catch (err) {
@@ -460,6 +588,8 @@ async function contextNavigate(input) {
           if (err?.name === "TimeoutError") fail("timeout", "the page did not load in time");
           fail("navigation_refused", "the page could not be loaded");
         }
+      } finally {
+        ctx.openingHost = null;
       }
       // An https refusal fails the tunnel (above); an http one is the proxy's own 403/502 answer, marked with
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
@@ -478,11 +608,47 @@ function refusedByProxy(response) {
   return (status === 403 || status === 502) && typeof response.headers()["x-ocw-egress"] === "string";
 }
 
+const TEXT_ROLES = /^(textbox|searchbox|combobox|spinbutton)$/i;
+
 /** The only view of a page the caller ever gets (redact.mjs over the accessibility tree). */
 async function redactedSnapshot(ctx) {
-  const { facts, marks } = await readFieldState(ctx);
-  const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
-  return serializeSnapshot(nodes, marks, facts);
+  const read = await readOpenPage(ctx, async () => {
+    const state = await readFieldState(ctx);
+    return { ...state, ...(await ctx.cdp.send("Accessibility.getFullAXTree")) };
+  });
+  if (!read) return CLOSED_PAGE;
+  const { facts, marks, secrets, nodes } = read;
+  // What the page keeps in a closed shadow root is in no list of its fields: asked one by one.
+  for (const n of nodes) {
+    const id = n.backendDOMNodeId;
+    if (!id || facts.has(id) || !TEXT_ROLES.test(n.role?.value ?? "")) continue;
+    const secret = await callOnElement(ctx, id, "function () { return __ocwSignIn.secret(this); }").catch(
+      () => true,
+    );
+    if (secret !== false) secrets.add(id);
+  }
+  // ADR-0152: which fields only the person's card fills, so that the platform refuses to type there.
+  const named = (snap) => ({
+    ...snap,
+    nodes: snap.nodes.map((n) => {
+      const id = backendIdFromRef(n.ref);
+      const editable =
+        !TEXT_ROLES.test(n.role) && /^(contenteditable|textarea)$/.test(facts.get(id)?.type ?? "");
+      return { ...n, ...(secrets.has(id) ? { secret: true } : {}), ...(editable ? { editable } : {}) };
+    }),
+  });
+  if (ctx.typed.size === 0) return named(serializeSnapshot(nodes, marks, facts));
+  // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
+  // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
+  const hidden = hiddenFrom(ctx);
+  const scrubbed = (v) => (v?.value == null ? v : { ...v, value: scrubTyped(v.value, hidden) });
+  return named(
+    serializeSnapshot(
+      nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
+      marks,
+      facts,
+    ),
+  );
 }
 
 async function contextSnapshot(input) {
@@ -492,7 +658,8 @@ async function contextSnapshot(input) {
     const snap = await redactedSnapshot(ctx);
     const state = await pageState(ctx);
     ctx.refs = new Set(snap.nodes.map((n) => n.ref));
-    return { host: state.host, title: state.title, ...snap };
+    const keysSecret = await focusIsSecret(ctx).catch(() => true);
+    return { host: state.host, title: state.title, ...snap, ...(keysSecret ? { keysSecret } : {}) };
   });
 }
 
@@ -553,7 +720,7 @@ async function startFrames(ctx) {
       fps: () => (ctx.takeover ? LIMITS.controlFps : LIMITS.fps),
     },
     (jpeg, dims) => {
-      if (!allowPublicOutput(ctx, epoch)) return;
+      if (!allowPublicOutput(ctx, epoch) || Date.now() < ctx.framesMutedUntil) return;
       const key = `${dims.width}x${dims.height}`;
       if (key !== lastSize) {
         lastSize = key;
@@ -594,7 +761,8 @@ async function settle(ctx) {
   await sleep(300);
   const until = Date.now() + 10_000;
   while (ctx.pendingNav.size > 0 && Date.now() < until) await sleep(50);
-  ctx.pendingNav.clear();
+  // With linked hosts a slow navigation stays known: an act must not land on the page it brings (`contextAct`).
+  if (ctx.linkedHosts.length === 0) ctx.pendingNav.clear();
   await ctx.page.waitForLoadState("load", { timeout: 10_000 }).catch(() => {});
   const downloadsUntil = Date.now() + 30_000;
   while (ctx.pendingDownloads > 0 && Date.now() < downloadsUntil) await sleep(50);
@@ -651,8 +819,9 @@ async function callOnElement(ctx, backendNodeId, fn, args = []) {
   }
 }
 
-async function mouseClick(cdp, x, y) {
+async function mouseClick(cdp, x, y, still = () => {}) {
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+  still();
   await cdp.send("Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -699,17 +868,22 @@ const SELECT_OPTION = `function (wanted) {
   return "ok";
 }`;
 
-async function perform(ctx, action, backendNodeId, input) {
+/** `still`: throws when the page is no longer the one the act was checked on; called right before each input. */
+async function perform(ctx, action, backendNodeId, input, still) {
   const cdp = ctx.cdp;
   if (action === "click") {
     const b = await boxOf(ctx, backendNodeId);
-    await mouseClick(cdp, b.x + b.width / 2, b.y + b.height / 2);
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    await notSecretPick(ctx, at);
+    await mouseClick(cdp, at.x, at.y, still);
   } else if (action === "type") {
     const text = String(input.text ?? "");
     if (text.length > 2000) fail("invalid_request", "text over 2000 characters");
     await boxOf(ctx, backendNodeId);
     const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING);
     if (ok !== true) fail("invalid_request", "the element is not editable");
+    await notSecretFocus(ctx);
+    still();
     if (text === "") {
       await cdp.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
@@ -727,12 +901,13 @@ async function perform(ctx, action, backendNodeId, input) {
   } else if (action === "select") {
     const option = String(input.option ?? "");
     if (option === "" || option.length > 200) fail("invalid_request", "an option of 1 to 200 characters");
+    still();
     const res = await callOnElement(ctx, backendNodeId, SELECT_OPTION, [option]);
     if (res === "not_select") fail("invalid_request", "the element is not a list");
     if (res !== "ok") fail("invalid_request", "no such option");
   } else if (action === "press") {
     const key = String(input.key ?? "");
-    if (!/^[A-Za-z0-9+]{1,32}$/.test(key)) fail("invalid_request", "a key name");
+    if (!KEY.test(key)) fail("invalid_request", "a key name");
     if (backendNodeId !== null) {
       try {
         await cdp.send("DOM.focus", { backendNodeId });
@@ -740,6 +915,8 @@ async function perform(ctx, action, backendNodeId, input) {
         fail("element_gone", "the element is gone; take a new snapshot");
       }
     }
+    if (writes(action, input)) await notSecretFocus(ctx);
+    still();
     try {
       await ctx.page.keyboard.press(key);
     } catch {
@@ -764,18 +941,134 @@ async function perform(ctx, action, backendNodeId, input) {
   } else fail("invalid_request", "unknown action");
 }
 
+/** Keys that write nothing in any field: an arrow changes a list or a number. */
+const MOVES = /^(Enter|Tab|Shift\+Tab|Escape|Backspace|Delete)$/;
+const writes = (action, input) =>
+  action === "type" || action === "select" || (action === "press" && !MOVES.test(String(input.key ?? "")));
+/** One key, with modifiers before it (contracts `BROWSER_KEY_RE`): two would write past the field that was checked. */
+const KEY =
+  /^(?:(?:Control|ControlOrMeta|Alt|Meta|Shift)\+){0,4}(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Insert|Space|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/;
+const FRAMES = new Set(["iframe", "frame", "object", "embed", "fencedframe"]);
+const SECRET_FIELD = "a password or a code is the person's to give";
+
+/**
+ * ADR-0152: passwords and one-time codes reach a page from the person's card or their own hands, never from the bot,
+ * whoever told it one.
+ */
+async function notSecret(ctx, action, backendNodeId, input) {
+  const picks = action === "click";
+  if (backendNodeId === null || !(picks || writes(action, input))) return;
+  const contextId = await worldContextId(ctx);
+  await ctx.cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+  const secret = await callOnElement(
+    ctx,
+    backendNodeId,
+    picks
+      ? "function () { return __ocwSignIn.secretPick(this); }"
+      : "function () { return __ocwSignIn.secret(this); }",
+  );
+  if (secret !== false) fail("secret_field", SECRET_FIELD);
+}
+
+/** The same for what lies under the click, whatever the bot named: a list of a password's characters may be there. */
+async function notSecretPick(ctx, { x, y }) {
+  // The click is placed in the viewport, this query in the document.
+  const { cssLayoutViewport: at } = await ctx.cdp.send("Page.getLayoutMetrics");
+  const hit = await ctx.cdp
+    .send("DOM.getNodeForLocation", { x: Math.round(x + at.pageX), y: Math.round(y + at.pageY) })
+    .catch(() => null);
+  if (!hit?.backendNodeId) return;
+  const secret = await callOnElement(
+    ctx,
+    hit.backendNodeId,
+    "function () { return __ocwSignIn.secretPick(this); }",
+  );
+  if (secret !== false) fail("secret_field", SECRET_FIELD);
+}
+
+/**
+ * The same for where the keys land now, asked right before they are sent: a page can hand the focus of one field to
+ * another. Read through the protocol, which sees into closed shadow roots. What is in a frame is not seen: refused.
+ */
+async function notSecretFocus(ctx) {
+  if (await focusIsSecret(ctx)) fail("secret_field", SECRET_FIELD);
+}
+
+async function focusIsSecret(ctx) {
+  const { cdp } = ctx;
+  const contextId = await worldContextId(ctx);
+  const objectGroup = `ocw-${randomBytes(6).toString("hex")}`;
+  try {
+    await cdp.send("Runtime.evaluate", { contextId, expression: `(${installSignInWorld})()` });
+    let { result: focused } = await cdp.send("Runtime.evaluate", {
+      contextId,
+      expression: "document.activeElement",
+      objectGroup,
+    });
+    while (focused.objectId) {
+      const { objectId } = focused;
+      const { node } = await cdp.send("DOM.describeNode", { objectId, pierce: true });
+      if (node.frameId || node.contentDocument || FRAMES.has(node.localName)) return true;
+      const root = (node.shadowRoots ?? []).find((r) => r.shadowRootType !== "user-agent");
+      if (root) {
+        const { object } = await cdp.send("DOM.resolveNode", {
+          backendNodeId: root.backendNodeId,
+          executionContextId: contextId,
+          objectGroup,
+        });
+        const inner = await cdp.send("Runtime.callFunctionOn", {
+          objectId: object.objectId,
+          functionDeclaration: "function () { return this.activeElement; }",
+          objectGroup,
+        });
+        if (inner.result.objectId) {
+          focused = inner.result;
+          continue;
+        }
+      }
+      const { result } = await cdp.send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: "function () { return __ocwSignIn.secret(this); }",
+        returnByValue: true,
+      });
+      return result.value !== false;
+    }
+    return false;
+  } finally {
+    await cdp.send("Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
+  }
+}
+
 async function contextAct(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
     notPaused(ctx);
     const action = String(input.action ?? "");
     let backendNodeId = null;
+    let before = 0;
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
-    return withCrossSite(ctx, input.allowCrossSite, async () => {
-      const before = ctx.navCount;
-      await perform(ctx, action, backendNodeId, input);
-      await settle(ctx);
+    if (typeof input.text === "string") saidByBot(ctx, input.text);
+    else if (action === "press" && [...String(input.key ?? "")].length === 1) saidByBot(ctx, input.key);
+    return withCrossSite(ctx, input, async () => {
+      ctx.acting = true;
+      try {
+        // From here nothing starts towards a linked host; what was on its way there lands first.
+        const until = Date.now() + 5_000;
+        while (ctx.linkedHosts.length > 0 && ctx.pendingNav.size > 0 && Date.now() < until) await sleep(50);
+        before = ctx.navCount;
+        const still = () => {
+          if (ctx.linkedHosts.length === 0) return;
+          if (closedToBot(ctx) || ctx.pendingNav.size > 0 || ctx.navCount !== before)
+            fail("element_gone", "the page is moving; take a new snapshot");
+        };
+        still();
+        await notSecret(ctx, action, backendNodeId, input);
+        await perform(ctx, action, backendNodeId, input, still);
+        await settle(ctx);
+      } finally {
+        ctx.acting = false;
+      }
       return { navigated: ctx.navCount > before, blockedNavigation: ctx.opBlocked, download: ctx.opDownload };
     });
   });
@@ -785,26 +1078,28 @@ async function contextAct(input) {
 
 /** Viewport boxes of every field the snapshot would redact, and of every frame once a person typed on this page. */
 async function maskRects(ctx) {
-  const { facts, marks, contextId } = await readFieldState(ctx);
+  const { facts, marks } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
   const ids = new Set(marks);
+  const hidden = hiddenFrom(ctx);
   for (const node of nodes) {
-    if (node.backendDOMNodeId && isSensitive(node, marks, facts)) ids.add(node.backendDOMNodeId);
+    if (!node.backendDOMNodeId) continue;
+    const said = `${node.name?.value ?? ""}\n${node.value?.value ?? ""}`;
+    if (isSensitive(node, marks, facts) || (hidden.size > 0 && scrubTyped(said, hidden) !== said))
+      ids.add(node.backendDOMNodeId);
   }
   for (const [id, f] of facts) if (isSensitiveField(f)) ids.add(id);
-  if (ctx.humanInput) {
-    // Fields inside frames are outside this document's tree: after a takeover, whole frames are masked.
-    const group = `ocw-${randomBytes(6).toString("hex")}`;
-    try {
-      const frames = await ctx.cdp.send("Runtime.evaluate", {
-        contextId,
-        expression: 'Array.from(document.querySelectorAll("iframe, frame, embed, object"))',
-        objectGroup: group,
-      });
-      if (frames.result?.objectId)
-        for (const id of await backendIds(ctx.cdp, frames.result.objectId)) ids.add(id);
-    } finally {
-      await ctx.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
+  if (ctx.humanInput || ctx.linkedHosts.length > 0) {
+    // Fields inside frames are outside this document's tree: after a takeover, whole frames are masked. So are they while
+    // the browser holds the member's identity provider, whose pages the site can embed (ADR-0152).
+    // Read through the protocol: a page can keep a frame in a closed shadow root.
+    const { root } = await ctx.cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    const todo = [root];
+    for (let n = todo.pop(); n; n = todo.pop()) {
+      // By what it holds as well as by its name: `x:iframe` is a frame too.
+      if (n.contentDocument || /^(iframe|frame|fencedframe|embed|object)$/i.test(n.localName || n.nodeName))
+        ids.add(n.backendNodeId);
+      else todo.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
     }
   }
   const rects = [];
@@ -822,7 +1117,10 @@ async function contextScreenshot(input) {
   return serialize(ctx, async () => {
     notPaused(ctx);
     const format = input.format === "png" ? "png" : "jpeg";
-    const shot = await maskedScreenshot(ctx.cdp, await maskRects(ctx), { format });
+    const shot = await readOpenPage(ctx, async () =>
+      maskedScreenshot(ctx.cdp, await maskRects(ctx), { format }),
+    );
+    if (!shot) fail("paused", "this page is not the bot's to see");
     if (Buffer.byteLength(shot.data, "base64") > LIMITS.screenshotMaxBytes)
       fail("too_large", "the screenshot is too large");
     return shot;
@@ -971,6 +1269,17 @@ async function contextInput(input) {
     const events = Array.isArray(input.events) ? input.events : [];
     if (events.length < 1 || events.length > 64) fail("invalid_request", "1 to 64 input events");
     ctx.humanInput = true;
+    ctx.handAt = Date.now();
+    // The hosts the person signs in on ("Continue with …"): their session is linked to them, as when the card types.
+    const at = ctx.page.url();
+    if (
+      ctx.signInWaits &&
+      at.startsWith("https:") &&
+      !(ctx.siteLock && hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(at)))
+    ) {
+      ctx.visited.delete(hostOf(at));
+      ctx.visited.add(hostOf(at));
+    }
     for (const ev of events) await dispatchInput(ctx, ev);
     // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
     if (events.some(mayMoveFocus)) await reportFocus(ctx).catch(() => {});
@@ -1019,11 +1328,25 @@ async function contextResize(input) {
 async function contextLock(input) {
   const ctx = getContext(input);
   const lock = typeof input.siteLock === "string" ? input.siteLock.toLowerCase() : "";
-  if (!/^[a-z0-9.\-[\]:]{1,260}$/.test(lock)) fail("invalid_request", "siteLock is not a host");
-  if (ctx.siteLock && ctx.siteLock !== lock) fail("invalid_request", "the context is locked to another host");
+  const subdomains = input.siteLockSubdomains === true;
+  const linkedHosts = linkedHostsOf(input.linkedHosts);
+  if (!HOST_RE.test(lock)) fail("invalid_request", "siteLock is not a host");
+  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on.
+  if (ctx.siteLock && ctx.siteLock !== lock && !ctx.signingIn && !hostInSite(lock, subdomains, ctx.siteLock))
+    fail("invalid_request", "the context is locked to another host");
   return serialize(ctx, async () => {
     ctx.siteLock = lock;
+    ctx.siteLockSubdomains = subdomains;
+    // What was noted looked at the hosts linked until now.
+    ctx.ways.clear();
+    ctx.linkedHosts = linkedHosts;
+    ctx.approvedHost = null;
     ctx.signInHost = lock;
+    ctx.signingIn = false;
+    // A used code is worth nothing now, and hiding every number of its length would blank the page's own.
+    for (const code of ctx.typedCodes) ctx.typed.delete(code);
+    ctx.typedCodes.clear();
+    ctx.visited.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
     if (!ctx.routed) {
       await ctx.context.route("**/*", (route) => onRoute(ctx, route));
@@ -1033,34 +1356,126 @@ async function contextLock(input) {
   });
 }
 
+// ---------------------------------------------------------------- sign-in form (ADR-0152)
+
+const driverOf = (ctx) =>
+  createSignInDriver({
+    cdp: ctx.cdp,
+    world: () => worldContextId(ctx),
+    loading: () => ctx.pendingNav.size > 0,
+    click: (x, y) => mouseClick(ctx.cdp, x, y),
+    enter: () => ctx.page.keyboard.press("Enter"),
+  });
+
+/** A step as the platform gets it: the page's own words are clipped and never repeat what the person typed. */
+function stepOf(ctx, step) {
+  const say = (text, max) => (text ? clip(scrubTyped(text, ctx.typed), max) : null);
+  return {
+    kind: step.kind,
+    origin: clip(step.origin, 320),
+    secure: step.secure,
+    fields: step.fields.slice(0, 6).map((f) => ({ id: f.id, kind: f.kind, label: say(f.label, 80) ?? "" })),
+    options: step.options.slice(0, 12).map((o) => ({ id: o.id, label: say(o.label, 90) ?? "" })),
+    error: say(step.error, 200),
+    hint: say(step.hint, 200),
+    number: step.number,
+    captcha: step.captcha,
+    confirm: step.confirm,
+  };
+}
+
+/**
+ * ADR-0152: the platform reads which step of a sign-in the page shows and writes the person's answer to it. Only the
+ * API sends this op, never the bot. Its input is never logged (`handle`); a password or a code it wrote is kept in this
+ * process's memory only, to blank it if the page repeats it.
+ */
+/** The site the answer's form may post to besides the page's own origin; null: that origin only. */
+const siteOfInput = (input) => {
+  const site = typeof input.site === "string" ? input.site.toLowerCase() : "";
+  return HOST_RE.test(site) && !site.includes(":") ? site : null;
+};
+
+async function contextSignIn(input) {
+  const ctx = getContext(input);
+  return serialize(ctx, async () => {
+    const driver = driverOf(ctx);
+    if (input.action === "read")
+      return { ok: true, step: stepOf(ctx, await driver.read()), visited: [...ctx.visited].slice(-3) };
+    if (input.action === "check") return { ok: true, step: stepOf(ctx, await driver.check()) };
+    if (ctx.takeover) fail("paused", "a person is in control of this browser");
+    const origin = String(input.origin ?? "");
+    if (!/^https:\/\/[^/@?#\s]+$/.test(origin)) fail("invalid_request", "an https origin");
+    ctx.signingIn = true;
+    ctx.humanInput = true;
+    ctx.framesMutedUntil = Date.now() + LIMITS.signInFramesMutedMs;
+    let out;
+    if (input.action === "fill") {
+      const values = input.values ?? {};
+      for (const [id, value] of Object.entries(values)) {
+        if (typeof value !== "string" || value.length < 1 || value.length > 4096)
+          fail("invalid_request", "a value of 1 to 4096 characters");
+        // A code is written without its spaces: hide what reaches the page too.
+        if (id.startsWith("username")) continue;
+        for (const v of [value, value.replace(/\s+/g, "")]) ctx.typed.add(v);
+      }
+      out = await driver.fill({
+        origin,
+        values,
+        remember: input.remember === true,
+        site: siteOfInput(input),
+      });
+    } else if (input.action === "choose") {
+      out = await driver.choose({
+        origin,
+        optionId: String(input.optionId),
+        label: String(input.label ?? ""),
+      });
+    } else fail("invalid_request", "read, check, fill or choose");
+    // Only what the page itself calls a one-time code: a PIN asked in a masked field stays hidden for good.
+    for (const id of out.once ?? []) {
+      const value = input.values[id];
+      for (const v of [value, value.replace(/\s+/g, "")]) ctx.typedCodes.add(v);
+    }
+    return out.ok ? { ok: true, step: stepOf(ctx, out.step) } : { ok: false, code: out.code };
+  });
+}
+
 async function contextHold(input) {
   const ctx = getContext(input);
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
+  ctx.signInWaits = input.hold === true && input.reason === "signin";
   return { hold: input.hold === true };
 }
 
 // ---------------------------------------------------------------- storage state (D-08, P-09)
 
 async function contextExportState(input) {
+  const held = contexts.get(input.contextId);
+  const usedBefore = held?.lastUsed;
   const ctx = getContext(input);
+  // The platform's own periodic save is not use: the page still goes idle.
+  if (input.passive === true && usedBefore !== undefined) ctx.lastUsed = usedBefore;
   return serialize(ctx, async () => {
-    const signIn = ctx.signInHost;
-    if (!signIn) fail("invalid_request", "the context has no sign-in host");
-    const hostname = signIn.replace(/:\d+$/, "");
-    const state = await ctx.context.storageState();
-    const cookies = (state.cookies ?? []).filter((c) => domainMatch(hostname, c.domain));
-    const origins = (state.origins ?? []).filter((o) => {
-      try {
-        const u = new URL(o.origin);
-        return signIn.includes(":") ? u.host === signIn : u.hostname === hostname;
-      } catch {
-        return false;
-      }
-    });
-    const blob = JSON.stringify({ cookies, origins });
-    if (Buffer.byteLength(blob, "utf8") > 2 * 1024 * 1024)
-      fail("too_large", "the storage state is over 2 MiB");
-    return { storageState: blob };
+    const scope = input.scope
+      ? {
+          site: String(input.scope.site ?? "").toLowerCase(),
+          subdomains: input.scope.subdomains === true,
+          linkedHosts: linkedHostsOf(input.scope.linkedHosts),
+        }
+      : { site: ctx.signInHost, subdomains: ctx.siteLockSubdomains, linkedHosts: ctx.linkedHosts };
+    if (!scope.site) fail("invalid_request", "the context has no sign-in host");
+    // IndexedDB holds the session of many apps (ADR-0152). One that cannot be read, or that makes the state too large,
+    // is left out rather than losing the cookies with it.
+    for (const indexedDB of [true, false]) {
+      const state = await ctx.context.storageState({ indexedDB }).catch((err) => {
+        if (!indexedDB) throw err;
+        return null;
+      });
+      if (!state) continue;
+      const blob = JSON.stringify(filterStateForScope(scope, state));
+      if (Buffer.byteLength(blob, "utf8") <= LIMITS.stateMaxBytes) return { storageState: blob };
+    }
+    fail("too_large", "the storage state is over 2 MiB");
   });
 }
 
@@ -1093,18 +1508,109 @@ async function contextDownload(input) {
 
 // ---------------------------------------------------------------- download capture
 
+/** Stands for a part of a file's way that is not known: never the bot's. */
+const UNKNOWN_HOP = "unknown:";
+
+const insideSite = (ctx, url) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(url));
+
+/** Whether `url` could be sent a cookie of a linked host: they share the end of their names. */
+const nearProvider = (ctx, url) => {
+  const end = (host) => host.replace(/:\d+$/, "").split(".").slice(-2).join(".");
+  return ctx.linkedHosts.some((h) => end(h) === end(hostOf(url) ?? ""));
+};
+
+/**
+ * ADR-0152: keeps, for every address outside the site a navigation asked for, what `fetchedAsMember` must look at: who
+ * asked (the referrer; without one, any page of another service that is open) with what was on that page's own way, and
+ * the redirects since the site last answered. Two ways to one address are kept together, and only an address with
+ * nothing to look at is ever forgotten: one that is not here is refused.
+ */
+function noteWay(ctx, req) {
+  if (ctx.linkedHosts.length === 0 || insideSite(ctx, req.url())) return;
+  const chain = [];
+  let first = req;
+  for (let r = req; r; r = r.redirectedFrom()) {
+    chain.unshift(withoutHash(r.url()));
+    first = r;
+  }
+  const { referer } = first.headers();
+  const asked = referer ? [referer] : [];
+  if (!referer || !insideSite(ctx, referer)) {
+    const pages = ctx.context
+      .pages()
+      .flatMap((p) => p.frames().map((f) => f.url()))
+      .filter((u) => !/^(about|chrome-error):|^$/.test(u) && !insideSite(ctx, u))
+      .filter((u) => !referer || hostOf(u) === hostOf(referer));
+    // The person approved that host for the visit: its pages are the bot's to use.
+    const own = (u) => hostOf(u) === ctx.approvedHost;
+    for (const u of pages) asked.push(u, ...(ctx.ways.get(withoutHash(u)) ?? (own(u) ? [] : [UNKNOWN_HOP])));
+    if (referer && pages.length === 0) asked.push(UNKNOWN_HOP);
+  }
+  const way = [...asked, ...chain];
+  const at = withoutHash(req.url());
+  const hops = ctx.ways.get(at) ?? new Set();
+  for (const hop of way.slice(way.findLastIndex((u) => insideSite(ctx, u)) + 1))
+    if (!hostOf(hop) || nearProvider(ctx, hop)) hops.add(hop);
+  // Too many to keep: a hop that is never the bot's stands for them.
+  if (hops.size > LIMITS.wayHopsMax) {
+    hops.clear();
+    hops.add(UNKNOWN_HOP);
+  }
+  ctx.ways.delete(at);
+  if (ctx.ways.size >= LIMITS.waysMax) {
+    const spare = [...ctx.ways].find(([, h]) => h.size === 0)?.[0];
+    if (spare === undefined) return;
+    ctx.ways.delete(spare);
+  }
+  ctx.ways.set(at, hops);
+}
+
+/**
+ * ADR-0152: a file from outside the site that was fetched, on its way there, with the member's identity provider state,
+ * or that a page of that provider asked for: theirs, never the bot's. A provider the site only passed through before it
+ * answered itself is the usual silent renewal.
+ */
+async function fetchedAsMember(ctx, url) {
+  if (ctx.linkedHosts.length === 0) return false;
+  // Text the page made itself, unless another service's frame on it may have.
+  if (url.startsWith("data:"))
+    return ctx.page.frames().some((f) => !/^about:|^$/.test(f.url()) && !insideSite(ctx, f.url()));
+  if (insideSite(ctx, url)) return false;
+  const way = ctx.ways.get(withoutHash(url));
+  // Where it came from is not known: not the bot's.
+  if (!way) return true;
+  if (way.size === 0) return false;
+  // By domain alone: a referrer has no path, and a cookie may be good under one only.
+  const jar = await ctx.context.cookies();
+  const name = (host) => host.replace(/:\d+$/, "");
+  const theirs = jar.filter((c) => ctx.linkedHosts.some((h) => domainMatch(name(h), c.domain)));
+  for (const hop of way) {
+    if (!/^https?:/.test(hop)) return true;
+    const host = hostOf(hop);
+    if (host !== ctx.approvedHost && theirs.some((c) => domainMatch(name(host), c.domain))) return true;
+  }
+  return false;
+}
+
 async function onDownload(ctx, download) {
   if (ctx.privateOperation) {
     ctx.navCount++;
     await download.cancel().catch(() => {});
     return;
   }
-  // A download answers its navigation request without committing a document.
-  ctx.pendingNav.clear();
+  // A download answers its navigation request without committing a document. Another one may still be on its way.
+  for (const req of ctx.pendingNav)
+    if (ctx.linkedHosts.length === 0 || withoutHash(req.url()) === withoutHash(download.url()))
+      ctx.pendingNav.delete(req);
   ctx.pendingDownloads += 1;
   try {
     const token = randomBytes(24).toString("base64url");
     const path = join(DOWNLOAD_DIR, token);
+    if (await fetchedAsMember(ctx, download.url())) {
+      await download.cancel().catch(() => {});
+      emit("downloadRefused", { contextId: ctx.id, reason: "failed" });
+      return;
+    }
     await download.saveAs(path);
     const size = statSync(path).size;
     if (size > LIMITS.downloadMaxBytes) {
@@ -1165,6 +1671,7 @@ const OPS = {
   contextResize,
   contextHold,
   contextLock,
+  contextSignIn,
   contextExportState,
   contextDownload,
   contextClose,

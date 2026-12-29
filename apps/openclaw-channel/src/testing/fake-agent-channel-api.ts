@@ -779,7 +779,7 @@ function fakeBrowserResult(route: string, body: Record<string, unknown>): unknow
     case "wait":
       return { ...context, ok: true };
     case "signin":
-      return { posted: true, host: FAKE_BROWSER_HOST };
+      return { posted: true, status: "posted", host: FAKE_BROWSER_HOST };
     default:
       return { closed: true };
   }

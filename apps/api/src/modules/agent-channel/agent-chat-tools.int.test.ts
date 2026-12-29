@@ -807,7 +807,7 @@ describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign
     const { contextId } = await open(ev);
     const r = await nova("browser/signin", ev, { reason: "I need the orders dashboard" });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toEqual({ posted: true, host: HOST });
+    expect(r.body).toEqual({ posted: true, status: "posted", host: HOST });
     const req = (
       await l.s.su.query(
         "select conversation_id, requester_user_id, status, card_message_id from app.browser_signin_requests where context_id = $1",

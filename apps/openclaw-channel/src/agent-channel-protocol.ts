@@ -5693,6 +5693,7 @@ export const BROWSER_REFUSALS = [
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;
@@ -5729,7 +5730,7 @@ export type AgentChannelBrowserAct = TurnRef & {
   direction?: (typeof BROWSER_SCROLL_DIRECTIONS)[number];
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
-export type AgentChannelBrowserSignIn = TurnRef & { reason: string };
+export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };
 
 export const AgentChannelBrowserOpenResponse = z.object({
   contextId: Id,
@@ -5789,7 +5790,9 @@ export const AgentChannelBrowserWaitResponse = z.object({
 export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowserWaitResponse>;
 
 export const AgentChannelBrowserSignInResponse = z.object({
-  posted: z.literal(true),
+  posted: z.boolean(),
+  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. An older API only says `posted`. */
+  status: z.enum(["signed_in", "posted", "no_form"]).optional(),
   host: z.string().min(1),
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;

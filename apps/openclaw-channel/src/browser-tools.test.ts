@@ -159,7 +159,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
         image: { mimeType: "image/jpeg", data: "/9j/4AAQSkZJRg==", width: 960, height: 600, masked: 1 },
       },
       ocw_browser_wait: { contextId: CTX, host: "panel.example.test", ok: true },
-      ocw_browser_signin: { posted: true, host: "panel.example.test" },
+      ocw_browser_signin: { posted: true, status: "posted", host: "panel.example.test" },
       ocw_browser_close: { closed: true },
     };
     const { calls, tool, begin } = setup(async (c) => answers[c.tool]);
@@ -186,7 +186,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
       "The page is ready (panel.example.test).",
     );
     expect(text(await run("ocw_browser_signin", { reason: "  The panel needs your account.  " }))).toBe(
-      "I posted a sign-in card for panel.example.test. Tell Ana Pérez in one short sentence that they need to sign in there; don't ask for passwords.",
+      "I posted a card that asks Ana Pérez for exactly what panel.example.test asks, and the workspace fills it in. Tell them in one short sentence to answer the card. Don't tell them to sign in themselves, and never ask for a password or a code in the chat. You continue by yourself once they are in.",
     );
     expect(text(await run("ocw_browser_close", {}))).toBe("Closed the browser.");
 
@@ -305,7 +305,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
           navigated: false,
           download: null,
         },
-        ocw_browser_signin: { posted: true, host: "a.test" },
+        ocw_browser_signin: { posted: true, status: "posted", host: "a.test" },
         ocw_browser_close: { closed: true },
       };
       const { tool, begin, guard } = setup(async (c) => answers[c.tool]);
@@ -315,7 +315,7 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     }
   });
 
-  it("a refusal is its fixed sentence; the UI-SPEC sign-in sentences verbatim; approval codes use 07.5's sentences", async () => {
+  it("a refusal is its fixed sentence; the sign-in sentences verbatim; approval codes use 07.5's sentences", async () => {
     for (const [code, expected] of [
       [
         "signin_not_allowed",
@@ -356,6 +356,30 @@ describe("browser tools (07.8 D-05, P-07): static, credential-free callers of /b
     expect(SIGNIN_SENTENCES.expired).toBe(
       "No one signed in to {host} in time. Tell {requester} they can ask again.",
     );
+  });
+});
+
+describe("ocw_browser_signin says what happened (ADR-0152)", () => {
+  it("a saved sign-in worked, or the page asks for none; `manual` is passed on only when it is true", async () => {
+    for (const [status, starts] of [
+      ["signed_in", "You are in: Ana Pérez's saved sign-in worked on a.test."],
+      ["no_form", "The page on a.test is not asking for a sign-in, so nothing was posted."],
+    ] as const) {
+      const { tool, begin, calls } = setup(async () => ({ posted: false, status, host: "a.test" }));
+      begin();
+      const run = (params: Record<string, unknown>) => tool("ocw_browser_signin").execute("tc-1", params);
+      expect(text(await run({ reason: "needs your account", manual: true })).startsWith(starts)).toBe(true);
+      await run({ reason: "needs your account", manual: "yes" });
+      expect(calls.map((c) => (c.body as { manual?: boolean }).manual)).toEqual([true, undefined]);
+    }
+  });
+
+  it("an API from before the status only says a card was posted", async () => {
+    const { tool, begin } = setup(async () => ({ posted: true, host: "a.test" }));
+    begin();
+    const r = await tool("ocw_browser_signin").execute("tc-1", { reason: "needs your account" });
+    expect(text(r)).toContain("card");
+    expect(text(r)).not.toContain("You are in");
   });
 });
 
