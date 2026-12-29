@@ -21,6 +21,11 @@ import { type PersonalSyncReason, personalLinkAllowed, requestPersonalSync } fro
 // text. Chat ids exist in memory here only while a history request runs.
 
 export const PERSONAL_WINDOW_IDLE_MS = 60_000;
+/**
+ * How long a pairing waits, drained, for the phone's first history. A phone with many chats takes minutes to prepare it
+ * and sends it only once: a window that ends before then leaves the member with no chats until they link again.
+ */
+export const PERSONAL_FIRST_HISTORY_MS = 5 * 60_000;
 /** One history request every 2 s per link (ban risk grows with bursts, Pitfall 11). */
 export const PERSONAL_HISTORY_PACE_MS = 2_000;
 export const PERSONAL_HISTORY_PAGE = 50;
@@ -32,6 +37,8 @@ export type WindowOptions = {
   maxLive: number;
   /** How long a drained window waits with nothing pending before it stops its worker. */
   idleMs: number;
+  /** The same wait for a pairing whose phone has not sent its first history yet. */
+  firstHistoryMs: number;
   /** The gap between two history requests of one link. */
   paceMs: number;
   /** How long one history page may take to come back before the chat is given up. */
@@ -74,6 +81,8 @@ type Win = {
   bySync: boolean;
   started: boolean;
   drained: boolean;
+  /** The worker finished (or could not fetch) a history chunk in this window. */
+  historySeen: boolean;
   closing: boolean;
   scopeDirty: boolean;
   holds: number;
@@ -87,6 +96,8 @@ type Win = {
   page?: Page;
 };
 
+/** A pairing whose phone has not sent its first history. */
+const awaitsHistory = (w: Win) => !w.bySync && !w.historySeen;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)).unref());
 function unavailable() {
   return new Error("WhatsApp is not available right now.");
@@ -157,6 +168,7 @@ export class PersonalWindows {
     this.#opts = {
       maxLive: opts.maxLive ?? d.core.env.OCW_MESSAGING_PERSONAL_MAX_LIVE ?? 50,
       idleMs: opts.idleMs ?? PERSONAL_WINDOW_IDLE_MS,
+      firstHistoryMs: opts.firstHistoryMs ?? PERSONAL_FIRST_HISTORY_MS,
       paceMs: opts.paceMs ?? PERSONAL_HISTORY_PACE_MS,
       historyWaitMs: opts.historyWaitMs ?? 30_000,
       drainMs: opts.drainMs ?? 5 * 60_000,
@@ -197,6 +209,7 @@ export class PersonalWindows {
       bySync: this.#opening.has(id),
       started: false,
       drained: false,
+      historySeen: false,
       closing: false,
       scopeDirty: false,
       holds: 0,
@@ -253,6 +266,7 @@ export class PersonalWindows {
         this.#schedule(linkId, w);
         break;
       case "history_done":
+        w.historySeen = true;
         w.page?.done();
         this.#schedule(linkId, w);
         break;
@@ -321,7 +335,17 @@ export class PersonalWindows {
           tx
             .update(messagingPersonal)
             // A drained window is a healthy sync: the sweep's backoff starts over (CR-03).
-            .set({ lastSyncAt: sql`now()`, syncFailures: 0, updatedAt: sql`now()` })
+            .set({
+              lastSyncAt: sql`now()`,
+              syncFailures: 0,
+              updatedAt: sql`now()`,
+              // The phone never sent its first history: the member is told, instead of waiting for chats.
+              ...(awaitsHistory(w)
+                ? {
+                    historyState: sql`case when ${messagingPersonal.historyState} = 'idle' then 'unavailable' else ${messagingPersonal.historyState} end`,
+                  }
+                : {}),
+            })
             .where(eq(messagingPersonal.linkId, lease.linkId)),
         )
         .catch(() => {});
@@ -444,7 +468,8 @@ export class PersonalWindows {
   #schedule(linkId: string, w: Win) {
     clearTimeout(w.idle);
     if (w.closing || !w.drained || w.holds > 0 || w.waiters.size > 0) return;
-    w.idle = setTimeout(() => void this.close(linkId).catch(() => {}), this.#opts.idleMs).unref();
+    const ms = awaitsHistory(w) ? Math.max(this.#opts.firstHistoryMs, this.#opts.idleMs) : this.#opts.idleMs;
+    w.idle = setTimeout(() => void this.close(linkId).catch(() => {}), ms).unref();
   }
 
   async #open(ref: PersonalRef): Promise<PersonalSyncResult> {

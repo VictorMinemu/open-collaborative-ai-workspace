@@ -127,6 +127,13 @@ describe("listing", () => {
     expect(failed).toContain('role="alert"');
   });
 
+  it("says when WhatsApp sent no history, instead of promising chats that will not come", () => {
+    const missing = view({ rows: [], total: 0, hasMore: false, historyMissing: true });
+    expect(missing).toContain(es["picker.noHistoryHeading"]);
+    expect(missing).toContain(es["picker.noHistoryBody"]);
+    expect(missing).not.toContain(es["picker.emptyBody"]);
+  });
+
   it("lists no row until the saved chats are read, so a saved chat never shows unticked and no early tick is lost", () => {
     // The server's page (one request) usually lands before the baseline (the status, then every saved chat).
     const page = [row(1, { allowed: true, hasMessages: true }), row(2, { allowed: true }), row(3)];

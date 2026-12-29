@@ -120,6 +120,9 @@ const EN = {
   "picker.shown": "Showing {shown} of {total}",
   "picker.emptyHeading": "No chats yet",
   "picker.emptyBody": "They appear once WhatsApp finishes syncing. It usually takes a minute.",
+  "picker.noHistoryHeading": "WhatsApp didn't send your chats",
+  "picker.noHistoryBody":
+    "Disconnect WhatsApp and link it again, keeping it open on your phone until your chats appear.",
   "picker.noResults": "No chat matches “{q}”.",
   "picker.clearSearch": "Clear search",
   "picker.loadError": "Couldn't load your chats. Try again.",
@@ -397,6 +400,9 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "picker.shown": "Mostrando {shown} de {total}",
   "picker.emptyHeading": "Aún no hay chats",
   "picker.emptyBody": "Aparecerán cuando WhatsApp termine de sincronizar. Suele tardar un minuto.",
+  "picker.noHistoryHeading": "WhatsApp no ha enviado tus chats",
+  "picker.noHistoryBody":
+    "Desconecta WhatsApp y vuelve a vincularlo, con WhatsApp abierto en el móvil hasta que aparezcan tus chats.",
   "picker.noResults": "Ningún chat coincide con «{q}».",
   "picker.clearSearch": "Borrar búsqueda",
   "picker.loadError": "No se han podido cargar tus chats. Inténtalo de nuevo.",
