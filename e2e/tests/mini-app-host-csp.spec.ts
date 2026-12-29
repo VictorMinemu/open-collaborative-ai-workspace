@@ -40,7 +40,7 @@ test("the production host nonces each render and rejects unlisted script and fra
       .getByRole("button", { name: /sign in|log in/i })
       .click();
     await expect(page.getByTestId("app-shell")).toBeVisible();
-    await expect(page).toHaveURL(/\/chat\//);
+    await expect(page).toHaveURL(/\/agent(?:\/|$)/);
     expect(await violations()).toEqual([]);
     const dotted = await page.request.get(
       "/agent/00000000-0000-4000-8000-000000000001/files/sandbox/report.pdf",
