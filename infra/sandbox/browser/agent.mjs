@@ -511,6 +511,10 @@ async function contextOpen(input) {
     attached: new Set(),
     /** Publication -> how often this page tried to send it. */
     sent: new Map(),
+    /** The bot may have left somebody's name for a page to put in a field: it typed one, or opened an address with data. */
+    botNamed: false,
+    /** The publication whose approved press on Reply came last in this document: a name after it is the site's. */
+    answering: null,
     frames: null,
     worldScriptId: null,
     lastFocusSensitive: null,
@@ -534,7 +538,10 @@ async function contextOpen(input) {
     await ctx.cdp.send("Page.enable");
     // A new document only: a site that changes its address in place still holds the file.
     ctx.cdp.on("Page.frameNavigated", ({ frame }) => {
-      if (!frame.parentId) ctx.attached.clear();
+      if (!frame.parentId) {
+        ctx.attached.clear();
+        ctx.answering = null;
+      }
     });
     await setWorldScript(ctx);
     phase("cdp", since);
@@ -586,6 +593,9 @@ async function withCrossSite(ctx, { allowCrossSite, crossSiteHost }, fn) {
   }
 }
 
+/** Whether an address carries more than a path, which a page can put in its fields. */
+const hasData = (url) => /[?#]./.test(url);
+
 async function contextNavigate(input) {
   const ctx = getContext(input);
   return serialize(ctx, async () => {
@@ -594,6 +604,9 @@ async function contextNavigate(input) {
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
     saidByBot(ctx, url);
+    // Whatever the data says: a name in it can be encoded in any way.
+    if (hasData(url)) ctx.botNamed = true;
+    ctx.answering = null;
     return withCrossSite(ctx, input, async () => {
       let response = null;
       ctx.openingHost = host;
@@ -905,7 +918,7 @@ async function perform(ctx, action, backendNodeId, input, still) {
     await boxOf(ctx, backendNodeId);
     // The name of the person an answer goes to, which the site wrote, stays in front of the approved text.
     const held = input.only ? await callOnElement(ctx, backendNodeId, VALUE_OF) : "";
-    const atEnd = String(held).trim() !== "" && unwritten(String(held));
+    const atEnd = String(held).trim() !== "" && unwritten(String(held), siteNamed(ctx, input.only));
     const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING, [atEnd]);
     if (ok !== true) fail("invalid_request", "the element is not editable");
     await notSecretFocus(ctx);
@@ -1162,6 +1175,9 @@ async function writtenNow(ctx, backendNodeId) {
   return result?.value;
 }
 
+/** Whether a name in front of an answer can only be the site's: nothing but this publication's steps came after Reply. */
+const siteNamed = (ctx, only) => !ctx.botNamed && ctx.answering !== null && ctx.answering === only?.id;
+
 /** Whether this step sends the publication. Refuses it when the page holds anything else, or not all of it. */
 async function sendsApproved(ctx, only, backendNodeId) {
   const { step } = only;
@@ -1170,9 +1186,14 @@ async function sendsApproved(ctx, only, backendNodeId) {
   // Typing replaces what a field holds, and it sends nothing.
   if (step === "type") return false;
   const page = await writtenNow(ctx, backendNodeId);
-  const state = page ? composerState(page.fields, only, ctx.attached) : null;
+  const state = page ? composerState(page.fields, only, ctx.attached, siteNamed(ctx, only)) : null;
   if (state === null) fail("content_changed", "the page holds another text or file");
-  if (step === "move") return false;
+  if (step === "move") {
+    ctx.answering = null;
+    return false;
+  }
+  // A link of the page can carry a name too.
+  if (state === "blank" && step === "answer" && !hasData(ctx.page.url())) ctx.answering = only.id;
   // An empty answer sends nothing. An empty post may: the site can have put a link or somebody's post in its composer.
   if (state === "blank" && (step === "answer" || (step === "post" && !page.inComposer))) return false;
   if (state !== "ready") fail("content_changed", "the page does not hold the whole publication");
@@ -1207,6 +1228,14 @@ async function contextAct(input) {
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
     if (action === "attach" && !input.only?.files?.length) fail("invalid_request", "attach names its files");
+    if (
+      !input.only &&
+      (action === "press"
+        ? /(?:^|\+)[a-z0-9]$/i.test(String(input.key ?? ""))
+        : String(input.text ?? "").includes("@"))
+    )
+      ctx.botNamed = true;
+    if (!input.only && action !== "scroll") ctx.answering = null;
     if (typeof input.text === "string") saidByBot(ctx, input.text);
     else if (action === "press" && [...String(input.key ?? "")].length === 1) saidByBot(ctx, input.key);
     return withCrossSite(ctx, input, async () => {

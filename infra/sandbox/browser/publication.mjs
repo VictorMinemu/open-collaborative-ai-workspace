@@ -73,24 +73,82 @@ export function buttonNow() {
   return { there, off: this.disabled === true || this.getAttribute("aria-disabled") === "true" };
 }
 
-/** Letters, figures and signs only: a site breaks lines its own way and draws an emoji as a picture. */
-const bare = (s) =>
+/** The spaces a page lays its text out with. Any other kind, and any invisible character, counts as text. */
+const SPACE = /[ \u00a0\t\r\n]/;
+/** An editor keeps one of these for its cursor: on an empty line, or at an end of the text. */
+const CURSOR = /^[\u200b\ufeff]$/gm;
+const CURSOR_AT_END = /^[\u200b\ufeff]|[\u200b\ufeff]$/g;
+const clean = (s) =>
   s
     .normalize("NFC")
-    .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu, "")
-    .replace(/[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]|\u20e3|[\ufe00-\ufe0f]/gu, "");
+    .replace(CURSOR, "")
+    .replace(CURSOR_AT_END, "")
+    // Asks for the drawing of the emoji before it: a site adds it and drops it. Anywhere else it is hidden text.
+    .replace(/(?<=\p{Extended_Pictographic})\ufe0f(?!\ufe0f)|(?<=[0-9#*])\ufe0f(?=\u20e3)/gu, "");
 
-/** An answer often starts with the name of the person it answers, written by the site. */
-const MENTION = /^\s*@[\p{L}\p{N}._]{1,60}(?:\s+|$)/u;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/**
+ * The characters as a person sees them, each with the space before it, and the space that is left (`end`). An emoji is
+ * whole, with all it holds. A figure in a box is a figure: without it the text says something else.
+ */
+const signs = (s) => {
+  const list = [];
+  let gap = "";
+  for (const { segment } of graphemes.segment(s)) {
+    if ([...segment].every((c) => SPACE.test(c))) gap += segment;
+    else {
+      list.push({
+        is: segment,
+        gap,
+        emoji: /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(segment),
+      });
+      gap = "";
+    }
+  }
+  return { list, end: gap };
+};
+/** The same space: a line break may be drawn as two, or as a space in a field of one line. Nothing else may grow. */
+const sameGap = (has, want) =>
+  want === ""
+    ? has === ""
+    : has !== "" &&
+      (want.includes("\n")
+        ? has.length <= 2 * want.length
+        : has.length <= want.length && !/[\t\r\n]/.test(has));
+
+/** The approved text in its order, from which a site may only have lost whole emoji: it can draw them as pictures. */
+function matches(value, approved) {
+  const { list: want } = signs(approved);
+  const { list: have, end } = signs(value);
+  // An editor ends its text with a line break or two.
+  if (want.length === 0 || end.length > 2 || (have[0]?.gap.length ?? 0) > 2) return false;
+  const mayLose = want.some((w) => !w.emoji);
+  let at = 0;
+  let gap = "";
+  for (const w of want) {
+    gap += w.gap;
+    const h = have[at];
+    if (h?.is === w.is && (at === 0 || sameGap(h.gap, gap))) {
+      at += 1;
+      gap = "";
+    } else if (!w.emoji || !mayLose) return false;
+  }
+  return at === have.length;
+}
+
+/**
+ * An answer often starts with the name of the person it answers, written by the site. `named`: the site wrote it, after
+ * the approved press on Reply. Any other name in front is one that nobody approved.
+ */
+const MENTION = /^[ \u00a0\n]*@[\p{L}\p{N}._]{1,60}(?:[ \u00a0\n]|$)/u;
 /** Nothing in it but, at most, that name. */
-export const unwritten = (s) => s.replace(MENTION, "").trim() === "";
+export const unwritten = (s, named = true) =>
+  signs(named ? clean(s).replace(MENTION, "") : clean(s)).list.length === 0;
 
 /** Whether a field holds the whole approved text, after that name or not. */
-export function holds(value, approved) {
-  const text = bare(approved);
-  // Only emoji, which a site may have drawn: compared as they are.
-  if (text === "") return approved.trim() !== "" && value.trim() === approved.trim();
-  return bare(value) === text || bare(value.replace(MENTION, "")) === text;
+export function holds(value, approved, named = true) {
+  const [has, text] = [clean(value), clean(approved)];
+  return matches(has, text) || (named && MENTION.test(has) && matches(has.replace(MENTION, ""), text));
 }
 
 /**
@@ -100,12 +158,13 @@ export function holds(value, approved) {
  * @param {{ text: string, near: boolean }[]} fields
  * @param {{ text: string, files: string[] }} only
  * @param {ReadonlySet<string>} attached
+ * @param {boolean} named
  */
-export function composerState(fields, only, attached) {
+export function composerState(fields, only, attached, named = true) {
   if (fields.length > 200) return null;
   if ([...attached].some((id) => !only.files.includes(id))) return null;
-  if (!fields.every((f) => unwritten(f.text) || holds(f.text, only.text))) return null;
-  if (attached.size === 0 && fields.every((f) => unwritten(f.text))) return "blank";
-  const written = only.text.trim() === "" || fields.some((f) => f.near && holds(f.text, only.text));
+  if (!fields.every((f) => unwritten(f.text, named) || holds(f.text, only.text, named))) return null;
+  if (attached.size === 0 && fields.every((f) => unwritten(f.text, named))) return "blank";
+  const written = only.text.trim() === "" || fields.some((f) => f.near && holds(f.text, only.text, named));
   return written && only.files.every((id) => attached.has(id)) ? "ready" : "partial";
 }

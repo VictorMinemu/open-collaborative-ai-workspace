@@ -299,6 +299,31 @@ const pieces = (s: string) => {
 };
 
 /**
+ * What the words alone leave out: signs, accents, emoji and invisible characters. Only case, spaces, a Markdown mark and
+ * the punctuation that ends or joins a phrase may differ. Between two letters or figures a mark is part of the word.
+ */
+const inked = (s: string) =>
+  s
+    .normalize("NFC")
+    .replace(/^\s*(?:>\s?)+/gm, "")
+    .toLowerCase()
+    .replace(/(?<![\p{L}\p{N}])[.,;:!¡¿…*_`"“”„«»]+|[.,;:!¡¿…*_`"“”„«»]+(?![\p{L}\p{N}])/gu, "")
+    .replace(/[ \u00a0\t\r\n]/g, "");
+/** Spaces nobody sees: other kinds, more than one, around a line break, or more than one empty line. */
+const UNSEEN_SPACE = /[\t\r\u00a0]| {2}| \n|\n |\n{3}|^\s|\s$/;
+/** Mentions, hashtags, addresses and links lead somewhere: each must stand in the message as it is. */
+const leads = (s: string) => {
+  const text = s.normalize("NFC");
+  return [
+    ...(text.match(/[@#][\p{L}\p{M}\p{N}._]+/gu) ?? []).map((t) => t.toLowerCase().replace(/\.+$/, "")),
+    ...text
+      .split(/\s+/)
+      .filter((t) => /[\p{L}\p{N}]\.[\p{L}\p{N}]|\/|[\p{L}\p{N}]@/u.test(t))
+      .map((t) => t.replace(/^[("“”„«*`<]+|[.,;:!?…)"“”»*`>]+$/gu, "")),
+  ];
+};
+
+/**
  * ADR-0167: whether a text that everyone will read stands in one message, whole: a part of it can say the
  * opposite. `said`: the message that gives permission. Its own words may name the text anywhere in it, unless outside
  * content was read after it (`strict`).
@@ -311,11 +336,19 @@ export function publicationShown(
 ): boolean {
   if (text.trim() === "") return true;
   const now = ownWords(said);
-  const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)];
+  const ink = inked(text);
+  // An invisible character the normal form would drop is a difference too.
+  const links = leads(text);
+  const same = (m: string) => {
+    if (!inked(m).includes(ink) || (UNSEEN_SPACE.test(text) && !m.includes(text))) return false;
+    const there = new Set(leads(m));
+    return links.every((l) => there.has(l));
+  };
+  const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)].filter(same);
   const words = wordsOf(straight(text)).join(" ");
   // Only signs or emoji: nothing to compare but the signs themselves.
   if (words === "") return messages.some((m) => paragraphs(m).some((part) => part.trim() === text.trim()));
-  if (!strict && ` ${wordsOf(straight(now)).join(" ")} `.includes(` ${words} `)) return true;
+  if (!strict && same(now) && ` ${wordsOf(straight(now)).join(" ")} `.includes(` ${words} `)) return true;
   const whole = pieces(text);
   return messages.some((m) => pieces(m).includes(whole));
 }

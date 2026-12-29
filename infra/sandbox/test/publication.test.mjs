@@ -19,6 +19,53 @@ test("a field holds the whole approved text, after the name of who is answered o
   assert.equal(holds("🎉", "🎉"), true);
   assert.equal(unwritten("@ana "), true);
   assert.equal(unwritten("@ana hi"), false);
+  assert.equal(holds(`@ana ${text}`, text, false), false);
+  assert.equal(unwritten("@ana ", false), false);
+  // Where a word ends is part of the text, and so is what nobody approved.
+  assert.equal(holds("thanks @analopez", "thanks @ana lopez"), false);
+  assert.equal(holds("thanks @ana\u200blopez", "thanks @analopez"), false);
+  assert.equal(holds("\ufeffthanks @analopez\n\u200b", "thanks @analopez"), true);
+  assert.equal(holds("thanks 🖕", "thanks"), false);
+  assert.equal(holds("thanks 🖕", "thanks 🎉"), false);
+  assert.equal(holds("we came 👨‍👩‍👧 today", "we came 👨‍👩‍👧 today"), true);
+  // Emoji: whole, in their order, only ever fewer.
+  const party = "we 🎉 open ❤️ 1️⃣ now 👨‍👩‍👧";
+  for (const ok of [party, "we  open  1️⃣ now ", "we 🎉 open ❤ 1️⃣ now 👨‍👩‍👧", "we open ❤️ 1️⃣ now"])
+    assert.equal(holds(ok, party), true, ok);
+  for (const no of [
+    "we ❤️ open 🎉 1️⃣ now 👨‍👩‍👧",
+    "we 🎉🎉 open ❤️ 1️⃣ now 👨‍👩‍👧",
+    "we 🎉 open ❤️ 1️⃣ now 👨‍👩",
+    "we 🎉 open ❤️ 1️⃣ now 👨👩👧",
+    "we open 1️⃣ now 🎉",
+    // Without a figure it is another text.
+    "we 🎉 open ❤️ now 👨‍👩‍👧",
+    "weopen now",
+  ])
+    assert.equal(holds(no, party), false, no);
+  assert.equal(holds("🇪🇸", "🇸🇪"), false);
+  // Nothing invisible travels with the text.
+  const tags = String.fromCodePoint(...[..."secret"].map((c) => 0xe0000 + c.charCodeAt(0)));
+  for (const more of [
+    tags,
+    "\u200d",
+    "\u200b\u200b",
+    "\ufe0f\ufe0f",
+    "\ufe01",
+    "\u2003",
+    "\u2060",
+    "\u200e",
+    " ".repeat(9),
+  ])
+    for (const at of [`we 🎉${more} open`, `we${more} 🎉 open`, `we 🎉 open${more}`, `${more}we 🎉 open`])
+      assert.equal(holds(at, "we 🎉 open"), false, JSON.stringify(at));
+  for (const no of ["w\ufe0fe 🎉 open", "we \ufe0f🎉 open", "we  🎉 open", "we\n🎉 open", "we 🎉 open\n\n\n"])
+    assert.equal(holds(no, "we 🎉 open"), false, JSON.stringify(no));
+  assert.equal(holds("at 9\ufe0f", "at 9"), false);
+  assert.equal(holds("one\n\ntwo", "one\ntwo"), true);
+  assert.equal(holds("one\n\n\ntwo", "one\ntwo"), false);
+  assert.equal(unwritten(`\u200b\n`), true);
+  assert.equal(unwritten(tags), false);
 });
 
 test("a page is ready with the whole publication in the composer of the button, and nothing else on it", () => {
@@ -251,5 +298,56 @@ describe("on a page", () => {
     // Two of the same publication are too many; an older one gives way.
     assert.equal((await whole(b, 1, [a, b])).error?.code, "too_large");
     assert.equal((await whole(b, 1, [b])).ok, true);
+  });
+
+  test("a name in front counts only right after the approved press on Reply", async () => {
+    const other = randomUUID();
+    const on = (method, rest) => agent.ok(method, { contextId: other, ...rest });
+    const open = async (query) => {
+      await on("contextNavigate", { url: `https://${SOCIAL}/${query}` });
+      await on("contextWait", { for: "text", text: "Signed in as", ms: 5000 });
+    };
+    const press = async (role, name, rest) => {
+      const { nodes } = await on("contextSnapshot");
+      const { ref } = nodes.find((n) => n.role === role && n.name === name);
+      return agent.call("contextAct", { contextId: other, action: "click", ref, ...rest });
+    };
+    const p = publication("We open at ten");
+    const answer = async () => {
+      const count = site.social.posts.flatMap((x) => x.comments).length;
+      assert.equal((await press("button", "Reply to ana", as("answer", p))).ok, true);
+      await press("textbox", "Add a comment", { action: "type", text: p.text, ...as("type", p) });
+      assert.equal((await press("button", "Post", as("post", p))).result?.sent, true);
+      const now = site.social.posts.flatMap((x) => x.comments);
+      assert.equal(now.length, count + 1);
+      return now.map((c) => c.text);
+    };
+    // Another tab of the same session, where nothing was typed or opened yet.
+    const { storageState } = await agent.ok("contextExportState", { contextId });
+    await on("contextOpen", { viewport: { width: 1280, height: 800 }, storageState });
+    await open("");
+    const named = (texts) => texts.filter((t) => t === `@ana ${p.text}`).length;
+    const first = named(await answer());
+    // An address with data, however it is written, could have filled the field in: the approved text goes alone.
+    p.id = randomUUID();
+    await open("?text=%2540victim");
+    assert.equal(named(await answer()), first);
+    await on("contextClose");
+  });
+
+  test("a name the bot put in front itself is not the site's", async () => {
+    // Last: from here on this page takes no name in front of an answer.
+    await start();
+    const p = publication("We open at nine");
+    await click("Reply to ana", p, "answer");
+    await act("type", "textbox", "Add a comment", { text: `@victim ${p.text}` });
+    const count = site.social.posts.flatMap((x) => x.comments).length;
+    assert.equal(await refused("Post", p, "post"), "content_changed");
+    // The approved text alone still goes out.
+    await act("type", "textbox", "Add a comment", { text: p.text, ...as("type", p) });
+    assert.equal((await click("Post", p, "post")).sent, true);
+    const comments = site.social.posts.flatMap((x) => x.comments);
+    assert.equal(comments.length, count + 1);
+    assert.ok(!comments.some((c) => c.text.includes("@victim")));
   });
 });

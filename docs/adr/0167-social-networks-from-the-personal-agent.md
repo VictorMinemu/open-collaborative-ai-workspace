@@ -71,15 +71,21 @@ The API reads the name that the network gives the button. **The whole name** mus
 | `send` | Share, Send, Enter in a message | all the files, and the whole text in the composer of the button: the same dialog, or the same form and entry of the feed |
 
 Otherwise nothing is clicked and the answer is `content_changed`. The page is read by the browser agent itself, not
-through the model. The name of the person an answer goes to, which the site writes in front, stays and is allowed.
+through the model. The name of the person an answer goes to, which the site writes in front, stays
+only if it appeared after the approved press on Reply, with nothing but this publication's steps since, and the agent
+neither typed a name nor opened an address with a query or fragment on that page. Otherwise the approved text replaces it. The text is compared
+character by character, in order. The only differences allowed are a line break drawn as two or as a space, and whole emoji
+that a site draws as pictures: fewer, never others, and never a figure. A button name with letters the lists cannot read is unknown.
 
 **It is sent once.** When the composer no longer holds the text (or, without a text, the button is gone), it ends. A button that was not ready sends
-nothing, so up to three tries are allowed. If the page never answers, it counts as sent.
+nothing, so up to three tries are allowed. The API takes the publication before such a step and gives it
+back only when the step itself says that nothing was sent; what fails after it changes nothing. If the page is lost or never answers, it counts as sent.
 
 ### What cannot be checked
 
 - **The destination.** The post, comment, audience or conversation is the agent's word (`place`), shown on the card.
 - **What is inside another site's frame.**
+- **A space that does not break the line in the place of a normal one.** Editors make that change themselves.
 - **That a site which is slow to send did not send.** After three seconds with the text still there, a second try is
   possible.
 
@@ -93,7 +99,7 @@ ADR-0150 stands: the model judges what the person meant, and the server proves t
 - the network permits it here (Instagram, Facebook, TikTok), the page is HTTPS and the session is the person's;
 - the person named the network, or answered a message that did;
 - the text is whole in one message: the person's, or one the agent had just shown. A part of a draft is not enough,
-  because it can say the opposite. In the message that asks, the words may stand anywhere, unless outside content was read
+  because it can say the opposite, and a sign, accent, emoji or hidden character that is not there is a difference. Each mention, hashtag and link must stand there exactly, and so must spaces that nobody sees (double, other kinds, at the end of a line). In the message that asks, the words may stand anywhere, unless outside content was read
   in this turn;
 - its addresses were known;
 - each file came with this message or the one before, or the agent has just shown it or named it;
