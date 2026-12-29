@@ -584,6 +584,7 @@ describe("per-turn policy (D-07, SC4)", () => {
     "ocw_work_status",
     "ocw_work_zone_read",
     "ocw_work_zone_control",
+    "ocw_approval_answer",
   ];
   const REMINDERS = ["ocw_reminder_create", "ocw_reminder_list", "ocw_reminder_cancel"];
   /**
@@ -662,6 +663,7 @@ describe("per-turn policy (D-07, SC4)", () => {
         ocw_work_status: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_read: { untrustedOutput: false, sideEffecting: false },
         ocw_work_zone_control: { untrustedOutput: false, sideEffecting: true },
+        ocw_approval_answer: { untrustedOutput: false, sideEffecting: true },
       },
       memory: [],
       maxToolCalls: MAX_TOOL_CALLS_PER_TURN,

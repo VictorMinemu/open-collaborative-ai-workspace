@@ -185,7 +185,10 @@ import {
   WorkProjectToolAnswer,
 } from "./agent-channel-protocol.js";
 import { backoffDelayMs, sleep } from "./backoff.js";
+import { consentHeader, noteConsent } from "./consent-header.js";
 import {
+  type AgentChannelApprovalAnswer,
+  AgentChannelApprovalAnswerResponse,
   type AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   type AgentChannelWorkStatus,
@@ -593,12 +596,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
           headers: {
             authorization: `Bearer ${opts.token()}`,
             accept: "application/json",
-            ...privateHeaders,
+            ...(privateHeaders ?? consentHeader()),
             ...(body === undefined ? {} : { "content-type": "application/json" }),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: combined,
         });
+        noteConsent(res);
         if (res.ok) {
           if (res.status === 204) return undefined;
           const text = await res.text();
@@ -1677,6 +1681,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async workZoneControl(body: AgentChannelWorkZoneControl, signal?: AbortSignal) {
       const raw = await request("POST", "/work-zone/control", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return AgentChannelWorkZoneControlResponse.parse(raw);
+    },
+    // The card may be decided even when the response was lost. Never retry blindly.
+    async approvalAnswer(body: AgentChannelApprovalAnswer, signal?: AbortSignal) {
+      const raw = await request("POST", "/approvals/answer", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return AgentChannelApprovalAnswerResponse.parse(raw);
     },
     async reminderList(
       body: AgentChannelReminderList,

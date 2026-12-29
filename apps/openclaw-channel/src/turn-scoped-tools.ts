@@ -155,11 +155,14 @@ export const WORK_STATUS_TOOL = "ocw_work_status";
 /** ADR-0129: the owner's existing Work Zone sessions, read and governed. */
 export const WORK_ZONE_SESSIONS_TOOL = "ocw_work_zone_read";
 export const WORK_ZONE_CONTROL_TOOL = "ocw_work_zone_control";
+/** ADR-0150: the person's message answers a card that was already waiting. */
+export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
 export const PERSONAL_WORK_TOOL_NAMES = [
   AUTOMATION_MANAGE_TOOL,
   WORK_STATUS_TOOL,
   WORK_ZONE_SESSIONS_TOOL,
   WORK_ZONE_CONTROL_TOOL,
+  APPROVAL_ANSWER_TOOL,
 ] as const;
 /**
  * 07.24 (D-18, D-19, D-31): `ocw_reminder_create|list|cancel`, offered by 07.24-31 only on a personal bot's turns run for

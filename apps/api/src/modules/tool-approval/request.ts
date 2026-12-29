@@ -42,6 +42,7 @@ import {
   prepareReview,
   reviewMarker,
 } from "./binding";
+import { chatPermission } from "./chat-permission";
 import { findConsent, mayUseFirstGrant } from "./consents";
 import { callAuthority, mayRemember, personalRuleFor } from "./eligibility";
 import type { FolderApprovalPort } from "./folder";
@@ -95,7 +96,7 @@ export interface ToolCallSource {
 export interface ApprovalForCallDeps {
   folders?: FolderApprovalPort;
   core?: Core;
-  approvals: Pick<ApprovalService, "request" | "consumeGrant">;
+  approvals: Pick<ApprovalService, "request" | "consumeGrant" | "decideConsented">;
 }
 
 export interface ApprovalForCallInput {
@@ -349,7 +350,25 @@ async function evaluateApproval(
     )
     .orderBy(desc(approvalRequests.decidedAt))
     .limit(1);
-  if (denied) return review || adaptive ? refused("approval_denied") : deniedBy(tx, denied);
+  // ADR-0150: the person already asked for this in the chat. Their newer word also replaces an earlier no: a denial
+  // after the message withdraws it (`proveConsent`).
+  const asksNow = (mode: string | undefined) =>
+    mode === "always" || (mode === "when_tainted" && turn.tainted);
+  const permitted = await chatPermission(
+    tx,
+    turn,
+    { tool: c.tool, args: c.args, source: c.source, connectionId: c.connectionId ?? null, argumentsSha256 },
+    !!(
+      (policyRule &&
+        (policyRule.quorumRules?.length || asksNow(policyRule.mode) || asksNow(policyRule.requesterMode))) ||
+      personal?.preference === "ask" ||
+      schedule ||
+      extra ||
+      review ||
+      expected.pinned
+    ),
+  );
+  if (denied && !permitted) return review || adaptive ? refused("approval_denied") : deniedBy(tx, denied);
 
   if (
     adaptive &&
@@ -531,7 +550,11 @@ async function evaluateApproval(
     )
     .orderBy(desc(approvalRequests.createdAt))
     .limit(1);
-  if (pending) return required(pending.id, false);
+  if (pending) {
+    if (permitted && (await deps.approvals.decideConsented(tx, pending.id, permitted)))
+      return { kind: "ready", id: pending.id, hash };
+    return required(pending.id, false);
+  }
 
   // 11. At most 5 pending per (agent, requester).
   const [open] = await tx
@@ -546,7 +569,8 @@ async function evaluateApproval(
         gt(approvalRequests.expiresAt, sql`now()`),
       ),
     );
-  if ((open?.n ?? 0) >= TOOL_APPROVAL_LIMITS.pendingPerRequester) return refused("too_many_pending");
+  if (!permitted && (open?.n ?? 0) >= TOOL_APPROVAL_LIMITS.pendingPerRequester)
+    return refused("too_many_pending");
 
   // 12. One stored action and one request with its card, replying to the human's message (in its thread, if any).
   const [asked] = await tx
@@ -601,6 +625,7 @@ async function evaluateApproval(
     requestedForUserId: turn.userId,
     eventId: turn.eventId,
     ...(c.pendingTtlMs !== undefined ? { ttlMs: c.pendingTtlMs } : {}),
+    ...(permitted ? { consent: permitted } : {}),
     card: {
       agentId: turn.agentId,
       conversationId: turn.conversationId,
@@ -609,6 +634,7 @@ async function evaluateApproval(
     },
   });
   if (request.actionHash !== hash) throw new Error("tool call approval hash mismatch");
+  if (request.consented) return { kind: "ready", id: request.id, hash };
   return required(request.id, true);
 }
 
