@@ -493,9 +493,36 @@ export function createEgress(options: EgressOptions): Egress {
     throw dockerDown("cannot write the egress policy");
   }
 
+  /** Whether the proxy runs another image than the one `image` names now; one Docker cannot say is kept. */
+  async function outdated(c: Record<string, unknown>): Promise<boolean> {
+    if (typeof c.Image !== "string" || c.Image === "") return false;
+    const res = await call("GET", `/images/${encodeURIComponent(image)}/json`);
+    const want = res.status === 200 ? asRecord(res.body).Id : null;
+    return typeof want === "string" && want !== "" && c.Image !== want;
+  }
+
+  /** The proxy on a bot network, under the alias every bot knows; false when Docker refuses. */
+  async function connect(network: string): Promise<boolean> {
+    const res = await call("POST", `/networks/${encodeURIComponent(network)}/connect`, {
+      Container: containerId,
+      EndpointConfig: { Aliases: [EGRESS_ALIAS] },
+    });
+    return res.status === 200;
+  }
+
   async function ensureLocked(): Promise<void> {
     await ensureOutbound();
     let c = await inspectSelf();
+    // An upgrade brings a new proxy image, and the proxy is not Compose's to re-create: one of the old image would never
+    // learn the policy this sandboxd writes. Renewed when sandboxd starts or the proxy is stopped, never while it serves.
+    const reconnect: string[] = [];
+    if (c && (!synced || asRecord(c.State).Running !== true) && (await outdated(c))) {
+      for (const name of Object.keys(attachedNetworks(c)))
+        if (name !== names.network && (await botNetwork(name))) reconnect.push(name);
+      const removed = await call("DELETE", `/containers/${encodeURIComponent(String(c.Id))}?force=1`);
+      if (removed.status !== 204 && removed.status !== 404) throw dockerDown("cannot renew the egress proxy");
+      c = null;
+    }
     if (!c) {
       const created = await call(
         "POST",
@@ -518,6 +545,8 @@ export function createEgress(options: EgressOptions): Egress {
       const started = await call("POST", `/containers/${encodeURIComponent(containerId)}/start`);
       if (started.status !== 204 && started.status !== 304) throw dockerDown("cannot start the egress proxy");
       await waitSeen("policy missing", before); // the fresh tmpfs has no file yet: it starts refusing everything
+      // Bots still running reach it again at once. A network Docker refuses is attached when its bot next asks.
+      for (const name of reconnect) await connect(name);
       c = (await inspectSelf()) ?? c;
       synced = false;
     } else {
@@ -556,11 +585,7 @@ export function createEgress(options: EgressOptions): Egress {
         let c = await inspectSelf();
         if (!c) throw dockerDown("no egress proxy");
         if (!attachedNetworks(c)[network]) {
-          const res = await call("POST", `/networks/${encodeURIComponent(network)}/connect`, {
-            Container: containerId,
-            EndpointConfig: { Aliases: [EGRESS_ALIAS] },
-          });
-          if (res.status !== 200) throw dockerDown("cannot attach the egress proxy");
+          if (!(await connect(network))) throw dockerDown("cannot attach the egress proxy");
           c = await inspectSelf();
           if (!c) throw dockerDown("no egress proxy");
         }
