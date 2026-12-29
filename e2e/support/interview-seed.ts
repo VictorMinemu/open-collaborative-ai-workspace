@@ -1,3 +1,5 @@
+import type { APIRequestContext } from "@playwright/test";
+import { ONBOARDING_LIMITS } from "../../packages/contracts/src/onboarding";
 import { asSuperuser } from "./superuser";
 
 /**
@@ -34,4 +36,51 @@ export async function endInterview(
     [agentId],
   );
   return read.rows[0]?.status ?? null;
+}
+
+const SWEEP = "onboarding.sweep";
+
+/**
+ * Ends the agent's running interview the way the platform does (D-16: the system ends stay): ages the row past
+ * `ONBOARDING_LIMITS.idleDays` (one day more; `last_turn_at` only when the interview had a turn), then enqueues ONE
+ * `onboarding.sweep` with an empty payload as pg-boss 12 stores a job (the queue's table from `pgboss.queue`, as
+ * `enqueueTimeTick` does). The API's own `runOnboardingSweep` then turns the row `skipped`, audits `onboarding.skipped`
+ * with reason `idle`, writes the owner's one `onboarding.paused` notice and publishes `onboarding.updated`, so an open
+ * page follows without a reload. Waits until the owner's `GET /agents/<id>/onboarding` reads `skipped` (20 s). Throws
+ * when the agent has no running interview.
+ */
+export async function expireInterview(
+  api: APIRequestContext,
+  agentId: string,
+  opts: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<void> {
+  const aged = await asSuperuser(
+    "update app.agent_onboarding set started_at = now() - make_interval(days => $2::int), " +
+      "last_turn_at = case when last_turn_at is null then null else now() - make_interval(days => $2::int) end " +
+      "where agent_id = $1 and status = 'running'",
+    [agentId, ONBOARDING_LIMITS.idleDays + 1],
+  );
+  if (aged.rowCount !== 1) throw new Error(`expireInterview: agent ${agentId} has no running interview`);
+  const queue = await asSuperuser<{ table_name: string }>(
+    "select table_name from pgboss.queue where name = $1",
+    [SWEEP],
+  );
+  const table = queue.rows[0]?.table_name ?? "";
+  if (!/^[a-z_][a-z0-9_]*$/.test(table)) {
+    throw new Error(`expireInterview: unexpected queue table ${JSON.stringify(table)} for ${SWEEP}`);
+  }
+  const job = await asSuperuser(`insert into pgboss.${table} (name, data) values ($1, '{}'::jsonb)`, [SWEEP]);
+  if (job.rowCount !== 1) throw new Error(`expireInterview: no ${SWEEP} job enqueued`);
+
+  const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
+  let last = "unread";
+  for (;;) {
+    const res = await api.get(`/api/v1/agents/${agentId}/onboarding`);
+    if (!res.ok()) throw new Error(`expireInterview: onboarding of ${agentId}: ${res.status()}`);
+    last = String(((await res.json()) as { status?: unknown }).status);
+    if (last === "skipped") return;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, opts.intervalMs ?? 250));
+  }
+  throw new Error(`expireInterview: the interview of ${agentId} reads ${last}, not skipped, after the sweep`);
 }
