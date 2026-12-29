@@ -274,7 +274,7 @@ export function namesPerson(text: string, displayName: string, others: readonly 
   if (writesFullName(text, displayName))
     return !rest.some((o) => o === full || (` ${o} `.includes(` ${full} `) && words.includes(` ${o} `)));
   // Everybody chooses their own display name: one that is an everyday word ("Vale") needs the full name.
-  if (first.length < 2 || ANYBODY.has(first) || JOINING.has(first)) return false;
+  if (first.length < 2 || saysSomething(first) || JOINING.has(first)) return false;
   return words.includes(` ${first} `) && !rest.some((o) => o.split(" ").includes(first));
 }
 
@@ -388,6 +388,24 @@ const ORDERS = set(
 );
 const THANKS = set("gracias thanks");
 
+/** A word the lists above give a meaning, or one for anybody: as a first name it names nobody ("Perfecto", "Go"). */
+const saysSomething = (w: string) =>
+  [ANYBODY, YES, WITH_YES, REFUSES, WITH_NO, THANKS].some((words) => words.has(w));
+/** Where a name says whom the words are for ("dile a Ana que no", "tell Ana no"). */
+const forName = (first: string) => new RegExp(`(?<= (?:a|de|to|from|tell|answer)) ${escaped(first)} `, "u");
+
+/**
+ * Whether the message itself says that it is for this person, by name and where a name goes. "Dile que sí" does not: it
+ * may be about anybody mentioned before.
+ */
+export function saysForWhom(body: string, displayName: string, others: readonly string[] = []): boolean {
+  const own = ownWords(body);
+  const first = fold(displayName).split(" ")[0] ?? "";
+  return (
+    !saysSomething(first) && namesPerson(own, displayName, others) && forName(first).test(` ${fold(own)} `)
+  );
+}
+
 /**
  * The folded words of a message, without the first name of the person it is about. Null when it asks something. Anybody
  * chooses their own display name: a surname stays in and fails the lists, so it can hide nothing ("Ana Don't").
@@ -395,13 +413,10 @@ const THANKS = set("gracias thanks");
 function plainWords(body: string, displayName: string): string[] | null {
   const own = ownWords(body);
   if (/[?¿]/u.test(own)) return null;
-  const known = (w: string) =>
-    ANYBODY.has(w) || YES.has(w) || WITH_YES.has(w) || REFUSES.has(w) || WITH_NO.has(w) || THANKS.has(w);
   const name = fold(displayName).split(" ")[0] ?? "";
   let words = ` ${fold(own)} `;
-  if (name && !known(name) && !JOINING.has(name))
-    // Only where a name goes ("dile a Ana que no"), and once.
-    words = words.replace(new RegExp(`(?<= (?:a|de|to|from|tell|answer)) ${escaped(name)} `, "u"), " ");
+  // Only where a name goes, and once.
+  if (name && !saysSomething(name) && !JOINING.has(name)) words = words.replace(forName(name), " ");
   return words.split(" ").filter(Boolean);
 }
 

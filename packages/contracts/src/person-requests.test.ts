@@ -9,6 +9,7 @@ import {
   namesPerson,
   ownWords,
   PersonRequestDecision,
+  saysForWhom,
   saysNo,
   TeammateToolInput,
   tellsToAnswer,
@@ -402,6 +403,28 @@ describe("what a message is", () => {
         others: ["Ana Ruiz"],
       }),
     ).toEqual({ kind: null, text: "Llego tarde" });
+  });
+
+  it("knows whom a yes is for only by a name in its place", () => {
+    for (const body of [
+      "Dile a Nacho que sí",
+      "Sí, contesta a Nacho",
+      "rechaza lo de Nacho",
+      "tell Nacho no",
+    ])
+      expect(saysForWhom(body, "Nacho Pérez", ["Rosa Gil"]), body).toBe(true);
+    for (const body of ["Dile que sí", "Sí, hazlo", "Nacho", "> dile a Nacho que sí\nsí"])
+      expect(saysForWhom(body, "Nacho Pérez", ["Rosa Gil"]), body).toBe(false);
+    expect(saysForWhom("Dile a Nacho que sí", "Nacho Pérez", ["Nacho Gil"])).toBe(false);
+    for (const [name, body] of [
+      ["Perfecto García", "Perfecto, hazlo"],
+      ["Go Smith", "Go ahead"],
+      ["Do Kim", "yes, do it"],
+      ["Favor Gil", "Sí, por favor"],
+    ] as const) {
+      expect(saysForWhom(body, name), name).toBe(false);
+      expect(namesPerson(body, name), name).toBe(false);
+    }
   });
 
   it("reads a surname only where it is written as a name", () => {
