@@ -157,17 +157,20 @@ function gateLanguage(): ConnectLanguage {
  * The short notice a surface shows instead of another chat of an agent whose interview runs. Styled as the surfaces'
  * own unavailable states (no new token). The agent's name is plain text, kept to two lines (T-35-19-03). The action is
  * a link to the stage, or `onContinue` when the surface must do something else (the window, quick chat, the sheet).
+ * `compact` (quick chat's 168 px card) drops the icon and tightens the spacing so the action stays in view.
  */
 export function InterviewGateNotice({
   agentName,
   agentId,
   onContinue,
   lang,
+  compact = false,
 }: {
   agentName: string;
   agentId: string;
   onContinue?: () => void;
   lang?: ConnectLanguage;
+  compact?: boolean;
 }) {
   const copy = GATE_COPY[lang ?? gateLanguage()];
   const [before, after = ""] = copy.heading.split("{agent}");
@@ -176,16 +179,27 @@ export function InterviewGateNotice({
     <div
       role="status"
       data-testid="interview-gate-notice"
-      className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+      data-compact={compact ? "true" : undefined}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col items-center justify-center text-center",
+        compact ? "gap-2 px-4 py-2" : "gap-3 p-6",
+      )}
     >
-      <span
-        aria-hidden
-        className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground"
-      >
-        <UserRound className="size-4" />
-      </span>
-      <div className="flex max-w-xs flex-col gap-1">
-        <p className="line-clamp-2 font-semibold text-sm [overflow-wrap:anywhere]">
+      {compact ? null : (
+        <span
+          aria-hidden
+          className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground"
+        >
+          <UserRound className="size-4" />
+        </span>
+      )}
+      <div className={cn("flex flex-col", compact ? "max-w-md gap-0.5" : "max-w-xs gap-1")}>
+        <p
+          className={cn(
+            "font-semibold text-sm [overflow-wrap:anywhere]",
+            compact ? "line-clamp-1" : "line-clamp-2",
+          )}
+        >
           {before}
           <span data-testid="interview-gate-agent">{agentName}</span>
           {after}

@@ -202,6 +202,7 @@ function QuickSession({
       <>
         {header}
         <InterviewGateNotice
+          compact
           agentName={agent.name}
           agentId={agent.id}
           onContinue={() => {
