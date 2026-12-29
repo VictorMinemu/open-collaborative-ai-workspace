@@ -220,6 +220,8 @@ const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 /** ADR-0150: the message that approved a request (three columns, a check and the replay index). */
 const CHAT_CONSENT = "20270110090000_chat_consent";
+/** ADR-0152: the steps of a sign-in card and browser state that lasts (columns, indexes and checks). */
+const BROWSER_SIGNIN_CARDS = "20270112090000_browser_signin_cards";
 /** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
 const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 /** ADR-0153: the id of a browser takeover lease (one nullable column). */
@@ -366,6 +368,7 @@ const HEAD_ONLY = [
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
   CHAT_CONSENT,
+  BROWSER_SIGNIN_CARDS,
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
@@ -2630,6 +2633,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
         CHAT_CONSENT,
+        BROWSER_SIGNIN_CARDS,
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,

@@ -120,6 +120,7 @@ describe("fake sandboxd browser ops parse with the contract (createSandboxdClien
       action: "click",
       ref: "export-link",
       allowCrossSite: true,
+      crossSiteHost: "evil.fake.test",
     });
     expect(allowed).toMatchObject({ navigated: true, blockedNavigation: null });
   });

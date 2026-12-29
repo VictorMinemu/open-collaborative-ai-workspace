@@ -4665,20 +4665,6 @@ DROP TRIGGER IF EXISTS end_signin_request ON app.browser_signin_requests;
 CREATE TRIGGER end_signin_request AFTER UPDATE OF status OR DELETE ON app.browser_signin_requests
  FOR EACH ROW EXECUTE FUNCTION app.end_signin_request();
 
--- ADR-0152: the open pages whose state the API keeps up to date (ids only, keyset-paged by page). It then exports and
--- seals each inside its owner's own withTenant() transaction.
-CREATE OR REPLACE FUNCTION app.browser_signed_in_pages(p_after uuid, p_limit integer)
-RETURNS TABLE (organization_id uuid, user_id uuid, context_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
- SELECT c.organization_id,s.user_id,c.id FROM app.browser_contexts c
- JOIN app.browser_sessions s ON s.organization_id=c.organization_id AND s.id=c.session_id
- WHERE c.closed_at IS NULL AND c.private_generation IS NULL AND NOT s.pending AND s.profile_id IS NULL
-   AND s.expires_at>clock_timestamp() AND (p_after IS NULL OR c.id>p_after)
- ORDER BY c.id LIMIT least(greatest(p_limit,1),500)
-$fn$;
-REVOKE ALL ON FUNCTION app.browser_signed_in_pages(uuid,integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
-
 -- Internal only. The preceding triggers retire the page and its lease before
 -- foreign keys can detach the session. No ordinary member sign-in is touched.
 CREATE OR REPLACE FUNCTION app.retire_stale_signins(org uuid,cutoff timestamptz,disable boolean)
@@ -13060,3 +13046,25 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
 END
 $lost_turns$;
+
+-- ADR-0152: the open pages whose state the API keeps up to date (ids only, keyset-paged by page). It then exports and
+-- seals each inside its owner's own withTenant() transaction. Last, and guarded: some upgrade tests install this file on
+-- an earlier schema without the column.
+DO $signed_in_pages$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.browser_sessions')
+                   AND attname='pending' AND NOT attisdropped) THEN RETURN; END IF;
+
+  CREATE OR REPLACE FUNCTION app.browser_signed_in_pages(p_after uuid, p_limit integer)
+  RETURNS TABLE (organization_id uuid, user_id uuid, context_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+   SELECT c.organization_id,s.user_id,c.id FROM app.browser_contexts c
+   JOIN app.browser_sessions s ON s.organization_id=c.organization_id AND s.id=c.session_id
+   WHERE c.closed_at IS NULL AND c.private_generation IS NULL AND NOT s.pending AND s.profile_id IS NULL
+     AND s.expires_at>clock_timestamp() AND (p_after IS NULL OR c.id>p_after)
+   ORDER BY c.id LIMIT least(greatest(p_limit,1),500)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.browser_signed_in_pages(uuid,integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.browser_signed_in_pages(uuid,integer) TO ocw_app;
+END
+$signed_in_pages$;
