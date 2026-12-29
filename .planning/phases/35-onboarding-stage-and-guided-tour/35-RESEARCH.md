@@ -349,10 +349,12 @@ Not a rename or migration phase; omitted. One additive column (§ 6), no data mi
 | A4 | Tour preference writes need no audit event | § 6 | Add one `account.tour_updated` audit line |
 | A5 | A finish in the chat shows a toast, not an auto-started tour | § 6 | If he wants the tour there too, the onboarding e2e specs need `markTour` |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Labels on the progress line.** We know option (a) is costly and can still mislead. What is unclear is whether an unlabeled line satisfies "follows the skill's flow". Recommendation: ship (b); revisit with server milestones only if asked.
+   RESOLVED: option (b) locked by the coordinator; shipped in 35-07.
 2. **Should a pre-07.26 agent's in-chat "Start" go to the stage?** D-05 names only the hero CTA. Recommendation: keep the offer in the chat; the strip's resume link then reaches the stage.
+   RESOLVED: the in-chat Start stays in the chat (35-06 truth); "Seguir donde lo dejé" reaches the stage (35-09).
 
 ## Sources
 
