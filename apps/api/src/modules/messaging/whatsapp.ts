@@ -11,7 +11,13 @@ import { invalidate } from "./invalidate";
 import { readKeys, writeKeys } from "./key-store";
 import { fence, type Lease, type Link, liveLease, lockLease, lockLink } from "./leases";
 import { requireRetention } from "./link-lifecycle";
-import { historyDone, ingestChats, ingestPersonal, loadPersonalScope } from "./personal-ingest";
+import {
+  historyDone,
+  ingestChats,
+  ingestPersonal,
+  loadPersonalScope,
+  personalNamesMissing,
+} from "./personal-ingest";
 import type { PersonalTransport } from "./personal-send";
 import { personalLinkAllowed } from "./personal-state";
 import { PersonalWindows, type WindowOptions } from "./personal-window";
@@ -258,6 +264,7 @@ export function createWhatsAppController(
             ...start,
             mode: "personal" as const,
             scope: await loadPersonalScope(core, l),
+            ...((await personalNamesMissing(core, l)) ? { names: true as const } : {}),
             ...(phone ? { phone } : {}),
           };
         }
@@ -356,6 +363,10 @@ export function createWhatsAppController(
         if (!s.verified || !s.personal) throw refused();
         // While the window fetches history on demand, it alone sets `history_state` (a chunk is not the end).
         if (!windows.fetching(lease.linkId)) await historyDone(core, lease, f);
+        break;
+      case "trace":
+        // Counts of fixed words for the window's audit (ADR-0180): nothing to store here.
+        if (!s.verified || !s.personal) throw refused();
         break;
       case "close":
         s.reason = f.reason;

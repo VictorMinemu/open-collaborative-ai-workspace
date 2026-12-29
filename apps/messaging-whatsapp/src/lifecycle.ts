@@ -7,10 +7,12 @@ import type {
   MessagingLease,
   MessagingPermit,
   PersonalScope,
+  PersonalTrace,
 } from "@ocw/contracts";
 import { messagingControl, PAIR_CODE_WINDOW_MS } from "@ocw/contracts";
 import { createAuthState, type StateRpc } from "./auth-state";
 import { fields, jid, observeIncoming } from "./incoming";
+import { readNames } from "./names";
 import { self, sendDirectText } from "./outgoing";
 import { trackDirect } from "./pending-direct";
 import {
@@ -39,15 +41,20 @@ interface SessionOptions {
    * Phase 34: a member's own number. The org inbox omits it. `phone` asks for a pairing code instead of a QR; the
    * session takes it out of these options at once and drops it right after the one request.
    */
-  personal?: { scope: PersonalScope; phone?: string };
+  personal?: { scope: PersonalScope; phone?: string; names?: true };
+  /** Tests only: how long a pairing waits for the phone's history before it asks for the names. */
+  namesAfterMs?: number;
 }
+/** WhatsApp sends the first history within seconds of a link, or not at all. */
+const NAMES_AFTER_MS = 45_000;
+const TRACE_EVERY_MS = 1_000;
 type Ticket = { outboxId: string; until: number };
 export type WorkerSession = Awaited<ReturnType<typeof startSession>>;
 export async function startSession(opts: SessionOptions) {
-  const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing);
+  const auth = await createAuthState(opts.provider, opts.store, opts.revision, opts.pairing, !!opts.personal);
   // Personal mode keeps the member's own messages and groups, filtered to the member's scope before any frame.
   const filter = opts.personal ? new PersonalFilter(opts.personal.scope) : undefined;
-  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter);
+  const peer = makePeer(opts.provider, auth.state, opts.network, !!filter, { trace, historyLost });
   const earlyPersonal: MessagingFrame[] = [];
   let phone = opts.pairing ? opts.personal?.phone : undefined;
   if (opts.personal) delete opts.personal.phone;
@@ -69,6 +76,11 @@ export async function startSession(opts: SessionOptions) {
     version = 0,
     pending = 0;
   let syncTimer: NodeJS.Timeout | undefined;
+  // ADR-0180: a pairing whose phone sent no history, or a link without any name, asks WhatsApp for the names once.
+  let names: "wanted" | "reading" | "done" = opts.pairing || opts.personal?.names ? "wanted" : "done";
+  let namesDue = false;
+  let namesTimer: NodeJS.Timeout | undefined, traceTimer: NodeJS.Timeout | undefined;
+  const traced = new Map<PersonalTrace, number>();
   let shutdown: Promise<boolean> | undefined;
   function revoke() {
     version++;
@@ -90,6 +102,8 @@ export async function startSession(opts: SessionOptions) {
     revoke();
     processing.close();
     clearTimeout(syncTimer);
+    clearTimeout(namesTimer);
+    clearTimeout(traceTimer);
     for (const [name, fn] of listeners) peer.ev.off(name, fn);
     listeners.clear();
     aliases.clear();
@@ -114,6 +128,53 @@ export async function startSession(opts: SessionOptions) {
       return revoked;
     })();
     return shutdown;
+  }
+  /** Counts of fixed words, sent together so that a busy phone does not become a stream of frames. */
+  function trace(event: PersonalTrace, n = 1) {
+    if (!filter || stopped || n < 1) return;
+    traced.set(event, Math.min(1_000_000, (traced.get(event) ?? 0) + n));
+    traceTimer ??= setTimeout(sendTrace, TRACE_EVERY_MS).unref();
+  }
+  function sendTrace() {
+    clearTimeout(traceTimer);
+    traceTimer = undefined;
+    if (!verified || !active() || !traced.size) return;
+    const counts = Object.fromEntries(traced);
+    traced.clear();
+    void opts.emit({ kind: "trace", counts }).catch(() => {});
+  }
+  /** A history with chats was refused, or could not be downloaded or read. WhatsApp does not send it again. */
+  function historyLost() {
+    if (!filter || stopped) return;
+    if (opts.pairing && names !== "done") return fillNames();
+    if (opts.pairing) return;
+    queue(() => emitPersonal([{ kind: "history_done", chats: 0, messages: 0, unavailable: true }]));
+  }
+  function fillNames() {
+    if (!filter || stopped || names !== "wanted") return;
+    if (!verified) {
+      namesDue = true;
+      return;
+    }
+    names = "reading";
+    clearTimeout(namesTimer);
+    // Never on the event queue: these questions wait for WhatsApp, and messages must not wait for them.
+    void readNames(peer, opts.provider.proto, opts.network, filter, self(peer), active)
+      .then((found) => {
+        // A history that arrived meanwhile already brought the chats, and it told the API so.
+        const told = names === "done";
+        names = "done";
+        trace("contacts", found.contacts);
+        trace("groups", found.groups);
+        if (found.groupsFailed) trace("groups_failed");
+        const frames: MessagingFrame[] = chatFrames(found.chats);
+        if (opts.pairing && !told)
+          frames.push({ kind: "history_done", chats: found.chats.length, messages: 0, unavailable: true });
+        if (frames.length) queue(() => emitPersonal(frames));
+      })
+      .catch(() => {
+        names = "done";
+      });
   }
   function boundedSync() {
     clearTimeout(syncTimer);
@@ -186,6 +247,12 @@ export async function startSession(opts: SessionOptions) {
         if (verified && barrier && active()) {
           drained = true;
           clearTimeout(syncTimer);
+          clearTimeout(namesTimer);
+          if (filter && names === "wanted")
+            namesTimer = setTimeout(
+              fillNames,
+              opts.pairing ? (opts.namesAfterMs ?? NAMES_AFTER_MS) : 0,
+            ).unref();
         }
         return;
       }
@@ -268,16 +335,18 @@ export async function startSession(opts: SessionOptions) {
     // Mappings first, so every item of this set already carries its sender's other id.
     const result = filter.history(data, aliases);
     if (!result) return;
+    trace("history_set");
+    if (result.chats.length) {
+      names = "done";
+      clearTimeout(namesTimer);
+    }
     const frames = historyFrames(result);
     queue(async () => {
       await emitPersonal(frames);
     });
   });
   // The release only logs a failed archive download, so without this the member waits for chats that never come.
-  opts.network.onArchiveFailure(() => {
-    if (!stopped)
-      queue(() => emitPersonal([{ kind: "history_done", chats: 0, messages: 0, unavailable: true }]));
-  });
+  opts.network.onArchiveFailure(historyLost);
   async function publish(items: DirectText[]) {
     // Negative controls take precedence across all fragments of the same provider event.
     const negative = (text: string) => {
@@ -302,6 +371,7 @@ export async function startSession(opts: SessionOptions) {
     const offline =
       (batch.type === "append" || batch.type === "notify") && processing.decoded(batch.messages);
     if (filter) {
+      trace("messages", batch.messages.length);
       const found = filter.observe(batch, drained && !offline, aliases);
       const frames = [...chatFrames(filter.takeFresh()), ...personalFrames(found)];
       if (!frames.length) return void checkDrain();
@@ -427,6 +497,8 @@ export async function startSession(opts: SessionOptions) {
         if (early.length) await publish(early.splice(0));
         for (const item of earlyMappings.splice(0)) await opts.emit(item);
         for (const frame of earlyPersonal.splice(0)) await opts.emit(frame);
+        sendTrace();
+        if (namesDue) fillNames();
       }
       if (event.receivedPendingNotifications === true) barrier = true;
       checkDrain();

@@ -131,6 +131,33 @@ export type MessagingPermit = z.infer<typeof MessagingPermit>;
 /** A personal send: the same permit, addressed to a personal chat (groups included). */
 export const PersonalPermit = MessagingPermit.extend({ peer: PersonalJid });
 export type PersonalPermit = z.infer<typeof PersonalPermit>;
+/**
+ * What a personal worker saw while it waited for the phone's history (ADR-0180): fixed words with a count, never a
+ * chat, a name, a number or a text. The release it runs logs nothing, so without them a missing history has no cause.
+ */
+export const PersonalTrace = z.enum([
+  "notice_bootstrap",
+  "notice_recent",
+  "notice_full",
+  "notice_on_demand",
+  "notice_other",
+  "refused_type",
+  "refused_size",
+  "refused_path",
+  "history_set",
+  "failed_http",
+  "failed_network",
+  "failed_refused",
+  "failed_content",
+  "no_notice",
+  "messages",
+  "undecrypted",
+  "contacts",
+  "groups",
+  "contacts_failed",
+  "groups_failed",
+]);
+export type PersonalTrace = z.infer<typeof PersonalTrace>;
 export const MessagingCloseReason = z.enum([
   "logout",
   "replaced",
@@ -153,12 +180,17 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
       // Phase 34: a member's own number. The org inbox omits all three.
       mode: z.literal("personal").optional(),
       scope: PersonalScope.optional(),
+      /** ADR-0180: this link knows no contact or group name yet, so the worker asks WhatsApp for them. */
+      names: z.literal(true).optional(),
       phone: z
         .string()
         .regex(/^\d{7,15}$/)
         .optional(),
     })
-    .refine((f) => (f.phone === undefined && f.scope === undefined) || f.mode === "personal"),
+    .refine(
+      (f) =>
+        (f.phone === undefined && f.scope === undefined && f.names === undefined) || f.mode === "personal",
+    ),
   z.strictObject({ kind: z.literal("scope"), scope: PersonalScope }),
   z.strictObject({
     kind: z.literal("fetch_history"),
@@ -191,6 +223,10 @@ export const MessagingFrameSchema = z.discriminatedUnion("kind", [
     chats: z.int().nonnegative().max(100000),
     messages: z.int().nonnegative().max(10000000),
     unavailable: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("trace"),
+    counts: z.partialRecord(PersonalTrace, z.int().positive().max(1000000)),
   }),
   z.strictObject({ kind: z.literal("code"), value: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{8}$/) }),
   z.strictObject({ kind: z.literal("personal_send"), ticket: Id, permit: PersonalPermit }),
