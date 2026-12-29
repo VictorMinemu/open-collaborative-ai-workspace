@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { OnboardingState } from "../../packages/contracts/src/onboarding";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import {
   type AgentRef,
@@ -57,16 +58,12 @@ import { ADMIN, API_URL } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
-/**
- * 07.26 (D-01, D-44): a new personal agent starts its onboarding interview by itself. This spec is not about the
- * interview, so the owner skips it right after creating each agent (`POST /agents/:id/onboarding { action: "skip" }`):
- * the start job then finds no running interview and posts nothing in the first chat.
+/*
+ * Phase 35 (D-16, the fixtures rule): the owner can no longer skip the interview. This spec is not about it, so every
+ * agent comes from the shared creation helpers (`freshNamedAgent`, `freshPersonalAgent`, `addAgent`), which end the
+ * interview right after the create (35-16's `endInterview`): the start job then finds no running interview and posts
+ * nothing in the first chat.
  */
-async function skipInterview(api: APIRequestContext, agentId: string): Promise<void> {
-  const res = await api.post(`/api/v1/agents/${agentId}/onboarding`, { data: { action: "skip" } });
-  expect(res.ok(), `skip the interview: ${res.status()}`).toBe(true);
-  expect(((await res.json()) as { status: string | null }).status).toBe("skipped");
-}
 
 const MORNING_TEXT =
   "Good morning. Three things need you today: the supplier contract, the Q1 plan and the invoices.";
@@ -102,9 +99,7 @@ async function seedHome(sam: APIRequestContext, samId: string): Promise<Home> {
   await clearAllAutomations();
   await removePersonalAgents(sam, samId);
   const nova = await freshNamedAgent(sam, samId, "Nova", "rose");
-  await skipInterview(sam, nova.id);
   const atlas = await addAgent(sam, "Atlas", "sky");
-  await skipInterview(sam, atlas.id);
   const cell = await startCell({ replyText: replyOf });
   let chats: Omit<Home, "nova" | "atlas" | "morning" | "heldEventId">;
   try {
@@ -166,9 +161,6 @@ test("tracer: Agent opens Today and the owner selects a chat, a message gets the
   const samId = await ensureMember(admin, SAM, "developer");
   await admin.dispose();
   const agent = await freshPersonalAgent(SAM, samId);
-  const samApiCtx = await apiAs(SAM);
-  await skipInterview(samApiCtx, agent.id);
-  await samApiCtx.dispose();
 
   const plugin = new FakeCellPlugin({
     apiUrl: API_URL,
@@ -365,7 +357,6 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const cell = await startCell();
   const sam = await openAs(browser, SAM, info.project.name);
   try {
@@ -542,13 +533,30 @@ test("no agent yet: the hero offers Set up my Alter, the typed path still asks f
     await expect(empty).toContainText("Shall I create it?");
     await page.getByTestId("composer").fill("Yes");
     await page.getByTestId("composer").press("Enter");
-    // Phase 35 (D-05): the typed yes opens the onboarding stage like the hero's tap, with no "is ready" toast; its Exit
-    // lands in the agent's first chat.
+    // Phase 35 (D-05): the typed yes opens the onboarding stage like the hero's tap, with no "is ready" toast. Its Exit
+    // lands in Team chat with the interview still running (D-17); the interview conversation, which the gate keeps
+    // open (35-19), is the agent's first chat.
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/welcome$/, { timeout: 15_000 });
+    const [, typedId = ""] = new URL(page.url()).pathname.match(/^\/agent\/([0-9a-f-]{36})\/welcome$/) ?? [];
     await expect(page.getByTestId("onboarding-stage")).toBeVisible();
     await expect(page.getByText(/ is ready\./)).toHaveCount(0);
     await page.getByTestId("stage-exit").click();
-    await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
+    await expect(page).toHaveURL(`${BASE_URL}/chat`, { timeout: 15_000 });
+    const readRow = async () => {
+      const res = await api.get(`/api/v1/agents/${typedId}/onboarding`);
+      expect(res.ok(), `the owner's onboarding read: ${res.status()}`).toBe(true);
+      return OnboardingState.parse(await res.json());
+    };
+    await expect
+      .poll(async () => (await readRow()).status, {
+        timeout: 20_000,
+        message: "Exit leaves the interview running",
+      })
+      .toBe("running");
+    const row = await readRow();
+    expect(row.conversationId, "the interview's conversation").toMatch(/^[0-9a-f-]{36}$/);
+    await page.goto(`${BASE_URL}/agent/${typedId}/c/${row.conversationId}`);
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${typedId}/c/${row.conversationId}`, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
 
     // ---- At the cap: the create answer is routed to `personal_bot_limit` for this state screen only (no member is
@@ -602,7 +610,6 @@ test("the Chat sidebar keeps a team bot's DM and no longer lists the personal ag
   const admin = await apiAs(ADMIN);
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const helpdesk = await freshTeamBot(admin, "Helpdesk");
   const opened = await api.post(`/api/v1/agents/${helpdesk}/dm`);
   expect(opened.ok(), `open the Helpdesk DM: ${opened.status()}`).toBe(true);
@@ -642,7 +649,6 @@ test("search finds titles and messages (archived on request), an empty search sa
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const cell = await startCell();
   let plan: string;
   let supplier: string;
@@ -733,7 +739,6 @@ test("the agent opens a chat: a new row at the top of Today, the notice, and the
   const mobile = info.project.name === "mobile";
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   // The chat Sam asks in is pinned, so the chat the agent opens is the newest row of Today (the answer in the asking chat
   // lands after the open).
   await updateChat(api, nova.dmId, { pinned: true });
@@ -815,7 +820,6 @@ test("a scheduled task: A new chat each run by default, two runs open two chats 
   const { sam: api, samId } = await samApi();
   await clearAllAutomations();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   // Nova's runs are answered by hand once their chat is open (no automatic reply: `holdAgents` holds mention turns only),
   // so each answer arrives on the websocket of the open chat.
   const cell = await startCell({ autoReply: false });
@@ -952,7 +956,6 @@ test("Stop: Working… · Stop, then Stopped; the turn's late tool call and post
   test.skip(!cellToken(), "OCW_CELL_TOKEN is not configured");
   const { sam: api, samId } = await samApi();
   const nova = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, nova.id);
   const LATE = "A late line the stopped turn must never post.";
   const cell = await startCell({ holdAgents: new Set([nova.id]), afterStop: { text: LATE } });
   const sam = await openAs(browser, SAM, info.project.name);
@@ -1021,7 +1024,6 @@ test("the first page opens private work, negotiates a deadline and returns the r
   const { sam: api, samId } = await samApi();
   const admin = await apiAs(ADMIN);
   const agent = await freshNamedAgent(api, samId, "Nova", "rose");
-  await skipInterview(api, agent.id);
   const sam = await openAs(browser, SAM, info.project.name);
   const { page } = sam;
   const route = "/api/v1/coordination";
