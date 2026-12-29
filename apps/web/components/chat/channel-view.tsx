@@ -96,6 +96,7 @@ import { useOfferContext } from "@/lib/use-open-context";
 import { formatDate } from "@/lib/utils";
 import { AskMyAgentItem } from "./ask-my-agent";
 import { DropZone } from "./attachments/drop-zone";
+import { attachRefusal } from "./attachments/files";
 import { BoardConnectionBanner } from "./board/board-connection-banner";
 import { BoardView } from "./board/board-view";
 import { CardEditDialog } from "./board/card-edit-dialog";
@@ -993,6 +994,7 @@ export function ChannelView({ channelId }: { channelId: string }) {
               conversationLabel={`#${channel.name}`}
               enabled={canDrop}
               hint={attachmentLimitsHint(filesConfig.data)}
+              refusal={canPost ? attachRefusal(filesConfig.data) : null}
               onFiles={(files) => composerApi.current?.addFiles(files)}
             >
               <div className="relative flex min-h-0 flex-1 flex-col">

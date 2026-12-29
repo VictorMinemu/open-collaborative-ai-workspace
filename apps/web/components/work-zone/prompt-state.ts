@@ -12,12 +12,12 @@ export const isSteering = (p: Pick<WorkPrompt, "status" | "steeredInto">): boole
 /** Exactly the server's waiting subset and priority bands. Replay and older snapshots
  * may still need the position, creation time and ID tie-breakers. */
 export function queueBand(p: WorkPrompt) {
-  return p.runNext ? 0 : p.priority === "high" ? 1 : p.priority === "low" ? 3 : 2;
+  return p.runNext ? 0 : p.continues ? 1 : p.priority === "high" ? 2 : p.priority === "low" ? 4 : 3;
 }
 
 /** The server appends a Normal prompt after pins, High and Normal rows. */
 export function normalQueuePosition(waiting: readonly WorkPrompt[], confirmed: boolean) {
-  return confirmed ? 1 + waiting.filter((row) => queueBand(row) <= 2).length : undefined;
+  return confirmed ? 1 + waiting.filter((row) => queueBand(row) <= 3).length : undefined;
 }
 
 export function queuedPrompts(prompts: readonly WorkPrompt[]): WorkPrompt[] {

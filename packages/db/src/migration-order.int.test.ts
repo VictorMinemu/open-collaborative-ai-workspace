@@ -20,7 +20,7 @@ import { type EmptyTestDatabase, startEmptyTestDatabase } from "./testing";
  * upgrade (a narrower ADD CONSTRAINT would reject rows the integration already wrote).
  */
 
-/** The folders of phases 34/35 that an integration-head database has never applied. */
+/** The folders of phases 34/35, and the later ones, that an integration-head database has never applied. */
 const OURS = [
   "20270102090000_personal_whatsapp",
   "20270102091000_personal_whatsapp_bots_off_backfill",
@@ -31,6 +31,8 @@ const OURS = [
   "20270122090000_personal_whatsapp_name_source",
   "20270122091000_personal_whatsapp_previous_name",
   "20270123090000_shared_host_grants",
+  "20270125090000_sidebar_orders",
+  "20270127090000_work_zone_continue",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

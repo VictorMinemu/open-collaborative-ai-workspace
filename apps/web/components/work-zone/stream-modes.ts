@@ -1,6 +1,6 @@
 import type { WorkPrompt, WorkSessionEventRecord } from "@ocw/contracts";
 import type { Item } from "./event-stream";
-import type { Segment, TurnView } from "./timeline-model";
+import { foldEarlier, type Segment, type SegmentEntry, stepEntries, type TurnView } from "./timeline-model";
 
 /** Presentation preferences do not change the underlying stream. */
 export const streamModes = ["normal", "verbose", "summary"] as const;
@@ -86,7 +86,8 @@ function keepInSummary(item: Item) {
     case "assistant":
       return !!item.interrupted || !!item.streaming;
     case "thinking":
-      return false;
+      // One without text is no step, so it is nothing to reveal either.
+      return !item.text.trim();
     default:
       return true;
   }
@@ -100,15 +101,25 @@ export interface DisplaySegment extends Segment {
   fold: boolean;
 }
 
-/** Normal keeps the existing folds. Verbose merges pinned notes and group members
- * in the order in which they arrived, without changing the memoized source. */
+const itemsOf = (entry: SegmentEntry): readonly Item[] =>
+  entry.kind === "item"
+    ? [entry.item]
+    : entry.kind === "earlier"
+      ? entry.entries.flatMap(itemsOf)
+      : entry.members;
+
+/** Normal keeps the existing folds, and folds the first part of a long run. Verbose merges pinned notes, thoughts and
+ * group members in the order in which they arrived, without changing the memoized source. */
 export function projectTurn(view: TurnView, mode: StreamMode, expanded = false): DisplaySegment[] {
-  if (mode === "normal") return view.segments.map((segment) => ({ ...segment, fold: segment.done }));
+  if (mode === "normal")
+    return view.segments.map((segment) => ({
+      ...segment,
+      entries: foldEarlier(segment.entries),
+      fold: segment.done,
+    }));
   const rank = new Map(view.turn.items.map((item, index) => [item.key, index]));
   return view.segments.map((segment) => {
-    const steps: Item[] = segment.entries.flatMap((entry) =>
-      entry.kind === "group" ? entry.members : [entry.item],
-    );
+    const steps = segment.entries.flatMap(itemsOf);
     steps.push(...segment.pinned);
     steps.sort((a, b) => rank.get(a.key)! - rank.get(b.key)!);
     const shown = mode === "summary" && !expanded ? steps.filter(keepInSummary) : steps;
@@ -116,7 +127,7 @@ export function projectTurn(view: TurnView, mode: StreamMode, expanded = false):
       ...segment,
       fold: false,
       pinned: [],
-      entries: shown.map((item) => ({ kind: "item" as const, key: item.key, item })),
+      entries: stepEntries(shown),
     };
   });
 }

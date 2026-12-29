@@ -416,13 +416,28 @@ describe("a session moves before its turn when its account can no longer serve (
     await disable(b);
     await disable(a);
     await setPolicy({ fallbackToDeviceLogin: false });
-    const p = await prompt(id);
-    await eventually(async () => (await promptStatus(p)) === "failed");
-    expect((await sessionOf(id)).lastError).toBe(
-      "No account in the pool is ready. Add one in Settings › Account pool.",
+    // ADR-0178: it would wait for an account, but here Sam may not leave a prompt in the queue: refused, nothing kept.
+    const { rows } = await su.query("select created_by from app.work_sessions where id = $1", [id]);
+    const deny = await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: rows[0].created_by,
+        permission: "work_session.queue",
+        effect: "deny",
+      }),
     );
-    const [refused] = await auditOf("work_prompt.refused", id);
-    expect(refused!.metadata.reason).toBe("no_account");
+    let refused: Awaited<ReturnType<typeof sam.request>>;
+    try {
+      refused = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Fix it" });
+    } finally {
+      await victor.request("DELETE", `/api/v1/permission-rules/${deny.id}`);
+    }
+    expect(refused.status).toBe(409);
+    expect(refused.body!.error).toEqual({
+      code: "no_account",
+      message: "No account in the pool is ready. Add one in Settings › Account pool.",
+    });
+    expect((await sessionOf(id)).lastError).toBeNull();
     expect(pool.device.pending("prompt").filter((f) => f.sessionId === id)).toHaveLength(0);
   });
 

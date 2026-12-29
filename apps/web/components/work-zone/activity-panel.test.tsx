@@ -78,7 +78,7 @@ describe("Activity", () => {
       },
     ]);
     for (const source of [ended, { ...ended, events: [...ended.events].reverse().concat(ended.events) }]) {
-      expect(activityRows(source).find((row) => row.action === "Read")?.status).toBe(
+      expect(activityRows(source).find((row) => row.action === "File read")?.status).toBe(
         interrupted ? "Interrupted" : "Outcome unknown",
       );
       expect(panel(source)).not.toContain("Working");
@@ -98,8 +98,8 @@ describe("Activity", () => {
     expect(rows.map((row) => row.key)).toEqual(["e1", "e3", "e6", "e8", "e9", "e10"]);
     expect(rows.every((row) => row.target === "e1")).toBe(true);
     expect(rows[0]).toMatchObject({ author: "Writer", action: "Prompt", status: "Failed", at });
-    expect(rows[1]).toMatchObject({ action: "Read", status: "Completed" });
-    expect(rows[2]).toMatchObject({ action: "Tool", status: "Failed" });
+    expect(rows[1]).toMatchObject({ action: "File read", status: "Completed" });
+    expect(rows[2]).toMatchObject({ action: "Tool call", status: "Failed" });
     expect(rows.at(-1)).toMatchObject({ action: "Turn", status: "Failed" });
     expect(activityRows({ ...state, events: [...state.events].reverse().concat(state.events) })).toEqual(
       rows,
@@ -118,7 +118,7 @@ describe("Activity", () => {
     expect(panel(first)).toContain("Writer");
     expect(panel(other)).not.toContain("Writer");
     expect(panel(other)).not.toContain("private-");
-    expect(activityRows(other).at(-1)).toMatchObject({ action: "Read", status: "Working" });
+    expect(activityRows(other).at(-1)).toMatchObject({ action: "File read", status: "Working" });
     expect(panel(first, false)).toBe("");
     expect(panel(first, true, "other")).toBe("");
     expect(panel({ ...first, rightsPending: true })).not.toContain("Writer");
@@ -137,6 +137,17 @@ describe("Activity", () => {
     expect(offline).toContain("Host offline");
     expect(offline).toContain("Failed");
   });
+});
+
+it("a command is a step that says its exit code, never what it ran", () => {
+  const command = { commandId: "c0000000-0000-4000-8000-000000000001", origin: "codex" as const };
+  const state = session([
+    { type: "prompt.started", promptId: "prompt" },
+    { type: "command.started", ...command, summary: "private-command" },
+    { type: "command.completed", ...command, exitCode: 127, ok: false },
+  ]);
+  expect(activityRows(state).at(-1)).toMatchObject({ action: "Command", status: "Failed · exit code 127" });
+  expect(panel(state)).not.toContain("private-");
 });
 
 it("a connector call and a connect card are steps with a state, never a name or a second row (07.42-17)", () => {

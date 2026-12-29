@@ -63,7 +63,8 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
       /** A generation route: its usage is recorded (D-10). */
       generation = false,
     ) => {
-      const caller = await authenticateProxyRequest(deps, req, "anthropic", uses);
+      const authenticate = () => authenticateProxyRequest(deps, req, "anthropic", uses, generation);
+      const caller = await authenticate();
       if (caller instanceof ProxyRefusal) return sendRefusal(reply, caller);
       const body = method === "POST" ? req.body : undefined;
       if (method === "POST" && !Buffer.isBuffer(body)) {
@@ -83,10 +84,11 @@ export function registerAnthropicProxyRoutes(app: App, core: Core, deps: ProxyAu
         ...(Buffer.isBuffer(body) ? { body } : {}),
         req,
         reply,
-        ...(usage ? { usage } : {}),
+        ...(usage ? { usage, current: authenticate } : {}),
         // D-09 (plan 16): a plan limit or a dead credential before the first byte moves to the session's next account.
         failover: {
-          next: (from, verdict, move) => failOverProxyCaller(deps, req, "anthropic", from, verdict, move),
+          next: (from, verdict, move, cut) =>
+            failOverProxyCaller(deps, req, "anthropic", from, verdict, move, cut),
         },
         // Review WR-05: a 401 retires the account only when this server-built request is refused too.
         probe: { url: `${base}/v1/models?limit=1`, headers: anthropicProbeHeaders },
