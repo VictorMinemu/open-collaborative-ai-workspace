@@ -23,11 +23,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   AttachmentTray,
   type QueueItem,
   useAttachmentQueue,
 } from "@/components/chat/attachments/attachment-tray";
+import { attachRefusal } from "@/components/chat/attachments/files";
 import { ChatSecretWarning } from "@/components/chat/chat-secret-warning";
 import {
   type MentionCandidate,
@@ -401,9 +403,13 @@ export function AiComposer({
 
   /** Pasted files (a screenshot) join the tray; the text of the paste still goes into the message. */
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    if (!canAttach) return;
     const files = Array.from(e.clipboardData?.files ?? []);
     if (files.length === 0) return;
+    if (!canAttach) {
+      const refusal = uploadTarget !== null && !noModel ? attachRefusal(filesConfig.data) : null;
+      if (refusal) toast.error(refusal);
+      return;
+    }
     const pasted = e.clipboardData.getData("text/plain").trim();
     if (!checkChatIntent(pasted)) {
       setWarned(true);

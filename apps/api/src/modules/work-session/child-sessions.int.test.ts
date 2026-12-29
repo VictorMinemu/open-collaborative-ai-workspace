@@ -12,7 +12,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestStack, type TestClient, type TestStack } from "../../testing";
 import { eventually, FakeDevice } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
-import { grantSessionActions } from "../../testing-work-session-core";
 import { connectWithProject, invite, pairDevice, startSession } from "../../testing-workzone";
 import { childResultOperation } from "./child-sessions";
 
@@ -50,7 +49,6 @@ let su: pg.Client;
 let admin: TestClient;
 let owner: TestClient;
 let ownerId: string;
-let queueRule: string;
 let device: FakeDevice;
 let projectId: string;
 
@@ -66,7 +64,6 @@ beforeAll(async () => {
     "Owner",
     "developer",
   ));
-  queueRule = (await grantSessionActions(admin, ownerId, [G.QUEUE])).get(G.QUEUE)!;
   const { token, deviceId } = await pairDevice(stack, owner, "Laptop");
   ({ device, projectId } = await connectWithProject(
     stack,
@@ -372,7 +369,13 @@ describe("child sessions (ADR-0158)", () => {
     const child = one(await start(parent, { title: "Patient" }));
     const t = await run(child.id);
     await finish(child.id, t.promptId, "Ready.");
-    expect((await admin.request("DELETE", `/api/v1/permission-rules/${queueRule}`)).status).toBeLessThan(300);
+    const denied = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: ownerId,
+      permission: G.QUEUE,
+      effect: "deny",
+    });
+    expect(denied.status).toBe(200);
     try {
       await drain();
       const answers = async () => (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
@@ -385,7 +388,9 @@ describe("child sessions (ADR-0158)", () => {
       await drain();
       expect(await answers()).toHaveLength(1);
     } finally {
-      queueRule = (await grantSessionActions(admin, ownerId, [G.QUEUE])).get(G.QUEUE)!;
+      expect(
+        (await admin.request("DELETE", `/api/v1/permission-rules/${denied.body!.id}`)).status,
+      ).toBeLessThan(300);
     }
   });
 

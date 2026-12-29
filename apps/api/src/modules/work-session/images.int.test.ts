@@ -431,7 +431,7 @@ describe("per-viewer file detail", () => {
       admin.request("POST", "/api/v1/permission-rules", {
         subjectKind: "user",
         subjectId: adminId,
-        permission: G.FILES_SHARE,
+        permission: "attachment.upload",
         effect: "deny",
       }),
     );

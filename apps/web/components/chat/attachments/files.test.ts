@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { ApiRequestError } from "@/lib/api";
 import {
+  ATTACH_READ_ONLY,
+  attachRefusal,
   contentTypeOf,
   fileKind,
   formatBytes,
   imageBox,
   middleEllipsis,
   screenFiles,
+  UPLOAD_NOT_ALLOWED,
   uploadErrorText,
 } from "./files";
 
@@ -87,6 +90,27 @@ describe("uploadErrorText", () => {
     expect(uploadErrorText(new ApiRequestError(401, "unauthorized", "Sign in required"))).toBe(
       "Your session has ended. Sign in again to upload this file.",
     );
+  });
+  it("a refusal names the right that is missing and never repeats the API's generic sentence (ADR-0170)", () => {
+    const denied = (permission?: string) =>
+      uploadErrorText(
+        new ApiRequestError(
+          403,
+          "forbidden",
+          "You do not have permission to do this",
+          permission && { permission },
+        ),
+      );
+    expect(denied()).toBe(UPLOAD_NOT_ALLOWED);
+    expect(denied("attachment.upload")).toBe(UPLOAD_NOT_ALLOWED);
+    expect(denied("work_session.prompt")).toBe(ATTACH_READ_ONLY);
+  });
+  it("says why nobody can attach, and nothing while it is unknown or allowed", () => {
+    expect(attachRefusal(undefined)).toBeNull();
+    expect(attachRefusal({ enabled: true, reason: null })).toBeNull();
+    expect(attachRefusal({ enabled: false, reason: null })).toBe(UPLOAD_NOT_ALLOWED);
+    expect(attachRefusal({ enabled: false, reason: "not_configured" })).toMatch(/turned off/);
+    expect(attachRefusal({ enabled: false, reason: "unavailable" })).toMatch(/unreachable/);
   });
   it("falls back to the error message", () => {
     expect(uploadErrorText(new ApiRequestError(400, "something_new", "Nope"))).toBe("Nope");

@@ -18,6 +18,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { canStopTurn } from "@/components/agent/model";
 import { DropZone } from "@/components/chat/attachments/drop-zone";
+import { attachRefusal } from "@/components/chat/attachments/files";
 import { attachmentLimitsHint, type MentionCandidate } from "@/components/chat/composer";
 import { ExportDialog } from "@/components/chat/export-dialog";
 import { type Typer, TypingIndicator } from "@/components/chat/typing";
@@ -96,6 +97,7 @@ function ChatDropZone({
       conversationLabel="this chat"
       enabled={enabled && config.data?.enabled === true}
       hint={attachmentLimitsHint(config.data)}
+      refusal={enabled ? attachRefusal(config.data) : null}
       onFiles={(files) => composer.current?.addFiles(files)}
     >
       {children}

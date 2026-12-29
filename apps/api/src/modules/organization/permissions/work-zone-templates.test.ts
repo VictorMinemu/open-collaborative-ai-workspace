@@ -251,6 +251,7 @@ describe("session-specific grants and dependencies", () => {
       expect(decide(member, resource, [...parents, { ...exact, tool: "Edit" }], action).allowed, action).toBe(
         true,
       );
+      // Writing brings queue and steer whatever the rule says (ADR-0170); no broad rule adds anything else.
       for (const patch of [
         { permission: "work_session.*" },
         { subjectKind: "role", subjectId: "standard" },
@@ -259,23 +260,65 @@ describe("session-specific grants and dependencies", () => {
         { tool: "Bash" },
       ] as const)
         expect(decide(member, resource, [...parents, { ...exact, ...patch }], action).allowed, action).toBe(
-          false,
+          action === G.QUEUE || action === G.STEER,
         );
       expect(decide(member, orgResource(), [...parents, exact], action).allowed, action).toBe(false);
     }
     expect(() => session(alex, "invalid" as never)).toThrow();
   });
 
-  it("a ceiling alone grants no new action or device bypass", () => {
+  it("a ceiling alone grants no new action beyond writing, nor a device bypass", () => {
     const resource = withFile(alex, "owner");
     const held = resolveEffectivePermissions(alex, resource, []).permissions;
     for (const action of Object.values(G)) {
-      expect(held.has(action), action).toBe(action === G.VIEW || action === G.PROMPT);
+      expect(held.has(action), action).toBe(
+        action === G.VIEW || action === G.PROMPT || action === G.QUEUE || action === G.STEER,
+      );
     }
     const rules = [grant(alex, G.FULL_CONTROL), rule("device.*", { subjectId: alex.id })];
     expect(decide(alex, resource, rules, G.FULL_CONTROL).allowed).toBe(true);
-    for (const permission of [G.APPROVE, G.FILES_DOWNLOAD, G.QUEUE, "device.full_access"] as const)
+    for (const permission of [G.APPROVE, G.FILES_DOWNLOAD, G.CANCEL, "device.full_access"] as const)
       expect(decide(alex, resource, rules, permission).allowed, permission).toBe(false);
+  });
+
+  it("one's own queued message follows queue, someone else's only the rules that name the person", () => {
+    const about = (template: WorkSessionTemplate | undefined, queuedPrompt: "own" | "other") =>
+      session(alex, template, { queuedPrompt });
+    const queue = [G.QUEUE, G.STEER, G.CANCEL, G.REORDER_QUEUE];
+    for (const template of [undefined, "owner", "collaborator", "reviewer", "viewer"] as const) {
+      const writes = template !== "reviewer" && template !== "viewer";
+      for (const action of queue) {
+        expect(decide(alex, about(template, "own"), [], action).allowed, `${template} ${action}`).toBe(
+          writes,
+        );
+        expect(decide(alex, about(template, "other"), [], action).allowed, `${template} ${action}`).toBe(
+          false,
+        );
+      }
+    }
+    // A named rule on someone else's message keeps its own ceiling and prerequisites.
+    const named = [grant(alex, G.CANCEL), grant(alex, G.QUEUE)];
+    expect(decide(alex, about("owner", "other"), named, G.CANCEL).allowed).toBe(true);
+    expect(decide(alex, about("owner", "other"), named.slice(0, 1), G.CANCEL).allowed).toBe(false);
+    expect(decide(alex, about("collaborator", "other"), named, G.CANCEL).allowed).toBe(false);
+    // A deny still wins, and one on queue takes what follows from it.
+    for (const action of queue)
+      expect(
+        decide(alex, about(undefined, "own"), [deny(action, { subjectId: alex.id })], action).allowed,
+      ).toBe(false);
+    const noQueue = [deny(G.QUEUE, { subjectId: alex.id })];
+    expect(decide(alex, about(undefined, "own"), noQueue, G.CANCEL).denial?.reason).toBe("cannot_queue");
+    expect(decide(alex, about(undefined, "own"), noQueue, G.STEER).allowed).toBe(true);
+    // A reviewed launch keeps its frozen ceiling: without QUEUE in it, nothing of the queue.
+    const launch = (rights: string[]) =>
+      session(alex, "collaborator", { queuedPrompt: "own", access: ["viewer", "launch_bound", ...rights] });
+    expect(decide(alex, launch([G.VIEW, G.PROMPT]), [], G.CANCEL).allowed).toBe(false);
+    expect(decide(alex, launch([G.VIEW, G.PROMPT, G.QUEUE]), [], G.CANCEL).allowed).toBe(true);
+    // An agent that may prompt gets none of it by itself.
+    const bot: PrincipalFacts = { ...alex, kind: "agent", id: "bot", orgRole: null };
+    const own = { ...about(undefined, "own"), relations: new Set(["viewer" as const]) };
+    const mandate = [rule(G.PROMPT, { subjectKind: "agent", subjectId: "bot" })];
+    for (const action of queue) expect(decide(bot, own, mandate, action).allowed, action).toBe(false);
   });
 
   it("closes read, prompt, queue and file prerequisites after denies, regardless of grant order", () => {

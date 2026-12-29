@@ -210,7 +210,7 @@ import {
   transitionIdentity,
 } from "./prompt-identity";
 import type { ProposalStarts } from "./proposal-starts";
-import { publishQueue, queueOrder, waitingFor } from "./queue-order";
+import { type PromptAuthor, publishQueue, queuedPromptOf, queueOrder, waitingFor } from "./queue-order";
 import { canDeliverResults, enqueueResults } from "./results";
 import { applySwitch } from "./runtime-switch";
 import { resumeScratchDeletes, scratchRecap } from "./scratch";
@@ -2674,12 +2674,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "work_session.queue"
       | "work_session.reorder_queue"
       | "work_session.archive",
+    /** ADR-0170: whose queued message the decision is about, when it is about one. */
+    queuedPrompt?: "own" | "other",
   ) {
-    const human = await sessionFacts(tx, userId, s);
+    const human = await sessionFacts(tx, userId, s, undefined, { queuedPrompt });
     const principal = agentId
       ? { kind: "agent" as const, agentId, onBehalfOfUserId: userId }
       : { kind: "user" as const, userId };
-    const target = agentId ? await sessionFacts(tx, userId, s, undefined, { agentId }) : human;
+    const target = agentId ? await sessionFacts(tx, userId, s, undefined, { agentId, queuedPrompt }) : human;
     // VIEW is independent of the original PROMPT grant.
     const view = await this.deps.perms.decide(tx, principal, "work_session.read", target, human);
     if (!view.allowed) return view;
@@ -2698,12 +2700,14 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "work_session.reorder_queue"
       | "work_session.interrupt",
     mode: PermissionMode,
+    /** The queued message it is done to (ADR-0170); absent = a message of their own that is only now arriving. */
+    prompt?: PromptAuthor,
   ) {
     if (
       (s.folderPreparationId && userId !== s.createdBy) ||
       (s.mcpBound && !(await retainedTurnAllowed(tx, this.deps.perms, s, userId))) ||
       (await sessionAdmission(tx, this.deps.perms, s, userId)) !== "allowed" ||
-      !(await this.allowedOnSession(tx, s, userId, action))
+      !(await this.allowedOnSession(tx, s, userId, action, prompt && queuedPromptOf(prompt, userId)))
     )
       return false;
     const live = await loadControlsContext(tx, this.deps.perms, {
@@ -2728,7 +2732,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     for (const change of changes.rows) {
       const grain =
         change.action === "work_prompt.edited" ? "work_session.queue" : "work_session.reorder_queue";
-      if (!change.user_id || !(await this.controllerAllowed(tx, s, change.user_id, grain, mode)))
+      if (!change.user_id || !(await this.controllerAllowed(tx, s, change.user_id, grain, mode, p)))
         return false;
     }
     return true;
@@ -2797,8 +2801,9 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "work_session.interrupt"
       | "work_session.queue"
       | "work_session.reorder_queue",
+    queuedPrompt?: "own" | "other",
   ) {
-    const facts = await sessionFacts(tx, userId, s);
+    const facts = await sessionFacts(tx, userId, s, undefined, { queuedPrompt });
     const live = await this.deps.perms.usersDecider(tx, [userId]);
     return (["work_session.read", action] as const).every(
       (permission) => live.allowed([userId], permission, () => facts).length === 1,
@@ -3038,7 +3043,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       const filesForPrompt = await attachmentRowsForWorkPrompt(tx, next.id);
       if (
         filesForPrompt.length &&
-        !(await stillShareable(
+        !(await stillAttachable(
           tx,
           next,
           filesForPrompt.map((file) => file.id),
@@ -5090,7 +5095,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           into = target.permissionMode;
           if (
             !proof.controller ||
-            !(await this.controllerAllowed(tx, s, proof.controller, "work_session.steer", into)) ||
+            !(await this.controllerAllowed(tx, s, proof.controller, "work_session.steer", into, prompt)) ||
             !(await this.authorTurn(tx, s, target, into)).ok
           )
             throw new CommandUndeliverableError("access_revoked");
@@ -5118,7 +5123,7 @@ export class WorkSessionService implements DeviceSessionHandler {
             !count ||
             files.length !== count ||
             images.some((id) => !files.some((file) => file.id === id)) ||
-            !(await stillShareable(
+            !(await stillAttachable(
               tx,
               prompt,
               files.map((file) => file.id),
@@ -7266,11 +7271,11 @@ export function sharedPrompt(payload: unknown) {
   return parsed.success ? { ...parsed.data, originDeviceId: null } : {};
 }
 
-async function stillShareable(tx: Tx, prompt: PromptRow, fileIds: string[]) {
+async function stillAttachable(tx: Tx, prompt: PromptRow, fileIds: string[]) {
   const allowed = await allowedPromptFiles(
     tx,
     { kind: "user", userId: prompt.authorUserId },
-    WORK_SESSION_GRAINS.FILES_SHARE,
+    "attach",
     prompt.workSessionId,
     fileIds,
   );

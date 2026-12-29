@@ -2,11 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { apiAs, openAs } from "../support/actors";
 import { captureReview, expectNoSidewaysScroll, expectTouchTargets } from "../support/layout";
-import { grantPromptAction } from "../support/work-zone-actions";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN } from "./env";
 
@@ -22,12 +20,7 @@ test("on a phone the conversation owns the screen, working and idle", async ({ b
   const release = join(dir, "release");
   let device: FakeDeviceHandle | undefined;
   let sessionId: string | undefined;
-  // A role alone cannot queue behind a running turn, nor steer it. Steer has a row of its own only over a written text.
-  const me = (await (await owner.get("/api/v1/me")).json()) as { user: { id: string } };
-  const rules = [
-    await grantPromptAction(owner, me.user.id, G.QUEUE),
-    await grantPromptAction(owner, me.user.id, G.STEER),
-  ];
+  // No rule is created: its creator may queue and steer (ADR-0170). Steer has a row of its own only over a written text.
   const { page, context } = await openAs(browser, ADMIN, info.project.name);
   await page.setViewportSize({ width: 380, height: 532 });
   try {
@@ -121,7 +114,6 @@ test("on a phone the conversation owns the screen, working and idle", async ({ b
     await context.close();
     if (sessionId)
       await owner.post(`/api/v1/work-sessions/${sessionId}/archive`, { data: {} }).catch(() => {});
-    for (const rule of rules) await owner.delete(`/api/v1/permission-rules/${rule}`).catch(() => {});
     await device?.stop();
     rmSync(dir, { recursive: true, force: true });
     await owner.dispose();

@@ -144,7 +144,7 @@ import {
 } from "./policy";
 import { createWorkProject, creationError } from "./projects-create";
 import { lockPromptOperation } from "./prompt-identity";
-import { changePrompt, promptChoices, refreshRequired } from "./queue-order";
+import { changePrompt, promptChoices, queueDenied, queuedPromptById, refreshRequired } from "./queue-order";
 import { registerRenameRoutes } from "./rename";
 import { cancelSwitch, requestSwitch, switchChoices } from "./runtime-switch";
 import { assertConvertible } from "./scratch";
@@ -215,6 +215,8 @@ const SESSION_VIEWER_CAN = [
   "work_session.files_view",
   "work_session.files_request",
   "work_session.files_share",
+  // ADR-0170: may attach files to their own prompts; reported only together with `work_session.prompt`.
+  "attachment.upload",
   "work_session.terminal_view",
   "work_session.configure",
   "work_session.interrupt",
@@ -222,6 +224,14 @@ const SESSION_VIEWER_CAN = [
   "work_session.archive",
   // Phase 07.9 (R2): may change who can see the session (the creator, a project lead, an admin).
   "work_session.visibility",
+] as const;
+
+/** Decided again per queued message (`WorkSessionDetail.promptActions`). */
+const QUEUED_PROMPT_CAN = [
+  "work_session.queue",
+  "work_session.reorder_queue",
+  "work_session.cancel",
+  "work_session.steer",
 ] as const;
 
 export function registerWorkSessionRoutes(
@@ -389,13 +399,22 @@ export function registerWorkSessionRoutes(
     tx: Tx,
     id: string,
     permission: (typeof SESSION_VIEWER_CAN)[number] | readonly (typeof SESSION_VIEWER_CAN)[number][],
+    /** The queued message the controls are for: one's own needs no rule of its own (ADR-0170). */
+    promptId?: string,
   ): Promise<SessionRow> {
     const { s, facts } = await visible(req, tx, id);
     const [primary, ...controls] = typeof permission === "string" ? [permission] : permission;
     if (!primary) throw new Error("Missing session permission");
-    await perms.assertCan(req, tx, primary, facts);
-    await svc.folderGeneration(tx, s, authOf(req).userId);
-    for (const action of controls) await perms.assertCan(req, tx, action, facts);
+    const named = (err: unknown) => {
+      throw err instanceof AuthzDeniedError && !err.hidden ? queueDenied(err.denial) : err;
+    };
+    await perms.assertCan(req, tx, primary, facts).catch(named);
+    const { userId } = authOf(req);
+    await svc.folderGeneration(tx, s, userId);
+    const about = promptId
+      ? { ...facts, queuedPrompt: await queuedPromptById(tx, s.id, promptId, userId) }
+      : facts;
+    for (const action of controls) await perms.assertCan(req, tx, action, about).catch(named);
     return s;
   }
 
@@ -931,7 +950,10 @@ export function registerWorkSessionRoutes(
         const found = source.dto;
         const facts = await sessionFacts(tx, actor, found);
         await assertReadable(req, tx, facts);
-        const rights = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const held = await perms.viewerCan(req, tx, facts, SESSION_VIEWER_CAN);
+        const rights = held.includes("work_session.prompt")
+          ? held
+          : held.filter((right) => right !== "attachment.upload");
         const viewerCan = source.folderReserved
           ? rights.filter(
               (right) =>
@@ -940,6 +962,7 @@ export function registerWorkSessionRoutes(
                 right !== "work_session.files_view" &&
                 right !== "work_session.files_request" &&
                 right !== "work_session.files_share" &&
+                right !== "attachment.upload" &&
                 right !== "work_session.visibility" &&
                 right !== "work_session.archive",
             )
@@ -992,7 +1015,10 @@ export function registerWorkSessionRoutes(
         );
         const workspaceMcpStatus = await workspaceStatusForViewer(tx, { perms, service: svc }, hub, session);
         const offer = row?.checkoutConflict ? await checkoutOffer(tx, startDeps, authOf(req), row) : null;
-        const promptActions = await promptChoices(tx, session, prompts, viewerId, viewerCan);
+        const promptActions = await promptChoices(tx, session, prompts, viewerId, viewerCan, {
+          own: await perms.viewerCan(req, tx, { ...facts, queuedPrompt: "own" }, QUEUED_PROMPT_CAN),
+          other: await perms.viewerCan(req, tx, { ...facts, queuedPrompt: "other" }, QUEUED_PROMPT_CAN),
+        });
         const subscribed = await following(tx, found.id, viewerId);
         const usage = await sessionUsage(tx, found.id);
         const fileAccess =
@@ -1493,7 +1519,7 @@ export function registerWorkSessionRoutes(
     if (change.index !== undefined || change.priority !== undefined || change.runNext !== undefined)
       actions.push("work_session.reorder_queue");
     if (change.status === "cancelled") actions.push("work_session.cancel");
-    const s = await lockedFor(req, tx, sessionId, actions);
+    const s = await lockedFor(req, tx, sessionId, actions, promptId);
     const parsed = UpdatePromptRequest.safeParse(change);
     if (
       !parsed.success &&

@@ -2,6 +2,7 @@ import {
   BUILTIN_TOOLS,
   CheckoutAdmission,
   WORK_SESSION_GRAINS as G,
+  type Permission,
   promptFilePath,
   SessionFileReadPayload,
   SessionFileWritePayload,
@@ -40,7 +41,13 @@ import { canDeliverResults } from "./results";
 import type { SessionRow } from "./service";
 import { audienceTarget, projectAccessDenial } from "./visibility";
 
-type FileAction = typeof G.FILES_VIEW | typeof G.FILES_DOWNLOAD | typeof G.FILES_SHARE;
+/**
+ * ADR-0170: attaching your own file is input to your own prompt, so it needs what sending the prompt needs plus the
+ * right to upload at all, never `files_share` (handing the session's files to other people). The upload, its
+ * completion, the queued prompt and its dispatch all ask exactly this.
+ */
+export const ATTACH_RIGHTS = [G.VIEW, G.PROMPT, "attachment.upload"] as const;
+type FileAction = typeof G.FILES_VIEW | typeof G.FILES_DOWNLOAD | "attach";
 type Member = { kind: "user"; userId: string };
 
 /** Supply provenance for the resolver. Its own checks still apply every deny and prerequisite. */
@@ -80,6 +87,7 @@ function fileTarget(
 /**
  * Resolve a single viewer's current sources in one batch. A share is the live link to a prompt
  * in this exact session, made by the uploader. An unlinked draft belongs only to its uploader.
+ * Whoever may prompt still sees the files they attached themselves, without `files_view` (ADR-0170).
  * Never use a message attachment, a caller-supplied rule id or another viewer's previous result.
  */
 export async function allowedPromptFiles(
@@ -106,20 +114,18 @@ export async function allowedPromptFiles(
   if (who.deactivated) return allowed;
   const facts = await sessionFacts(tx, principal.userId, session);
   const rules = await loadRules(tx);
-  if (!decidePermission(who, facts, rules, G.FILES_VIEW).allowed) return allowed;
-  if (
-    action === G.FILES_SHARE &&
-    (session.status === "archived" ||
-      !decidePermission(who, facts, rules, G.PROMPT).allowed ||
-      !decidePermission(who, facts, rules, "attachment.upload").allowed ||
-      !decidePermission(who, facts, rules, action).allowed)
-  )
-    return allowed;
+  const can = (permission: Permission) => decidePermission(who, facts, rules, permission).allowed;
+  const attaching = action === "attach";
+  if (attaching && (session.status === "archived" || !ATTACH_RIGHTS.every(can))) return allowed;
+  const ownOnly = attaching || !can(G.FILES_VIEW);
+  // Without the file rights, only one's own input remains, and only to look at.
+  if (!attaching && ownOnly && (action !== G.FILES_VIEW || !can(G.VIEW) || !can(G.PROMPT))) return allowed;
   const rows = await tx
     .select({
       id: attachments.id,
       uploader: attachments.uploaderId,
       prompt: attachments.workPromptId,
+      result: attachments.workResult,
       linked: workPrompts.id,
     })
     .from(attachments)
@@ -144,7 +150,7 @@ export async function allowedPromptFiles(
   for (const row of rows) {
     const owned = row.uploader === principal.userId;
     if (row.prompt && !row.linked) continue;
-    if (!owned && (!row.linked || action === G.FILES_SHARE)) continue;
+    if (ownOnly ? !owned || row.result : !owned && !row.linked) continue;
     if (
       action === G.FILES_DOWNLOAD &&
       !decidePermission(who, fileTarget(who, facts, rules, row.id, owned ? "owner" : "share"), rules, action)
@@ -371,10 +377,10 @@ export async function assertPromptPublication(
   ids: readonly string[],
 ) {
   if (!ids.length) return;
-  const allowed = await allowedPromptFiles(tx, { kind: "user", userId }, G.FILES_SHARE, sessionId, ids);
+  const allowed = await allowedPromptFiles(tx, { kind: "user", userId }, "attach", sessionId, ids);
   if (ids.some((id) => !allowed.has(id.toLowerCase())))
     throw new AuthzDeniedError({
-      permission: G.FILES_SHARE,
+      permission: "attachment.upload",
       layer: "resource",
       reason: "file_unavailable",
     });
@@ -468,11 +474,11 @@ async function promptTransfer(tx: Tx, row: TransferRow): Promise<boolean> {
     workSessionFilePathRefusal(promptFilePath(source.name)) !== null
   )
     return false;
-  // A human publishes their own prompt to its host, never a download right for a different reader.
+  // A human sends their own prompt's file to its host, never a download right for a different reader.
   return decideWorkSessionFileAccess(
     tx,
     { kind: "user", userId: source.author },
-    G.FILES_SHARE,
+    "attach",
     row.workSessionId,
     row.attachmentId,
   );

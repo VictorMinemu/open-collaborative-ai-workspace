@@ -218,11 +218,25 @@ it("lists and reads a session, redacted, and marks the turn", async () => {
 });
 
 it("never offers to queue behind a running turn without that right", async () => {
+  const denials: Json[] = [];
+  for (const permission of [G.QUEUE, G.STEER])
+    denials.push(
+      await ok(
+        victor.request("POST", "/api/v1/permission-rules", {
+          effect: "deny",
+          permission,
+          subjectKind: "user",
+          subjectId: samId,
+        }),
+      ),
+    );
   const { id } = await running();
   const out = await control(await freshTurn(), { action: "prompt", workSessionId: id, text: "Next" });
   expect(out).toMatchObject({ ok: false, code: "not_allowed" });
   expect((await read(id)).can).not.toContain("prompt");
-  // From here on Sam may queue, reorder, cancel and steer.
+  for (const { id } of denials) await ok(victor.request("DELETE", `/api/v1/permission-rules/${id}`));
+  expect((await read(id)).can).toContain("prompt");
+  // From here on Sam may also reorder and cancel anyone's messages.
   await grantSessionActions(victor, samId, [G.STEER, G.QUEUE, G.REORDER_QUEUE, G.CANCEL]);
   expect((await read(id)).can).toContain("prompt");
 });
