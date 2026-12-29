@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   IMPORT_COMMANDS,
+  isOnboardingAnchorText,
   isProfileCommand,
   ONBOARDING_ANCHOR_TEXT,
+  ONBOARDING_ANCHOR_TITLES,
   ONBOARDING_LIMITS,
   ONBOARDING_STATUSES,
   ONBOARDING_TRIGGERS,
@@ -12,6 +14,7 @@ import {
   OnboardingStatus,
   OnboardingUpdatedEvent,
   onboardingAnchorText,
+  onboardingLanguage,
   PROFILE_COMMANDS,
 } from "./onboarding";
 
@@ -146,6 +149,29 @@ describe("the anchor card (D-43)", () => {
         "Getting to know you — your agent will ask a few questions to set itself up. You can skip any of them.",
       );
     }
+  });
+
+  it("D-21: speaks the owner's language: es* is Spanish, anything else (or nothing) English", () => {
+    for (const es of ["es", "es-ES", "es-419", "ES-mx", "es_AR"]) expect(onboardingLanguage(es)).toBe("es");
+    for (const en of ["en", "en-US", "ca-ES", "eso", null, undefined, ""])
+      expect(onboardingLanguage(en)).toBe("en");
+    expect(onboardingAnchorText("Nova", "es-ES")).toBe(
+      "Conociéndote — Nova te hará unas preguntas para prepararse. Puedes saltarte cualquiera de ellas.",
+    );
+    expect(onboardingAnchorText("Nova", "en-GB")).toBe(onboardingAnchorText("Nova"));
+    expect(onboardingAnchorText("**", "es")).toBe(
+      "Conociéndote — tu agente te hará unas preguntas para prepararse. Puedes saltarte cualquiera de ellas.",
+    );
+    expect(onboardingAnchorText("_[x](https://evil.example)_", "es")).not.toMatch(/[*_[\]`#<>|\\]/);
+  });
+
+  it("D-21: the stage finds the anchor by its title or sentence in either language, never by a look-alike", () => {
+    for (const title of Object.values(ONBOARDING_ANCHOR_TITLES))
+      expect(isOnboardingAnchorText(title)).toBe(true);
+    expect(isOnboardingAnchorText(onboardingAnchorText("Nova", "es"))).toBe(true);
+    expect(isOnboardingAnchorText(onboardingAnchorText("Nova", "en"))).toBe(true);
+    expect(isOnboardingAnchorText("Getting to know your tools")).toBe(false);
+    expect(isOnboardingAnchorText("Conociéndote mejor")).toBe(false);
   });
 });
 

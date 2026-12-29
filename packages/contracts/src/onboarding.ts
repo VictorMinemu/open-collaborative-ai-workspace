@@ -95,8 +95,21 @@ export function isProfileCommand(text: string): boolean {
 
 // ---------------------------------------------------------------- anchor card (D-43)
 
-/** The anchor card's title and the first words of its sentence. */
+/** The anchor card's title and the first words of its sentence (English; `ONBOARDING_ANCHOR_TITLES` has both). */
 export const ONBOARDING_ANCHOR_TEXT = "Getting to know you";
+
+/** The anchor card's title per language (Phase 35 D-21: the interview speaks the owner's language from its start). */
+export const ONBOARDING_ANCHOR_TITLES = { en: ONBOARDING_ANCHOR_TEXT, es: "Conociéndote" } as const;
+
+/** The anchor's language: `es` when the locale starts with `es` (the web's `connectLanguage` rule), otherwise `en`. */
+export function onboardingLanguage(locale: string | null | undefined): keyof typeof ONBOARDING_ANCHOR_TITLES {
+  return typeof locale === "string" && /^es(?:$|[-_])/i.test(locale) ? "es" : "en";
+}
+
+/** Whether `text` is the anchor card's title in any language, or starts like its sentence (the stage finds it so). */
+export function isOnboardingAnchorText(text: string): boolean {
+  return Object.values(ONBOARDING_ANCHOR_TITLES).some((t) => text === t || text.startsWith(`${t} — `));
+}
 
 const ANCHOR_NAME_MAX = 40;
 /** Markdown and HTML control characters: a name never carries markup into the card. */
@@ -104,7 +117,7 @@ const MARKUP_CHARS = /[*_`~#[\]<>|\\]/g;
 /** Control and format characters (line breaks, zero-width, bidi overrides, BOM) plus the Unicode line separators. */
 const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
-function anchorName(name: string): string {
+function anchorName(name: string, fallback: string): string {
   const clean = name.replace(INVISIBLE_CHARS, " ").replace(MARKUP_CHARS, "").replace(/\s+/g, " ").trim();
   let out = "";
   for (const ch of clean) {
@@ -112,16 +125,19 @@ function anchorName(name: string): string {
     out += ch;
   }
   out = out.trimEnd();
-  return out.length > 0 ? out : "your agent";
+  return out.length > 0 ? out : fallback;
 }
 
 /**
- * The platform-owned info card the interview's first turn anchors on (D-43). The agent's name is placed as plain text:
- * invisible characters and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty
- * name reads "your agent".
+ * The platform-owned info card the interview's first turn anchors on (D-43), in the owner's language (D-21: `locale`
+ * starting with `es` → Spanish, anything else English). The agent's name is placed as plain text: invisible characters
+ * and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty name reads "your
+ * agent" ("tu agente").
  */
-export function onboardingAnchorText(agentName: string): string {
-  return `${ONBOARDING_ANCHOR_TEXT} — ${anchorName(agentName)} will ask a few questions to set itself up. You can skip any of them.`;
+export function onboardingAnchorText(agentName: string, locale?: string | null): string {
+  if (onboardingLanguage(locale) === "es")
+    return `${ONBOARDING_ANCHOR_TITLES.es} — ${anchorName(agentName, "tu agente")} te hará unas preguntas para prepararse. Puedes saltarte cualquiera de ellas.`;
+  return `${ONBOARDING_ANCHOR_TEXT} — ${anchorName(agentName, "your agent")} will ask a few questions to set itself up. You can skip any of them.`;
 }
 
 // ---------------------------------------------------------------- realtime (D-02)

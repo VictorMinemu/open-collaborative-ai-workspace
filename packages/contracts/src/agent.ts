@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AgentColor, defaultAgentColor } from "./agent-colors";
 import { CHAT_MODELS_MAX, ChatModelRef } from "./bot-chat";
 import { Id, IsoDateTime, isReservedHandle } from "./common";
+import { OnboardingLocale } from "./onboarding";
 import { Permission, UnitKind } from "./permissions";
 
 /**
@@ -171,6 +172,8 @@ export const CreatePersonalBotRequest = z.object({
   instructions: z.string().trim().min(1).max(20_000).optional(),
   modelProvider: ModelProviderKind.optional(),
   modelId: ModelId.optional(),
+  /** Phase 35 D-21: the browser's language tag, the language the new agent's interview starts in. */
+  locale: OnboardingLocale.optional(),
 });
 export type CreatePersonalBotRequest = z.infer<typeof CreatePersonalBotRequest>;
 

@@ -15,6 +15,7 @@ import { badRequest, conflict } from "../../lib/errors";
 import { dmKey, ensureDm, unreadAgentChatCounts } from "../chat";
 import { createPermissionService, type PermissionService } from "../organization";
 import { beginOnboarding } from "./onboarding";
+import { onboardingLocaleFor } from "./onboarding-locale";
 import { nextFreeUsername, slugifyUsername } from "./providers";
 import { botModels, notifyCell, publishAgent, toAgentDto } from "./service";
 
@@ -155,7 +156,8 @@ export async function createPersonalBot(
     agentId: row.id,
     ownerUserId: auth.userId,
     conversationId: conv.id,
-    locale: null,
+    // Phase 35 D-21: the owner's language from the first message (the browser's tag, else their saved language).
+    locale: await onboardingLocaleFor(tx, auth.userId, body.locale),
     trigger: "created",
   });
 

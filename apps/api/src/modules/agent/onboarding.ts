@@ -16,6 +16,7 @@ import { ensureDm } from "../chat";
 import { personalAccess } from "../messaging/personal-state";
 import type { PermissionService } from "../organization";
 import { systemSkills } from "../skills";
+import { onboardingLocaleFor, profileCommandLocale } from "./onboarding-locale";
 import { buildPersonContext } from "./person-context";
 
 /**
@@ -259,7 +260,7 @@ export async function onboardingAction(
           agentId: p.agentId,
           ownerUserId: p.ownerUserId,
           conversationId: await dm(),
-          locale: p.locale,
+          locale: await onboardingLocaleFor(tx, p.ownerUserId, p.locale),
           trigger: "offer",
         });
       }
@@ -402,16 +403,22 @@ export async function restartOnCommand(
     agent: { id: string; scope: string; ownerUserId: string | null };
     ownerId: string;
     conversationId: string;
+    /** The typed command (`/perfil` says Spanish by itself, D-21). */
+    command?: string;
   },
 ): Promise<boolean> {
   if (p.agent.scope !== "personal" || p.agent.ownerUserId !== p.ownerId) return false;
   if (!(await isOwnersChatWith(tx, p.conversationId, p.agent.id, p.ownerId))) return false;
   await lockInterview(tx, p.agent.id, p.ownerId);
+  // D-21: the run keeps its language; a run without one takes the owner's saved language, else the command's.
+  const current = await lockRow(tx, p.agent.id, p.ownerId);
   await markRunning(tx, {
     agentId: p.agent.id,
     ownerUserId: p.ownerId,
     conversationId: p.conversationId,
-    locale: null,
+    locale: current?.locale
+      ? null
+      : await onboardingLocaleFor(tx, p.ownerId, null, profileCommandLocale(p.command ?? "")),
   });
   await auditStarted(tx, core, { agentId: p.agent.id, ownerUserId: p.ownerId, trigger: "command" });
   await publishOnboarding(tx, core, p.ownerId, p.agent.id);
@@ -455,6 +462,7 @@ export async function onboardingBlocksFor(
       agent: { id: p.agentId, ...agent },
       ownerId: p.ownerId,
       conversationId: p.conversationId,
+      command: p.messageBody,
     });
   }
   const row = await lockRow(tx, p.agentId, p.ownerId);

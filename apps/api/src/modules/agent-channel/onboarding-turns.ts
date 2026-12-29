@@ -3,8 +3,10 @@ import {
   AgentChannelEventTypes,
   cellTopic,
   type ModelRef,
+  ONBOARDING_ANCHOR_TITLES,
   ONBOARDING_LIMITS,
   onboardingAnchorText,
+  onboardingLanguage,
   PRIVATE_BOT_CHAT_KINDS,
 } from "@ocw/contracts";
 import { agentOnboarding, agentTurns, conversationMembers, type Tx, tenantOf } from "@ocw/db";
@@ -47,9 +49,6 @@ export interface OnboardingTurnsDeps {
 
 /** What one `agent.onboarding_start` run did (tests and the log). */
 export type OnboardingStartOutcome = "delivered" | "retry" | "none";
-
-/** The anchor card's title (UI-SPEC: "Getting to know you"). */
-const ANCHOR_TITLE = "Getting to know you";
 
 /**
  * The interview turn's event id of a run: a UUID of version 8 (RFC 9562, custom) from SHA-256 under its own domain
@@ -145,8 +144,10 @@ export async function deliverOnboardingStart(
       .limit(1);
     if (!membership) return "none" as const;
 
-    // D-43: every turn anchors on a stored message; here a platform-owned info card, one per run.
-    const sentence = onboardingAnchorText(agent.name);
+    // D-43: every turn anchors on a stored message; here a platform-owned info card, one per run, in the run's
+    // language (Phase 35 D-21): the card and the message the first turn answers speak the owner's language.
+    const language = onboardingLanguage(row.locale);
+    const sentence = onboardingAnchorText(agent.name, row.locale);
     const anchor = await core.chatAgent.postAgentMessageIn(tx, {
       agentId: agent.id,
       conversationId: row.conversationId,
@@ -158,7 +159,7 @@ export async function deliverOnboardingStart(
       cardPlatformOwned: true,
       card: {
         kind: "generic",
-        title: ANCHOR_TITLE,
+        title: ONBOARDING_ANCHOR_TITLES[language],
         summary: sentence,
         status: "info",
         fields: [],
