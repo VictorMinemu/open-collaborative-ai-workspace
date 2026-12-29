@@ -13726,6 +13726,13 @@ BEGIN
        AND app.app_can_write(r.app_id,r.collection,r.author_id,false)
   $fn$;
 
+  -- An upload that did not arrive gives its place back, to whoever sent it.
+  CREATE OR REPLACE FUNCTION app.drop_app_upload(p_file uuid)
+  RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
+    DELETE FROM app.app_files f WHERE f.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
+      AND f.id=p_file AND f.uploader_id=app.mini_app_actor() AND f.ready_at IS NULL AND f.row_id IS NULL
+  $fn$;
+
   -- A new owner is somebody who has the app already. The guard below decides who may give it.
   CREATE OR REPLACE FUNCTION app.transfer_app(p_app uuid, p_to uuid)
   RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $fn$
@@ -13756,7 +13763,7 @@ BEGIN
   $fn$;
 
   FOR fn IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE n.nspname='app' AND p.proname IN ('app_roles','app_role','app_readable','app_can_write','report_app_problem','app_people','transfer_app','loosen_app_files')
+    WHERE n.nspname='app' AND p.proname IN ('app_roles','app_role','app_readable','app_can_write','report_app_problem','app_people','transfer_app','loosen_app_files','drop_app_upload')
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC',fn);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO ocw_app',fn);

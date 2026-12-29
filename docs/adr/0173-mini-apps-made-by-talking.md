@@ -101,7 +101,10 @@ its content, and cannot give it to themselves.
   company would have it at once, and after outside content.
 - **What other people write in an app is outside content.** Reading it taints the turn, and so does a refusal that names
   its fields. After that the agent changes nothing in an app others use, rows included, and deletes nothing. It keeps
-  working in an app only its owner uses.
+  working in an app only its owner uses. An app with an open question about sharing it, to its owner or to an
+  administrator, counts as used by others: they decide on what they see.
+- The names of apps other people made (60 characters at most, shown with their owner) reach the agent in `list` without
+  tainting the turn, like the names of channels, people and projects everywhere else. What such an app holds does not.
 - The database remembers where an app's words come from, in two marks that are never cleared: one for the page, name and
   description, one for the rows and reported problems. Anyone but the owner sets them by writing, and so does the
   owner's agent when it saves after outside content. The page writes rows, so a marked page marks its rows. An app of

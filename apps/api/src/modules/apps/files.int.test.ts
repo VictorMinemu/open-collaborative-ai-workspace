@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { request } from "node:http";
+import { sql } from "drizzle-orm";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { TestClient } from "../../testing";
@@ -134,6 +136,42 @@ describe("files of a row", () => {
     expect(page).toMatchObject({ type: "application/octet-stream", image: false });
     const broken = await ok(send(s.mia, Buffer.concat([photo.subarray(0, 200), randomBytes(50)]), "x.jpg"));
     expect(broken).toMatchObject({ image: false });
+  });
+
+  it("gives back the place of a file that did not arrive", async () => {
+    const taken = async () =>
+      (
+        await s.su.query(
+          "select (select file_bytes::int from app.app_usage where app_id=$1) as bytes, count(*)::int as files from app.app_files where app_id=$1",
+          [app],
+        )
+      ).rows[0] as Json;
+    const before = await taken();
+    const cookie = [...s.mia.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+    const cut = request(`${s.stack.baseUrl}${at("/files")}?name=cut.jpg`, {
+      method: "POST",
+      headers: {
+        cookie,
+        origin: s.stack.env.OCW_PUBLIC_WEB_URL,
+        "content-type": "application/octet-stream",
+        "content-length": 1_000_000,
+      },
+    });
+    cut.on("error", () => {});
+    cut.write(photo.subarray(0, 100));
+    await expect.poll(taken, { timeout: 10_000 }).toMatchObject({ files: before.files + 1 });
+    cut.destroy();
+    await expect.poll(taken, { timeout: 10_000 }).toEqual(before);
+
+    const ready = await upload(s.mia);
+    const drop = (userId: string) =>
+      s.stack.built.core.db.withTenant({ organizationId: s.orgA, userId }, (tx) =>
+        tx.execute(sql`select app.drop_app_upload(${ready}::uuid)`),
+      );
+    await drop(s.anaId);
+    await drop(s.miaId);
+    // Nobody drops a file that did arrive.
+    expect(await taken()).toMatchObject({ files: before.files + 1 });
   });
 
   it("holds the app's limit of files", async () => {
