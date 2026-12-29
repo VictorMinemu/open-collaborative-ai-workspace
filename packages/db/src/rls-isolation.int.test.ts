@@ -1377,6 +1377,8 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.notices (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title, body, link_kind, link_conversation_id) values ($1, $2, $3, 'agent.notice', 'agent', 'agent_turn', $4, 'Mine sent you a notice', 'The report is ready.', 'conversation', $5)",
     [org, user, personal, eventId, dm],
   );
+  // ADR-0163: the company's look.
+  await q("insert into app.organization_appearance (organization_id, accent) values ($1, '#0f766e')", [org]);
   await q(
     "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
     [org, user],
