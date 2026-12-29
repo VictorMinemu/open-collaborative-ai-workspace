@@ -1,5 +1,7 @@
 import { normalizeQuery } from "./connector-directory";
 
+// The words people use for the most common services, and what can be offered before the company turns advanced
+// connections on. Never the list of what connects: that is the provider's own catalogue, read live (ADR-0174).
 // Names are explicit because a suite name alone cannot choose which account to connect.
 export const ADVANCED_TOOLKITS = [
   ["gmail-mcp", "gmail", "Gmail", "google mail"],

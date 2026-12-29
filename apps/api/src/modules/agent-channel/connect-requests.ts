@@ -248,6 +248,7 @@ export type ConnectRequestChange = Partial<
     | "station"
     | "widget"
     | "state"
+    | "service"
     | "serverId"
     | "candidate"
     | "label"

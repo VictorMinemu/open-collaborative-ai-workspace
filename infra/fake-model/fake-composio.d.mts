@@ -9,7 +9,18 @@ export interface FakeComposioControl {
   expireSessions?: boolean;
   /** Mailboxes whose own session answers 503 while every other account keeps working. */
   failingMailboxes?: string[];
+  /** Services added to the catalogue from now on. */
+  toolkits?: FakeToolkit[];
+  /** Toolkit slugs the company registered its own OAuth app for. */
+  ownApps?: string[];
 }
+export interface FakeToolkit {
+  slug: string;
+  name: string;
+  schemes: string[];
+  managed: string[];
+}
+export const FAKE_TOOLKITS: FakeToolkit[];
 export interface FakeComposioState {
   mode: Mode;
   hits: Record<string, number>;
@@ -19,6 +30,7 @@ export interface FakeComposioState {
   /** Every tool the fixture ran, with the mailbox the person chose on the provider's page. */
   toolCalls: { tool: string; mailbox: string | null }[];
   lastLink: { auth_config_id: string; user_id: string; callback_url: string } | null;
+  lastConfig: { toolkit: { slug: string }; auth_config: Record<string, unknown> } | null;
   lastSession: {
     user_id: string;
     toolkits: { enable: string[] };
