@@ -73,16 +73,30 @@ export function buttonNow() {
   return { there, off: this.disabled === true || this.getAttribute("aria-disabled") === "true" };
 }
 
-/** Letters, figures and signs only: a site breaks lines its own way and draws an emoji as a picture. */
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
+const PICTURE =
+  /(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator})(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f|[\u{e0020}-\u{e007f}])*/gu;
+/** A site leaves these around its text. Inside a word they would change it: a mention or a link ends there. */
+const HIDDEN =
+  /(?<=^|\s)(?:[\u200b\u200c\u200e\u200f\u2060]|\u200d)+|(?:[\u200b\u200c\u200e\u200f\u2060]|\u200d)+(?=\s|$)/gu;
+/** A site breaks lines its own way and may draw an emoji as a picture. Where a word ends is part of the text. */
 const bare = (s) =>
   s
     .normalize("NFC")
-    .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu, "")
-    .replace(/[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]|\u20e3|[\ufe00-\ufe0f]/gu, "");
+    .replace(PICTURE, "")
+    .replace(/\u20e3|[\ufe00-\ufe0f]/gu, "")
+    .replace(HIDDEN, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+/** The site may lose an emoji, but never have one that nobody approved. */
+const addsEmoji = (value, approved) => {
+  const known = new Set(approved.match(EMOJI));
+  return (value.match(EMOJI) ?? []).some((e) => !known.has(e));
+};
 
 /**
- * An answer often starts with the name of the person it answers, written by the site. `named` is false once the bot
- * wrote a name on the page outside of the publication: nobody can tell the two apart then, and nobody approved it.
+ * An answer often starts with the name of the person it answers, written by the site. `named`: the site wrote it, after
+ * the approved press on Reply. Any other name in front is one that nobody approved.
  */
 const MENTION = /^\s*@[\p{L}\p{N}._]{1,60}(?:\s+|$)/u;
 /** Nothing in it but, at most, that name. */
@@ -91,6 +105,7 @@ export const unwritten = (s, named = true) => (named ? s.replace(MENTION, "") : 
 /** Whether a field holds the whole approved text, after that name or not. */
 export function holds(value, approved, named = true) {
   const text = bare(approved);
+  if (addsEmoji(value, approved)) return false;
   // Only emoji, which a site may have drawn: compared as they are.
   if (text === "") return approved.trim() !== "" && value.trim() === approved.trim();
   return bare(value) === text || (named && bare(value.replace(MENTION, "")) === text);
@@ -109,7 +124,7 @@ export function composerState(fields, only, attached, named = true) {
   if (fields.length > 200) return null;
   if ([...attached].some((id) => !only.files.includes(id))) return null;
   if (!fields.every((f) => unwritten(f.text, named) || holds(f.text, only.text, named))) return null;
-  if (attached.size === 0 && fields.every((f) => unwritten(f.text))) return "blank";
+  if (attached.size === 0 && fields.every((f) => unwritten(f.text, named))) return "blank";
   const written = only.text.trim() === "" || fields.some((f) => f.near && holds(f.text, only.text, named));
   return written && only.files.every((id) => attached.has(id)) ? "ready" : "partial";
 }
