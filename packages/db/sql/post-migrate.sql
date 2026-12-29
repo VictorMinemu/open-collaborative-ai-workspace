@@ -12718,6 +12718,52 @@ BEGIN
   REVOKE ALL ON FUNCTION app.retire_folder_host_grants(uuid) FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.retire_folder_host_grants(uuid) TO ocw_app;
 
+  -- ADR-0168: the owner of a service device who shared it already let the company's teams work there, so a team project
+  -- on it needs no second yes. The first start by somebody else records ADR-0085's ordinary standing permission (one per
+  -- agent) in the owner's name; every later check, the owner's list and Revoke use that row like any other. The caller
+  -- has independently checked project visibility, device.use and the requested mode: this row never raises a mode limit,
+  -- the sharing and the workspace policy decide it on every turn.
+  -- Never over a decision of the owner: a permission they revoked, narrowed to a team or capped at a lower mode stays
+  -- as they left it, whatever key the device has now, and the next start asks them.
+  CREATE OR REPLACE FUNCTION app.ensure_shared_host_grants(p_project uuid)
+  RETURNS TABLE(id uuid, owner_user_id uuid, device_id uuid, runtime text)
+  LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    INSERT INTO app.work_host_grants AS g
+      (organization_id,owner_user_id,device_id,key_generation,project_id,runtime,max_mode)
+    SELECT d.organization_id,d.owner_user_id,d.id,d.key_generation,host.project_id,agent.runtime,'fullAccess'
+      FROM (
+        SELECT p.id AS project_id,p.organization_id,p.device_id
+          FROM app.projects p
+          JOIN app.work_project_repos r ON r.organization_id=p.organization_id AND r.project_id=p.id
+            AND r.device_id=p.device_id
+          JOIN app.org_units u ON u.organization_id=r.organization_id AND u.id=r.unit_id AND u.kind='project'
+          LEFT JOIN app.work_project_settings ws ON ws.organization_id=u.organization_id AND ws.unit_id=u.id
+         WHERE p.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid AND p.id=p_project
+           AND p.kind='folder' AND p.removed_at IS NULL AND p.folder_preparation_id IS NULL AND NOT p.personal
+           AND ws.archived_at IS NULL
+           FOR SHARE OF p,r
+      ) host
+      JOIN app.devices d ON d.organization_id=host.organization_id AND d.id=host.device_id
+        AND d.host_kind='service' AND d.identity_state='bound' AND d.key_generation>0 AND d.revoked_at IS NULL
+        AND (d.shared OR EXISTS (SELECT FROM app.device_grants dg WHERE dg.organization_id=d.organization_id
+                                   AND dg.device_id=d.id AND dg.revoked_at IS NULL))
+      JOIN app.org_members owner ON owner.organization_id=d.organization_id AND owner.user_id=d.owner_user_id
+        AND owner.deactivated_at IS NULL
+      JOIN app.org_members me ON me.organization_id=d.organization_id AND me.deactivated_at IS NULL
+        AND me.user_id=nullif(current_setting('app.user_id',true),'')::uuid AND me.user_id<>d.owner_user_id
+      CROSS JOIN (VALUES ('claude-code'),('codex')) agent(runtime)
+     WHERE NOT EXISTS (
+       SELECT FROM app.work_host_grants old
+        WHERE old.organization_id=d.organization_id AND old.device_id=d.id AND old.owner_user_id=d.owner_user_id
+          AND old.project_id=host.project_id AND old.runtime=agent.runtime
+          AND (old.key_generation=d.key_generation OR old.revoked_at IS NOT NULL
+               OR old.team_unit_id IS NOT NULL OR old.max_mode<>'fullAccess'))
+    ON CONFLICT DO NOTHING
+    RETURNING g.id,g.owner_user_id,g.device_id,g.runtime
+  $fn$;
+  REVOKE ALL ON FUNCTION app.ensure_shared_host_grants(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.ensure_shared_host_grants(uuid) TO ocw_app;
+
   REVOKE TRUNCATE ON app.project_grants FROM ocw_app;
   DROP TRIGGER IF EXISTS retire_work_follows ON app.project_grants;
   CREATE CONSTRAINT TRIGGER retire_work_follows AFTER DELETE OR UPDATE OF revoked_at ON app.project_grants

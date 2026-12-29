@@ -1200,6 +1200,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - Browser sign-ins on one card that follows the page, and browser sessions that last (ADR-0152).
   - The browser's Live View works in the installed desktop app and over slow links (ADR-0153).
   - Start on an agent's proposal asks the device's owner instead of failing silently (ADR-0154).
+  - A shared server needs no second yes from its owner for team projects (ADR-0168).
   - Agent files stay readable in every sandbox state; new personal agents have internet, sandbox and browser on (ADR-0155).
   - Chat titles from the agent itself, one-tap archive and self-recovering chats (ADR-0156).
   - Watches: a person asks their agent to watch mail, projects or orders; it writes only what matters, once, with a daily summary (ADR-0157).

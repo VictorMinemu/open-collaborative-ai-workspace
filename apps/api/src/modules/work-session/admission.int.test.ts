@@ -330,24 +330,6 @@ it("hides the request when the verified owner, generation or device authority ch
   await noEffects(draft.sessionId);
 });
 
-it("broad sharing and administrator status do not authorize a service repository", async () => {
-  const device = [core.deviceId];
-  const original = await su.query("select host_kind from app.devices where id=$1", device);
-  await su.query("update app.devices set shared=true,host_kind='service' where id=$1", device);
-  try {
-    const res = await admin.request("POST", create, input());
-    expect(res.status).toBe(202);
-    expect(res.body).toMatchObject({ state: "pending" });
-    expect((await admin.request("DELETE", byId(String(res.body!.requestId)), cancel)).status).toBe(200);
-    await noEffects(String(res.body!.sessionId));
-  } finally {
-    await su.query("update app.devices set shared=false,host_kind=$2 where id=$1", [
-      core.deviceId,
-      original.rows[0].host_kind,
-    ]);
-  }
-});
-
 it("keeps drafts strict and outside the device state vocabulary", () => {
   const draft = {
     requestId: randomUUID(),

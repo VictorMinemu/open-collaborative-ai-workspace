@@ -242,8 +242,9 @@ A device still using a token will get HTTP 401 and need owner approval to upgrad
 3. **Done.** When it starts, the runtime binds its own key and reconnects as a signed device.
    To check, run `ocw-runtime doctor` (look for `Paired with a verified protected device key`) and
    `ocw-runtime status`. The local control socket now answers, so CLI commands reach the running
-   service. In **Settings › Devices**, the server stays the same device and is online. A
-   teammate can now ask to start a session on its projects, and you approve the launch.
+   service. In **Settings › Devices**, the server stays the same device and is online. Once
+   you share it, teammates start sessions on its team projects without asking you (ADR-0168);
+   to approve them yourself, revoke that project's permission under the device.
 
 Nothing has to be re-registered. `ocw-runtime enroll --upgrade` still works for a device whose
 token is no longer accepted. In that case, the owner approves the request in Settings › Devices.

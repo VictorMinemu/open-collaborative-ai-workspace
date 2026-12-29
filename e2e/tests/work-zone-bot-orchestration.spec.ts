@@ -992,19 +992,10 @@ test("after reading an attachment the bot only proposes: the notice on the card,
       await view.getByTestId("work-zone-start").click();
       return result;
     };
-    // Permission to run as the bot's sponsor never authorizes Ana's own session: the server's owner is asked (ADR-0154).
-    const asked = await decide();
-    expect(asked.status()).toBe(200);
-    expect(await asked.json()).toMatchObject({ status: "approved" });
-    await expect(view.getByTestId("approval-status")).toHaveText("Waiting for owner");
-    const { requests } = (await (await admin.get("/api/v1/work-admissions")).json()) as {
-      requests: Array<{ requestId: string; revision: number }>;
-    };
-    expect(requests).toHaveLength(1);
-    const accepted = await admin.post(`/api/v1/work-admissions/${requests[0]?.requestId}/decision`, {
-      data: { expectedRevision: requests[0]?.revision, decision: "accept" },
-    });
-    expect(accepted.ok(), await accepted.text()).toBe(true);
+    // Ana may use the shared server and the project is her team's, so her own session starts at once (ADR-0168).
+    const answered = await decide();
+    expect(answered.status()).toBe(200);
+    expect(await answered.json()).toMatchObject({ status: "approved" });
     await expect(view.getByTestId("approval-status")).toHaveText("Started", { timeout: 30_000 });
     await view.getByTestId("work-zone-open-session").click();
     await expect(page).toHaveURL(/\/work-zone\/[0-9a-f-]{36}$/, { timeout: 15_000 });

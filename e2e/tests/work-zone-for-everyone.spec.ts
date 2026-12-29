@@ -13,9 +13,8 @@ import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissio
 import {
   CreateWorkSessionRequest,
   WorkAdmissionList,
-  WorkPrompt,
+  WorkSession,
   WorkSessionDetail,
-  WorkSessionDraft,
 } from "../../packages/contracts/src/work-session";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, openAs } from "../support/actors";
@@ -409,43 +408,25 @@ test("a standard member creates a project for her team on the company server, wi
   }
 });
 
-async function requestServerStart(page: Page, submit: () => Promise<void>, prompt?: string) {
-  const e = E();
-  const dialog = newSessionDialog(page);
+/** ADR-0168: the admin shared this company server, so a team project on it starts without asking them. */
+async function startOnServer(page: Page, submit: () => Promise<void>, prompt?: string) {
   const launch = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === "/api/v1/work-sessions",
   );
   await submit();
   const reply = await launch;
-  expect(reply.status()).toBe(202);
+  expect(reply.status()).toBe(200);
   const submitted = CreateWorkSessionRequest.parse(reply.request().postDataJSON());
   expect(submitted.prompt).toBe(prompt);
-  const draft = WorkSessionDraft.parse(await reply.json());
-  expect(draft.state).toBe("pending");
-  await expect(dialog.getByTestId("launch-request")).toContainText("Waiting for the device owner");
-  await expect(page.getByTestId("session-view")).toHaveCount(0);
-
-  // Sharing the company server makes it visible. Its owner approves only this start.
+  const session = WorkSession.parse(await reply.json());
+  await expect(page).toHaveURL(`${BASE_URL}/work-zone/${session.id}`, { timeout: 30_000 });
   const pending = await admin.get("/api/v1/work-admissions");
   expect(pending.status()).toBe(200);
-  const { requests } = WorkAdmissionList.parse(await pending.json());
-  const review = requests.find((request) => request.requestId === draft.requestId);
-  if (!review) throw new Error("The server owner has no matching admission");
-  expect(review).toMatchObject({
-    deviceId: e.server.deviceId,
-    requesterId: e.sia.id,
-    projectId: submitted.projectId,
-    runtime: submitted.runtime,
-    permissionMode: "default",
-    revision: draft.revision,
-  });
-  const accepted = await admin.post(`/api/v1/work-admissions/${review.requestId}/decision`, {
-    data: { decision: "accept", expectedRevision: review.revision },
-  });
-  expect(accepted.status()).toBe(200);
-  await expect(page).toHaveURL(`${BASE_URL}/work-zone/${draft.sessionId}`, { timeout: 15_000 });
-  return draft;
+  expect(WorkAdmissionList.parse(await pending.json()).requests.map((r) => r.projectId)).not.toContain(
+    submitted.projectId,
+  );
+  return session;
 }
 
 test("the first session starts by typing, with two files, through four plain chips", async ({ browser }) => {
@@ -512,33 +493,15 @@ test("the first session starts by typing, with two files, through four plain chi
   // ---- Start: the first turn carries the prompt and both files reach the device (ADR-0045)
   const start = dialog.getByTestId("start-session");
   await expect(start).toBeEnabled({ timeout: 15_000 });
-  const draft = await requestServerStart(page, () => start.click());
-  // Admission opens the remote session. The requester reviews the local draft before sending files.
-  const path = `/api/v1/work-sessions/${draft.sessionId}`;
-  const before = await siaApi.get(path);
-  expect(before.status()).toBe(200);
-  expect(WorkSessionDetail.parse(await before.json()).prompts).toHaveLength(0);
-  const composer = page.getByTestId("composer-form");
-  await expect(composer.getByTestId("composer")).toHaveValue(TASK);
-  await expect(composer.getByTestId("attachment-item")).toHaveCount(2);
-  const send = composer.getByTestId("send-prompt");
-  await expect(send).toBeEnabled({ timeout: 15_000 });
-  const sent = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" && new URL(response.url()).pathname === `${path}/prompts`,
-  );
-  await send.click();
-  const posted = await sent;
-  expect(posted.status()).toBe(200);
-  const created = WorkPrompt.parse(await posted.json());
-  expect(created.workSessionId === draft.sessionId && created.authorUserId === e.sia.id).toBe(true);
+  // The files need the session's conversation, so the dialog creates it, uploads them and then sends the prompt.
+  const { id: sessionId } = await startOnServer(page, () => start.click());
+  const path = `/api/v1/work-sessions/${sessionId}`;
   const detail = await siaApi.get(path);
   expect(detail.status()).toBe(200);
   const { session, prompts } = WorkSessionDetail.parse(await detail.json());
-  expect(session.id === draft.sessionId && session.createdBy === e.sia.id).toBe(true);
+  expect(session.id === sessionId && session.createdBy === e.sia.id).toBe(true);
   expect(prompts).toHaveLength(1);
   const [first] = prompts;
-  expect(first?.id === created.id).toBe(true);
   expect(first?.authorUserId === e.sia.id && first.body === TASK).toBe(true);
   expect(first?.attachments).toHaveLength(2);
   expect(first?.status).not.toBe("cancelled");
@@ -683,8 +646,8 @@ test("keyboard: both dialogs follow their tab order, Enter, arrows and Escape", 
   const body = "Keyboard start";
   await expect(prompt).toBeFocused();
   await page.keyboard.type(body);
-  const draft = await requestServerStart(page, () => page.keyboard.press("Enter"), body);
-  const started = await siaApi.get(`/api/v1/work-sessions/${draft.sessionId}`);
+  const { id } = await startOnServer(page, () => page.keyboard.press("Enter"), body);
+  const started = await siaApi.get(`/api/v1/work-sessions/${id}`);
   expect(started.status()).toBe(200);
   const { prompts } = WorkSessionDetail.parse(await started.json());
   expect(prompts).toHaveLength(1);
