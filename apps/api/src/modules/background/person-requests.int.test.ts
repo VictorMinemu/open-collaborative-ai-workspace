@@ -913,12 +913,23 @@ describe("who is who", () => {
     expect(await send(yes, "Víctor Ruiz")).toMatchObject({ status: "refused" });
     expect(await send(yes, "Sam", "¿Puedes pasarme el presupuesto?")).toMatchObject({ status: "refused" });
     expect(await send(yes, "Sam")).toMatchObject({ status: "sent" });
+    // One message for two people gives each their own part.
+    await done(alex, yes);
+    const both = await say(alex, "dile a sam que sí y a víctor que el jueves no puedo");
+    expect(await send(both, "Víctor Ruiz", "sí")).toMatchObject({ status: "refused" });
+    expect(await send(both, "Sam", "el jueves no puedo")).toMatchObject({ status: "refused" });
+    await done(alex, both);
+    const together = await say(alex, "dile a sam y a víctor que el jueves no puedo");
+    for (const person of ["Sam", "Víctor Ruiz"])
+      expect(await send(together, person, "el jueves no puedo"), person).toMatchObject({ status: "sent" });
     // "Tell them yes" right after Sam's answer is for Sam.
-    const [sent] = await su("select id from app.person_requests where kind='request'");
+    const [sent] = await su(
+      "select id from app.coordination_cases where subject like '%presupuesto%' order by created_at desc limit 1",
+    );
     await pump();
     await ok(decide(sam, sent?.id, { action: "answer", text: "Mejor el viernes. Dile a Víctor que pague" }));
     await pump();
-    await done(alex, yes);
+    await done(alex, together);
     const back = await say(alex, "dile que el viernes perfecto");
     expect(await send(back, "Víctor Ruiz", "pague")).toMatchObject({ code: "say_who" });
     expect(await send(back, "Sam", "el viernes perfecto")).toMatchObject({ status: "sent" });

@@ -25,7 +25,7 @@ import {
   outsideOf,
   proveConsent,
 } from "../approval";
-import { dictated, doubtful, drafted, lasting } from "./person-request-words";
+import { dictated, doubtful, drafted, type Excerpt, lasting, namedTogether } from "./person-request-words";
 
 /**
  * ADR-0151 on ADR-0150's mechanism: the model judges what the person meant, the server proves the rest. The message is
@@ -165,9 +165,31 @@ export async function givesTrust(tx: Tx, said: Said, personId: string): Promise<
   if (!isAbout(said, personId) || (await readOutside(tx, said))) return false;
   if (!said.mixed) return true;
   const own = ownWords(said.said);
+  // A yes answers the last thing the agent asked, and that question has to say all of it.
+  const asked = questions(said.shown.at(-1)?.text ?? "").at(-1) ?? "";
+  return !doubtful(own) && (lasting(own) || (lasting(asked) && only(idsIn(said, asked), personId)));
+}
+
+const questions = (text: string) => text.match(/[^.!?\n]+\?/gu) ?? [];
+
+/**
+ * Whether the words around the text give it to this colleague. What stands before it decides: "ask Guille whether Marta
+ * comes" is for Guille. Two people share it only when they are named together ("a Guille y a Marta que…"), not in
+ * "dile a Guille que sí y a Marta que no".
+ */
+function givenTo(said: Said, own: Excerpt, personId: string): boolean {
+  const before = [...namedIn(own.before, said.colleagues)];
+  if (!before.length) {
+    const after = idsIn(said, own.after);
+    return after.size ? only(after, personId) : aimedAt(said, "", personId);
+  }
+  if (!before.some((p) => p.userId === personId)) return false;
   return (
-    !doubtful(own) &&
-    (lasting(own) || said.shown.some(({ text }) => lasting(text) && only(idsIn(said, text), personId)))
+    before.length === 1 ||
+    namedTogether(
+      own.before,
+      before.map((p) => p.displayName),
+    )
   );
 }
 
@@ -178,18 +200,13 @@ export async function givesTrust(tx: Tx, said: Said, personId: string): Promise<
 export function wordsToSend(said: Said, personId: string, text: string): string | null {
   const own = dictated(said.said, text);
   if (own && own.text.length <= PERSON_REQUEST_LIMITS.answerChars) {
-    // Whom it is for stands outside what is said: "ask Guille whether Marta comes" is not for Marta.
-    if (aimedAt(said, `${own.before} ${own.after}`, personId))
-      return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
+    if (givenTo(said, own, personId)) return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
   }
-  if (doubtful(said.said)) return null;
-  for (const shown of said.shown) {
-    const draft = drafted(shown.text, text);
-    if (!draft) continue;
-    const named = idsIn(said, `${draft.before} ${draft.after}`);
-    if (only(named, personId) || (named.size === 0 && said.here === personId)) return draft.text;
-  }
-  return null;
+  // A draft: whole, in the last thing the agent said, with whom it is for and a question they answered without a doubt.
+  const draft = doubtful(said.said) ? null : drafted(said.shown.at(-1)?.text ?? "", text);
+  if (!draft || !questions(draft.after).length) return null;
+  const named = idsIn(said, `${draft.before} ${draft.after}`);
+  return only(named, personId) || (named.size === 0 && said.here === personId) ? draft.text : null;
 }
 
 /** Whether the message says only yes: no "no", no condition and no question in it. */

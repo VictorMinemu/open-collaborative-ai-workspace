@@ -97,6 +97,15 @@ export function dictated(body: string, text: string): Excerpt | null {
   return found;
 }
 
+/** Whether the names stand together ("a Guille y a Marta"), with nothing said between the first and the last. */
+export function namedTogether(text: string, names: readonly string[]): boolean {
+  const known = names.flatMap((n) => plain(n).trim().split(" "));
+  const words = plain(text).trim().split(" ");
+  const isName = (w: string) => known.some((n) => n === w || (w.length > 3 && n.startsWith(w)));
+  const between = words.slice(words.findIndex(isName), words.findLastIndex(isName) + 1);
+  return between.every((w) => isName(w) || /^(?:y|e|o|u|a|al|and|or|to)$/u.test(w));
+}
+
 /** A whole draft the agent showed: it starts a line or follows a colon, and ends with its line. */
 export function drafted(shown: string, text: string): Excerpt | null {
   const found = excerpt(shown, text);

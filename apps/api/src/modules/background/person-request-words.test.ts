@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dictated, doubtful, drafted, excerpt, lasting } from "./person-request-words";
+import { dictated, doubtful, drafted, excerpt, lasting, namedTogether } from "./person-request-words";
 
 describe("what keeps a yes from being one (ADR-0151)", () => {
   it.each([
@@ -113,6 +113,13 @@ describe("whose words go out", () => {
     expect(drafted(shown, "No puedo el lunes.")).toBeNull();
     expect(drafted("Para Guille:\n> **¿Vienes?**\n", "¿Vienes?")?.text).toBe("¿Vienes?");
     expect(drafted("Le digo que voy", "voy")).toBeNull();
+  });
+
+  it("shares a text between people named together only", () => {
+    const two = ["Guillermo Soto", "Marta Gil"];
+    expect(namedTogether("dile a guille y a marta que", two)).toBe(true);
+    expect(namedTogether("dile a Guillermo Soto, Marta Gil que", two)).toBe(true);
+    expect(namedTogether("dile a guille que sí y a marta que", two)).toBe(false);
   });
 
   it("finds nothing in an empty text", () => {
