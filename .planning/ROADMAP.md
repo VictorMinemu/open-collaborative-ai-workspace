@@ -3738,13 +3738,27 @@ Plans:
 ### Phase 35: Onboarding stage and guided tour
 
 **Goal:** The agent's first interview runs in a dedicated, full-screen onboarding stage (fog in our colors, one step at a time, connect, WhatsApp and profile steps inline, responsive and mobile first) backed by the same agent chat and skill, the person lands in the normal chat only when the profile is saved or they skip, and then a guided tour walks them through every main area they can use, re-runnable from the user menu.
-**Requirements**: TBD
+**Requirements**: POS-01, POS-02, POS-03, POS-04, POS-05, POS-06, POS-07, POS-08, POS-09, POS-10, POS-11
 **Depends on:** Phase 33 (interview, hero, fog), Phase 34 (WhatsApp step)
-**Plans:** 0 plans
+**Plans:** 15 plans
 
 Plans:
 
-- [ ] TBD (run /gsd-plan-phase 35 to break down)
+- [ ] 35-01-PLAN.md — Server tour state: person_preferences columns, PUT /me/tour, MeResponse.tour, isolation tests (wave 1)
+- [ ] 35-02-PLAN.md — DirectChatBody split into useDirectChatLive and useDirectChatSend, chat unchanged (wave 1)
+- [ ] 35-03-PLAN.md — Shell rules (visibleNavItems, immersive route) and the tour core: steps, copy, reducer, store (wave 1)
+- [ ] 35-04-PLAN.md — Stage model, copy, CSS block, contrast proofs and the tour hand-over (wave 1)
+- [ ] 35-05-PLAN.md — Tour layer tracer, phone drawer spike, user menu entry, immersive shell (wave 2)
+- [ ] 35-06-PLAN.md — Stage tracer on /agent/<botId>/welcome, guards and states, hero opens the stage (wave 2)
+- [ ] 35-07-PLAN.md — Stage step, progress line, top bar and conversation drawer (wave 3)
+- [ ] 35-08-PLAN.md — Spotlight, scroll into view, missing anchors, focus return, motion (wave 3)
+- [ ] 35-09-PLAN.md — Strip resume link, chat-finish toast, hand-over start in the chat (wave 4)
+- [ ] 35-10-PLAN.md — Completion moment on the stage (wave 4)
+- [ ] 35-11-PLAN.md — Existing specs follow the stage, shared tour helper (wave 4)
+- [ ] 35-12-PLAN.md — ADR-0144, the Agent section row in AGENTS.md, decisions guard (wave 5)
+- [ ] 35-13-PLAN.md — Stage browser spec: frame, states, motion, language, completion (wave 5)
+- [ ] 35-14-PLAN.md — Tour browser spec: axe per step, keyboard, filtering, earlier finishers (wave 5)
+- [ ] 35-15-PLAN.md — Local proof on an isolated stack, cached verify, STATUS entry (wave 6)
 
 ---
 *Roadmap created: 2026-09-10*
