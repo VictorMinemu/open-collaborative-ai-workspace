@@ -70,6 +70,24 @@ Out of scope:
 - **D-14:** Responsive first: 360, 768 and 1440, light and dark. Everything is verified in the browser with screenshots outside the repository, as in phases 33 and 34.
 - **D-15:** Accessibility: serious axe findings fail the browser spec on the stage and on each tour step, including contrast on the fog.
 
+### Interview cannot be skipped (added 2026-12-28)
+Víctor, after reviewing the stage: "que no se pueda skipear la entrevista". This supersedes the skip parts of D-05 and the stage's skip row. The orchestrator decided the details below under full autonomy; Víctor may correct them.
+
+- **D-16:** A new personal agent's interview cannot be skipped by its owner.
+  - **UI:** there is no skip control anywhere. That covers the stage's "Saltar la entrevista" row, the InterviewStrip's "Skip interview" and any slash command or menu entry that skips.
+  - **Server:** `POST` onboarding action `skip` from the owner is refused with a closed code (for example 409 `interview_required`) and audited like other refused moves. It is never just hidden in the UI.
+  - **What stays:**
+    - Answering "prefiero no decirlo" or passing on a single question is part of the conversation, not a skip.
+    - The system safety ends (`turn_limit`, `idle`) stay as they are; they are budgets, not an owner skip.
+    - The `/perfil` restart after `done` stays.
+- **D-17:** "Salir" keeps the progress, but leaving does not unlock the agent.
+  - While the interview is `running`, opening "My Alter" (the agent section) lands on the stage.
+  - "Salir" goes to the rest of the app (Today or Team chat), not to the agent chat. The conversation stays readable in "Ver conversación".
+  - Everything else in the product (Team chat, Work Zone, etc.) stays usable.
+  - The agent's other chats and its normal features are reachable once the interview is `done`, or once a system end has made it `skipped`.
+- **D-18:** Agents created before the interview existed keep their one-time offer, with its "decline". The no-skip rule applies to interviews that are running, and to new agents, whose interview starts at creation.
+- **Tests and fixtures:** e2e and integration fixtures that today skip the interview through the owner route to reach a normal agent must instead seed the onboarding state directly in the ephemeral test database, through one shared helper. Never through a production bypass flag.
+
 ### Claude's Discretion
 - File and component names, the exact route segment, and the animation curves within D-13.
 - Whether the stage is a route or a full-screen layer over the agent section, as long as D-01's behavior holds and the URL is shareable and restorable.
