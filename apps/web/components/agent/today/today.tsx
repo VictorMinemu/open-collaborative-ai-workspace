@@ -524,7 +524,7 @@ function Desk({
               {approvals > 0 && (
                 <Link
                   href="/agent/approvals"
-                  className="block text-sm text-primary underline-offset-4 hover:underline"
+                  className="block text-sm text-primary underline-offset-4 hover:underline max-lg:flex max-lg:min-h-11 max-lg:items-center"
                 >
                   {say(
                     `Tienes ${approvals} decisiones pendientes de revisión.`,
@@ -535,7 +535,7 @@ function Desk({
               {checks.slice(0, 2).map((i) => (
                 <Link
                   key={i.id}
-                  className="block text-sm text-primary underline-offset-4 hover:underline"
+                  className="block text-sm text-primary underline-offset-4 hover:underline max-lg:flex max-lg:min-h-11 max-lg:items-center"
                   href={followUpsPath(i.agentId, i.id)}
                 >
                   {say("He encontrado novedades en", "I found an update for")} “{i.terms.objective}”.
