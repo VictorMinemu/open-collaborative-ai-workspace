@@ -63,6 +63,8 @@ password, code, how to verify, or an approval on their phone ([ADR-0152](../adr/
 - Every sandbox reaches the outside only through the `sandbox-egress` proxy, which applies the same rules as the API's
   own outbound guard: public addresses only, ports 80 and 443, your private hosts by exact `host:port`, and never a
   platform service (the API, the database, the cell, sandboxd, the proxy itself), cloud metadata or another bot.
+- After an upgrade, `sandboxd` renews that proxy from the new image the first time it is needed and connects it to the
+  running sandboxes again. Outside connections open at that moment are cut for about a second. Nothing to do by hand.
 - A bot can never reach another bot's shell, browser or files, even if you list them as private hosts.
 - The proxy never intercepts TLS and logs the host only, never a path or a query. Each new host a bot reaches (or is
   refused) is audited once an hour as `sandbox.egress`.

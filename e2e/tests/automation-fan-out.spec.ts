@@ -83,6 +83,7 @@ let erp: { id: string; name: string; safeName: string };
 let atlas: { id: string; name: string; username: string };
 let automationId = "";
 const createdBots: string[] = [];
+const actionRules: string[] = [];
 /** The item turns wait here until the spec has seen the cards in Backlog and the dedupe (their hook awaits it). */
 let releaseItems: () => void = () => undefined;
 let itemsGate: Promise<void> = Promise.resolve();
@@ -311,7 +312,7 @@ test.beforeAll(async ({}, info) => {
   atlas = await freshTeamBot("Atlas");
   await waitBotReady(admin, atlas.id);
   await addBot(admin, board.id, atlas.id);
-  await seedAtlasWorkZone(admin, device, atlas.id);
+  actionRules.push(...(await seedAtlasWorkZone(admin, device, atlas.id)));
   erp = await registerFakeErp(admin, { name: CONNECTOR });
   await grantErp(admin, atlas.id, erp, ["list_records"]);
   await deleteAutomationsNamed(admin, name);
@@ -322,6 +323,9 @@ test.afterAll(async () => {
   if (admin) {
     await deleteAutomationsNamed(admin, name).catch(() => undefined);
     await removeConnector(admin, CONNECTOR).catch(() => undefined);
+    for (const id of actionRules.splice(0)) {
+      await admin.delete(`/api/v1/permission-rules/${id}`).catch(() => undefined);
+    }
     for (const id of createdBots.splice(0)) await admin.delete(`/api/v1/agents/${id}`).catch(() => undefined);
     if (policyBefore) await setWorkZonePolicy(admin, policyBefore).catch(() => undefined);
   }

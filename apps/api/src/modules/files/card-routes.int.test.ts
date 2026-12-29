@@ -276,3 +276,42 @@ it("a per-member connector card shows the shared account a viewer without an own
     await s.su.query("delete from app.connector_accounts where id=$1", [teamKey.id]);
   }
 });
+
+// A personal assistant uses its owner's connected account by default, without a stored grant (connected-tools.ts).
+it("lists the service an owner connected without choosing its tools, until they turn those tools off", async () => {
+  const server = await ok(
+    s.victor.request("POST", "/api/v1/mcp-servers", {
+      name: "Archive",
+      transport: "streamable-http",
+      url: s.fakeBase + "/keyed/mcp",
+      authMode: "per_member_secret",
+      memberHeaderName: "X-Api-Key",
+    }),
+  );
+  const { rows } = await s.su.query(
+    "update app.mcp_servers set status='ready',personal_allowed=true,org_enabled=true where id=$1 returning safe_name",
+    [server.id],
+  );
+  await s.su.query(
+    "insert into app.mcp_server_tools(organization_id,server_id,name,openclaw_name,read_only) values ($1,$2,'report',$3,true)",
+    [s.orgA, server.id, rows[0].safe_name + "__report"],
+  );
+  expect((await entries("connector")).map((e) => e.id)).not.toContain(server.id);
+  await ok(s.sam.request("POST", `/api/v1/connectors/${server.id}/accounts`, { label: "Mine", secret }));
+  expect(await entries("connector")).toContainEqual(
+    expect.objectContaining({ id: server.id, trailing: { kind: "status", value: "Connected" } }),
+  );
+  expect(await card("connector", server.id)).toMatchObject({
+    accounts: [{ label: "Mine", isDefault: true }],
+    tools: 1,
+  });
+  for (const who of [s.alex, s.victor])
+    expect((await who.request("GET", path("connector", server.id))).status).toBe(404);
+  // Another member's own assistant never gains it from Sam's account.
+  const alexAgent = (await ok(s.alex.request("POST", "/api/v1/agents/personal", {}))).agent.id;
+  const alexList = CardListAnswer.parse(await ok(s.alex.request("GET", list("connector", alexAgent))));
+  expect(alexList.entries.map((e) => e.id)).not.toContain(server.id);
+  expect((await s.alex.request("GET", path("connector", server.id, false, alexAgent))).status).toBe(404);
+  await ok(s.sam.request("PATCH", `/api/v1/agents/${agentId}/capabilities`, { tools: [] }));
+  expect((await entries("connector")).map((e) => e.id)).not.toContain(server.id);
+});

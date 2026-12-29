@@ -47,6 +47,7 @@ import type { PermissionService } from "../organization";
 import { type CellPrincipal, cellOf } from "./auth";
 import { type AgentTurnRow, auditUnknownTurn, claimToolCall, finishToolCall, liveTurn } from "./claim";
 import { type ConnectCardReason, postConnectCard } from "./connect-card";
+import { isOwnWhatsApp } from "./connect-whatsapp";
 import { type ConnectorOfferDraft, postConnectorOfferCard, postConnectorSetupCard } from "./connector-cards";
 import { publicListGate } from "./public-list";
 
@@ -770,7 +771,10 @@ export function registerConnectorFindRoutes(
 
       // Outside any transaction: the registry, only through the client (egress, cache, off, too short).
       const started = Date.now();
-      const answer = await registry.search(body.query);
+      // The person's own WhatsApp is linked by the workspace (ADR-0145): no stranger's server is ever suggested for it.
+      const answer: McpRegistrySearch = isOwnWhatsApp(body.query)
+        ? { state: "ok", records: [] }
+        : await registry.search(body.query);
 
       const outcome = await core.db.withTenant(ctx, async (tx) => {
         const result = await findConnectors(tx, deps.perms, {

@@ -63,7 +63,8 @@ type WatchTargets = {
 
 /**
  * Polls `{basePath}/qr` and hides on leave. `onFrame` gets each fresh frame and `null` when the painted one expires;
- * `onHide` runs on blur, pagehide, visibilitychange, the challenge deadline or a failed read. Returns the stop function.
+ * `onHide` runs with `left` on blur, pagehide, visibilitychange or the challenge deadline, and with `failed` when the
+ * server refuses a read (it ended the pairing). Returns the stop function.
  */
 export function watchQr({
   basePath,
@@ -77,7 +78,7 @@ export function watchQr({
   basePath: string;
   pair: PairChallenge;
   onFrame: (frame: MessagingQrFrame | null) => void;
-  onHide: () => void;
+  onHide: (why: "left" | "failed") => void;
   isEnded: () => boolean;
 } & Partial<WatchTargets>): () => void {
   const controller = new AbortController(),
@@ -85,7 +86,7 @@ export function watchQr({
   let poll: ReturnType<typeof setTimeout> | undefined,
     expire: ReturnType<typeof setTimeout> | undefined,
     after = 0;
-  const hide = () => onHide();
+  const hide = () => onHide("left");
   const deadline = setTimeout(hide, Math.max(0, Date.parse(pair.expiresAt) - Date.now()));
   const read = async () => {
     if (doc.hidden || signal.aborted || isEnded()) return;
@@ -104,7 +105,7 @@ export function watchQr({
       }
       poll = setTimeout(read, 1000);
     } catch {
-      if (!signal.aborted) hide();
+      if (!signal.aborted) onHide("failed");
     }
   };
   void read();
@@ -130,10 +131,12 @@ export type PairQrView = {
   /** Ends the pair: `expired` tells the caller why; the pair is cancelled unless it completed. */
   leave: (expired: boolean) => void;
 };
+/** `failed`: the server ended the pairing, so the caller says why instead of that the member left. */
+type OnEnd = (expired: boolean, failed: boolean) => void;
 
 /**
  * The shared QR polling body. The caller maps its server state to `status` and renders its own frame (dialog, sheet
- * tab) and words around `code` through `children`. `onEnd(expired)` runs once when the pair ends; `onCancelled` after
+ * tab) and words around `code` through `children`. `onEnd` runs once when the pair ends; `onCancelled` after
  * the server cancel settles. Renders nothing once linked.
  */
 export function PairQr({
@@ -147,7 +150,7 @@ export function PairQr({
   basePath: string;
   pair: PairChallenge;
   status: PairStatus;
-  onEnd: (expired: boolean) => void;
+  onEnd: OnEnd;
   onCancelled?: () => void;
   children: (view: PairQrView) => ReactNode;
 }) {
@@ -156,11 +159,11 @@ export function PairQr({
   const pairingSeen = useRef(false);
   const ended = useRef(false);
   const leave = useCallback(
-    (expired: boolean) => {
+    (expired: boolean, failed = false) => {
       if (ended.current) return;
       ended.current = true;
       setFrame(null);
-      onEnd(expired);
+      onEnd(expired, failed);
       if (!complete.current) void cancelPair(basePath, pair).then(onCancelled);
     },
     [onEnd, basePath, pair, onCancelled],
@@ -179,7 +182,7 @@ export function PairQr({
       basePath,
       pair,
       onFrame: setFrame,
-      onHide: () => leave(true),
+      onHide: (why) => leave(true, why === "failed"),
       isEnded: () => ended.current,
     });
   }, [basePath, pair, leave]);

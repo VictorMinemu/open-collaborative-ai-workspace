@@ -135,6 +135,7 @@ import {
   transitionConnectRequest,
 } from "./connect-requests";
 import { connectServiceName, postRequestCard, updateConnectCard } from "./connect-view";
+import { ownWhatsAppSentence } from "./connect-whatsapp";
 import { publicListGate } from "./public-list";
 
 /**
@@ -1984,6 +1985,12 @@ async function beginForBot(
       tainted,
     });
     if ("refuse" in rights) return refuse(tx, turn, rights.refuse, rights.sentence);
+    const own = await ownWhatsAppSentence(
+      tx,
+      { core, perms },
+      { service: understood.service, asker: turn.userId, language: understood.language, turn },
+    );
+    if (own) return refuse(tx, turn, "not_allowed", own);
 
     const claim = await claimToolCall(tx, core, {
       cell,
@@ -2063,15 +2070,22 @@ async function beginForPrompt(
       understood,
       tainted: live.tainted,
     });
-    if ("refuse" in rights) {
+    const denied = async (code: ConnectRefusal, sentence?: string) => {
       await auditWorkCall(tx, core, origin, live, {
         tool: "connect",
         requestId: null,
         denied: true,
-        metadata: { outcome: rights.refuse },
+        metadata: { outcome: code },
       });
-      return refusedAnswer(understood, rights.refuse, rights.sentence);
-    }
+      return refusedAnswer(understood, code, sentence);
+    };
+    if ("refuse" in rights) return denied(rights.refuse, rights.sentence);
+    const own = await ownWhatsAppSentence(
+      tx,
+      { core, perms },
+      { service: understood.service, asker: userId, language: understood.language, turn: null },
+    );
+    if (own) return denied("not_allowed", own);
     await countWorkCall(tx, origin, "connect");
     return {
       draft: draftOf(origin, organizationId, { understood, ...live, station2: rights.station2 }),

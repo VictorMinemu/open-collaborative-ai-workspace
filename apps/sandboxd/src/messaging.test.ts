@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { brokerGrant, verifyAnswer } from "@ocw/contracts/messaging-wire";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createMessagingBroker, registerMessagingBroker } from "./messaging";
+import { SUBNET_COUNT, subnetAt } from "./networks";
 import { brokerFixture, scope, secret } from "./testing/messaging";
 
 it("starts two isolated, unprivileged processes, attaches before start, refuses concurrent writers and arbitrary configuration", async () => {
@@ -58,6 +59,37 @@ it("starts two isolated, unprivileged processes, attaches before start, refuses 
     await b.close();
   }
   expect(f.nodes.size + f.networks.size).toBe(0);
+});
+it("starts on every subnet sandboxd can give a worker: Docker's own pools, then ours once they run out (ADR-0136)", async () => {
+  for (const [host, ok] of [
+    ["10.4.0.2", true],
+    ["172.31.0.2", true],
+    ["192.168.96.2", true],
+    [subnetAt(0).replace("0/28", "2"), true],
+    [subnetAt(SUBNET_COUNT - 1).replace("240/28", "242"), true],
+    ["198.20.0.2", false],
+    ["8.8.8.8", false],
+  ] as const) {
+    const f = brokerFixture();
+    f.config.egress.attach = async () => host;
+    const b = createMessagingBroker(f.config);
+    const opened = await b.open(brokerGrant(secret, "open", scope(), Date.now() + 60000)).then(
+      () => true,
+      () => false,
+    );
+    expect([host, opened, f.nodes.size]).toEqual([host, ok, ok ? 1 : 0]);
+    await b.close();
+  }
+});
+it("says which step refused a worker, and nothing else about it", async () => {
+  const f = brokerFixture(),
+    refused = vi.fn();
+  f.config.egress.attach = async () => "8.8.8.8";
+  const b = createMessagingBroker({ ...f.config, refused });
+  const s = scope();
+  await expect(b.open(brokerGrant(secret, "open", s, Date.now() + 60000))).rejects.toThrow();
+  expect(refused.mock.calls).toEqual([["address", s.linkId]]);
+  await b.close();
 });
 it("uses the dedicated controller proof and actual private HTTP upgrade and renew routes", async () => {
   const f = brokerFixture(),

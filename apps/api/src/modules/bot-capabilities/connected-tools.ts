@@ -11,6 +11,7 @@ import { actionTypeFor } from "../../lib/approval-actions";
 import { accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
 import { type CatalogSource, grantKey } from "./capabilities";
+import { loadGrants } from "./catalog";
 
 type Bot = Pick<typeof agents.$inferSelect, "id" | "scope" | "ownerUserId" | "capabilities">;
 
@@ -208,6 +209,20 @@ export async function connectedTools(
     }
   }
   return result;
+}
+
+/**
+ * Every tool grant this assistant has for `userId` now: the stored ones and the private defaults of the owner's own
+ * accounts. Whoever shows what an assistant may use reads this, because a default is never stored.
+ */
+export async function grantsInEffect(
+  tx: Tx,
+  bot: Bot,
+  userId: string,
+  catalog: readonly CatalogSource[],
+): Promise<ToolGrant[]> {
+  const explicit = await loadGrants(tx, bot.id);
+  return [...explicit, ...(await connectedTools(tx, bot, userId, catalog, explicit)).enabled];
 }
 
 /** Saving the tools editor must never promote a private default to a permanent grant,

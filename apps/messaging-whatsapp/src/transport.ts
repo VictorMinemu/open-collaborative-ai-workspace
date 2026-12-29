@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import { WorkerProxyUrl } from "@ocw/contracts/messaging-wire";
 import { Dispatcher1Wrapper, ProxyAgent } from "undici";
 
 const host = "web.whatsapp.com";
@@ -21,11 +22,8 @@ export function allowData(url: string, personal = false) {
 }
 type Endpoint = { hostname: string; port: number; ca?: string };
 export function createTransport(proxy: string, personal = false) {
-  if (!/^http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:3128$/.test(proxy))
-    throw refused();
-  const u = new URL(proxy);
-  if (u.origin !== proxy || net.isIPv4(u.hostname) === false) throw refused();
-  return uplink({ hostname: u.hostname, port: 3128 }, personal);
+  if (!WorkerProxyUrl.safeParse(proxy).success) throw refused();
+  return uplink({ hostname: new URL(proxy).hostname, port: 3128 }, personal);
 }
 
 // Only the private bootstrap supplies an endpoint. Tests supply a loopback trust root.

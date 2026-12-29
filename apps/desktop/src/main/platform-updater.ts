@@ -162,6 +162,9 @@ function restrictRequests(
     const current = channel();
     if (path === `${root}.atom`) return true;
     if (path === `${root}/latest`) return current === "stable";
+    // GitHub answers /releases/latest with a redirect to that release's own page, and this gate sees redirects too.
+    const page = `${root}/tag/`;
+    if (path.startsWith(page)) return current === "stable" && isChannelTag(path.slice(page.length), current);
     if (!path.startsWith(download)) return false;
     const [tag, name, ...extra] = path.slice(download.length).split("/");
     if (extra.length || !tag || !isChannelTag(tag, current)) return false;

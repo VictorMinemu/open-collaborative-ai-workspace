@@ -4,9 +4,9 @@ import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import {
   effectiveTools,
   findBot,
+  grantsInEffect,
   loadBotFacts,
   loadCatalog,
-  loadGrants,
   loadPolicy,
   readCapabilities,
 } from "../bot-capabilities";
@@ -83,7 +83,7 @@ export async function recoveryConnections(
     const bot = await findBot(tx, agentId);
     if (!bot || bot.status === "disabled") continue;
     const resource = agentResource(await loadBotFacts(tx, bot), userId);
-    const grants = (await loadGrants(tx, agentId)).filter(
+    const grants = (await grantsInEffect(tx, bot, userId, catalog)).filter(
       (g) => g.sourceKind === "mcp" && ids.includes(g.sourceId),
     );
     const allowed = new Set<string>();

@@ -16,9 +16,13 @@ export const MAX_PACKET = 2 * 1024 * 1024;
 const MAX_QUEUED = MAX_PACKET * 2;
 const nonce = () => randomBytes(32).toString("hex");
 const Hex = z.string().regex(/^[0-9a-f]{64}$/);
-const proxyUrl = z
+/**
+ * The egress proxy as a worker reaches it: an address of a Docker network, so of a private range, or of 198.18.0.0/15,
+ * where sandboxd takes its own subnets once Docker has none left (ADR-0136).
+ */
+export const WorkerProxyUrl = z
   .string()
-  .regex(/^http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}:3128$/)
+  .regex(/^http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|198\.1[89])\.\d{1,3}\.\d{1,3}:3128$/)
   .refine((v) => {
     try {
       return new URL(v).origin === v;
@@ -35,12 +39,12 @@ export const GrantSchema = MessagingLease.extend({
   proof: Hex,
 });
 export type BrokerGrant = z.infer<typeof GrantSchema>;
-const Answer = z.strictObject({ challenge: Hex, proxy: proxyUrl, proof: Hex });
+const Answer = z.strictObject({ challenge: Hex, proxy: WorkerProxyUrl, proof: Hex });
 const BootSchema = MessagingLease.extend({
   version: z.literal(1),
   provider: z.literal("whatsapp"),
   until: z.int().positive(),
-  proxy: proxyUrl,
+  proxy: WorkerProxyUrl,
   secret: Hex,
   channel: Hex,
 });
