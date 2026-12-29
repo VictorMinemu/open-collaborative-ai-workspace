@@ -186,7 +186,7 @@ const EN = {
   "page.disconnect": "Disconnect WhatsApp",
   "page.disconnectTitle": "Disconnect your WhatsApp?",
   "page.disconnectBody":
-    "Alter stops reading your chats. All stored messages, your chosen chats and pending drafts are deleted. Your follow-ups are paused.",
+    "Alter stops reading your chats. All stored messages, your chosen chats and pending drafts are deleted. Your follow-ups are paused. The chats they opened stay: they're your own work.",
   "page.disconnectAction": "Disconnect and delete",
   "page.disconnectKeep": "Stay connected",
   "page.disconnectedRevoked": "Done. WhatsApp removed this device.",
@@ -275,7 +275,7 @@ const EN = {
   "risk.unofficial":
     "This uses an unofficial WhatsApp Web connection. WhatsApp may restrict your number; reading only is lower risk than sending.",
   "risk.privacy":
-    "Messages from other people in the chats you allow are processed to help you. Nothing is kept longer than the retention you choose, and raw messages never reach memory.",
+    "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically.",
   "risk.admin":
     "It uses an unofficial WhatsApp Web connection. WhatsApp may restrict the numbers of people who use it; reading only is lower risk than sending.",
 } as const;
@@ -453,7 +453,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "page.disconnect": "Desconectar WhatsApp",
   "page.disconnectTitle": "¿Desconectar tu WhatsApp?",
   "page.disconnectBody":
-    "Alter dejará de leer tus chats. Se borran todos los mensajes guardados, tus chats elegidos y los borradores pendientes. Tus seguimientos quedan en pausa.",
+    "Alter dejará de leer tus chats. Se borran todos los mensajes guardados, tus chats elegidos y los borradores pendientes. Tus seguimientos quedan en pausa. Los chats que abrieron se quedan: son tu trabajo.",
   "page.disconnectAction": "Desconectar y borrar",
   "page.disconnectKeep": "Seguir conectado",
   "page.disconnectedRevoked": "Hecho. WhatsApp ha quitado este dispositivo.",
@@ -539,7 +539,7 @@ const ES: Readonly<Record<PersonalWaCopyKey, string>> = {
   "risk.unofficial":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
   "risk.privacy":
-    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Nada se guarda más tiempo del que elijas y los mensajes nunca pasan a la memoria.",
+    "Los mensajes de otras personas en los chats que permitas se procesan para ayudarte. Los mensajes guardados se borran cuando pasa el tiempo que elijas y nunca pasan a la memoria. Los chats que abren tus seguimientos son tu trabajo y no se borran solos.",
   "risk.admin":
     "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir los números de quienes lo usen; solo leer es menos arriesgado que enviar.",
 };

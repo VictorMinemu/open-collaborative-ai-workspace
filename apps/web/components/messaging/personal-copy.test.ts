@@ -72,15 +72,34 @@ describe("the D-06 risk copy (fixed, both languages)", () => {
     expect(card("en")).toMatch(/reading only is lower risk than sending/);
   });
 
-  it("says other people's messages are processed, kept no longer than the retention and never reach memory", () => {
+  it("says other people's messages are processed, deleted after the retention and never reach memory", () => {
     expect(card("es")).toMatch(
       /mensajes de otras personas en los chats que permitas se procesan para ayudarte/,
     );
-    expect(card("es")).toMatch(/Nada se guarda más tiempo del que elijas/);
+    expect(card("es")).toMatch(/Los mensajes guardados se borran cuando pasa el tiempo que elijas/);
     expect(card("es")).toMatch(/nunca pasan a la memoria/);
     expect(card("en")).toMatch(/Messages from other people in the chats you allow are processed to help you/);
-    expect(card("en")).toMatch(/Nothing is kept longer than the retention you choose/);
+    expect(card("en")).toMatch(/Stored messages are deleted after the retention you choose/);
     expect(card("en")).toMatch(/raw messages never reach memory/);
+  });
+
+  it("never promises that nothing is kept: the chats a follow-up opens are the member's own and stay", () => {
+    for (const lang of LANGS) {
+      expect(PERSONAL_WA_COPY[lang]["risk.privacy"]).not.toMatch(/Nothing is kept|Nada se guarda/);
+      expect(PERSONAL_WA_COPY[lang]["page.disconnectBody"]).not.toMatch(/Nothing is kept|Nada se guarda/);
+    }
+    expect(PERSONAL_WA_COPY.en["risk.privacy"]).toMatch(
+      /Chats your follow-ups open are your own work and are not deleted automatically\./,
+    );
+    expect(PERSONAL_WA_COPY.es["risk.privacy"]).toMatch(
+      /Los chats que abren tus seguimientos son tu trabajo y no se borran solos\./,
+    );
+    expect(PERSONAL_WA_COPY.en["page.disconnectBody"]).toMatch(
+      /Your follow-ups are paused\. The chats they opened stay: they're your own work\./,
+    );
+    expect(PERSONAL_WA_COPY.es["page.disconnectBody"]).toMatch(
+      /Tus seguimientos quedan en pausa\. Los chats que abrieron se quedan: son tu trabajo\./,
+    );
   });
 
   it("gives the admin the same unofficial-connection warning", () => {
@@ -95,7 +114,7 @@ describe("the D-06 risk copy (fixed, both languages)", () => {
       "Usa una conexión no oficial de WhatsApp Web. WhatsApp puede restringir tu número; solo leer es menos arriesgado que enviar.",
     );
     expect(PERSONAL_WA_COPY.en["risk.privacy"]).toBe(
-      "Messages from other people in the chats you allow are processed to help you. Nothing is kept longer than the retention you choose, and raw messages never reach memory.",
+      "Messages from other people in the chats you allow are processed to help you. Stored messages are deleted after the retention you choose, and raw messages never reach memory. Chats your follow-ups open are your own work and are not deleted automatically.",
     );
     expect(PERSONAL_WA_COPY.es["card.cta"]).toBe("Conectar mi WhatsApp");
     expect(PERSONAL_WA_COPY.en["send.summary"]).toBe("WhatsApp draft to review");
