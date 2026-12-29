@@ -217,6 +217,11 @@ describe("QuickChat while the chosen agent's interview runs (D-17)", () => {
     expect(html).toContain('data-testid="interview-gate-notice"');
     expect(html).toContain('data-testid="quick-agent-picker"');
     expect(html).not.toContain('data-testid="composer"');
+    // The compact form fits the 168 px card: no icon, the action still in view.
+    const notice = html.slice(html.indexOf('data-testid="interview-gate-notice"'));
+    expect(html).toMatch(/data-testid="interview-gate-notice"[^>]*data-compact="true"/);
+    expect(notice).not.toContain("lucide-user-round");
+    expect(notice).toContain('data-testid="interview-gate-continue"');
   });
 
   it("keeps today's view for a done, skipped or row-less agent", () => {
