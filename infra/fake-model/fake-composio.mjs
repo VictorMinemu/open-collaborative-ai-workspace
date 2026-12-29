@@ -23,18 +23,42 @@ async function read(req) {
   return JSON.parse(input);
 }
 
-function createSessionMcp(toolkit) {
-  const names =
-    toolkit === "gmail" ? ["GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL"] : [`${toolkit.toUpperCase()}_LIST`];
+// Outlook also tells whose mailbox it is, as Microsoft Graph does: a personal account has no `mail`, only its sign-in name.
+const outlookProfile = {
+  name: "OUTLOOK_GET_PROFILE",
+  description: "Read the mailbox profile",
+  readOnly: true,
+};
+function toolsOf(toolkit) {
+  if (!["gmail", "outlook"].includes(toolkit))
+    return [{ name: `${toolkit.toUpperCase()}_LIST`, description: "List messages", readOnly: true }];
+  const prefix = toolkit.toUpperCase();
+  return [
+    { name: `${prefix}_FETCH_EMAILS`, description: "List messages", readOnly: true },
+    { name: `${prefix}_SEND_EMAIL`, description: "Send a message", readOnly: false },
+    ...(toolkit === "outlook" ? [outlookProfile] : []),
+  ];
+}
+function createSessionMcp(toolkit, account, onCall) {
+  const tools = toolsOf(toolkit);
   return createFakeMcp({
     fixtureTools: () =>
-      names.map((name, i) => ({
+      tools.map(({ name, description, readOnly }) => ({
         name,
-        description: i === 0 ? "List messages" : "Send a message",
+        description,
         inputSchema: { type: "object", properties: {} },
-        annotations: { readOnlyHint: i === 0, destructiveHint: i !== 0 },
+        annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly },
       })),
-    fixtureRead: (name) => (names.includes(name) ? { ok: true, tool: name } : { ok: false }),
+    fixtureRead: (name) => {
+      if (!tools.some((t) => t.name === name)) return { ok: false };
+      onCall({ tool: name, mailbox: account.mailbox });
+      if (name === outlookProfile.name)
+        return {
+          successful: true,
+          data: { displayName: "Fixture", mail: null, userPrincipalName: account.mailbox },
+        };
+      return { ok: true, tool: name };
+    },
   });
 }
 
@@ -43,7 +67,10 @@ export function createFakeComposio({ publicBase }) {
   const accounts = new Map();
   const links = new Map();
   const sessions = new Map();
+  const mailboxes = new Map();
   let valid, stats;
+  // Mailboxes whose session does not answer, one account at a time (the others keep working).
+  let failing = new Set();
   const state = () => structuredClone(stats);
 
   function control(patch) {
@@ -53,11 +80,14 @@ export function createFakeComposio({ publicBase }) {
       Array.isArray(patch) ||
       (patch.mode !== undefined && !modes.includes(patch.mode)) ||
       (patch.validKeys !== undefined &&
-        (!Array.isArray(patch.validKeys) || patch.validKeys.some((k) => typeof k !== "string" || !k)))
+        (!Array.isArray(patch.validKeys) || patch.validKeys.some((k) => typeof k !== "string" || !k))) ||
+      (patch.failingMailboxes !== undefined &&
+        (!Array.isArray(patch.failingMailboxes) ||
+          patch.failingMailboxes.some((m) => typeof m !== "string" || !m)))
     )
       throw new Error("bad patch");
     if (patch.reset === true) {
-      for (const map of [configs, accounts, links, sessions]) map.clear();
+      for (const map of [configs, accounts, links, sessions, mailboxes]) map.clear();
       valid = new Set([digest(FAKE_COMPOSIO_KEY)]);
       stats = {
         mode: "ok",
@@ -67,8 +97,11 @@ export function createFakeComposio({ publicBase }) {
         lastLink: null,
         keyOutsideHeader: false,
         sessionUrls: [],
+        toolCalls: [],
       };
+      failing = new Set();
     }
+    if (patch.failingMailboxes) failing = new Set(patch.failingMailboxes);
     if (patch.mode) stats.mode = patch.mode;
     if (patch.validKeys) valid = new Set(patch.validKeys.map(digest));
     if (patch.expireSessions === true) sessions.clear();
@@ -89,7 +122,11 @@ export function createFakeComposio({ publicBase }) {
     if (!["allow", "deny"].includes(decision)) return fail(res, 400, "bad_decision");
     links.delete(token);
     const callback = new URL(link.callback);
-    if (decision === "allow") account.status = "ACTIVE";
+    if (decision === "allow") {
+      account.status = "ACTIVE";
+      // The person picks the mailbox on the provider's page; OCW is never told which one.
+      mailboxes.set(account.id, url.searchParams.get("mailbox") ?? null);
+    }
     callback.searchParams.set("status", decision === "allow" ? "success" : "failed");
     callback.searchParams.set("connected_account_id", account.id);
     res.writeHead(302, { location: callback.href, "cache-control": "no-store" });
@@ -138,6 +175,7 @@ export function createFakeComposio({ publicBase }) {
     if (mcp || session) {
       const saved = sessions.get((mcp ?? session)[1]);
       if (!saved || !accounts.has(saved.accountId)) return fail(res, 404, "session_gone");
+      if (mcp && failing.has(mailboxes.get(saved.accountId))) return fail(res, 503, "down");
       if (mcp) return saved.handle(req, res, new URL("/mcp", publicBase));
       if (method === "GET") return send(res, 200, saved.response);
     }
@@ -211,7 +249,10 @@ export function createFakeComposio({ publicBase }) {
         config: { user_id: record.user_id, connected_accounts: body.connected_accounts },
       };
       stats.sessionUrls.push(response.mcp.url);
-      sessions.set(id, { accountId: record.id, response, handle: createSessionMcp(toolkit) });
+      const handle = createSessionMcp(toolkit, { mailbox: mailboxes.get(record.id) ?? null }, (call) =>
+        stats.toolCalls.push(call),
+      );
+      sessions.set(id, { accountId: record.id, response, handle });
       return send(res, 201, response);
     }
     return fail(res, 404, "not_found");

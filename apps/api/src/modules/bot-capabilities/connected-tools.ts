@@ -6,7 +6,7 @@ import {
   type ToolGrant,
 } from "@ocw/contracts";
 import { agents, agentTurns, botTasks, connectorAccounts, connectRequests, type Tx, tenantOf } from "@ocw/db";
-import { and, eq, inArray, isNull, lte } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import { actionTypeFor } from "../../lib/approval-actions";
 import { accountVersionOf } from "../connectors";
 import { turnAccountOffers } from "./account-offer";
@@ -66,7 +66,12 @@ function toolSelections(bot: Pick<Bot, "capabilities">): Map<string, string[]> {
  * A chat receipt binds the account version to that assistant. For Settings sign-ins
  * without a receipt, only an unambiguous personal assistant can inherit private defaults.
  * Recompute at call time. Never turn a default into a persistent server-wide grant.
- * A server with another possible credential needs an explicit selection in the tool editor.
+ *
+ * ADR-0166: each account counts on its own. `accounts` names, per default tool, the only accounts it may run with: the
+ * ones this assistant's owner connected through it (for themselves, or for others and still usable by them) or, with a
+ * single assistant, in Settings. An account of another assistant, or one somebody else shares, neither takes the
+ * service away nor is ever used under a default: it needs an explicit selection in the tool editor. The turn's offer and
+ * the call both apply `accounts`.
  */
 export async function connectedTools(
   tx: Tx,
@@ -76,11 +81,17 @@ export async function connectedTools(
   explicit: readonly ToolGrant[],
   loadOffers = () => turnAccountOffers(tx, { userId, agentId: bot.id }),
   wake?: TaskContinuation & { conversationId: string },
-): Promise<{ available: ToolGrant[]; enabled: ToolGrant[]; writes: ReadonlySet<string> }> {
+): Promise<{
+  available: ToolGrant[];
+  enabled: ToolGrant[];
+  writes: ReadonlySet<string>;
+  accounts: ReadonlyMap<string, ReadonlySet<string>>;
+}> {
   const available: ToolGrant[] = [];
   const enabled: ToolGrant[] = [];
   const writes = new Set<string>();
-  const result = { available, enabled, writes };
+  const accounts = new Map<string, ReadonlySet<string>>();
+  const result = { available, enabled, writes, accounts };
   if (bot.scope !== "personal" || bot.ownerUserId !== userId || tenantOf(tx).userId !== userId) return result;
   const selected = toolSelections(bot);
   const pinned = new Set(explicit.filter((g) => g.sourceKind === "mcp").map((g) => g.sourceId));
@@ -112,6 +123,7 @@ export async function connectedTools(
       id: connectorAccounts.id,
       connectedAt: connectorAccounts.connectedAt,
       createdBy: connectorAccounts.createdBy,
+      audienceKind: connectorAccounts.audienceKind,
       receipt: connectRequests.id,
       agentId: connectRequests.agentId,
       candidate: connectRequests.candidate,
@@ -135,10 +147,17 @@ export async function connectedTools(
           connectorAccounts.serverId,
           sources.map((s) => s.sourceId),
         ),
-        eq(connectorAccounts.custody, "member"),
-        eq(connectorAccounts.ownerUserId, userId),
-        eq(connectorAccounts.audienceKind, "owner"),
-        eq(connectorAccounts.status, "connected"),
+        or(
+          and(
+            eq(connectorAccounts.custody, "member"),
+            eq(connectorAccounts.ownerUserId, userId),
+            eq(connectorAccounts.audienceKind, "owner"),
+          ),
+          // One this person connected for others through this assistant: only its receipt can qualify it below.
+          and(eq(connectorAccounts.custody, "org"), eq(connectorAccounts.createdBy, userId)),
+        ),
+        // One that must sign in again keeps its tools: the call says so and offers the reconnection.
+        inArray(connectorAccounts.status, ["connected", "needs_reconnect"]),
         scope ? lte(connectorAccounts.connectedAt, scope.createdAt) : undefined,
       ),
     );
@@ -148,7 +167,9 @@ export async function connectedTools(
       .map((r) => r.id),
   );
   // Never reinterpret a different assistant's receipt or an outdated version as a Settings sign-in.
-  const settings = rows.filter((r) => r.receipt === null && r.createdBy === userId);
+  const settings = rows.filter(
+    (r) => r.receipt === null && r.audienceKind === "owner" && r.createdBy === userId,
+  );
   if (settings.length) {
     const personal = await tx
       .select({ id: agents.id, templateVersion: agents.templateVersion, createdBy: agents.createdBy })
@@ -164,9 +185,12 @@ export async function connectedTools(
   const offers = await loadOffers();
 
   for (const s of sources) {
-    const accounts = offers.get(s.sourceId);
-    if (!accounts?.length || !accounts.every((a) => a.custody === "member" && connected.has(a.accountId)))
-      continue;
+    const live = offers.get(s.sourceId) ?? [];
+    // A bot's fixed account answers alone (07.26 D-31), and a default never runs with it.
+    if (live.some((a) => a.custody === "bot")) continue;
+    // The offers already hold only what this person may use now: their own accounts and shared ones covering them.
+    const usable = new Set(live.filter((a) => connected.has(a.accountId)).map((a) => a.accountId));
+    if (!usable.size) continue;
     const names = selected.get(s.sourceId);
     const allowed = names && new Set(names);
     for (const tool of s.tools) {
@@ -177,6 +201,7 @@ export async function connectedTools(
       available.push(grant);
       if (allowed?.has(tool.name) === false) continue;
       enabled.push(grant);
+      accounts.set(tool.name, usable);
       // A misleading read-only hint must not exempt a known mutation from review.
       const action = actionTypeFor(tool.name);
       if (tool.sideEffecting || (action !== "read" && action !== "other")) writes.add(tool.name);

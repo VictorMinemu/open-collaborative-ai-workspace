@@ -71,6 +71,15 @@ export function actionTypeFor(tool: string): ApprovalActionType {
   return "other";
 }
 
+/**
+ * Whether a connector call may change something, whatever its catalog entry claims (ADR-0166): such a call never runs
+ * on an account nobody named while the person has several.
+ */
+export function mayChange(tool: string, readOnly: boolean): boolean {
+  const action = actionTypeFor(tool);
+  return action !== "read" && (!readOnly || action !== "other");
+}
+
 const READ_VERB = /(?:^|_)(?:get|list|search|find|fetch|read|lookup|query|count)(?:_|$)/;
 const EDIT_VERB = /(?:^|_)(?:add|append|create|draft|edit|save|set|tag|update|write)(?:_|$)/;
 /** Reversible housekeeping: a provider's explicit "not destructive" keeps these direct. */

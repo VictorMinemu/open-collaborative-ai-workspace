@@ -38,6 +38,7 @@ import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
 import { createConversationAccess } from "../chat";
 import { MESSAGE_ACTION_KINDS } from "../chat/readable-kinds";
+import { accountName } from "../connectors";
 import {
   loadPrincipalFacts,
   loadPrincipalFactsMany,
@@ -102,7 +103,8 @@ async function boundAccount(
   if (!exact || viewerId !== t.requestedForUserId) return { other: true };
   const [account] = await tx
     .select({
-      name: connectorAccounts.label,
+      label: connectorAccounts.label,
+      address: connectorAccounts.accountLabel,
       isDefault: connectorAccounts.isDefault,
       custody: connectorAccounts.custody,
     })
@@ -121,7 +123,12 @@ async function boundAccount(
     .limit(1);
   if (!account) return { removed: true };
   if (account.custody === "bot") return;
-  return { name: account.name, isDefault: account.custody === "member" && account.isDefault };
+  // The address only of the viewer's own account (ADR-0166): a shared one is named by its label alone.
+  const own = account.custody === "member";
+  return {
+    ...accountName({ label: account.label, address: own ? account.address : null }),
+    isDefault: own && account.isDefault,
+  };
 }
 
 export type ToolCallRow = typeof toolCallApprovals.$inferSelect;
