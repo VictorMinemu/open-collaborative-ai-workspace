@@ -289,6 +289,15 @@ const EN = {
   // 07.41-21: a key typed in chat as a service or account name (never stored, never echoed).
   model_key_in_chat:
     "That looks like a key. Paste it in the card, not in the chat; ask to connect by the service's name.",
+  // ADR-0145: the person's WhatsApp is linked by the workspace itself, never through a service of the public list.
+  model_whatsapp_link:
+    "WhatsApp is built in. Call ocw_whatsapp_draft with action offer_link now: it posts the card to link it. Don't look for another service.",
+  model_whatsapp_linked:
+    "Their WhatsApp is already linked. Use ocw_whatsapp_read to read the chats they allowed. Don't look for another service.",
+  model_whatsapp_off:
+    "WhatsApp is built in, but it's turned off for this person. Tell them an admin turns it on in Settings, Messaging, Personal WhatsApp for agents. Don't offer another service.",
+  model_whatsapp_private_chat:
+    "WhatsApp is built in and is linked only in a private chat with the person's own agent. Tell them to ask there. Don't offer another service.",
   // `ocw_connections` (07.41-13) and the audience station (07.41-18): sentences the API sends with a refusal.
   model_name_not_found: "I couldn't find a team or person called {name}.",
   model_bot_not_found: "I couldn't find a bot called {name}.",
@@ -630,6 +639,14 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
     "Después de leer contenido externo, solo puedo conectar cosas para ti o reducir quién tiene acceso.",
   model_key_in_chat:
     "Eso parece una clave. Pégala en la tarjeta, no en el chat; pide conectar por el nombre del servicio.",
+  model_whatsapp_link:
+    "WhatsApp viene incluido. Llama ahora a ocw_whatsapp_draft con la acción offer_link: publica la tarjeta para vincularlo. No busques otro servicio.",
+  model_whatsapp_linked:
+    "Su WhatsApp ya está vinculado. Usa ocw_whatsapp_read para leer los chats que ha permitido. No busques otro servicio.",
+  model_whatsapp_off:
+    "WhatsApp viene incluido, pero está apagado para esta persona. Dile que un administrador lo enciende en Ajustes, Messaging, WhatsApp personal para agentes. No ofrezcas otro servicio.",
+  model_whatsapp_private_chat:
+    "WhatsApp viene incluido y solo se vincula en un chat privado con el agente de la propia persona. Dile que lo pida allí. No ofrezcas otro servicio.",
   model_name_not_found: "No encontré ningún equipo ni ninguna persona llamada {name}.",
   model_bot_not_found: "No encontré ningún bot llamado {name}.",
   model_audience_fixed: "Quién usa {label} está fijado y no se puede cambiar desde aquí.",
