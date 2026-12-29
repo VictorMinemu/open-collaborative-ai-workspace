@@ -2780,12 +2780,21 @@ export type AutomationWatch = z.infer<typeof AutomationWatch>;
 export const AutomationWatchSettings = AutomationWatch.partial();
 export type AutomationWatchSettings = z.infer<typeof AutomationWatchSettings>;
 
+/** ADR-0173: what a change of an app's review may name (contracts `AppReviewChange`). */
+export const AppReviewChange = z.strictObject({
+  tellAt: clock.optional(),
+  perNight: z.int().min(1).max(10).optional(),
+  runtime: z.enum(["claude-code", "codex"]).optional(),
+});
+
 /** Contracts `changesOnlyWatch`: the one schedule change that may be proposed after outside content. */
 export function changesOnlyWatch(change: Record<string, unknown> | undefined): boolean {
   const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
   return (
     change?.action === "pause" ||
-    (change?.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+    (change?.action === "update" &&
+      (change.watch !== undefined || change.appReview !== undefined) &&
+      text.every((k) => change[k] === undefined))
   );
 }
 
@@ -4132,6 +4141,8 @@ export const ReminderListItem = z.object({
   nextRunAt: z.string().max(40).nullable(),
   /** ADR-0157: only on a watch: its settings and the version a change of them names. */
   watch: AutomationWatch.optional(),
+  /** ADR-0173: only on the review of an app. */
+  appReview: z.object({ tellAt: ListedText(5).optional(), perNight: z.number().optional() }).optional(),
   version: z.number().int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;

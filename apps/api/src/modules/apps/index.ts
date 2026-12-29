@@ -1,7 +1,7 @@
 import type { ApiModule, Core } from "../../core";
 import { type AppTools, createAppTools } from "./agent";
 import { companyKind } from "./company-kind";
-import type { Apps } from "./context";
+import type { Apps, ReviewAsk } from "./context";
 import { registerAppTopic } from "./live";
 import { registerAppRoutes } from "./routes";
 import { shareKind } from "./share-kind";
@@ -17,19 +17,28 @@ export function createAppsModule(
   sweeper: ReturnType<typeof createAppSweeper>;
   tools: AppTools;
   workZone: WorkApps;
+  /** The review is built on this module, so it is given afterwards. */
+  reviewWith(ask: ReviewAsk): void;
 } {
   const ctx: Apps = { core, ...deps };
   registerAppTopic(ctx);
   ctx.approvals.register(shareKind(ctx));
   ctx.approvals.register(companyKind(ctx));
   const sweeper = createAppSweeper(ctx);
-  const tools = createAppTools(ctx);
+  let review: ReviewAsk | null = null;
+  const tools = createAppTools(ctx, (...asked) => {
+    if (!review) throw new Error("the review of apps is not wired");
+    return review(...asked);
+  });
   return {
     name: "apps",
     ctx,
     sweeper,
     tools,
     workZone: createWorkApps(ctx, tools),
+    reviewWith(ask) {
+      review = ask;
+    },
     register(app) {
       registerAppRoutes(app, ctx);
       sweeper.start();
@@ -39,5 +48,8 @@ export function createAppsModule(
 }
 
 export type { AppTools } from "./agent";
-export type { AppActor, Apps } from "./context";
+export { type AppActor, type Apps, invalid, type ReviewAsk } from "./context";
+export { rowChanged } from "./live";
+export { fold } from "./share-kind";
+export { type OpenApp, openApp } from "./store";
 export type { WorkApps, WorkAppTool } from "./work-zone";

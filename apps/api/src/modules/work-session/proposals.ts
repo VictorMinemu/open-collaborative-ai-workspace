@@ -3,6 +3,7 @@ import {
   type AgentChannelWorkZoneProjectsResponse,
   type AgentChannelWorkZonePropose,
   type AgentChannelWorkZoneProposeResponse,
+  APP_REVIEW_LIMITS,
   type ApprovalHeadline,
   ApprovalOrigin,
   type ApprovalView,
@@ -13,6 +14,7 @@ import {
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_START_KIND,
   WORK_ZONE_WAITING_CODE,
+  type WorkFinding,
   type WorkZoneProposalRefusal,
   type WorkZoneProposalState,
   type WorkZoneProposalView,
@@ -41,6 +43,7 @@ import { conflict, HttpError, notFound } from "../../lib/errors";
 import { previewAccountSources } from "../account-pool";
 import {
   type ApplyResult,
+  type ApprovalCardContent,
   type ApprovalKind,
   type ApprovalRow,
   type ApprovalService,
@@ -100,6 +103,18 @@ export type ProposalStartOutcome =
   | { state: "waiting_for_owner"; ownerName: string; until: string }
   | { state: "failed"; code: string };
 
+/** ADR-0173: what the night review of a mini app leaves for the morning. `itemId` is stored as the proposal's event. */
+export interface FindingProposal {
+  itemId: string;
+  agentId: string;
+  conversationId: string;
+  projectId: string;
+  runtime: RuntimeId;
+  title: string;
+  prompt: string;
+  finding: WorkFinding;
+}
+
 /** What the Agent Channel routes call (the work-session module's `proposals`). */
 export interface WorkZoneProposalService {
   /**
@@ -110,7 +125,15 @@ export interface WorkZoneProposalService {
     tx: Tx,
     p: { turn: AgentTurnRow; input: AgentChannelWorkZonePropose; tainted?: boolean },
   ): Promise<AgentChannelWorkZoneProposeResponse>;
-  listProjects(tx: Tx, p: { turn: AgentTurnRow }): Promise<AgentChannelWorkZoneProjectsResponse>;
+  listProjects(
+    tx: Tx,
+    p: { turn: Pick<AgentTurnRow, "userId"> },
+  ): Promise<AgentChannelWorkZoneProjectsResponse>;
+  /**
+   * ADR-0173: the same proposal without an agent's turn, for the person whose tenant transaction this is. The computer
+   * may be off: it waits for days, and Start checks everything again. The caller tells the person.
+   */
+  proposeFinding(tx: Tx, p: FindingProposal): Promise<{ approvalId: string }>;
   /**
    * The one way to start a proposal without its card (ADR-0154): `userId` pressed Start, or said so in words the caller
    * already accepted as their consent. Runs in that person's tenant transaction and goes through the approval decision,
@@ -164,7 +187,8 @@ function excerpt(prompt: string): string {
   return `${cut.trimEnd()}…`;
 }
 
-const titleOf = (projectName: string) => `Start a session in ${projectName}`.slice(0, 200);
+const titleOf = (projectName: string, p?: Pick<ProposalRow, "title">) =>
+  p?.title ?? `Start a session in ${projectName}`.slice(0, 200);
 
 async function loadProposal(tx: Tx, id: string): Promise<ProposalRow | null> {
   const [p] = await tx.select().from(workZoneProposals).where(eq(workZoneProposals.id, id)).limit(1);
@@ -334,6 +358,16 @@ export function workZoneStartKind(deps: {
     mode: "server_apply",
     resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
     ttlMs: WORK_ZONE_PROPOSAL_LIMITS.pendingTtlMs,
+    maxTtlMs: FINDING_TTL_MS,
+
+    // ADR-0173: the review tells about all of a night's proposals at once, and hears each answer itself.
+    async quiet(tx, row) {
+      return !!(await loadProposal(tx, row.resourceId))?.finding;
+    },
+    async settled(tx, row) {
+      const p = await loadProposal(tx, row.resourceId);
+      if (p?.finding) await reviewDecided(tx, deps.core, p, p.finding);
+    },
 
     async sameAction(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
@@ -342,7 +376,15 @@ export function workZoneStartKind(deps: {
     async hashInput(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
-      return [p.agentId, p.requestedForUserId, p.projectId, p.deviceId, p.runtime, sha256Hex(p.prompt)];
+      return [
+        p.agentId,
+        p.requestedForUserId,
+        p.projectId,
+        p.deviceId,
+        p.runtime,
+        sha256Hex(p.prompt),
+        ...(p.finding ? [p.title, sha256Hex(JSON.stringify(p.finding))] : []),
+      ];
     },
 
     async canDecide(tx, deciderUserId, row) {
@@ -375,7 +417,7 @@ export function workZoneStartKind(deps: {
       const who = await namesOf(tx, p);
       const view: WorkZoneProposalView = {
         type: "work_zone_proposal",
-        title: titleOf(live.project.name),
+        title: titleOf(live.project.name, p),
         project: live.project,
         device: live.device,
         runtime: live.runtime,
@@ -387,6 +429,7 @@ export function workZoneStartKind(deps: {
         workSessionId: p.workSessionId,
         startBlocked: row.status === "pending" ? live.blocked : null,
         waiting: await ownerWait(tx, row, p),
+        ...(p.finding ? { finding: p.finding } : {}),
       };
       return view;
     },
@@ -397,7 +440,7 @@ export function workZoneStartKind(deps: {
       const live = await liveState(tx, perms, p);
       const who = await namesOf(tx, p);
       return {
-        title: titleOf(live.project.name),
+        title: titleOf(live.project.name, p),
         context: `${live.device.name} · ${live.runtime.label}`.slice(0, 120),
         requester: `${who.bot} for ${who.person}`.slice(0, 200),
         tags: [],
@@ -428,10 +471,10 @@ export function workZoneStartKind(deps: {
       };
     },
 
-    // ADR-0150: the card cuts a long prompt.
+    // ADR-0150: the card cuts a long prompt, and a finding's card leaves it out.
     async answerable(tx, row, { outside }) {
       const p = await loadProposal(tx, row.resourceId);
-      return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
+      return !!p && !p.finding && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
     },
 
     async card(tx, row) {
@@ -439,11 +482,12 @@ export function workZoneStartKind(deps: {
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
       const live = await liveState(tx, perms, p);
       const who = await namesOf(tx, p);
-      const title = titleOf(live.project.name);
+      const title = titleOf(live.project.name, p);
+      if (p.finding) return findingCard(row, title, live, p.finding);
       const shown = excerpt(p.prompt);
       const fields: AgentCardField[] = [
         { label: "Project", value: live.project.name },
-        { label: "Device", value: `${live.device.name} · ${live.device.online ? "Online" : "Offline"}` },
+        { label: "Device", value: deviceText(live) },
         { label: "Runtime", value: live.runtime.label },
         // UI-SPEC R8: a proposal only ever starts in `default`, named with the web's plain word (07.22 D-11).
         { label: "Mode", value: PERMISSION_MODE_LABELS.default },
@@ -479,7 +523,13 @@ export function workZoneStartKind(deps: {
         res = await deps.start(
           tx,
           { userId: ctx.deciderUserId, organizationId, clientKind: null },
-          { projectId: p.projectId, deviceId: p.deviceId, runtime: p.runtime, prompt: p.prompt },
+          {
+            projectId: p.projectId,
+            deviceId: p.deviceId,
+            runtime: p.runtime,
+            prompt: p.prompt,
+            ...(p.title ? { title: p.title } : {}),
+          },
           {
             proposedByAgentId: p.agentId,
             approvalId: row.id,
@@ -503,10 +553,114 @@ export function workZoneStartKind(deps: {
         .update(workZoneProposals)
         .set({ workSessionId: res.session.id })
         .where(eq(workZoneProposals.id, p.id));
-      await followWorkSession(tx, deps.core, { ...p, sessionId: res.session.id });
+      if (p.finding) await reviewDecided(tx, deps.core, p, p.finding);
+      else await followWorkSession(tx, deps.core, { ...p, sessionId: res.session.id });
       return { ok: true };
     },
   };
+}
+
+const FINDING_TTL_MS = APP_REVIEW_LIMITS.proposalDays * 24 * 60 * 60 * 1000;
+
+/** The review moves on at once; its minute tick would do the same. */
+const reviewDecided = (tx: Tx, core: Pick<Core, "jobs">, p: ProposalRow, finding: WorkFinding) =>
+  core.jobs.sendInTx(tx, "app_review.advance", {
+    organizationId: p.organizationId,
+    userId: p.requestedForUserId,
+    appId: finding.app.id,
+  });
+
+const deviceText = (live: LiveState) => `${live.device.name} · ${live.device.online ? "Online" : "Offline"}`;
+
+function findingCard(row: ApprovalRow, title: string, live: LiveState, f: WorkFinding): ApprovalCardContent {
+  const files = f.files.length ? f.files.join("\n") : "";
+  return {
+    cardKind: "work_zone",
+    card: {
+      kind: "work_zone",
+      title,
+      fields: [
+        { label: "Cause", value: excerpt(f.cause) },
+        { label: "Plan", value: excerpt(f.plan) },
+        ...(files ? [{ label: "Files", value: excerpt(files) }] : []),
+        { label: "Risk", value: excerpt(f.risk) },
+        { label: "Asked in", value: `${f.app.name} · ${f.rows} ${f.rows === 1 ? "entry" : "entries"}` },
+        { label: "Project", value: live.project.name },
+        { label: "Device", value: deviceText(live) },
+        { label: "Runtime", value: live.runtime.label },
+      ],
+      status: "pending",
+      actions: [{ kind: "open", label: "See prompt", target: `/approvals/${row.id}` }],
+      summary: excerpt(f.cause),
+    },
+    labels: { approve: "Start", deny: "Discard", open: "See prompt" },
+  };
+}
+
+/** `WorkZoneProposalService.proposeFinding`. */
+export async function proposeFinding(
+  tx: Tx,
+  { core, approvals }: WorkZoneProposalDeps,
+  p: FindingProposal,
+): Promise<{ approvalId: string }> {
+  const { organizationId, userId } = tenantOf(tx);
+  if (!userId) throw new Error("a proposal is for a person");
+  const [project] = await tx
+    .select({ deviceId: projects.deviceId })
+    .from(projects)
+    .where(eq(projects.id, p.projectId));
+  if (!project) throw new Error("the review checks its project first");
+  const prompt = p.prompt.trim();
+  const [proposal] = await tx
+    .insert(workZoneProposals)
+    .values({
+      organizationId,
+      agentId: p.agentId,
+      requestedForUserId: userId,
+      conversationId: p.conversationId,
+      threadRootMessageId: null,
+      eventId: p.itemId,
+      projectId: p.projectId,
+      deviceId: project.deviceId,
+      runtime: p.runtime,
+      prompt,
+      promptSha256: sha256Hex(prompt),
+      tainted: true,
+      title: p.title,
+      finding: p.finding,
+    })
+    .returning({ id: workZoneProposals.id });
+  if (!proposal) throw new Error("work zone proposal insert returned no row");
+  const { id: approvalId } = await approvals.request(tx, {
+    kind: WORK_ZONE_START_KIND,
+    resourceId: proposal.id,
+    requestedByAgentId: p.agentId,
+    requestedForUserId: userId,
+    eventId: null,
+    ttlMs: FINDING_TTL_MS,
+    card: { agentId: p.agentId, conversationId: p.conversationId, threadRootMessageId: null },
+  });
+  await core.audit.record(tx, {
+    action: "work_zone.proposed",
+    resourceType: WORK_ZONE_PROPOSAL_RESOURCE,
+    resourceId: proposal.id,
+    actorKind: "agent",
+    actorId: p.agentId,
+    agentId: p.agentId,
+    userId,
+    deviceId: project.deviceId,
+    metadata: {
+      proposalId: proposal.id,
+      approvalId,
+      projectId: p.projectId,
+      deviceId: project.deviceId,
+      runtime: p.runtime,
+      tainted: true,
+      appId: p.finding.app.id,
+      promptChars: prompt.length,
+    },
+  });
+  return { approvalId };
 }
 
 /** `WorkZoneProposalService.start`. */
@@ -797,7 +951,7 @@ export async function mayOpenRepoProject(
 export async function listProposableProjects(
   tx: Tx,
   deps: Pick<WorkZoneProposalDeps, "perms">,
-  p: { turn: AgentTurnRow },
+  p: { turn: Pick<AgentTurnRow, "userId"> },
 ): Promise<AgentChannelWorkZoneProjectsResponse> {
   const human = p.turn.userId;
   if (!(await mayCreate(tx, deps.perms, human))) return { projects: [] };

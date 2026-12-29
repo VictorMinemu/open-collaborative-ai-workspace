@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppReviewChange } from "./app-review";
 import {
   APP_LIMITS,
   AppCollections,
@@ -67,6 +68,21 @@ export const AppsCall = z.discriminatedUnion("action", [
     role: AppShareRole.default("use"),
   }),
   z.strictObject({ action: z.literal("unshare"), ...app, with: z.string().trim().min(1).max(120) }),
+  /** `project`: a project's name or id. Nothing runs until the person confirms. */
+  z.strictObject({
+    action: z.literal("review"),
+    ...app,
+    collection: AppKey,
+    project: z.string().trim().min(1).max(200),
+    at: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time such as 02:00")
+      .default("02:00"),
+    timeZone: z.string().trim().min(1).max(64),
+    instructions: z.string().trim().max(4000).optional(),
+    name: z.string().trim().min(1).max(60).optional(),
+    ...AppReviewChange.shape,
+  }),
   z.strictObject({ action: z.literal("delete"), ...app }),
   z.strictObject({ action: z.literal("undelete"), ...app }),
 ]);

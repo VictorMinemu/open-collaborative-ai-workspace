@@ -471,6 +471,7 @@ export const AppRow = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   canChange: z.boolean(),
+  /** What a review does about it (ADR-0173): `state` (`APP_WORK_STATES`) and `session`, null for whoever may not open it. */
   work: z.record(z.string(), z.unknown()).nullable().default(null),
 });
 export type AppRow = z.infer<typeof AppRow>;

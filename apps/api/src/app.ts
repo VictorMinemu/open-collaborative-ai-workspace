@@ -65,6 +65,7 @@ import {
 } from "./modules/agent-channel";
 import { companySettings, createAgentSettings, mySettings } from "./modules/agent-settings";
 import { createAiChatModule } from "./modules/ai-chat";
+import { type AppReviewModule, createAppReviewModule, createAskForReview } from "./modules/app-review";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
 import { createAppsModule } from "./modules/apps";
@@ -200,6 +201,8 @@ export interface BuiltApp {
   /** Bot browsers (07.8-14): the context module and its `browser` events handler (tests drive their own consumers). */
   browser: BrowserModule;
   /** The Work Zone session module (07.16-06): tests call its `start` with a bot's agent option. */
+  /** ADR-0173: tests move its clock. */
+  appReview: AppReviewModule;
   workSession: WorkSessionModule;
   workspaceMcp: OcwMcpModule;
   /** The Work Zone browser module (07.13-08): tests reach its device handler and hub. */
@@ -817,12 +820,24 @@ export async function buildApp(
   core.inventoryTools = (tx, agentId, humanUserId) =>
     currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
   registerPublicRoutes(app, miniApps.ctx);
+  if (!workSession.proposals) throw new Error("the review of a mini app proposes Work Zone sessions");
+  const appReview = createAppReviewModule({
+    core,
+    perms,
+    apps: madeApps.ctx,
+    sessions: workSession.readOnly,
+    proposals: workSession.proposals,
+  });
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,
     modelGateway,
     memory,
+    appReview: appReview.port,
   });
+  madeApps.reviewWith(
+    createAskForReview({ automations: automation.proposals, projects: workSession.proposals }),
+  );
   // 07.25-14 (D-02, D-20): the one FileRef resolver; each root is decided by its owner module as the viewer.
   core.fileRefs = createFileRefResolver({
     core,
@@ -886,6 +901,7 @@ export async function buildApp(
     artifactModule,
     miniApps,
     madeApps,
+    appReview, // ADR-0173: what a mini app collects, looked into at night
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSidebarModule(core), // ADR-0159: a person's open sections and groups of chats
@@ -1046,6 +1062,7 @@ export async function buildApp(
     sandbox,
     browser,
     workSession,
+    appReview,
     workspaceMcp,
     workBrowser,
     automation: { proposals: automation.proposals, reminders: automation.reminders },

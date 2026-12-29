@@ -33,6 +33,7 @@ const OURS = [
   "20270123090000_shared_host_grants",
   "20270124090000_mini_apps_made_by_talking",
   "20270126090000_mini_apps_sharing",
+  "20270128090000_mini_apps_night_review",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

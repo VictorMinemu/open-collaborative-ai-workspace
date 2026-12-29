@@ -94,12 +94,14 @@ import { registerProjectRemovalRoutes } from "./projects-remove";
 import { createProposalStarts } from "./proposal-starts";
 import {
   listProposableProjects,
+  proposeFinding,
   proposeWorkZone,
   startProposal,
   type WorkZoneProposalService,
   workZoneStartKind,
 } from "./proposals";
 import { createModelProxySessionPort, type ModelProxySessionPort } from "./proxy-port";
+import { createReadOnlySessions, type ReadOnlySessions } from "./read-only";
 import { createSessionToolHandler } from "./rename";
 import { revokeCauseOf } from "./revoke-cause";
 import { registerWorkSessionRoutes } from "./routes";
@@ -192,6 +194,7 @@ export {
   type ProxyLimitedInput,
   type ProxySession,
 } from "./proxy-port";
+export type { ReadOnlySessions } from "./read-only";
 export { revokeCauseOf } from "./revoke-cause";
 export {
   ACTIVE_STATES,
@@ -275,6 +278,8 @@ export interface WorkSessionModule extends ApiModule {
   /** ADR-0129: `ocw_work_zone_read` and `ocw_work_zone_control`. Null without the approval service. */
   sessionControl: WorkSessionControl | null;
   projectTools: ProjectToolService | null;
+  /** ADR-0173: sessions that only look into a project, for the night review of a mini app. */
+  readOnly: ReadOnlySessions;
   /**
    * 07.16-15 (PD-03): a bot's own Work Zone sessions. The Agent Channel routes call these inside the bot's sponsor's
    * tenant transaction; every start goes through `start` above (`createWorkSession` with the agent layer).
@@ -512,6 +517,7 @@ export function createWorkSessionModule(
     const proposalDeps = { core, perms, approvals };
     proposals = {
       propose: (tx, p) => proposeWorkZone(tx, proposalDeps, p),
+      proposeFinding: (tx, p) => proposeFinding(tx, proposalDeps, p),
       start: (tx, p) => startProposal(tx, approvals, p),
       listProjects: (tx, p) => listProposableProjects(tx, proposalDeps, p),
     };
@@ -539,6 +545,7 @@ export function createWorkSessionModule(
 
   return {
     name: "work-session",
+    readOnly: createReadOnlySessions(children),
     readWorkCard: createLaunchCardReader({ core, svc: service, perms }),
     async reportDenial(req, error) {
       const auth = req.auth;

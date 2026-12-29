@@ -5,6 +5,7 @@ import type { ApprovalService } from "../approval";
 import type { MemoryService } from "../memory";
 import type { ModelGateway } from "../model-gateway";
 import type { PermissionService } from "../organization";
+import type { AppReviewPort } from "./app-review";
 import type { AutomationService } from "./service";
 
 /** One automation as stored (`app.automations`). */
@@ -60,6 +61,8 @@ export interface AutomationSeamDeps {
   modelGateway: ModelGateway;
   /** Memory files of the bot's run turns (07.2-11), like any turn; absent = run turns carry no memory. */
   memory?: MemoryService;
+  /** ADR-0173: the review of a mini app. */
+  appReview: AppReviewPort;
   service: AutomationService;
 }
 

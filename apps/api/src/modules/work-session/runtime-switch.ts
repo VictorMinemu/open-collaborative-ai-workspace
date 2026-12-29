@@ -67,6 +67,7 @@ const refuse = (message: string, code = "runtime_switch_unavailable") => conflic
 async function sessionBlock(tx: Tx, s: SessionRow): Promise<string | null> {
   if (s.status === "archived") return "This session is archived.";
   if (s.startedByAgentId) return "A bot runs this session with the agent of its Work Zone profile.";
+  if (s.readOnly) return "This session only looked at the project.";
   if (s.folderPreparationId) return "This private folder session keeps the agent you reviewed.";
   if (s.checkoutConflict) return "Choose what to do with the project first.";
   const [project] = await tx

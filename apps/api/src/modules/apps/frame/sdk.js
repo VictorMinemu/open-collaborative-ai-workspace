@@ -374,6 +374,8 @@
     save,
     /** Tandem shows the address and asks before it opens. */
     open: (url) => call("open", { url: String(url) }),
+    /** The Work Zone session of a row (`row.work.session`). */
+    openWork: (row) => call("work", { id: row?.work?.session }),
     download: (name, text, type = "text/csv") =>
       call("download", { name: String(name), text: String(text), type }),
     Error: AppError,

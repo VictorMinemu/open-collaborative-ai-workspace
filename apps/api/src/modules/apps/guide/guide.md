@@ -72,6 +72,15 @@ await ocw.picture(f, "large");                       // its address, for a canva
 Only `f.image` files have a picture; show the name of the rest. `<div class="thumbs">` lays them out in small squares.
 Disable the save button while files upload.
 
+## Work on a row
+
+When a person has a list reviewed every night (`ocw_apps`, action `review`), Tandem investigates what people write there
+in a project, and says on each row how far it is. The app only shows it, and cannot change it. `row.work` is null or
+`{ state, session }`. The states: `investigating`, `investigated`, `waiting` (for that person to start it),
+`in_progress`, `done` and `discarded`; ignore any other. `session` is there only for whoever may open it, and
+`ocw.openWork(row)` opens it. `watch` also calls when only this changes. Show it on any list that collects requests, bugs
+or improvements, as the example does. It is apart from the status people set themselves.
+
 ## What does not exist here
 
 - Internet: no fetch, scripts, fonts, pictures or styles from outside. Draw with inline SVG, CSS or canvas.

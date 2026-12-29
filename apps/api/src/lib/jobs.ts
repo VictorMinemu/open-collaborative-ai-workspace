@@ -295,6 +295,9 @@ export const JOB_QUEUES = {
   "local_folder.sweep": z.strictObject({ organizationId: Id, ownerId: Id, preparationId: Id, objectId: Id }),
   "signin.close": z.strictObject({ organizationId: Id, contextId: Id, agentId: Id }),
   "mini_app.sweep": Empty,
+  // ADR-0173: the next step of the night review one person keeps of one mini app, taken again from the rows.
+  "app_review.tick": Empty,
+  "app_review.advance": z.strictObject({ organizationId: Id, userId: Id, appId: Id }),
   // Calendar and native delivery jobs re-read current state from identifiers.
   "meeting.due": Empty,
   "meeting.refresh": MeetingCalendarJob,
@@ -381,6 +384,7 @@ export type TickQueue =
   | "consult.tick"
   | "search.sweep"
   | "mini_app.sweep"
+  | "app_review.tick"
   | "web.cache_purge"
   | "bot_task.tick"
   | "bot_chat_queue.sweep"

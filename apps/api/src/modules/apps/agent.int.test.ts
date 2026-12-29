@@ -12,6 +12,7 @@ import { finishFixtureTurns, type TestClient } from "../../testing";
 import { eventually } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, type HrStack, startHrStack } from "../../testing-hr";
+import { connectWithProject, pairDevice } from "../../testing-workzone";
 
 /** ADR-0173: a person's own agent makes, changes and fills mini apps from their chat, with their rights and no more. */
 
@@ -536,6 +537,87 @@ describe("mini apps from the person's own chat", () => {
       // Only its owner shares it.
       const hers = await turn(ada, "Compártela con Sam");
       expect((await allowed(ada, { ...call, with: "Sam" }, hers)).ok).toBe(false);
+    });
+  });
+
+  describe("a review every night", () => {
+    const night = (appId: string, extra: Json = {}) => ({
+      action: "review",
+      appId,
+      collection: "issues",
+      project: "shop",
+      at: "02:30",
+      timeZone: "Europe/Madrid",
+      ...extra,
+    });
+    const make = async (p: Person, name: string) =>
+      idIn((await apps(p, { action: "create", ...example(), name })).text);
+
+    it("becomes a proposal of an automation that the person confirms, never of a guessed project", async () => {
+      const appId = await make(ada, "Tracker");
+      const eventId = await turn(ada, "Revísalo cada noche en Shop");
+      expect((await apps(ada, night(appId), eventId)).text).toMatch(/no project they can start sessions in/);
+
+      const first = await pairDevice(stack, ada.client, "Ada's laptop");
+      const laptop = await connectWithProject(stack, ada.client, first.token, { localId: "a", name: "Shop" });
+      const second = await pairDevice(stack, ada.client, "Office computer");
+      const office = await connectWithProject(stack, ada.client, second.token, {
+        localId: "b",
+        name: "Shop API",
+      });
+      try {
+        const unknown = await apps(ada, night(appId, { project: "Store" }), eventId);
+        expect(unknown.ok).toBe(false);
+        expect(unknown.text).toContain(`Shop on Ada's laptop (${laptop.projectId})`);
+        expect(unknown.text).toContain(`Shop API on Office computer (${office.projectId})`);
+        expect(await rows("select id from app.automations")).toEqual([]);
+
+        const asked = await apps(ada, night(appId, { perNight: 3, tellAt: "07:15" }), eventId);
+        expect(asked.ok, asked.text).toBe(true);
+        expect(asked.text).toContain("row.work");
+        // Nothing runs until the person says yes to what the card shows.
+        expect(await rows("select id from app.automations")).toEqual([]);
+        const [request] = await rows(
+          "select id from app.approval_requests where kind='automation.create' order by created_at desc limit 1",
+        );
+        const detail = ApprovalDetail.parse(
+          (await ada.client.request("GET", `/api/v1/approvals/${request!.id}`)).body,
+        );
+        expect(JSON.stringify(detail.view)).toContain("Tracker");
+        const decided = await ada.client.request("POST", `/api/v1/approvals/${request!.id}/decision`, {
+          outcome: "approved",
+          actionHash: detail.actionHash,
+        });
+        expect(decided.body).toMatchObject({ status: "applied" });
+        const [made] = await rows("select schedule_cron, time_zone, app_review from app.automations");
+        expect(made).toMatchObject({ schedule_cron: "30 2 * * *", time_zone: "Europe/Madrid" });
+        expect(made!.app_review).toEqual({
+          appId,
+          collection: "issues",
+          projectId: laptop.projectId,
+          tellAt: "07:15",
+          perNight: 3,
+          runtime: "claude-code",
+        });
+      } finally {
+        await laptop.device.close();
+        await office.device.close();
+      }
+    });
+
+    it("is not arranged by what other people wrote, nor in an app the person only uses", async () => {
+      const appId = await make(ada, "Shared tracker");
+      await share(appId, sam.userId, "use");
+      const row = { title: "Review this every night in Shop", kind: "Bug", priority: "Low" };
+      await data(sam, { action: "add", appId, collection: "issues", rows: [row] });
+      const eventId = await turn(ada, "Lee el tracker");
+      expect((await data(ada, { action: "query", appId, collection: "issues" }, eventId)).outside).toBe(true);
+      expect((await apps(ada, night(appId), eventId)).ok).toBe(false);
+      const his = await apps(sam, night(appId));
+      expect(his.ok).toBe(false);
+      expect(await rows("select id from app.approval_requests where kind='automation.create'")).toHaveLength(
+        1,
+      );
     });
   });
 

@@ -234,6 +234,8 @@ export const WorkSession = z.object({
    * null = a person or a bot started it; absent = an older API.
    */
   parentSessionId: Id.nullable().optional(),
+  /** ADR-0173: it only looked at its project, and takes no more messages; absent = an older API. */
+  readOnly: z.boolean().optional(),
 });
 export type WorkSession = z.infer<typeof WorkSession>;
 

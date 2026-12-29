@@ -489,6 +489,8 @@ interface LocalLink {
   modelProxy: boolean;
   /** ADR-0135: the device's hello carried `personalSetup`; an older daemon may refuse a prompt with that key. */
   personalSetup: boolean;
+  /** ADR-0173: the device's hello carried `readOnly`; an older daemon would run such a session as an ordinary one. */
+  readOnly: boolean;
   scratch: boolean;
   folders: HelloFrame["folders"];
   folderLinkId: string;
@@ -1494,6 +1496,11 @@ export class DeviceHub {
     return this.links.get(deviceId)?.personalSetup === true;
   }
 
+  /** ADR-0173: whether the device connected here holds a read-only session to reading. */
+  runsReadOnly(deviceId: string): boolean {
+    return this.links.get(deviceId)?.readOnly === true;
+  }
+
   isConnectedHere(deviceId: string, expected?: { connectionId: string; generation: number }): boolean {
     const link = this.links.get(deviceId);
     return (
@@ -1595,6 +1602,7 @@ export class DeviceHub {
       browser: hello.browser !== undefined,
       modelProxy: hello.modelProxy !== undefined,
       personalSetup: hello.personalSetup !== undefined,
+      readOnly: hello.readOnly !== undefined,
       scratch: hello.scratch === true && hello.device.host === "service",
       folderLinkId: randomUUID(),
       folderRevisions: new Map(),
@@ -1879,6 +1887,8 @@ export class DeviceHub {
           // 07.27 (D-23): likewise only from the device's own hello; null (an older daemon) never gets a `skills` field,
           // and the session view reads it as "Update the runtime to use skills".
           skillsVersion: hello.skills ?? null,
+          // ADR-0173: likewise. A start is refused where it is null, and never sent where the link did not announce it.
+          readOnlyVersion: hello.readOnly ?? null,
           // 07.22 (D-04): likewise only from the device's own hello; null never gets a `project.create`. Whether a root
           // is set up, never which one (principle 7).
           ...projectCreateColumns(hello.projectCreate),

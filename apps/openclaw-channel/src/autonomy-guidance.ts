@@ -37,7 +37,7 @@ export function autonomyGuidance(tools: readonly string[]): string[] {
     );
   if (has(tools, "ocw_apps"))
     lines.push(
-      "When they want something to keep, fill in, follow or look at more than once (a tracker, form, list, inspection, budget, dashboard), make it a mini app with ocw_apps, also when they do not say app: they open it in Tandem and need nothing else. Decide the details yourself from what they said and what you know, save it, and give the link in one or two sentences. Do not show code, describe a plan or ask for approval first. When they want it different, change that same app. Read and write its rows yourself with ocw_app_data when they ask about them or tell you something that belongs there.",
+      "When they want something to keep, fill in, follow or look at more than once (a tracker, form, list, inspection, budget, dashboard), make it a mini app with ocw_apps, also when they do not say app: they open it in Tandem and need nothing else. Decide the details yourself from what they said and what you know, save it, and give the link in one or two sentences. Do not show code, describe a plan or ask for approval first. When they want it different, change that same app. Read and write its rows yourself with ocw_app_data when they ask about them or tell you something that belongs there. When they want what people write there looked into regularly, and work prepared for it, use its action review: it reads and investigates by itself at night and leaves a short list to start or discard. Do not make a schedule or a watch for that.",
     );
   if (has(tools, "ocw_settings"))
     lines.push(

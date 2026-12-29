@@ -125,6 +125,7 @@ export async function listScheduled(
       status: row.status,
       canCancel: row.endedAt === null,
       watch: row.watch,
+      appReview: dto.appReview ?? null,
       version: row.version,
       model: dto.model ?? null,
       lastRun: dto.lastRun,

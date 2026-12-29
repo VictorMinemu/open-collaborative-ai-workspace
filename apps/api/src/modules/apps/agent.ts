@@ -13,7 +13,7 @@ import { apps, type Tx } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 import { HttpError } from "../../lib/errors";
-import { type AppActor, type Apps, invalid } from "./context";
+import { type AppActor, type Apps, invalid, type ReviewAsk } from "./context";
 import { addRow, queryRows, removeRow, summarize, updateRow } from "./rows";
 import { deleteApp, sharesOf, unshareApp } from "./share";
 import { fold, proposeShare, type ShareTurn, whom } from "./share-kind";
@@ -83,7 +83,7 @@ function parsed<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
   );
 }
 
-export function createAppTools(ctx: Apps): AppTools {
+export function createAppTools(ctx: Apps, review: ReviewAsk): AppTools {
   /** After outside content the agent keeps working in what only its person uses. */
   async function mayChange(tx: Tx, actor: AppActor, turn: AppToolTurn, appId: string) {
     if (!turn.tainted || turn.allowed) return;
@@ -297,6 +297,15 @@ export function createAppTools(ctx: Apps): AppTools {
             : { kind: from.kind as "person" | "team", id: from.id! },
         );
         return { text: `${from.name} does not have it any more.` };
+      }
+      case "review": {
+        const { agentId } = actor;
+        if (!turn.turn || !agentId)
+          throw invalid([
+            "Not from here. The person asks their own agent in Chats, or sets it up on the app's own page.",
+          ]);
+        clean(turn);
+        return { text: await review(tx, { ...actor, agentId }, turn.turn, call) };
       }
       case "delete":
       case "undelete": {

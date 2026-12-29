@@ -331,6 +331,20 @@ describe("mini apps from a Work Zone session", () => {
     expect(await taintOf(other)).toBe(false);
   });
 
+  it("does not arrange a nightly review: the person does, with their own agent or on the app's page", async () => {
+    const lease = await start();
+    const asked = await call(lease, APPS, {
+      action: "review",
+      appId: await make(ben),
+      collection: "ideas",
+      project: "Shop",
+      at: "02:00",
+      timeZone: "UTC",
+    });
+    expect(asked).toMatchObject({ isError: true });
+    expect(asked.text).toContain("Not from here");
+  });
+
   it("leaves out the one tool a rule of the organization denies the author, also in a turn that had it", async () => {
     const appId = await make(ben);
     const lease = await start();
@@ -354,7 +368,10 @@ describe("mini apps from a Work Zone session", () => {
     const { core, approvals } = s.stack.built;
     const perms = createPermissionService(core);
     const ctx = { core, perms, approvals, storage: null };
-    const apps = createWorkApps(ctx, createAppTools(ctx));
+    const apps = createWorkApps(
+      ctx,
+      createAppTools(ctx, async () => ""),
+    );
     const agent = async (as: TestClient) => {
       const { agent } = await ok(as.request("POST", "/api/v1/agents/personal", {}));
       await query("update app.agents set status = 'ready' where id = $1", [agent.id]);

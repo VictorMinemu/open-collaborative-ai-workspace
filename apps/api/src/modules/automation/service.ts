@@ -51,7 +51,7 @@ import {
 } from "@ocw/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { HttpError } from "../../lib/errors";
+import { conflict, HttpError } from "../../lib/errors";
 import { findAgent } from "../agent";
 import type { ApprovalService } from "../approval";
 import { currentTurnTools, effectiveDailyLimit, loadPolicy, readCapabilities } from "../bot-capabilities";
@@ -77,6 +77,7 @@ import {
   type TriggerAdapter,
   type TriggerDeps,
 } from "./actions";
+import type { AppReviewPort } from "./app-review";
 import { AUTOMATION_CREATE_KIND, automationCreateKind, closeDraft } from "./approval-kind";
 import { escalationFor, escalationNotAllowed, validateEscalation } from "./escalation";
 import { checkEditedAutomation } from "./growth-drafts";
@@ -163,6 +164,8 @@ export interface AutomationService {
   caps(tx: Tx): Promise<AutomationCaps>;
   /** ADR-0157: the most runs a day a watch of this agent may plan: never more than the turns the agent has. */
   watchRunsCap(tx: Tx, agentId: string, caps: AutomationCaps): Promise<number>;
+  /** ADR-0173: the review an app has, whoever keeps it. */
+  reviewOf(tx: Tx, appId: string): Promise<AutomationRow | null>;
   toDto(tx: Tx, row: AutomationRow, viewer: AutomationActor): Promise<Automation>;
   /** `toDto` for many rows in one batched read, in their order (07.24-18: the Scheduled page). */
   toDtos(tx: Tx, rows: readonly AutomationRow[], viewer: AutomationActor): Promise<Automation[]>;
@@ -192,10 +195,12 @@ export function targetError(code: TargetCode): HttpError {
  * True when a write was refused because its board column was deleted after the target was decided (the column's FK,
  * 07.6 review A HI-03): the target is not postable any more, not a server error. Drizzle wraps the driver's error.
  */
-function columnGone(err: unknown): boolean {
+const columnGone = (err: unknown) => broke(err, "23503", "automations_board_column_fk");
+
+function broke(err: unknown, code: string, constraint: string): boolean {
   for (let e: unknown = err, depth = 0; e && typeof e === "object" && depth < 3; depth++) {
     const pg = e as { code?: unknown; constraint?: unknown; cause?: unknown };
-    if (pg.code === "23503" && pg.constraint === "automations_board_column_fk") return true;
+    if (pg.code === code && pg.constraint === constraint) return true;
     e = pg.cause;
   }
   return false;
@@ -207,6 +212,7 @@ async function writingTarget<T>(write: () => Promise<T>): Promise<T> {
     return await write();
   } catch (err) {
     if (columnGone(err)) throw targetError("target_not_postable");
+    if (broke(err, "23505", "automations_app_review_uq")) throw appReviewExists();
     throw err;
   }
 }
@@ -402,6 +408,11 @@ const watchNotAllowed = () =>
 const watchNeverRuns = () =>
   new HttpError(400, "watch_never_runs", "Its quiet hours cover every check. Change them or the schedule");
 
+const appReviewNotAllowed = (why = "A review of an app repeats in the chat of your own agent") =>
+  new HttpError(400, "app_review_not_allowed", why);
+const appReviewExists = () =>
+  conflict("This app already has a nightly review. Change that one instead.", "app_review_exists");
+
 const fanOutNotAllowed = () =>
   new HttpError(
     400,
@@ -515,7 +526,8 @@ export function createAutomationService(
   perms: PermissionService,
   access: ConversationAccess,
   /** The proposals an edited form closes (R5, 07.6-12); absent = `fromApprovalId` is always `approval_not_found`. */
-  approvals?: ApprovalService,
+  approvals: ApprovalService,
+  appReview: AppReviewPort,
 ): AutomationService {
   const kinds = createActionRegistry();
   const triggerDeps: TriggerDeps = { core, perms };
@@ -1011,6 +1023,7 @@ export function createAutomationService(
         // Phase 34 (D-04): a follow-up of the owner's personal WhatsApp; null for every other automation.
         source: row.sourceKind ?? null,
         watch: row.watch,
+        appReview: row.appReview ? { ...row.appReview, ...(await appReview.names(tx, row.appReview)) } : null,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -1026,6 +1039,14 @@ export function createAutomationService(
     },
     actionKind(kind) {
       return kinds.get(kind);
+    },
+    async reviewOf(tx, appId) {
+      const [row] = await tx
+        .select()
+        .from(automations)
+        .where(and(sql`${automations.appReview}->>'appId'=${appId}`, isNull(automations.endedAt)))
+        .limit(1);
+      return row ?? null;
     },
 
     caps: loadCaps,
@@ -1109,7 +1130,7 @@ export function createAutomationService(
             const suggestionId = await checkEditedAutomation(
               tx,
               core,
-              automationCreateKind({ core, perms, service }),
+              automationCreateKind({ core, perms, service, appReview }),
               row,
               edited,
             );
@@ -1194,6 +1215,13 @@ export function createAutomationService(
       if (watch && (!decided.personal || delivery.dmDelivery !== "new_chat" || trigger.kind !== "schedule"))
         throw watchNotAllowed();
       if (watch && input.preapprovedTools?.length) throw watchNotAllowed();
+      const review = input.appReview ?? null;
+      if (review) {
+        if (!decided.personal || delivery.dmDelivery !== "new_chat") throw appReviewNotAllowed();
+        const why = await appReview.refusal(tx, review);
+        if (why) throw appReviewNotAllowed(why);
+        if (await service.reviewOf(tx, review.appId)) throw appReviewExists();
+      }
       const watched =
         watch && trigger.kind === "schedule"
           ? await watchColumns(tx, input.agentId, trigger.schedule, watch, caps)
@@ -1246,6 +1274,7 @@ export function createAutomationService(
             modelId: model?.modelId ?? null,
             sourceKind,
             ...(watched ? { watch, ...watched } : {}),
+            appReview: review,
           })
           .returning(),
       );
@@ -1494,6 +1523,20 @@ export function createAutomationService(
               caps,
             )
           : null;
+      // ADR-0173: a review stays one, of the same app in the same project.
+      const review = before.appReview ? { ...before.appReview, ...input.appReview } : null;
+      if (input.appReview && !review) throw appReviewNotAllowed();
+      if (
+        review &&
+        (!decided.personal ||
+          kind !== "schedule" ||
+          timing.scheduleKind !== "cron" ||
+          delivery.dmDelivery !== "new_chat" ||
+          fanOut?.enabled ||
+          !!input.model ||
+          !!input.preapprovedTools?.length)
+      )
+        throw appReviewNotAllowed();
       // What it told, and its chat, belong to the agent it had.
       const moved = before.watch !== null && agentId !== before.agentId;
       if (moved) await forgetWatch(tx, before.id);
@@ -1539,6 +1582,7 @@ export function createAutomationService(
               ? before.maxRunsPerDay
               : (input.maxRunsPerDay ?? before.maxRunsPerDay),
         ...(watched ? { watch, ...watched } : {}),
+        ...(review ? { appReview: review } : {}),
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
         dmDelivery: delivery.dmDelivery,

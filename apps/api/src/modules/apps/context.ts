@@ -1,9 +1,11 @@
-import type { AppRole } from "@ocw/contracts";
+import type { AppRole, AppsCall } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
 import type { ApprovalService } from "../approval";
 import type { ObjectStorage } from "../artifact";
 import type { PermissionService } from "../organization";
+import type { ShareTurn } from "./share-kind";
 
 export interface Apps {
   core: Core;
@@ -22,6 +24,14 @@ export interface AppActor {
   /** An agent that has read outside content: what it writes may carry it. */
   outside?: boolean;
 }
+
+/** Asks its person for a review of an app every night; answers with a sentence for the model. */
+export type ReviewAsk = (
+  tx: Tx,
+  actor: AppActor & { agentId: string },
+  turn: ShareTurn,
+  call: Extract<AppsCall, { action: "review" }>,
+) => Promise<string>;
 
 /** Missing, archived and not shared are one answer. */
 export const noApp = () => notFound("This app does not exist or is not shared with you.", "app_not_found");

@@ -87,7 +87,9 @@ export function automationFiles(
           ? ["Run on schedule", "Open a conversation for each new item"]
           : item.watch
             ? ["Read your connected services on schedule", "Tell you what matters"]
-            : ["Run on schedule"],
+            : item.appReview
+              ? ["Read the app on schedule", "Investigate in the project without changing it"]
+              : ["Run on schedule"],
       lastRun: item.lastRun
         ? {
             status: {

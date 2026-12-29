@@ -6,6 +6,7 @@ import type { ModelGateway } from "../model-gateway";
 import type { PermissionService } from "../organization";
 import { automationOriginNames } from "./access";
 import type { AutomationSeamDeps } from "./actions";
+import type { AppReviewPort } from "./app-review";
 import { type AutomationProposals, registerAutomationApprovalKind } from "./approval-kind";
 import { recordBackgroundFailure } from "./automation-failure";
 import { type AutomationFanOut, createAutomationFanOut, registerFanOutWorker } from "./fan-out";
@@ -41,6 +42,7 @@ export type {
   TriggerAdapter,
   TriggerDeps,
 } from "./actions";
+export type { AppReviewPort } from "./app-review";
 export {
   AUTOMATION_CREATE_KIND,
   type AutomationProposals,
@@ -48,8 +50,10 @@ export {
   type ProposalRefusal,
   type ProposingTurn,
 } from "./approval-kind";
+export { decideRunAuthority } from "./budget";
 export { type AutomationFanOut, externalKeyHash, type FanOutOpenInput, itemEventId } from "./fan-out";
 export { type FeedSource, followUpEvent, followUpFeed, followUpFeeds } from "./follow-up-source";
+export { defuseMentions, inertMarkdown } from "./inbound-card";
 export { checkAutomationModel } from "./model";
 export { automationRecovery } from "./recovery";
 export {
@@ -66,6 +70,7 @@ export {
   nextInstant,
   nextRunAfter,
   nextRuns,
+  storedSchedule,
   validateSchedule,
 } from "./schedule";
 export {
@@ -82,7 +87,7 @@ export {
   targetOf,
 } from "./service";
 export { createSignInMail, type SignInMail } from "./signin-mail";
-export { refusalReason } from "./targets";
+export { privateChatFor, refusalReason } from "./targets";
 export type { AutomationWatches } from "./watch";
 export { recordBackgroundFailure };
 export type AutomationFailurePort = {
@@ -98,6 +103,8 @@ export interface AutomationDeps {
   modelGateway: ModelGateway;
   /** The bot's memory in run turns (09's runner hands it to `deliverAutomationRun`). */
   memory?: MemoryService;
+  /** ADR-0173: reads a mini app at night. */
+  appReview: AppReviewPort;
 }
 
 export function createAutomationModule(
@@ -121,11 +128,21 @@ export function createAutomationModule(
     record: recordBackgroundFailure,
     settle: (tx, id) => settleBlockedRun(tx, core, id),
   };
-  const service = createAutomationService(core, deps.perms, createConversationAccess(core), deps.approvals);
+  const service = createAutomationService(
+    core,
+    deps.perms,
+    createConversationAccess(core),
+    deps.approvals,
+    deps.appReview,
+  );
   const seams: AutomationSeamDeps = { ...deps, service };
   // Each seam is wired here once; its plan fills its own file (09 runner, 10 webhooks, 11 mailboxes, 12 the approval
   // kind, 21 inbound) and never edits this index (P-01). 12 also returns the proposal entry point the Agent Channel serves.
-  const proposals = registerAutomationApprovalKind(deps.approvals, service, { core, perms: deps.perms });
+  const proposals = registerAutomationApprovalKind(deps.approvals, service, {
+    core,
+    perms: deps.perms,
+    appReview: deps.appReview,
+  });
   const fanOut = createAutomationFanOut(core, { perms: deps.perms });
   // 07.24 (D-20, D-26): the Scheduled page's list and Cancel, also served to the reminder tools (plan 07.24-31).
   const scheduled = createScheduled({ core, perms: deps.perms, service });

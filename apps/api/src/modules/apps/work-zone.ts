@@ -71,7 +71,7 @@ const TOOLS: readonly WorkAppTool[] = [
     title: "Mini apps · Make and change",
     description:
       "Mini apps of Tandem: small pages with their own data (an issue list, a form, a dashboard) that the person who wrote this prompt opens and shares there. guide: how to write one; read it first. list. create: name, icon, description, collections, html. read: page, versionId, collections; go on with from. change: only what changes, as edits (exact find and replace) or a new html with baseVersionId, and a note. versions, restore. problems: what the page reported in use. delete, undelete. One call holds 30 KB: start a bigger page with create and add the rest with edits. A save checks the page: fix what it returns and save again. Give the person the link it returns. They share it themselves in Tandem.",
-    inputSchema: inputSchema(AppsCall, ["share", "unshare"]),
+    inputSchema: inputSchema(AppsCall, ["share", "unshare", "review"]),
   },
   {
     tool: "ocw_app_data",

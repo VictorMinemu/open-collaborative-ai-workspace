@@ -126,6 +126,8 @@ export const JOB_QUEUE_NAMES = [
   // A closed, immutable private context. Only its broker needs to be contacted.
   "signin.close",
   "mini_app.sweep",
+  "app_review.tick",
+  "app_review.advance",
   // Calendar and native delivery jobs re-read current state from identifiers.
   "meeting.due",
   "meeting.refresh",
