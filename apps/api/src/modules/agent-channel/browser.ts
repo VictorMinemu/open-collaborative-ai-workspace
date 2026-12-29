@@ -86,9 +86,10 @@ import {
   sandboxAvailable,
 } from "../sandbox";
 import {
+  claimPublication,
   openPublication,
   type PublicationFile,
-  publicationSent,
+  releasePublication,
   samePublication,
   stepOf,
   usableGrantArgs,
@@ -167,6 +168,14 @@ const PENDING_TTL_MS = TOOL_APPROVAL_LIMITS.browserPendingTtlMs;
 const ENSURE_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOpen;
 const OP_TIMEOUT_MS = BROWSER_TIMEOUTS_MS.apiOp;
 const DEFAULT_WAIT_MS = 30_000;
+/** ADR-0167: the steps of a publication that may send it, and the refusals that come before any click. */
+const SENDING: ReadonlySet<string> = new Set(["answer", "post", "send"]);
+const NOTHING_SENT: ReadonlySet<string> = new Set([
+  "content_changed",
+  "element_gone",
+  "secret_field",
+  "paused",
+]);
 /** What one page keeps of a publication's files (the browser agent's own cap). */
 const PUBLISH_FILES_MAX_BYTES = 100 * 1024 * 1024;
 const SNAPSHOT_TEXT_MAX = 32_000;
@@ -1522,6 +1531,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
     const target = targetOf(b, d.turn.agentId);
     const allowCrossSite = d.prepared.extra.crossSite && d.decision.claim.approvalId !== null;
     const { only } = d.prepared.extra;
+    let claimed = false;
     const run = await runInSandboxd(core, deps.client, target, d.decision.claim.ensure, async (client) => {
       if (body.action === "publish") {
         // Nothing is posted yet: the files wait next to the page, one at a time and never through the model.
@@ -1542,6 +1552,10 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
           );
         }
         return { result: { navigated: false, blockedNavigation: null, download: null }, host: null };
+      }
+      if (only && SENDING.has(only.step)) {
+        claimed = await core.db.withTenant(b.tenant, (tx) => claimPublication(tx, only.id));
+        if (!claimed) throw new LocalRefusal("publish_first");
       }
       const result = await client.call(
         "contextAct",
@@ -1569,10 +1583,9 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         : null;
       return { result, host: where ? validHost(where.host) : null };
     });
-    // Sent, or nobody can say that it was not: the page did not answer after the click.
-    const unsure = run.failure === "timeout" || run.failure === "service_unavailable";
-    if (only && (run.raw?.result.sent || (unsure && (only.step === "post" || only.step === "send"))))
-      await core.db.withTenant(b.tenant, (tx) => publicationSent(tx, only.id));
+    // Given back only when the page says that nothing was sent. Any other end, a lost page included, counts as sent.
+    if (only && claimed && (run.failure ? NOTHING_SENT.has(run.failure) : !run.raw?.result.sent))
+      await core.db.withTenant(b.tenant, (tx) => releasePublication(tx, only.id));
     // F-8 (P-11): a file the act downloaded goes where its audience allows: the conversation under a member's session
     // (or a team bot's member data), the workspace otherwise, or nowhere; never both.
     const reported = run.failure ? null : (run.raw?.result.download ?? null);

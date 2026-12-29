@@ -277,6 +277,17 @@ const pieces = (s: string) => {
 };
 
 /**
+ * What the words alone leave out: signs, accents, emoji and invisible characters. Only case, spaces, a Markdown mark and
+ * the punctuation that ends or joins a phrase may differ.
+ */
+const inked = (s: string) =>
+  s
+    .normalize("NFC")
+    .replace(/^\s*(?:>\s?)+/gm, "")
+    .toLowerCase()
+    .replace(/[\s.,;:!¡¿…*_`"“”„«»]/gu, "");
+
+/**
  * ADR-0167: whether a text that everyone will read stands in one message, whole: a part of it can say the
  * opposite. `said`: the message that gives permission. Its own words may name the text anywhere in it, unless outside
  * content was read after it (`strict`).
@@ -289,11 +300,14 @@ export function publicationShown(
 ): boolean {
   if (text.trim() === "") return true;
   const now = ownWords(said);
-  const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)];
+  const ink = inked(text);
+  // An invisible character the normal form would drop is a difference too.
+  const same = (m: string) => inked(m).includes(ink);
+  const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)].filter(same);
   const words = wordsOf(straight(text)).join(" ");
   // Only signs or emoji: nothing to compare but the signs themselves.
   if (words === "") return messages.some((m) => paragraphs(m).some((part) => part.trim() === text.trim()));
-  if (!strict && ` ${wordsOf(straight(now)).join(" ")} `.includes(` ${words} `)) return true;
+  if (!strict && same(now) && ` ${wordsOf(straight(now)).join(" ")} `.includes(` ${words} `)) return true;
   const whole = pieces(text);
   return messages.some((m) => pieces(m).includes(whole));
 }

@@ -48,9 +48,10 @@ export {
 } from "./policies";
 /** ADR-0167: one approval for one publication in the bot's browser. */
 export {
+  claimPublication,
   openPublication,
   type PublicationFile,
-  publicationSent,
+  releasePublication,
   samePublication,
   stepOf,
 } from "./publication";

@@ -1,6 +1,6 @@
 import { BROWSER_LIMITS, BUILTIN_TOOLS, canonicalJson, socialSiteOf, TOOL_CALL_KIND } from "@ocw/contracts";
 import { agentToolCalls, approvalRequests, type Tx, toolCallApprovals } from "@ocw/db";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { approvalWords, forbiddenAction } from "../../lib/approval-actions";
 
 /**
@@ -67,7 +67,11 @@ const NEUTRAL =
   /^(?:close|not_now|maybe_later|later|dismiss|next|previous|back|go_back|more|cerrar|ahora_no|mas_tarde|siguiente|anterior|atras|volver|mas|(?:load|view|see|show|read|ver|mostrar|cargar)(?:_(?:more|all|\d+|comments?|replies|posts?|mas|todos|todas|los|las|comentarios?|respuestas?|publicacion(?:es)?))+)$/;
 
 const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "");
-const wordsIn = (name: string) => approvalWords(plain(name)).replace(/^_+|_+$/g, "");
+/** None for a name with letters these lists cannot read ("Next Удалить"): what is dropped could be the whole meaning. */
+const wordsIn = (name: string) => {
+  const read = plain(name);
+  return /[^\P{L}a-z]/iu.test(read) ? "" : approvalWords(read).replace(/^_+|_+$/g, "");
+};
 const squash = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim();
 
 /** Whether a button only moves around the page. */
@@ -190,6 +194,18 @@ export async function openPublication(
   return null;
 }
 
-/** The publication went out: from now on nothing else is part of it. */
-export const publicationSent = (tx: Tx, callId: string) =>
-  tx.update(agentToolCalls).set({ resultCount: 1 }).where(eq(agentToolCalls.id, callId));
+/**
+ * Taken before a step that may send it, so that nothing else is part of it whatever happens next. False when another
+ * step has it. `releasePublication` gives it back only once it is known that nothing was sent.
+ */
+export async function claimPublication(tx: Tx, callId: string): Promise<boolean> {
+  const rows = await tx
+    .update(agentToolCalls)
+    .set({ resultCount: 1 })
+    .where(and(eq(agentToolCalls.id, callId), isNull(agentToolCalls.resultCount)))
+    .returning({ id: agentToolCalls.id });
+  return rows.length === 1;
+}
+
+export const releasePublication = (tx: Tx, callId: string) =>
+  tx.update(agentToolCalls).set({ resultCount: null }).where(eq(agentToolCalls.id, callId));

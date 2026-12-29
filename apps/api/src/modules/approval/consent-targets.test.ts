@@ -379,6 +379,22 @@ describe("the text of a publication (ADR-0167)", () => {
     expect(shown("🎉", "pon algo alegre")).toBe(false);
   });
 
+  it("a sign, an accent, an emoji or a hidden character nobody wrote is another text", () => {
+    const said = "publica en Pixgram: Rebajas del 50% con ana, este año";
+    expect(shown("Rebajas del 50% con ana, este año.", said)).toBe(true);
+    for (const other of [
+      "Rebajas del 50% con @ana, este año",
+      "Rebajas del 50% con #ana, este año",
+      "Rebajas del -50% con ana, este año",
+      "Rebajas del 50€ con ana, este año",
+      "Rebajas del 50% con ana, este ano",
+      "Rebajas del 50% con ana, este año 🖕",
+      "Rebajas del 50% con ana, este año\u202e",
+      "Rebajas del 50% con a\u200bna, este año",
+    ])
+      for (const strict of [true, false]) expect(shown(other, said, [], strict), other).toBe(false);
+  });
+
   it("a draft the agent showed counts whole, not some of its lines or a part of a sentence", () => {
     const draft =
       "Te propongo esto:\n\n> Nunca te devolveremos menos.\n> Ven a vernos: calle Larios, 12\n\n¿Lo publico?";

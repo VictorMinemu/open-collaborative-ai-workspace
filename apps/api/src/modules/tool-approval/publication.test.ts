@@ -48,6 +48,11 @@ describe("what an approved publication covers (ADR-0167)", () => {
     for (const name of [
       "Continue",
       "Continue as Victor",
+      // Letters the lists cannot read are never left out in silence.
+      "Post Удалить",
+      "Next 削除",
+      "Share и оплатить",
+      "Роst",
       "Allow",
       "Add friend",
       "Add email",
