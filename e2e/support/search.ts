@@ -16,6 +16,7 @@ import { createBoardChannel, createCard } from "./board";
 import { freshPersonalBot } from "./bot-tools";
 import { freshChannel, postAs } from "./chat";
 import type { FakeCellOptions } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { captureReview } from "./layout";
 import { putMemoryFile } from "./memory";
 
@@ -155,8 +156,10 @@ export async function searchSession(options: Pick<FakeCellOptions, "beforeResear
   };
   try {
     const nova = await freshPersonalBot(searchActors.ana, ids.ana);
-    const skip = await ana.post(`/api/v1/agents/${nova.id}/onboarding`, { data: { action: "skip" } });
-    expect(skip.ok(), "Open Nova’s normal conversation outside the onboarding interview").toBe(true);
+    expect(
+      await endInterview(nova.id),
+      "Open Nova’s normal conversation outside the onboarding interview",
+    ).toBe("skipped");
     const rename = await ana.patch(`/api/v1/agents/${nova.id}`, { data: { name: "Nova" } });
     expect(rename.ok(), "Ana names Nova").toBe(true);
     const tools = await ana.patch(`/api/v1/agents/${nova.id}/capabilities`, {

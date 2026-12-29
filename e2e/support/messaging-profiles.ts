@@ -8,6 +8,7 @@ import type {
 import { API_URL } from "../tests/env";
 import { type Actor, BASE_URL } from "./actors";
 import { FakeCellPlugin } from "./fake-cell-plugin";
+import { endInterview } from "./interview-seed";
 import { account, button, connect, inbox, member, ready, root, settings } from "./messaging";
 import { assertMessagingRun, peer } from "./messaging-control";
 
@@ -53,7 +54,10 @@ export async function personalBot(api: APIRequestContext) {
     data: { instructions: "PRIVATE_CANARY", modelProvider: "mock", modelId: "mock-1" },
   });
   expect(created.ok()).toBe(true);
-  return ((await created.json()) as { agent: { id: string } }).agent.id;
+  const id = ((await created.json()) as { agent: { id: string } }).agent.id;
+  // Phase 35 (D-17): a normal agent, no running interview left behind (the owner cannot skip it).
+  expect(await endInterview(id), "the personal bot's interview is ended").toBe("skipped");
+  return id;
 }
 export async function cell() {
   assertMessagingRun(process.env);
