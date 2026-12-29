@@ -54,6 +54,7 @@ import type {
   AutomationProposals,
   AutomationReminders,
   AutomationScheduled,
+  AutomationWatches,
   ManageAutomation,
 } from "../automation";
 import { cellAgentCapabilities, loadPolicy } from "../bot-capabilities";
@@ -156,6 +157,7 @@ import { registerTaskWakes } from "./task-wakes";
 import { registerToolCallRoutes, type ToolApprovalGate } from "./tool-calls";
 import { registerTurnSteerRoutes, registerTurnSteerUserRoute } from "./turn-steer";
 import { registerTurnStopUserRoute } from "./turn-stop";
+import { registerWatchReportRoute } from "./watch-reports";
 import { registerWebToolRoutes } from "./web-tools";
 import { registerWorkProjectToolRoutes } from "./work-projects";
 import { registerBotWorkSessionFileRoutes } from "./work-session-files";
@@ -309,6 +311,8 @@ export function createAgentChannelModule(
      * not served.
      */
     fanOut?: AutomationFanOut | null;
+    /** ADR-0157: the automation module's report of a watch run; absent = `/watch-reports` is not served. */
+    watches?: AutomationWatches | null;
     /**
      * The reminder tools (07.24-31, D-16, D-19): the automation module's reminder create and the owner's Scheduled list
      * and Cancel; absent (or without `automations`) = the `/reminders*` routes are not served.
@@ -928,6 +932,8 @@ export function createAgentChannelModule(
           if (opts.automations) registerAutomationProposalRoutes(scope, core, opts.automations);
           // Automation fan-out (07.17, D-02, PD-07): a fan-out run opens one conversation per new item in its target.
           if (opts.fanOut) registerConversationOpenRoute(scope, core, opts.fanOut);
+          // Watches (ADR-0157): what a check found; the API decides what its owner hears.
+          if (opts.watches) registerWatchReportRoute(scope, core, opts.watches);
           // Agent chats (07.23-26, D-03, D-12, D-14): a personal agent opens a new chat with its owner for new work, on a
           // turn run for that owner, capped per day, idempotent per turn and key, audited with ids only.
           registerChatOpenRoute(scope, core);

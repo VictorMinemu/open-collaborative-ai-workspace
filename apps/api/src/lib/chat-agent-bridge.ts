@@ -129,6 +129,11 @@ export interface AgentMention {
    */
   conversationOpen?: { automationId: string; runId: string } | null;
   /**
+   * ADR-0157: the run of a watch: its turn only reads and answers with `ocw_watch_report`. Set only by agent-channel's
+   * run delivery and read only on `trigger: "automation"` deliveries. Chat never sets it.
+   */
+  watchRun?: boolean;
+  /**
    * Phase 07.17.1.1.2 (D-02, D-03, PD-07): the task a `trigger: "task"` delivery continues, why it woke and, for a
    * process wake, the ended process (ids and numbers only). Set only by agent-channel's task delivery and read only on
    * `trigger: "task"` deliveries; 07.17.1.1.2-12 (PD-14): also set by the Work Zone wake of a session its task started

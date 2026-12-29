@@ -7,6 +7,7 @@ import {
   type AutomationRunReason,
   type AutomationRunTrigger,
   type AutomationRunUpdatedEvent,
+  type AutomationRunWatch,
   BUILTIN_TOOLS,
   cellTopic,
   composeNoticeTitle,
@@ -120,6 +121,8 @@ export interface DeliverAutomationRunInput {
    * (`escalationFor`: gone or no longer valid targets already dropped). On the event only when not empty.
    */
   escalation?: EscalationTargetView[];
+  /** ADR-0157: a watch's run. Its turn only reads, sees no history and ends with `ocw_watch_report`. */
+  watch?: AutomationRunWatch | null;
 }
 
 export type DeliverAutomationRunResult =
@@ -220,6 +223,7 @@ export async function deliverAutomationRun(
     ownerRun: (run.trigger === "schedule" || run.trigger === "manual") && !p.inbound,
     clientTimeZone: p.timeZone,
     ...(p.fanOut ? { conversationOpen: { automationId: p.automation.id, runId: run.id } } : {}),
+    ...(p.watch ? { watchRun: true } : {}),
   };
   const events = await buildMentionEvents(tx, mention, {
     core,
@@ -317,6 +321,7 @@ export async function deliverAutomationRun(
       ...(p.escalation && p.escalation.length > 0
         ? { escalation: p.escalation.slice(0, FAN_OUT_LIMITS.escalationMax) }
         : {}),
+      ...(p.watch ? { watch: p.watch } : {}),
     },
   };
   await core.realtime.appendEvent(
@@ -427,15 +432,25 @@ export async function markRunAnswered(tx: Tx, deps: { core: Core }, runId: strin
       triggerKind: automations.triggerKind,
       actionKind: automations.actionKind,
       endedAt: automations.endedAt,
+      watch: automations.watch,
     });
   if (!automation) return;
   if (run.anchorMessageId) {
     const [card] = await tx
-      .select({ platformOwned: messageCards.platformOwned })
+      .select({ platformOwned: messageCards.platformOwned, status: messageCards.status })
       .from(messageCards)
       .where(eq(messageCards.messageId, run.anchorMessageId))
       .limit(1);
-    if (card?.platformOwned) {
+    if (card?.platformOwned && automation.watch) {
+      // ADR-0157: a watch's card stands for every run. It changes only to say that checks work again.
+      if (card.status !== "info")
+        await updatePlatformCardNotified(tx, deps.core, {
+          messageId: run.anchorMessageId,
+          status: "info",
+          statusLabel: "Watching",
+          notices: [],
+        });
+    } else if (card?.platformOwned) {
       await updatePlatformCardNotified(tx, deps.core, {
         messageId: run.anchorMessageId,
         status: "succeeded",

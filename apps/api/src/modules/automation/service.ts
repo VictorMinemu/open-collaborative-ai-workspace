@@ -18,6 +18,7 @@ import {
   type AutomationTargetOptions,
   type AutomationTargetView,
   type AutomationViewerAction,
+  type AutomationWatch,
   type CreateAutomationRequest,
   type CreateAutomationResponse,
   type CronSchedule,
@@ -80,16 +81,10 @@ import { checkEditedAutomation } from "./growth-drafts";
 import { mailTrigger } from "./mailboxes";
 import { checkAutomationModel, storedModel } from "./model";
 import { bindReviewedRoutine, checkRoutineEdit, reviewedRoutine } from "./routines";
-import {
-  endReasonOf,
-  firstRunAt,
-  gridOf,
-  nextInstant,
-  nextRuns,
-  storedSchedule,
-  validateSchedule,
-} from "./schedule";
+import { endReasonOf, firstRunAt, gridOf, nextRuns, storedSchedule, validateSchedule } from "./schedule";
 import { boardDateFields } from "./targets";
+import { forgetWatch } from "./watch";
+import { nextFire, watchRunsPerDay } from "./watch-clock";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -393,6 +388,14 @@ function boardColumnFits(target: AutomationTarget, scheduleKind: AutomationRow["
     throw new HttpError(400, "bad_request", "A board target needs a column");
   }
 }
+
+/** ADR-0157: a watch looks at its owner's own sources, so it is a repeating schedule of their personal agent. */
+const watchNotAllowed = () =>
+  new HttpError(400, "watch_not_allowed", "A watch repeats in the chat of your own agent");
+const watchNeverRuns = () =>
+  new HttpError(400, "watch_never_runs", "Its quiet hours cover every check. Change them or the schedule");
+/** Runs a day a watch may add to its own schedule with Run now. */
+const WATCH_SPARE_RUNS = 4;
 
 const fanOutNotAllowed = () =>
   new HttpError(
@@ -783,6 +786,23 @@ export function createAutomationService(
     };
   }
 
+  /**
+   * ADR-0157: when a watch runs next and its run limit, which follow from its schedule and settings: nobody sets a limit
+   * that would silently drop checks.
+   */
+  function watchColumns(s: AutomationSchedule | null, watch: AutomationWatch, caps: AutomationCaps) {
+    if (!s || !isCronSchedule(s)) throw watchNotAllowed();
+    const now = new Date();
+    const next = nextFire(s, watch, now);
+    if (!next) throw watchNeverRuns();
+    const runs = watchRunsPerDay(s, watch, now);
+    if (runs > caps.maxRunsPerDayCap) throw runsPerDayError(caps.maxRunsPerDayCap);
+    return {
+      nextRunAt: next.toISOString(),
+      maxRunsPerDay: Math.min(runs + WATCH_SPARE_RUNS, caps.maxRunsPerDayCap),
+    };
+  }
+
   /** The person's display names, by user id ("Former member" once they left). */
   async function names(tx: Tx, ids: readonly string[]) {
     const unique = [...new Set(ids)];
@@ -958,6 +978,7 @@ export function createAutomationService(
         ...scheduleView,
         // 07.24 (D-16): a reminder's note (its owner's own words); null for every other action.
         reminderNote: row.actionKind === "reminder" ? row.reminderNote : null,
+        watch: row.watch,
         version: row.version,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
@@ -1127,6 +1148,12 @@ export function createAutomationService(
         actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      const watch = input.watch ?? null;
+      if (watch && (!decided.personal || delivery.dmDelivery !== "new_chat" || trigger.kind !== "schedule"))
+        throw watchNotAllowed();
+      if (watch && input.preapprovedTools?.length) throw watchNotAllowed();
+      const watched =
+        watch && trigger.kind === "schedule" ? watchColumns(trigger.schedule, watch, caps) : null;
       const model = await decideModel(tx, {
         agentId: input.agentId,
         model: input.model ?? null,
@@ -1173,6 +1200,7 @@ export function createAutomationService(
             dmDelivery: delivery.dmDelivery,
             modelProvider: model?.provider ?? null,
             modelId: model?.modelId ?? null,
+            ...(watched ? { watch, ...watched } : {}),
           })
           .returning(),
       );
@@ -1383,6 +1411,28 @@ export function createAutomationService(
         actionKind: before.actionKind,
       });
       if (!delivery.ok) throw deliveryNeedsDm();
+      // ADR-0157: a watch stays one (its own agent, repeating, in its own chat), and nothing else becomes one.
+      const watch = input.watch ?? before.watch;
+      if (
+        watch &&
+        (!before.watch ||
+          !decided.personal ||
+          kind !== "schedule" ||
+          delivery.dmDelivery !== "new_chat" ||
+          !!input.preapprovedTools?.length)
+      )
+        throw watchNotAllowed();
+      const watched =
+        watch && (input.watch || trigger)
+          ? watchColumns(
+              trigger?.kind === "schedule" ? trigger.schedule : storedSchedule(before),
+              watch,
+              caps,
+            )
+          : null;
+      // What it told, and its chat, belong to the agent it had.
+      const moved = before.watch !== null && agentId !== before.agentId;
+      if (moved) await forgetWatch(tx, before.id);
       // 07.24 (D-15, D-24): absent = kept, and decided again for the resulting bot, target and delivery; null = the
       // agent's model.
       const model = await decideModel(tx, {
@@ -1418,7 +1468,13 @@ export function createAutomationService(
         inboundAskBot: inbound?.askBot ?? true,
         inboundConfig: inbound?.config ?? {},
         // 07.24 (D-22): a one-off is one run of its own automation.
-        maxRunsPerDay: timing.scheduleKind === "once" ? 1 : (input.maxRunsPerDay ?? before.maxRunsPerDay),
+        maxRunsPerDay:
+          timing.scheduleKind === "once"
+            ? 1
+            : watch
+              ? before.maxRunsPerDay
+              : (input.maxRunsPerDay ?? before.maxRunsPerDay),
+        ...(watched ? { watch, ...watched } : {}),
         ...(fanOut ? fanOutColumns(fanOut) : {}),
         ...(input.escalation ? { escalationTargets: input.escalation } : {}),
         dmDelivery: delivery.dmDelivery,
@@ -1426,7 +1482,7 @@ export function createAutomationService(
         modelId: model?.modelId ?? null,
         // The run log root is a message of the target conversation (its key carries both): another conversation
         // starts a new thread on its next fan-out run. Turning fan-out off and on again keeps it (PD-05).
-        ...(decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
+        ...(moved || decided.conversationId !== before.conversationId ? { runLogMessageId: null } : {}),
       });
       // R3: the trigger's entity changes with the automation, in this transaction.
       // An edit invalidates the previous standing order. A human may choose the tools again here.
@@ -1525,7 +1581,7 @@ export function createAutomationService(
       // stays ended (no next run); one whose schedule has no instant left (a once whose time passed while paused, an
       // end date gone by) ends now, like the tick would.
       const schedule = row.endedAt === null ? storedSchedule(row) : null;
-      const next = schedule ? nextInstant(schedule, new Date()) : null;
+      const next = schedule ? nextFire(schedule, row.watch, new Date()) : null;
       const endReason = schedule && !next ? endReasonOf(schedule, true) : null;
       const after = await bump(tx, row, {
         status: "active",

@@ -34,8 +34,10 @@ import { requeueDayWaitingItem } from "./fan-out";
 import { inboundDelivery } from "./inbound";
 import { checkAutomationModel, noticeModelRefused, storedModel } from "./model";
 import { routineDefaultAllowed } from "./routines";
-import { endReasonOf, missedPolicy, nextInstant, storedSchedule } from "./schedule";
+import { endReasonOf, missedPolicy, storedSchedule } from "./schedule";
 import { isRefusal, postAnchor, reasonSentence, refusalReason, runCardFields, runPeople } from "./targets";
+import { watchAnchor, watchFacts } from "./watch";
+import { nextFire } from "./watch-clock";
 
 /**
  * The runner (07.6-09; AUTO-01, D-01, D-03, D-07, D-12, P-07, P-09; Pitfalls 1 and 6). Scheduled automations run
@@ -107,8 +109,8 @@ async function tickAutomation(
     const onceMissed =
       schedule.kind === "once" && now.getTime() - scheduledFor.getTime() > ONCE_MISSED_HOURS * 3_600_000;
     // The grid is kept (next from the scheduled instant, never from now); a late tick jumps past now once.
-    let next = nextInstant(schedule, scheduledFor);
-    if (next && next.getTime() <= now.getTime()) next = nextInstant(schedule, now);
+    let next = nextFire(schedule, a.watch, scheduledFor);
+    if (next && next.getTime() <= now.getTime()) next = nextFire(schedule, a.watch, now);
     // 07.24 (D-26): no next instant (a once fired or missed, an end date passed) ends the automation in this same row
     // lock; `status` keeps its value, so every existing query (lists, pause, due_automations) works unchanged.
     const endReason = next === null ? endReasonOf(schedule, onceMissed) : null;
@@ -254,13 +256,17 @@ async function markNoReply(
     // 07.24 (D-06): an unanswered run is a failed run for its person.
     await writeAutomationNotice(tx, core, a, {
       kind: "automation.run_failed",
-      dedupeKey: `run:${run.id}:failed`,
+      dedupeKey: failedKey(a, run.id, new Date()),
       runId: run.id,
     });
     await recordOutcome(tx, { core }, a, "failure", "no_reply", run.id);
     return true;
   });
 }
+
+/** One failure notice per run; a watch that checks every hour says it once a day (ADR-0157). */
+const failedKey = (a: Pick<AutomationRow, "id" | "watch" | "timeZone">, runId: string, now: Date): string =>
+  a.watch ? `automation:${a.id}:failed:${localDate(now, a.timeZone ?? "UTC")}` : `run:${runId}:failed`;
 
 /** The run card's closing state: `failed` with its label and the reason sentence as a neutral notice. */
 async function settleCard(
@@ -420,7 +426,7 @@ async function settleRun(
   if (result.status === "failed") {
     await writeAutomationNotice(tx, core, a, {
       kind: "automation.run_failed",
-      dedupeKey: `run:${run.id}:failed`,
+      dedupeKey: failedKey(a, run.id, now),
       runId: run.id,
     });
   } else if (result.reason === "runs_per_day") {
@@ -608,8 +614,10 @@ export function agentTurnAction(core: Core, deps: AutomationSeamDeps): ActionKin
       if ((run.trigger === "webhook" || run.trigger === "mail") && !inbound) {
         return { status: "failed", reason: "target_not_postable" };
       }
+      const watch = a.watch ? await watchFacts(tx, a, a.watch, run, new Date()) : null;
       const anchor =
         inbound?.anchor ??
+        (watch ? await watchAnchor(tx, { core, perms: deps.perms }, a, run) : null) ??
         (await postAnchor(
           tx,
           { core, perms: deps.perms },
@@ -639,6 +647,7 @@ export function agentTurnAction(core: Core, deps: AutomationSeamDeps): ActionKin
           taintedAtStart: inbound?.taintedAtStart ?? false,
           timeZone: a.timeZone,
           fanOut: await fanOutOffer(tx, a, new Date()),
+          watch,
           // D-08, PD-15: whom the bot names when done or stuck, re-validated at this delivery (T-07.17-11-03).
           escalation: await escalationFor(tx, { core, perms: deps.perms }, a),
         },
