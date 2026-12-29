@@ -538,7 +538,9 @@ test("two members queue, reconnect and recover one authorized transcript", async
       cut = await checkpoint(peer, id, first.id, answer);
       expect(cut).toBeGreaterThan(initial);
       await visibleAnswers(peer, [answer], cut);
-      await expect(host.getByTestId("assistant-message")).toHaveText(prefix);
+      // Without a connection the unfinished answer is withheld until the next read (use-live-session's `disconnect`):
+      // the host shows neither the old prefix nor the text that the other controller already has.
+      await expect(host.getByTestId("assistant-message")).toHaveCount(0);
     } finally {
       await host.context().setOffline(false);
     }
@@ -767,12 +769,13 @@ test("a role change clears cached actions before the next operation", async ({ b
     });
     const changed = peer.getByTestId("changed-file");
     const patch = peer.getByTestId("file-diff");
-    // A phone keeps the strip in the prompt options, under the open Changes sheet.
+    // The header owns the branch and the footer the totals. A phone keeps both under the open Changes sheet.
     const footer = peer.getByTestId("session-footer");
+    const branch = sessionHeader(peer).getByTestId("session-branch");
     const branchShown = async (shown: boolean) => {
       if (onPhone(peer)) return;
-      if (shown) return expect(footer).toContainText("main");
-      await expect(footer).not.toContainText("main");
+      if (shown) return expect(branch).toHaveText("main");
+      await expect(branch).toHaveCount(0);
       await expect(footer.getByTestId("footer-diffstat")).toHaveCount(0);
     };
     const denied = "You don’t have permission to do that in this session.";
