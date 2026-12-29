@@ -27,8 +27,10 @@ another site was not kept and its card went on waiting.
   still gets `signin_pending`. Its sentence no longer claims that a card is visible, and says how to bring it back.
 - **The same turn has one card.** Asking again at the same site only refreshes the step when the page changed. Skipping or
   letting a card expire still counts for that site in that turn, and not for another site.
-- **By hand counts too.** The lock may move to the site of a host the person typed on while a sign-in waited, and to no
-  other. The API still names the site, and the bot cannot type there.
+- **By hand counts too.** The lock may also move after a sign-in done by hand, under two conditions. The person typed on a
+  host of that site while the sign-in waited (looking around or clicking is not enough). And the site is one the sign-in
+  is for: the one asked, where the bot was sent or the one the page was signed in to. Anywhere else nothing is kept and
+  the card goes on waiting.
 
 ## Consequences
 

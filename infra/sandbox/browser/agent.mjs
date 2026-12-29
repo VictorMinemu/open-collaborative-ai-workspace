@@ -486,6 +486,7 @@ async function contextOpen(input) {
     handAt: 0,
     signInWaits: false,
     visited: new Set(),
+    typedOn: new Set(),
     framesMutedUntil: 0,
     openingHost: null,
     acting: false,
@@ -1491,6 +1492,8 @@ async function contextInput(input) {
     ) {
       ctx.visited.delete(hostOf(at));
       ctx.visited.add(hostOf(at));
+      // Looking around there, or a click on a banner, is not signing in there.
+      if (events.some((ev) => ev?.type === "text" || ev?.type === "key")) ctx.typedOn.add(hostOf(at));
     }
     for (const ev of events) await dispatchInput(ctx, ev);
     // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
@@ -1544,8 +1547,8 @@ async function contextLock(input) {
   const linkedHosts = linkedHostsOf(input.linkedHosts);
   if (!HOST_RE.test(lock)) fail("invalid_request", "siteLock is not a host");
   // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on:
-  // the card's, or one the person did by hand on a host of that site (ADR-0172).
-  const byHand = [...ctx.visited].some((h) => hostInSite(lock, subdomains, h));
+  // the card's, or one the person did by hand, typing on a host of that site (ADR-0172).
+  const byHand = [...ctx.typedOn].some((h) => hostInSite(lock, subdomains, h));
   if (
     ctx.siteLock &&
     ctx.siteLock !== lock &&
@@ -1567,6 +1570,7 @@ async function contextLock(input) {
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
     ctx.visited.clear();
+    ctx.typedOn.clear();
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
     if (!ctx.routed) {
       await ctx.context.route("**/*", (route) => onRoute(ctx, route));
@@ -1664,6 +1668,7 @@ async function contextHold(input) {
   const ctx = getContext(input);
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
   ctx.signInWaits = input.hold === true && input.reason === "signin";
+  if (!ctx.signInWaits) ctx.typedOn.clear();
   return { hold: input.hold === true };
 }
 

@@ -597,6 +597,13 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       "invalid_request",
     );
     await agent.ok("contextTakeover", { contextId: c, active: true });
+    // Nor is moving the pointer over it.
+    const moved = { type: "mouse", event: "move", x: 40, y: 40, button: "none" };
+    await agent.ok("contextInput", { contextId: c, events: [moved] });
+    assert.equal(
+      (await agent.call("contextLock", { contextId: c, ...other, linkedHosts: [] })).error?.code,
+      "invalid_request",
+    );
     await agent.ok("contextInput", { contextId: c, events: [{ type: "text", text: "ana" }] });
     await agent.ok("contextTakeover", { contextId: c, active: false });
     const third = { contextId: c, ...other, siteLock: EVIL, linkedHosts: [] };
