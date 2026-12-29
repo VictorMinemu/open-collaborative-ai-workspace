@@ -44,7 +44,14 @@ const title0713 = { runtime: "claude-code", model: "haiku", prompt: "fix the log
 describe("ocw_session tool names and input (07.13.1.1-01, D-07, PD-08)", () => {
   it("names the MCP server and its tools (rename, then 07.13.1.1.2 settle)", () => {
     expect(WORK_SESSION_MCP_SERVER).toBe("ocw_session");
-    expect(WorkSessionTool.options).toEqual(["rename", "settle"]);
+    expect(WorkSessionTool.options).toEqual([
+      "rename",
+      "settle",
+      "start_child",
+      "children",
+      "message_child",
+      "stop_child",
+    ]);
   });
 
   it("the rename input is a strict title of at most 200 characters", () => {

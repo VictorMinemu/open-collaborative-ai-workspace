@@ -36,6 +36,8 @@ export const JOB_QUEUE_NAMES = [
   "web.cache_purge",
   // 07.16 (D-09, PD-16): a bot session's state changed; the handler refreshes its card and decides a wake (ids only).
   "work_session.bot_sync",
+  // ADR-0158: a child session's answer on its way to its parent (ids only).
+  "work_session.child_result",
   // 07.17 (D-04, PD-09): one opened item's own bot turn (ids only).
   "automation.item",
   // 07.17.1.1.2 (D-02, D-03, ADR-0042): a long task's next turn, and the minute tick that finds lost wakes, overdue
