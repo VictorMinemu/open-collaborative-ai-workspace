@@ -37,6 +37,79 @@ app.whenReady().then(async()=>{
 }).catch(()=>app.exit(1));
 `;
 
+/** The installed workspace window's own guards on a real page, with only shell.openExternal and the member replaced. */
+const handoff = `
+const {app,BrowserWindow,protocol,session,shell}=require("electron");
+const {join}=require("node:path");
+const {guardInstalledFrames,installedActions,installedPreferences}=require("./security.cjs");
+app.setPath("userData",join(__dirname,"profile"));
+globalThis.opened=[];
+shell.openExternal=async(url)=>void globalThis.opened.push(url);
+protocol.registerSchemesAsPrivileged([{scheme:"ocw-app",privileges:{standard:true,secure:true}}]);
+app.whenReady().then(async()=>{
+ const ses=session.fromPartition("handoff",{cache:false});
+ ses.protocol.handle("ocw-app",()=>new Response("<title>workspace</title>",{headers:{"content-type":"text/html","content-security-policy":"default-src 'none'; frame-src https:"}}));
+ const win=new BrowserWindow({show:false,webPreferences:installedPreferences("offline","",ses)});
+ guardInstalledFrames(win.webContents,()=>true);
+ installedActions(win.webContents,"main",()=>()=>true);
+ await win.loadURL("ocw-app://workspace/login");
+ globalThis.ready=true;
+}).catch(()=>app.exit(1));
+`;
+
+test("a sign-in page opens in the system browser and the workspace stays where it is", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ocw-handoff-")));
+  let application: ElectronApplication | undefined;
+  try {
+    mkdirSync(join(root, "profile"), { mode: 0o700 });
+    writeFileSync(join(root, "index.cjs"), handoff);
+    await build({
+      absWorkingDir: dirname(dirname(fileURLToPath(import.meta.url))),
+      entryPoints: { security: "src/main/security.ts" },
+      outdir: root,
+      outExtension: { ".js": ".cjs" },
+      bundle: true,
+      external: ["electron"],
+      format: "cjs",
+      platform: "node",
+      logLevel: "silent",
+    });
+    const app = await electron.launch({
+      cwd: root,
+      chromiumSandbox: true,
+      args: [...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), join(root, "index.cjs")],
+    });
+    application = app;
+    const state = () =>
+      app.evaluate(({ BrowserWindow }) => {
+        const { ready, opened } = globalThis as unknown as { ready?: boolean; opened: string[] };
+        return { ready, opened, url: BrowserWindow.getAllWindows()[0]?.webContents.getURL() };
+      });
+    await expect.poll(async () => (await state()).ready).toBe(true);
+    const run = (script: string) =>
+      app.evaluate(async ({ BrowserWindow }, code) => {
+        await BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(`${code};0`);
+      }, script);
+    const urls = ["https://accounts.invalid/authorize?state=1", "https://accounts.invalid/authorize?state=2"];
+    // A child frame can never cause one, and does not end the workspace either.
+    await run(
+      `{const f=document.createElement("iframe");f.src="https://frame.invalid/";document.body.append(f)}`,
+    );
+    await run(`location.assign("file:///etc/hosts")`);
+    for (const [index, url] of urls.entries()) {
+      await run(`location.assign(${JSON.stringify(url)})`);
+      await expect.poll(async () => (await state()).opened).toEqual(urls.slice(0, index + 1));
+    }
+    expect((await state()).url).toBe("ocw-app://workspace/login");
+  } finally {
+    try {
+      await application?.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+});
+
 test("development windows use the installed role preferences and the approved local bridges", async () => {
   if (
     process.env.OCW_RELEASE_BUILD ||
