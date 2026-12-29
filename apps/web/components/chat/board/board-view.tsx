@@ -55,8 +55,7 @@ import { SortableCard } from "./sortable-card";
  * long-press (reorder within the column at 390) and the card menu; every move is one intent the server places
  * (`useUpdateBoardCard`, no rank in the browser), optimistic, rolled back and announced by the 07.1-04 cache. The
  * board's own outcomes (menu moves, waiting changes, rollbacks, conflicts) go to its one polite live region; drag
- * pick-up, position and drop go to dnd-kit's live region with the UI-SPEC copy. With `@dnd-kit/react/sortable`, this
- * file and `sortable-card.tsx` are the only dnd-kit importers.
+ * pick-up, position and drop go to dnd-kit's live region with the UI-SPEC copy.
  */
 
 export interface BoardViewProps {

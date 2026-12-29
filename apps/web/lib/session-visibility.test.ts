@@ -334,6 +334,9 @@ describe("choiceLines (the four choices)", () => {
     expect(p.project.line).toBe("Everyone who can use scratch · 1 person");
     expect(p.teams).toEqual({ label: "Teams", line: "Personal projects have no teams", disabled: true });
     expect(p.people.line).toBe("Choose people who can use scratch");
+    // ADR-0127: whoever may share the project reads how, not only that teams are out.
+    const own = choiceLines({ ...personal, ...mine, projectCount: 1, hasTeams: false, canShare: true });
+    expect(own.teams).toEqual({ label: "Teams", line: "Share the project to add a team", disabled: true });
   });
 });
 

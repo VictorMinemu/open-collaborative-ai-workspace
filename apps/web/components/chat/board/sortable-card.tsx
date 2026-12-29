@@ -4,12 +4,13 @@ import { KeyboardSensor, PointerSensor } from "@dnd-kit/react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { GripVertical } from "lucide-react";
 import { useRef } from "react";
+import { dragActivation } from "@/lib/drag-activation";
 import { cn } from "@/lib/utils";
 import { CardTile, type CardTileProps } from "./card-tile";
 
 /**
  * A card tile that can be dragged (07.1-UI-SPEC Interaction Contract › Drag and drop, Keyboard move; BOARD-03, D-04).
- * One of the two dnd-kit importers (P-05). Rendered only for viewers who can post: read-only viewers get a plain
+ * Rendered only for viewers who can post: read-only viewers get a plain
  * `CardTile`, so dnd-kit never marks their tiles as draggable.
  *
  * - **Desktop:** the grip button is the handle (faint at rest, full on hover or focus, so the title indent it reserves reads as a control) (keyboard: Space/Enter, arrows, Space/Enter, Escape); a pointer drag
@@ -18,28 +19,9 @@ import { CardTile, type CardTileProps } from "./card-tile";
  *   swipe still scrolls and a tap still opens. The open button is the handle, which keeps dnd-kit's ARIA on a button.
  */
 
-type PointerOptions = NonNullable<Parameters<typeof PointerSensor.configure>[0]>;
-type Activation = Extract<
-  NonNullable<PointerOptions["activationConstraints"]>,
-  (...args: never[]) => unknown
->;
-type Source = Parameters<Activation>[1];
-
-/**
- * Touch keeps dnd-kit's default (hold 250 ms, 5 px tolerance). Mouse and pen take only the distance part of the
- * default for a press off the handle (5 px): the default's 200 ms hold would turn a slow click into a drag.
- */
-const activation: Activation = (event, source) => {
-  const base = PointerSensor.defaults.activationConstraints;
-  if (typeof base !== "function") return base;
-  if (event.pointerType === "touch") return base(event, source);
-  const offHandle = base(event, { handle: undefined, element: source.element } as unknown as Source);
-  return offHandle && offHandle.length > 1 ? offHandle.slice(-1) : offHandle;
-};
-
 const pointer = PointerSensor.configure({
   activatorElements: (source) => [source.element],
-  activationConstraints: activation,
+  activationConstraints: dragActivation,
   // The card menu is its own control; everything else on the tile (grip, open button) may start a drag.
   preventActivation: (event) =>
     event.target instanceof Element && event.target.closest('[data-slot="card-menu"]') !== null,

@@ -11,6 +11,7 @@ import {
   queuedActions,
   queueFeedback,
   queueMove,
+  queueNeighbor,
   queueSteer,
   steerQueued,
 } from "./queue-panel";
@@ -223,6 +224,22 @@ describe("Versioned queue changes", () => {
       queueMove(waiting.slice(1), target, b.id, 17, actions),
     ])
       expect(move).not.toHaveProperty("index");
+  });
+
+  it("lets a person without the right to jump the queue swap only with their own prompts", () => {
+    const c = prompt("c", { position: 3 });
+    const row = [a, b, c];
+    const own = { ...none, cancel: true, edit: true, reorder: true };
+    const mine = { a: own, b: none, c: own };
+    const from = { id: "a", expectedVersion: 2, expectedQueueRevision: 17 };
+    expect(queueNeighbor(row, "a", 1, mine)).toBe("c");
+    expect(queueNeighbor(row, "c", -1, mine)).toBe("a");
+    expect(queueNeighbor(row, "c", 1, mine)).toBeUndefined();
+    expect(queueNeighbor(row, "b", 1, mine)).toBeUndefined();
+    expect(queueMove(row, from, "c", 17, mine)).toEqual({ index: 2 });
+    expect(queueMove(row, from, "b", 17, mine)).toEqual({ reason: expect.stringMatching(/your own/) });
+    // The right over everyone's keeps every place in the band.
+    expect(queueNeighbor(row, "a", 1, { ...mine, a: control })).toBe("b");
   });
 
   it("renders named priorities, keyboard alternatives and a handle only on granted rows", () => {

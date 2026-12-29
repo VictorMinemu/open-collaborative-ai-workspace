@@ -146,8 +146,8 @@ export class IdentityService {
   }
 
   /** Model-proxy JWT → its claims; null for user and device tokens and every invalid or expired token. */
-  verifyModelProxyToken(token: string): Promise<ModelProxyTokenClaims | null> {
-    return this.tokens.verifyModelProxyToken(token);
+  verifyModelProxyToken(token: string, expiredForSeconds = 0): Promise<ModelProxyTokenClaims | null> {
+    return this.tokens.verifyModelProxyToken(token, expiredForSeconds);
   }
 
   /** True while the session row exists and has not expired (the long-lived socket recheck, Pitfall 5). */

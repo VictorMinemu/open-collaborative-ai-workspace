@@ -15,6 +15,7 @@ import { badRequest, conflict, notFound } from "../../lib/errors";
 import { attachmentRowsForWorkPrompt } from "../artifact";
 import type { AuditService } from "../audit";
 import type { DeviceHub } from "../device";
+import { dispatchText } from "./continuity";
 import { excludedPromptOrigin } from "./growth-feedback";
 import { attempt, lockPromptOperation, promptOperation, recordPromptOperation } from "./prompt-identity";
 import { publishQueue, refreshRequired, stale } from "./queue-order";
@@ -44,6 +45,7 @@ export interface SteerRouteDeps {
     tx: Tx,
     id: string,
     permission: readonly ["work_session.prompt", "work_session.steer"],
+    promptId: string,
   ): Promise<SessionRow>;
 }
 
@@ -61,9 +63,9 @@ export function registerSteerRoutes(app: App, core: Core, deps: SteerRouteDeps):
         if (!parsed.success) throw badRequest("Supply the operation ID and both versions.");
         const { operationId, expectedVersion, expectedQueueRevision } = parsed.data;
         if (operationId) await lockPromptOperation(tx, operationId);
-        const s = await lockedFor(req, tx, req.params.id, ["work_session.prompt", "work_session.steer"]);
-        const actor = authOf(req);
         const id = req.params.pid.toLowerCase();
+        const s = await lockedFor(req, tx, req.params.id, ["work_session.prompt", "work_session.steer"], id);
+        const actor = authOf(req);
         const key =
           operationId && expectedVersion && expectedQueueRevision
             ? await promptOperation(tx, core, actor, {
@@ -219,7 +221,7 @@ export async function steerQueuedPrompt(
   if (
     !into.permissionMode ||
     !into.executionGrant ||
-    !(await deps.svc.controllerAllowed(tx, s, actorUserId, "work_session.steer", into.permissionMode)) ||
+    !(await deps.svc.controllerAllowed(tx, s, actorUserId, "work_session.steer", into.permissionMode, p)) ||
     !(await deps.svc.authorTurn(tx, s, p, into.permissionMode, direct ? p.id : undefined)).ok ||
     !(await deps.svc.authorTurn(tx, s, into, into.permissionMode)).ok
   )
@@ -261,7 +263,7 @@ export async function steerQueuedPrompt(
     payload: {
       ...folder,
       promptId: p.id,
-      text: p.body,
+      text: dispatchText(s, p),
       permissionMode: mode,
       delivery: "steer",
       controlTarget: { promptId: into.id, attemptId: into.executionGrant.id },

@@ -50,7 +50,7 @@ let halfProject: string;
 /** A developer in the team project the Mac's repo is linked to, with a device grant as each case writes it. */
 let sam: TestClient;
 let samId: string;
-let scopeId: string, samQueue: string, ownerUnit: string;
+let ownerUnit: string;
 /**
  * A `standard` member of that team project denied `work_session.prompt` by an explicit user rule: what refuses him is
  * that rule, whichever grains his role holds (D-02 gives the standard role Work Zone).
@@ -275,9 +275,7 @@ beforeAll(async () => {
     deviceId: macId,
     linkedBy: adminId,
   });
-  scopeId = unitId;
   await grantSessionActions(admin, adminId, [G.QUEUE, G.STEER], unitId);
-  samQueue = (await grantSessionActions(admin, samId, [G.QUEUE], unitId)).get(G.QUEUE)!;
   // Only the owner should have action rights on the older peers.
   ownerUnit = (
     await createTeamProject(stack, admin, { name: "Steer controls", members: [{ userId: adminId }] })
@@ -296,7 +294,21 @@ beforeAll(async () => {
   await grantSessionActions(admin, adminId, [G.QUEUE, G.STEER], ownerUnit);
 }, 180_000);
 
-it("the same caller can submit with an exact grant and cannot queue without it", async () => {
+/** Sam may write here, so queue and steer come with it (ADR-0176): only a deny takes one away. */
+async function denySam(permission: string, subjectId = samId) {
+  const res = await admin.request("POST", "/api/v1/permission-rules", {
+    subjectKind: "user",
+    subjectId,
+    permission,
+    effect: "deny",
+  });
+  expect(res.status).toBe(200);
+  return async () => {
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${res.body!.id}`)).status).toBe(200);
+  };
+}
+
+it("the same caller can submit by themselves and cannot queue against a deny", async () => {
   await grant(samId, "acceptEdits");
   const s = await startSession(admin, mac, macProject, { title: "Exact action" });
   const allows = (action: typeof G.PROMPT | typeof G.QUEUE | typeof G.STEER) =>
@@ -313,7 +325,7 @@ it("the same caller can submit with an exact grant and cannot queue without it",
     });
   expect(await allows(G.PROMPT)).toBe(true);
   expect(await allows(G.QUEUE)).toBe(true);
-  expect(await allows(G.STEER)).toBe(false);
+  expect(await allows(G.STEER)).toBe(true);
   const intent = await workPromptIntent(sam, s, { body: "Sam's next instruction" });
   expect(intent.scope).toMatchObject({
     userId: samId,
@@ -330,7 +342,7 @@ it("the same caller can submit with an exact grant and cannot queue without it",
   mac.ack(cmd.id);
   mac.event(s, { type: "prompt.started", promptId: first });
   await promptIs(first, "running");
-  expect((await admin.request("DELETE", `/api/v1/permission-rules/${samQueue}`)).status).toBe(200);
+  const allow = await denySam(G.QUEUE);
   try {
     expect(await allows(G.PROMPT)).toBe(true);
     expect(await allows(G.QUEUE)).toBe(false);
@@ -340,7 +352,7 @@ it("the same caller can submit with an exact grant and cannot queue without it",
         .rows[0].n,
     ).toBe(1);
   } finally {
-    samQueue = (await grantSessionActions(admin, samId, [G.QUEUE], scopeId)).get(G.QUEUE)!;
+    await allow();
   }
   expect(await allows(G.QUEUE)).toBe(true);
   const accepted = await intent.send();
@@ -396,14 +408,13 @@ it("unsupported Steer falls back once only with queue authority", async () => {
     const path = `/api/v1/work-sessions/${s}/prompts`;
     const intent = await delivery(s, p1);
     const before = await admin.request("GET", `/api/v1/work-sessions/${s}`);
+    const withheld = await denySam(G.REORDER_QUEUE, adminId);
     expect((await admin.request("POST", path, intent)).status).toBe(403);
     expect((await admin.request("GET", `/api/v1/work-sessions/${s}`)).body!.prompts).toEqual(
       before.body!.prompts,
     );
-    const rule = (await grantSessionActions(admin, adminId, [G.REORDER_QUEUE], ownerUnit)).get(
-      G.REORDER_QUEUE,
-    )!;
-    try {
+    await withheld();
+    {
       for (const extra of [
         { expectedAttemptId: randomUUID() },
         { expectedActivePromptId: randomUUID() },
@@ -469,8 +480,6 @@ it("unsupported Steer falls back once only with queue authority", async () => {
         executionMode: "queue",
       });
       expect(await auditOf("work_prompt.queued", id)).toHaveLength(1);
-    } finally {
-      expect((await admin.request("DELETE", `/api/v1/permission-rules/${rule}`)).status).toBe(200);
     }
   }
 });
@@ -480,6 +489,7 @@ it("submits a single steer against the displayed attempt and keeps the author's 
   const path = `/api/v1/work-sessions/${s}/prompts`;
   const intent = await delivery(s, p1);
   await grant(samId, "acceptEdits");
+  const allow = await denySam(G.STEER);
   expect((await sam.request("POST", path, intent)).status).toBe(403);
   expect((await eve.request("POST", path, intent)).status).toBe(404);
   const detail = (await admin.request("GET", `/api/v1/work-sessions/${s}`)).body!;
@@ -498,6 +508,7 @@ it("submits a single steer against the displayed attempt and keeps the author's 
     expect((await sam.rawRequest("POST", path, incomplete)).status).toBe(403);
     expect((await eve.rawRequest("POST", path, incomplete)).status).toBe(404);
   }
+  await allow();
   expect((await admin.rawRequest("POST", path, { ...intent, expectedAttemptId: undefined })).status).toBe(
     400,
   );
@@ -1169,7 +1180,6 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     await grant(samId, "acceptEdits");
     const { s, p1 } = await running(mac, macProject, "Your turn");
     const p2 = await prompt(sam, s, "Sam's steer");
-    const steerId = (await grantSessionActions(admin, samId, [G.STEER], scopeId)).get(G.STEER)!;
     const res = await steer(sam, s, p2);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     mac.ack(((await mac.command("prompt", s)) as Cmd).id);
@@ -1182,6 +1192,5 @@ describe("07.13.1.1.4 review: a steer is never lost, never hidden and never the 
     await sessionIs(s, "idle");
     expect(((await sessionDto(admin, s)).attention as Json).lastTurnEndedAt).toEqual(expect.any(String));
     expect(((await sessionDto(sam, s)).attention as Json).lastTurnEndedAt).toBeNull();
-    expect((await admin.request("DELETE", `/api/v1/permission-rules/${steerId}`)).status).toBe(200);
   });
 });

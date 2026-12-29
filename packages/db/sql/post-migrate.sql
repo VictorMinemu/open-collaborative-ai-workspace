@@ -13492,6 +13492,18 @@ BEGIN
 END
 $sidebar$;
 
+-- ADR-0177: a person's own order of their sidebar, theirs alone in the same way.
+DO $sidebar_orders$
+BEGIN
+  IF to_regclass('app.sidebar_orders') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.sidebar_orders FROM ocw_app;
+  DROP POLICY IF EXISTS personal_owner_only ON app.sidebar_orders;
+  CREATE POLICY personal_owner_only ON app.sidebar_orders AS RESTRICTIVE FOR ALL
+    USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+    WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+END
+$sidebar_orders$;
+
 -- ADR-0163: a company's look is one tenant row (the generic policy above). TRUNCATE ignores RLS, so the app role never
 -- truncates it. Its columns in app.person_preferences follow that table's owner backstop.
 DO $appearance$
@@ -13623,3 +13635,26 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.ensure_shared_host_grants(uuid) TO ocw_app;
 END
 $shared_host$;
+
+-- ADR-0178: prompts waiting for usage or a fresh credential. Last, and guarded like the blocks above: upgrade tests
+-- install parts of this file on schemas without `work_prompts.pause`. The function discovers tenant IDs only. The
+-- account, the author's rights and the session are decided again by an ordinary dispatch inside the tenant lock.
+DO $work_pause$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.work_prompts') AND attname='pause' AND NOT attisdropped
+  ) THEN RETURN; END IF;
+  GRANT UPDATE (pause) ON app.work_prompts TO ocw_app;
+  CREATE OR REPLACE FUNCTION app.due_work_pause_orgs(p_after uuid)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT p.organization_id FROM app.work_prompts p
+      WHERE p.status='queued' AND p.pause IS NOT NULL
+        AND (p_after IS NULL OR p.organization_id>p_after)
+        AND coalesce((p.pause->>'retryAt')::timestamptz,'-infinity')<=now()
+      ORDER BY p.organization_id LIMIT 100
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_work_pause_orgs(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_work_pause_orgs(uuid) TO ocw_app;
+END
+$work_pause$;

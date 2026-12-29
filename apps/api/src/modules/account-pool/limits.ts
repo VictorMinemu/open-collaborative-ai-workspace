@@ -167,12 +167,6 @@ export async function earliestPoolReset(
   );
 }
 
-/** PD-15: the turn reached its last switch. The web formats the time; the API sends the ISO instant. */
-export function everyAccountLimitedSentence(resetsAt: Date | null): string {
-  const first = "Every pool account reached its limit for this turn.";
-  return resetsAt ? `${first} The earliest resets at ${resetsAt.toISOString()}.` : first;
-}
-
 /**
  * The session states in which a device is running (or attaching) a session: the work-session module's `ACTIVE_STATES`,
  * repeated here because this module never imports the work-session module (which imports it).

@@ -3,9 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   CreateSidebarGroupRequest,
   legacySidebarSections,
+  SIDEBAR_ORDER_ITEMS_MAX,
+  SIDEBAR_ORDER_LISTS_MAX,
+  SidebarOrderKey,
+  SidebarOrders,
   SidebarSectionKey,
+  SidebarState,
   sidebarOpenByDefault,
   UpdateSidebarGroupRequest,
+  UpdateSidebarOrdersRequest,
   UpdateSidebarSectionsRequest,
 } from "./sidebar";
 
@@ -109,5 +115,51 @@ describe("legacySidebarSections (the state older versions kept in the browser)",
   it("reads corrupt or absent values as nothing", () => {
     expect(legacySidebarSections({ workZone: "{", chat: null })).toEqual({});
     expect(legacySidebarSections({ workZone: "[]", chat: "{}" })).toEqual({});
+  });
+});
+
+describe("the person's own order of the Work Zone (ADR-0177)", () => {
+  const ids = (n: number) => Array.from({ length: n }, () => randomUUID());
+
+  it("names a list by a fixed word or a stable id", () => {
+    for (const key of [
+      "wz:sections",
+      "wz:personal",
+      `wz:unit:${id}`,
+      `wz:project:${id}`,
+      `wz:repo:${id}`,
+      `wz:session:${id}`,
+    ])
+      expect(ok(SidebarOrderKey, key), key).toBe(true);
+    for (const key of ["", "wz:needs", "wz:settled", "wz:unit:Finance", "chat:org", `group:${id}`, id])
+      expect(ok(SidebarOrderKey, key), key).toBe(false);
+  });
+
+  it("holds ids only, each once, and Personal only among the sections", () => {
+    expect(ok(SidebarOrders, { "wz:sections": [id, "personal"], [`wz:unit:${id}`]: ids(3) })).toBe(true);
+    expect(ok(SidebarOrders, { "wz:sections": ["Finance"] })).toBe(false);
+    expect(ok(SidebarOrders, { "wz:sections": ["needs"] })).toBe(false);
+    expect(ok(SidebarOrders, { "wz:personal": ["personal"] })).toBe(false);
+    expect(ok(SidebarOrders, { "wz:personal": [id, id] })).toBe(false);
+    // The database's check takes the lower-case form only.
+    expect(ok(SidebarOrders, { "wz:personal": ["ABCDEF01-0000-4000-8000-000000000000"] })).toBe(false);
+  });
+
+  it("bounds a change; an empty list asks for the automatic order", () => {
+    expect(ok(UpdateSidebarOrdersRequest, { orders: { "wz:personal": [] } })).toBe(true);
+    expect(ok(UpdateSidebarOrdersRequest, { orders: { "wz:personal": ids(SIDEBAR_ORDER_ITEMS_MAX) } })).toBe(
+      true,
+    );
+    expect(
+      ok(UpdateSidebarOrdersRequest, { orders: { "wz:personal": ids(SIDEBAR_ORDER_ITEMS_MAX + 1) } }),
+    ).toBe(false);
+    expect(ok(UpdateSidebarOrdersRequest, { orders: {} })).toBe(false);
+    expect(ok(UpdateSidebarOrdersRequest, { orders: { "wz:personal": [id] }, userId: id })).toBe(false);
+    const many = Object.fromEntries(ids(SIDEBAR_ORDER_LISTS_MAX + 1).map((x) => [`wz:repo:${x}`, [id]]));
+    expect(ok(UpdateSidebarOrdersRequest, { orders: many })).toBe(false);
+  });
+
+  it("reads the answer of an API without orders", () => {
+    expect(SidebarState.parse({ sections: {}, groups: [] }).orders).toBeUndefined();
   });
 });

@@ -15,6 +15,9 @@ import {
   APPEARANCE_THEMES,
   isOrgCredentialMode,
   isPerMemberMode,
+  SIDEBAR_ORDER_ITEMS_MAX,
+  SIDEBAR_ORDER_ITEMS_PATTERN,
+  SIDEBAR_ORDER_KEY_PATTERN,
   SIDEBAR_SECTION_KEY_PATTERN,
 } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
@@ -2194,6 +2197,29 @@ export const sidebarGroupItems = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0177: a person's own order of one list of the Work Zone sidebar (`key`: the sections, a department's projects, a
+ * project's sessions, …): its items by stable id, first to last. An absent row means the automatic order.
+ */
+export const sidebarOrders = appSchema.table(
+  "sidebar_orders",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    items: text("items").array().notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_orders_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_ORDER_KEY_PATTERN}'`)}`),
+    check(
+      "sidebar_orders_items_ck",
+      sql`cardinality(${t.items}) between 1 and ${sql.raw(String(SIDEBAR_ORDER_ITEMS_MAX))} and array_position(${t.items}, null) is null and array_to_string(${t.items}, ',') ~ ${sql.raw(`'${SIDEBAR_ORDER_ITEMS_PATTERN}'`)}`,
+    ),
+  ],
+);
+
 export const deviceEnrollments = appSchema.table(
   "device_enrollments",
   {
@@ -2676,6 +2702,11 @@ export const workSessions = appSchema.table(
     pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
     /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
     parentSessionId: uuid("parent_session_id"),
+    /**
+     * ADR-0178: the process on the device holds a proxy credential that is not good any more. `due` = replace it before
+     * the next turn; a uuid = the `session.stop` that retires it now; null = nothing to replace. Never a credential.
+     */
+    relaunch: text("relaunch"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -3367,6 +3398,18 @@ export const workPrompts = appSchema.table(
       authority: "proxy" | "direct";
       precision: "aggregate" | "partial" | null;
     }>(),
+    /**
+     * ADR-0178: why this prompt could not finish and how it goes on. In flight: what the model proxy (or the device's
+     * limit report) just refused it for, read when the device says the turn failed. Queued: the prompt waits, and is sent
+     * again from `retryAt` on. `continues` = its text already reached the runtime, so only the continuation is sent.
+     */
+    pause: jsonb("pause").$type<{
+      reason: "usage" | "account" | "access" | null;
+      until: string | null;
+      retryAt: string | null;
+      count: number;
+      continues: boolean;
+    }>(),
   },
   (t) => [
     foreignKey({
@@ -3420,6 +3463,13 @@ export const workPrompts = appSchema.table(
     index("work_prompt_waiting_idx")
       .on(t.organizationId, t.workSessionId, t.priority, t.position, t.createdAt, t.id)
       .where(sql`status='queued'`),
+    index("work_prompts_paused_idx")
+      .on(t.organizationId, t.workSessionId)
+      .where(sql`status='queued' and pause is not null`),
+    check(
+      "work_prompts_pause_ck",
+      sql`pause is null or (jsonb_typeof(pause)='object' and jsonb_typeof(pause->'count')='number' and jsonb_typeof(pause->'continues')='boolean' and coalesce(pause->>'reason','usage') in ('usage','account','access')) is true`,
+    ),
     index("work_prompts_session_idx").on(t.organizationId, t.workSessionId, t.position),
     check("work_prompts_account_switches_ck", sql`${t.accountSwitches} between 0 and 3`),
     modeCheck("work_prompts_permission_mode_ck", t.permissionMode),

@@ -6,10 +6,12 @@ import {
   type SidebarArea,
   type SidebarGroup,
   SidebarGroupList,
+  SidebarOrders,
   SidebarSectionKey,
   type SidebarSections,
   SidebarState,
   sidebarOpenByDefault,
+  UpdateSidebarOrdersResponse,
   type UpdateSidebarSectionsRequest,
   UpdateSidebarSectionsResponse,
 } from "@ocw/contracts";
@@ -19,10 +21,11 @@ import { api, isApiError, isUnavailable } from "./api";
 import { useMe } from "./queries";
 
 /**
- * A person's sidebar (ADR-0159): which sections are open and their groups of chats. The server keeps both, so they are
- * the same on every device. The browser keeps, per person and organization, a copy of the open sections (to draw the
- * sidebar at once, also offline) and the changes the server does not have yet. It holds section keys and booleans only:
- * a group's name is never written to the browser's storage.
+ * A person's sidebar (ADR-0159): which sections are open, their groups of chats and their own order of the Work Zone
+ * (ADR-0177). The server keeps them, so they are the same on every device. The browser keeps, per person and
+ * organization, a copy of the open sections and the order (to draw the sidebar at once, also offline) and the changes the
+ * server does not have yet. It holds section keys, booleans and stable ids only: a group's name is never written to the
+ * browser's storage.
  */
 
 export const sidebarKeys = {
@@ -44,11 +47,21 @@ export interface LocalSidebar {
   pending: SidebarSections;
   /** The old versions' state was sent (or there was none). */
   imported: boolean;
+  /** The server's orders as last seen (ADR-0177). */
+  orders: SidebarOrders;
+  /** Orders the server does not have yet; an empty one returns a list to the automatic order. */
+  pendingOrders: SidebarOrders;
 }
 
-const FRESH: LocalSidebar = Object.freeze({ sections: null, pending: {}, imported: false });
+const FRESH: LocalSidebar = Object.freeze({
+  sections: null,
+  pending: {},
+  imported: false,
+  orders: {},
+  pendingOrders: {},
+});
 /** Before hydration and without a session: nothing known and nothing to import. */
-const NOBODY: LocalSidebar = Object.freeze({ sections: null, pending: {}, imported: true });
+const NOBODY: LocalSidebar = Object.freeze({ ...FRESH, imported: true });
 const NONE: SidebarSections = Object.freeze({});
 
 function sectionsOf(value: unknown): SidebarSections | null {
@@ -60,6 +73,10 @@ function sectionsOf(value: unknown): SidebarSections | null {
   );
 }
 
+function ordersOf(value: unknown): SidebarOrders {
+  return SidebarOrders.safeParse(value).data ?? {};
+}
+
 function parseLocal(raw: string | null): LocalSidebar {
   try {
     const value = raw ? JSON.parse(raw) : null;
@@ -68,6 +85,8 @@ function parseLocal(raw: string | null): LocalSidebar {
       sections: sectionsOf(value.sections),
       pending: sectionsOf(value.pending) ?? {},
       imported: value.imported === true,
+      orders: ordersOf(value.orders),
+      pendingOrders: ordersOf(value.pendingOrders),
     };
   } catch {
     return FRESH;
@@ -104,7 +123,10 @@ export function createSidebarLocal(storage: () => SidebarStorage | null, listen:
   }
 
   function update(owner: string, patch: Partial<LocalSidebar>): void {
-    const next = { ...read(owner), ...patch };
+    const now = read(owner);
+    // Many rows report the same answer: nothing new, nothing to write.
+    if (Object.entries(patch).every(([k, v]) => now[k as keyof LocalSidebar] === v)) return;
+    const next = { ...now, ...patch };
     cache.set(owner, next);
     try {
       storage()?.setItem(STORAGE_PREFIX + owner, JSON.stringify(next));
@@ -119,6 +141,9 @@ export function createSidebarLocal(storage: () => SidebarStorage | null, listen:
     update,
     choose(owner: string, key: string, open: boolean): void {
       update(owner, { pending: { ...read(owner).pending, [key]: open } });
+    },
+    reorder(owner: string, key: string, items: string[]): void {
+      update(owner, { pendingOrders: { ...read(owner).pendingOrders, [key]: items } });
     },
     /** The old versions' sections while they wait to be sent; empty afterwards. The same object between reads. */
     legacy(owner: string | null): SidebarSections {
@@ -165,6 +190,21 @@ export function sectionIsOpen(
   );
 }
 
+/**
+ * The orders as they apply now: the server's (or its last copy; an API before ADR-0177 has none), then this browser's
+ * unsent changes. A list back in its automatic order is not among them.
+ */
+export function ordersNow(
+  server: SidebarOrders | undefined,
+  mine: Pick<LocalSidebar, "orders" | "pendingOrders">,
+): SidebarOrders {
+  const all = { ...(server ?? mine.orders), ...mine.pendingOrders };
+  return Object.fromEntries(Object.entries(all).filter(([, items]) => items.length > 0));
+}
+
+const sameItems = (a: readonly string[] | undefined, b: readonly string[]) =>
+  a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
+
 // ---------------------------------------------------------------- sending changes
 
 /** Refused for good: sending the same change again cannot help. Offline, 5xx, a lost session or an older API can. */
@@ -173,23 +213,25 @@ const isFinal = (err: unknown) =>
 
 /**
  * Sends what the server does not have: first the old versions' state (once, filling only what the server has no choice
- * for), then the unsent changes, one request at a time. What fails stays for the next call.
+ * for), then the unsent changes, one request at a time: the open sections, then the orders. What fails stays for the
+ * next call.
  */
 export function createSidebarSync(
   local: SidebarLocal,
   send: (body: UpdateSidebarSectionsRequest) => Promise<{ sections: SidebarSections }>,
+  sendOrders: (orders: SidebarOrders) => Promise<{ orders: SidebarOrders }>,
 ) {
   const running = new Set<string>();
   return async function sync(qc: QueryClient, owner: string): Promise<void> {
     if (running.has(owner)) return;
     running.add(owner);
-    const accept = async (sections: SidebarSections) => {
+    const accept = async (answer: Partial<SidebarState>) => {
       // A read that began before this write must not bring the old state back.
       const queryKey = sidebarKeys.state(owner);
       await qc.cancelQueries({ queryKey });
       // The first read of all, stopped before it brought the groups: it starts again.
       if (qc.getQueryData(queryKey) === undefined) void qc.refetchQueries({ queryKey });
-      else qc.setQueryData<SidebarState>(queryKey, (prev) => prev && { ...prev, sections });
+      else qc.setQueryData<SidebarState>(queryKey, (prev) => prev && { ...prev, ...answer });
     };
     try {
       if (!local.read(owner).imported) {
@@ -197,7 +239,7 @@ export function createSidebarSync(
         if (Object.keys(old).length > 0) {
           try {
             const { sections } = await send({ open: old, onlyMissing: true });
-            await accept(sections);
+            await accept({ sections });
             local.update(owner, { sections });
           } catch (err) {
             if (!isFinal(err)) return;
@@ -207,11 +249,11 @@ export function createSidebarSync(
       }
       for (;;) {
         const batch = local.read(owner).pending;
-        if (Object.keys(batch).length === 0) return;
+        if (Object.keys(batch).length === 0) break;
         let sections: SidebarSections | undefined;
         try {
           ({ sections } = await send({ open: batch }));
-          await accept(sections);
+          await accept({ sections });
         } catch (err) {
           if (!isFinal(err)) return;
         }
@@ -220,6 +262,21 @@ export function createSidebarSync(
           Object.entries(local.read(owner).pending).filter(([k, v]) => batch[k] !== v),
         );
         local.update(owner, { pending, ...(sections ? { sections } : {}) });
+      }
+      for (;;) {
+        const batch = local.read(owner).pendingOrders;
+        if (Object.keys(batch).length === 0) return;
+        let orders: SidebarOrders | undefined;
+        try {
+          ({ orders } = await sendOrders(batch));
+          await accept({ orders });
+        } catch (err) {
+          if (!isFinal(err)) return;
+        }
+        const pendingOrders = Object.fromEntries(
+          Object.entries(local.read(owner).pendingOrders).filter(([k, v]) => !sameItems(batch[k], v)),
+        );
+        local.update(owner, { pendingOrders, ...(orders ? { orders } : {}) });
       }
     } finally {
       running.delete(owner);
@@ -235,8 +292,11 @@ const local = createSidebarLocal(
     return () => window.removeEventListener("storage", handler);
   },
 );
-const sync = createSidebarSync(local, (body) =>
-  api.patch("/api/v1/me/sidebar/sections", { body, schema: UpdateSidebarSectionsResponse }),
+const sync = createSidebarSync(
+  local,
+  (body) => api.patch("/api/v1/me/sidebar/sections", { body, schema: UpdateSidebarSectionsResponse }),
+  (orders) =>
+    api.patch("/api/v1/me/sidebar/orders", { body: { orders }, schema: UpdateSidebarOrdersResponse }),
 );
 
 // ---------------------------------------------------------------- hooks
@@ -321,6 +381,46 @@ export function useSidebarSections(): SidebarSectionState {
   );
   const ready = owner === null || mine.sections !== null || query.isFetched || query.isPaused;
   return useMemo(() => ({ ready, isOpen, toggle }), [ready, isOpen, toggle]);
+}
+
+/**
+ * The person's own order of the Work Zone (ADR-0177), on every device. `save` applies at once, also offline; an empty
+ * list returns it to the automatic order. `saved` reads it as it is at that moment, after any change of the same tick.
+ */
+export function useSidebarOrders() {
+  const qc = useQueryClient();
+  const owner = useOwner();
+  const query = useSidebarState(owner);
+  const mine = useSyncExternalStore(
+    local.subscribe,
+    () => local.read(owner),
+    () => NOBODY,
+  );
+  const server = query.data?.orders;
+  useEffect(() => {
+    if (owner && server) local.update(owner, { orders: server });
+  }, [owner, server]);
+  const { orders: cached, pendingOrders } = mine;
+  const orders = useMemo(
+    () => ordersNow(server, { orders: cached, pendingOrders }),
+    [server, cached, pendingOrders],
+  );
+  const saved = useCallback(
+    (key: string): readonly string[] | undefined =>
+      owner
+        ? ordersNow(qc.getQueryData<SidebarState>(sidebarKeys.state(owner))?.orders, local.read(owner))[key]
+        : undefined,
+    [qc, owner],
+  );
+  const save = useCallback(
+    (key: string, items: string[]) => {
+      if (!owner) return;
+      local.reorder(owner, key, items);
+      void sync(qc, owner);
+    },
+    [qc, owner],
+  );
+  return useMemo(() => ({ orders, saved, save }), [orders, saved, save]);
 }
 
 const NO_GROUPS: SidebarGroup[] = [];

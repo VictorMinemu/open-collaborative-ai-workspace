@@ -85,10 +85,26 @@ export function transitionIdentity(p: StoredPrompt) {
 type Transition =
   | {
       action: "cancelled";
-      cause: "archive" | "owner_changed" | "folder_closed" | "checkout_cancelled" | "child_ended";
+      cause:
+        | "archive"
+        | "owner_changed"
+        | "folder_closed"
+        | "checkout_cancelled"
+        | "child_ended"
+        | "stopped_waiting";
       byAgentId?: string | undefined;
     }
-  | { action: "requeued"; reason: "account_replaced" | "account_unavailable" | "restart" | "unjoined" }
+  | {
+      action: "requeued";
+      reason:
+        | "account_replaced"
+        | "account_unavailable"
+        | "restart"
+        | "unjoined"
+        | "paused_usage"
+        | "paused_account"
+        | "paused_access";
+    }
   | { action: "failed"; reason: "command_failed" | "turn_lost" }
   | { action: "started" | "joined" | "completed" | "failed" | "cancelled"; device: true };
 
