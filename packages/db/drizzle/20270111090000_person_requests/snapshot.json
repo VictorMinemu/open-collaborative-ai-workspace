@@ -67084,6 +67084,19 @@
       "table": "person_requests"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "private_account_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": false,

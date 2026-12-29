@@ -65,6 +65,8 @@ export const personRequests = appSchema.table(
     answeredBy: text("answered_by", { enum: ["person", "agent"] }),
     /** The run read an account the sender may not use, so its answer needs the owner's Send. */
     privateSource: boolean("private_source").notNull().default(false),
+    /** The first such account. Reading any other service from then on needs its owner. */
+    privateAccountId: uuid("private_account_id"),
     hold: text("hold", { enum: ["private_source", "secret", "confirm"] }),
     failure: text("failure", { enum: ["failed", "stopped", "limit", "unavailable", "needs_person"] }),
     /** The sender was already told once that it did not work. */

@@ -16,6 +16,7 @@ CREATE TABLE "app"."person_requests" (
 	"answer" text,
 	"answered_by" text,
 	"private_source" boolean DEFAULT false NOT NULL,
+	"private_account_id" uuid,
 	"hold" text,
 	"failure" text,
 	"failure_told" boolean DEFAULT false NOT NULL,
