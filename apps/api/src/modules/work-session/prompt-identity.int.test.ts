@@ -22,7 +22,6 @@ import {
   workSessionCore,
 } from "../../testing-work-session-core";
 import { shareDevice, startSession } from "../../testing-workzone";
-import { expireAdmissions } from "./admission";
 
 let stack: TestStack;
 let admin: TestClient;
@@ -698,7 +697,7 @@ it("keeps the reserved desktop author through acceptance, withdrawal and expiry"
             "update app.work_session_admissions set expires_at=clock_timestamp()-interval '1 second' where id=$1 and organization_id=$2",
             [requestId, organizationId],
           );
-          await expireAdmissions(stack.built.core);
+          await stack.built.workSession.expireAdmissions();
         }
         expect(await receipts(organizationId, requester.userId, input.operationId)).toEqual([]);
         const outcome = await su.query(
