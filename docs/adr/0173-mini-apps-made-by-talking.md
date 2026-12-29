@@ -67,8 +67,12 @@ frame. The host keeps the app's name and its owner's name outside the frame.
 - Anything that leaves the app keeps its own rule: a connector's write is confirmed by the person in the host page,
   never by a click inside the frame.
 - Limits: 1,000 apps per organization, 50,000 rows and 256 MB of rows per app, 512 KB of source, 200 versions kept.
-- Changes are announced on the topic `app:<id>` with ids only. A row not everyone can see is announced only to those
-  who can.
+- Changes are announced on the topic `app:<id>` with the names of the collections and nothing else. A collection that
+  not everyone sees is named only to its readers, on their own topic. Clients ask again and are answered by their rights.
+- **Photos and files** are a field type: 10 in a field, 25 MB each, 2 GB per app. Their bytes pass through the API both
+  ways, so the frame never holds an address. The row decides who reads them; a file no row names is removed after a day.
+  The frame shows pictures the API made from the original. An original is saved only after the person says so on the host
+  page, under the name the API stored.
 
 ### Sharing
 
@@ -78,6 +82,9 @@ frame. The host keeps the app's name and its owner's name outside the frame.
 | named people, or a team the owner belongs to | the owner |
 | the whole company | one administrator; an administrator owner needs nobody else |
 | a public link | not available for these apps |
+
+Sharing takes effect at once, and taking it back closes the app on every screen. An owner can give the app to somebody
+who has it; once an owner has left the company, an administrator can.
 
 A person can be given the right to see, to use or to edit. Editors change the app; only the owner shares it, and an
 administrator can end any sharing. An administrator who has not been given an app sees its name, owner and reach, not
@@ -89,6 +96,9 @@ its content, and cannot give it to themselves.
   and `ocw_app_data` for their rows. Problems come back as sentences with a line number, and run-time errors the frame
   reports are available to it. The API answers in text for the model, so a cell passes calls through and needs no copy
   of the shapes. These calls have their own budget of 40 a turn.
+- The agent shares only with whom the person's own message names (ADR-0150), and only to see or use the app. A card asks
+  first when nobody or more than one person answers to that name, when somebody could change the app, when the whole
+  company would have it at once, and after outside content.
 - **What other people write in an app is outside content.** Reading it taints the turn. After that the agent changes
   nothing in an app others use, rows included, and deletes nothing. It keeps working in an app only its owner uses.
 - The database remembers where an app's words come from, in two marks that are never cleared: one for the page, name and
