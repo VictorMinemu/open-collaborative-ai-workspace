@@ -7,7 +7,9 @@ import {
   BROWSER_WAIT_FIELDS,
   BrowserHost,
   BrowserUrl,
+  LiveAckFrame,
   LiveInputFrame,
+  LiveResume,
   refineBrowserAct,
   refineBrowserWait,
 } from "./browser";
@@ -40,6 +42,8 @@ export type WorkBrowserTool = z.infer<typeof WorkBrowserTool>;
 export const WORK_BROWSER_LIMITS = {
   /** Live frames per second at most, only while someone watches (D-15). */
   fps: 4,
+  /** While a person controls the page (ADR-0153). */
+  controlFps: 15,
   frameWidth: 960,
   frameHeight: 600,
   jpegQuality: 55,
@@ -419,7 +423,8 @@ export type WorkBrowserAuditAction = (typeof WORK_BROWSER_AUDIT)[keyof typeof WO
  * `LiveServerFrame`, unchanged.
  */
 export const WorkLiveClientFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("take") }),
+  z.strictObject({ type: z.literal("take"), resume: LiveResume }),
+  LiveAckFrame,
   z.strictObject({ type: z.literal("keep") }),
   z.strictObject({ type: z.literal("release"), save: z.boolean() }),
   ...LiveInputFrame.options,

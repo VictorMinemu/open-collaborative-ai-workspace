@@ -87,6 +87,7 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
   it("names every limit once", () => {
     expect(BROWSER_LIMITS).toEqual({
       fps: 8,
+      controlFps: 20,
       frameWidth: 960,
       frameHeight: 600,
       expandedWidth: 1280,
@@ -95,8 +96,10 @@ describe("browser limits and refusals (07.8-30, D-05…D-08, D-11)", () => {
       idleStopMinutes: 5,
       holdMinutes: 15,
       approvalPendingMinutes: 15,
-      takeoverWarnMinutes: 9,
       takeoverMinutes: 10,
+      openViewIdleMinutes: 60,
+      openViewWarnMinutes: 55,
+      resumeGraceSeconds: 120,
       pasteMaxChars: 1000,
       reasonMaxChars: 200,
       sessionMaxDaysDefault: 30,
