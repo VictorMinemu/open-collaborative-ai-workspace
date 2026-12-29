@@ -821,6 +821,33 @@ describe("a takeover abandoned after input closes the page (takeover_abandoned)"
     }
   });
 
+  it("an expired lease after input is not taken again as if nothing had been typed; one without input is", async () => {
+    const { take } = await import("./takeover");
+    const core = l.s.stack.built.core;
+    // Nobody watches these pages, so only the take itself decides.
+    const taken = async (input: boolean) => {
+      const contextId = await l.open(await l.turnIn(l.s.sam));
+      await l.s.su.query(
+        "update app.browser_contexts set controller_user_id = $2, lease_expires_at = now() - interval '1 second', lease_input = $3 where id = $1",
+        [contextId, l.s.samId, input],
+      );
+      const result = await core.db.withTenant({ organizationId: l.s.orgA, userId: l.s.samId }, (tx) =>
+        take(tx, core, { contextId, userId: l.s.samId }),
+      );
+      const { rows } = await l.s.su.query("select lease_input from app.browser_contexts where id = $1", [
+        contextId,
+      ]);
+      // The bot gets its page back, for the next one it opens.
+      await l.s.su.query(
+        "update app.browser_contexts set controller_user_id = null, lease_expires_at = null, lease_input = false where id = $1",
+        [contextId],
+      );
+      return { result, input: rows[0]?.lease_input };
+    };
+    expect(await taken(true)).toEqual({ result: { refused: "expired" }, input: true });
+    expect(await taken(false)).toMatchObject({ result: { lease: {} }, input: false });
+  });
+
   it("no input (Sam only looked and moved the pointer): the socket closes, the page stays and is public again", async () => {
     const { contextId, sam, alex } = await pageWithViewers();
     try {

@@ -108,7 +108,16 @@ export async function take(
         eq(browserContexts.id, p.contextId),
         isNull(browserContexts.closedAt),
         isNull(browserContexts.privateGeneration),
-        or(isNull(browserContexts.controllerUserId), lte(browserContexts.leaseExpiresAt, iso(now))),
+        or(
+          isNull(browserContexts.controllerUserId),
+          // An expired lease after input (or with a member's session loaded) is an abandoned page, which `clearExpired`
+          // closes (ADR-0029): a new take must not make it look untouched.
+          and(
+            lte(browserContexts.leaseExpiresAt, iso(now)),
+            eq(browserContexts.leaseInput, false),
+            isNull(browserContexts.sessionId),
+          ),
+        ),
       ),
     )
     .returning({
@@ -120,11 +129,12 @@ export async function take(
     });
   if (!row) {
     const [open] = await tx
-      .select({ id: browserContexts.id })
+      .select({ expiresAt: browserContexts.leaseExpiresAt })
       .from(browserContexts)
       .where(and(eq(browserContexts.id, p.contextId), isNull(browserContexts.closedAt)))
       .limit(1);
-    return { refused: open ? "someone_else" : "expired" };
+    const abandoned = !!open?.expiresAt && Date.parse(open.expiresAt) <= now;
+    return { refused: open && !abandoned ? "someone_else" : "expired" };
   }
   await core.audit.record(tx, {
     action: "browser.takeover_started",
