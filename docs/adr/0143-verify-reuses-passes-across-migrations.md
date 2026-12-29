@@ -33,11 +33,13 @@ The median of 60 random tests touches 143 of the 383 tables, and most migrations
    computes a lot took twice as long and went over its time budget.
 7. In doubt, the test runs: a connection to a database nobody read, a changed `search_path`, statements PostgreSQL dropped,
    a table in the code that is not in the database, a migration that fails.
+   `pnpm verify` ends by saying which of the tests it ran will rerun with any migration, and why.
 
 ## Consequences
 
 - A migration reruns the tests that use what it changed. A change to a function every request asks, such as
   `app.work_session_access`, or a new job queue still reruns nearly all of them.
+- Replaying the last 8 migration merges, they rerun 40 % of the tests on average instead of all: six of them 3 to 35 %.
 - The tests of `packages/db` itself, and API tests that start processes or read files, still rerun with every migration.
 - **Accepted limit:** a new index that is not unique, has no expression and is not a vector index counts only for tests that
   read definitions. It changes speed and the order of rows nobody ordered, which no test may rely on.
