@@ -1,4 +1,5 @@
 import {
+  type AppToolName,
   type BridgeTool,
   CONNECTOR_BRIDGE_LIMITS,
   CONNECTOR_PROXY_MODES,
@@ -12,6 +13,7 @@ import { mcpServers, mcpServerTools, type Tx } from "@ocw/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { canonicalHash } from "../../lib/canonical-json";
 import type { ApprovalService } from "../approval";
+import type { WorkApps } from "../apps";
 import {
   effectiveTools,
   findBot,
@@ -57,8 +59,13 @@ export interface UsableTool {
   tool: ToolRow;
 }
 
+/** Tandem's own tools need a service's id in the ledger, and no service of the catalog can have this one. */
+export const MINI_APPS_SERVICE_ID = "00000000-0000-4000-8000-000000000173";
+
 export interface ConnectorEntry {
   serverId: string;
+  /** A tool of the author's mini apps (ADR-0173), answered here and never by a service. */
+  app?: AppToolName;
   /** The service's own name for the tool. */
   toolName: string;
   /** `<safe>__<tool>`: how rules, approvals and the audit name it. */
@@ -295,6 +302,7 @@ export async function mintConnectorGrant(
   principal: WorkPromptPrincipal,
   deps: GrantDeps,
   requester: readonly StoredPolicy[],
+  own: Awaited<ReturnType<WorkApps["offered"]>> = [],
 ): Promise<MintedGrant> {
   const usable = await usableTools(tx, principal, deps.perms);
   const verdictOf = await verdictsOf(tx, principal, usable, requester, deps);
@@ -319,7 +327,22 @@ export async function mintConnectorGrant(
   const entries = new Map<string, ConnectorEntry>();
   // The envelope around the tools: version, generation, digest and punctuation.
   let bytes = 512;
-  for (const { row, tool, prepare } of offered.slice(0, CONNECTOR_BRIDGE_LIMITS.tools)) {
+  // First, so that no number of services leaves them out. Their names have no `__`, which every service's has.
+  for (const { tool: app, name, title, description, inputSchema } of own) {
+    const tool: BridgeTool = { name, title, description, inputSchema, readOnly: false };
+    bytes += Buffer.byteLength(JSON.stringify(tool)) + 1;
+    tools.push(tool);
+    entries.set(name, {
+      serverId: MINI_APPS_SERVICE_ID,
+      app,
+      toolName: app,
+      logicalTool: app,
+      readOnly: false,
+      title,
+      prepare: (args) => ({ arguments: args }),
+    });
+  }
+  for (const { row, tool, prepare } of offered.slice(0, CONNECTOR_BRIDGE_LIMITS.tools - own.length)) {
     bytes += Buffer.byteLength(JSON.stringify(tool)) + 1;
     if (bytes > CONNECTOR_BRIDGE_LIMITS.grantBytes) break;
     tools.push(tool);

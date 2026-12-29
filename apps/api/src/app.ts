@@ -783,11 +783,17 @@ export async function buildApp(
   registerMcpHttp(app, core, perms, workspaceMcp);
   deviceModule.hub.setWorkspaceMcp(createDeviceWorkspace(core, workSession, workspaceMcp));
   // Phase 07.42 (ADR-0117): a person's connected services inside their Work Zone sessions, over the same device links.
+  const madeApps = createAppsModule(core, {
+    perms,
+    approvals: approvals.service,
+    storage: artifactModule.storage,
+  });
   const workConnectors = createWorkConnectorsModule(core, {
     sessions: workSession,
     connectorCalls: createConnectorCallService(core),
     approvals: approvals.service,
     perms,
+    apps: madeApps.workZone,
   });
   deviceModule.hub.setConnectorBridge(workConnectors.bridge);
   const browser = createBrowserModule(core, {
@@ -811,11 +817,6 @@ export async function buildApp(
   core.inventoryTools = (tx, agentId, humanUserId) =>
     currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
   registerPublicRoutes(app, miniApps.ctx);
-  const madeApps = createAppsModule(core, {
-    perms,
-    approvals: approvals.service,
-    storage: artifactModule.storage,
-  });
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,

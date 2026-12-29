@@ -11,10 +11,12 @@ import { orgMembers, type Tx, workConnectorCalls } from "@ocw/db";
 import { eq } from "drizzle-orm";
 import { sha256Hex } from "../../lib/crypto";
 import type { ApprovalKind, ApprovalRow } from "../approval";
+import type { WorkApps } from "../apps";
 import type { WorkPromptPrincipal } from "../connectors";
 import { argumentsDisplay, cut, orderPreview, ruleDeciders } from "../tool-approval";
 import type { WorkSessionModule } from "../work-session";
 import { sharedRuleAsking } from "./approval-hold";
+import { MINI_APPS_SERVICE_ID } from "./grant";
 import { type CallRow, type HeldCall, heldCall, wordsOf } from "./ledger";
 
 /**
@@ -75,6 +77,7 @@ async function nameOf(tx: Tx, userId: string): Promise<string> {
 
 export function workConnectorCallKind(deps: {
   sessions: Pick<WorkSessionModule, "connectorTurnView">;
+  apps?: Pick<WorkApps, "nameOf"> | null | undefined;
 }): ApprovalKind {
   const callOf = async (tx: Tx, row: ApprovalRow): Promise<CallRow | null> => {
     const [call] = await tx
@@ -122,7 +125,8 @@ export function workConnectorCallKind(deps: {
     const fields: ApprovalField[] = [
       { label: "Service", value: service ?? call.title },
       { label: "Action", value: action ?? call.title },
-      { label: "Account", value: account },
+      // A mini app is the author's own, not an account of theirs.
+      ...(call.serverId === MINI_APPS_SERVICE_ID ? [] : [{ label: "Account", value: account }]),
       { label: "Effect", value: call.readOnly ? "Only reads" : "Changes data" },
       ...people,
     ];
@@ -206,7 +210,12 @@ export function workConnectorCallKind(deps: {
           ? `${call.accountLabel} (your account)`
           : `${cut(author, 200)}'s own account`;
       // A bot writes its sponsor's prompts for whoever asked it: the sponsor sees for whom his account is used.
+      const app =
+        call.serverId === MINI_APPS_SERVICE_ID
+          ? await deps.apps?.nameOf(tx, parse(call.argumentsCanonical).appId)
+          : null;
       const { fields, sent } = detailsOf(call, account, [
+        ...(app ? [{ label: "App", value: cut(app, 200) }] : []),
         ...(mine ? [] : [{ label: "Prompt by", value: cut(author, 200) }]),
         ...(call.requesterUserId === call.authorUserId
           ? []

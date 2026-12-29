@@ -6,6 +6,7 @@ import { registerAppTopic } from "./live";
 import { registerAppRoutes } from "./routes";
 import { shareKind } from "./share-kind";
 import { createAppSweeper } from "./sweeper";
+import { createWorkApps, type WorkApps } from "./work-zone";
 
 /** Mini apps made by talking (ADR-0173). */
 export function createAppsModule(
@@ -15,17 +16,20 @@ export function createAppsModule(
   ctx: Apps;
   sweeper: ReturnType<typeof createAppSweeper>;
   tools: AppTools;
+  workZone: WorkApps;
 } {
   const ctx: Apps = { core, ...deps };
   registerAppTopic(ctx);
   ctx.approvals.register(shareKind(ctx));
   ctx.approvals.register(companyKind(ctx));
   const sweeper = createAppSweeper(ctx);
+  const tools = createAppTools(ctx);
   return {
     name: "apps",
     ctx,
     sweeper,
-    tools: createAppTools(ctx),
+    tools,
+    workZone: createWorkApps(ctx, tools),
     register(app) {
       registerAppRoutes(app, ctx);
       sweeper.start();
@@ -36,3 +40,4 @@ export function createAppsModule(
 
 export type { AppTools } from "./agent";
 export type { AppActor, Apps } from "./context";
+export type { WorkApps } from "./work-zone";

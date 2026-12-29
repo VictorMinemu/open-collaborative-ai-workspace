@@ -107,7 +107,15 @@ its content, and cannot give it to themselves.
   somebody else is always outside content. A page only its owner has written stays clean when others fill in its rows,
   so the owner's agent can still change it on request.
 - Work Zone sessions get the same operations through the existing connector bridge (ADR-0117), as the person who wrote
-  the prompt.
+  the prompt. The two tools are the first of its grant, need no connected service, and are recorded and audited like any
+  other call, without the words. Installed daemons show them without an update.
+  - Only the author's own prompts have them. A bot's session has them when the bot is the author's own personal agent and
+    the author asked. A colleague's prompt sponsored by somebody else has none.
+  - Plan mode reads and never changes. An action the API does not know counts as a change.
+  - An answer holds 32 KiB there, so pages and rows come in parts that say how to go on.
+  - After outside content, a change in an app others use waits for the author on the bridge's own approval, which shows
+    the exact change and the app's name. A yes covers that one call. The change and its record are one transaction.
+  - Sharing stays in Tandem: a session has nobody's chat message to prove whom the author meant.
 
 ### Working on rows at night
 

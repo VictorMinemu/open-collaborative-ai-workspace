@@ -1,5 +1,6 @@
 import type { ApiModule, Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import type { WorkApps } from "../apps";
 import type { ConnectorCallService } from "../connectors";
 import type { PermissionService } from "../organization";
 import type { WorkSessionModule } from "../work-session";
@@ -31,10 +32,12 @@ export function createWorkConnectorsModule(
     /** Where a call asks a person (`work_connector.call`). Null: nobody can be asked, so such a call is refused. */
     approvals: ApprovalService | null;
     perms: PermissionService;
+    /** ADR-0173: the author's mini apps, over the same bridge. Null: they are not served. */
+    apps?: WorkApps | null | undefined;
   },
 ): WorkConnectorsModule {
-  const { sessions, connectorCalls: calls, approvals, perms } = deps;
-  approvals?.register(workConnectorCallKind({ sessions }));
+  const { sessions, connectorCalls: calls, approvals, perms, apps } = deps;
+  approvals?.register(workConnectorCallKind({ sessions, apps }));
   return {
     name: "work-connectors",
     register: (app) => registerWorkConnectorRoutes(app, core, { perms }),
@@ -43,11 +46,18 @@ export function createWorkConnectorsModule(
         const requester = await requesterRules(core, principal);
         return core.db.withTenant(
           { organizationId: principal.organizationId, userId: principal.authorUserId },
-          (tx) => mintConnectorGrant(tx, principal, { calls, perms, approvals }, requester),
+          async (tx) =>
+            mintConnectorGrant(
+              tx,
+              principal,
+              { calls, perms, approvals },
+              requester,
+              (await apps?.offered(tx, principal)) ?? [],
+            ),
         );
       },
       closeLost: (device) => closeLostCalls(core, device),
-      call: (run) => runWorkConnectorCall(core, { sessions, calls, perms, approvals }, run),
+      call: (run) => runWorkConnectorCall(core, { sessions, calls, perms, approvals, apps }, run),
     }),
   };
 }
