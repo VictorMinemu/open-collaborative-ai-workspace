@@ -346,9 +346,12 @@ export async function tapCard(page: Page, testId: string): Promise<number> {
   return count;
 }
 
-/** No word the person reads on `card` (its text and every control's accessible name) is a technical one (D-05). */
+/**
+ * No word the person reads on `card` (its text and every control's accessible name) is a technical one (D-05). An
+ * account's address (ADR-0166) is the person's own at the service, never our wording: here the fake's `@fake-mcp.test`.
+ */
 export async function expectPlainWords(card: Locator): Promise<void> {
-  const text = await card.innerText();
+  const text = (await card.innerText()).replace(/\S+@\S+/g, "");
   expect(hasForbiddenConnectWord(text), `a technical word in: ${text}`).toBe(false);
   for (const name of await card
     .locator("button, a, [aria-label]")

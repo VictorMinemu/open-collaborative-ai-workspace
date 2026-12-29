@@ -241,7 +241,7 @@ test.describe("Notice journeys", () => {
 
       // ---- The second note is snoozed to 70 s from now through the API (the job's startAfter is that instant)
       await patchNotice(sam, second, { state: "snoozed", snoozedUntil: inMs(70_000).toISOString() });
-      await page.goto(`${BASE_URL}/agent`);
+      await page.goto(`${BASE_URL}/agent/${nova.id}`);
       await expect(fixedEntry(page, "approvals")).toBeVisible({ timeout: 15_000 });
       await expect.poll(() => unseenCount(sam), { timeout: 15_000 }).toBe(0);
       await recordToasts(page);

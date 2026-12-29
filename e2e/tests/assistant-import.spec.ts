@@ -659,7 +659,7 @@ test.describe("import journeys", () => {
     const { context, page } = await openAs(browser, ANA, info.project.name);
     try {
       await page.goto(importPath(w.nova.id, "?source=idem"));
-      await expect(page.getByText("IDEM's own system files are skipped.")).toBeVisible(WAIT);
+      await expect(page.getByText(/IDEM's own system files and heartbeat are skipped/)).toBeVisible(WAIT);
       await uploadExport(page, idemExport());
       expect(await waitForPreview(page)).toEqual({ state: "preview" });
       await expect(groupOf(page, "routines").getByTestId("import-item")).toHaveCount(2);

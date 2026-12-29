@@ -199,7 +199,7 @@ test("pinned to the right at 1440: follows to Chat, resizes, is remembered, give
     await expect(dock).toHaveCount(0);
     await expand.click();
 
-    // ---- Open in a window: the bare window, no app shell, titled "{emoji} {title} — {Agent}"
+    // ---- Open in a window: the bare window, no app shell, titled "{title} — {Agent}"
     const [popup] = await Promise.all([
       page.waitForEvent("popup"),
       page.getByTestId("dock-open-window").click(),

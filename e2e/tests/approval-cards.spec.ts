@@ -368,7 +368,7 @@ test("Sam approves his bot's action in the DM card and the card follows it to Us
     await expect(card.getByTestId("agent-card-status")).toHaveText("Pending");
     await expect(card.getByTestId("agent-card-title")).toHaveText("Run write_note on Northwind CRM");
     await expect(card.getByRole("heading", { level: 4, name: "Action" })).toBeVisible();
-    await expect(card.getByRole("heading", { level: 4, name: `What ${BOT} will send` })).toBeVisible();
+    await expect(card.getByRole("heading", { level: 4, name: "What will be sent" })).toBeVisible();
     await expect(card.getByTestId("agent-card-action-field-tool")).toHaveText("write_note");
     await expect(card.getByTestId("agent-card-action-field-source")).toHaveText(
       `${NORTHWIND_CRM} · MCP server`,
@@ -394,13 +394,14 @@ test("Sam approves his bot's action in the DM card and the card follows it to Us
     await expect(card.getByTestId("agent-card-deny")).toHaveText("Deny");
 
     if (mobile) {
-      // Phone: the badge on its own line, labels over values, Review full width, Approve / Deny side by side.
+      // Phone: the badge is a shield beside the kind (its words stay for screen readers), labels over values, Review
+      // full width, Approve / Deny side by side.
       const kindBox = await card.getByTestId("agent-card-kind").boundingBox();
       const badgeBox = await card.getByTestId("agent-card-workspace").boundingBox();
-      expect(
-        (badgeBox?.y ?? 0) >= (kindBox?.y ?? 0) + (kindBox?.height ?? 0) - 1,
-        "badge on its own line",
-      ).toBe(true);
+      expect(badgeBox?.y ?? 0, "badge on the kind's line").toBeLessThan(
+        (kindBox?.y ?? 0) + (kindBox?.height ?? 0),
+      );
+      expect(badgeBox?.width ?? 99, "badge without its words").toBeLessThan(32);
       const to = card.getByTestId("agent-card-value-field-to");
       const dt = await to.locator("xpath=preceding-sibling::dt[1]").boundingBox();
       const dd = await to.boundingBox();

@@ -14,6 +14,7 @@ export const chatWindowKeys = [
   "chatgptLoopbackAwait",
   "chatgptLoopbackCancel",
   "chatgptLoopbackPrepare",
+  "chooseProjectFolder",
   "isDesktop",
   "listProjects",
   "onStatus",

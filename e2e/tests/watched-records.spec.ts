@@ -305,7 +305,8 @@ test("the dialog explains every refusal: share notice, not connected, unknown id
     );
     await expect(notice.getByRole("link", { name: `Allow Field ERP in #${board.name}` })).toHaveAttribute(
       "href",
-      `/settings/connections?share=${board.id}&connector=${field.id}`,
+      // The dialog's account (ADR-0062: a share names one account, by id).
+      new RegExp(`^/settings/connections\\?share=${board.id}&connector=${field.id}&account=[0-9a-f-]{36}$`),
     );
     const start = d.getByTestId("watch-submit");
     await expect(start).toHaveAttribute("aria-disabled", "true");

@@ -297,6 +297,11 @@ test("Settings › Notifications, pause from the user menu, all new messages, an
   await page.goto(`/chat/${random.id}`);
   await expect(page.getByTestId("channel-view")).toHaveAttribute("data-channel-id", random.id);
   await userMenu(page).click();
+  // The menu grows into place. A click while it moves leaves the pointer beside the row, and its submenu closes.
+  await expect(page.getByRole("menu")).not.toHaveAttribute("data-starting-style");
+  await page
+    .getByRole("menu")
+    .evaluate((menu) => Promise.all(menu.getAnimations().map((animation) => animation.finished)));
   await page.getByTestId("pause-notifications").click();
   await expect(page.getByTestId("pause-1h")).toBeVisible();
   await page.getByTestId("pause-1h").hover();

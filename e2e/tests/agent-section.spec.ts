@@ -531,7 +531,13 @@ test("no agent yet: the hero offers Set up my Alter, the typed path still asks f
     if (previousViewport) await page.setViewportSize(previousViewport);
     await page.getByTestId("composer").fill("Create my agent");
     await page.getByTestId("composer").press("Enter");
-    await expect(empty).toContainText("Shall I create it?");
+    // The fifth proposal of this log: the four discarded ones above still read "Shall I create it?".
+    await expect(
+      empty
+        .getByRole("log")
+        .getByText(/Shall I create it/)
+        .nth(4),
+    ).toBeVisible();
     await page.getByTestId("composer").fill("Yes");
     await page.getByTestId("composer").press("Enter");
     // Phase 35 (D-05): the typed yes opens the onboarding stage like the hero's tap, with no "is ready" toast. Its Exit

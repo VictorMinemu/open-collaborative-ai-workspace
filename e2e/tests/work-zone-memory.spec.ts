@@ -94,11 +94,6 @@ async function sessionWithWork(projectId: string, title: string): Promise<string
   return id;
 }
 
-async function statusOf(api: APIRequestContext, id: string): Promise<string> {
-  const r = await api.get(`/api/v1/work-sessions/${id}`);
-  return r.ok() ? ((await r.json()) as { session: { status: string } }).session.status : `http_${r.status()}`;
-}
-
 async function archive(api: APIRequestContext, id: string): Promise<void> {
   const r = await api.post(`/api/v1/work-sessions/${id}/archive`, { data: {} });
   expect(r.ok(), `archive ${id}: ${r.status()}`).toBe(true);
@@ -191,9 +186,8 @@ test("Ana proposes an ended session to Billing memory; it reaches Pending live a
   const mobile = info.project.name === "mobile";
   const device = linked as FakeDeviceHandle;
   S.ended = await sessionWithWork(device.projectId, `Invoice rounding ${run}`);
-  // The device stops: its runtime reports the session as ended ("Ended", status completed).
-  await device.shutdown();
-  await expect.poll(() => statusOf(ana, S.ended), { timeout: 30_000 }).toBe("completed");
+  // Archiving ends it. A device that stops does not: its sessions go on when it is back (0.6.7, 5b43abe15).
+  await archive(ana, S.ended);
   const before = await memoryOf(ana, S.ended);
   expect(before).toMatchObject({ status: "none", canPropose: true, unit: { name: BILLING } });
   expect(before.model?.metered).toBe(true);
@@ -279,7 +273,6 @@ test("automatic proposals: on from the ⋯ menu with a confirmation, the next en
 }, info) => {
   test.setTimeout(240_000);
   const device = linked as FakeDeviceHandle;
-  await device.restart();
   const owner = await open(browser, ANA, info.project.name);
   try {
     const { page } = owner;

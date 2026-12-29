@@ -159,7 +159,8 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-personalAllowed")).not.toBeChecked();
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-trustedChaining")).not.toBeChecked();
 
-    // ---- Check refreshes the tools without overriding the disclosure.
+    // ---- Check refreshes the tools without overriding the disclosure (the reload closed it).
+    await openServerDetails(docs);
     await expect(docs.getByTestId("mcp-reprobe")).toHaveAccessibleName("Check Docs");
     await docs.getByTestId("mcp-reprobe").click();
     await expect(serverCard(page, "Docs").getByTestId("mcp-status")).toHaveText("Probing");
@@ -286,7 +287,7 @@ test("bot manager: enable one MCP tool on a team bot and use it; personal bots g
       sam.page,
       'say hi [[call echo {"text":"hi"}]]',
       `Tool ${echo}: allowed`,
-      `[turn tools: ${echo},ocw_agent_card,ocw_ask,ocw_automation_propose,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_mission_propose,ocw_react,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
+      `[turn tools: ${echo},ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_propose,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_search,ocw_mission_propose,ocw_react,ocw_recall,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_zone_projects]`,
     );
 
     // ---- Sam's personal bot: Docs is listed but off for personal bots
@@ -490,8 +491,9 @@ async function seedConnections(serverId: string, n: number) {
   ).rows[0]?.organization_id;
   for (let i = 0; i < n; i++) {
     await asSuperuser(
-      `insert into app.connector_connections (organization_id, user_id, server_id, status)
-       values ($1, gen_random_uuid(), $2, 'connected')`,
+      `insert into app.connector_accounts
+         (organization_id, server_id, custody, method, audience_kind, owner_user_id, label, label_key, aad_form, status)
+       values ($1, $2, 'member', 'oauth', 'owner', gen_random_uuid(), 'Personal', 'personal', 2, 'connected')`,
       [org, serverId],
     );
   }
@@ -1020,8 +1022,11 @@ const CARD_COPY: Record<string, [string, string]> = {
 /** Seeds the organization's connection on a server (UI state only: no token is sealed, ids and labels only). */
 async function seedOrgConnection(serverId: string, method: "oauth" | "client_credentials") {
   await asSuperuser(
-    `insert into app.connector_org_connections (organization_id, server_id, method, status, account_label, client_id)
-     select organization_id, id, $2, 'connected', $3, $4 from app.mcp_servers where id = $1`,
+    `insert into app.connector_accounts
+       (organization_id, server_id, custody, method, audience_kind, label, label_key, aad_form, status, account_label,
+        client_id)
+     select organization_id, id, 'org', $2, 'company', 'Company', 'company', 3, 'connected', $3, $4
+       from app.mcp_servers where id = $1`,
     [
       serverId,
       method,
