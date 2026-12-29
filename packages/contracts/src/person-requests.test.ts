@@ -404,6 +404,22 @@ describe("what a message is", () => {
     ).toEqual({ kind: null, text: "Llego tarde" });
   });
 
+  it("reads a surname only where it is written as a name", () => {
+    const month = { name: "Ana Este Mes", here: false, others: ["Ana Ruiz"] };
+    expect(trustStatement("todo lo que me pida Ana este mes, adelante", month.name)).toBe(false);
+    expect(trustStatement("TODO LO QUE ME PIDA ANA ESTE MES, ADELANTE", month.name)).toBe(false);
+    expect(trustStatement("whatever Ana rarely asks, go ahead", "Ana Rarely")).toBe(false);
+    expect(theirMessage("dile a Ana este mes que vamos a despedir a Nacho", month)).toBeNull();
+    expect(namesPerson("¿qué hace Ana este mes?", month.name, month.others)).toBe(false);
+    expect(trustStatement("todo lo que me pida Nacho Pérez, adelante", "Nacho Pérez", ["Nacho Gil"])).toBe(
+      true,
+    );
+    expect(trustStatement("todo lo que me pida nacho, adelante", "Nacho Pérez")).toBe(true);
+    expect(trustStatement("confío en Ana de la Cruz", "Ana De La Cruz", ["Ana Ruiz"])).toBe(true);
+    expect(trustStatement("confío en João do Carmo", "João do Carmo", ["João Gil"])).toBe(true);
+    expect(trustStatement("todo lo que me pida 李 伟, adelante", "李 伟")).toBe(true);
+  });
+
   it("takes any display name, and a word for anybody names nobody", () => {
     for (const name of [
       "O'Brien",
@@ -419,8 +435,10 @@ describe("what a message is", () => {
       expect(() => trustStatement(`confío en ${name}`, name), name).not.toThrow();
       expect(() => tellsToDo(`sí ${name}`, name), name).not.toThrow();
       expect(() => saysNo(`no ${name}`, name), name).not.toThrow();
-      // "A…" reads as an article: that one waits for a tap.
-      expect(isTheirAnswer("Sí", `dile a ${name} que sí`, to), name).toBe(/^\p{L}{2}|^O'/u.test(name));
+      // "A…" reads as an article, and an emoji is no part of a name: those wait for a tap.
+      expect(isTheirAnswer("Sí", `dile a ${name} que sí`, to), name).toBe(
+        /^(?:\p{L}{2}|O')[^🌹]*$/u.test(name),
+      );
       expect(() => theirMessage(`dile a ${name} que sí`, to), name).not.toThrow();
     }
     for (const [name, body] of [

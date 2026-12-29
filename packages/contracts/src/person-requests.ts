@@ -239,15 +239,27 @@ const ROLE = new Set(
 );
 /** Words that join, limit or deny: in a surname they would swallow a part of what the message says. */
 const JOINING = new Set(
-  "que cual cuales cuando cuanto cuanta cuantos cuantas como donde quien quienes si por con para sin y e o u and or if whether to for that what when where who why how which not no don't dont do never nunca jamas tampoco nada ni solo only just hoy manana ahora luego despues antes hasta todavia aun yet today tomorrow now later until unless except excepto salvo menos pero but".split(
+  "que cual cuales cuando cuanto cuanta cuantos cuantas como donde quien quienes si por con para sin y e o u and or if whether to for that what when where who why how which not no don't dont never nunca jamas tampoco nada ni solo only just hoy manana ahora luego despues antes hasta todavia aun yet today tomorrow now later until unless except excepto salvo menos pero but".split(
     " ",
   ),
 );
 /** "de la Cruz" is a surname; ending in one of these is not. */
-const PARTICLE = new Set("a de del el la los las un una the".split(" "));
-/** Everybody chooses their own display name. One that reads as part of a sentence says nobody by itself. */
-const isPlainName = (words: readonly string[]) =>
-  !ROLE.has(words[0] ?? "") && !words.some((w) => JOINING.has(w)) && !PARTICLE.has(words.at(-1) ?? "");
+const PARTICLE = new Set("a de del el la los las un una the do da dos das di van von der den".split(" "));
+/**
+ * Whether the text has the full name written as a name. Everybody chooses their own display name, and no list of words
+ * can say which surnames would swallow a part of a sentence ("whatever Ana asks this month"). The person's capitals can:
+ * they write "Nacho Pérez" as a name and "este mes" as a limit. Without capitals only the first name counts.
+ */
+function writesFullName(text: string, displayName: string): boolean {
+  const name = fold(displayName).split(" ");
+  if (name.length < 2 || ROLE.has(name[0] ?? "") || PARTICLE.has(name.at(-1) ?? "")) return false;
+  if (name.some((w) => JOINING.has(w)) || (/\p{Lu}/u.test(text) && !/\p{Ll}/u.test(text))) return false;
+  const typed = text.normalize("NFC").match(/[\p{L}\p{M}\p{N}'\u2018\u2019\u02bc]+/gu) ?? [];
+  const words = typed.map(fold);
+  return typed.some((_, i) =>
+    name.every((w, k) => words[i + k] === w && (PARTICLE.has(w) || !/^\p{Ll}/u.test(typed[i + k] ?? ""))),
+  );
+}
 
 /**
  * Whether the text names this person, as whole words: by their full name, or by their first name when it is no part of
@@ -256,11 +268,10 @@ const isPlainName = (words: readonly string[]) =>
 export function namesPerson(text: string, displayName: string, others: readonly string[] = []): boolean {
   const words = ` ${fold(text)} `;
   const full = fold(displayName);
-  const parts = full.split(" ");
-  const first = parts[0] ?? "";
-  if (!full || parts.every((w) => ANYBODY.has(w)) || ROLE.has(first)) return false;
+  const first = full.split(" ")[0] ?? "";
+  if (!full || full.split(" ").every((w) => ANYBODY.has(w)) || ROLE.has(first)) return false;
   const rest = others.map(fold);
-  if (full !== first && isPlainName(parts) && words.includes(` ${full} `))
+  if (writesFullName(text, displayName))
     return !rest.some((o) => o === full || (` ${o} `.includes(` ${full} `) && words.includes(` ${o} `)));
   // Everybody chooses their own display name: one that is an everyday word ("Vale") needs the full name.
   if (first.length < 2 || ANYBODY.has(first) || JOINING.has(first)) return false;
@@ -281,11 +292,10 @@ export function asksSomething(text: string): "question" | "request" | null {
 // which only means that the person taps the card or uses Settings. Never widen one into "contains".
 
 const escaped = (words: string) => words.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
-/** The person as a message may write them: the full or the first name. */
-const nameOf = (displayName: string) => {
+/** The person as this message writes them: the full or the first name. */
+const nameOf = (text: string, displayName: string) => {
   const full = fold(displayName);
-  const first = escaped(full.split(" ")[0] ?? full);
-  return isPlainName(full.split(" ")) ? `(?:${escaped(full)}|${first})` : first;
+  return escaped(writesFullName(text, displayName) ? full : (full.split(" ")[0] ?? full));
 };
 
 const UNASKED =
@@ -331,7 +341,9 @@ export function trustStatement(body: string, displayName: string, others: readon
   if (!own || own.length > 200 || own !== ownWords(body).trim() || /[?¿]/u.test(own)) return false;
   // "Confío en tu criterio" is not about somebody called "Tu Criterio".
   if (ANYBODY.has(fold(displayName).split(" ")[0] ?? "")) return false;
-  return namesPerson(own, displayName, others) && standingPermission(nameOf(displayName)).test(fold(own));
+  return (
+    namesPerson(own, displayName, others) && standingPermission(nameOf(own, displayName)).test(fold(own))
+  );
 }
 
 /**
@@ -481,11 +493,10 @@ function afterLead(body: string, to: Addressee, l: Lead): string | null {
   if (ownWords(body) !== body || plain.length !== own.length) return null;
   const full = accentless(tidy(to.name));
   const first = full.split(" ")[0] ?? "";
-  const names = [...(isPlainName(fold(to.name).split(" ")) ? [full] : []), first].filter(
-    (n) => /\p{L}/u.test(n) && namesPerson(n, to.name, to.others),
-  );
+  const name = writesFullName(own, to.name) ? full : first;
+  const named = /\p{L}/u.test(name) && namesPerson(name === full ? own : first, to.name, to.others);
   const who = [
-    ...(names.length ? [`(?:${l.verbs}) (?:${names.map(escaped).join("|")})`] : []),
+    ...(named ? [`(?:${l.verbs}) ${escaped(name)}`] : []),
     ...(to.here ? [`(?:${l.bare})`] : []),
   ].join("|");
   if (!who) return null;
