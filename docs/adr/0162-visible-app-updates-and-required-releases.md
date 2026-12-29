@@ -83,10 +83,13 @@ level wins.
 ### 6. A failure says why, and is not retried in a loop
 
 A failed download or install keeps one fixed sentence with "Try again" and "Download". A required update that will be
-tried again shows the reason next to its countdown, so "Later" is never lost. A download that failed or was cut by a sleep
-is tried again after an hour, three times, and then daily: fetching a newer release drops the older one that was ready. Just before a restart installs,
-the app records the version it is going to; if the next start still runs an older one, the update did not install, on
-any platform. That version is then never applied by itself again in that run, required or not.
+tried again keeps its countdown and opens the reason on a click, so "Later" is never lost. A download that failed
+or was cut by a sleep is tried again after an hour, three times, and then daily: fetching a newer release drops the older
+one that was ready.
+
+Just before a restart installs, the app records the version it is going to; if the next start still runs an older one,
+the update did not install, on any platform. That version is then never applied by itself again in that run, required or
+not.
 
 ## Consequences
 

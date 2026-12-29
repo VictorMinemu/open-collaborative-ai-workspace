@@ -160,9 +160,10 @@ describe("a required restart that was refused", () => {
       const shown = at({ phase: "ready", required: true, schedule, problem: { sentence, version: "0.8.0" } });
       expect(() => TitleBarUpdate.parse(shown)).not.toThrow();
       expect(shown).toMatchObject({
-        tone: "attention",
-        label: "Required update",
+        tone: "problem",
+        label: "Update not installed",
         restartAt: schedule.at,
+        choose: true,
         primary: { action: "restart", label: "Try again" },
         secondary: { action: "postpone", label: "Later" },
       });

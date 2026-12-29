@@ -93,6 +93,20 @@ describe("the update pill", () => {
 });
 
 describe("remainingText", () => {
+  it("a refused required restart keeps its countdown, and the click opens the reason", () => {
+    const html = render({
+      tone: "problem",
+      label: "Update not installed",
+      detail: "The runtime did not answer, so OCW did not restart.",
+      restartAt: NOW + 272_000,
+      choose: true,
+      primary: { action: "restart", label: "Try again" },
+      secondary: { action: "postpone", label: "Later" },
+    });
+    expect(buttons(html)).toBe(1);
+    expect(text(html)).toBe("Update not installed · restarts in 4:32");
+  });
+
   it("minutes and seconds near the end, whole minutes before, nothing once it is due", () => {
     expect(remainingText(272_000)).toBe("4:32");
     expect(remainingText(59_001)).toBe("1:00");
