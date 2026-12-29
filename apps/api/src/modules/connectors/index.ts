@@ -222,6 +222,9 @@ export { memberAccounts, storeConnection } from "./credentials";
 export { connectorFiles } from "./files";
 export { refuseMeeting } from "./meeting-protocol";
 export { meetingSource } from "./meeting-source";
+export { providerToolkits } from "./providers/catalog";
+export { matchToolkits } from "./providers/toolkit-match";
+export type { ProviderToolkit } from "./providers/types";
 export {
   markSigninKind,
   REGISTRY_MIRROR_LIMITS,

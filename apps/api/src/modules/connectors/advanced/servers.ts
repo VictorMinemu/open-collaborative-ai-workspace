@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { toolkitName } from "@ocw/contracts";
+import { ComposioToolkitSlug } from "@ocw/contracts";
 import { mcpServers, type Tx, tenantOf } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
@@ -12,7 +12,7 @@ export async function ensureProviderServer(
 ) {
   const { organizationId } = tenantOf(tx);
   const base = core.env.composioBaseUrl;
-  if (!base || !toolkitName(toolkit))
+  if (!base || !ComposioToolkitSlug.safeParse(toolkit).success)
     throw conflict("Advanced connections unavailable", "provider_unavailable");
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`ocw:provider-server:${organizationId}`}))`);
   const [existing] = await tx

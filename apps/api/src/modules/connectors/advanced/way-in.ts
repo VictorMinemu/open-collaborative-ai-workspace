@@ -1,4 +1,4 @@
-import { composioToolkitFor, toolkitName } from "@ocw/contracts";
+import { composioToolkitFor } from "@ocw/contracts";
 import { mcpServers, type Tx, tenantOf, advancedConnectionWaiters as waiters } from "@ocw/db";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
@@ -6,26 +6,33 @@ import { mcpServerUsable } from "../../mcp";
 import { orgResource } from "../../organization";
 import { proposalDepsOf } from "../proposals";
 import { providerState } from "../providers/registry";
+import type { ProviderToolkit } from "../providers/types";
 import { ensureAdvancedRequest } from "./requests";
 import { ensureProviderServer } from "./servers";
 
 export async function advancedWayIn(
   core: Core,
   tx: Tx,
-  p: { organizationId: string; userId: string; entryId: string; said: string; serverId?: string },
+  p: {
+    organizationId: string;
+    userId: string;
+    entryId: string;
+    said: string;
+    serverId?: string;
+    toolkit?: ProviderToolkit;
+  },
 ) {
   const { userId, organizationId } = tenantOf(tx);
   if (!userId || p.userId !== userId || organizationId !== p.organizationId)
     return { kind: "unavailable" } as const;
   const state = await providerState(tx, core);
   if (state === "unavailable") return { kind: "unavailable" } as const;
-  let toolkit = composioToolkitFor(p.entryId, p.said);
+  let toolkit = p.toolkit ?? composioToolkitFor(p.entryId, p.said);
   if (p.serverId) {
     const [s] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId));
     const slug = s?.providerToolkit;
-    const name = slug && toolkitName(slug);
-    if (!name || !slug || s?.connectionProvider !== "composio") return { kind: "unavailable" } as const;
-    toolkit = { slug, name };
+    if (!slug || s?.connectionProvider !== "composio") return { kind: "unavailable" } as const;
+    toolkit = { slug, name: s.name };
   }
   if (!toolkit) return { kind: "unavailable" } as const;
   const serverId =
