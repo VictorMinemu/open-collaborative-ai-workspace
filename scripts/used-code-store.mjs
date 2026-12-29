@@ -211,6 +211,19 @@ export async function storeRuns(dir, recordedDir, tests, tree, memory = new Map(
   }
 }
 
+/** The tests whose database use is not known, by why: they rerun with every migration. */
+export function unknownDatabaseUse(recordedDir) {
+  const reasons = new Map();
+  if (!existsSync(recordedDir)) return reasons;
+  for (const name of readdirSync(recordedDir).filter((f) => /^(?:test|fixture)-.*\.json$/.test(f))) {
+    const { test, missed } = JSON.parse(readFileSync(join(recordedDir, name), "utf8"));
+    if (!missed) continue;
+    const reason = test ? missed : `${missed}, in the fixture ${name.split("-")[1]} and every test on it`;
+    reasons.set(reason, [...(reasons.get(reason) ?? []), test ?? name]);
+  }
+  return reasons;
+}
+
 function dropUnused(db) {
   transaction(db, () => {
     const live = new Set();

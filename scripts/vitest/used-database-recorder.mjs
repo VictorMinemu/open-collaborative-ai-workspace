@@ -8,6 +8,7 @@ import {
   dottedNames,
   emptyUse,
   isForeignKeyCheck,
+  mergeUses,
   plainUse,
   readDatabase,
   readsDefinitions,
@@ -49,10 +50,8 @@ export async function prepareServer(url, outDir) {
 
 export class DatabaseRecorder {
   #pg;
-  #use = emptyUse();
-  #connected = new Set();
-  #read = new Set();
-  #lost = false;
+  /** Each database this test connected to, by port and name: its use, whether it was read, and why something was missed. */
+  #databases = new Map();
   #unwatch = [];
 
   constructor(root) {
@@ -70,36 +69,47 @@ export class DatabaseRecorder {
       if (typeof f !== "function") throw new Error("this version of pg cannot be recorded");
     this.#unwatch.push(() => Object.assign(client, { connect, _handleErrorMessage, _errorAllQueries }));
     const recorder = this;
-    const failed = (query) => {
+    const failed = (client) => {
+      const query = client._getActiveQuery();
       if (!query) return;
-      if (typeof query.text === "string") recorder.#statement(query.text, "failed");
-      else recorder.#lost = true;
+      const into = recorder.#of(client.port, client.database);
+      if (typeof query.text === "string") recorder.#statement(into, query.text, "failed");
+      else into.lost = "a failed statement without text";
     };
     client.connect = function (...args) {
-      recorder.#connected.add(this.database);
+      recorder.#of(this.port, this.database);
       return connect.apply(this, args);
     };
     client._handleErrorMessage = function (...args) {
-      failed(this._getActiveQuery());
+      failed(this);
       return _handleErrorMessage.apply(this, args);
     };
     client._errorAllQueries = function (...args) {
-      failed(this._getActiveQuery());
+      failed(this);
       return _errorAllQueries.apply(this, args);
     };
   }
 
-  #statement(sql, kind) {
-    if (setsSearchPath(sql)) this.#lost = true;
-    if (readsDefinitions(sql)) this.#use.definitions = true;
-    const into = this.#use[kind === "failed" ? "failed" : isForeignKeyCheck(sql) ? "checked" : "named"];
-    for (const name of dottedNames(sql)) into.add(name);
+  #of(port, name) {
+    const key = `${port}/${name}`;
+    if (!this.#databases.has(key))
+      this.#databases.set(key, { use: emptyUse(), read: name === "postgres", lost: null });
+    return this.#databases.get(key);
+  }
+
+  #statement(into, sql, kind) {
+    if (setsSearchPath(sql)) into.lost = "search_path";
+    if (readsDefinitions(sql)) into.use.definitions = true;
+    const names = into.use[kind === "failed" ? "failed" : isForeignKeyCheck(sql) ? "checked" : "named"];
+    for (const name of dottedNames(sql)) names.add(name);
   }
 
   /** Reads what happened in the database at `url`, whose test is done with it, and ends its connections. */
   async read(url) {
-    const name = decodeURIComponent(new URL(url).pathname.slice(1));
-    if (this.#read.has(name)) return;
+    const { port, pathname } = new URL(url);
+    const name = decodeURIComponent(pathname.slice(1));
+    const into = this.#of(port, name);
+    if (into.read) return;
     const open = (at, run) =>
       connected(this.#pg, at, (client) => run(async (sql, values) => (await client.query(sql, values)).rows));
     try {
@@ -118,30 +128,29 @@ export class DatabaseRecorder {
         ]);
         // Everything, unless this test still uses another database: what is left over would fill it up during a run, and
         // then PostgreSQL drops statements of every later test on this server.
-        const more = [...this.#connected].some((n) => n !== "postgres" && n !== name && !this.#read.has(n));
+        const more = [...this.#databases.values()].some((other) => other !== into && !other.read);
         await query("select pg_stat_statements_reset(0, $1, 0)", [more ? oid : 0]);
         if (Number(dealloc) > 0) throw new Error("PostgreSQL dropped statements");
         return rows;
       });
       for (const { query } of statements) {
         if (typeof query !== "string") throw new Error("a statement without text");
-        this.#statement(query);
+        this.#statement(into, query);
       }
       await open(url, async (query) => {
         for (const { name } of await query(
           "select schemaname || '.' || funcname as name from pg_stat_user_functions where calls > 0",
         ))
-          this.#use.called.add(name);
+          into.use.called.add(name);
         for (const { name } of await query(
           `select schemaname || '.' || relname as name from pg_stat_user_tables
             where coalesce(seq_scan, 0) + coalesce(idx_scan, 0) + n_tup_ins + n_tup_upd + n_tup_del > 0`,
         ))
-          this.#use.touched.add(name);
+          into.use.touched.add(name);
       });
-      this.#read.add(name);
+      into.read = true;
     } catch (error) {
-      this.#lost = true;
-      console.log(`verify: the database use of a test was not recorded (${error.message})`);
+      into.lost = error.message;
     }
   }
 
@@ -149,13 +158,15 @@ export class DatabaseRecorder {
     for (const unwatch of this.#unwatch) unwatch();
   }
 
-  /** What was recorded since the last call; null when something was missed. */
-  take() {
-    const missed = [...this.#connected].filter((name) => name !== "postgres" && !this.#read.has(name));
-    const use = this.#lost || missed.length > 0 ? null : plainUse(this.#use);
-    this.#use = emptyUse();
-    this.#connected.clear();
-    this.#lost = false;
-    return use;
+  /** What was used of the database at `url` (of all without it), or why that is not known. */
+  used(url) {
+    const at = url && new URL(url);
+    const all = at
+      ? [this.#of(at.port, decodeURIComponent(at.pathname.slice(1)))]
+      : [...this.#databases.values()];
+    const missed = all
+      .map((d) => d.lost ?? (d.read ? null : "a database outside the shared servers"))
+      .find(Boolean);
+    return missed ? { database: null, missed } : { database: mergeUses(all.map((d) => plainUse(d.use))) };
   }
 }

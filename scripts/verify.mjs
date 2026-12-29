@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { acquireLock } from "./gate/lib.mjs";
 import { reapQuietly } from "./test-containers.mjs";
-import { forgetRuns, storeRuns, testsStillPassing } from "./used-code-store.mjs";
+import { forgetRuns, storeRuns, testsStillPassing, unknownDatabaseUse } from "./used-code-store.mjs";
 import {
   computeTestFingerprints,
   loadVerifyCacheState,
@@ -407,6 +407,8 @@ async function runSelected(step, { plan, selected }, { root, live, started, affe
     const report = readVitestReport(reportPath);
     // No report: the run was cut short. What it had finished still counts.
     await keep(report ?? readPassLog(passLog).results, Boolean(step.noCache && report));
+    for (const [why, from] of unknownDatabaseUse(usedDir))
+      console.log(`verify: any migration will rerun ${from.length} of these tests: ${why} (${from[0]})`);
     return ok;
   } finally {
     clearInterval(timer);

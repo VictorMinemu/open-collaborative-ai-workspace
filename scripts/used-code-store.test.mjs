@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { functionsOf } from "./used-code.mjs";
-import { forgetRuns, storeRuns, testsStillPassing } from "./used-code-store.mjs";
+import { forgetRuns, storeRuns, testsStillPassing, unknownDatabaseUse } from "./used-code-store.mjs";
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const TEST = "apps/api/src/a.int.test.ts";
@@ -180,4 +180,23 @@ test("without a record of its database a pass needs the same migrations", async 
   await storeRuns(store, out, new Map([[TEST, "b1"]]), treeOf());
   assert.equal(await passes({}), true);
   assert.equal(await passes({}, "b1", migrated("app.notes")), false);
+});
+
+test("says which tests rerun with every migration, and why", () => {
+  const out = mkdtempSync(join(tmpdir(), "ocw-used-unknown-"));
+  try {
+    const put = (name, record) => writeFileSync(join(out, name), JSON.stringify(record));
+    put("test-1.json", { test: "a.int.test.ts", database: {} });
+    put("test-2.json", { test: "b.int.test.ts", database: null, missed: "search_path" });
+    put("fixture-skills-9.json", { database: null, missed: "search_path" });
+    assert.deepEqual(
+      [...unknownDatabaseUse(out)],
+      [
+        ["search_path, in the fixture skills and every test on it", ["fixture-skills-9.json"]],
+        ["search_path", ["b.int.test.ts"]],
+      ],
+    );
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });

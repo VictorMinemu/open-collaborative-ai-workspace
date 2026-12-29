@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { Session } from "node:inspector";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mergeUses } from "../used-database.mjs";
 import { DatabaseRecorder } from "./used-database-recorder.mjs";
 
 const OUT = process.env.OCW_VERIFY_USED_DIR;
@@ -41,8 +40,6 @@ class Recorder {
   #modules = new Map();
   #fixtures = new Set();
   #database = new DatabaseRecorder(ROOT);
-  /** What the seeds this test ran did, part of what it did itself. */
-  #seeded = [];
 
   constructor() {
     mkdirSync(join(OUT, "scripts"), { recursive: true });
@@ -120,8 +117,7 @@ class Recorder {
     this.#start(); // so that what ran before is reported again if the seed runs it too
     const meta = await run();
     await this.#database.read(url); // with what prepared that database just before
-    const database = this.#database.take();
-    this.#seeded.push(database);
+    const used = this.#database.used(url);
     const ran = new Map();
     this.#take(ran);
     for (const [file, module] of ran) {
@@ -131,7 +127,7 @@ class Recorder {
     }
     write(
       join(OUT, `fixture-${key}-${process.pid}.json`),
-      JSON.stringify({ modules: this.#plain(ran), database }),
+      JSON.stringify({ modules: this.#plain(ran), ...used }),
     );
     return meta;
   }
@@ -148,12 +144,11 @@ class Recorder {
     const test = [...this.#modules.keys()].find((file) => RECORDED.test(file));
     if (!test) return;
     const name = createHash("sha256").update(test).digest("hex");
-    const uses = [...this.#seeded, this.#database.take()];
     const record = {
       test,
       fixtures: [...this.#fixtures],
       modules: this.#plain(this.#modules),
-      database: uses.includes(null) ? null : mergeUses(uses),
+      ...this.#database.used(),
     };
     write(join(OUT, `test-${name}.json`), JSON.stringify(record));
   }
