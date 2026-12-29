@@ -11,6 +11,7 @@ import {
 import { type TenantCtx, type TenantDb, type Tx, tenantOf } from "@ocw/db";
 import { sql } from "drizzle-orm";
 import type { AuthContext } from "../../core";
+import { HttpError } from "../../lib/errors";
 import type { RedisBus } from "../../lib/redis";
 import { flushShareChanges } from "../../lib/share-changes";
 
@@ -125,7 +126,8 @@ export interface RealtimeService {
   registerTopicAuthorizer(prefix: TopicPrefix, authorizer: TopicAuthorizer): void;
   /**
    * Decide a subscription. An authorizer that fails (the database is restarting) rejects: nothing is granted, and the
-   * caller must not report it as a denial, which clients rightly never ask again.
+   * caller must not report it as a denial, which clients rightly never ask again. An authorizer that answers with our
+   * own 4xx (a mini app's "unavailable") has decided: that is a denial.
    */
   authorizeTopic(auth: AuthContext, topic: string): Promise<boolean>;
   replay(ctx: TenantCtx, topic: string, afterSeq: number): Promise<ReplayResult>;
@@ -352,7 +354,13 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
       const parsed = parseTopic(topic);
       if (!parsed) return false;
       const fn = authorizers.get(parsed.prefix);
-      return fn ? (await fn(auth, parsed.id)) === true : false;
+      if (!fn) return false;
+      try {
+        return (await fn(auth, parsed.id)) === true;
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode < 500) return false;
+        throw err;
+      }
     },
 
     async reauthorizeTopic(auth, topic) {
