@@ -78,11 +78,11 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
         : prev,
     );
   }, []);
-  const navRef = useRef<HTMLElement>(null);
+  const [nav, setNav] = useState<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const clearSearch = useCallback(() => changeQuery(""), [changeQuery]);
   // ↑/↓/Home/End between rows, ←/→ on a section toggle, ArrowDown and Escape in the search field (UI-SPEC § Keyboard).
-  const onKeyDown = useSidebarKeys(navRef, searchRef, clearSearch);
+  const onKeyDown = useSidebarKeys(nav, searchRef, clearSearch);
   const now = useNow((t) =>
     list.some(
       (s) =>
@@ -150,7 +150,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
       }
     >
       <nav
-        ref={navRef}
+        ref={setNav}
         aria-label="Work Zone"
         data-testid="session-list"
         onKeyDown={onKeyDown}

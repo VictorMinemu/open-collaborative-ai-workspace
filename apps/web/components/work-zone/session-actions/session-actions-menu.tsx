@@ -145,10 +145,11 @@ export function useSessionActions(
       case "settle":
       case "unsettle": {
         const settled = action === "settle";
-        settle.mutate(settled, {
-          onSuccess: () => toast.success(settled ? SETTLE_COPY.settled : SETTLE_COPY.unsettled),
-          onError: (err) => toast.error(errorMessage(err)),
-        });
+        // The row leaves its group on the press, and this menu with it: `mutate`'s own callbacks would never run.
+        settle.mutateAsync(settled).then(
+          () => toast.success(settled ? SETTLE_COPY.settled : SETTLE_COPY.unsettled),
+          (err) => toast.error(errorMessage(err)),
+        );
         return;
       }
     }

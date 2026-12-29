@@ -87,13 +87,13 @@ export function leftSidebar(at: { rowConnected: boolean; focusInside: boolean })
 const rowsOf = (section: Element) => targetsIn(section).filter((el) => !isToggle(el));
 
 export function useSidebarKeys(
-  navRef: RefObject<HTMLElement | null>,
+  /** The mounted `<nav>`, null while there is none: a phone's exists only while its drawer is open. */
+  nav: HTMLElement | null,
   searchRef: RefObject<HTMLInputElement | null>,
   onClearSearch: () => void,
 ): (e: KeyboardEvent<HTMLElement>) => void {
   // Focus survival: remember where the focused row was; when it leaves the DOM with focus, put focus back nearby.
   useEffect(() => {
-    const nav = navRef.current;
     if (!nav) return;
     let last: {
       el: HTMLElement;
@@ -103,7 +103,10 @@ export function useSidebarKeys(
       global: number;
     } | null = null;
     const onFocusIn = (e: FocusEvent) => {
-      const el = e.target as HTMLElement;
+      const target = e.target as HTMLElement;
+      // Focus on a row's ⋯ counts as its link: settling from there removes the row under the open menu.
+      const link = target.hasAttribute("data-row-actions") && target.parentElement?.querySelector("a[href]");
+      const el = (link || target) as HTMLElement;
       const all = targetsIn(nav);
       if (!all.includes(el) || isToggle(el)) {
         last = null;
@@ -151,7 +154,9 @@ export function useSidebarKeys(
           last &&
           leftSidebar({
             rowConnected: last.el.isConnected,
-            focusInside: nav.contains(document.activeElement),
+            // A row's menu is portaled out of the sidebar, and is still the row's.
+            focusInside:
+              nav.contains(document.activeElement) || !!document.activeElement?.closest('[role="menu"]'),
           })
         )
           last = null;
@@ -165,11 +170,10 @@ export function useSidebarKeys(
       nav.removeEventListener("focusin", onFocusIn);
       nav.removeEventListener("focusout", onFocusOut);
     };
-  }, [navRef]);
+  }, [nav]);
 
   return useCallback(
     (e: KeyboardEvent<HTMLElement>) => {
-      const nav = navRef.current;
       if (!nav || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const target = e.target as HTMLElement;
       if (target === searchRef.current) {
@@ -203,6 +207,6 @@ export function useSidebarKeys(
       if (to < 0) searchRef.current?.focus();
       else all[to]?.focus();
     },
-    [navRef, searchRef, onClearSearch],
+    [nav, searchRef, onClearSearch],
   );
 }

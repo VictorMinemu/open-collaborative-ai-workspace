@@ -471,7 +471,10 @@ describe("the projects request's states (07.10-05, UI-SPEC States)", () => {
       ["Customer portal", ["Fix the login redirect", "Tidy the settings page"]],
       ["linked-repo", ["Rotate the keys"]],
     ]);
-    // The open session always shows, even settled.
+    // Settled by a person, it leaves its group even while it is open.
+    const away = { ...idle, settledAt: "2026-10-27T11:59:00Z" };
+    expect(fallbackGroups([away], new Set(), { ...ctx, openSessionId: away.id })).toEqual([]);
+    // Inactive for another reason, the open session always shows.
     const open = fallbackGroups([settled], new Set(), { ...ctx, openSessionId: settled.id });
     expect(open[0]?.sessions.map((s) => s.id)).toEqual([settled.id]);
   });

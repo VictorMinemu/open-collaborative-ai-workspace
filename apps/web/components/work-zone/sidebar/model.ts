@@ -55,6 +55,11 @@ export function isActiveSession(s: WorkSession, now: number): boolean {
   return s.status === "idle" && now - new Date(s.updatedAt).getTime() < ACTIVE_IDLE_MS;
 }
 
+/** Settled with nothing in progress: it sits in Settled only, the open session included. */
+export function isSettledAway(s: WorkSession): boolean {
+  return !!s.settledAt && !hasWorkInProgress(s);
+}
+
 /** Two-letter project badge (ref-4 "OW", "HE"): first letters of the first two words, or of the only word. */
 export function projectInitials(name: string): string {
   const words = name.split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u).filter((w) => /^\p{L}/u.test(w));
@@ -225,7 +230,7 @@ export interface ProjectRowModel {
   pill: string | null;
   /** Live sessions of the project the viewer can see (0 = no count). */
   live: number;
-  /** The sub-rows to draw, in order (the open session included even when settled or beyond the cap). */
+  /** The sub-rows to draw, in order (the open session included even when inactive or beyond the cap). */
   sessions: WorkSession[];
   /** Active sessions not drawn ("+N more", to the project page). */
   more: number;
@@ -323,8 +328,9 @@ const folderSharing = (r: PersonalRepo) =>
   r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
 
 /**
- * The sub-rows of one project or repository: the active sessions capped, plus the open one. ADR-0158: a child session
- * sits right under the one that started it, up to the same cap, and takes no place from the others.
+ * The sub-rows of one project or repository: the active sessions capped, plus the open one unless it was settled.
+ * ADR-0158: a child session sits right under the one that started it, up to the same cap, and takes no place from the
+ * others; once its parent is settled it is a row of its own that still takes none, so settling a parent hides no child.
  */
 function subRows(
   sessions: readonly WorkSession[],
@@ -334,8 +340,15 @@ function subRows(
   const active = sessions.filter((s) => isActiveSession(s, input.now)).sort(bySubRowOrder);
   const ids = new Set(active.map((s) => s.id));
   const nested = (s: WorkSession) => !!s.parentSessionId && ids.has(s.parentSessionId);
-  const open = input.openSessionId ? sessions.find((s) => s.id === input.openSessionId) : undefined;
-  const tops = active.filter((s) => !nested(s)).slice(0, cap);
+  const open = sessions.find((s) => s.id === input.openSessionId && !isSettledAway(s));
+  const freed = new Set(
+    sessions
+      .filter(isSettledAway)
+      .flatMap((parent) => active.filter((s) => s.parentSessionId === parent.id).slice(0, cap)),
+  );
+  const ownRows = active.filter((s) => !nested(s));
+  const placed = new Set(ownRows.filter((s) => !freed.has(s)).slice(0, cap));
+  const tops = ownRows.filter((s) => placed.has(s) || freed.has(s));
   if (open && !nested(open) && !tops.includes(open)) tops.push(open);
   const shown = tops.flatMap((top) => {
     const kept = active.filter((s) => s.parentSessionId === top.id).slice(0, cap);
@@ -347,11 +360,13 @@ function subRows(
 }
 
 /**
- * What a collapsed section, project or repository keeps in sight: the open session and the ones in `needs`, a child
- * right under its parent when both stay (ADR-0158).
+ * What a collapsed section, project or repository keeps in sight: the open session (unless it was settled) and the ones
+ * in `needs`, a child right under its parent when both stay (ADR-0158).
  */
 function keptSessions(all: readonly WorkSession[], input: SidebarInput): WorkSession[] {
-  const keep = all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+  const keep = all.filter(
+    (s) => (s.id === input.openSessionId && !isSettledAway(s)) || (input.needs?.has(s.id) ?? false),
+  );
   const ids = new Set(keep.map((s) => s.id));
   const withChildren = (s: WorkSession): WorkSession[] => [
     s,

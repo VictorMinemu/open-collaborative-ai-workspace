@@ -208,6 +208,67 @@ describe("sessions under a project (D-04, UI-SPEC § 6)", () => {
     expect(titles({ sessions: kids.slice(0, 2) })).toEqual([["Kid 4", "Kid 3"], 0]);
   });
 
+  it("a settled parent leaves; its children stay in sight as rows of their own, once each", () => {
+    const portal = project("Portal");
+    const mk = (title: string, minute: number, over: Partial<WorkSession> = {}) =>
+      session({ title, teamProject: at(portal), updatedAt: `2026-10-27T11:0${minute}:00Z`, ...over });
+    const lead = mk("Lead", 5);
+    const kids = [2, 1].map((m) => mk(`Kid ${m}`, m, { parentSessionId: lead.id }));
+    const others = [mk("B", 4), mk("C", 3)];
+    const rows = (parent: WorkSession, openSessionId: string | null) => {
+      const model = build({ index: index([portal]), sessions: [parent, ...others, ...kids], openSessionId });
+      const row = model.sections[0]?.projects[0];
+      return [
+        row?.sessions.map((s) => s.title),
+        row?.more,
+        model.settled?.rows.map((s) => s.title) ?? [],
+      ] as const;
+    };
+    expect(rows(lead, lead.id)).toEqual([["Lead", "Kid 2", "Kid 1", "B", "C"], 0, []]);
+    const gone = { ...lead, settledAt: "2026-10-27T11:59:00Z" };
+    for (const openId of [null, lead.id, kids[1]?.id ?? null])
+      expect(rows(gone, openId)).toEqual([["B", "C", "Kid 2", "Kid 1"], 0, ["Lead"]]);
+  });
+
+  it("the open session leaves its project or repository when it is settled, folded or not", () => {
+    const portal = project("Portal");
+    const repoId = "01a11635-d6e7-7c87-9f17-0000000000b1";
+    const settledAt = "2026-10-27T11:59:00Z";
+    const inTeam = session({ teamProject: at(portal), settledAt });
+    const inRepo = session({ createdBy: VIEWER, settledAt });
+    const other = session({ teamProject: at(portal) });
+    for (const collapsed of [[], [`project:${portal.id}`, `repo:${repoId}`], [ENG.id, "personal"]])
+      for (const open of [inTeam, inRepo]) {
+        const model = build({
+          index: index([portal]),
+          sessions: [inTeam, inRepo, other],
+          openSessionId: open.id,
+          collapsed: new Set(collapsed),
+        });
+        const placed = [
+          ...model.sections.flatMap((s) => s.projects.flatMap((p) => p.sessions)),
+          ...(model.personal?.repos.flatMap((r) => r.sessions) ?? []),
+        ];
+        expect(placed.map((s) => s.id)).not.toContain(open.id);
+        expect(model.settled?.rows.map((s) => s.id)).toContain(open.id);
+      }
+  });
+
+  it("the open settled session stays while it works, and leaves by itself when that ends (ADR-0049)", () => {
+    const portal = project("Portal");
+    const settledAt = "2026-10-27T11:59:00Z";
+    const placed = (over: Partial<WorkSession>) => {
+      const s = session({ teamProject: at(portal), settledAt, ...over });
+      const model = build({ index: index([portal]), sessions: [s], openSessionId: s.id });
+      return [model.sections[0]?.projects[0]?.sessions.length, model.settled?.total ?? 0];
+    };
+    for (const work of [{ status: "running" as const }, { pendingApprovals: 1 }, { queuedCount: 1 }])
+      expect(placed(work)).toEqual([1, 0]);
+    expect(placed({})).toEqual([0, 1]);
+    // Inactive for another reason: visible in its group while open, as before.
+    expect(placed({ settledAt: null, updatedAt: "2026-10-20T10:00:00Z" })).toEqual([1, 1]);
+  });
+
   it("lists only active sessions, approval first, then live, then most recent, at most 3, then the rest as more", () => {
     const idleNew = session({ teamProject: ref, title: "idle new", updatedAt: "2026-10-27T11:59:00Z" });
     const idleOld = session({ teamProject: ref, title: "idle old", updatedAt: "2026-10-27T09:00:00Z" });
