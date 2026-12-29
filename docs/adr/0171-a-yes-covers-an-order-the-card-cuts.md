@@ -24,7 +24,7 @@ The same words given with the call would have been enough in most of these cases
 2. **A yes to the waiting card needs what permission given with the call needs** (ADR-0150), no more. Addresses must be
    the person's or shown to them. In a session that runs commands without asking, or for an order written in a turn that
    read outside content, the person must have written or read the whole text in the chat. That includes the waiting
-   prompt that "run next" would start. A change without a text (archive, settings) asked for in such a turn stays on its
+   prompt that "run next" would start, also when the permission comes with the call. A change without a text (archive, settings) asked for in such a turn stays on its
    review.
 3. **The other limits stay.** After outside content the card must be the only one posted since the person last wrote, and
    their message may have approved nothing else. A turn that read outside content cannot use a yes.

@@ -614,6 +614,37 @@ describe("a yes in the chat to an order the card cuts (ADR-0171)", () => {
     },
   );
 
+  it("nor does permission given with the call run a waiting prompt nobody read; once read, it does", async () => {
+    const { id } = await running();
+    await su.query("update app.work_sessions set permission_mode = 'auto' where id = $1", [id]);
+    for (const body of ["first", order])
+      await ok(
+        sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+          body,
+          requestedMode: "queue",
+          operationId: crypto.randomUUID(),
+        }),
+      );
+    const queued = async () => (await read(id)).prompts.filter((p: Json) => p.status === "queued") as Json[];
+    const last = (await queued()).at(-1) as Json;
+    const runNext = {
+      action: "run_next",
+      workSessionId: id,
+      promptId: last.promptId,
+      expectedVersion: last.version,
+    };
+    await readOutside();
+    expect(await control(await freshTurn("run the last one now"), runNext, true)).toMatchObject({
+      ok: true,
+      status: "proposed",
+    });
+    expect((await queued()).at(-1)?.promptId).toBe(last.promptId);
+
+    await shows(`This is the waiting prompt:\n\n${order}\n\nShall I run it?`);
+    expect(await control(await freshTurn("yes"), runNext, true)).toMatchObject({ ok: true });
+    expect((await queued())[0]?.promptId).toBe(last.promptId);
+  });
+
   it("a change without a text, asked for in a turn that read outside content, stays on its review", async () => {
     const { id } = await running();
     const eventId = await freshTurn("read that page and archive it");

@@ -831,7 +831,10 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
 
   const consentSessionOf = (s: SessionRow, change: WorkZoneChange) => ({
     id: s.id,
-    unattended: "text" in change && PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto,
+    // Running a waiting prompt next starts its text as sending one does.
+    unattended:
+      ("text" in change || change.action === "run_next") &&
+      PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto,
   });
 
   const TEXT_LABEL = (action: WorkZoneOperation, side: "current" | "proposed") =>
@@ -855,6 +858,8 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     // ADR-0160: a yes to a request is theirs only when they just read the whole request. A no needs nothing.
     async consentText(tx, row) {
       const stored = (await load(tx, row))?.stored;
+      // ADR-0171: the prompt this runs is on the card and not in the change. It is what they must have read.
+      if (stored?.change.action === "run_next") return { text: stored.bound.current ?? null };
       if (stored?.change.action !== "answer_approval" || stored.change.decision !== "once") return null;
       const request = await requestOf(tx, stored.change);
       // Nobody read what the text leaves out.
@@ -871,17 +876,9 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       // Written in a turn that read outside content: with no text for the person to have read, only the review decides.
       if (tainted && current === undefined && proposed === undefined) return null;
       const session = consentSessionOf(found.s, change);
-      // The prompt this runs is on the card and not in the change: it is what they must have read.
-      const runs = change.action === "run_next";
       return {
-        args: tainted || runs ? { ...change, current } : change,
-        session: {
-          ...session,
-          unattended:
-            tainted ||
-            session.unattended ||
-            (runs && PERMISSION_MODE_RANK[found.s.permissionMode] >= PERMISSION_MODE_RANK.auto),
-        },
+        args: tainted ? { ...change, current } : change,
+        session: { ...session, unattended: tainted || session.unattended },
       };
     },
     async sameAction(tx, row) {
