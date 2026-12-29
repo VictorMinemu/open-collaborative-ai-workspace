@@ -6,7 +6,8 @@ import { skipInterview } from "../support/skills";
 /**
  * Phase 33 (D-01, PON-07; UI-SPEC § 1, § 2.3): the onboarding hero on `/agent` as a person uses it, in the desktop and
  * mobile projects. With no personal agent the Agent pane is a fog stage and Today shows the hero: one tap on "Set up
- * my Alter" creates exactly one agent with no confirmation and opens its chat with the new toast; "Not now" collapses
+ * my Alter" creates exactly one agent with no confirmation and opens its onboarding stage at `/agent/<id>/welcome`
+ * with no "is ready" toast (phase 35, D-05), whose Exit lands in its first chat; "Not now" collapses
  * the hero and survives a reload; reduced motion stops the fog; the copy follows a Spanish browser; a refused create
  * switches to the cap sentence with the fog stopped; a network failure is an alert and the action stays usable; and
  * once the person has an agent there is no hero and no fog. The typed "Create my agent" path keeps its confirmation
@@ -20,7 +21,9 @@ test.describe.configure({ mode: "serial" });
 const CREATE = "/api/v1/agents/personal";
 const isCreate = (url: URL) => url.pathname === CREATE;
 
-const READY = / is ready\. Let's start in the chat\.$/;
+/** The "is ready" toast phase 33 showed after the create; phase 35 removed it (the stage opens instead, D-05). */
+const REMOVED_READY_TOAST = / is ready\. Let's start in the chat\.$/;
+const STAGE_URL = /\/agent\/[0-9a-f-]{36}\/welcome$/;
 const CAP = "Your organization has reached its limit of personal agents. Ask an admin to raise it.";
 const OFFLINE = "You're offline. Try again when you're back online.";
 
@@ -64,7 +67,7 @@ async function openHero(browser: Parameters<typeof openAs>[0], project: string, 
   return { api, samId, ...sam };
 }
 
-test("one tap on Set up my Alter creates one agent with no confirmation and opens its chat", async ({
+test("one tap on Set up my Alter creates one agent with no confirmation, opens its stage, and Exit opens its chat", async ({
   browser,
 }, info) => {
   test.setTimeout(120_000);
@@ -89,16 +92,22 @@ test("one tap on Set up my Alter creates one agent with no confirmation and open
     await reviewHero(page, "0033-hero-360");
     if (viewport) await page.setViewportSize(viewport);
 
-    // ---- One press: exactly one create call, no typed confirmation, the toast, then the agent's chat
+    // ---- One press: exactly one create call, no typed confirmation, no "is ready" toast, the agent's stage
     let creates = 0;
     page.on("request", (r) => {
       if (r.method() === "POST" && isCreate(new URL(r.url()))) creates++;
     });
     await hero.getByTestId("onboarding-start").click();
-    await expect(page.getByText(READY)).toBeVisible({ timeout: 15_000 });
+    await expect(page).toHaveURL(STAGE_URL, { timeout: 15_000 });
+    await expect(page.getByTestId("onboarding-stage")).toBeVisible();
+    await expect(page.getByText(REMOVED_READY_TOAST)).toHaveCount(0);
     await expect(page.getByText(/Shall I create it/)).toHaveCount(0);
+
+    // ---- Exit: the agent's first chat
+    await page.getByTestId("stage-exit").click();
     await expect(page).toHaveURL(/\/agent\/[0-9a-f-]{36}\/c\/[0-9a-f-]{36}$/, { timeout: 15_000 });
     await expect(page.getByTestId("agent-chat-title")).toHaveText("First chat");
+    await expect(page.getByText(REMOVED_READY_TOAST)).toHaveCount(0);
     expect(creates, "one tap sends one create").toBe(1);
   } finally {
     await sam.context.close();
