@@ -751,14 +751,14 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [x] **APP-01** Mini apps opens on a normal installation with a list or one clear action. No second domain, no technical notice.
 - [x] **APP-02** A personal agent makes, reads, changes, fills, restores and deletes apps in its owner's chat with the owner's rights. A page that cannot run is refused with its line and nothing is stored.
 - [x] **APP-03** An app is the author's own page in a frame with no way out in Chromium, WebKit and Firefox, and never receives a credential.
-- [ ] **APP-04** An app is shared with people or an own team by its owner, and with the company by an administrator.
-- [ ] **APP-05** Everyone with access sees changes live, and two writers never overwrite each other silently.
-- [ ] **APP-06** Rows hold photos and files, read by whoever may read the row.
-- [ ] **APP-07** Codex and Claude Code sessions make and change the same apps as the person who wrote the prompt.
-- [ ] **APP-08** A nightly routine reads new rows, groups duplicates and investigates in the project read-only before it proposes work.
-- [ ] **APP-09** The morning list starts or discards each proposal with one tap, the full prompt readable there, and never repeats one.
-- [ ] **APP-10** Tandem writes the state of the work beside the row. The app shows it and cannot set it.
-- [ ] **APP-11** An app reaches an outside service only through a connector account of the person using it, without seeing a secret.
+- [x] **APP-04** An app is shared with people or an own team by its owner, and with the company by an administrator.
+- [x] **APP-05** Everyone with access sees changes live, and two writers never overwrite each other silently.
+- [x] **APP-06** Rows hold photos and files, read by whoever may read the row.
+- [x] **APP-07** Codex and Claude Code sessions make and change the same apps as the person who wrote the prompt.
+- [x] **APP-08** A nightly routine reads new rows, groups duplicates and investigates in the project read-only before it proposes work.
+- [x] **APP-09** The morning list starts or discards each proposal with one tap, the full prompt readable there, and never repeats one.
+- [x] **APP-10** Tandem writes the state of the work beside the row. The app shows it and cannot set it.
+- [x] **APP-11** An app reaches an outside service only through a connector account of the person using it, without seeing a secret.
 
 ### Acting on behalf of a member and sharing (phase 07.38, wave 5 group 2)
 
