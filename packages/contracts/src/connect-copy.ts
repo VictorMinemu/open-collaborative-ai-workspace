@@ -185,6 +185,7 @@ const EN = {
   work_accounts_other_way:
     "This sign-in takes work or school accounts only. For a personal Outlook.com or Hotmail account, tell me its address and I'll connect it another way.",
   opening: "Opening {service}…",
+  open_again: "Open the browser again",
   // W3: secret.
   secret_lead: "Paste your {service} key.",
   secret_lead_hint: "Paste your {service} key ({hint}).",
@@ -546,6 +547,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   work_accounts_other_way:
     "Aquí solo valen cuentas de trabajo o de centro educativo. Si es una cuenta personal de Outlook.com o Hotmail, dime su dirección y la conecto de otra forma.",
   opening: "Abriendo {service}…",
+  open_again: "Volver a abrir el navegador",
   secret_lead: "Pega tu clave de {service}.",
   secret_lead_hint: "Pega tu clave de {service} ({hint}).",
   secret_field: "Clave de {service}",

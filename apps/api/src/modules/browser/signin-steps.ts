@@ -37,7 +37,7 @@ import {
   type SignInRequest,
   type SignInTenant,
 } from "./signin-complete";
-import { draftTyped, refuseDraft, writeDraft } from "./signin-vault";
+import { draftTyped, moveDraft, refuseDraft, writeDraft } from "./signin-vault";
 import { announce } from "./takeover";
 
 /**
@@ -507,8 +507,35 @@ export type Begun =
   | { refused: "signin_pending" };
 
 /**
+ * ADR-0172: a request that another one takes over from. Its card says so, and no turn hears of it. What it held (the
+ * placeholder session, the draft) has left the row already, so ending it neither closes the page nor deletes anything.
+ */
+async function retire(tx: Tx, core: Core, r: SignInRequest, outcome: "moved" | "expired") {
+  await tx
+    .update(browserSigninRequests)
+    .set({
+      status: outcome === "moved" ? "stopped" : "expired",
+      filledAt: null,
+      sessionId: null,
+      decidedAt: new Date().toISOString(),
+    })
+    .where(eq(browserSigninRequests.id, r.id));
+  await syncCard(tx, core, r, outcome === "moved" ? "stopped" : "expired");
+  await core.audit.record(tx, {
+    action: "browser.signin_decided",
+    actorKind: "system",
+    agentId: r.agentId,
+    userId: r.requesterUserId,
+    resourceType: "browser_context",
+    resourceId: r.contextId,
+    metadata: { requestId: r.id, contextId: r.contextId, host: r.host, outcome },
+  });
+}
+
+/**
  * `ocw_browser_signin`, after the decision and outside any transaction. One live request per page. The same turn asking
- * again after the person said no (or let it expire) is not a second card.
+ * again after the person said no (or let it expire) is not a second card. A card that waits for another site, or was
+ * posted in an earlier turn, gives way to a new one at the end of the chat (ADR-0172).
  */
 export async function beginSignIn(
   deps: SignInDeps,
@@ -522,7 +549,6 @@ export async function beginSignIn(
   const read = await readStep(client, { ...target, contextId: context.id });
   const step = read ?? unread(context.host, context.secure);
   const host = validHost(hostOfOrigin(step.origin)) ?? context.host;
-  if (step.kind === "none" && !p.manual) return { status: "no_form", host, requestId: null };
   const shown: Step = step.kind === "none" ? { ...step, kind: "unknown" } : step;
   const opened = await core.db.withTenant(t, async (tx) => {
     await tx.execute(
@@ -533,20 +559,56 @@ export async function beginSignIn(
       .from(browserSigninRequests)
       .where(eq(browserSigninRequests.contextId, context.id));
     const waiting = rows.find((r) => live(r));
+    const typed = waiting?.filledAt ? waiting : null;
+    if (step.kind === "none" && !p.manual && !typed) return { noForm: true as const };
+    const sameSite = (r: SignInRequest) => siteOf(r.host) === siteOf(host);
     if (waiting) {
-      if (waiting.eventId !== turn.eventId || claimLive(waiting))
-        return waiting.eventId === turn.eventId && waiting.cardMessageId
+      const sameTurn = waiting.eventId === turn.eventId;
+      // They are answering it right now, or signing in on the page: nothing moves under their hands.
+      if (claimLive(waiting) || waiting.status === "signing_in")
+        return sameTurn && waiting.cardMessageId
           ? { answered: waiting }
           : { refused: "signin_pending" as const };
-      // The call that opened it died before its card: this one posts it.
-      return waiting.cardMessageId ? { answered: waiting } : { request: waiting };
+      if (sameTurn && (typed || sameSite(waiting))) {
+        // The call that opened it died before its card: this one posts it.
+        if (!waiting.cardMessageId) return { request: waiting };
+        if (typed || !read || canonicalJson(waiting.step) === canonicalJson(shown))
+          return { answered: waiting };
+        const [follows] = await tx
+          .update(browserSigninRequests)
+          .set({ step: shown, stepNo: waiting.stepNo + 1, origin: shown.secure ? shown.origin : null })
+          .where(eq(browserSigninRequests.id, waiting.id))
+          .returning();
+        if (follows) await syncCard(tx, core, follows, follows.status);
+        return { answered: follows ?? waiting };
+      }
     }
-    const said = rows.find((r) => r.eventId === turn.eventId && ["skipped", "expired"].includes(r.status));
+    const said = rows.find(
+      (r) => r.eventId === turn.eventId && ["skipped", "expired"].includes(r.status) && sameSite(r),
+    );
     if (said) return { answered: said };
     const now = Date.now();
-    // One past its time the sweep has not reached: the live-only index would still count it.
-    for (const r of rows)
-      if (r.status === "waiting" || r.status === "signing_in") return { refused: "signin_pending" as const };
+    // One past its time the sweep has not reached: it ends here, unless something was typed (the sweep closes its page).
+    for (const r of rows) {
+      if (r === waiting || (r.status !== "waiting" && r.status !== "signing_in")) continue;
+      if (r.filledAt) return { refused: "signin_pending" as const };
+      await retire(tx, core, r, "expired");
+    }
+    if (typed) {
+      // The page is theirs already and half way: the new request goes on from there, within the same hour.
+      const { id: _id, cardMessageId: _card, draftSecretId: _draft, ...state } = typed;
+      const expiresAt = new Date(nextExpiry(typed, now)).toISOString();
+      const [next] = await tx
+        .insert(browserSigninRequests)
+        .values({ ...state, eventId: turn.eventId, claimedAt: null, expiresAt })
+        .returning();
+      if (!next) throw new Error("sign-in request insert returned no row");
+      await moveDraft(core, tx, typed, next);
+      await retire(tx, core, typed, "moved");
+      await holdForSignIn(tx, context.id, Date.parse(expiresAt));
+      return { moved: next };
+    }
+    if (waiting) await retire(tx, core, waiting, "moved");
     const [request] = await tx
       .insert(browserSigninRequests)
       .values({
@@ -586,9 +648,17 @@ export async function beginSignIn(
     });
     return { request };
   });
+  if ("noForm" in opened) return { status: "no_form", host, requestId: null };
   if ("refused" in opened && opened.refused) return { refused: opened.refused };
   if ("answered" in opened && opened.answered)
     return { status: "posted", host: opened.answered.host, requestId: opened.answered.id };
+  if ("moved" in opened && opened.moved) {
+    const { moved } = opened;
+    const posted = await core.db.withTenant(t, (tx) => postCard(tx, core, turn, moved.id));
+    if (!posted) throw new SandboxdRefusedError("contextSignIn", 404, "no_context");
+    if (moved.step?.kind === "approval") watchApproval(deps, t, moved.id);
+    return { status: "posted", host: moved.host, requestId: moved.id };
+  }
   const request = (opened as { request: SignInRequest }).request;
   // R9: sandboxd keeps the page open while this runs and the card waits (best effort; the API's hold is the record).
   await holdInSandboxd(core, client, { ...target, contextId: context.id, hold: true });

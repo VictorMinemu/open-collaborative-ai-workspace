@@ -3,10 +3,12 @@ import {
   AgentChannelWorkZoneControlResponse,
   AgentChannelWorkZoneSessionsResponse,
   ApprovalDetail,
+  CHAT_CONSENT_HEADER,
+  formatChatConsent,
   WORK_SESSION_GRAINS as G,
 } from "@ocw/contracts";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   finishFixtureTurns,
   startTestStack,
@@ -57,10 +59,14 @@ async function ok(res: Promise<{ status: number; body: Record<string, unknown> |
   return r.body as Json;
 }
 
-async function cell(path: string, body: unknown): Promise<Json> {
+async function cell(path: string, body: unknown, consent?: string): Promise<Json> {
   const res = await fetch(`${stack.baseUrl}/agent-channel/v1${path}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${CELL_TOKEN}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${CELL_TOKEN}`,
+      "content-type": "application/json",
+      ...(consent ? { [CHAT_CONSENT_HEADER]: consent } : {}),
+    },
     body: JSON.stringify(body),
   });
   const json = (await res.json()) as Json;
@@ -68,12 +74,10 @@ async function cell(path: string, body: unknown): Promise<Json> {
   return json;
 }
 
-async function freshTurn(): Promise<string> {
+async function freshTurn(text = "look after my sessions"): Promise<string> {
   await finishFixtureTurns(stack, su, dmId);
   await su.query("delete from app.agent_usage_daily");
-  const msg = await ok(
-    sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: "look after my sessions" }),
-  );
+  const msg = await ok(sam.request("POST", `/api/v1/conversations/${dmId}/messages`, { body: text }));
   return eventually(async () => {
     const { rows } = await su.query(
       "select payload from app.stream_events where type = 'agent.mention.v1' and payload->'message'->>'id' = $1",
@@ -87,9 +91,13 @@ const zone = async (eventId: string, body: Json) =>
   AgentChannelWorkZoneSessionsResponse.parse(
     await cell("/work-zone/sessions", { eventId, agentId: botId, ...body }),
   ) as Json;
-const control = async (eventId: string, body: Json) =>
+const control = async (eventId: string, body: Json, allowed = false) =>
   AgentChannelWorkZoneControlResponse.parse(
-    await cell("/work-zone/control", { eventId, agentId: botId, ...body }),
+    await cell(
+      "/work-zone/control",
+      { eventId, agentId: botId, ...body },
+      allowed ? formatChatConsent({ eventId, message: "current", scope: "once" }) : undefined,
+    ),
   ) as Json;
 const read = async (workSessionId: string) => zone(await freshTurn(), { action: "get", workSessionId });
 
@@ -491,6 +499,185 @@ it("keeps at most ten changes waiting", async () => {
     expect(++made).toBeLessThanOrEqual(10);
   }
   await su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+});
+
+describe("a yes in the chat to an order the card cuts (ADR-0171)", () => {
+  // Cards of the tests above still wait in this chat.
+  beforeEach(async () => {
+    await su.query("update app.approval_requests set expires_at = now() where status = 'pending'");
+  });
+  // Over the 500 characters a card shows.
+  const order =
+    `Investigate the billing totals. ${"Check each invoice and write down what you find. ".repeat(14)}`.trim();
+  const says = async (text: string, approvalId?: string) => {
+    const eventId = await freshTurn(text);
+    return (await cell("/approvals/answer", {
+      eventId,
+      agentId: botId,
+      outcome: "approved",
+      ...(approvalId ? { approvalId } : {}),
+    })) as Json;
+  };
+  const shows = (body: string) =>
+    stack.built.core.db.withTenant({ organizationId: orgId, userId: null }, (tx) =>
+      stack.built.core.chatAgent.postAgentMessageIn(tx, {
+        agentId: botId,
+        conversationId: dmId,
+        threadRootId: null,
+        body,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    );
+  const sent = async (id: string) =>
+    (await session(id)).prompts.filter((p: Json) => p.body === order).length as number;
+  /** The chat read something outside Tandem some turns ago. */
+  const readOutside = async () =>
+    void (await su.query("update app.agent_turns set tainted = true where event_id = $1", [
+      await freshTurn("read that page"),
+    ]));
+  const waiting = async (id: string, eventId?: string) => {
+    const out = await control(eventId ?? (await freshTurn("prepare it")), {
+      action: "prompt",
+      workSessionId: id,
+      text: order,
+    });
+    expect(out).toMatchObject({ ok: true, status: "proposed" });
+    return out.approvalId as string;
+  };
+
+  it("sends it after outside content reached the chat, as permission given with the call would", async () => {
+    const { id } = await running();
+    await readOutside();
+    const approvalId = await waiting(id);
+    expect(await says("you have my permission to start it", approvalId)).toMatchObject({
+      ok: true,
+      status: "applied",
+    });
+    expect(await sent(id)).toBe(1);
+  });
+
+  it("in a session nobody watches, the person must have read the order: the agent is told how", async () => {
+    const { id } = await running();
+    await su.query("update app.work_sessions set permission_mode = 'auto' where id = $1", [id]);
+    await readOutside();
+    const unread = await waiting(id);
+    const refused = await says("you have my permission");
+    expect(refused).toMatchObject({ ok: false, code: "review_needed" });
+    expect(refused.sentence).toContain("whole text");
+    expect(await sent(id)).toBe(0);
+
+    // The agent writes it, the person agrees, and the same call runs. The card that waited closes with it.
+    await shows(`This is the order:\n\n${order}\n\nShall I send it?`);
+    const yes = await freshTurn("yes");
+    expect(await control(yes, { action: "prompt", workSessionId: id, text: order }, true)).toMatchObject({
+      ok: true,
+    });
+    expect(await sent(id)).toBe(1);
+    expect((await detail(unread)).status).not.toBe("pending");
+  });
+
+  it("a yes right after the agent wrote the whole order under the card sends it", async () => {
+    const { id } = await running();
+    await su.query("update app.work_sessions set permission_mode = 'auto' where id = $1", [id]);
+    await readOutside();
+    await waiting(id);
+    await shows(`The order waits on its card:\n\n${order}`);
+    expect(await says("go ahead")).toMatchObject({ ok: true, status: "applied" });
+    expect(await sent(id)).toBe(1);
+  });
+
+  it("an order written in the turn that read outside content needs the person to have read it", async () => {
+    const { id } = await running();
+    const eventId = await freshTurn("read that page and prepare it");
+    await su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+    await waiting(id, eventId);
+    expect(await says("go ahead")).toMatchObject({ ok: false, code: "review_needed" });
+    expect(await sent(id)).toBe(0);
+  });
+
+  it.each(["default", "auto"])(
+    "running a waiting prompt next, asked for after outside content, needs that prompt read (%s)",
+    async (mode) => {
+      const { id } = await running();
+      await su.query("update app.work_sessions set permission_mode = $2 where id = $1", [id, mode]);
+      for (const body of ["first", order])
+        await ok(
+          sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+            body,
+            requestedMode: "queue",
+            operationId: crypto.randomUUID(),
+          }),
+        );
+      const queued = async () =>
+        (await read(id)).prompts.filter((p: Json) => p.status === "queued") as Json[];
+      const last = (await queued()).at(-1) as Json;
+      await readOutside();
+      const asking = await freshTurn("tidy the queue");
+      // In a session nobody watches the older reading is enough. Otherwise the asking turn itself read outside.
+      if (mode === "default")
+        await su.query("update app.agent_turns set tainted = true where event_id = $1", [asking]);
+      const out = await control(asking, {
+        action: "run_next",
+        workSessionId: id,
+        promptId: last.promptId,
+        expectedVersion: last.version,
+      });
+      expect(out).toMatchObject({ ok: true, status: "proposed" });
+      expect(await says("go ahead", out.approvalId)).toMatchObject({ ok: false, code: "review_needed" });
+      expect((await queued()).at(-1)?.promptId).toBe(last.promptId);
+    },
+  );
+
+  it("nor does permission given with the call run a waiting prompt nobody read; once read, it does", async () => {
+    const { id } = await running();
+    await su.query("update app.work_sessions set permission_mode = 'auto' where id = $1", [id]);
+    for (const body of ["first", order])
+      await ok(
+        sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+          body,
+          requestedMode: "queue",
+          operationId: crypto.randomUUID(),
+        }),
+      );
+    const queued = async () => (await read(id)).prompts.filter((p: Json) => p.status === "queued") as Json[];
+    const last = (await queued()).at(-1) as Json;
+    const runNext = {
+      action: "run_next",
+      workSessionId: id,
+      promptId: last.promptId,
+      expectedVersion: last.version,
+    };
+    await readOutside();
+    expect(await control(await freshTurn("run the last one now"), runNext, true)).toMatchObject({
+      ok: true,
+      status: "proposed",
+    });
+    expect((await queued()).at(-1)?.promptId).toBe(last.promptId);
+
+    await shows(`This is the waiting prompt:\n\n${order}\n\nShall I run it?`);
+    expect(await control(await freshTurn("yes"), runNext, true)).toMatchObject({ ok: true });
+    expect((await queued())[0]?.promptId).toBe(last.promptId);
+  });
+
+  it("a change without a text, asked for in a turn that read outside content, stays on its review", async () => {
+    const { id } = await running();
+    const eventId = await freshTurn("read that page and archive it");
+    await su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+    const out = await control(eventId, { action: "archive", workSessionId: id });
+    expect(out).toMatchObject({ ok: true, status: "proposed" });
+    expect(await says("go ahead", out.approvalId)).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await detail(out.approvalId)).status).toBe("pending");
+  });
+
+  it("two waiting cards still need the person to choose on them", async () => {
+    const { id } = await running();
+    await readOutside();
+    const eventId = await freshTurn("prepare both");
+    const first = await waiting(id, eventId);
+    await control(eventId, { action: "rename", workSessionId: id, title: "Other" });
+    expect(await says("yes", first)).toMatchObject({ ok: false, code: "review_needed" });
+    expect(await sent(id)).toBe(0);
+  });
 });
 
 it("checks the person's rights again when the change is applied", async () => {

@@ -340,6 +340,10 @@ describe("SignInCardBody: every other state of the states table", () => {
     const stopped = render(card(link({ status: "stopped", stopReason: "kill_switch" }), []), SAM);
     expect(stopped).toMatch(/data-status="stopped"[^>]*>[\s\S]*?Stopped/);
     expect(text(stopped)).toContain("An admin stopped all bot browsers.");
+
+    // ADR-0172: the bot asked again, and a newer card took over.
+    const moved = render(card(link({ status: "stopped", stopReason: null }), []), SAM);
+    expect(text(moved)).toContain("Scout asked again. Answer the newer card below.");
   });
 
   it("an ordinary card is unchanged by the sign-in branch", () => {

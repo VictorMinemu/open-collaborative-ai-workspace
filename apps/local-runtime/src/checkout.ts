@@ -206,6 +206,7 @@ function supervise(
     cwd: dirname(helper.executable),
     env: {},
     stdio: ["pipe", "pipe", "pipe", "pipe"],
+    windowsHide: true,
   });
   const control = child.stdio[3] as Duplex;
   let ready = false;
