@@ -329,6 +329,17 @@ describe("what a message is", () => {
     "tell Nacho that yes, but keep the layoff secret",
     "dile a Nacho que el lunes sin mencionar el despido",
     "dile a Nacho que mire portal.example",
+    "dile a Nacho que el lunes\nrecuérdame llamar al abogado para su despido",
+    "dile a Nacho que el lunes\u2028recuérdame llamar al abogado",
+    "dile a Nacho que el lunes\trecuérdame llamar al abogado",
+    "dile a Nacho que el lunes… recuérdame llamar al abogado",
+    "dile a Nacho que el lunes & recuérdame llamar al abogado",
+    "dile a Nacho que el lunes | recuérdame llamar al abogado",
+    "dile a Nacho que el lunes • recuérdame llamar al abogado",
+    "dile a Nacho que el lunes 👍 recuérdame llamar al abogado",
+    "dile a Nacho que el lunes así que recuérdame llamar al abogado",
+    "tell Nacho that Monday works so remind me to call the lawyer",
+    "tell Nacho that Monday works don’t mention the layoff",
     "Nacho siempre llega tarde",
     "> dile a Nacho que sí",
     'dile a Nacho que "no es cierto" lo que dice',
@@ -359,6 +370,40 @@ describe("what a message is", () => {
     expect(trustStatement("trust yourself", "Yourself")).toBe(false);
   });
 
+  it.each([
+    // A role, not a name.
+    ["Mi Abogado", "dile a mi abogado que vamos a despedir a Nacho"],
+    ["The Lawyer", "tell the lawyer that we fire Nacho"],
+    // A name that swallows the word that follows somebody else's.
+    ["Ana If", "ask Ana if the payroll is ready"],
+    ["Ana Que", "dile a Ana que que vamos a despedir a Nacho"],
+    ["Ana Y Marta", "dile a Ana y Marta que vamos a despedir a Nacho"],
+    ["Ana A", "pregúntale a Ana a qué hora llega Nacho"],
+  ])("a person called «%s» gets nothing from «%s»", (name, body) => {
+    const to = { name, here: false, others: ["Ana Ruiz"] };
+    expect(theirMessage(body, to)).toBeNull();
+    expect(tellsToAnswer(body, to)).toBe(false);
+    expect(namesPerson(body, name, to.others)).toBe(false);
+  });
+
+  it("lets no surname hide a no or a limit", () => {
+    expect(tellsToDo("Tell Ana don't do it", "Ana Don't")).toBe(false);
+    expect(tellsToDo("Tell Ana don’t do it", "Ana Don’t")).toBe(false);
+    expect(tellsToDo("Sí, contesta a Ana todavía no", "Ana Todavía No")).toBe(false);
+    expect(tellsToDo("Sí, contesta a Ana mañana", "Ana Mañana")).toBe(false);
+    expect(tellsToDo("Sí, contesta a Ana", "Ana Mañana")).toBe(true);
+    for (const surname of ["Solo Hoy", "Hasta Mañana", "Menos Pagos", "Cuando Avise", "No"])
+      expect(trustStatement(`confío en Ana ${surname}`, `Ana ${surname}`), surname).toBe(false);
+    expect(trustStatement("confío en Ana de la Cruz", "Ana de la Cruz")).toBe(true);
+    expect(
+      theirMessage("dile a Ana de la Cruz que llego tarde", {
+        name: "Ana de la Cruz",
+        here: false,
+        others: ["Ana Ruiz"],
+      }),
+    ).toEqual({ kind: null, text: "Llego tarde" });
+  });
+
   it("takes any display name, and a word for anybody names nobody", () => {
     for (const name of [
       "O'Brien",
@@ -374,7 +419,8 @@ describe("what a message is", () => {
       expect(() => trustStatement(`confío en ${name}`, name), name).not.toThrow();
       expect(() => tellsToDo(`sí ${name}`, name), name).not.toThrow();
       expect(() => saysNo(`no ${name}`, name), name).not.toThrow();
-      expect(isTheirAnswer("Sí", `dile a ${name} que sí`, to), name).toBe(/\p{L}/u.test(name));
+      // "A…" reads as an article: that one waits for a tap.
+      expect(isTheirAnswer("Sí", `dile a ${name} que sí`, to), name).toBe(/^\p{L}{2}|^O'/u.test(name));
       expect(() => theirMessage(`dile a ${name} que sí`, to), name).not.toThrow();
     }
     for (const [name, body] of [

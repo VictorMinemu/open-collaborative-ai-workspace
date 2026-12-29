@@ -207,11 +207,13 @@ export type TurnPersonRequest = z.infer<typeof TurnPersonRequest>;
 
 // ---------------------------------------------------------------- what a person said
 
+const APOSTROPHE = /[\u2018\u2019\u02bc]/gu;
 const fold = (text: string) =>
   text
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
     .toLowerCase()
+    .replace(APOSTROPHE, "'")
     .replace(/[^\p{L}\p{N}?¿']+/gu, " ")
     .trim();
 
@@ -229,6 +231,24 @@ const ANYBODY = new Set(
     " ",
   ),
 );
+/** Before a role ("mi abogado", "the lawyer"): what follows is a description, whoever chose it as their name. */
+const ROLE = new Set(
+  "a mi mis tu tus su sus el la los las lo un una nuestro nuestra nuestros nuestras este esta ese esa the my your his her its our their this that".split(
+    " ",
+  ),
+);
+/** Words that join, limit or deny: in a surname they would swallow a part of what the message says. */
+const JOINING = new Set(
+  "que cual cuales cuando cuanto cuanta cuantos cuantas como donde quien quienes si por con para sin y e o u and or if whether to for that what when where who why how which not no don't dont do never nunca jamas tampoco nada ni solo only just hoy manana ahora luego despues antes hasta todavia aun yet today tomorrow now later until unless except excepto salvo menos pero but".split(
+    " ",
+  ),
+);
+/** "de la Cruz" is a surname; ending in one of these is not. */
+const PARTICLE = new Set("a de del el la los las un una the".split(" "));
+/** Everybody chooses their own display name. One that reads as part of a sentence says nobody by itself. */
+const isPlainName = (words: readonly string[]) =>
+  !ROLE.has(words[0] ?? "") && !words.some((w) => JOINING.has(w)) && !PARTICLE.has(words.at(-1) ?? "");
+
 /**
  * Whether the text names this person, as whole words: by their full name, or by their first name when it is no part of
  * another person's name ("Juan Carlos" never names Carlos Ruiz). A text that fits somebody else as well names nobody.
@@ -236,13 +256,14 @@ const ANYBODY = new Set(
 export function namesPerson(text: string, displayName: string, others: readonly string[] = []): boolean {
   const words = ` ${fold(text)} `;
   const full = fold(displayName);
-  const first = full.split(" ")[0] ?? "";
-  if (!full || full.split(" ").every((w) => ANYBODY.has(w))) return false;
+  const parts = full.split(" ");
+  const first = parts[0] ?? "";
+  if (!full || parts.every((w) => ANYBODY.has(w)) || ROLE.has(first)) return false;
   const rest = others.map(fold);
-  if (full !== first && words.includes(` ${full} `))
+  if (full !== first && isPlainName(parts) && words.includes(` ${full} `))
     return !rest.some((o) => o === full || (` ${o} `.includes(` ${full} `) && words.includes(` ${o} `)));
   // Everybody chooses their own display name: one that is an everyday word ("Vale") needs the full name.
-  if (first.length < 2 || ANYBODY.has(first)) return false;
+  if (first.length < 2 || ANYBODY.has(first) || JOINING.has(first)) return false;
   return words.includes(` ${first} `) && !rest.some((o) => o.split(" ").includes(first));
 }
 
@@ -263,7 +284,8 @@ const escaped = (words: string) => words.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&"
 /** The person as a message may write them: the full or the first name. */
 const nameOf = (displayName: string) => {
   const full = fold(displayName);
-  return `(?:${escaped(full)}|${escaped(full.split(" ")[0] ?? full)})`;
+  const first = escaped(full.split(" ")[0] ?? full);
+  return isPlainName(full.split(" ")) ? `(?:${escaped(full)}|${first})` : first;
 };
 
 const UNASKED =
@@ -355,25 +377,19 @@ const ORDERS = set(
 const THANKS = set("gracias thanks");
 
 /**
- * The folded words of a message, without the name of the person it is about. Null when it asks something. Anybody
- * chooses their own display name: one that holds a word these lists know stays in, so it can hide nothing.
+ * The folded words of a message, without the first name of the person it is about. Null when it asks something. Anybody
+ * chooses their own display name: a surname stays in and fails the lists, so it can hide nothing ("Ana Don't").
  */
 function plainWords(body: string, displayName: string): string[] | null {
   const own = ownWords(body);
   if (/[?¿]/u.test(own)) return null;
   const known = (w: string) =>
     ANYBODY.has(w) || YES.has(w) || WITH_YES.has(w) || REFUSES.has(w) || WITH_NO.has(w) || THANKS.has(w);
-  const name = fold(displayName).split(" ").filter(Boolean);
+  const name = fold(displayName).split(" ")[0] ?? "";
   let words = ` ${fold(own)} `;
-  if (name.length > 0 && !name.some(known))
+  if (name && !known(name) && !JOINING.has(name))
     // Only where a name goes ("dile a Ana que no"), and once.
-    words = words.replace(
-      new RegExp(
-        `(?<= (?:a|de|to|from|tell|answer)) (?:${escaped(name.join(" "))}|${escaped(name[0] ?? "")}) `,
-        "u",
-      ),
-      " ",
-    );
+    words = words.replace(new RegExp(`(?<= (?:a|de|to|from|tell|answer)) ${escaped(name)} `, "u"), " ");
   return words.split(" ").filter(Boolean);
 }
 
@@ -404,7 +420,8 @@ export function saysNo(body: string, displayName = ""): boolean {
   return words.some((w) => REFUSES.has(w)) !== no;
 }
 
-const accentless = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC").toLowerCase();
+const accentless = (t: string) =>
+  t.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC").toLowerCase().replace(APOSTROPHE, "'");
 const tidy = (t: string) => t.normalize("NFC").replace(/\s+/gu, " ").trim();
 const OPENING = "(?:(?:oye|vale|ok|okay|hola|si|por favor|please|yes)[, ]+)*";
 
@@ -456,13 +473,17 @@ const QUESTION: Lead = {
  * Marta que… Ana" and "dile a Ana Gil que…" are not for Ana Ruiz.
  */
 function afterLead(body: string, to: Addressee, l: Lead): string | null {
+  // A new line, or a column of spaces, separates two things as a full stop does.
+  if (/[^\S \u00a0\u202f]| {3}/u.test(body.trim())) return null;
   const own = tidy(body);
   const plain = accentless(own);
   // A quote may be left out of nothing, and offsets only carry over when no letter changed length.
   if (ownWords(body) !== body || plain.length !== own.length) return null;
   const full = accentless(tidy(to.name));
   const first = full.split(" ")[0] ?? "";
-  const names = [full, first].filter((n) => /\p{L}/u.test(n) && namesPerson(n, to.name, to.others));
+  const names = [...(isPlainName(fold(to.name).split(" ")) ? [full] : []), first].filter(
+    (n) => /\p{L}/u.test(n) && namesPerson(n, to.name, to.others),
+  );
   const who = [
     ...(names.length ? [`(?:${l.verbs}) (?:${names.map(escaped).join("|")})`] : []),
     ...(to.here ? [`(?:${l.bare})`] : []),
@@ -482,10 +503,11 @@ export const tellsToAnswer = (body: string, to: Addressee): boolean => afterLead
 const ASIDE =
   /\b(?:(?:no|sin) (?:(?:se )?(?:lo|le|les) )?(?:diga\w*|deci\w*|cuente\w*|conta\w*|mencion\w*|comente\w*)|entre nosotros|(?:don't|do not|without) (?:tell|say|mention)\w*|between us)\b/u;
 const MORE =
-  /\b(?:y|e|pero|luego|despues|ademas|tambien|aunque|mientras|and|but|then|also|later|though|while)\b/u;
+  /\b(?:y|e|o|u|pero|luego|despues|antes de|ademas|tambien|aunque|mientras|entonces|asi que|and|or|but|so|then|also|plus|later|after|before|though|while)\b/u;
 /**
  * Whether a text is one clause. Whatever comes after an "and", a comma or a full stop may be meant for the agent ("dile
- * que el lunes, y recuérdame llamar al abogado"), and nobody can tell from the words alone.
+ * que el lunes, y recuérdame llamar al abogado"), and nobody can tell from the words alone. So a clause is letters,
+ * figures and the few marks a figure or a word needs: any other character may separate two things.
  */
 function oneClause(said: string): boolean {
   const inner = accentless(said)
@@ -493,7 +515,11 @@ function oneClause(said: string): boolean {
     .replace(/^[¿¡\s]+|[\s.!?]+$/gu, "")
     .replace(/^(?:si|no|yes), (?=(?:que|that) )/u, "");
   const marks = inner.replace(/(?<=\p{N})[.,:/](?=\p{N})/gu, "");
-  return !!inner && !/[.,;:!?¿¡()\n—–]|\s-|-\s/u.test(marks) && !MORE.test(inner) && !ASIDE.test(inner);
+  return (
+    /^(?:[\p{L}\p{M}\p{N} '%€$£ºª]|(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}]))+$/u.test(marks) &&
+    !MORE.test(inner) &&
+    !ASIDE.test(inner)
+  );
 }
 
 const sentence = (t: string) =>
