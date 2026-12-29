@@ -10,6 +10,8 @@ import {
   AppKey,
   AppName,
   AppNote,
+  AppServiceInput,
+  AppServiceTool,
   AppShareRole,
   AppSource,
   AppValuesInput,
@@ -36,6 +38,12 @@ const app = { appId: Id };
 export const AppsCall = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list"), deleted: z.boolean().default(false) }),
   z.strictObject({ action: z.literal("guide") }),
+  /** Connected services an app could use. `service`: the tools of one. `tools`: what these take. */
+  z.strictObject({
+    action: z.literal("services"),
+    service: z.string().trim().min(1).max(200).optional(),
+    tools: z.array(AppServiceTool).min(1).max(APP_LIMITS.serviceTools).optional(),
+  }),
   z.strictObject({ action: z.literal("read"), ...app, from: z.number().int().min(0).default(0) }),
   AppDraft.extend({ action: z.literal("create") }),
   z.strictObject({
@@ -47,6 +55,8 @@ export const AppsCall = z.discriminatedUnion("action", [
     icon: AppIcon.optional(),
     description: AppDescription.optional(),
     collections: AppCollections.optional(),
+    /** All of them. An empty list takes them away. */
+    services: z.array(AppServiceInput).max(APP_LIMITS.services).optional(),
     html: AppSource.optional(),
     /** Exact pieces of the current page and what replaces them, in order. */
     edits: z

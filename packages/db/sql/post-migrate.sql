@@ -14016,3 +14016,16 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.due_app_work(integer) TO ocw_app;
 END
 $app_review$;
+
+-- What a person lets a mini app do with their connected accounts (ADR-0173). Nobody else sees it, the app's owner included.
+DO $app_services$
+BEGIN
+  IF to_regclass('app.app_service_grants') IS NULL THEN RETURN; END IF;
+  REVOKE TRUNCATE ON app.app_service_grants FROM ocw_app;
+  DROP POLICY IF EXISTS app_service_grants_owner ON app.app_service_grants;
+  CREATE POLICY app_service_grants_owner ON app.app_service_grants AS RESTRICTIVE FOR ALL
+    USING (user_id=app.mini_app_actor())
+    WITH CHECK (user_id=app.mini_app_actor() AND app.app_role(app_id) IS NOT NULL);
+END
+$app_services$;
+

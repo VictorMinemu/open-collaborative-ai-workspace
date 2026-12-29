@@ -18510,10 +18510,16 @@ export const appVersions = appSchema.table(
     note: text("note").notNull().default(""),
     source: text("source").notNull(),
     collections: jsonb("collections").notNull(),
+    /** Connected services the page may ask for: `{ key, serverId, tools }`. */
+    services: jsonb("services").notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [
     madeAppParent("app_versions", t),
+    check(
+      "app_versions_services_ck",
+      sql`jsonb_typeof(${t.services})='array' and jsonb_array_length(${t.services})<=5 and octet_length(${t.services}::text)<=32768`,
+    ),
     unique("app_versions_number_uq").on(t.organizationId, t.appId, t.number),
     foreignKey({
       name: "app_versions_author_fk",
@@ -18525,6 +18531,39 @@ export const appVersions = appSchema.table(
       sql`${t.number}>0 and octet_length(${t.source}) between 1 and 524288 and char_length(${t.note})<=300 and jsonb_typeof(${t.collections})='array' and jsonb_array_length(${t.collections})<=20`,
     ),
     check("app_versions_made_by_ck", sql`${t.madeBy} in ('person','agent','work_zone')`),
+  ],
+);
+
+/** A person lets an app use one of their accounts of a service, for the tools they saw. Theirs alone (ADR-0173). */
+export const appServiceGrants = appSchema.table(
+  "app_service_grants",
+  {
+    ...madeAppKey(),
+    userId: uuid("user_id").notNull(),
+    serverId: uuid("server_id").notNull(),
+    accountId: uuid("account_id").notNull(),
+    tools: text("tools").array().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    madeAppParent("app_service_grants", t),
+    primaryKey({ columns: [t.organizationId, t.appId, t.userId, t.serverId] }),
+    foreignKey({
+      name: "app_service_grants_user_fk",
+      columns: [t.organizationId, t.userId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "app_service_grants_server_fk",
+      columns: [t.organizationId, t.serverId],
+      foreignColumns: [mcpServers.organizationId, mcpServers.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "app_service_grants_account_fk",
+      columns: [t.organizationId, t.accountId],
+      foreignColumns: [connectorAccounts.organizationId, connectorAccounts.id],
+    }).onDelete("cascade"),
+    check("app_service_grants_tools_ck", sql`cardinality(${t.tools}) between 1 and 20`),
   ],
 );
 
