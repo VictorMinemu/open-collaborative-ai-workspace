@@ -184,11 +184,12 @@ test("owner: Bot settings in the DM header toggles internet; the next turn carri
     // personal agent's chats since 07.23, ocw_chat_open; since 07.24 every bot asks with ocw_ask, and a personal agent in
     // its owner's turns gets ocw_notice and the reminder tools, ADR-0060 § 3 and § 5; since 07.25 every turn a bot replies
     // in offers ocw_file_send, D-06 / D-46, ADR-0061; since 07.26 every bot turn offers ocw_skill_read and
-    // ocw_connector_find, and a personal agent in its owner's turns ocw_profile_propose, D-06 / D-22 / D-25 / D-36)
+    // ocw_connector_find, and a personal agent in its owner's turns ocw_profile_propose, D-06 / D-22 / D-25 / D-36; since
+    // 07.45-18 a personal agent's private owner turn whose human holds skill.use also offers ocw_skill_find, D-23)
     await ask(
       sam.page,
       "what's new?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_research_start,ocw_search,ocw_skill_draft,ocw_skill_find,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_web_read,ocw_web_search,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     await expect(sam.page.getByTestId("agent-chat-menu-button")).toBeVisible();
     await bothThemes(sam.page, `bot-settings-dm-${tag}`);
@@ -326,7 +327,7 @@ test("admin: Settings › Bot policy turns internet off for personal bots; the o
     await ask(
       sam.page,
       "anything new today?",
-      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
+      "[turn tools: ocw_agent_card,ocw_api_draft,ocw_ask,ocw_automation_manage,ocw_automation_propose,ocw_chat_open,ocw_connect,ocw_connections,ocw_connector_find,ocw_file_send,ocw_memory_list,ocw_memory_propose,ocw_memory_read,ocw_memory_save,ocw_memory_search,ocw_memory_write,ocw_mission_propose,ocw_notice,ocw_profile_propose,ocw_react,ocw_recall,ocw_reminder_cancel,ocw_reminder_create,ocw_reminder_list,ocw_search,ocw_skill_draft,ocw_skill_find,ocw_skill_read,ocw_start_work_zone,ocw_task_continue,ocw_task_finish,ocw_task_start,ocw_work_project_create,ocw_work_project_targets,ocw_work_project_update,ocw_work_status,ocw_work_zone_control,ocw_work_zone_projects,ocw_work_zone_read]",
     );
     // The same gated web call is no longer even offered to the bot.
     await ask(
