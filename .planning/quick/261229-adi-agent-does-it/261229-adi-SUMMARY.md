@@ -56,6 +56,8 @@ Zone security, sharing. `261229-adi-INVENTORY.md` has every setting with its rou
   the evidence ADR-0150 already gathers. New refusal `values`.
 - Choices (on or off) and which existing group or calendar is meant cannot be compared with a text. The model judges
   them, and the receipt shows them.
+- After the security review: a figure must stand whole (the 5 of "2,5" or "5/3" is not a 5), zero is a figure, and the
+  calendar that starts or stops counting must be named whichever operation sets it.
 - The Spanish evaluation has 22 cases, 4 of them about this: 22 of 22 with Claude Sonnet 5.6 through the subscription.
 - The reserve is 71 and the catalog limit 57.
 
