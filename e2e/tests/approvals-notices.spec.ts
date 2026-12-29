@@ -1,4 +1,5 @@
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
+import { waitForTransitions } from "../support/a11y";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM, userIdOf } from "../support/actors";
 import {
   answeredChat,
@@ -405,6 +406,12 @@ test.describe("Approvals", () => {
       const nav = await agentNav(page);
       await expect(nav.getByTestId("nav-agent-needs-you")).toBeVisible();
       await expect(nav).toHaveAccessibleName(/1 waiting for you/);
+      if (!mobile) {
+        // The open chat's proposal card fades in; axe reads its pill mid-fade unless the fade has finished.
+        const pill = page.getByTestId("agent-card-status").first();
+        await expect(pill).toBeVisible({ timeout: 15_000 });
+        await waitForTransitions(pill);
+      }
       await reviewScreen(page, "0724-nav-needs-you", mobile ? { touch: "[data-mobile-nav]" } : {});
       await closeDrawer(page);
 
