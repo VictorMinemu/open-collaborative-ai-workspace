@@ -729,6 +729,16 @@ describe("shipped skill content (D-05, D-10, D-23, D-24)", () => {
     expect(boundaries).toContain("for example");
   });
 
+  it("35 D-19: long, spoken-style answers are welcome; the skill never names how the person produces them", async () => {
+    const onboarding = await text("onboarding/SKILL.md");
+    const ask = section(onboarding, "How to ask");
+    expect(ask).toMatch(/^- Long, spoken-style answers are welcome/m);
+    expect(ask).toContain("Every question can be skipped");
+    // The skill cannot know whether the person has dictation, so it never mentions the input method.
+    const step = await text("onboarding/whatsapp-step.md");
+    for (const body of [onboarding, step]) expect(body).not.toMatch(/dictat|micro(phone|fono)|\baudio\b/i);
+  });
+
   it("33 WR-05: the read scope is the agent's own guidance; the skill does not claim the platform narrows it", async () => {
     const flow = section(await text("onboarding/SKILL.md"), "The flow");
     const read = flow.slice(
