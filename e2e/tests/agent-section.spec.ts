@@ -463,11 +463,12 @@ test("a new chat names itself, the owner's rename wins over a title in flight, t
       "Pin to top",
       "Rename",
       "Change icon",
+      "Move to group",
       "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",
     ]);
-    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(7);
+    if (!mobile) await expect(menu.getByRole("menuitem")).toHaveCount(8);
     await reviewScreen(page, "0723-agent-row-menu", { touch: menu });
     await page.getByTestId("agent-row-pin").click();
     await expect(row).toHaveAttribute("data-pinned", "true");
