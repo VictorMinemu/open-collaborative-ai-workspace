@@ -446,6 +446,34 @@ describe("child sessions (ADR-0158)", () => {
     expect(await start(parent, {})).toMatchObject({ ok: false, reason: "refused" });
     expect(await write()).toMatchObject({ ok: false, reason: "refused" });
     expect(await call(parent, { tool: "children", input: {} })).toMatchObject({ ok: true });
+    expect(await call(parent, { tool: "children", input: { child_id: child.id } })).toMatchObject({
+      ok: false,
+      reason: "refused",
+    });
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("keeps the answer of a child that fewer people read, and what a person asked it", async () => {
+    const parent = await working();
+    const child = one(await start(parent, { title: "Private" }));
+    const t = await run(child.id);
+    const read = async () =>
+      one(await call(parent, { tool: "children", input: { child_id: child.id } })).answer;
+    await finish(child.id, t.promptId, "For the parent.");
+    await ask(child.id, "My own question");
+    const own = await take(child.id);
+    await finish(child.id, own.promptId, "For its person only.");
+    expect(await read()).toBe("For the parent.");
+
+    // The parent is open to the project; its person closed the child.
+    expect((await row(parent.id)).visibility).toBe("project");
+    await su.query("update app.work_sessions set visibility='owner' where id=$1", [child.id]);
+    expect(await read()).toMatch(/^Its answer stays in that session/);
+    await drain();
+    const answers = (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].body).toContain("Its answer stays in that session");
+    expect(answers[0].body).not.toContain("For the parent.");
     await finish(parent.id, parent.promptId);
   });
 

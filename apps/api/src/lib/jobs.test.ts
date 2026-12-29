@@ -706,3 +706,11 @@ describe("private messaging queues", () => {
     }
   });
 });
+
+it("appends the child session answers, by ids only (ADR-0158)", () => {
+  expect(JOB_QUEUE_NAMES.at(-1)).toBe("work_session.child_result");
+  const ids = { organizationId: randomUUID(), workSessionId: randomUUID() };
+  const schema = JOB_QUEUES["work_session.child_result"];
+  expect(schema.parse(ids)).toEqual(ids);
+  expect(schema.safeParse({ ...ids, answer: "forbidden" }).success).toBe(false);
+});
