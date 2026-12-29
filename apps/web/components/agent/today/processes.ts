@@ -69,7 +69,7 @@ export async function watch(ctx: Context, objective: string, evidence: string): 
       };
       const body = saveTerms(terms);
       const proposal = say(
-        `Revisaría «${label}» cada día en ${ctx.zone}. Para cerrar habrá que comprobar «${evidence}». Te pediré permiso antes de cerrar o actuar fuera de OCW. ¿Activo el seguimiento?`,
+        `Revisaría «${label}» cada día en ${ctx.zone}. Para cerrar habrá que comprobar «${evidence}». Te pediré permiso antes de cerrar o actuar fuera de Tandem. ¿Activo el seguimiento?`,
         `I’d check “${label}” daily in ${ctx.zone}. To close it we’ll need to verify “${evidence}”. Closure and external actions need approval. Should I activate it?`,
       );
       return confirm(say, proposal, activate, async () => {

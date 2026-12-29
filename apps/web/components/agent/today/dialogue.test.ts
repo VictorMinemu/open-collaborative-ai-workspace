@@ -252,7 +252,7 @@ describe("company playbooks", () => {
   });
   it("reuses an approved procedure as data and checks its version before sending", async () => {
     const row = {
-      name: "OCW · montaje",
+      name: "Tandem · montaje",
       description: "Confirma el material",
       id: crypto.randomUUID(),
       version: 1,
@@ -265,6 +265,25 @@ describe("company playbooks", () => {
     expect(review.text).toContain(row.description);
     get.mockResolvedValue({ canManage: false, templates: [{ ...row, version: 2 }] });
     expect((await say("Envíalo", review)).text).toContain("cambiado");
+    expect(post).not.toHaveBeenCalled();
+  });
+  it("finds a procedure saved under the product's former name and updates it instead of duplicating it", async () => {
+    const row = {
+      name: "OCW · montaje",
+      description: "Confirma el material",
+      id: crypto.randomUUID(),
+      version: 1,
+      unitId: null,
+    };
+    vi.spyOn(api, "get").mockResolvedValue({ canManage: true, templates: [row] });
+    const post = vi.spyOn(api, "post");
+    const patch = vi.spyOn(api, "patch").mockResolvedValue({ ...row, version: 2 });
+    const used = await say("Usa el proceso de montaje");
+    expect(used.text).toContain("montaje · v1");
+    expect(used.text).not.toContain("OCW");
+    const draft = await say("Actualiza el proceso de montaje: confirma el material y adjunta el albarán");
+    await say("Publícalo", draft);
+    expect(patch).toHaveBeenCalledWith(`/api/v1/record-templates/${row.id}`, expect.anything());
     expect(post).not.toHaveBeenCalled();
   });
 });

@@ -221,10 +221,10 @@ export function micBlockedMessage({ desktop, platform }: MicContext): string {
   if (!desktop)
     return "Microphone blocked. Allow it for this site in your browser's site settings, then try again.";
   if (platform === "mac")
-    return "Microphone blocked. Allow OCW in System Settings › Privacy & Security › Microphone, then try again.";
+    return "Microphone blocked. Allow Tandem in System Settings › Privacy & Security › Microphone, then try again.";
   if (platform === "windows")
-    return "Microphone blocked. Allow OCW in Settings › Privacy & security › Microphone, then try again.";
-  return "Microphone blocked. Allow microphone access for OCW in your system settings, then try again.";
+    return "Microphone blocked. Allow Tandem in Settings › Privacy & security › Microphone, then try again.";
+  return "Microphone blocked. Allow microphone access for Tandem in your system settings, then try again.";
 }
 
 export function recorderErrorMessage(err: DictationRecorderError, ctx: MicContext): string {

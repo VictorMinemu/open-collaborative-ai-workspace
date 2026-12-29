@@ -201,7 +201,7 @@ describe("testOutcome", () => {
     ).toEqual({
       ok: false,
       title: "Sign-in fails at: Client registration",
-      fix: "Acme doesn't let OCW register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.",
+      fix: "Acme doesn't let Tandem register itself. Create an OAuth app at the provider with the redirect URI below, then enter its client ID and secret under Pre-registered client.",
     });
   });
 });

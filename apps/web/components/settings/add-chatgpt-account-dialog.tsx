@@ -198,7 +198,7 @@ export function signInErrorText(
     case "device_offline":
       return "The device went offline. Check that it's running, then try again.";
     case "runtime_too_old":
-      return "Update the OCW runtime on this device, then try again.";
+      return "Update the Tandem runtime on this device, then try again.";
     case "cell_offline":
       return "The bots runtime is offline. Start it in Settings › Bots runtime, then try again.";
     case "unsupported":
@@ -775,7 +775,7 @@ export function ChatgptAccountForm({
           <ReconnectTarget account={reconnecting} />
           {deviceOffline ? (
             <p className="rounded-xl border border-dashed px-3 py-3 text-muted-foreground text-sm">
-              {deviceName} is offline. Start the OCW runtime there, then try again.
+              {deviceName} is offline. Start the Tandem runtime there, then try again.
             </p>
           ) : null}
           {startError ? (
@@ -855,8 +855,8 @@ export function ChatgptAccountForm({
               <p className="text-muted-foreground text-sm">Loading devices…</p>
             ) : usable.length === 0 ? (
               <p className="rounded-xl border border-dashed px-3 py-3 text-muted-foreground text-sm">
-                No device is online. Start the OCW runtime on a server or a computer, then come back (Settings
-                › Devices).
+                No device is online. Start the Tandem runtime on a server or a computer, then come back
+                (Settings › Devices).
               </p>
             ) : null}
             {choices.length > 0 ? (

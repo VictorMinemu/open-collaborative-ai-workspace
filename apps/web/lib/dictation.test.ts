@@ -719,13 +719,13 @@ describe("micBlockedMessage: one line on how to allow the microphone", () => {
 
   it("in the desktop app: the system's privacy settings, per platform", () => {
     expect(micBlockedMessage({ desktop: true, platform: "mac" })).toBe(
-      "Microphone blocked. Allow OCW in System Settings › Privacy & Security › Microphone, then try again.",
+      "Microphone blocked. Allow Tandem in System Settings › Privacy & Security › Microphone, then try again.",
     );
     expect(micBlockedMessage({ desktop: true, platform: "windows" })).toBe(
-      "Microphone blocked. Allow OCW in Settings › Privacy & security › Microphone, then try again.",
+      "Microphone blocked. Allow Tandem in Settings › Privacy & security › Microphone, then try again.",
     );
     expect(micBlockedMessage({ desktop: true, platform: "linux" })).toBe(
-      "Microphone blocked. Allow microphone access for OCW in your system settings, then try again.",
+      "Microphone blocked. Allow microphone access for Tandem in your system settings, then try again.",
     );
   });
 

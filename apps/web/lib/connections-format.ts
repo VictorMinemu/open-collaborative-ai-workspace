@@ -180,15 +180,15 @@ const ERROR_SENTENCES: Record<string, (name: string) => string> = {
   session_mismatch: () => "This sign-in was started from another account. Try again.",
   flow_expired: () => "That sign-in took too long or was already used. Try again.",
   issuer_mismatch: () =>
-    "The sign-in came back from an unexpected server, so OCW stopped it. Try again, and tell an admin if it happens again.",
+    "The sign-in came back from an unexpected server, so Tandem stopped it. Try again, and tell an admin if it happens again.",
   account_label_taken: (n) => `You already have a ${n} account with that name. Choose another name.`,
   not_allowed: (n) => `You no longer have permission to connect ${n}.`,
   token_exchange_failed: (n) => `${n} didn't finish the sign-in. Try again.`,
   discovery_failed: (n) => `Couldn't reach ${n}'s sign-in. Try again later, or tell an admin.`,
   https_required: () => "Signing in needs HTTPS on this workspace. Ask an admin to set it up.",
   needs_client: (n) => `${n} isn't ready for sign-in yet. An admin has to finish setting it up.`,
-  pkce_unsupported: (n) => `${n}'s sign-in doesn't meet OCW's security requirements. Tell an admin.`,
-  egress_refused: (n) => `${n}'s sign-in points to an address OCW won't contact. Tell an admin.`,
+  pkce_unsupported: (n) => `${n}'s sign-in doesn't meet Tandem's security requirements. Tell an admin.`,
+  egress_refused: (n) => `${n}'s sign-in points to an address Tandem won't contact. Tell an admin.`,
   not_connected: (n) => `You aren't connected to ${n}.`,
   needs_reconnect: (n) => `Your ${n} sign-in stopped working. Reconnect to keep using it.`,
 };

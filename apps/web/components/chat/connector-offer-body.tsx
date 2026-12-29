@@ -108,9 +108,9 @@ function shownIndices(candidates: readonly ConnectorOfferCandidate[]): number[] 
 /** Checked by OCW (our reviewed list) or Not reviewed (the public registry); the words carry the meaning (N5). */
 export function SourceBadge({ checked }: { checked: boolean }) {
   return checked ? (
-    <Tooltip content="In OCW's reviewed list of official servers.">
+    <Tooltip content="In Tandem's reviewed list of official servers.">
       <Badge variant="success" data-testid="connector-source-badge" data-checked="true">
-        <BadgeCheck aria-hidden /> Checked by OCW
+        <BadgeCheck aria-hidden /> Checked by Tandem
       </Badge>
     </Tooltip>
   ) : (

@@ -61,7 +61,7 @@ export interface SkillStateControlProps {
 }
 
 const INSTALL_CAP_REASON = "You've installed 50 skills. Uninstall one to install another.";
-const BUILTIN_TOOLTIP = "Built into OCW. Every agent can read it.";
+const BUILTIN_TOOLTIP = "Built into Tandem. Every agent can read it.";
 
 /** Row controls are icon-only 44 × 44 below 768 (the words stay for screen readers through `aria-label`). */
 const ROW_ICON_ONLY = "max-md:size-11";

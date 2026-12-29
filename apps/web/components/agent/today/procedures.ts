@@ -1,6 +1,7 @@
 import {
   CreateRecordTemplateRequest,
   hasChatSecret,
+  PRODUCT_NAME,
   RecordTemplate,
   RecordTemplateList,
   UpdateRecordTemplateRequest,
@@ -10,11 +11,14 @@ import { type Context, confirm, pick, plain, type Reply } from "./language";
 import { handoff } from "./people";
 
 const path = "/api/v1/record-templates";
-const prefix = "OCW · ";
+const prefix = `${PRODUCT_NAME} · `;
+/** Procedures saved before the product was called Tandem (ADR-0165) keep their stored name and are still found. */
+const FORMER_PREFIX = "OCW · ";
+const prefixOf = (name: string) => [prefix, FORMER_PREFIX].find((known) => name.startsWith(known));
 const library = () => api.get(path, { schema: RecordTemplateList });
 const visible = (data: RecordTemplateList) =>
-  data.templates.filter((r) => r.unitId === null && r.name.startsWith(prefix));
-const title = (r: RecordTemplate) => r.name.slice(prefix.length);
+  data.templates.filter((r) => r.unitId === null && prefixOf(r.name) !== undefined);
+const title = (r: RecordTemplate) => r.name.slice(prefixOf(r.name)?.length ?? 0);
 const same = (data: RecordTemplateList, name: string) =>
   visible(data).filter((r) => plain(title(r)) === plain(name));
 

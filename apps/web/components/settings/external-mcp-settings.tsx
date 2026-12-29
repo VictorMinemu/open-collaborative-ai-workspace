@@ -154,8 +154,8 @@ function PolicyEditor({
 }
 export function ExternalMcpPolicyView({ settings, onUpdate }: { settings: McpSettings; onUpdate: Update }) {
   return (
-    <section aria-label="External access to OCW" className="grid min-w-0 gap-4 border-t pt-6">
-      <h2 className="font-semibold text-lg">External access to OCW</h2>
+    <section aria-label="External access to Tandem" className="grid min-w-0 gap-4 border-t pt-6">
+      <h2 className="font-semibold text-lg">External access to Tandem</h2>
       {settings.status === "off" ? (
         <p className="text-muted-foreground text-sm">
           <strong>Off</strong> · Your operator must configure an authorization server before you can enable an

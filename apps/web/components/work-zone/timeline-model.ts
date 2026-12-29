@@ -190,7 +190,7 @@ const CATEGORIES: ReadonlyArray<{ match: RegExp; say: (n: number) => string }> =
   { match: /^todowrite$/i, say: repeated("updated the plan") },
   { match: /^(task|agent)$/i, say: counted("ran", "subagent") },
   { match: /^ocw_session/i, say: repeated("updated the session") },
-  { match: /^mcp__ocw__/i, say: times("used OCW tools") },
+  { match: /^mcp__ocw__/i, say: times("used Tandem tools") },
 ];
 
 /**
@@ -468,7 +468,7 @@ const workspaceLabels = new Map([
 /** No raw summary, output, reference or SDK diagnostics in an expanded row. */
 export function workspaceOutcome(item: ToolItem) {
   if (!item.name.startsWith("mcp__ocw__")) return null;
-  const label = workspaceLabels.get(item.name.slice("mcp__ocw__".length)) ?? "OCW tools";
+  const label = workspaceLabels.get(item.name.slice("mcp__ocw__".length)) ?? "Tandem tools";
   const done = item.done;
   if (!done) return { label, status: "Working" };
   switch (done.summary) {

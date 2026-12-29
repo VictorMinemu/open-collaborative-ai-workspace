@@ -374,7 +374,7 @@ function WatchForm({
       <DialogHeader>
         <DialogTitle>{edit ? "Edit watch" : "Watch an external record"}</DialogTitle>
         <DialogDescription>
-          OCW checks the record and posts what changed in this card's thread. Nothing is overwritten.
+          Tandem checks the record and posts what changed in this card's thread. Nothing is overwritten.
         </DialogDescription>
       </DialogHeader>
       <DialogBody className="grid gap-4 max-sm:flex-1">
