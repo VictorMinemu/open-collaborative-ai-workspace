@@ -57,6 +57,7 @@ export const WorkZoneOperation = z.enum([
   "edit_prompt",
   "cancel_prompt",
   "run_next",
+  "answer_approval",
   "settings",
   "rename",
   "settle",
@@ -65,7 +66,7 @@ export const WorkZoneOperation = z.enum([
 ]);
 export type WorkZoneOperation = z.infer<typeof WorkZoneOperation>;
 
-/** The review's exact text: what a session or a waiting prompt says now, and what it would say. */
+/** The review's exact text: what a session, a waiting prompt or a pending request says now, and what it would say. */
 export const WorkZoneChangeText = z.strictObject({
   action: WorkZoneOperation,
   current: z.string().max(WORK_ZONE_PROPOSAL_LIMITS.promptChars).optional(),
