@@ -5,6 +5,7 @@ import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { openAgentSettings, openPersonalAgentChat } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { endInterview } from "../support/interview-seed";
+import { enableSandboxOrg } from "../support/sandbox";
 import { ADMIN, API_URL, shot } from "./env";
 
 /**
@@ -36,8 +37,12 @@ async function bothThemes(page: Page, name: string) {
   await page.emulateMedia({ colorScheme: "light" });
 }
 
-/** Every capability allowed, DuckDuckGo, default limits: what an organization without a policy row gets. */
+/**
+ * Every capability allowed, DuckDuckGo, default limits: what an organization without a policy row gets. Sandbox & Browser
+ * goes back to off, its default: the browser specs leave it on, and a new personal agent would then carry those tools too.
+ */
 async function resetPolicy(admin: APIRequestContext) {
+  await enableSandboxOrg(admin, false);
   const allow = { orgWide: true, personal: true };
   const res = await admin.put("/api/v1/bot-policy", {
     data: {
