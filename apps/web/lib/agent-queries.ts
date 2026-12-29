@@ -33,6 +33,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, isApiError } from "./api";
+import { inboxKeys } from "./approval-cache";
 import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./chat-queries";
 import { queryKeys, useMe } from "./queries";
 import { useTopic } from "./realtime";
@@ -281,7 +282,11 @@ export function useUpdateAgentChat() {
     onSuccess: (chat) => {
       qc.setQueryData(agentKeys.chat(chat.id), chat);
     },
-    onSettled: (_data, _err, { agentId }) => refreshAgent(qc, agentId),
+    onSettled: (_data, _err, { agentId, patch }) => {
+      refreshAgent(qc, agentId);
+      // What waited in the chat leaves the inbox with it, and comes back with it (ADR-0156).
+      if (patch.archived !== undefined) void qc.invalidateQueries({ queryKey: inboxKeys.all });
+    },
   });
 }
 
@@ -555,6 +560,10 @@ export function onAgentChatFrame(
   }
   if (frame.type === EventTypes.agentChatUpdated) {
     const ev = frame.data as AgentChatUpdatedEvent;
+    // Something new may have brought an archived chat back, with what waited in it.
+    if (cachedAgentChat(qc, ev.conversationId)?.archived) {
+      void qc.invalidateQueries({ queryKey: inboxKeys.all });
+    }
     // A read in flight began before this change: restart it rather than keep its older answer.
     void qc.invalidateQueries({ queryKey: agentKeys.chat(ev.conversationId) });
     refreshAgent(qc, ev.agentId, true);

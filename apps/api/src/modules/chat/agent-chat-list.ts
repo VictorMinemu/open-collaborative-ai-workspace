@@ -10,7 +10,7 @@ import {
 import { agentChats, agents, conversationMembers, type Tx } from "@ocw/db";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { badRequest, notFound } from "../../lib/errors";
+import { badRequest, conflict, notFound } from "../../lib/errors";
 import type { ConversationAccess, ReadableKind } from "./access";
 import { type AgentChatRow, agentChatSummary } from "./agent-chats";
 import type { ChatDeps } from "./service";
@@ -283,6 +283,9 @@ export async function updateAgentChat(
     eq(agentChats.conversationId, row.conversationId),
     eq(agentChats.ownerUserId, ownerUserId),
   );
+  // ADR-0156: notices, wake-ups and reminders land in the agent's first chat; it always stays in the list.
+  if (body.archived && row.originKind === "dm")
+    throw conflict("The first chat with an agent can't be archived", "first_chat");
   if (body.title !== undefined) {
     const title = body.title.replace(/\s+/gu, " ").trim();
     if (!title) throw badRequest("A chat needs a title", "invalid_title");

@@ -11,6 +11,7 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import type { TransferMode } from "@/lib/transfer-queries";
 import { cn } from "@/lib/utils";
 import {
+  AgentArchiveButton,
   AgentChatMenu,
   archiveDestination,
   cachedActiveChats,
@@ -28,6 +29,13 @@ export const AGENT_ROW_MENU_BUTTON_CLASS = cn(
   buttonVariants({ variant: "ghost", size: "icon-xs" }),
   "mr-1 shrink-0 text-muted-foreground data-popup-open:bg-accent max-lg:size-11",
   "lg:opacity-0 lg:group-focus-within/row:opacity-100 lg:group-hover/row:opacity-100 lg:data-popup-open:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none",
+);
+
+/** On a desktop it floats over the end of the title while the row is hovered, so titles keep their width. */
+const ARCHIVE_BUTTON_CLASS = cn(
+  AGENT_ROW_MENU_BUTTON_CLASS,
+  "mr-0 lg:absolute lg:top-1/2 lg:right-9 lg:-translate-y-1/2 lg:bg-sidebar-accent",
+  "pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:bg-transparent",
 );
 
 /**
@@ -103,6 +111,12 @@ export function AgentChatRowMenu({
           onClose={() => setTransfer(null)}
         />
       ) : null}
+      <AgentArchiveButton
+        chat={chat}
+        onToggle={() => void actions.toggleArchive()}
+        testId="agent-row-archive-button"
+        className={cn(ARCHIVE_BUTTON_CLASS, hidden && "hidden")}
+      />
       <AgentChatMenu
         chat={chat}
         items={items}

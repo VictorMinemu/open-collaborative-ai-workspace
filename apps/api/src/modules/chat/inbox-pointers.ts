@@ -7,7 +7,7 @@ import {
   isDirectKind,
 } from "@ocw/contracts";
 import { agentChats, agents, conversationMembers, conversations, messages, type Tx } from "@ocw/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { ConversationAccess } from "./access";
 import { READABLE_KINDS } from "./readable-kinds";
 
@@ -97,6 +97,30 @@ export async function pointersFor(
     }
   }
   return out;
+}
+
+/**
+ * ADR-0156: which of `conversationIds` are chats with their agent that the viewer archived. What waits in them is put
+ * away with them: nothing is decided, and restoring the chat (or anything new in it) brings it back.
+ */
+export async function archivedChatsOf(
+  tx: Tx,
+  viewerUserId: string,
+  conversationIds: readonly string[],
+): Promise<Set<string>> {
+  const ids = [...new Set(conversationIds)];
+  if (ids.length === 0) return new Set();
+  const rows = await tx
+    .select({ id: agentChats.conversationId })
+    .from(agentChats)
+    .where(
+      and(
+        inArray(agentChats.conversationId, ids),
+        eq(agentChats.ownerUserId, viewerUserId),
+        isNotNull(agentChats.archivedAt),
+      ),
+    );
+  return new Set(rows.map((r) => r.id));
 }
 
 /** The conversation a pointer opens (a thread's channel), its route and the "in «…»" line; null when none fits. */

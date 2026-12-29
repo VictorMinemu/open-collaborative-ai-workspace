@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commitChatTitle } from "@/components/ai-chat/ai-chat-header";
 import { agentKeys } from "@/lib/agent-queries";
 import { api } from "@/lib/api";
+import { inboxKeys } from "@/lib/approval-cache";
 import { chatKeys } from "@/lib/chat-queries";
 import { agentChatSections } from "./agent-chat-list";
 import { type AgentChatMenuItemDescriptor, cachedActiveChats } from "./agent-chat-menu";
@@ -288,7 +289,7 @@ describe("the row menu", () => {
     const row = chat(1, { pinnedAt: at(8), unread: true, archived: true });
     renderRow(seeded([row]), row);
     expect(menuOf(id(1)).items.map((i) => i.label)).toEqual([
-      "Unarchive",
+      "Restore",
       "Unpin from top",
       "Rename",
       "Change icon",
@@ -528,7 +529,16 @@ describe("the row menu's actions", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("Unarchive (an archived search result) restores the chat and toasts Chat restored", async () => {
+  it("archiving and restoring refresh the inbox: what waited in the chat goes and comes with it (ADR-0156)", async () => {
+    const qc = seeded([chat(1), chat(2)]);
+    patchAnswers(qc);
+    qc.setQueryData(inboxKeys.all, { items: [], total: 1, byConversation: { [id(2)]: 1 } });
+    renderRow(qc, chat(2), false);
+    menuOf(id(2)).select("archive");
+    await vi.waitFor(() => expect(qc.getQueryState(inboxKeys.all)?.isInvalidated).toBe(true));
+  });
+
+  it("Restore (an archived search result) restores the chat and toasts Chat restored", async () => {
     const row = chat(1, { archived: true });
     const qc = seeded([row]);
     patchAnswers(qc);

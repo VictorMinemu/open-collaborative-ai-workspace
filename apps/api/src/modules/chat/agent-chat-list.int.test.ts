@@ -279,7 +279,7 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
     expect([...times].sort((a, b) => b - a)).toEqual(times);
     expect(chats.find((c) => c.id === dmB)).toMatchObject({
       agentId: botB,
-      title: "First chat",
+      title: "A note in the first",
       emoji: "chat",
       isFirstChat: true,
       openedByAgent: false,
@@ -355,7 +355,7 @@ describe("Task 1: the owner lists their chats with one agent, the DM first chat 
       id: dmB,
       agentId: botB,
       isFirstChat: true,
-      title: "First chat",
+      title: "A note in the first",
     });
     // A channel and a missing id are not agent chats of Sam's.
     const channel = (
@@ -467,7 +467,7 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await rowOf(botB, c3))?.archived).toBe(false);
   });
 
-  it("the DM first chat takes the same four changes", async () => {
+  it("the DM first chat takes the same changes but is never archived: every notice lands there (ADR-0156)", async () => {
     expect(await ok(patch(sam, dmB, { title: "Inbox" }))).toMatchObject({
       title: "Inbox",
       titleSource: "user",
@@ -476,8 +476,10 @@ describe("Task 2: the owner renames, picks an emoji, pins, archives and marks ev
     expect((await ok(patch(sam, dmB, { emoji: "brain" }))).emoji).toBe("brain");
     expect((await ok(patch(sam, dmB, { pinned: true }))).pinnedAt).not.toBeNull();
     expect((await ok(patch(sam, dmB, { pinned: false }))).pinnedAt).toBeNull();
-    expect((await ok(patch(sam, dmB, { archived: true }))).archived).toBe(true);
-    expect((await rowsOf(botB)).map((c) => c.id)).not.toContain(dmB);
+    const refused = await patch(sam, dmB, { title: "Not saved either", archived: true });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: { code: "first_chat" } });
+    expect(await rowOf(botB, dmB)).toMatchObject({ archived: false, title: "Inbox" });
     const conv = (await su.query("select archived_at from app.conversations where id = $1", [dmB])).rows[0];
     expect(conv.archived_at).toBeNull();
     expect((await ok(patch(sam, dmB, { archived: false }))).archived).toBe(false);

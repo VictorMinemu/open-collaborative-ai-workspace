@@ -21,7 +21,7 @@ import { agentChatPath, chatTitle } from "./model";
 
 /**
  * Search in one agent's chat list (07.23 D-05, U-4; UI-SPEC § 4.5): titles and message content of the viewer's chats
- * with that agent, archived ones on request. The toggle lives in the band (`AgentListHeader`) and the input in the list
+ * with that agent, archived ones too unless they are left out. The toggle lives in the band (`AgentListHeader`) and the input in the list
  * column (`AgentChatList`). Both use one small external store for which agent's list
  * is searching, the typed query, the settled (debounced) query and Include archived. Search belongs to one agent:
  * switching agent shows the other list as it is, with search closed.
@@ -79,10 +79,13 @@ export const agentSearch = {
       listeners.delete(listener);
     };
   },
-  /** Opens search on an agent's list with an empty query; when it is already open there, focuses the input. */
+  /**
+   * Opens search on an agent's list with an empty query, archived chats included; when it is already open there,
+   * focuses the input.
+   */
   open(agentId: string): void {
     if (current.open && current.agentId === agentId) update({ focus: current.focus + 1 });
-    else update({ ...CLOSED, agentId, open: true, focus: current.focus + 1 });
+    else update({ ...CLOSED, agentId, open: true, archived: true, focus: current.focus + 1 });
   },
   close(): void {
     update({ ...CLOSED, focus: current.focus });
