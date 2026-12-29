@@ -6,14 +6,14 @@ status: complete
 tags: [mini-apps, isolation, rls, agent-tools, web, desktop]
 requires: []
 provides:
-  - "ADR-0169: an app is the author's own page in a sandboxed frame with no way out, served by the API, no second domain"
+  - "ADR-0173: an app is the author's own page in a sandboxed frame with no way out, served by the API, no second domain"
   - "Module apps/api/src/modules/apps: compile, versions, shares, rows, problems, frame route"
   - "Agent tools ocw_apps and ocw_app_data; built-in skill reference and authoring guide"
   - "Mini apps list and app page on web, phone and the installed desktop app"
 affects: [36-02, 36-03, 36-04, 36-05]
 key-files:
   created:
-    - docs/adr/0169-mini-apps-made-by-talking.md
+    - docs/adr/0173-mini-apps-made-by-talking.md
     - packages/contracts/src/apps.ts
     - packages/contracts/src/app-tools.ts
     - apps/api/src/modules/apps/

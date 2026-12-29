@@ -1,4 +1,4 @@
-// ADR-0169. `ocw`, what an app can do. Every call goes to the host page through one port; the API decides each as the
+// ADR-0173. `ocw`, what an app can do. Every call goes to the host page through one port; the API decides each as the
 // person who has the app open. Nothing here is a security boundary: lock.js, the response headers and the API are.
 (() => {
   const waiting = new Map();

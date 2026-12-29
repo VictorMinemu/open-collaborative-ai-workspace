@@ -144,7 +144,7 @@ export interface ReminderDeps {
     sessions?: WorkSessionControl | null;
     /** ADR-0161: settings by chat; absent = its route is not served. */
     settings?: AgentSettings;
-    /** ADR-0169: the owner's mini apps; absent = their route is not served. */
+    /** ADR-0173: the owner's mini apps; absent = their route is not served. */
     apps?: AppTools;
     create: AutomationReminders["create"];
     list: AutomationScheduled["list"];
@@ -506,7 +506,7 @@ export function registerReminderRoutes(scope: App, core: Core, deps: ReminderDep
       },
     );
 
-  // ADR-0169: the owner's mini apps. The module decides what outside content still allows, and says when an answer
+  // ADR-0173: the owner's mini apps. The module decides what outside content still allows, and says when an answer
   // carries what other people wrote: the turn is tainted from then on.
   const apps = deps.reminders.apps;
   if (apps)

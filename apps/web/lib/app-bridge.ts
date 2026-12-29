@@ -2,7 +2,7 @@ import { AppKey, type AppPerson, Id } from "@ocw/contracts";
 import { ApiRequestError } from "./api";
 
 /**
- * ADR-0169: the host end of the one port a made app has. The app is somebody's code in a sealed frame, so nothing it
+ * ADR-0173: the host end of the one port a made app has. The app is somebody's code in a sealed frame, so nothing it
  * sends is trusted: it names one of these operations, every path is built here from checked ids, and the API decides
  * each request as the person who has the app open.
  */

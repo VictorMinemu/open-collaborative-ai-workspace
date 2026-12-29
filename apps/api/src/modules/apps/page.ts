@@ -4,7 +4,7 @@ import { Script } from "node:vm";
 import { type AppCollections, redactSecrets } from "@ocw/contracts";
 
 /**
- * ADR-0169: from an author's HTML to the document a frame runs. Security never rests on reading the HTML here. The
+ * ADR-0173: from an author's HTML to the document a frame runs. Security never rests on reading the HTML here. The
  * document carries the lock first, then the markup as text the lock filters in the browser, then the author's code as
  * one hashed script. A page this file misreads is a broken page, not an open one.
  */

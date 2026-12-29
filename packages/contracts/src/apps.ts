@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Id } from "./common";
 
 /**
- * Mini apps made by talking (ADR-0169): one HTML document plus the collections it declares. The API parses the strict
+ * Mini apps made by talking (ADR-0173): one HTML document plus the collections it declares. The API parses the strict
  * schemas. Clients read answers with the loose ones at the end, so a newer server never blanks an older client.
  */
 
@@ -405,7 +405,7 @@ export const AppDetail = z.object({
 });
 export type AppDetail = z.infer<typeof AppDetail>;
 
-/** The one address an app's page is served from; its token is its only credential (ADR-0169). */
+/** The one address an app's page is served from; its token is its only credential (ADR-0173). */
 export const APP_FRAME_PATH = "/api/v1/apps/frame";
 
 export const AppOpened = z.object({

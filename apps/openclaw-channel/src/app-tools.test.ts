@@ -7,7 +7,7 @@ import { autonomyGuidance } from "./autonomy-guidance.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { createToolGuard } from "./tool-guard.js";
 
-/** ADR-0169: the mini app tools only carry a call to the API and its text back. */
+/** ADR-0173: the mini app tools only carry a call to the API and its text back. */
 
 const agentId = randomUUID();
 const eventId = randomUUID();

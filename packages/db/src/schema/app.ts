@@ -18402,7 +18402,7 @@ export const apiConnectorDrafts = appSchema.table(
   ],
 );
 
-// ---------------------------------------------------------------- mini apps made by talking (ADR-0169)
+// ---------------------------------------------------------------- mini apps made by talking (ADR-0173)
 
 export const apps = appSchema.table(
   "apps",

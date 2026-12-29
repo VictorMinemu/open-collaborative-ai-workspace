@@ -2242,7 +2242,7 @@ export async function turnPolicy(
         } else if (name === BUILTIN_TOOLS.approvalAnswer) reserve(name, APPROVAL_ANSWER_FLAGS);
         // ADR-0161: what each person may change is decided per call, so the agent can also say whom to ask.
         else if (name === BUILTIN_TOOLS.settings) reserve(name, SETTINGS_FLAGS);
-        // ADR-0169: mini apps, unless they are turned off for this person or agent.
+        // ADR-0173: mini apps, unless they are turned off for this person or agent.
         else if (name === BUILTIN_TOOLS.apps || name === BUILTIN_TOOLS.appData) {
           if (usesApps) reserve(name, APP_TOOL_FLAGS);
         } else if (usesWorkZone)

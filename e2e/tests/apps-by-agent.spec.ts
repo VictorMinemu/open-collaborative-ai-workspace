@@ -4,7 +4,7 @@ import { cellToken, freshPersonalBot } from "../support/bot-tools";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { ADMIN, API_URL, shot } from "./env";
 
-/** ADR-0169: a person talks to their own agent and gets an app that works, then has it changed and filled the same way. */
+/** ADR-0173: a person talks to their own agent and gets an app that works, then has it changed and filled the same way. */
 
 const page = `<style>li { padding: 8px 0 }</style>
 <h1>Trucks</h1>

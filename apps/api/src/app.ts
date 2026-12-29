@@ -948,7 +948,7 @@ export async function buildApp(
           me: mySettings(core, perms),
           company: companySettings(core, perms),
         }), // ADR-0161: settings by chat, each area through its own module
-        apps: madeApps.tools, // ADR-0169: the owner's mini apps
+        apps: madeApps.tools, // ADR-0173: the owner's mini apps
         sessions: workSession.sessionControl, // ADR-0129: the owner's existing Work Zone sessions
         create: automation.reminders.create,
         list: automation.scheduled.list,

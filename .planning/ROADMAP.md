@@ -3779,7 +3779,7 @@ Plans:
 
 ### Phase 36: Mini apps made by talking
 
-**Goal:** Anyone asks their agent or a Work Zone session for an app, uses it at once with live shared data, shares it, keeps changing it by talking, and has their agent investigate and prepare work from what others write in it every night ([ADR-0169](../docs/adr/0169-mini-apps-made-by-talking.md)).
+**Goal:** Anyone asks their agent or a Work Zone session for an app, uses it at once with live shared data, shares it, keeps changing it by talking, and has their agent investigate and prepare work from what others write in it every night ([ADR-0173](../docs/adr/0173-mini-apps-made-by-talking.md)).
 **Requirements**: APP-01, APP-02, APP-03, APP-04, APP-05, APP-06, APP-07, APP-08, APP-09, APP-10, APP-11
 **Depends on:** ADR-0026, ADR-0117, ADR-0154
 **Plans:** 5 plans

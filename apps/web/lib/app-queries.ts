@@ -16,7 +16,7 @@ import { usePersonalAgents } from "./agent-queries";
 import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 
-/** Mini apps made by talking (ADR-0169). The API decides everything; `role` only chooses which actions to show. */
+/** Mini apps made by talking (ADR-0173). The API decides everything; `role` only chooses which actions to show. */
 export const appKeys = {
   all: ["apps"] as const,
   list: (deleted = false) => ["apps", "list", deleted] as const,

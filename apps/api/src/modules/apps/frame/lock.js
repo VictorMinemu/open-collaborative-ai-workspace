@@ -1,4 +1,4 @@
-// ADR-0169. The first script of every mini app. It closes the ways out that no response header covers: WebRTC, and
+// ADR-0173. The first script of every mini app. It closes the ways out that no response header covers: WebRTC, and
 // elements that connect without a request the policy sees. App code runs later in the same realm and may replace any
 // built-in method, so nothing below calls one after this script ends. e2e/tests/app-isolation.spec.ts attacks it.
 (() => {

@@ -39,7 +39,7 @@ export function frameAddress(
 
 const CLOSED = "default-src 'none'; sandbox; frame-ancestors 'none'";
 
-/** The page itself (ADR-0169). Its only credential is the token; its answer is closed unless everything holds. */
+/** The page itself (ADR-0173). Its only credential is the token; its answer is closed unless everything holds. */
 export function registerFrameRoute(app: App, ctx: Apps) {
   const key = frameKey(ctx.core.env.OCW_ENCRYPTION_KEY);
   const web = webOrigins(ctx.core.env);

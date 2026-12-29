@@ -50,7 +50,7 @@ async function keepFile({ name, text, type }: { name: string; text: string; type
 }
 
 /**
- * ADR-0169: the sealed frame one app runs in. The page comes from the API with its own policy; it keeps an origin of
+ * ADR-0173: the sealed frame one app runs in. The page comes from the API with its own policy; it keeps an origin of
  * its own, reaches no network, and speaks only through the port given to its first load. Mount one per opening
  * (`key={opened.url}`): the address works once.
  */

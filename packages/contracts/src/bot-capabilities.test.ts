@@ -1277,7 +1277,7 @@ describe("the question, notice and reminder tools (07.24 D-10, D-19, D-31)", () 
     // tools take four more; 07.45 (D-23, D-36) ocw_skill_find takes one more, and ADR-0150
     // ocw_approval_answer another: 70, so the catalog maximum is 58.
     // ADR-0151 ocw_teammate and ADR-0161 ocw_settings take one each: 72. Phase 34 (D-03) the two personal WhatsApp
-    // tools take two more, and ADR-0169 the two mini app tools: the reserve is 76 and the catalog maximum 52.
+    // tools take two more, and ADR-0173 the two mini app tools: the reserve is 76 and the catalog maximum 52.
     expect(TURN_PLATFORM_RESERVE).toBe(expectedReserve);
     expect(TURN_PLATFORM_RESERVE + TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX);
     expect(TURN_PLATFORM_RESERVE).toBe(76);

@@ -238,7 +238,7 @@ describe("installed Files grants", () => {
   });
 });
 
-describe("made app pages (ADR-0169)", () => {
+describe("made app pages (ADR-0173)", () => {
   const api = "https://api.example";
   const url = `${api}/api/v1/apps/frame?t=mapp1.e30.${"a".repeat(43)}`;
   const open = () => createInstalledViewers(api, "https://workspace.example", health(null).fn);

@@ -1217,7 +1217,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - Windows: a runtime that cannot start never blocks an update, and the pairing code can be copied or opened.
   Pending observation: a sign-in on a real site, real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.
 
-- **36 Mini apps made by talking** ([ADR-0169](adr/0169-mini-apps-made-by-talking.md)), part 1 of 5. Mini apps opens on any
+- **36 Mini apps made by talking** ([ADR-0173](adr/0173-mini-apps-made-by-talking.md)), part 1 of 5. Mini apps opens on any
   installation without a second domain. A person asks their agent for an app, opens it from the chat, uses it, and has it
   changed the same way, with versions to go back to. Apps are private to their owner for now; sharing, live updates and
   files (part 2), Work Zone (part 3), the nightly loop (part 4) and connectors (part 5) follow. Installed desktop apps

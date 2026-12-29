@@ -161,7 +161,7 @@ export async function createInstalledViewers(api: string, web: string, fetchFn: 
   const origins = await discover();
   const preview = origins.files && origins.files + PREVIEW_FRAME_PATH;
   const viewer = origins.viewer && origins.viewer + MINI_APP_VIEWER_PATH;
-  // ADR-0169: a made app's page comes from the workspace's own API, on every installation.
+  // ADR-0173: a made app's page comes from the workspace's own API, on every installation.
   const apps = api + APP_FRAME_PATH;
   const grants = new Map<string, () => boolean>();
   function prune() {

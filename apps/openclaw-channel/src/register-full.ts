@@ -129,7 +129,7 @@ export function registerFull(
   registerReminderTools(api, { guard, client });
   registerWorkspaceTools(api, { guard, client });
   registerTeammateTool(api, { guard, client }); // ADR-0151
-  registerAppTools(api, { guard, client }); // ADR-0169
+  registerAppTools(api, { guard, client }); // ADR-0173
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });

@@ -170,7 +170,7 @@ export const APPROVAL_ANSWER_TOOL = "ocw_approval_answer";
 export const TEAMMATE_TOOL = "ocw_teammate";
 /** ADR-0161: the person's, HR's and the company's settings, read and proposed. */
 export const SETTINGS_TOOL = "ocw_settings";
-/** ADR-0169: the owner's mini apps and their rows. Same values as contracts `BUILTIN_TOOLS.apps|appData`. */
+/** ADR-0173: the owner's mini apps and their rows. Same values as contracts `BUILTIN_TOOLS.apps|appData`. */
 export const APPS_TOOL = "ocw_apps";
 export const APP_DATA_TOOL = "ocw_app_data";
 export const PERSONAL_WORK_TOOL_NAMES = [

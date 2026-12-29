@@ -746,7 +746,7 @@ Deferred to later milestones. Tracked but not in the current roadmap.
 - [ ] **MAPP-07** (B7) Render forms, questions, HTML pages and app links in rich replies through the existing platform card and preview foundations. Include a usable narrow-screen view, clear empty and denied states and safe keyboard navigation.
 - [ ] **MAPP-08** Demonstrate publication, revocation, sharing, quotas, isolation, version changes and realtime behavior across two actual sessions. Include self-hosted origin configuration, local examples and regression coverage.
 
-### Mini apps made by talking (phase 36, ADR-0169) — added 2026-12-29 by the owner
+### Mini apps made by talking (phase 36, ADR-0173) — added 2026-12-29 by the owner
 
 - [x] **APP-01** Mini apps opens on a normal installation with a list or one clear action. No second domain, no technical notice.
 - [x] **APP-02** A personal agent makes, reads, changes, fills, restores and deletes apps in its owner's chat with the owner's rights. A page that cannot run is refused with its line and nothing is stored.

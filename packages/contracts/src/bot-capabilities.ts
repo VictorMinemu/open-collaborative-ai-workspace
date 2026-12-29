@@ -1049,9 +1049,9 @@ export const BUILTIN_TOOLS = {
   approvalAnswer: "ocw_approval_answer",
   /** ADR-0161: the settings the owner may change by asking. A closed list, and each change is approved on a card. */
   settings: "ocw_settings",
-  /** ADR-0169: the person's mini apps: list, write, change, go back, delete. */
+  /** ADR-0173: the person's mini apps: list, write, change, go back, delete. */
   apps: "ocw_apps",
-  /** ADR-0169: the rows of one app, read and written with the person's own rights. */
+  /** ADR-0173: the rows of one app, read and written with the person's own rights. */
   appData: "ocw_app_data",
   /**
    * 07.17.1.1.2 (D-02, ADR-0042): the bot's long tasks. `ocw_task_start` starts one in the turn's thread (one active
@@ -1290,7 +1290,7 @@ export const BOOTSTRAP_TOOL_NAMES = [
   BUILTIN_TOOLS.connections,
   BUILTIN_TOOLS.apiDraft,
   // Phase 07.45 (D-23, D-36): the catalog skill find keeps its own slot (reserve 76 with ADR-0150, ADR-0151, ADR-0161,
-  // Phase 34 and ADR-0169, catalog maximum 52).
+  // Phase 34 and ADR-0173, catalog maximum 52).
   BUILTIN_TOOLS.skillFind,
 ] as const;
 export type BootstrapToolName = (typeof BOOTSTRAP_TOOL_NAMES)[number];

@@ -1723,7 +1723,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       const raw = await request("POST", "/teammate", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return TeammateResult.parse(raw);
     },
-    /** ADR-0169. One attempt: a save whose answer was lost may have been stored. */
+    /** ADR-0173. One attempt: a save whose answer was lost may have been stored. */
     async apps(
       body: { eventId: string; agentId: string; tool: string; call: Record<string, unknown> },
       signal?: AbortSignal,

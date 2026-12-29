@@ -7,7 +7,7 @@ import { eventually } from "../../testing-device";
 import { setupAdmin } from "../../testing-dictation";
 import { addMember, type HrStack, startHrStack } from "../../testing-hr";
 
-/** ADR-0169: a person's own agent makes, changes and fills mini apps from their chat, with their rights and no more. */
+/** ADR-0173: a person's own agent makes, changes and fills mini apps from their chat, with their rights and no more. */
 
 const token = "ocw-test-cell-token-made-apps-0123456789abc";
 const guide = new URL("./guide/", import.meta.url);

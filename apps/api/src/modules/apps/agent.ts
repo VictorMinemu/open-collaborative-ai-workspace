@@ -30,7 +30,7 @@ import {
 } from "./store";
 
 /**
- * ADR-0169: what an agent does with mini apps for its person, with that person's rights. Every answer is text for the
+ * ADR-0173: what an agent does with mini apps for its person, with that person's rights. Every answer is text for the
  * model. A refusal is a sentence it can act on, and leaves nothing half done.
  */
 

@@ -55,7 +55,7 @@ it("reserves one platform slot and gives no reusable policy or dangerous alias",
   expect(isDangerousToolName("ocw_local_folder")).toBe(false);
   // Includes four private work tools. 72: ocw_approval_answer (ADR-0150), ocw_teammate (ADR-0151) and ocw_settings
   // (ADR-0161) take one each; 74 since Phase 34 (D-03): the two personal WhatsApp tools; 76 since
-  // ADR-0169: the two mini app tools.
+  // ADR-0173: the two mini app tools.
   expect(TURN_PLATFORM_RESERVE).toBe(76);
   expect(TURN_CATALOG_TOOLS_MAX).toBe(TURN_TOOLS_MAX - 76);
   expect(TURN_CATALOG_TOOLS_MAX).toBe(52);

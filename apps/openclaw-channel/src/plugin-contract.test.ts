@@ -7268,7 +7268,7 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
     // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_teammate
     // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools;
-    // 52 since ADR-0169: the two mini app tools.
+    // 52 since ADR-0173: the two mini app tools.
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(52);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);

@@ -2064,7 +2064,7 @@ export function createWorkspaceTransport(options: WorkspaceOptions) {
         return denied(403);
       return { status: 200, data: grant };
     }
-    // ADR-0169: opening a made app also admits its page into one frame of this document.
+    // ADR-0173: opening a made app also admits its page into one frame of this document.
     if (call.method === "POST" && APP_OPEN.test(call.path) && res.status === 200) {
       const opened = AppOpened.safeParse(res.data);
       if (!viewer || !opened.success || !options.approveApp?.(opened.data.url, valid)) return denied(403);

@@ -32,7 +32,7 @@ export const reachLabel = (reach: string, owner: string | null | undefined, mine
         : "Shared"
       : `Shared by ${owner ?? "a colleague"}`;
 
-/** An app's page. `older` is shown when the id belongs to an app from before ADR-0169. */
+/** An app's page. `older` is shown when the id belongs to an app from before ADR-0173. */
 export function AppPage({ appId, older }: { appId: string; older: ReactNode }) {
   const app = useApp(appId);
   if (isApiError(app.error, 404)) return older;

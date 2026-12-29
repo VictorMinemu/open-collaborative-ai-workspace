@@ -1020,7 +1020,7 @@ export const WORKSPACE_GENERIC_DENYLIST: readonly {
   {
     match: "exact",
     path: "apps/frame",
-    reason: "Cookie-less mini app page with a capability token (ADR-0169).",
+    reason: "Cookie-less mini app page with a capability token (ADR-0173).",
   },
   { match: "prefix", path: "hooks", reason: "Public signed webhooks from other apps." },
   { match: "exact", path: "native-notices/retire", reason: "Public one-use notice retirement after logout." },

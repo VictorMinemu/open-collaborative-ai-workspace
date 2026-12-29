@@ -1,4 +1,4 @@
-# ADR-0169 · Mini apps made by talking
+# ADR-0173 · Mini apps made by talking
 
 **Status** Accepted. [ADR-0073](0073-mini-apps.md) keeps governing the declarative apps and public links that already
 exist. Every new app follows this record.

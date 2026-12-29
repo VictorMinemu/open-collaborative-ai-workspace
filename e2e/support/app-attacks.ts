@@ -1,4 +1,4 @@
-/** ADR-0169: every way we know for a mini app to send something out, as the app's own code would try it. */
+/** ADR-0173: every way we know for a mini app to send something out, as the app's own code would try it. */
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 const link = (url: string) => `<link rel=preconnect href=${url}>`;

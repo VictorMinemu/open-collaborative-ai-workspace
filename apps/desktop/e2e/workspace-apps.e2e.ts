@@ -8,7 +8,7 @@ import { hardenedApplication } from "./support/hardened-application";
 import { installedPath, installedSignIn } from "./support/workspace-application";
 
 /**
- * A mini app (ADR-0169) in the installed app: it opens, saves and reads its rows, and has no way out of its frame. The
+ * A mini app (ADR-0173) in the installed app: it opens, saves and reads its rows, and has no way out of its frame. The
  * document has no network of its own, so the page and the data both pass through the main process. Real API and
  * PostgreSQL.
  */

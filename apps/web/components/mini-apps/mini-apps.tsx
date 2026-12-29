@@ -129,7 +129,7 @@ export function ViewerCheck({
   );
 }
 
-/** The apps made before ADR-0169. Nothing shows when there are none; only an administrator reads how to set them up. */
+/** The apps made before ADR-0173. Nothing shows when there are none; only an administrator reads how to set them up. */
 function OlderApps({ viewer }: { viewer: string | null }) {
   const origin = useVerifiedViewer(viewer);
   const [checking, setChecking] = useState(false);

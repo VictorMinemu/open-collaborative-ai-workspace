@@ -10,7 +10,7 @@ import { inToolTurn } from "./turn-auth.js";
 import { APP_DATA_TOOL, APPS_TOOL } from "./turn-scoped-tools.js";
 
 /**
- * ADR-0169: `ocw_apps` and `ocw_app_data`, the person's mini apps. Thin callers: the API checks each call and answers in
+ * ADR-0173: `ocw_apps` and `ocw_app_data`, the person's mini apps. Thin callers: the API checks each call and answers in
  * text. The shapes below only tell the model what to send, so they are looser than what the API takes.
  */
 type Deps = { guard: ToolGuard; client: () => AgentChannelClient | null };

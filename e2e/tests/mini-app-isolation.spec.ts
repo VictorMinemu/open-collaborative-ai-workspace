@@ -16,7 +16,7 @@ test("the signed-in viewer check opens only a cookie-free fixed document on the 
     await expect(app.locator("iframe")).toHaveCount(0);
     const origin = process.env.OCW_APP_VIEWER_ORIGIN;
     if (!origin) {
-      // ADR-0169: apps need no address of their own any more, so nobody reads about one.
+      // ADR-0173: apps need no address of their own any more, so nobody reads about one.
       await expect(app.getByText(/viewer|OCW_/)).toHaveCount(0);
       await expect(app.getByRole("button", { name: "Check viewer" })).toHaveCount(0);
       test.info().annotations.push({ type: "mini-app-control", description: "no-viewer" });

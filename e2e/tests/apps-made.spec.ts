@@ -3,7 +3,7 @@ import { type APIRequestContext, expect, type Page, test } from "@playwright/tes
 import { apiAs, BASE_URL, openAs } from "../support/actors";
 import { ADMIN, shot } from "./env";
 
-/** ADR-0169: an app made by talking, used through the real page and its sealed frame. */
+/** ADR-0173: an app made by talking, used through the real page and its sealed frame. */
 
 const guide = new URL("../../apps/api/src/modules/apps/guide/", import.meta.url);
 const example = () => ({

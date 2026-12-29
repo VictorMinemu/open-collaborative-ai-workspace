@@ -91,7 +91,7 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
           }),
         )
         .toBe(true);
-      // ADR-0169: the viewer check is an administrator's; a member only meets the apps.
+      // ADR-0173: the viewer check is an administrator's; a member only meets the apps.
       await expect(main.getByRole("link", { name: /Inspection planner/ })).toBeVisible();
       await expect(main.getByRole("button", { name: "Check viewer" })).toHaveCount(0);
       await main.goto(`${web}/agent/${seed.botId}/c/${seed.dmId}`);
@@ -227,7 +227,7 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
           )
           .toBe(true);
         checks[0] = 8;
-        // ADR-0169: the viewer check is an administrator's; a member only meets the apps.
+        // ADR-0173: the viewer check is an administrator's; a member only meets the apps.
         await expect(main.getByRole("link", { name: /Inspection planner/ })).toBeVisible({ timeout: 15000 });
         await expect(main.getByRole("button", { name: "Check viewer", exact: true })).toHaveCount(0);
         checks[0] = 9;

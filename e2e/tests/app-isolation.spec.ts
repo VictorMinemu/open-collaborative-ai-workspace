@@ -5,7 +5,7 @@ import { ATTACKS, attacker, staysOnPage } from "../support/app-attacks";
 import { ADMIN } from "./env";
 
 /**
- * ADR-0169: a made app holds people's data and must have no way to send it out. Each attack runs as the app's own
+ * ADR-0173: a made app holds people's data and must have no way to send it out. Each attack runs as the app's own
  * script, in the real page and frame, against a socket that counts connections: not one may arrive.
  * WebKit and Firefox run where Playwright has them (`npx playwright install webkit firefox`).
  */

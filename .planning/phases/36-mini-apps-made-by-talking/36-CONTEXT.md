@@ -1,7 +1,7 @@
 # Phase 36: Mini apps made by talking — Context
 
 **Design approved:** 2026-12-29, with every recommended option. The decision and threat model are in
-[ADR-0169](../../../docs/adr/0169-mini-apps-made-by-talking.md). No open questions.
+[ADR-0173](../../../docs/adr/0173-mini-apps-made-by-talking.md). No open questions.
 
 ## Goal
 
@@ -37,5 +37,5 @@ Each part is one pull request to `staging`.
 ## Evidence
 
 Isolation was tried before planning in Chromium 156, WebKit 27.2 and Firefox 157: 24 ways out, none left open with the
-barriers of ADR-0169. Without them WebRTC leaks in every engine and `preconnect` leaks in WebKit. Electron is checked
+barriers of ADR-0173. Without them WebRTC leaks in every engine and `preconnect` leaks in WebKit. Electron is checked
 in 36-01.

@@ -3,7 +3,7 @@ import { type AppTools, createAppTools } from "./agent";
 import type { Apps } from "./context";
 import { registerAppRoutes } from "./routes";
 
-/** Mini apps made by talking (ADR-0169). */
+/** Mini apps made by talking (ADR-0173). */
 export function createAppsModule(
   core: Core,
   deps: Omit<Apps, "core">,

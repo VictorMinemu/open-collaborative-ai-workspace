@@ -334,7 +334,7 @@ export function createAgentChannelModule(
       sessions?: WorkSessionControl | null;
       /** ADR-0161: absent = the `/settings` route is not served. */
       settings?: AgentSettings;
-      /** ADR-0169: the owner's mini apps; absent = their route is not served. */
+      /** ADR-0173: the owner's mini apps; absent = their route is not served. */
       apps?: AppTools;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];

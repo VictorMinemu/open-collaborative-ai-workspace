@@ -13624,7 +13624,7 @@ BEGIN
 END
 $shared_host$;
 
--- Mini apps made by talking (ADR-0169). Every policy is RESTRICTIVE and ANDs with tenant_isolation.
+-- Mini apps made by talking (ADR-0173). Every policy is RESTRICTIVE and ANDs with tenant_isolation.
 DO $made_apps$
 DECLARE
   spec record;

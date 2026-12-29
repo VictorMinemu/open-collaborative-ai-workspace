@@ -394,7 +394,7 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   TEAMMATE_TOOL,
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
-  // ADR-0169: after outside content the route still changes what only the person uses, and says when it will not.
+  // ADR-0173: after outside content the route still changes what only the person uses, and says when it will not.
   APPS_TOOL,
   APP_DATA_TOOL,
   // ADR-0150: the route refuses an answer after outside content and says to use the card.
@@ -1036,7 +1036,7 @@ export function createToolGuard(
       tool === SKILL_TOOL_NAME ||
       tool === SKILL_DRAFT_TOOL_NAME ||
       tool === API_DRAFT_TOOL_NAME ||
-      // ADR-0169: making an app takes several tries; the route counts them.
+      // ADR-0173: making an app takes several tries; the route counts them.
       tool === APPS_TOOL ||
       tool === APP_DATA_TOOL ||
       // ADR-0151: a run that spent its calls can still give its one answer; the API allows only that.

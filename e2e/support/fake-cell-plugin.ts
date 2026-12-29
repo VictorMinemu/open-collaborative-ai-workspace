@@ -3434,7 +3434,7 @@ export class FakeCellPlugin {
     return `refused (${b?.code ?? b?.error?.code ?? res.status})`;
   }
 
-  /** ADR-0169: `ocw_apps` and `ocw_app_data` pass the model's arguments whole and relay the API's text. */
+  /** ADR-0173: `ocw_apps` and `ocw_app_data` pass the model's arguments whole and relay the API's text. */
   readonly appRequests: Array<{ call: Record<string, unknown>; status: number; reply: AppToolReply | null }> =
     [];
   private async appCall(

@@ -4,7 +4,7 @@ import type { TestClient } from "../../testing";
 import { fails, type Json, ok, type SkillsStack, startSkillsStack } from "../../testing-skills";
 
 /**
- * Mini apps made by talking (ADR-0169) over the API, on real PostgreSQL. Ana owns the apps; Mia is a colleague in Sales;
+ * Mini apps made by talking (ADR-0173) over the API, on real PostgreSQL. Ana owns the apps; Mia is a colleague in Sales;
  * Sam administers the company; Leo administers another one.
  */
 

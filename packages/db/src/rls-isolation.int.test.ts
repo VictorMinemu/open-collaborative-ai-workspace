@@ -144,7 +144,7 @@ async function seedSessionArtifact(
   return artifact;
 }
 
-/** ADR-0169: one app with a version, a collection, a share and a row; the counter row comes from its trigger. */
+/** ADR-0173: one app with a version, a collection, a share and a row; the counter row comes from its trigger. */
 async function seedMadeApp(c: pg.Client, org: string, user: string) {
   const app = randomUUID();
   await c.query(

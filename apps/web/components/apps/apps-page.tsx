@@ -102,7 +102,7 @@ function Deleted({ apps }: { apps: AppCard[] }) {
   );
 }
 
-/** Mini apps (ADR-0169). `older` holds the apps made before it, and shows itself only when there are any. */
+/** Mini apps (ADR-0173). `older` holds the apps made before it, and shows itself only when there are any. */
 export function AppsPage({ older }: { older: ReactNode }) {
   const apps = useApps();
   const viewer = useMe({ enabled: false }).data?.user.id ?? null;

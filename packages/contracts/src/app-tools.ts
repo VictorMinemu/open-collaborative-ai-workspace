@@ -16,7 +16,7 @@ import type { TurnToolFlags } from "./bot-capabilities";
 import { Id } from "./common";
 
 /**
- * ADR-0169: what a personal agent (`ocw_apps`, `ocw_app_data`) and a Work Zone session do with mini apps for the person
+ * ADR-0173: what a personal agent (`ocw_apps`, `ocw_app_data`) and a Work Zone session do with mini apps for the person
  * they work for. The API checks every call and answers in text for the model, problems included, so a caller passes both
  * along and needs no copy of these shapes.
  */
