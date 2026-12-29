@@ -416,6 +416,11 @@ describe("what a message is", () => {
     for (const body of ["Dile que sí", "Sí, hazlo", "Nacho", "> dile a Nacho que sí\nsí"])
       expect(saysForWhom(body, "Nacho Pérez", ["Rosa Gil"]), body).toBe(false);
     expect(saysForWhom("Dile a Nacho que sí", "Nacho Pérez", ["Nacho Gil"])).toBe(false);
+    // An everyday word is not a name, whoever took it as theirs.
+    expect(saysForWhom("Sí, dale a enviar", "Enviar Gil")).toBe(false);
+    expect(saysForWhom("SÍ, DALE A ENVIAR", "Enviar Gil")).toBe(false);
+    expect(saysForWhom("Vale, a ello", "Ello Gil")).toBe(false);
+    expect(saysForWhom("dile a nacho que sí", "Nacho Pérez")).toBe(false);
     for (const [name, body] of [
       ["Perfecto García", "Perfecto, hazlo"],
       ["Go Smith", "Go ahead"],

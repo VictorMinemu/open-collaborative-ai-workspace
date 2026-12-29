@@ -245,6 +245,9 @@ const JOINING = new Set(
 );
 /** "de la Cruz" is a surname; ending in one of these is not. */
 const PARTICLE = new Set("a de del el la los las un una the do da dos das di van von der den".split(" "));
+const allCapitals = (text: string) => /\p{Lu}/u.test(text) && !/\p{Ll}/u.test(text);
+const typedWords = (text: string): string[] =>
+  text.normalize("NFC").match(/[\p{L}\p{M}\p{N}'\u2018\u2019\u02bc]+/gu) ?? [];
 /**
  * Whether the text has the full name written as a name. Everybody chooses their own display name, and no list of words
  * can say which surnames would swallow a part of a sentence ("whatever Ana asks this month"). The person's capitals can:
@@ -253,8 +256,8 @@ const PARTICLE = new Set("a de del el la los las un una the do da dos das di van
 function writesFullName(text: string, displayName: string): boolean {
   const name = fold(displayName).split(" ");
   if (name.length < 2 || ROLE.has(name[0] ?? "") || PARTICLE.has(name.at(-1) ?? "")) return false;
-  if (name.some((w) => JOINING.has(w)) || (/\p{Lu}/u.test(text) && !/\p{Ll}/u.test(text))) return false;
-  const typed = text.normalize("NFC").match(/[\p{L}\p{M}\p{N}'\u2018\u2019\u02bc]+/gu) ?? [];
+  if (name.some((w) => JOINING.has(w)) || allCapitals(text)) return false;
+  const typed = typedWords(text);
   const words = typed.map(fold);
   return typed.some((_, i) =>
     name.every((w, k) => words[i + k] === w && (PARTICLE.has(w) || !/^\p{Ll}/u.test(typed[i + k] ?? ""))),
@@ -391,18 +394,20 @@ const THANKS = set("gracias thanks");
 /** A word the lists above give a meaning, or one for anybody: as a first name it names nobody ("Perfecto", "Go"). */
 const saysSomething = (w: string) =>
   [ANYBODY, YES, WITH_YES, REFUSES, WITH_NO, THANKS].some((words) => words.has(w));
-/** Where a name says whom the words are for ("dile a Ana que no", "tell Ana no"). */
-const forName = (first: string) => new RegExp(`(?<= (?:a|de|to|from|tell|answer)) ${escaped(first)} `, "u");
+/** A name goes after one of these ("dile a Ana que no", "tell Ana no"). */
+const BEFORE_NAME = set("a de to from tell answer");
 
 /**
- * Whether the message itself says that it is for this person, by name and where a name goes. "Dile que sí" does not: it
- * may be about anybody mentioned before.
+ * Whether the message itself says that it is for this person: by name, where a name goes and written as one. "Dile que
+ * sí" does not, it may be about anybody mentioned before. Nor does "dale a enviar", whoever is called Enviar.
  */
 export function saysForWhom(body: string, displayName: string, others: readonly string[] = []): boolean {
   const own = ownWords(body);
   const first = fold(displayName).split(" ")[0] ?? "";
-  return (
-    !saysSomething(first) && namesPerson(own, displayName, others) && forName(first).test(` ${fold(own)} `)
+  if (saysSomething(first) || allCapitals(own) || !namesPerson(own, displayName, others)) return false;
+  const typed = typedWords(own);
+  return typed.some(
+    (w, i) => fold(w) === first && !/^\p{Ll}/u.test(w) && BEFORE_NAME.has(fold(typed[i - 1] ?? "")),
   );
 }
 
@@ -416,7 +421,8 @@ function plainWords(body: string, displayName: string): string[] | null {
   const name = fold(displayName).split(" ")[0] ?? "";
   let words = ` ${fold(own)} `;
   // Only where a name goes, and once.
-  if (name && !saysSomething(name) && !JOINING.has(name)) words = words.replace(forName(name), " ");
+  if (name && !saysSomething(name) && !JOINING.has(name))
+    words = words.replace(new RegExp(`(?<= (?:${[...BEFORE_NAME].join("|")})) ${escaped(name)} `, "u"), " ");
   return words.split(" ").filter(Boolean);
 }
 
