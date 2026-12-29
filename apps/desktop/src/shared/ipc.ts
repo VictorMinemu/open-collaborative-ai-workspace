@@ -73,6 +73,8 @@ export const EnrollArgs = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("start"), deviceName: MachineName, intent: ActionIntent }),
   z.strictObject({ action: z.literal("status") }),
   z.strictObject({ action: z.literal("cancel") }),
+  /** Forget a pairing the workspace no longer accepts. Main asks for a native confirmation first. */
+  z.strictObject({ action: z.literal("again") }),
 ]);
 export type EnrollArgs = z.infer<typeof EnrollArgs>;
 
@@ -97,6 +99,8 @@ export const EnrollResult = z
     }),
     z.strictObject({ state: z.literal("working") }),
     z.strictObject({ state: z.literal("locked") }),
+    /** The workspace no longer accepts this computer: only `again` moves on from here. */
+    z.strictObject({ state: z.literal("removed") }),
     z.strictObject({ state: z.literal("complete") }),
   ])
   .refine((view) => !("intent" in view) || (view.intent === "new") === (view.targetId === undefined));
@@ -291,6 +295,8 @@ export type AppUpdateHoldAnswer = z.infer<typeof AppUpdateHoldAnswer>;
 export const DaemonStatusPayload = z.object({
   paired: z.boolean(),
   connected: z.boolean(),
+  /** The workspace keeps refusing this device's proof (absent on older daemons). A hint, never proof. */
+  refused: z.boolean().optional().catch(undefined),
   deviceName: z.string().optional(),
   projects: z.number().optional(),
   runtimes: z.array(RuntimeInfo).optional(),
@@ -369,6 +375,10 @@ export interface DesktopStatus {
   paired: boolean;
   daemon: "running" | "starting" | "stopped" | "restarting" | "external" | "locked" | "unavailable";
   deviceName: string | null;
+  /** This installation's paired device. An id only. */
+  deviceId?: string;
+  /** The workspace no longer accepts this computer; the person can pair it again. */
+  pairAgain?: true;
   projects: number;
   activeSessions: number;
   runtimes: RuntimeInfo[];
@@ -388,6 +398,8 @@ export interface DesktopStatus {
 export type OnboardingStatus = DesktopStatus & {
   /** Fixed sentences, versions, percentages, counts and the checked release URL only; never a path. */
   appUpdate?: OnboardingUpdate;
+  /** Why the runtime is not ready (`runtimeProblem`); the window offers Retry with it. */
+  runtimeProblem?: string;
 };
 
 /**

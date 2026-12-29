@@ -399,6 +399,29 @@ h1 {
   user-select: text;
 }
 
+.runtime-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.runtime-problem p {
+  margin: 0;
+}
+
+.runtime-problem .btn {
+  flex: none;
+}
+
+/* Kept in the page while empty, so the reason is announced when it appears. */
+.runtime-problem[data-shown="false"] {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
 .success-mark {
   display: grid;
   place-items: center;

@@ -42,6 +42,10 @@ describe("IPC argument validation", () => {
     expect(parseArgs(EnrollArgs, start)).toEqual(start);
     expect(parseArgs(EnrollArgs, { action: "cancel" })).toEqual({ action: "cancel" });
     expect(parseArgs(EnrollArgs, { action: "status" })).toEqual({ action: "status" });
+    expect(parseArgs(EnrollArgs, { action: "again" })).toEqual({ action: "again" });
+    expect(EnrollArgs.safeParse({ action: "again", deviceId: "foreign" }).success).toBe(false);
+    expect(EnrollResult.safeParse({ state: "removed" }).success).toBe(true);
+    expect(EnrollResult.safeParse({ state: "removed", deviceId: "private" }).success).toBe(false);
     for (const key of [
       "token",
       "code",
@@ -140,6 +144,8 @@ describe("IPC argument validation", () => {
       "device-name",
       "pair-skip",
       "pair-back",
+      "runtime-problem-text",
+      "runtime-retry",
     ])
       expect(html.includes(`id="${id}"`)).toBe(true);
     expect(html.includes('id="code"')).toBe(false);
@@ -147,6 +153,8 @@ describe("IPC argument validation", () => {
     expect(script.includes("innerHTML")).toBe(false);
     expect(css.includes("prefers-reduced-motion: reduce")).toBe(true);
     expect(css.includes("overflow-wrap: anywhere")).toBe(true);
+    // `.field` and `.btn` set a display, which beats the hidden attribute without `!important`.
+    expect(css).toMatch(/^\[hidden\] \{\s*display: none !important;/m);
   });
 
   it("check-server and finish are strict", () => {

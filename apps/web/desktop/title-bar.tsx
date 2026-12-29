@@ -105,7 +105,11 @@ export function DesktopTitleBar() {
         >
           <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT[status.state])} />
           <span className="truncate">
-            {status.state === "needs_pairing" ? "Pair this computer" : status.label}
+            {status.pairAgain
+              ? "Pair this computer again"
+              : status.state === "needs_pairing"
+                ? "Pair this computer"
+                : status.label}
           </span>
         </button>
       ) : null}

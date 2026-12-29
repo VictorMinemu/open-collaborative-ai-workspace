@@ -170,7 +170,7 @@ export class DesktopEnrollment {
       return this.view();
     }
     const view = this.view();
-    if (args.action === "status" || view.state !== "ready" || view.intent !== args.intent) return view;
+    if (args.action !== "start" || view.state !== "ready" || view.intent !== args.intent) return view;
     const { apiUrl, webUrl } = this.store.config;
     if (!apiUrl || !webUrl) return { ...view, failure: "refused" };
     const { deviceName, intent } = args;

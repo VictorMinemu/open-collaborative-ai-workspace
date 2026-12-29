@@ -14,6 +14,8 @@ export interface StatusInputs {
   daemon: DaemonProcessState;
   /** Only a current authenticated report may provide a connected badge. */
   report: DaemonStatusPayload | null;
+  /** This installation's paired device, so the workspace can tell which computer is this one. */
+  deviceId?: string | null;
   /** The Full access opt-in the main process last read from runtime.json (used while the daemon is unreachable). */
   localFullAccess?: boolean;
 }
@@ -25,6 +27,9 @@ const LABELS: Record<DesktopStatus["state"], string> = {
   needs_pairing: "Needs pairing",
   paused: "Runtime paused",
 };
+
+/** The server never says why it refuses a device, so this does not claim more than it knows. */
+const PAIR_AGAIN = "The workspace does not recognize this computer";
 
 /** Only what differs from a plain "Not installed", so the status stays as it was on every other device. */
 function missingRuntimes(report: StatusInputs["report"]): Record<string, string> | null {
@@ -42,15 +47,16 @@ export function deriveStatus(input: StatusInputs): DesktopStatus {
     input.daemon === "running" && !report && paired && !input.paused ? "unavailable" : input.daemon;
   const blocked = input.paused ? null : lifecycleLabel(daemon);
   const missing = missingRuntimes(report);
+  const pairAgain = !blocked && paired && !!report?.refused && !report.connected;
   let state: DesktopStatus["state"];
   if (input.paused) state = "paused";
   else if (blocked) state = "offline";
-  else if (!paired) state = "needs_pairing";
+  else if (!paired || pairAgain) state = "needs_pairing";
   else if (report?.connected && report.paired) state = "online";
   else state = "connecting";
   return {
     state,
-    label: blocked ?? LABELS[state],
+    label: blocked ?? (pairAgain ? PAIR_AGAIN : LABELS[state]),
     paired,
     daemon,
     deviceName: report?.deviceName ?? null,
@@ -60,6 +66,8 @@ export function deriveStatus(input: StatusInputs): DesktopStatus {
     fullAccessOptIn: report?.fullAccessOptIn ?? input.localFullAccess ?? false,
     ...(report?.accountSources ? { accountSources: report.accountSources } : {}),
     ...(missing ? { missingRuntimes: missing } : {}),
+    ...(paired && input.deviceId ? { deviceId: input.deviceId } : {}),
+    ...(pairAgain ? { pairAgain: true as const } : {}),
   };
 }
 

@@ -59,6 +59,10 @@ export interface DesktopStatus {
   label: string;
   paired: boolean;
   deviceName: string | null;
+  /** The device this app is paired as. Absent in older desktop builds and while it is not paired. */
+  deviceId?: string;
+  /** The workspace no longer recognizes this computer. Absent in older desktop builds. */
+  pairAgain?: true;
   projects: number;
 }
 
@@ -154,6 +158,29 @@ export function useDesktop(): OcwDesktopApi | null {
     setApi(window.ocwDesktop?.isDesktop ? window.ocwDesktop : null);
   }, []);
   return api;
+}
+
+/** The device id of the computer this desktop app runs on; null in a browser, unpaired, or on an older build. */
+export function useThisDeviceId(): string | null {
+  const desktop = useDesktop();
+  const [id, setId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!desktop) return;
+    let live = true;
+    const show = (status: DesktopStatus) => {
+      if (live) setId(status.deviceId ?? null);
+    };
+    desktop
+      .status()
+      .then(show)
+      .catch(() => undefined);
+    const off = desktop.onStatus(show);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [desktop]);
+  return id;
 }
 
 /** The desktop's ChatGPT loopback bridge when all three functions exist, else null (browser, older desktop builds). */
