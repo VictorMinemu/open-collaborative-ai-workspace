@@ -72,7 +72,8 @@ describe("the WhatsApp row", () => {
     const source = readFileSync(new URL("./connections-page.tsx", import.meta.url), "utf8");
     expect(source.match(/<WhatsAppConnections \/>/g)).toHaveLength(1);
     expect(source.indexOf("<WhatsAppConnections />")).toBeLessThan(source.indexOf("<ConnectionsSettings />"));
-    expect(source).toContain("{!off ? <AdvancedConnectionsSettings /> : null}");
+    // Advanced connections moved to Settings › MCP servers (the integration design); #advanced forwards there.
+    expect(source).toContain("router.replace(ADVANCED_SETTINGS_HREF)");
     expect(source).toMatch(/whatsappPath\(/);
     expect(source).toMatch(/whatsappEntryVisible\(/);
   });

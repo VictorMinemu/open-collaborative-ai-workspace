@@ -17,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { isApiError } from "@/lib/api";
 import { useDecideApproval } from "@/lib/approval-queries";
+import { timeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 
 /**
@@ -154,7 +155,7 @@ function sentTime(iso: string | null, language: ConnectLanguage) {
   if (!iso) return "";
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return "";
-  return at.toLocaleTimeString(language === "es" ? "es-ES" : "en-GB", { hour: "2-digit", minute: "2-digit" });
+  return timeText(at, language === "es" ? "es-ES" : "en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
 export type SendBodyProps = {
