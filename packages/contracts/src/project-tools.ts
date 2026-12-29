@@ -99,6 +99,8 @@ export type AgentChannelWorkProjectResponse = z.infer<typeof AgentChannelWorkPro
 export const WorkProjectCreationPartial = z.strictObject({
   teamsNotAdded: z.array(named).max(5),
   sessionFailed: z.boolean(),
+  /** Why the first session did not start, as a refusal code; absent when nothing recorded it. */
+  sessionError: z.string().max(64).optional(),
 });
 export type WorkProjectCreationPartial = z.infer<typeof WorkProjectCreationPartial>;
 export const WorkProjectCardView = z.strictObject({

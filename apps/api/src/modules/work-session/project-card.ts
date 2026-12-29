@@ -123,8 +123,15 @@ export async function projectCardViews(tx: Tx, ids: string[], viewerId: string) 
           unitId: creation?.unitId ?? null,
           folderId: creation?.projectId ?? null,
           firstSessionId: creation?.firstSessionId ?? null,
-          error: error.success ? error.data : null,
-          partial: missing.length || sessionFailed ? { teamsNotAdded: missing, sessionFailed } : null,
+          error: failed && error.success ? error.data : null,
+          partial:
+            missing.length || sessionFailed
+              ? {
+                  teamsNotAdded: missing,
+                  sessionFailed,
+                  ...(sessionFailed && creation.errorCode ? { sessionError: creation.errorCode } : {}),
+                }
+              : null,
         }),
       );
     }

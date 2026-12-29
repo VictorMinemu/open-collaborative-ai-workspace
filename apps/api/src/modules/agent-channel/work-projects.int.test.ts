@@ -16,6 +16,7 @@ import {
   connectWithProject,
   invite,
   pairDevice,
+  shareDevice,
 } from "../../testing-workzone";
 
 const token = "ocw-test-cell-token-work-projects-0123456789";
@@ -191,6 +192,53 @@ it("binds every proposal to one owner decision, creates the folder first and sta
         .rows,
     ),
   ).not.toContain("Invoices");
+});
+it("keeps why the first session did not start on a colleague's server that has not allowed it", async () => {
+  const paired = await pairDevice(s, admin, "Sam's server");
+  const { device: server } = await connectWithProject(
+    s,
+    admin,
+    paired.token,
+    { localId: "lp_server", name: "Server ledger" },
+    { host: "service", projectCreate: { version: 1, root: true, clone: true } },
+  );
+  try {
+    server.capabilities([CLAUDE_CATALOG, CODEX_CATALOG], false);
+    await eventually(
+      async () =>
+        (await db.query("select runtime_catalog from app.devices where id=$1", [paired.deviceId])).rows[0]
+          .runtime_catalog?.length === 2,
+    );
+    await shareDevice(admin, paired.deviceId, owner);
+    const p = await request("create", {
+      name: "Renewals",
+      deviceId: paired.deviceId,
+      teamUnitId,
+      firstPrompt: "List the renewals",
+    });
+    await ok(p.decide(ana));
+    const { id } = (await db.query("select id from app.work_project_creations where approval_id=$1", [p.id]))
+      .rows[0];
+    server.answerProjectCreate(id, { localId: "lp_renewals", name: "Renewals" }, "renewals");
+    server.ack(id);
+    const done = await eventually(async () => {
+      const c = await p.card();
+      return c.workProject?.state === "created" ? c.workProject : undefined;
+    });
+    expect(done).toMatchObject({
+      firstSessionId: null,
+      error: null,
+      partial: { teamsNotAdded: [], sessionFailed: true, sessionError: "host_consent_required" },
+    });
+    // The project itself worked: its creation reports no error, and nothing was asked of the owner yet.
+    expect(await ok(ana.request("GET", "/api/v1/work-projects/creations/" + id))).toMatchObject({
+      state: "done",
+      error: null,
+    });
+    expect((await ok(admin.request("GET", "/api/v1/work-admissions"))).requests).toEqual([]);
+  } finally {
+    await server.close();
+  }
 });
 it("detects a changed field before apply", async () => {
   const p = await request("create", { name: "Original", deviceId, teamUnitId });
