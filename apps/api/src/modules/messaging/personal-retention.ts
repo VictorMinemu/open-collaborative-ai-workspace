@@ -7,7 +7,7 @@ import { invalidate } from "./invalidate";
 import { fence, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
 import { requestPersonalSync } from "./personal-state";
-import { expirePersonalLease } from "./personal-window";
+import { expirePersonalLease, syncableLink } from "./personal-window";
 
 // Phase 34 (D-02, D-04, D-06): personal WhatsApp maintenance. Nothing is kept longer than the member's retention, even
 // when nobody reads; drafts nobody sent lose their text; a follow-up gets a fresh sync window just before it runs. The
@@ -48,11 +48,11 @@ export async function runPersonalTick(d: Deps) {
     try {
       const sent = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
         const [link] = await tx
-          .select({ owner: messagingLinks.ownerUserId, status: messagingLinks.status })
+          .select()
           .from(messagingLinks)
           .where(and(eq(messagingLinks.id, linkId), eq(messagingLinks.mode, "personal")));
-        if (!link?.owner || link.status !== "connected") return false;
-        const owner = link.owner;
+        if (!link?.ownerUserId || !syncableLink(link)) return false;
+        const owner = link.ownerUserId;
         // The settings row is owner-only: read whether history is pending through the owner's own lens.
         const pending = await asUser(tx, owner, async () => {
           const [p] = await tx

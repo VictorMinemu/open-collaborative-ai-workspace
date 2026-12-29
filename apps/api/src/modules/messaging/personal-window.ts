@@ -97,6 +97,19 @@ function userless(ref: PersonalRef) {
 function verified(l: Link) {
   return !!l.verifiedAt && l.keyRevision > 0 && l.claimed && !!l.fingerprint;
 }
+/**
+ * Phase 34 review CR-01: the attention reasons of a transient failure (the worker's wire closed, sandboxd or Docker
+ * refused once, a renew failed). Credentials are kept for them, so a later window may resume the same device.
+ */
+const TRANSIENT = new Set(["lost", "unavailable"]);
+/** A verified link in attention after a transient failure: the sweep retries it with backoff (CR-01). */
+export function resumable(l: Link) {
+  return l.status === "attention" && TRANSIENT.has(l.reason ?? "") && verified(l);
+}
+/** A link a sync window may open for: connected, paused (access is re-checked) or resumable (CR-01, CR-02). */
+export function syncableLink(l: Link) {
+  return (l.status === "connected" || l.status === "paused" || resumable(l)) && verified(l);
+}
 
 /**
  * Fences a personal link whose lease expired with no worker behind it (an API restart mid-window or mid-pairing): org
@@ -435,8 +448,7 @@ export class PersonalWindows {
           if (l.leaseUntil && Date.parse(l.leaseUntil) > Date.now()) throw new PersonalBusy();
           l = await expirePersonalLease(this.#d, tx, l);
         }
-        if ((l.status !== "connected" && l.status !== "paused") || !verified(l))
-          return { kind: "skipped" as const };
+        if (!syncableLink(l)) return { kind: "skipped" as const };
         // Check and reserve with no await in between: two jobs cannot both take the last slot.
         if (this.live() >= this.#opts.maxLive) throw new PersonalBusy();
         this.#opening.add(id);

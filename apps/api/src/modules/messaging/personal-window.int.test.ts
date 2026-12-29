@@ -222,6 +222,43 @@ describe("sync windows", () => {
     }
   });
 
+  it("reopens a verified link whose worker was lost mid-window: attention, then connected again (CR-01)", async () => {
+    const s = f.get();
+    const owner = await person();
+    const { ref, identity } = await idleLink(owner.userId);
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    const { peer } = await f.handshake(ref.linkId, identity);
+    await peer.emit({ kind: "chats", items: [{ jid: work, group: false, name: "Nacho", lastAt: null }] });
+    // The container or the network drops: no stop, the wire just closes.
+    peer.close();
+    await eventually(async () => (await row(ref.linkId)).status === "attention");
+    const lost = (
+      await s.su.query("select reason, key_revision, writer from app.messaging_links where id = $1", [
+        ref.linkId,
+      ])
+    ).rows[0];
+    expect(lost).toMatchObject({ reason: "lost", writer: null });
+    expect(lost.key_revision).toBeGreaterThan(0);
+    // The sweep retries it with no follow-up due, and the next window brings it back.
+    const due = await s.su.query<{ link_id: string }>("select link_id from app.messaging_personal_due(100)");
+    expect(due.rows.map((r) => r.link_id)).toContain(ref.linkId);
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    await f.handshake(ref.linkId, identity);
+    await eventually(async () => (await row(ref.linkId)).status === "connected");
+    expect(
+      (await s.su.query("select reason from app.messaging_links where id = $1", [ref.linkId])).rows[0].reason,
+    ).toBeNull();
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.messaging_personal_chats where link_id = $1", [
+          ref.linkId,
+        ])
+      ).rows[0].n,
+    ).toBe(1);
+    await windows().close(ref.linkId);
+    expect((await row(ref.linkId)).status).toBe("connected");
+  });
+
   it("the module's sync job opens a window, ids only, retried with backoff", async () => {
     const s = f.get();
     const owner = await person();

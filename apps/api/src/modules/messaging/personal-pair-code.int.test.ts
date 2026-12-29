@@ -390,6 +390,53 @@ describe("disconnect and access", () => {
     expect(offline.body).toMatchObject({ remote: "unconfirmed" });
   });
 
+  it("links again from attention without a disconnect, and keeps the member's chats (CR-01)", async () => {
+    const s = get();
+    const p = await person();
+    const link = await linkFor(p);
+    await call(p.client, "POST", `${me}/pair`, { expectedRevision: link.revision });
+    await peerOf(link.id);
+    await complete(link.id, "34655918277");
+    await eventually(async () => (await view(p.client))?.status === "connected");
+    const peer = worker.peer(link.id);
+    await peer.emit({
+      kind: "chats",
+      items: [{ jid: "34600000011@s.whatsapp.net", group: false, name: "Nacho", lastAt: null }],
+    });
+    // The worker is lost (no logout): the link needs attention but keeps its credentials.
+    peer.close();
+    await eventually(async () => (await view(p.client))?.status === "attention");
+    const lost = await view(p.client);
+    expect(lost).toMatchObject({ attention: "lost" });
+    // A link-again the member cancels goes back to attention with the chats kept.
+    const first = await call(p.client, "POST", `${me}/pair`, { expectedRevision: lost?.revision });
+    expect(first.status).toBe(200);
+    const challenge = first.body as { challengeId: string; epoch: number };
+    const cancelled = await call(p.client, "POST", `${me}/pair/cancel`, {
+      expectedRevision: lost?.revision,
+      challengeId: challenge.challengeId,
+      epoch: challenge.epoch,
+      after: 0,
+    });
+    expect(cancelled.status).toBe(200);
+    expect((cancelled.body as { link: View }).link).toMatchObject({ status: "attention", attention: "lost" });
+    const retry = await view(p.client);
+    const again = await call(p.client, "POST", `${me}/pair`, { expectedRevision: retry?.revision });
+    expect(again.status).toBe(200);
+    const next = await peerOf(link.id);
+    expect(next).not.toBe(peer);
+    await complete(link.id, "34655918277");
+    await eventually(async () => (await view(p.client))?.status === "connected");
+    expect(await view(p.client)).toMatchObject({ attention: null, masked: "•••• 277" });
+    expect(
+      (
+        await s.su.query("select count(*)::int as n from app.messaging_personal_chats where link_id = $1", [
+          link.id,
+        ])
+      ).rows[0].n,
+    ).toBe(1);
+  });
+
   it("notifies only the owner when WhatsApp logs a linked device out", async () => {
     const s = get();
     const p = await person();

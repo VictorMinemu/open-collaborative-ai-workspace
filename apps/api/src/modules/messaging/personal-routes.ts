@@ -93,7 +93,10 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
     const worker = c.whatsapp;
     if (!worker) throw new HttpError(503, "whatsapp_unavailable", "The WhatsApp Web worker is unavailable.");
     requireRetention(l);
-    if (l.keyRevision > 0) throw conflict("Disconnect this WhatsApp before linking again.", "linked");
+    // A link in attention may link again without a disconnect (CR-01): its chats stay, and only the same number can
+    // bind to it (a different one ends as `different_account`). A working link must be disconnected first.
+    if (l.keyRevision > 0 && l.status !== "attention")
+      throw conflict("Disconnect this WhatsApp before linking again.", "linked");
     if (l.writer) throw conflict("A connection is still active", "writer_busy");
     return worker;
   };
@@ -113,8 +116,19 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
       );
       await admitPairCode(core, organizationId, authOf(req).userId, how.phone);
     }
-    return ownerTx(req, revision, async (tx, l, userId) => {
-      const worker = await pairable(tx, l, userId);
+    return ownerTx(req, revision, async (tx, found, userId) => {
+      const worker = await pairable(tx, found, userId);
+      let l = found;
+      if (l.keyRevision > 0) {
+        // Linking again from attention: the old device's credentials go (as `pair/cancel` does), the chats stay.
+        await clearCredentials(tx, core, l.id);
+        l = await changeLink(tx, l, {
+          keyRevision: 0,
+          generation: l.generation + 1,
+          automatic: false,
+          claimed: false,
+        });
+      }
       const lease = await acquireLease(tx, l, "pairing");
       const saved = await changeLink(tx, l, { riskAt: new Date().toISOString(), riskBy: userId });
       await core.audit.record(tx, {
@@ -294,6 +308,9 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
         if (!c.frames.canCancel(l, authOf(req), req.body))
           throw conflict("This code is no longer available.");
         await clearCredentials(tx, core, l.id);
+        // A cancelled link-again (the link kept its number and chats, CR-01) goes back to attention; Disconnect
+        // remains the way to purge it. A first pairing has nothing to keep.
+        const relink = !!l.fingerprint;
         await changeLink(tx, l, {
           ...fence(l),
           keyRevision: 0,
@@ -301,8 +318,8 @@ export function registerPersonalRoutes(app: App, d: Deps, c: Connections) {
           automatic: false,
           claimed: false,
           revision: l.revision + 1,
-          status: "disconnected",
-          reason: null,
+          status: relink ? "attention" : "disconnected",
+          reason: relink ? "lost" : null,
         });
         await core.audit.record(tx, {
           action: "messaging.personal_pair_cancelled",

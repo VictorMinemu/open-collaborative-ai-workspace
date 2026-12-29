@@ -45,7 +45,7 @@ async function agentOf(org: string, user: string) {
   return id;
 }
 
-/** A connected personal link of `user` in `org`, with one chat. */
+/** A connected (verified) personal link of `user` in `org`, with one chat. */
 async function seedLink(org: string, user: string, history: "idle" | "pending" = "idle", syncedAgo?: string) {
   const s = get();
   await s.su.query(
@@ -56,9 +56,9 @@ async function seedLink(org: string, user: string, history: "idle" | "pending" =
   const link = (
     await s.su.query(
       `insert into app.messaging_links(organization_id,created_by,owner_user_id,provider,mode,label,retention_days,retention_by,
-         retention_revision,retention_at,risk_by,risk_at,status,claimed,key_revision)
-       values ($1,$2,$2,'whatsapp','personal','WhatsApp',14,$2,1,now(),$2,now(),'connected',false,1) returning id`,
-      [org, user],
+         retention_revision,retention_at,risk_by,risk_at,status,claimed,key_revision,fingerprint,verified_at)
+       values ($1,$2,$2,'whatsapp','personal','WhatsApp',14,$2,1,now(),$2,now(),'connected',true,1,$3,now()) returning id`,
+      [org, user, hex()],
     )
   ).rows[0].id as string;
   await s.su.query(

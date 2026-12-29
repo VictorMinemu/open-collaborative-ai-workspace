@@ -13041,15 +13041,20 @@ BEGIN
        JOIN app.messaging_org_settings s ON s.organization_id=l.organization_id AND s.personal_whatsapp
        JOIN app.org_members m ON m.organization_id=l.organization_id AND m.user_id=l.owner_user_id
         AND m.deactivated_at IS NULL
-      WHERE l.mode='personal' AND l.status='connected'
+      WHERE l.mode='personal'
         AND (p.sync_attempt_at IS NULL
              OR p.sync_attempt_at < now()-make_interval(mins => least(2 << least(p.sync_failures, 5), 60)))
-        AND (p.history_state='pending' OR (
-          (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
-            SELECT 1 FROM app.automations a
-             WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id
-               AND a.source_kind='personal_whatsapp' AND a.status='active'
-               AND a.next_run_at IS NOT NULL AND a.next_run_at <= now()+interval '2 minutes')))
+        AND (
+          -- CR-01: a verified link in attention after a transient failure (`lost`, `unavailable`: credentials kept)
+          -- is retried on its own, with the backoff above, until a window drains and it is connected again.
+          (l.status='attention' AND l.reason IN ('lost','unavailable') AND l.verified_at IS NOT NULL
+           AND l.key_revision > 0 AND l.claimed AND l.fingerprint IS NOT NULL)
+          OR (l.status='connected' AND (p.history_state='pending' OR (
+            (p.last_sync_at IS NULL OR p.last_sync_at < now()-interval '2 minutes') AND EXISTS (
+              SELECT 1 FROM app.automations a
+               WHERE a.organization_id=l.organization_id AND a.run_as_user_id=l.owner_user_id
+                 AND a.source_kind='personal_whatsapp' AND a.status='active'
+                 AND a.next_run_at IS NOT NULL AND a.next_run_at <= now()+interval '2 minutes')))))
       ORDER BY p.sync_attempt_at NULLS FIRST, p.last_sync_at NULLS FIRST, l.id
       LIMIT least(greatest(p_limit,1),100)
       FOR UPDATE OF p SKIP LOCKED)
