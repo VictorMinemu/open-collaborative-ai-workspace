@@ -2,23 +2,12 @@
 
 import {
   type AgentChatSummary,
-  type AgentTurnStoppedEvent,
-  type AgentTypingEvent,
   type Attachment,
   BOT_QUEUE_FULL_TEXT,
-  EphemeralTypes,
-  EventTypes,
   type LearningInput,
   type Message,
-  type MessageCreatedEvent,
-  type MessageDeletedEvent,
-  type MessageUpdatedEvent,
   type OnboardingState,
-  type PinUpdatedEvent,
-  type ReactionUpdatedEvent,
-  type TurnActivityEvent,
 } from "@ocw/contracts";
-import type { TopicFrame } from "@ocw/realtime-client";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Lock, ShieldCheck, UserX } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -30,7 +19,7 @@ import { InterviewOffer } from "@/components/agent/onboarding/interview-offer";
 import { InterviewStrip } from "@/components/agent/onboarding/interview-strip";
 import { useTrayFog } from "@/components/agent/onboarding/tray-fog";
 import { TurnStopFocus } from "@/components/agent/turn-stop-button";
-import { type LiveActivityRow, useLiveActivity } from "@/components/browser/bot-activity";
+import type { LiveActivityRow } from "@/components/browser/bot-activity";
 import { EmptyState } from "@/components/common/empty-state";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -42,31 +31,19 @@ import { useAttachmentsConfig } from "@/lib/attachment-queries";
 import { useBotQueue } from "@/lib/bot-queue-queries";
 import { useBotChatSettings, useUpdateBotChatSettings } from "@/lib/bot-settings-queries";
 import { CONTEXT_WAITS } from "@/lib/bot-steer";
-import { capabilityKeys } from "@/lib/capability-queries";
 import { showChatControls } from "@/lib/chat-model";
 import {
   applyMessage,
-  applyMessageDeleted,
-  applyMessageUpdate,
-  applyPinUpdate,
-  applyReactionUpdate,
-  applyTurnActivity,
-  bumpDmLatest,
   chatKeys,
-  finishTurnActivity,
-  invalidateQuotes,
   markConversationUnread,
-  markDmRead,
   postMessage,
   setReadHold,
-  useMessages,
   usePins,
 } from "@/lib/chat-queries";
 import { feedbackChoices } from "@/lib/growth-input";
 import { interviewStripFor, useOnboarding } from "@/lib/onboarding-queries";
 import { parsePermalink, permalinkPath } from "@/lib/permalink";
 import { useMe } from "@/lib/queries";
-import { useTopic } from "@/lib/realtime";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { toSlashSkills, useCompactCommand, useConversationSkills } from "@/lib/skill-chat-queries";
 import { useOpenContext } from "@/lib/use-open-context";
@@ -91,8 +68,9 @@ import { MessageUnavailable } from "./message-unavailable";
 import { PinnedSheet } from "./pinned-sheet";
 import { quoteFields, useQuoteDraft } from "./quote-preview";
 import { SteerConfirm } from "./steer-confirm";
-import { agentTyper, type Typer, TypingIndicator, useTypers } from "./typing";
+import { type Typer, TypingIndicator } from "./typing";
 import { useOrgDirectory } from "./use-chat-directory";
+import { useDirectChatLive } from "./use-direct-chat-live";
 import { useCentreOnce, usePermalinkWindow, useWindowPaging } from "./use-permalink-window";
 import { useReadCursor } from "./use-read-cursor";
 import { useStickToBottom } from "./use-stick-to-bottom";
@@ -293,12 +271,23 @@ export function DirectChatBody({
     }),
     [directory, me.id],
   );
-  const [lost, setLost] = useState(false);
+  // 07.27 (D-32): `/compact` is tracked from here; its divider frame arrives on the chat's stream below.
+  const compacting = useCompactCommand(conversationId, commands?.agentName ?? "this agent");
+  // Phase 35 D-02: the realtime side (messages, typing, live rows, frames, read bump) is one hook the onboarding stage
+  // shares; `detached` is set on the line after the permalink window decides it, and every frame reads it.
+  const detachedRef = useRef(false);
+  const { messages, lost, typers, live, markReadNow } = useDirectChatLive({
+    conversationId,
+    agentId,
+    meId: me.id,
+    detached: detachedRef,
+    markRead,
+    onCompactDivider: compacting.onDivider,
+    onLost,
+  });
   const [editingDraft, setEditingDraft] = useState<{ id: string; placeholder: string } | null>(null);
-  const messages = useMessages(conversationId, !lost);
   const pins = usePins(conversationId, !lost);
   const [pinsOpen, setPinsOpen] = useState(false);
-  const { typers, touch, clear, stopTurn } = useTypers();
   const queueAnchor = useRef<HTMLButtonElement>(null);
   const queueAlertId = useId();
   const queueEnabled = !!agentId && !readOnly && !lost;
@@ -382,13 +371,6 @@ export function DirectChatBody({
   const skillsQ = useConversationSkills(conversationId, {
     enabled: botChat && skillsWanted === conversationId,
   });
-  const compacting = useCompactCommand(conversationId, commands?.agentName ?? "this agent");
-  const markReadRef = useRef(markRead);
-  markReadRef.current = markRead;
-  const markReadNow = useCallback(
-    (seq: number) => (markReadRef.current ? markReadRef.current(seq) : markDmRead(qc, conversationId, seq)),
-    [qc, conversationId],
-  );
 
   // ---------------------------------------------------------------- permalink window (CHAT-14)
   const win = usePermalinkWindow({
@@ -398,82 +380,7 @@ export function DirectChatBody({
     linkedTop: permalinkId,
   });
   const { detached, shown } = win;
-  // 07.8-20: what the bot is doing in its sandbox or browser right now (the live label under the last message).
-  const live = useLiveActivity(conversationId, null, messages.data?.messages ?? []);
-
-  // ---------------------------------------------------------------- realtime
-  const onFrame = (frame: TopicFrame) => {
-    if (frame.op === "eph") {
-      // 07.8-20 (R2): a bot turn's sandbox and browser activity while it runs (readers of this conversation only).
-      if (frame.type === EphemeralTypes.turnActivity) {
-        applyTurnActivity(qc, frame.data as TurnActivityEvent);
-        return;
-      }
-      if (frame.type === EphemeralTypes.agentTyping) {
-        // Private chats are flat: the typer is at the conversation level whatever the frame says.
-        touch({ ...agentTyper(frame.data as AgentTypingEvent), threadRootId: null });
-        return;
-      }
-      // 07.23 D-09: a stopped turn's typing and live activity go at once, for every reader.
-      if (frame.type === EphemeralTypes.agentTurnStopped) {
-        const d = frame.data as AgentTurnStoppedEvent;
-        stopTurn(d.eventId);
-        finishTurnActivity(qc, conversationId, d.eventId);
-      }
-      return;
-    }
-    if (frame.type === EventTypes.messageUpdated) {
-      applyMessageUpdate(qc, (frame.data as MessageUpdatedEvent).message);
-      return;
-    }
-    if (frame.type === EventTypes.messageDeleted) {
-      applyMessageDeleted(qc, frame.data as MessageDeletedEvent);
-      return;
-    }
-    if (frame.type === EventTypes.pinUpdated) {
-      applyPinUpdate(qc, frame.data as PinUpdatedEvent);
-      return;
-    }
-    if (frame.type === EventTypes.reactionUpdated) {
-      applyReactionUpdate(qc, frame.data as ReactionUpdatedEvent, me.id);
-      return;
-    }
-    if (frame.type !== EventTypes.messageCreated) return;
-    const { message } = frame.data as MessageCreatedEvent;
-    applyMessage(qc, message);
-    if (message.systemEvent === "context_compacted") compacting.onDivider(message.conversationId);
-    if (message.authorKind !== "system") clear(message.authorKind, message.authorId);
-    if (message.authorKind === "agent" && agentId && message.authorId === agentId) {
-      // The event is shared. Only a fresh, per-reader page can decorate a reply with the turn's chosen model.
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-      // A bot reply is one more turn today (the usage chip), and may come after the bot saved a note.
-      void qc.invalidateQueries({ queryKey: capabilityKeys.bot(agentId) });
-      void qc.invalidateQueries({ queryKey: capabilityKeys.memories(agentId) });
-    }
-    if (!message.threadId) {
-      bumpDmLatest(qc, conversationId, message.seq, message.createdAt, message.body);
-      // Reading old history (a detached window) never reads the live end (CHAT-09).
-      if (!detached && document.visibilityState === "visible") markReadNow(message.seq);
-    }
-  };
-  useTopic(
-    messages.data && !lost ? `conv:${conversationId}` : null,
-    onFrame,
-    messages.data?.lastSeq,
-    () => {
-      invalidateQuotes(qc, conversationId);
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(conversationId) });
-    },
-    {
-      onRevoked: () => {
-        invalidateQuotes(qc, conversationId, undefined, true);
-        setLost(true);
-        void qc.invalidateQueries({ queryKey: chatKeys.dms });
-        qc.removeQueries({ queryKey: chatKeys.messages(conversationId) });
-        onLost?.();
-      },
-    },
-  );
+  detachedRef.current = detached;
 
   // ---------------------------------------------------------------- sending
   const scroll = useStickToBottom(
