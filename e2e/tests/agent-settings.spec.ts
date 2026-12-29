@@ -35,9 +35,9 @@ test("a person sets Human resources up by asking their agent, one approval at a 
 
   const admin = await apiAs(ADMIN);
   const { user } = await json<{ user: { id: string } }>(admin, "/me");
+  // The admin's own personal agent, a normal one: the helper ends its interview right after the create (35 D-16: the
+  // owner, admin or not, cannot skip it).
   const bot = await freshPersonalBot(ADMIN, user.id);
-  const skipped = await admin.post(`/api/v1/agents/${bot.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()}`).toBe(true);
   const cell = new FakeCellPlugin({ apiUrl: API_URL, token, autoAck: true, autoReply: true });
   await cell.start();
   const { context, page } = await openAs(browser, ADMIN, info.project.name);

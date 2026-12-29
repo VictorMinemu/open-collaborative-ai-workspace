@@ -39,10 +39,9 @@ test.beforeAll(async () => {
   await setTimeZone(sam, MADRID);
   await clearAllAutomations();
   cell = await startCell({ autoReply: false, autoDone: false, replyText: agentReply });
+  // A new personal agent interviews its owner first (07.26 D-01), and a chat answers one turn at a time: the helper
+  // ends the interview right after the create (35 D-16: the owner cannot skip it).
   agent = await freshNamedAgent(sam, samId, "Nova", "violet");
-  // A new personal agent interviews its owner first (07.26 D-01), and a chat answers one turn at a time.
-  const skipped = await sam.post(`/api/v1/agents/${agent.id}/onboarding`, { data: { action: "skip" } });
-  expect(skipped.ok(), `skip the interview: ${skipped.status()}`).toBe(true);
   await waitBotReady(sam, agent.id);
 });
 test.afterAll(async () => {
