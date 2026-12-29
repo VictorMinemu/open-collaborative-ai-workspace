@@ -46,34 +46,41 @@ cannot be trusted with, on the same mechanism (`proveConsent`, `exchangeOf`, `ap
 
 | The model says | The API proves |
 | --- | --- |
-| "They accept" or "they refuse" a request | The message is the person's own, current and in their private chat. It can only be about this request: the card was there before they wrote, that colleague has no other one in between, and if nobody is named, no other card, approval or question of the agent stands in between either. A yes carries no "no", condition or question. |
-| "They trust X from now on" | The same proof of the message. No outside content was read in this turn. X is named in it (no matter the capitals or accents, "guille" is enough, a name that fits two members is not), or the chat is the standing one about X. |
-| "Send this to X" | In a chat without outside words, nothing else: the agent writes it and it leaves. After outside words, the text is the person's own, taken by the API as they typed it, or a whole draft they just read under X's name and answered without a doubt. |
+| "They accept" or "they refuse" a request | The message is the person's own, current and in their private chat. It names that colleague, or was written in the chat about them. The card was there before they wrote, and no other request of that colleague can be meant. When nobody is named, no other card, approval or question of the agent stands in between either. |
+| "They trust X from now on" | The same proof of the message, which names X or was written in the chat about X. No outside content was read in this turn. |
+| "Send this to X" | In a chat without outside words, nothing else: the agent writes it and it leaves. After outside words, the text is the person's own, taken by the API as they typed it, or the whole draft the agent just showed; and X is named or is the colleague of the chat. |
 
-- In a chat that holds a colleague's words the model may have been led by them. There, standing trust also needs words
-  that speak of every request to come, in the message or in the agent's last question that it answers, and for nobody
-  else. So one yes never becomes a permanent permission.
+- Names are matched without minding capitals or accents ("guille" is enough). A first name two members share is nobody.
+- There is one check on words. In a chat that holds a colleague's text, a loose yes must not become a permanent
+  permission. If the message does not speak of every request to come (`lasting`), the agent asks one line, "¿Siempre,
+  todo lo que te pida X?", and a yes to it is enough. The colleague's display name does not count: they choose it.
+- A yes answers the agent's question, or accepts its draft, only when nothing else reached the chat in between: the
+  colleague chooses when their message lands.
 - What a colleague wrote, an answer the agent wrote for one, and a message from another agent prove nothing: not a yes,
   not trust, not a draft the person read. The same exclusion now holds in ADR-0150's evidence.
-- When a check fails the agent asks one short question that names the colleague, or the card waits. The person is never
-  told to use certain words.
-- The small word lists left in the API only find a reason to ask: a "no", a condition, "wait", somebody else to tell.
-  None of them gives a permission.
+- Send on the card names the text that was on screen. When another one replaced it, nothing leaves.
 
-We first built this on closed lists of accepted phrases. They were safe and failed people: "ok and whatever nacho asks
-just do it" ended in a card, which was the complaint. A mistake of the model is bounded by the rest of this decision:
-a closed tool set, only what both people can read, one card per write, the line with Undo, and Stop.
+We built this twice on word rules: first closed lists of accepted phrases, then lists of reasons to ask ("but", "if",
+"later"). Both were safer on paper and failed people, because asking again is what they complain about. The server reads
+no "no", condition or tone.
 
-What the server cannot tell, and accepts:
+**Accepted risks.** The model may misread the person, or be led by a colleague's text in that chat:
 
-- In a colleague's chat, a model led by their text may take a neutral message ("summarize what Sam wants") for a yes to
-  that one request. It starts one run with the limits below.
-- A wrong "no" is not checked: the colleague is told no, and the person sees it on the card.
-- "Yes, and send Nacho the report", said to another question of the agent, names Nacho, so it can start their request.
+- take "summarize what Sam wants" or "do it if the manager approves" for a yes to that one request;
+- decline what they had not refused;
+- send a part of their message that was for the agent, or that says less than the whole ("I can send it" out of "I
+  can't send it"), to the colleague they named or whose chat it is, and to nobody else;
+- give the second half of "tell Guille yes and Rosa that the key is red" to Guille, who is named too;
+- store lasting trust for a named colleague from a message that gave it to somebody else or excluded something, or from
+  "better not" said to "¿Siempre, todo lo que te pida X?".
 
-`apps/openclaw-channel/src/eval/person-requests` measures the judgement with 28 dictated Spanish chats: standing trust,
-one-off yes and no, conditions, "wait", thinking aloud, quoted colleagues, sending and not sending. It is opt-in and
-uses a signed-in CLI. On 2026-12-29 the default models of Claude Code and Codex both got 28 of 28.
+They are bounded by the rest of this decision: a run has a closed tool set and reads only what both people can read,
+every write asks with its own card, trust leaves a line with Undo, a request and its answer stay in the person's chat,
+and Stop ends a run. A sent message cannot be taken back once the colleague read it.
+
+`apps/openclaw-channel/src/eval/person-requests` measures that judgement with dictated Spanish chats: yes and no in many
+words, conditions, "wait", notes to the agent, standing trust, orders hidden in a request, sending and not sending, and
+cases where asking again is the mistake. It is opt-in and uses a signed-in CLI. RESULT
 
 ### What an accepted request may do
 
