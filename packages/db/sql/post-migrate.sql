@@ -3802,6 +3802,8 @@ CREATE OR REPLACE TRIGGER growth_proof_guard BEFORE UPDATE ON app.memory_growth_
 -- supplies the actor for one ID. A worker must then re-enter as that owner and recheck policy.
 REVOKE UPDATE, DELETE, TRUNCATE ON app.follow_up_revisions, app.mission_revisions, app.background_requests FROM ocw_app;
 REVOKE DELETE, TRUNCATE ON app.pulse_days, app.pulse_reservations, app.background_failures, app.task_helpers, app.background_executions FROM ocw_app;
+-- ADR-0157: the memory of a watch. TRUNCATE ignores RLS.
+REVOKE TRUNCATE ON app.automation_watch_items FROM ocw_app;
 REVOKE UPDATE ON app.background_failures FROM ocw_app;
 GRANT UPDATE (repaired_at) ON app.background_failures TO ocw_app;
 

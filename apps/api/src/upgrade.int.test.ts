@@ -220,6 +220,8 @@ const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0157: watch settings on automations and proposals, and what a watch already told its owner. */
+const AUTOMATION_WATCH = "20270117090000_automation_watch";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -358,6 +360,7 @@ const HEAD_ONLY = [
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
   PROPOSAL_HOST_REQUESTS,
+  AUTOMATION_WATCH,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2608,6 +2611,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
         PROPOSAL_HOST_REQUESTS,
+        AUTOMATION_WATCH,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();

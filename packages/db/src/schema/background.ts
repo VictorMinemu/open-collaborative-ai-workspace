@@ -818,6 +818,41 @@ export const backgroundFailures = appSchema.table(
   ],
 );
 
+/**
+ * ADR-0157: what a watch already told its owner, and what waits to be told. The key is a keyed hash, never the source's
+ * id in clear. A waiting item keeps its words until it is told; then the row keeps the hash only. A `service` row is a
+ * source the agent could not read and its owner already knows about.
+ */
+export const automationWatchItems = appSchema.table(
+  "automation_watch_items",
+  {
+    id: id(),
+    ...actor(),
+    automationId: uuid("automation_id").notNull(),
+    kind: text("kind", { enum: ["item", "service"] }).notNull(),
+    keyHash: text("key_hash").notNull(),
+    heldTitle: text("held_title"),
+    heldReason: text("held_reason"),
+    /** The run that told it (counted for the daily cap); null while it waits. Not a reference: the memory outlives runs. */
+    toldRunId: uuid("told_run_id"),
+    toldAt: ts("told_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    ...personal(t, "automation_watch_items"),
+    automationFk(t, "automation_watch_items"),
+    unique("automation_watch_items_key_uq").on(t.automationId, t.kind, t.keyHash),
+    check("automation_watch_items_hash_ck", sql`key_hash ~ '^[0-9a-f]{64}$'`),
+    check(
+      "automation_watch_items_state_ck",
+      sql`kind in ('item','service') and (told_at is null)=(told_run_id is null) and
+ ((told_at is null and kind='item' and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)
+ or (told_at is not null and held_title is null and held_reason is null))`,
+    ),
+    index("automation_watch_items_told_idx").on(t.automationId, t.toldAt),
+  ],
+);
+
 // Human decisions only. Private assistant threads have no foreign key or projection here.
 const participants = sql`nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id)
  and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid
