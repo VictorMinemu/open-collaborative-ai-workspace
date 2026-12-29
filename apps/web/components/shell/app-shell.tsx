@@ -14,6 +14,7 @@ import { useIsDesktop } from "@/hooks/use-media-query";
 import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
+import { immersiveRoute } from "./nav";
 import { PoolAlertBanner } from "./pool-alert-banner";
 import { RightDock, RightDockProvider } from "./right-dock";
 import { ShellContext, type ShellContextValue } from "./shell-context";
@@ -35,6 +36,9 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const navigatedFromDrawer = useRef(false);
+  // Phase 35 (D-01, UI-SPEC § 1.1): the onboarding stage is immersive. Below 768 px it draws the only top bar (no
+  // MobileTopBar); at every width the right dock is hidden; from 768 px the rail stays.
+  const immersive = immersiveRoute(pathname);
   // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
   useEnsureTimeZone(me);
 
@@ -107,7 +111,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               >
                 {isDesktop ? <AppRail me={me} /> : null}
                 <div className="flex min-w-0 flex-1 flex-col">
-                  {isDesktop ? null : (
+                  {isDesktop || immersive ? null : (
                     <MobileTopBar
                       me={me}
                       open={mobileOpen}
@@ -121,7 +125,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
                   {/* 07.8-26: the phone live dock sets --live-dock-h, so the composer stays above it (UI-SPEC §1.5). */}
                   <main className="flex min-h-0 min-w-0 flex-1 pb-[var(--live-dock-h,0px)]">{children}</main>
                 </div>
-                <RightDock />
+                {immersive ? null : <RightDock />}
               </div>
               <SearchPalette />
               {/* 07.25 D-42: the shared file viewer for chat files (the dialog, or the lightbox for an image). */}
