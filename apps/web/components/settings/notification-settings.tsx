@@ -182,7 +182,11 @@ export function NotificationSettings() {
             <Send /> Send a test notification
           </Button>
         </Row>
-        {!desktop ? <ApprovalPushControl onPermission={refreshPermission} /> : null}
+        {!desktop ? (
+          <div className="p-4 sm:p-5">
+            <ApprovalPushControl onPermission={refreshPermission} />
+          </div>
+        ) : null}
         <Row
           id="desktop-enabled"
           inline
