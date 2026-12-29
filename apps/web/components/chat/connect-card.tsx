@@ -80,6 +80,21 @@ export function isCompactConnection(view: View): boolean {
   );
 }
 
+/**
+ * An open question to the person who asked (choose, sign in, paste a key, confirm) says itself what it waits for: the chat
+ * draws it in one compact frame, without the kind and status row (ADR-0163). Anything else keeps the full card.
+ */
+export function isInlineConnection(view: View, shown: ConnectState): boolean {
+  return (
+    view.viewerIsAsker &&
+    shown === "idle" &&
+    (view.widget === "sign_in" ||
+      view.widget === "choice" ||
+      view.widget === "secret" ||
+      view.widget === "confirm")
+  );
+}
+
 /** The word a finished receipt's pill reads, from its outcome. */
 function outcomeKey(outcome: ConnectReceiptOutcome | undefined): ConnectCopyKey {
   switch (outcome) {
@@ -234,7 +249,7 @@ function SignInBody({
   const opening = connectText(language, "opening", { service: buttonService });
 
   return (
-    <div className="grid min-w-0 gap-2" aria-busy={busy || undefined}>
+    <div className="grid min-w-0 gap-1.5" aria-busy={busy || undefined}>
       {view.api ? <ApiConnectorPreview api={view.api} language={language} /> : null}
       {serverError || failed ? (
         <p data-testid="connect-error" className={BODY}>
@@ -270,17 +285,26 @@ function SignInBody({
           </span>
         </Button>
       ) : null}
-      {view.label ? (
-        <p id={accountId} className={HINT}>
-          {copyNodes(
-            language,
-            view.labelKind === "mailbox" ? "account_hint_mailbox" : "account_hint_account",
-            {
-              label: view.label,
-            },
-          )}
+      {/* Which account and for whom, on one line where they fit. */}
+      <div className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5">
+        {view.label ? (
+          <p id={accountId} className={HINT}>
+            {copyNodes(
+              language,
+              view.labelKind === "mailbox" ? "account_hint_mailbox" : "account_hint_account",
+              {
+                label: view.label,
+              },
+            )}
+          </p>
+        ) : null}
+        <p id={audienceId} data-testid="connect-audience" className={HINT}>
+          {audienceLine(language, view.audience)}
+          {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
+            ? ". " + connectText(language, "private_reads")
+            : null}
         </p>
-      ) : null}
+      </div>
       {view.label && view.previousLabel ? (
         <p id={sameId} className={HINT}>
           {copyNodes(language, "same_service_hint", {
@@ -290,12 +314,6 @@ function SignInBody({
           })}
         </p>
       ) : null}
-      <p id={audienceId} data-testid="connect-audience" className={HINT}>
-        {audienceLine(language, view.audience)}
-        {"messageId" in host && view.audience.kind === "me" && !view.unreviewed
-          ? ". " + connectText(language, "private_reads")
-          : null}
-      </p>
       {view.opensServer === "company" ? (
         <p id={opensId} data-testid="connect-opens-server" className={HINT}>
           {copyNodes(language, "opens_to_company", { service: view.service })}
@@ -399,16 +417,21 @@ function ownFrameBody({
   host,
   view,
   shown,
+  compact,
 }: {
   host: ConnectHost;
   view: Asker;
   shown: ConnectState;
+  compact: boolean;
 }): ReactNode {
   if (view.widget === "turn_on") return <AdvancedConnectionsCard host={host} view={view} shown={shown} />;
   if (CLOSED.includes(shown) || shown === "done") return null;
-  if (view.widget === "choice") return <ConnectChoice host={host} view={view} shown={shown} />;
-  if (view.widget === "secret") return <ConnectSecret host={host} view={view} shown={shown} />;
-  if (view.widget === "confirm") return <ConnectConfirm host={host} view={view} shown={shown} />;
+  if (view.widget === "choice")
+    return <ConnectChoice host={host} view={view} shown={shown} compact={compact} />;
+  if (view.widget === "secret")
+    return <ConnectSecret host={host} view={view} shown={shown} compact={compact} />;
+  if (view.widget === "confirm")
+    return <ConnectConfirm host={host} view={view} shown={shown} compact={compact} />;
   return null;
 }
 
@@ -465,7 +488,7 @@ export function ConnectCard({
       </div>
     );
   }
-  const own = ownFrameBody({ host, view, shown });
+  const own = ownFrameBody({ host, view, shown, compact });
   return (
     <div
       data-testid="connect-card"

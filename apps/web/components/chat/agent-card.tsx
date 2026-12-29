@@ -138,6 +138,7 @@ import {
   connectPillOf,
   connectShownState,
   isCompactConnection,
+  isInlineConnection,
 } from "./connect-card";
 import { connectorOfferPillOf } from "./connector-offer-body";
 import { ConnectorOfferCard } from "./connector-offer-card";
@@ -2443,13 +2444,13 @@ function OrdinaryAgentCard({
     connect?.viewerIsAsker === true && (connect.state === "idle" || connect.state === "failed");
   const connectNow = useNow(connectOpen ? connect.expiresAt : null);
   const compactConnection = !!connect && !card.notices?.length && isCompactConnection(connect);
-  const quietConnectionStatus =
-    compactConnection ||
-    (connect?.viewerIsAsker === true &&
-      connect.widget === "sign_in" &&
-      connectShownState(connect, connectNow) === "idle");
-  // An idle sign-in already names the service and the action. Put its shield beside the button.
-  const inlineSignIn = !compactConnection && quietConnectionStatus && !card.notices?.length;
+  // An open question already says what it waits for: its shield sits beside it, without the status row.
+  const inlineConnection =
+    !!connect &&
+    !compactConnection &&
+    !card.notices?.length &&
+    isInlineConnection(connect, connectShownState(connect, connectNow));
+  const quietConnectionStatus = compactConnection || inlineConnection;
 
   const genericConnection = !!connect && connect.widget !== "waiting_admin" && connect.widget !== "turn_on";
   const viewerId = useMe({ enabled: false }).data?.user.id ?? null;
@@ -2527,8 +2528,8 @@ function OrdinaryAgentCard({
       className={
         compactConnection
           ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 py-1"
-          : inlineSignIn
-            ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3.5 text-card-foreground"
+          : inlineConnection
+            ? "@container mt-1 flex w-full max-w-[34rem] items-start gap-2 rounded-xl border bg-card p-3 text-card-foreground"
             : privateConversationId
               ? "@container mt-1 w-full max-w-[36rem] overflow-hidden rounded-2xl border border-foreground/10 bg-card text-card-foreground shadow-(--shadow-raised)"
               : "@container mt-1 w-full max-w-[34rem] overflow-hidden rounded-xl border bg-card text-card-foreground shadow-xs"
@@ -2541,8 +2542,10 @@ function OrdinaryAgentCard({
         className={
           compactConnection
             ? "mt-0.5 shrink-0"
-            : inlineSignIn
-              ? "mt-2.5 shrink-0"
+            : inlineConnection
+              ? connect.widget === "sign_in"
+                ? "mt-2.5 shrink-0"
+                : "shrink-0"
               : signIn
                 ? "grid gap-2.5 px-3.5 pt-3"
                 : linkedKind || live || task || hr || question || own
@@ -2766,7 +2769,7 @@ function OrdinaryAgentCard({
           card={card}
           view={connect}
           now={connectNow}
-          compact={compactConnection || inlineSignIn}
+          compact={compactConnection || inlineConnection}
         />
       ) : skillSuggestion ? (
         <SkillSuggestionCard messageId={messageId} view={skillSuggestion} />

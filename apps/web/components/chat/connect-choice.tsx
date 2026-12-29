@@ -27,10 +27,11 @@ import { cn } from "@/lib/utils";
 import {
   ACTION,
   BODY,
+  bodyOf,
   copyNodes,
   errorKey,
-  FOOTER,
   FOOTER_ROW,
+  footerOf,
   HINT,
   localErrorOf,
   Monogram,
@@ -99,7 +100,17 @@ export const SELECTED =
   "border-primary bg-primary/5 text-primary-text disabled:opacity-100 data-disabled:opacity-100";
 
 /** Single choice: one chip tap is one audited call. */
-function SingleChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceView; shown: ConnectState }) {
+function SingleChoice({
+  host,
+  view,
+  shown,
+  compact,
+}: {
+  host: ConnectHost;
+  view: ChoiceView;
+  shown: ConnectState;
+  compact: boolean;
+}) {
   const language = view.language;
   const questionId = useId();
   const choose = useConnectChoose(host);
@@ -113,7 +124,7 @@ function SingleChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceVi
         : null;
 
   return (
-    <div className="grid min-w-0 gap-2 px-3.5 pb-3.5" aria-busy={busy || undefined}>
+    <div className={bodyOf(compact)} aria-busy={busy || undefined}>
       <p id={questionId} tabIndex={-1} className={cn(BODY, "outline-none")}>
         {questionNodes(language, view)}
       </p>
@@ -167,7 +178,17 @@ function SingleChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceVi
 }
 
 /** Multi-select: search, a checklist with the selection pinned, and the commit in the footer. */
-function MultiChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceView; shown: ConnectState }) {
+function MultiChoice({
+  host,
+  view,
+  shown,
+  compact,
+}: {
+  host: ConnectHost;
+  view: ChoiceView;
+  shown: ConnectState;
+  compact: boolean;
+}) {
   const language = view.language;
   const id = useId();
   const questionId = `${id}-question`;
@@ -237,7 +258,7 @@ function MultiChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceVie
 
   return (
     <div className="min-w-0" aria-busy={busy || undefined}>
-      <div className="grid min-w-0 gap-2 px-3.5 pb-3.5">
+      <div className={bodyOf(compact)}>
         <p id={questionId} tabIndex={-1} className={cn(BODY, "outline-none")}>
           {questionNodes(language, view)}
         </p>
@@ -327,7 +348,7 @@ function MultiChoice({ host, view, shown }: { host: ConnectHost; view: ChoiceVie
         </p>
       </div>
       {canRetry ? (
-        <div className={FOOTER}>
+        <div className={footerOf(compact)}>
           <div className={FOOTER_ROW}>
             {count === 0 ? (
               <p id={hintId} className={cn(HINT, "max-sm:text-center")}>
@@ -365,14 +386,16 @@ export function ConnectChoice({
   host,
   view,
   shown,
+  compact = false,
 }: {
   host: ConnectHost;
   view: ChoiceView;
   shown: ConnectState;
+  compact?: boolean;
 }) {
   return view.multi ? (
-    <MultiChoice host={host} view={view} shown={shown} />
+    <MultiChoice host={host} view={view} shown={shown} compact={compact} />
   ) : (
-    <SingleChoice host={host} view={view} shown={shown} />
+    <SingleChoice host={host} view={view} shown={shown} compact={compact} />
   );
 }
