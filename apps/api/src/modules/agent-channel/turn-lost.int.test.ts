@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import type { Res } from "../../testing-sandbox";
 import { sweepLostTurns, TURN_SILENT_MS } from "./turn-lost";
@@ -62,7 +62,11 @@ it("a turn that stops giving signs of life is lost, the chat stops working on it
   });
   expect(await working(id)).toBe(0);
 
+  // Asking again ends the lost turn exactly as Stop does, so nothing it left open can act later.
+  const revoked = vi.spyOn(s.core, "stopPrivateSignIns");
   const both = await Promise.all([retry(event.eventId), retry(event.eventId)]);
+  expect(revoked.mock.calls.map(([, eventId]) => eventId)).toEqual([event.eventId]);
+  revoked.mockRestore();
   expect(both.map((r) => r.status)).toEqual([200, 200]);
   const asked = await s.mentions(event.message.id);
   expect(asked).toHaveLength(2);

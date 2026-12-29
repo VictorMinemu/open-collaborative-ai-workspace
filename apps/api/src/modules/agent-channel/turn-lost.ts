@@ -18,6 +18,7 @@ import {
 } from "../chat";
 import { finishActivityForTurn } from "./activity";
 import { cancelChain } from "./chains";
+import { revokeTurnWork } from "./turn-stop";
 
 /**
  * Turns whose cell went silent (ADR-0156). A cell pings `/typing` every few seconds for each turn it runs, naming the
@@ -168,6 +169,7 @@ export async function retryLostTurn(
     )
     .returning({ eventId: agentTurns.eventId });
   if (!ended) return botQueueView(tx, core, p);
+  await revokeTurnWork(tx, core, found);
   if (rooted) await cancelChain(tx, { core }, rooted.id, { byUserId: userId, reason: "user" });
   await announce(tx, core, found);
   // If the cell still holds that run, it ends it. Before the new turn on the same stream.
@@ -178,7 +180,7 @@ export async function retryLostTurn(
     AgentTurnStopCellEvent.parse({ eventId, agentId: found.agentId }),
     { actorUserId: userId },
   );
-  const retried = await redeliverLostTurn(tx, core, p, lost);
+  const retried = await redeliverLostTurn(tx, core, req, p, lost);
   if (!retried)
     throw new HttpError(409, "turn_not_retried", "This agent can't take the message now. Try again later.");
   await core.audit.record(tx, {

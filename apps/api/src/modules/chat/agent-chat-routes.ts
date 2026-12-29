@@ -2,9 +2,7 @@ import {
   AgentChatListQuery,
   AgentChatListResponse,
   AgentChatSummary,
-  agreedDeadline,
-  CoordinationBrief,
-  CoordinationEvent,
+  type CoordinationBrief,
   CreateAgentChatRequest,
   CreateAgentChatResponse,
   type FileRef,
@@ -15,7 +13,7 @@ import {
   UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
-import { coordinationCases, preparationGrants } from "@ocw/db";
+import { preparationGrants } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, tenant } from "../../core";
@@ -31,6 +29,7 @@ import {
 } from "./agent-chat-list";
 import { copyStagedUploads } from "./agent-chat-staged";
 import { agentChatOf, agentChatSummary, createAgentChat, heuristicChatTitle } from "./agent-chats";
+import { caseChatKey, readCaseBrief } from "./case-brief";
 import { agentFactsOf, type DirectoryEntry, loadDirectory } from "./directory";
 import type { ResolvedFileRef } from "./file-refs";
 import type { ChatRouteCtx } from "./index";
@@ -179,7 +178,7 @@ export function registerAgentChatRoutes(
             const ref = req.body.caseRef;
             const { conversationId, created: fresh } = await createAgentChat(tx, deps, {
               ...(ref
-                ? { openKey: `coordination:${ref.id.toLowerCase()}:${ref.version}`, tainted: true }
+                ? { openKey: caseChatKey(ref), tainted: true }
                 : // The same send again (its answer was lost while the API restarted) finds its own chat.
                   req.body.clientMessageId
                   ? { openKey: `client:${req.body.clientMessageId}` }
@@ -218,32 +217,13 @@ export function registerAgentChatRoutes(
                 if (!grant?.briefs.some((b) => b.caseId === ref.id && b.version === ref.version))
                   throw conflict("This request is outside the current preparation window.");
               }
-              const [item] = await tx
-                .select()
-                .from(coordinationCases)
-                .where(eq(coordinationCases.id, ref.id))
-                .for("share");
-              if (!item || (item.recipientId !== me && item.senderId !== me)) throw notFound();
+              const { item, brief: prepared } = await readCaseBrief(tx, me, ref);
               if (
-                item.version !== ref.version ||
-                (ref.preparationId &&
-                  (item.recipientId !== me || item.kind !== "request" || item.state !== "requested"))
+                ref.preparationId &&
+                (item.recipientId !== me || item.kind !== "request" || item.state !== "requested")
               )
                 throw conflict("Review the latest update first.");
-              const events = CoordinationEvent.array().parse(item.events);
-              brief = CoordinationBrief.parse({
-                subject: item.subject,
-                state: item.state,
-                direction: item.senderId === me ? "outgoing" : "incoming",
-                dueAt: agreedDeadline(events, item.dueAt),
-                updates: events.slice(-6).map((e) => ({
-                  by: e.actorId === me ? "me" : "teammate",
-                  action: e.action,
-                  note: e.proposedDueAt
-                    ? `Proposed date: ${e.proposedDueAt}. ${e.note}`.slice(0, 1200)
-                    : e.note,
-                })),
-              });
+              brief = prepared;
               if (fresh)
                 await core.audit.record(tx, {
                   action: "coordination.prepare",

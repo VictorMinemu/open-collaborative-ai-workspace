@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   BOT_QUEUE_EXPIRY_HOURS,
   BOT_QUEUE_FULL_TEXT,
@@ -14,21 +13,25 @@ import {
   PRIVATE_BOT_CHAT_KINDS,
 } from "@ocw/contracts";
 import {
+  agentChats,
   agentTurns,
   messageContextRefs,
   messageFileRefs,
+  messages,
   orgMembers,
   botChatQueue as queue,
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { cellSteerable } from "../../lib/cell-caps";
+import { derivedId } from "../../lib/derived-id";
 import { HttpError, notFound } from "../../lib/errors";
 import { agentResource, channelResource, createPermissionService } from "../organization";
 import { createConversationAccess } from "./access";
+import { caseOfChatKey, readCaseBrief } from "./case-brief";
 import { agentFactsOf, authorOf, type Directory, loadDirectory } from "./directory";
 import { dmAgentOf } from "./dm";
 import type { QuestionFile } from "./file-refs";
@@ -52,17 +55,6 @@ const belongs = (p: QueueKey) =>
 const BOT_QUEUE_NS = "961bc599-e290-4a06-9860-61297dd69d25";
 
 const TURN_RETRY_NS = "5b0c1a52-6a0e-4c0e-9a0b-3f1f6d1f7c21";
-
-/** RFC 9562 v5, using a row's UUID as the name. A retried delivery always has the same turn identity. */
-function derivedEventId(namespace: string, id: string) {
-  const bytes = createHash("sha1")
-    .update(Buffer.from((namespace + id).replaceAll("-", ""), "hex"))
-    .digest();
-  bytes[6] = ((bytes[6] ?? 0) & 15) | 80;
-  bytes[8] = ((bytes[8] ?? 0) & 63) | 128;
-  const x = bytes.subarray(0, 16).toString("hex");
-  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
-}
 
 /** Conversation stream first, including on the worker. A human post already holds that row lock. */
 export async function lockBotQueue(tx: Tx, p: QueueKey) {
@@ -456,7 +448,7 @@ async function drain(tx: Tx, core: Core, p: QueueKey, authorUserId: string, fini
       message.authorKind === "user" &&
       message.authorId === authorUserId
     ) {
-      const eventId = derivedEventId(BOT_QUEUE_NS, row.id);
+      const eventId = derivedId(BOT_QUEUE_NS, row.id);
       // Several turns can finish without a reply. Under the chat lock, preserve their delivery order
       // after the same stream event even if Run next changed the original message order.
       const [delivery] = await tx
@@ -509,21 +501,58 @@ async function drain(tx: Tx, core: Core, p: QueueKey, authorUserId: string, fini
 export async function redeliverLostTurn(
   tx: Tx,
   core: Core,
+  req: FastifyRequest,
   p: QueueKey & { authorUserId: string },
   lost: LostTurn,
 ): Promise<string | null> {
   const message = await getMessage(tx, lost.messageId);
   if (!message || message.deletedAt || message.authorKind !== "user" || message.authorId !== p.authorUserId)
     return null;
-  const eventId = derivedEventId(TURN_RETRY_NS, lost.eventId);
+  const eventId = derivedId(TURN_RETRY_NS, lost.eventId);
   const question = await questionOf(tx, { messageId: message.id, authorUserId: p.authorUserId });
   const dir = await loadDirectory(tx);
-  await dispatchDmMessage(tx, core, p, dir, { id: p.authorUserId }, message, question, eventId);
+  const caseBrief = await caseBriefOf(tx, core, req, p, message);
+  await dispatchDmMessage(tx, core, p, dir, { id: p.authorUserId }, message, question, eventId, caseBrief);
   const [created] = await tx
     .select({ id: agentTurns.eventId })
     .from(agentTurns)
     .where(eq(agentTurns.eventId, eventId));
   return created?.id ?? null;
+}
+
+/**
+ * The message that opened a coordination case's private chat is a brief: a reading turn without tools. Asked again it is
+ * the same brief, decided again (the case still theirs and at that revision), never an ordinary turn with the bot's tools.
+ */
+async function caseBriefOf(
+  tx: Tx,
+  core: Core,
+  req: FastifyRequest,
+  p: QueueKey & { authorUserId: string },
+  message: MessageRow,
+): Promise<PostResult["caseBrief"]> {
+  const [chat] = await tx
+    .select({ openKey: agentChats.openKey })
+    .from(agentChats)
+    .where(eq(agentChats.conversationId, p.conversationId));
+  const ref = caseOfChatKey(chat?.openKey ?? null);
+  if (!ref) return undefined;
+  const [earlier] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, p.conversationId),
+        eq(messages.authorKind, "user"),
+        lt(messages.seq, message.seq),
+      ),
+    )
+    .limit(1);
+  if (earlier) return undefined;
+  const perms = createPermissionService(core);
+  await perms.assertCan(req, tx, "member.read");
+  await perms.assertCan(req, tx, "channel.read");
+  return (await readCaseBrief(tx, p.authorUserId, ref)).brief;
 }
 
 /** A cell callback has no user. Resolve the author by ids, then acquire the stream and re-decide as that person. */
