@@ -351,6 +351,41 @@ describe("one permission, one publication", () => {
     await call("close", ev);
   }, 90_000);
 
+  it("what fails after the step that sent it does not give the permission back", async () => {
+    const text = "Hoy cerramos antes";
+    const ev = await says(`publica en Pixgram: ${text}`);
+    await open(ev);
+    expect((await publish(ev, { text })).status).toBe(200);
+    expect((await act(ev, "click", "button", "Not now")).status).toBe(200);
+    expect((await act(ev, "click", "button", "Reply to ana")).status).toBe(200);
+    expect((await act(ev, "type", "textbox", "Add a comment", { text })).status).toBe(200);
+    // The site moves on once it has the answer, and the person takes the page before its address is read.
+    const real = agent.call;
+    let acted = false;
+    agent.call = async (...args: Parameters<typeof real>) => {
+      if (acted && args[0] === "contextWait")
+        return { ok: false, error: { code: "paused", message: "paused" } };
+      const out = await real.apply(agent, args);
+      if (args[0] !== "contextAct" || !out.ok) return out;
+      acted = true;
+      return { ...out, result: { ...(out.result as Json), navigated: true } };
+    };
+    try {
+      expect((await act(ev, "click", "button", "Post")).status).toBeGreaterThanOrEqual(400);
+    } finally {
+      agent.call = real;
+    }
+    expect(acted).toBe(true);
+    const { rows } = await s.su.query(
+      `select c.result_count as n from app.agent_tool_calls c
+         join app.approval_requests r on r.id = c.approval_id where r.consent_message_id = $1`,
+      [ev.message.id],
+    );
+    expect(rows.map((r: Json) => r.n)).toEqual([1]);
+    await forget();
+    await call("close", ev);
+  }, 90_000);
+
   it("a file the person cannot read here is not found, and nothing is asked", async () => {
     const alexBot = await ok(s.alex.request("POST", "/api/v1/agents/personal", {}) as Promise<Res>);
     const theirs = await uploadAttachment(s.alex, alexBot.dmId as string, {

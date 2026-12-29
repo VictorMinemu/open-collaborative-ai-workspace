@@ -395,6 +395,34 @@ describe("the text of a publication (ADR-0167)", () => {
       for (const strict of [true, false]) expect(shown(other, said, [], strict), other).toBe(false);
   });
 
+  it("a mention, a hashtag or a link nobody wrote is another text, whatever marks it has", () => {
+    const pairs = [
+      [
+        "Gracias @ana.lopez por venir",
+        ["@ana_lopez", "@analopez", "@ana lopez", "@ana.lopez_", "@_ana.lopez"],
+      ],
+      ["Gracias #plan_b por venir", ["#planb", "#plan.b", "#plan b"]],
+      [
+        "Mira bit.ly/AbC_d hoy",
+        ["bit.ly/abc_d", "bit.ly/AbCd", "bit.ly/AbC.d", "bit.ly/_AbC_d", "bit ly/AbC_d"],
+      ],
+      ["Abrimos a las 9:30 hoy", ["9.30", "9,30", "930", "9 30"]],
+    ] as const;
+    for (const [right, others] of pairs) {
+      const said = `publica en Pixgram: ${right}`;
+      const word = right.split(" ").find((w) => /[@#/:]/.test(w)) as string;
+      for (const strict of [true, false]) {
+        expect(shown(right, said, [], strict), right).toBe(true);
+        expect(shown(`${right}.`, said, [], strict), right).toBe(true);
+        for (const other of others)
+          expect(shown(right.replace(word, other), said, [], strict), other).toBe(false);
+      }
+    }
+    // The end of a sentence is no part of the name.
+    expect(shown("Gracias, @ana", "publica: Gracias @ana.")).toBe(true);
+    expect(shown("Gracias @ana", "publica: Gracias @ana_")).toBe(false);
+  });
+
   it("a draft the agent showed counts whole, not some of its lines or a part of a sentence", () => {
     const draft =
       "Te propongo esto:\n\n> Nunca te devolveremos menos.\n> Ven a vernos: calle Larios, 12\n\n¿Lo publico?";

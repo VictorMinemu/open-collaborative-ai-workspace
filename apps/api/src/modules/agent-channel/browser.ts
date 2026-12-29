@@ -1532,6 +1532,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
     const allowCrossSite = d.prepared.extra.crossSite && d.decision.claim.approvalId !== null;
     const { only } = d.prepared.extra;
     let claimed = false;
+    /** What the page said of the step itself: what fails after it changes nothing. */
+    let step: { sent: boolean } | null = null;
     const run = await runInSandboxd(core, deps.client, target, d.decision.claim.ensure, async (client) => {
       if (body.action === "publish") {
         // Nothing is posted yet: the files wait next to the page, one at a time and never through the model.
@@ -1573,6 +1575,7 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
         },
         { timeoutMs: OP_TIMEOUT_MS },
       );
+      step = { sent: result.sent === true };
       // A navigation moved the page: its host, read without waiting (the events feed confirms it later).
       const where = result.navigated
         ? await client.call(
@@ -1584,7 +1587,8 @@ export function registerBrowserRoutes(scope: App, core: Core, rootDeps: BrowserD
       return { result, host: where ? validHost(where.host) : null };
     });
     // Given back only when the page says that nothing was sent. Any other end, a lost page included, counts as sent.
-    if (only && claimed && (run.failure ? NOTHING_SENT.has(run.failure) : !run.raw?.result.sent))
+    const told = step as { sent: boolean } | null;
+    if (only && claimed && (told ? !told.sent : run.failure !== null && NOTHING_SENT.has(run.failure)))
       await core.db.withTenant(b.tenant, (tx) => releasePublication(tx, only.id));
     // F-8 (P-11): a file the act downloaded goes where its audience allows: the conversation under a member's session
     // (or a team bot's member data), the workspace otherwise, or nowhere; never both.

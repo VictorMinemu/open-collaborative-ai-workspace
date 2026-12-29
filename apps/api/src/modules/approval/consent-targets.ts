@@ -278,14 +278,26 @@ const pieces = (s: string) => {
 
 /**
  * What the words alone leave out: signs, accents, emoji and invisible characters. Only case, spaces, a Markdown mark and
- * the punctuation that ends or joins a phrase may differ.
+ * the punctuation that ends or joins a phrase may differ. Between two letters or figures a mark is part of the word.
  */
 const inked = (s: string) =>
   s
     .normalize("NFC")
     .replace(/^\s*(?:>\s?)+/gm, "")
     .toLowerCase()
-    .replace(/[\s.,;:!¡¿…*_`"“”„«»]/gu, "");
+    .replace(/(?<![\p{L}\p{N}])[.,;:!¡¿…*_`"“”„«»]+|[.,;:!¡¿…*_`"“”„«»]+(?![\p{L}\p{N}])/gu, "")
+    .replace(/\s/gu, "");
+/** Mentions, hashtags, addresses and links lead somewhere: each must stand in the message as it is. */
+const leads = (s: string) => {
+  const text = s.normalize("NFC");
+  return [
+    ...(text.match(/[@#][\p{L}\p{M}\p{N}._]+/gu) ?? []).map((t) => t.toLowerCase().replace(/\.+$/, "")),
+    ...text
+      .split(/\s+/)
+      .filter((t) => /[\p{L}\p{N}]\.[\p{L}\p{N}]|\/|[\p{L}\p{N}]@/u.test(t))
+      .map((t) => t.replace(/^[("“”„«*`<]+|[.,;:!?…)"“”»*`>]+$/gu, "")),
+  ];
+};
 
 /**
  * ADR-0167: whether a text that everyone will read stands in one message, whole: a part of it can say the
@@ -302,7 +314,12 @@ export function publicationShown(
   const now = ownWords(said);
   const ink = inked(text);
   // An invisible character the normal form would drop is a difference too.
-  const same = (m: string) => inked(m).includes(ink);
+  const links = leads(text);
+  const same = (m: string) => {
+    if (!inked(m).includes(ink)) return false;
+    const there = new Set(leads(m));
+    return links.every((l) => there.has(l));
+  };
   const messages = [now, ...evidence.own.map(ownWords), ...evidence.seen.map(visibleText)].filter(same);
   const words = wordsOf(straight(text)).join(" ");
   // Only signs or emoji: nothing to compare but the signs themselves.
