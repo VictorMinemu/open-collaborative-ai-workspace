@@ -829,6 +829,13 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   const shownWhole = (t: Pick<WorkZoneChangeText, "current" | "proposed">) =>
     [t.current, t.proposed].every((v) => v === undefined || (v.trim() !== "" && v.length <= L.cardChars));
 
+  /** `tainted`: the change was written in a turn that read outside content, so the person must have read all of it. */
+  const consentSessionOf = (s: SessionRow, change: WorkZoneChange, tainted = false) => ({
+    id: s.id,
+    unattended:
+      tainted || ("text" in change && PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto),
+  });
+
   const TEXT_LABEL = (action: WorkZoneOperation, side: "current" | "proposed") =>
     action === "rename"
       ? side === "current"
@@ -854,6 +861,14 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       const request = await requestOf(tx, stored.change);
       // Nobody read what the text leaves out.
       return { text: request && saysAll(request) ? (stored.bound.current ?? "") : "", verbatim: true };
+    },
+    // ADR-0171: the card cuts a long order; the person's yes may still be about all of it.
+    async asCalled(tx, row) {
+      const data = await load(tx, row);
+      const found = data && (await open(tx, data.p.requestedForUserId, data.sessionId));
+      if (!data || !found) return null;
+      const { change } = data.stored;
+      return { args: change, session: consentSessionOf(found.s, change, data.p.tainted) };
     },
     async sameAction(tx, row) {
       return (await load(tx, row))?.stored ?? [row.id];
@@ -994,10 +1009,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     tainted: boolean,
   ): Promise<{ approvalId: string } | Refused> {
     const { change } = stored;
-    const consentSession = {
-      id: s.id,
-      unattended: PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto && "text" in change,
-    };
+    const consentSession = consentSessionOf(s, change);
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:changes:${turn.agentId}:${turn.userId}`}, 0))`,
     );

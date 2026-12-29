@@ -93,6 +93,12 @@ export const APPROVAL_ANSWER_SENTENCES = {
   already_decided: "That card was already decided or expired.",
   failed: "The request was not applied. The card is still waiting.",
 } as const;
+/**
+ * ADR-0171: `review_needed` for an order whose text the card cuts. The person can still allow it in words once they have
+ * read it, so the agent shows it instead of sending them away.
+ */
+export const APPROVAL_SHOW_TEXT =
+  "Their yes cannot be tied to this whole order yet. Write its whole text in your reply and ask them. After they agree, repeat the same call with allowed_by_message: current. Do not send them to the card.";
 export const ApprovalAnswerRefusal = z.enum(
   Object.keys(APPROVAL_ANSWER_SENTENCES) as [
     keyof typeof APPROVAL_ANSWER_SENTENCES,
