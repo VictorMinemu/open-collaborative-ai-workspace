@@ -107,6 +107,7 @@ import {
 } from "./session-people";
 import { projectInitials } from "./session-sidebar";
 import { SessionUsageIndicator } from "./session-usage";
+import { SessionWaiting } from "./session-waiting";
 import { firstSteerable } from "./steer";
 import { type ReadingSpot, readingAnchor, type StreamMode } from "./stream-modes";
 import { connectorCalls, oldestWaiting } from "./timeline-model";
@@ -813,6 +814,7 @@ function LoadedSession({
           canRename={renameAllowed(viewerCan, session.status)}
           origin={origin}
           assign={assign}
+          viewerCan={viewerCan}
         />
         {query.isError ? (
           <div role="status" className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
@@ -1198,7 +1200,9 @@ function SessionHeader({
   canRename,
   origin,
   assign,
+  viewerCan,
 }: {
+  viewerCan: readonly Permission[];
   usage: WorkSessionDetail["sessionUsage"];
   follow: ReturnType<typeof useWorkSessionFollow>;
   session: WorkSession;
@@ -1316,6 +1320,7 @@ function SessionHeader({
     <>
       {panel !== "people" && people.availability === "ready" && follow.conflict ? <FollowConflict /> : null}
       <OfflineStatus status={session.status} offlineSince={session.offlineSince} />
+      <SessionWaiting session={session} viewerCan={viewerCan} />
       {session.lastError && (session.status === "failed" || session.status === "idle") ? (
         <p
           role="alert"

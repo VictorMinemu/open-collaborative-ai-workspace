@@ -34,6 +34,7 @@ export async function startUsageWorkspace(proxy: boolean, receipts = false) {
     su,
     stack,
     client,
+    admin,
     async stop() {
       await device.close();
       await su.end();
@@ -151,7 +152,7 @@ export async function attachUsageDevice(
       expect(updated.status).toBe(200);
       expect(updated.body).toMatchObject({ model: "sonnet" });
     }
-    return { id, prompt, generate, rows, changeNextModel };
+    return { id, jwt: jwt ?? "", prompt, generate, rows, changeNextModel };
   }
   return { open, device };
 }

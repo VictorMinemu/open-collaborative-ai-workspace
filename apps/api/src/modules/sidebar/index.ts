@@ -41,7 +41,7 @@ import { createPermissionService } from "../organization";
 
 /**
  * A person's own sidebar (ADR-0159): which sections they keep open, their groups of chats and their own order of the
- * Work Zone (ADR-0174), on every device. The
+ * Work Zone (ADR-0177), on every device. The
  * rows are theirs alone (`personal_owner_only`), and no route can name another person.
  *
  * A group is a private view: placing a chat in it changes no permission and tells nobody. The rows hold ids; the chats'

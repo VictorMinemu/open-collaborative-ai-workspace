@@ -14,7 +14,7 @@ vi.mock("next/link", () => ({
 }));
 
 /**
- * ADR-0174: what a row says before anyone touches it. The moves themselves (pointer, finger, keyboard, menu) are in
+ * ADR-0177: what a row says before anyone touches it. The moves themselves (pointer, finger, keyboard, menu) are in
  * `e2e/tests/work-zone-sidebar-order.spec.ts`: they need a real browser.
  */
 
@@ -76,7 +76,7 @@ describe("a row that can be moved", () => {
   });
 });
 
-it("a personal repository has one menu for sharing it and for its place in the order (ADR-0127, ADR-0174)", () => {
+it("a personal repository has one menu for sharing it and for its place in the order (ADR-0127, ADR-0177)", () => {
   const repo: RepoRowModel = {
     projectId: A,
     name: "scratch",

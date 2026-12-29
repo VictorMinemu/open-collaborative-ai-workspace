@@ -1,7 +1,7 @@
 import { SIDEBAR_ORDER_ITEMS_MAX } from "@ocw/contracts";
 
 /**
- * The person's own order of the Work Zone sidebar (ADR-0174), as pure functions. A list (the sections, a department's
+ * The person's own order of the Work Zone sidebar (ADR-0177), as pure functions. A list (the sections, a department's
  * projects, a project's sessions, …) without a saved order keeps its automatic one.
  */
 

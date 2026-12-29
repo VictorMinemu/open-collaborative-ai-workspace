@@ -57,7 +57,7 @@ export interface SectionsProps extends RowContext {
   projects: Pick<UseQueryResult<WorkProjectIndex>, "status" | "error" | "refetch" | "data"> &
     Partial<Pick<UseQueryResult<WorkProjectIndex>, "isFetching">>;
   sessions: readonly WorkSession[];
-  /** The Personal section, drawn where the person has it among the departments (ADR-0174). */
+  /** The Personal section, drawn where the person has it among the departments (ADR-0177). */
   personal?: ReactNode;
 }
 
@@ -106,7 +106,7 @@ function SessionList({
   sessions: readonly WorkSession[];
   ctx: SubRowContext;
   more?: ReactNode;
-  /** The list the person can order (ADR-0174); a child session moves among its parent's. */
+  /** The list the person can order (ADR-0177); a child session moves among its parent's. */
   list?: string;
 }) {
   if (sessions.length === 0 && !more) return null;

@@ -58,8 +58,12 @@ export interface TokenService {
    * the frame actually sent; never stored, never logged, never an account credential.
    */
   signModelProxyToken(input: ModelProxyTokenInput): Promise<ModelProxyCredential>;
-  /** Model-proxy JWT → its strict claims; null for a user or device token and every invalid or expired token. */
-  verifyModelProxyToken(token: string): Promise<ModelProxyTokenClaims | null>;
+  /**
+   * Model-proxy JWT → its strict claims; null for a user or device token and every invalid or expired token.
+   * `expiredForSeconds` (ADR-0178) still reads one that expired at most that long ago: only the proxy asks for it, and
+   * decides itself (from `exp`) that nothing but a turn dispatched before the expiry may use it.
+   */
+  verifyModelProxyToken(token: string, expiredForSeconds?: number): Promise<ModelProxyTokenClaims | null>;
 }
 
 /** What a model-proxy credential is bound to (D-04). */
@@ -103,8 +107,8 @@ export function createTokenService(deps: {
     return p;
   };
 
-  async function verify(token: string, audience: string): Promise<JWTPayload | null> {
-    const options = { issuer, audience, algorithms: ["EdDSA"] };
+  async function verify(token: string, audience: string, clockTolerance = 0): Promise<JWTPayload | null> {
+    const options = { issuer, audience, algorithms: ["EdDSA"], clockTolerance };
     try {
       const used = keySet ?? load();
       try {
@@ -204,8 +208,8 @@ export function createTokenService(deps: {
       return { token, expiresAt: new Date(exp * 1000).toISOString() };
     },
 
-    async verifyModelProxyToken(token) {
-      const payload = await verify(token, MODEL_PROXY_TOKEN_AUDIENCE);
+    async verifyModelProxyToken(token, expiredForSeconds = 0) {
+      const payload = await verify(token, MODEL_PROXY_TOKEN_AUDIENCE, expiredForSeconds);
       if (!payload) return null;
       // Strict: a user or device token (other typ, aud or claims) never parses as a model-proxy token.
       const claims = ModelProxyTokenClaims.safeParse(payload);

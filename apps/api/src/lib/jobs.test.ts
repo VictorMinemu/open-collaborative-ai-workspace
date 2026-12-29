@@ -649,6 +649,7 @@ it("accepts only IDs for scratch expiration, empty payloads for global sweeps", 
     "file_rendition.sweep",
     "work_session.scratch_scan",
     "work_session.approval_scan",
+    "work_session.pause_scan",
     "work_session.archive_scan",
   ] as const) {
     expect(JOB_QUEUE_NAMES).toContain(name);

@@ -114,7 +114,7 @@ export function ProjectRow({
   onNewSession?: (() => void) | undefined;
   /** Folds the project's sessions; absent where a row has none under it (search results). */
   onToggle?: (() => void) | undefined;
-  /** The list it can be moved in (ADR-0174); absent in search results. */
+  /** The list it can be moved in (ADR-0177); absent in search results. */
   list?: string;
 }) {
   const { id, name, pill, live, active } = project;
@@ -269,7 +269,7 @@ export function SessionSubRow({
   viewerId: string | null;
   /** ADR-0158: it sits under the session that started it. */
   nested?: boolean;
-  /** The list it can be moved in (ADR-0174); absent where the order is not the person's. */
+  /** The list it can be moved in (ADR-0177); absent where the order is not the person's. */
   list?: string;
 }) {
   const status = rowStatusText(s, now);
@@ -392,7 +392,7 @@ export function RepoRow({
    * a 44 px target. Never on a repository whose project the viewer can't open: nobody can start there (D-14).
    */
   onNewSession?: (() => void) | undefined;
-  /** The list it can be moved in (ADR-0174); absent in search results. */
+  /** The list it can be moved in (ADR-0177); absent in search results. */
   list?: string;
   /** Opens "Share {repo}" (ADR-0127) from the repository's menu, which says why when the viewer can't share it. */
   onShare?: (() => void) | undefined;

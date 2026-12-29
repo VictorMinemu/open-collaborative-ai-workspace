@@ -675,7 +675,7 @@ it("admits one clock tap with the strict clock body", () => {
   expect(workspaceOperation("POST", "/api/v1/hr/clock?at=now")).toBeNull();
 });
 
-// ADR-0174: without it the installed app would keep a person's order on that computer only.
+// ADR-0177: without it the installed app would keep a person's order on that computer only.
 it("admits the person's own order of the sidebar, with ids only", () => {
   const path = "/api/v1/me/sidebar/orders";
   expect(permits(write("PATCH", path, { orders: { "wz:sections": ["personal", randomUUID()] } }))).toBe(true);

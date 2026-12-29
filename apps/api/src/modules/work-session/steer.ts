@@ -15,6 +15,7 @@ import { badRequest, conflict, notFound } from "../../lib/errors";
 import { attachmentRowsForWorkPrompt } from "../artifact";
 import type { AuditService } from "../audit";
 import type { DeviceHub } from "../device";
+import { dispatchText } from "./continuity";
 import { excludedPromptOrigin } from "./growth-feedback";
 import { attempt, lockPromptOperation, promptOperation, recordPromptOperation } from "./prompt-identity";
 import { publishQueue, refreshRequired, stale } from "./queue-order";
@@ -262,7 +263,7 @@ export async function steerQueuedPrompt(
     payload: {
       ...folder,
       promptId: p.id,
-      text: p.body,
+      text: dispatchText(s, p),
       permissionMode: mode,
       delivery: "steer",
       controlTarget: { promptId: into.id, attemptId: into.executionGrant.id },

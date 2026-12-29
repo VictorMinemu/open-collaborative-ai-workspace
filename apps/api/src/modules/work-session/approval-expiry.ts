@@ -198,7 +198,7 @@ export async function requestRetirement(
   deps: WorkSessionDeps,
   s: SessionRow,
   generation: number,
-  detail: { legacy?: boolean; reason?: "runtime_switch" } = {},
+  detail: { legacy?: boolean; reason?: "runtime_switch" | "credential" } = {},
 ): Promise<Retirement> {
   const commandId = await deps.hub.enqueue(tx, {
     deviceId: s.deviceId,
@@ -291,12 +291,15 @@ export async function confirmRetirement(
     s.deviceId,
     stale.map((row) => row.id),
   );
-  // Leave the cloud history intact. The old process' conversation may carry provider permissions.
+  // Leave the cloud history intact. The old process' conversation may carry provider permissions. A process replaced
+  // only for its credential (ADR-0178) keeps its conversation: the session goes on in it.
+  const runtimeSessionId = s.relaunch === pending.commandId ? s.runtimeSessionId : null;
   await tx
     .update(workSessions)
-    .set({ runtimeSessionId: null, mcpGeneration: null })
+    .set({ runtimeSessionId, mcpGeneration: null, relaunch: null })
     .where(and(eq(workSessions.organizationId, s.organizationId), eq(workSessions.id, s.id)));
-  s.runtimeSessionId = null;
+  s.relaunch = null;
+  s.runtimeSessionId = runtimeSessionId;
   s.mcpGeneration = null;
   await deps.audit.record(tx, {
     action: "work_session.retired",

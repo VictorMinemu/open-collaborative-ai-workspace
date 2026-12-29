@@ -3,7 +3,9 @@ import { type Tx, workPrompts } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
+import { noAccountSentence } from "../account-pool";
 import { sessionAdmission } from "./admission";
+import { continueNow, waitingState } from "./continuity";
 import { promptOperation, recordPromptTransition, transitionIdentity } from "./prompt-identity";
 import { mayJump, othersWaiting, publishQueue, queueDenied, reserveNext } from "./queue-order";
 import { pendingConversion } from "./scratch";
@@ -234,12 +236,23 @@ export async function submitWorkPrompt(
     return (await svc.prompts(tx, s.id)).find((row) => row.id === p.id)!;
   }
   if (s.status === "failed" || s.status === "completed") await svc.restart(tx, s, "reopen");
-  else await svc.tryDispatch(tx, s, waiting ? undefined : p.id, opts.hostFileProof);
+  else {
+    // ADR-0178: a person's message also continues a turn that waits; it does not sit out the time to the next attempt.
+    if (waiting && !opts.authorAgentId) await continueNow(tx, s);
+    await svc.tryDispatch(tx, s, waiting ? undefined : p.id, opts.hostFileProof);
+  }
   await svc.emitSession(tx, s.id);
   const result = (await svc.prompts(tx, s.id)).find((x) => x.id === p.id)!;
   // A skills refresh or an account change may have made an immediate turn wait.
   // Refuse and roll back every effect if the author cannot leave it in the queue.
-  if (!waiting && result.status === "queued") await authorize("work_session.queue");
+  // ADR-0178: its process is being replaced with a new credential; the turn is decided and starts by itself.
+  if (!waiting && result.status === "queued" && !s.relaunch) {
+    const held = await waitingState(tx, s.id);
+    const may = await svc.promptPermission(tx, s, actor.userId, opts.authorAgentId, "work_session.queue");
+    if (held && !may.allowed)
+      throw conflict(noAccountSentence(held.until ? new Date(held.until) : null), "no_account");
+    await authorize("work_session.queue");
+  }
   return result;
 }
 

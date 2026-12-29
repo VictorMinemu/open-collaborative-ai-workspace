@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startTestDatabase, type TestDatabase } from "./testing";
 
 /**
- * ADR-0159: a person's sidebar (open sections, groups of chats, its order: ADR-0174). A fresh database with every migration and post-migrate
+ * ADR-0159: a person's sidebar (open sections, groups of chats, its order: ADR-0177). A fresh database with every migration and post-migrate
  * applied: the checks and keys as the migrator, then as `ocw_app` the tenant policy, the RESTRICTIVE
  * `personal_owner_only` policy (a person reads and writes only their own rows, inside their own organization) and the
  * TRUNCATE revoke, on each table.

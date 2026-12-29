@@ -224,7 +224,7 @@ export interface SidebarInput {
   needs?: ReadonlySet<string>;
   /** When this browser last opened each session ("Your turn"); empty means never. */
   seen?: SeenMap;
-  /** The person's own order of some lists (ADR-0174); the others follow the automatic one. */
+  /** The person's own order of some lists (ADR-0177); the others follow the automatic one. */
   orders?: SidebarOrders;
 }
 
@@ -335,9 +335,9 @@ export interface SidebarModel {
   settled: SettledModel | null;
   sections: UnitSectionModel[];
   personal: PersonalModel | null;
-  /** The sections from top to bottom: department ids and `personal` (ADR-0174). */
+  /** The sections from top to bottom: department ids and `personal` (ADR-0177). */
   order: string[];
-  /** The lists drawn now whose rows can be moved, by key (ADR-0174). */
+  /** The lists drawn now whose rows can be moved, by key (ADR-0177). */
   lists: ReadonlyMap<string, SortableList>;
   /** Session ids placed in the tree (PD-07 (a) ∪ (b)): Needs you and Settled draw only from these (07.10-04). */
   scope: ReadonlySet<string>;
@@ -371,7 +371,7 @@ interface SubRows {
  * The sub-rows of one project or repository: the active sessions capped, plus the open one unless it was settled.
  * ADR-0158: a child session sits right under the one that started it, up to the same cap, and takes no place from the
  * others; once its parent is settled it is a row of its own that still takes none, so settling a parent hides no child.
- * ADR-0174: in the person's order the cap never hides a session at work, one that waits on them or the open one.
+ * ADR-0177: in the person's order the cap never hides a session at work, one that waits on them or the open one.
  */
 function subRows(
   sessions: readonly WorkSession[],
@@ -445,7 +445,7 @@ function subRows(
 
 /**
  * What a collapsed section, project or repository keeps in sight: the open session (unless it was settled) and the ones
- * in `needs`, a child right under its parent when both stay (ADR-0158), each list in the person's order (ADR-0174).
+ * in `needs`, a child right under its parent when both stay (ADR-0158), each list in the person's order (ADR-0177).
  */
 function keptSessions(all: readonly WorkSession[], input: SidebarInput, listKey: string): WorkSession[] {
   const keep = all.filter(

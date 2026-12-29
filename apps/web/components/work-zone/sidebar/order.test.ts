@@ -2,7 +2,7 @@ import { SIDEBAR_ORDER_ITEMS_MAX } from "@ocw/contracts";
 import { describe, expect, it } from "vitest";
 import { inOrder, moveStep, moveToSlot, orderToSave, slotAt } from "./order";
 
-/** ADR-0174: the pure rules of a person's own order in the Work Zone sidebar. */
+/** ADR-0177: the pure rules of a person's own order in the Work Zone sidebar. */
 
 const id = (x: string) => x;
 

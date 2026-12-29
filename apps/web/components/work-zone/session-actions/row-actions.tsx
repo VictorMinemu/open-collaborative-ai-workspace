@@ -80,7 +80,7 @@ export function SessionRowActions({
   className?: string;
   /** Items drawn before the shared ones in both menus (a separator follows when shared items come after). */
   lead?: ReactNode;
-  /** The sidebar's "Move up", "Move down" and "Reset order" (ADR-0174); null when the row cannot be moved. */
+  /** The sidebar's "Move up", "Move down" and "Reset order" (ADR-0177); null when the row cannot be moved. */
   arrange?: ReactNode;
   /** The ⋯ element to render instead of the hover-revealed one (its own look; it keeps the name and testid). */
   trigger?: ReactElement;

@@ -1112,7 +1112,7 @@ describe("searchSidebar (D-08, UI-SPEC § 11, C-01)", () => {
   });
 });
 
-describe("the person's own order (ADR-0174)", () => {
+describe("the person's own order (ADR-0177)", () => {
   const hour = (h: number) => `2026-10-27T${String(h).padStart(2, "0")}:00:00Z`;
   const list = (model: ReturnType<typeof build>, key: string) => model.lists.get(key);
   const three = () => {

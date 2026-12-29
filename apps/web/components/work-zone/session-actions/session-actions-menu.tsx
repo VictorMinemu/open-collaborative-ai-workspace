@@ -45,7 +45,7 @@ export function SessionMenuItems({
   onSelect: (action: SessionAction) => void;
   /** Something the caller drew before these items (the header's Browser item, the people row's Open). */
   leading?: boolean;
-  /** The sidebar's own items (Move up, Move down, Reset order; ADR-0174), before Archive. */
+  /** The sidebar's own items (Move up, Move down, Reset order; ADR-0177), before Archive. */
   arrange?: ReactNode;
 }) {
   const entries = menuEntries(menu, { leading });
