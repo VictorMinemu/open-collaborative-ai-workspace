@@ -91,12 +91,9 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
           }),
         )
         .toBe(true);
-      await main.getByRole("button", { name: "Check viewer" }).click();
-      await expect.poll(observe).toMatchObject({ sent: 1, completed: [200], failed: 0 });
-      const check = main.locator('iframe[title="Mini app viewer check"]');
-      await expect(check.contentFrame().getByText("Viewer ready", { exact: true })).toBeVisible();
-      await activate(main.getByRole("button", { name: "Close viewer" }));
-      await expect(check).toHaveCount(0);
+      // ADR-0169: the viewer check is an administrator's; a member only meets the apps.
+      await expect(main.getByRole("link", { name: /Inspection planner/ })).toBeVisible();
+      await expect(main.getByRole("button", { name: "Check viewer" })).toHaveCount(0);
       await main.goto(`${web}/agent/${seed.botId}/c/${seed.dmId}`);
       await expect(main.getByRole("heading", { name: "Which inspection shift?", exact: true })).toBeVisible();
       const question = main.getByTestId("question-card").filter({ hasText: "Early shift" });
@@ -109,7 +106,7 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
       await activate(main.getByRole("button", { name: "Open app", exact: true }));
       const holder = main.locator('iframe[title^="Mini app · "]');
       await expect(holder).toHaveAttribute("sandbox", "allow-scripts");
-      await expect.poll(observe).toMatchObject({ sent: 2, completed: [200, 200], failed: 0 });
+      await expect.poll(observe).toMatchObject({ sent: 1, completed: [200], failed: 0 });
       await expect(holder.contentFrame().getByText("East warehouse")).toBeVisible();
       const child = main.frames().find((f) => f.url().split("#", 1)[0] === documentURL);
       if (!child) throw new Error("The signed-in panel used an unexpected bootstrap.");
@@ -147,7 +144,7 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
       await main.goto(`${web}/mini-apps/${seed.appId}`);
       expect(child.isDetached()).toBe(true);
       await activate(main.getByRole("button", { name: "Open app", exact: true }));
-      await expect.poll(observe).toMatchObject({ sent: 3, completed: [200, 200, 200], failed: 0 });
+      await expect.poll(observe).toMatchObject({ sent: 2, completed: [200, 200], failed: 0 });
       await expect(holder.contentFrame().getByText("East warehouse")).toBeVisible();
       const beforeSwitch = main.frames().find((frame) => frame.url().split("#", 1)[0] === documentURL);
       if (!beforeSwitch) throw new Error("The live viewer must be present before switching servers.");
@@ -230,19 +227,10 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
           )
           .toBe(true);
         checks[0] = 8;
-        await activate(main.getByRole("button", { name: "Check viewer", exact: true }));
-        const check = main.locator('iframe[title="Mini app viewer check"]');
+        // ADR-0169: the viewer check is an administrator's; a member only meets the apps.
+        await expect(main.getByRole("link", { name: /Inspection planner/ })).toBeVisible({ timeout: 15000 });
+        await expect(main.getByRole("button", { name: "Check viewer", exact: true })).toHaveCount(0);
         checks[0] = 9;
-        await expect(check.contentFrame().getByText("Viewer ready", { exact: true })).toBeVisible({
-          timeout: 10000,
-        });
-        checks[0] = 91;
-        await checkOpaque(check);
-        checks[0] = 92;
-        expect(main.frames().filter((frame) => frame.url().startsWith(`${viewer}#desktop.`))).toHaveLength(1);
-        checks[0] = 93;
-        await activate(main.getByRole("button", { name: "Close viewer" }));
-        await expect(check).toHaveCount(0);
         const appPath = `/mini-apps/${seed.scope.appId}`;
         const holder = main.locator('iframe[title^="Mini app · "]');
         const mounted = async (heading: string) => {
@@ -281,12 +269,12 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
         checks[0] = 14;
         await seed.access(true);
         await open("/mini-apps");
-        await expect(main.getByRole("button", { name: "Check viewer", exact: true })).toBeVisible();
+        await expect(main.getByRole("link", { name: /Inspection planner/ })).toBeVisible();
         await open(appPath);
         const third = await mounted("Updated inspection visits");
         expect(second.url() === third.url()).toBe(false);
         const counts = await observed();
-        expect(counts.viewer).toBeGreaterThanOrEqual(4);
+        expect(counts.viewer).toBeGreaterThanOrEqual(3);
         expect(counts.files).toBe(0);
         expect(application.windows()).toHaveLength(1);
         previous = main;
@@ -294,19 +282,19 @@ if (!process.env.OCW_PACKAGE_TEST_ROOT) {
         oldOrigin = viewer;
         checks[0] = 15;
       },
-      async ({ main, open, viewer, observed, checks }) => {
+      async ({ main, open, seed, viewer, observed, checks }) => {
         // The proof entry has no tray. A fresh launch must select a different
         // partition, login and approved viewer. Development also checks a hot switch.
         checks[0] = 16;
         if (!previous?.isClosed() || !oldFrame || oldOrigin === viewer) throw new Error();
         await expect(oldFrame.evaluate(() => document.title)).rejects.toThrow();
         await expect(main.locator("iframe")).toHaveCount(0);
-        await open("/mini-apps");
-        await activate(main.getByRole("button", { name: "Check viewer", exact: true }));
-        const holder = main.locator('iframe[title="Mini app viewer check"]');
-        await expect(holder.contentFrame().getByText("Viewer ready", { exact: true })).toBeVisible({
-          timeout: 10000,
-        });
+        await open(`/mini-apps/${seed.scope.appId}`);
+        await activate(main.getByRole("button", { name: "Open app", exact: true }));
+        const holder = main.locator('iframe[title^="Mini app · "]');
+        await expect(
+          holder.contentFrame().getByRole("heading", { name: "Inspection visits", exact: true }),
+        ).toBeVisible({ timeout: 10000 });
         await checkOpaque(holder);
         expect(main.frames().some((frame) => frame.url().startsWith(`${viewer}#desktop.`))).toBe(true);
         expect(main.frames().some((frame) => frame.url().startsWith(`${oldOrigin}#`))).toBe(false);
