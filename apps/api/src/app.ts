@@ -67,6 +67,7 @@ import { companySettings, createAgentSettings, mySettings } from "./modules/agen
 import { createAiChatModule } from "./modules/ai-chat";
 import { type ApprovalService, createApprovalModule } from "./modules/approval";
 import { createApprovalsInboxModule } from "./modules/approvals-inbox";
+import { createAppsModule } from "./modules/apps";
 import { createArtifactModule, type ObjectStorage } from "./modules/artifact";
 import { createAssistantImportModule } from "./modules/assistant-import";
 import { createAuditService } from "./modules/audit";
@@ -810,6 +811,7 @@ export async function buildApp(
   core.inventoryTools = (tx, agentId, humanUserId) =>
     currentTurn(tx, perms, { agentId, humanUserId, conversationKind: "dm" }, core.env);
   registerPublicRoutes(app, miniApps.ctx);
+  const madeApps = createAppsModule(core, { perms });
   const automation = createAutomationModule(core, {
     perms,
     approvals: approvals.service,
@@ -878,6 +880,7 @@ export async function buildApp(
     createNoticeModule(core, approvals.service, opts.nativePushFixture), // 07.24-14: a person's own notices (D-05, D-07, D-09): list, count, one, state
     artifactModule,
     miniApps,
+    madeApps,
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
     createSidebarModule(core), // ADR-0159: a person's open sections and groups of chats
