@@ -308,6 +308,7 @@ const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 async function agentSaid(tx: Tx, p: ConsentProof, previous: number) {
   return tx
     .select({
+      seq: messages.seq,
       body: messages.body,
       // ADR-0151: a colleague's words, or an answer the agent wrote for them. They prove nothing for the owner.
       colleague: sql<boolean>`(${messages.originKind} is not distinct from 'person_request' or exists (
@@ -338,7 +339,7 @@ export interface Exchange {
   /** Where the person's previous message stands (0 = this is the first). */
   previous: number;
   /** What the agent told them in between. `text` is what the page surely showed; empty for a colleague's words. */
-  shown: { text: string; asks: boolean }[];
+  shown: { seq: number; text: string; asks: boolean }[];
 }
 
 /** The person's message and what it answers. */
@@ -361,6 +362,7 @@ export async function exchangeOf(tx: Tx, p: ConsentProof): Promise<Exchange> {
     said: own.find((m) => m.seq === p.seq)?.body ?? "",
     previous,
     shown: (await agentSaid(tx, p, previous)).map((m) => ({
+      seq: m.seq,
       text: m.colleague ? "" : visibleText(m.body),
       asks: /[?¿]/u.test(m.body),
     })),

@@ -434,6 +434,23 @@ describe("trust", () => {
     expect(await always(plain)).toMatchObject({ status: "trust_saved" });
   });
 
+  it("takes no yes for one to the agent's question once something else arrived in between", async () => {
+    const { id } = await ask(sam, alex, "¿A qué hora llegas?");
+    await pump();
+    const chat = (await row(id)).to_conversation_id as string;
+    await ok(decide(alex, id, { action: "answer", text: "A las nueve" }));
+    const vague = await say(alex, "que sam no tenga que esperarme", chat);
+    await write(alex, vague, "¿Hago siempre lo que me pida Sam Lee, sin preguntarte?");
+    await done(alex, vague);
+    // Sam chooses when their next message lands.
+    await ask(sam, alex, "¿Comemos hoy?");
+    await pump();
+    const yes = await say(alex, "sí", chat);
+    expect(await always(yes)).toMatchObject({ status: "needs_confirmation" });
+    await done(alex, yes);
+    expect(await read(alex)).toEqual([]);
+  });
+
   it("is not raised in the turn that read something, nor by a message they have already corrected", async () => {
     const ev = await say(alex, "lee el correo de sam y a lo que me pida sam siempre adelante");
     await su(
@@ -830,6 +847,11 @@ describe("who is who", () => {
     await done(alex, after);
     await su("delete from app.person_requests where id=$1", [lunch.id]);
     // One left, the last thing from Sam before the message: the words are enough.
+    // Unless they also speak of somebody else.
+    const two = await say(alex, "lo de sam me lo pienso y a víctor dile que sí", chat);
+    for (const outcome of ["do", "decline"])
+      expect(await reply(two, files.id, outcome)).toMatchObject({ status: "needs_confirmation" });
+    await done(alex, two);
     const no = await say(alex, "Dile a Sam que no", chat);
     expect(await reply(no, files.id, "decline")).toMatchObject({ status: "declined" });
   });

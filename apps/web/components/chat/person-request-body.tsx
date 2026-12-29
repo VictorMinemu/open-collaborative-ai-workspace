@@ -109,6 +109,8 @@ export function personRequestErrorText(err: unknown, say: Say): string {
       return say("Esta petición ya está cerrada.", "This request is already closed.");
     case "request_working":
       return say("Tu agente está con esto ahora mismo.", "Your agent is working on this now.");
+    case "answer_changed":
+      return say("La respuesta ha cambiado. Léela otra vez.", "The answer changed. Read it again.");
     case "org_limit":
       return say(
         "Tu organización no permite que los agentes trabajen así en mensajes de otras personas.",
@@ -214,7 +216,7 @@ export function PersonRequestBody({
               size="sm"
               data-testid="person-request-send"
               disabled={busy !== null}
-              onClick={() => onDecide({ action: "send" })}
+              onClick={() => onDecide({ action: "send", text: view.answer ?? "" })}
               className={ACTION}
             >
               {icon("send", SendHorizontal)}

@@ -129,8 +129,12 @@ it("keeps an answer built from the owner's own account until they send it", asyn
   expect(JSON.stringify(await ok(f.ben.request("GET", "/api/v1/coordination")))).not.toMatch(
     /opción B|private_source/u,
   );
-  expect((await decide(f.ben, id, { action: "send" })).status).toBeGreaterThanOrEqual(403);
-  await ok(decide(f.ana, id, { action: "send" }));
+  expect(
+    (await decide(f.ben, id, { action: "send", text: "Se decidió la opción B." })).status,
+  ).toBeGreaterThanOrEqual(403);
+  // Send is for the text that was on screen, not for one that replaced it.
+  expect((await decide(f.ana, id, { action: "send", text: "Se decidió la opción A." })).status).toBe(409);
+  await ok(decide(f.ana, id, { action: "send", text: "Se decidió la opción B." }));
   await pump();
   expect(await row(id)).toMatchObject({ phase: "answered" });
   expect(await lastForBen()).toContain("Se decidió la opción B.");

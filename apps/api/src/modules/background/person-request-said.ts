@@ -27,12 +27,16 @@ import {
   proveConsent,
 } from "../approval";
 import {
+  addressed,
+  asksForAll,
   asksToSend,
   dictated,
   doubtful,
   drafted,
   type Excerpt,
   lasting,
+  lastingFor,
+  leadsTo,
   namedTogether,
 } from "./person-request-words";
 
@@ -54,6 +58,8 @@ export interface Said extends Exchange {
   colleagues: Person[];
   /** The colleague this standing chat is about. */
   here: string | null;
+  /** Something else reached the chat after the last thing the agent said: a yes may be about that. */
+  interrupted: boolean;
   /** Whose answers arrived since the person's previous message. */
   answered: string[];
 }
@@ -114,10 +120,29 @@ export async function whatTheySaid(tx: Tx, turn: Turn): Promise<Said | null> {
     mixed: proof.outside !== "never",
     colleagues: await colleaguesOf(tx),
     here: await chatPerson(tx, turn),
+    interrupted: await cameBetween(tx, turn, exchange.shown.at(-1)?.seq ?? proof.seq, proof.seq),
     answered: answers.map((a) => a.id),
   };
 }
 
+/** Whether anybody but the person posted between two messages, cards included. */
+async function cameBetween(tx: Tx, turn: Turn, from: number, to: number): Promise<boolean> {
+  const [hit] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, turn.conversationId),
+        gt(messages.seq, from),
+        lt(messages.seq, to),
+        or(ne(messages.authorKind, "user"), ne(messages.authorId, turn.userId)),
+      ),
+    )
+    .limit(1);
+  return !!hit;
+}
+
+const namesOf = (people: readonly Person[]) => people.map((p) => p.displayName);
 const idsIn = (said: Said, text: string) => new Set([...namedIn(text, said.colleagues)].map((p) => p.userId));
 const only = (ids: ReadonlySet<string>, id: string) => ids.size === 1 && ids.has(id);
 
@@ -178,9 +203,20 @@ export async function givesTrust(tx: Tx, said: Said, personId: string): Promise<
   const asked = questions(said.shown.at(-1)?.text ?? "").at(-1) ?? "";
   if (doubtful(own)) return false;
   // "De Nacho me fío, y dile a Sam que voy" trusts Nacho, not Sam.
-  if (lasting(own)) return meansOnly(said, own, personId);
-  return lasting(asked) && only(idsIn(said, asked), personId) && meansOnly(said, own, personId);
+  const names = namesOf(said.colleagues);
+  if (lasting(own, names))
+    return meansOnly(said, own, personId) && lastingFor(own, namesOf([...namedIn(own, said.colleagues)]));
+  return (
+    !said.interrupted &&
+    asksForAll(asked, names) &&
+    only(idsIn(said, asked), personId) &&
+    meansOnly(said, own, personId)
+  );
 }
+
+/** Whether a yes or a no is about this colleague and nobody else ("lo de Sam lo pienso, a Víctor dile que sí"). */
+export const isOnlyAbout = (said: Said, personId: string) =>
+  isAbout(said, personId) && meansOnly(said, ownWords(said.said), personId);
 
 /** Whether nobody but this colleague is named, alone or together with others ("a Nacho y a Rosa"). */
 function meansOnly(said: Said, words: string, personId: string): boolean {
@@ -190,11 +226,7 @@ function meansOnly(said: Said, words: string, personId: string): boolean {
   return named.some((p) => p.userId === personId) && (named.length === 1 || together(words, named));
 }
 
-const together = (words: string, people: readonly Person[]) =>
-  namedTogether(
-    words,
-    people.map((p) => p.displayName),
-  );
+const together = (words: string, people: readonly Person[]) => namedTogether(words, namesOf(people));
 
 const questions = (text: string) => text.match(/[^.!?\n]+\?/gu) ?? [];
 
@@ -215,22 +247,33 @@ function givenTo(said: Said, own: Excerpt, personId: string): boolean {
  * What may leave in the person's name in a chat with outside words: their own, as typed, or a draft they just read and
  * accepted. Null = neither, so they have to see it first.
  */
-export function wordsToSend(said: Said, personId: string, text: string): string | null {
+export function wordsToSend(
+  said: Said,
+  personId: string,
+  text: string,
+  /** They have something of this colleague to answer, so a message with nothing else in it is the answer. */
+  answering = false,
+): string | null {
   const own = dictated(said.said, text);
   if (own && own.text.length <= PERSON_REQUEST_LIMITS.answerChars) {
-    if (givenTo(said, own, personId)) return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
+    const names = namesOf([...namedIn(`${own.before} ${own.after}`, said.colleagues)]);
+    if (leadsTo(own, names, answering) && givenTo(said, own, personId))
+      return own.text.replace(/\p{L}/u, (c) => c.toUpperCase());
   }
   // A draft: whole, in the last thing the agent said, with whom it is for and, as its one question, whether to send it.
   // Their answer has no doubt in it and gives it to nobody else.
   const reply = ownWords(said.said);
-  if (doubtful(reply) || !together(reply, [...namedIn(reply, said.colleagues)])) return null;
+  if (said.interrupted || doubtful(reply) || !together(reply, [...namedIn(reply, said.colleagues)]))
+    return null;
   const draft = drafted(said.shown.at(-1)?.text ?? "", text);
   const [asked, ...more] = questions(draft?.after ?? "");
   if (!draft || !asked || more.length || !asksToSend(asked)) return null;
   const named = idsIn(said, `${draft.before} ${draft.after}`);
   const theirs = idsIn(said, reply);
   if (namesUnclear(reply, said.colleagues) || (theirs.size > 0 && !only(theirs, personId))) return null;
-  return only(named, personId) || (named.size === 0 && said.here === personId) ? draft.text : null;
+  if (namesUnclear(draft.before, said.colleagues)) return null;
+  const forHere = named.size === 0 && said.here === personId && !addressed(draft.before);
+  return only(named, personId) || forHere ? draft.text : null;
 }
 
 /** Whether the message says only yes: no "no", no condition and no question in it. */

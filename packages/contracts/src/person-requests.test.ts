@@ -122,6 +122,8 @@ describe("wire shapes", () => {
     expect(PersonRequestDecision.safeParse({ action: "answer" }).success).toBe(false);
     expect(PersonRequestDecision.safeParse({ action: "answer", text: "A las 5" }).success).toBe(true);
     expect(PersonRequestDecision.safeParse({ action: "do", text: "x" }).success).toBe(false);
+    expect(PersonRequestDecision.safeParse({ action: "send" }).success).toBe(false);
+    expect(PersonRequestDecision.safeParse({ action: "send", text: "A las 5" }).success).toBe(true);
   });
 
   it("the tool takes a name and a message, never an id of a person or a trust level on send", () => {

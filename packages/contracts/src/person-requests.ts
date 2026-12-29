@@ -76,7 +76,9 @@ export const PersonRequestDecision = z
     text: z.string().trim().min(1).max(PERSON_REQUEST_LIMITS.answerChars).optional(),
   })
   .refine((x) => x.action !== "answer" || !!x.text, "An answer needs its text")
-  .refine((x) => !x.text || x.action === "answer" || x.action === "decline", "Only an answer carries text");
+  // `send` repeats the text that was on screen, so a newer one never leaves unread.
+  .refine((x) => x.action !== "send" || !!x.text, "Send needs the text it sends")
+  .refine((x) => !x.text || ["answer", "decline", "send"].includes(x.action), "Only an answer carries text");
 export type PersonRequestDecision = z.infer<typeof PersonRequestDecision>;
 
 /** The `person_request` card as its owner sees it, composed by the API; never by an agent. */

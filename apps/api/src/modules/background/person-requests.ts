@@ -407,6 +407,8 @@ export async function decide(
       return answerWith(tx, core, row, d.text ?? "", "person");
     case "send":
       if (row.phase !== "review" || !row.answer) throw gone();
+      if (row.answer.trim() !== d.text)
+        throw conflict("The answer changed. Read it again.", "answer_changed");
       return answerWith(tx, core, row, row.answer, "agent");
     case "discard":
       if (row.phase !== "review") throw gone();

@@ -24,6 +24,7 @@ import {
   givesTrust,
   isAbout,
   isMixed,
+  isOnlyAbout,
   isPersonTurn,
   isPlain,
   isTheOneMeant,
@@ -241,7 +242,7 @@ export function teammateTool(deps: RunDeps) {
     const sender = said.colleagues.find((p) => p.userId === row.senderId);
     if (!sender) return needsWord("Point to the card.");
     if (call.outcome === "answer") return answer(tx, row, said, sender, call.message ?? "");
-    if (!isAbout(said, sender.userId) || !(await isTheOneMeant(tx, said, row)))
+    if (!isOnlyAbout(said, sender.userId) || !(await isTheOneMeant(tx, said, row)))
       return needsWord(
         `Their words may be about something else. Ask in one line whether they mean what ${short(sender)} asked, or point to the card.`,
       );
@@ -272,7 +273,7 @@ export function teammateTool(deps: RunDeps) {
   ): Promise<TeammateToolResult> {
     if (hasChatSecret(text))
       return refused("secret", "The answer looks like it holds a password or key. It was not sent.");
-    const own = wordsToSend(said, sender.userId, text);
+    const own = wordsToSend(said, sender.userId, text, true);
     if (!own) {
       if (said.here !== sender.userId && !isAbout(said, sender.userId))
         return needsWord("Ask the person whose request they mean, by name, or point to the card.");
