@@ -78,9 +78,10 @@ When a bot's page needed an account, the person had to open the live view, type 
   redirects a page makes. The bot can't open one without the cross-site approval, and an act anywhere under one counts as
   an act with the person's account. While a session has linked hosts, a page the site itself sends out of its domain is
   not shown to the bot (no text, title or screenshot), because the provider's cookies are good on all its hosts. Neither is
-  a frame in a screenshot, nor a file that was fetched with those cookies on its way. In the
-  live view the person may also go through a provider by hand: the lock lets through `https:` pages reached within a
-  minute of their own input, and those they already passed.
+  a frame in a screenshot, nor a file that came through that provider (fetched with those cookies on its way, or asked for
+  by one of its pages) or whose way is not known. In the live view the person may also go
+  through a provider by hand: the lock lets through `https:` pages reached within a minute of their own input, and those
+  they already passed.
 - **Expiry changes.** A session lasts the organization's maximum (30 days by default) from the sign-in. When the site ends
   it earlier, the saved sign-in renews it.
 - It is sealed on success, after every signed-in call, on close, and every 60 seconds while a page is open. An export that

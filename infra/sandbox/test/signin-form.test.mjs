@@ -39,6 +39,15 @@ const signedIn = async (contextId, user, on = agent) => {
   }
   assert.fail(`never signed in as ${user}`);
 };
+/** What became of the file a page of the site's ends up sending the browser, through a frame in it. */
+async function sentFiles(contextId, path) {
+  const heard = agent.events.length;
+  await agent.ok("contextNavigate", { contextId, url: `https://${APP}${path}` });
+  const files = () =>
+    agent.events.slice(heard).filter((e) => e.contextId === contextId && /^download/.test(e.event));
+  for (let i = 0; i < 40 && files().length === 0; i += 1) await new Promise((r) => setTimeout(r, 100));
+  return files().map((e) => e.event);
+}
 async function lockAndExport(contextId, lock = SITE, on = agent) {
   await on.ok("contextLock", { contextId, memberId: randomUUID(), ...lock });
   return (await on.ok("contextExportState", { contextId })).storageState;
@@ -164,7 +173,8 @@ describe("sign-in forms", { concurrency: 6 }, () => {
   });
 
   test("a refusal without a form is told from a small page that is inside", async () => {
-    const c = await open(`https://${APP}/`);
+    // Not from the front page: signed out, it sends itself to the sign-in and may win over the next address.
+    const c = await open(`https://${APP}/words?t=hello`);
     const says = async (t) => {
       await agent.ok("contextNavigate", {
         contextId: c,
@@ -427,16 +437,10 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     );
     // An embedded page of the provider's is masked, one in a closed shadow root or with an odd tag name too.
     assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 3);
-    // Nor a file one of those embedded pages sends itself to.
-    const heard = agent.events.length;
-    await agent.ok("contextNavigate", { contextId: c, url: `https://${APP}/inside` });
-    const files = () =>
-      agent.events.slice(heard).filter((e) => e.contextId === c && /^download/.test(e.event));
-    for (let i = 0; i < 40 && files().length === 0; i += 1) await new Promise((r) => setTimeout(r, 100));
-    assert.deepEqual(
-      files().map((e) => e.event),
-      ["downloadRefused"],
-    );
+    // Nor a file one of those embedded pages sends itself to, directly or through a page elsewhere; another service's is.
+    assert.deepEqual(await sentFiles(c, "/inside"), ["downloadRefused"]);
+    assert.deepEqual(await sentFiles(c, "/inside?viewer"), ["downloadRefused"]);
+    assert.deepEqual(await sentFiles(c, "/inside?ad"), ["download"]);
     // The person approved another host: a page that sends the bot on to the provider opens nothing.
     const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
     const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });
@@ -462,6 +466,14 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     const renewed = await open(`https://${APP}/sso`, { storageState, memberId: randomUUID(), ...lock });
     await signedIn(renewed, "ana (provider)");
     await close(renewed);
+  });
+
+  test("a provider whose cookies are good under one path only is still the provider", async () => {
+    const c = await open(`https://${APP}/sso`);
+    await fill(c, { username: "deep", password: PASSWORD }, `https://${PROVIDER}`);
+    await agent.ok("contextLock", { contextId: c, memberId: randomUUID(), ...SITE, linkedHosts: [PROVIDER] });
+    assert.deepEqual(await sentFiles(c, "/inside"), ["downloadRefused"]);
+    await close(c);
   });
 
   test("no frame leaves while the first answer is written", async () => {

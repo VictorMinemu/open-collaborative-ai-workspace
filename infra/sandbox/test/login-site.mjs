@@ -174,6 +174,8 @@ export async function startLoginSite() {
             `<h1>Sign in</h1><form method="post" action="https://${PROVIDER}/login"><input name="user" autocomplete="username"><input type="password" name="pass"><button>Sign in</button></form>`,
           ),
         );
+      if (url.pathname === "/viewer")
+        return html(page("Viewer", "", `location.href = "/file?viewed-" + location.search.slice(1);`));
       if (url.pathname === "/to-provider") return go(`https://${PROVIDER}/login`);
       // The same form, with its address hidden behind a control of that name, or on a second button.
       if (url.pathname === "/clobbered")
@@ -193,7 +195,14 @@ export async function startLoginSite() {
       return html(page("Evil", "<h1>Evil</h1>"));
     }
     if (host === PROVIDER_MAIL && route === "GET /onward")
-      return html(page("Onward", "", `location.href = "https://${EVIL}/file?onward";`));
+      // Or to a page elsewhere, which asks for the file.
+      return html(
+        page(
+          "Onward",
+          "",
+          `location.href = "https://${EVIL}/${url.search ? "viewer?mail" : "file?onward"}";`,
+        ),
+      );
     if (host === PROVIDER_MAIL && route === "GET /signed") return go(`https://${EVIL}/file`);
     if (host === PROVIDER_MAIL)
       return html(page("Inbox", `<h1>Inbox</h1><p>${jar.wide ? "Private mail of ana" : "Signed out"}</p>`));
@@ -204,9 +213,11 @@ export async function startLoginSite() {
         const b = await bodyOf(req);
         state.posts.push(b);
         if (b.pass !== state.password) return html(loginForm("Wrong password. Try again."), 401);
+        // "deep": a provider whose cookies are good under one path only.
+        const path = b.user === "deep" ? "/in" : "/";
         return go(`https://${APP}/oidc?ok=1`, [
-          "idp=1; Path=/; Secure; HttpOnly; Max-Age=2592000",
-          "wide=1; Domain=other-provider.test; Path=/; Secure; HttpOnly; Max-Age=2592000",
+          `idp=1; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
+          `wide=1; Domain=other-provider.test; Path=${path}; Secure; HttpOnly; Max-Age=2592000`,
         ]);
       }
       return html(loginForm(null));
@@ -237,7 +248,12 @@ const odd = document.createElementNS("http://www.w3.org/1999/xhtml", "x:iframe")
         );
       // A page of the provider's in it sends itself on to a file kept elsewhere.
       if (route === "GET /inside")
-        return html(page("Inside", `<h1>Inside</h1><iframe src="https://${PROVIDER_MAIL}/onward"></iframe>`));
+        return html(
+          page(
+            "Inside",
+            `<h1>Inside</h1><iframe src="${url.searchParams.has("ad") ? `https://${EVIL}/viewer?ad` : `https://${PROVIDER_MAIL}/onward${url.search}`}"></iframe>`,
+          ),
+        );
       if (route === "GET /to-cdn") return go(`https://${EVIL}/file`);
       if (route === "GET /to-mail-file") return go(`https://${PROVIDER_MAIL}/file`);
       if (route === "GET /to-mail-signed") return go(`https://${PROVIDER_MAIL}/signed`);

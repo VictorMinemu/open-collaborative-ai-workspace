@@ -1355,6 +1355,9 @@ async function contextDownload(input) {
 
 // ---------------------------------------------------------------- download capture
 
+/** Stands for a part of a file's way that is not known: never the bot's. */
+const UNKNOWN_HOP = "unknown:";
+
 const insideSite = (ctx, url) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(url));
 
 /** Whether `url` could be sent a cookie of a linked host: they share the end of their names. */
@@ -1365,9 +1368,9 @@ const nearProvider = (ctx, url) => {
 
 /**
  * ADR-0152: keeps, for every address outside the site a navigation asked for, what `fetchedAsMember` must look at: who
- * asked (the referrer; without one, any page of another service that is open), and the redirects since the site last
- * answered. Two ways to one address are kept together, and only an address with nothing to look at is ever forgotten:
- * one that is not here is refused.
+ * asked (the referrer; without one, any page of another service that is open) with what was on that page's own way, and
+ * the redirects since the site last answered. Two ways to one address are kept together, and only an address with
+ * nothing to look at is ever forgotten: one that is not here is refused.
  */
 function noteWay(ctx, req) {
   if (ctx.linkedHosts.length === 0 || insideSite(ctx, req.url())) return;
@@ -1378,12 +1381,18 @@ function noteWay(ctx, req) {
     first = r;
   }
   const { referer } = first.headers();
-  const asked = referer
-    ? [referer]
-    : ctx.context
-        .pages()
-        .flatMap((p) => p.frames().map((f) => f.url()))
-        .filter((u) => !/^(about|chrome-error):|^$/.test(u) && !insideSite(ctx, u));
+  const asked = referer ? [referer] : [];
+  if (!referer || !insideSite(ctx, referer)) {
+    const pages = ctx.context
+      .pages()
+      .flatMap((p) => p.frames().map((f) => f.url()))
+      .filter((u) => !/^(about|chrome-error):|^$/.test(u) && !insideSite(ctx, u))
+      .filter((u) => !referer || hostOf(u) === hostOf(referer));
+    // The person approved that host for the visit: its pages are the bot's to use.
+    const own = (u) => hostOf(u) === ctx.approvedHost;
+    for (const u of pages) asked.push(u, ...(ctx.ways.get(withoutHash(u)) ?? (own(u) ? [] : [UNKNOWN_HOP])));
+    if (referer && pages.length === 0) asked.push(UNKNOWN_HOP);
+  }
   const way = [...asked, ...chain];
   const at = withoutHash(req.url());
   const hops = ctx.ways.get(at) ?? new Set();
@@ -1392,7 +1401,7 @@ function noteWay(ctx, req) {
   // Too many to keep: a hop that is never the bot's stands for them.
   if (hops.size > LIMITS.wayHopsMax) {
     hops.clear();
-    hops.add("unknown:");
+    hops.add(UNKNOWN_HOP);
   }
   ctx.ways.delete(at);
   if (ctx.ways.size >= LIMITS.waysMax) {
@@ -1417,12 +1426,15 @@ async function fetchedAsMember(ctx, url) {
   const way = ctx.ways.get(withoutHash(url));
   // Where it came from is not known: not the bot's.
   if (!way) return true;
+  if (way.size === 0) return false;
+  // By domain alone: a referrer has no path, and a cookie may be good under one only.
+  const jar = await ctx.context.cookies();
+  const name = (host) => host.replace(/:\d+$/, "");
+  const theirs = jar.filter((c) => ctx.linkedHosts.some((h) => domainMatch(name(h), c.domain)));
   for (const hop of way) {
     if (!/^https?:/.test(hop)) return true;
-    if (hostOf(hop) === ctx.approvedHost) continue;
-    const sent = await ctx.context.cookies(hop);
-    if (sent.some((c) => ctx.linkedHosts.some((h) => domainMatch(h.replace(/:\d+$/, ""), c.domain))))
-      return true;
+    const host = hostOf(hop);
+    if (host !== ctx.approvedHost && theirs.some((c) => domainMatch(name(host), c.domain))) return true;
   }
   return false;
 }
