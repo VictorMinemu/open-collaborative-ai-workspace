@@ -118,7 +118,7 @@ describe("legacySidebarSections (the state older versions kept in the browser)",
   });
 });
 
-describe("the person's own order of the Work Zone (ADR-0170)", () => {
+describe("the person's own order of the Work Zone (ADR-0174)", () => {
   const ids = (n: number) => Array.from({ length: n }, () => randomUUID());
 
   it("names a list by a fixed word or a stable id", () => {

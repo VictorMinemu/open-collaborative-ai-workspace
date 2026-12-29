@@ -133,7 +133,7 @@ const bandRule =
 const othersRule = "You can only swap places with your own messages. Other people's stay where they are.";
 
 /**
- * Whether a prompt may take another's place (ADR-0172). Without the right to jump the queue (`priority`), only the
+ * Whether a prompt may take another's place (ADR-0176). Without the right to jump the queue (`priority`), only the
  * places of prompts the viewer may move too, their own.
  */
 const takesPlace = (source: WorkPromptActions, destination: WorkPromptActions | undefined) =>

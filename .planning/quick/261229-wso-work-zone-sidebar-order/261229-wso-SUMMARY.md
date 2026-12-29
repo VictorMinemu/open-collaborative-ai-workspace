@@ -3,7 +3,7 @@ status: complete
 date: 2026-12-29
 ---
 
-# A person's own order of the Work Zone sidebar (ADR-0170)
+# A person's own order of the Work Zone sidebar (ADR-0174)
 
 ## Change
 

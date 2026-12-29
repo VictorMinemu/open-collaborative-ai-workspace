@@ -293,7 +293,7 @@ export function WorkGroupView({
   );
 }
 
-/** ADR-0171: the first part of a long run of thoughts and work groups, one row that opens in place. */
+/** ADR-0175: the first part of a long run of thoughts and work groups, one row that opens in place. */
 export function EarlierSteps({ run, children }: { run: EarlierRun; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (

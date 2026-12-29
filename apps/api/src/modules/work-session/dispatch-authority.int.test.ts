@@ -323,7 +323,7 @@ for (const grain of [G.QUEUE, G.REORDER_QUEUE] as const) {
           return queued;
         },
         async () => {
-          // One's own message follows prompting (ADR-0172): only a deny takes it away.
+          // One's own message follows prompting (ADR-0176): only a deny takes it away.
           if (grain === G.QUEUE) {
             restore = await deny(requester.userId, grain);
             return;

@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
 import { type Block, moveStep, moveToSlot, orderToSave, type SortableList, slotAt } from "./order";
 
 /**
- * The person's own order in the Work Zone sidebar (ADR-0170): by dragging a row, by "Move up" / "Move down" in its menu
+ * The person's own order in the Work Zone sidebar (ADR-0174): by dragging a row, by "Move up" / "Move down" in its menu
  * and by Alt+↑ / Alt+↓ on it. A row only moves inside its own list. dnd-kit gives the press, the floating row and the
  * scroll near the edges; where a drop lands is read from the rows on screen, so nothing moves in the page until the
  * person lets go. On touch a hold picks the row up; letting go in the same place opens the row's menu instead.

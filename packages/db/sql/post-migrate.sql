@@ -13492,7 +13492,7 @@ BEGIN
 END
 $sidebar$;
 
--- ADR-0170: a person's own order of their sidebar, theirs alone in the same way.
+-- ADR-0174: a person's own order of their sidebar, theirs alone in the same way.
 DO $sidebar_orders$
 BEGIN
   IF to_regclass('app.sidebar_orders') IS NULL THEN RETURN; END IF;

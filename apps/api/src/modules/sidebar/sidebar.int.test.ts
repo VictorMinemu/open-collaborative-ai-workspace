@@ -197,7 +197,7 @@ describe("open sections", () => {
   });
 });
 
-describe("the person's own order (ADR-0170)", () => {
+describe("the person's own order (ADR-0174)", () => {
   const setOrders = (as: TestClient, orders: Json) =>
     as.request("PATCH", "/api/v1/me/sidebar/orders", { orders });
   const orders = async (as: TestClient) => (await state(as)).orders as Json;

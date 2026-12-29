@@ -7,7 +7,7 @@ import { asSuperuser } from "../support/superuser";
 import { ADMIN, shot } from "./env";
 
 /**
- * The person's own order of the Work Zone sidebar (ADR-0170), with a real pointer or a real finger: sections, projects,
+ * The person's own order of the Work Zone sidebar (ADR-0174), with a real pointer or a real finger: sections, projects,
  * repositories, sessions and child sessions move inside their own list and nowhere else; a click still opens; Escape
  * cancels; the menu and Alt+arrows do the same; it follows the person to another browser and waits while offline.
  */

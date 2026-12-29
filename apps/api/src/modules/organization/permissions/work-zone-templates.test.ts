@@ -251,7 +251,7 @@ describe("session-specific grants and dependencies", () => {
       expect(decide(member, resource, [...parents, { ...exact, tool: "Edit" }], action).allowed, action).toBe(
         true,
       );
-      // Writing brings queue and steer whatever the rule says (ADR-0172); no broad rule adds anything else.
+      // Writing brings queue and steer whatever the rule says (ADR-0176); no broad rule adds anything else.
       for (const patch of [
         { permission: "work_session.*" },
         { subjectKind: "role", subjectId: "standard" },

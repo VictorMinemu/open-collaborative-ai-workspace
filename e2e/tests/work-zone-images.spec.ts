@@ -78,7 +78,7 @@ async function openSession(
 ) {
   const samId = await ensureMember(s.adminApi, SAM, "developer");
   const sender = await userIdOf(s.adminApi);
-  // ADR-0172: the sender attaches and sees their own files with no file rule; only Sam needs one, to see them.
+  // ADR-0176: the sender attaches and sees their own files with no file rule; only Sam needs one, to see them.
   if (opts.queue) s.rules.push(await grantSessionAction(s.adminApi, sender, G.QUEUE));
   s.rules.push(await grantSessionAction(s.adminApi, samId, G.FILES_VIEW));
   s.device = await startFakeDevice(s.adminApi, { name: `E2E ${opts.name}`, projectName: opts.name });

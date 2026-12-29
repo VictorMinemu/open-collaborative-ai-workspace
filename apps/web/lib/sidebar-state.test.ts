@@ -146,7 +146,7 @@ describe("keeping changes", () => {
   });
 });
 
-describe("the person's own order (ADR-0170)", () => {
+describe("the person's own order (ADR-0174)", () => {
   const [A, B, C] = ["a", "b", "c"].map((x) => `01a11635-d6e7-7c87-9f17-0000000000${x}1`) as [
     string,
     string,

@@ -215,7 +215,7 @@ const SESSION_VIEWER_CAN = [
   "work_session.files_view",
   "work_session.files_request",
   "work_session.files_share",
-  // ADR-0172: may attach files to their own prompts; reported only together with `work_session.prompt`.
+  // ADR-0176: may attach files to their own prompts; reported only together with `work_session.prompt`.
   "attachment.upload",
   "work_session.terminal_view",
   "work_session.configure",
@@ -399,7 +399,7 @@ export function registerWorkSessionRoutes(
     tx: Tx,
     id: string,
     permission: (typeof SESSION_VIEWER_CAN)[number] | readonly (typeof SESSION_VIEWER_CAN)[number][],
-    /** The queued message the controls are for: one's own needs no rule of its own (ADR-0172). */
+    /** The queued message the controls are for: one's own needs no rule of its own (ADR-0176). */
     promptId?: string,
   ): Promise<SessionRow> {
     const { s, facts } = await visible(req, tx, id);

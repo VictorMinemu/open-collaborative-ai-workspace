@@ -25,7 +25,7 @@ import {
 } from "../../testing-workzone";
 
 /**
- * ADR-0172: whoever may send a prompt to a session may attach their own files to it, with no rule created for them.
+ * ADR-0176: whoever may send a prompt to a session may attach their own files to it, with no rule created for them.
  * No file permission (`files_*`) is granted to anyone here unless a case says so: suites that grant them first hid that
  * nobody, the session's creator included, could attach without one. Real PostgreSQL, Redis and object storage.
  */

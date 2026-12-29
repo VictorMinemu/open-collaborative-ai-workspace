@@ -1,4 +1,4 @@
-# ADR-0170: a person's own order of the Work Zone sidebar
+# ADR-0174: a person's own order of the Work Zone sidebar
 
 - **Status:** Accepted
 - **Date:** 2026-12-29

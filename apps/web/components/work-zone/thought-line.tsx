@@ -9,7 +9,7 @@ const plain = (text: string) => text.replace(/^\*\*(.+)\*\*$/gm, "$1").trim();
 const preview = (text: string) => plain(text).replace(/\s+/g, " ").slice(0, 300);
 
 /**
- * ADR-0171: the agent's thinking, a row of its own beside the tools: "Thinking" while it is the last thing the turn
+ * ADR-0175: the agent's thinking, a row of its own beside the tools: "Thinking" while it is the last thing the turn
  * did, "Thought" afterwards, one line that opens to all the text the event holds. Plain text through React, never
  * Markdown or HTML. Without text (redacted or omitted thinking) it reads "Thinking" while live and is nothing after.
  */

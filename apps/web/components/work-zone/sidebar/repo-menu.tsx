@@ -36,7 +36,7 @@ export function RepoShareItems({
 
 /**
  * A personal repository's menu (ADR-0127): Share, or why this folder can't be shared from here, then its place in the
- * person's own order (ADR-0170). Its row opens it too, with a right-click, Shift+F10 or a hold on touch. The API decides every grant again.
+ * person's own order (ADR-0174). Its row opens it too, with a right-click, Shift+F10 or a hold on touch. The API decides every grant again.
  */
 export function RepoMenu({
   repo,

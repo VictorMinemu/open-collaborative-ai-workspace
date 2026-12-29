@@ -2674,7 +2674,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "work_session.queue"
       | "work_session.reorder_queue"
       | "work_session.archive",
-    /** ADR-0172: whose queued message the decision is about, when it is about one. */
+    /** ADR-0176: whose queued message the decision is about, when it is about one. */
     queuedPrompt?: "own" | "other",
   ) {
     const human = await sessionFacts(tx, userId, s, undefined, { queuedPrompt });
@@ -2700,7 +2700,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       | "work_session.reorder_queue"
       | "work_session.interrupt",
     mode: PermissionMode,
-    /** The queued message it is done to (ADR-0172); absent = a message of their own that is only now arriving. */
+    /** The queued message it is done to (ADR-0176); absent = a message of their own that is only now arriving. */
     prompt?: PromptAuthor,
   ) {
     if (

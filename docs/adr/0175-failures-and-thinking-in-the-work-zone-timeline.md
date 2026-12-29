@@ -1,4 +1,4 @@
-# ADR-0171 · Failures and thinking in the Work Zone timeline
+# ADR-0175 · Failures and thinking in the Work Zone timeline
 
 **Status** Accepted. Supersedes, in [ADR-0053](0053-work-zone-timeline.md) § 4 only, thoughts as members of a work group,
 the two-line clamp of a thought, the thought in the live block and the "Thinking" row of a group without text. The rest

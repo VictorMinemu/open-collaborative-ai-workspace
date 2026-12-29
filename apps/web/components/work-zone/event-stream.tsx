@@ -110,7 +110,7 @@ export type Item = { key: string; at?: string } & (
         /** A terminal command's, when its runtime reports one. */
         exitCode?: number | null | undefined;
       } | null;
-      /** ADR-0171: its turn ended before any answer of it came. */
+      /** ADR-0175: its turn ended before any answer of it came. */
       cut?: boolean;
     }
   | { kind: "approval"; approval: WorkApproval | undefined; tool: string; summary: string }
@@ -181,7 +181,7 @@ export function buildItems(
   const approvals = new Map(state.approvals.map((a) => [a.id, a]));
   const items: Item[] = [];
   const tools = new Map<string, Extract<Item, { kind: "tool" }>>();
-  /** ADR-0171: a terminal command is a tool row too: its kind, its times and its outcome. */
+  /** ADR-0175: a terminal command is a tool row too: its kind, its times and its outcome. */
   const commandKey = (e: { commandId: string; attemptId?: string | undefined }) =>
     `command:${e.attemptId ?? ""}:${e.commandId}`;
   const started = new Set<string>();
@@ -895,7 +895,7 @@ function LiveEventStream({
   );
 }
 
-/** ADR-0171: one row of a segment: a thought, a work group, the folded first part of a long run, or a lone item. */
+/** ADR-0175: one row of a segment: a thought, a work group, the folded first part of a long run, or a lone item. */
 function EntryRow({
   entry,
   session,

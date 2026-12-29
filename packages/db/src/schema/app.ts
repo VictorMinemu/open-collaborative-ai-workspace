@@ -2198,7 +2198,7 @@ export const sidebarGroupItems = appSchema.table(
 );
 
 /**
- * ADR-0170: a person's own order of one list of the Work Zone sidebar (`key`: the sections, a department's projects, a
+ * ADR-0174: a person's own order of one list of the Work Zone sidebar (`key`: the sections, a department's projects, a
  * project's sessions, …): its items by stable id, first to last. An absent row means the automatic order.
  */
 export const sidebarOrders = appSchema.table(

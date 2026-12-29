@@ -315,7 +315,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     return out;
   }
 
-  /** Every right the change needs, asked about the very message it is for (ADR-0172). */
+  /** Every right the change needs, asked about the very message it is for (ADR-0176). */
   async function allowed(tx: Tx, userId: string, { s, can }: { s: SessionRow; can: Can }, c: WorkZoneChange) {
     const whose = "promptId" in c ? await queuedPromptById(tx, s.id, c.promptId, userId) : undefined;
     for (const right of rightsFor(c)) if (!(await can(right, whose))) return false;

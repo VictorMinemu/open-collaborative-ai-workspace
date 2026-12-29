@@ -121,7 +121,7 @@ export interface WorkGroup {
   earlierSummary: string;
 }
 
-/** ADR-0171: consecutive thoughts as one row, where they happened, never inside a work group. */
+/** ADR-0175: consecutive thoughts as one row, where they happened, never inside a work group. */
 export interface ThoughtEntry {
   kind: "thought";
   /** The first thought's key. */
@@ -134,7 +134,7 @@ export interface ThoughtEntry {
   open?: boolean;
 }
 
-/** ADR-0171: the first part of a long run of thoughts and work groups, behind one row. */
+/** ADR-0175: the first part of a long run of thoughts and work groups, behind one row. */
 export interface EarlierRun {
   kind: "earlier";
   key: string;
@@ -278,7 +278,7 @@ export function stepEntries(items: readonly Item[]): SegmentEntry[] {
 const RUN_SHOWN = 8;
 const RUN_KEPT = 6;
 
-/** ADR-0171: a turn that alternates thoughts and tools stays short: "Earlier: read 17 files, ran 4 commands · 1 failed". */
+/** ADR-0175: a turn that alternates thoughts and tools stays short: "Earlier: read 17 files, ran 4 commands · 1 failed". */
 export function foldEarlier(entries: readonly SegmentEntry[]): SegmentEntry[] {
   const out: SegmentEntry[] = [];
   let run: Array<ThoughtEntry | WorkGroup> = [];
@@ -410,7 +410,7 @@ export function buildTurnView(
     const entries = segments.at(-1)?.entries ?? [];
     const ending = current.items.at(-1);
     const thinking = ending?.kind === "thinking";
-    // ADR-0171: a thought the turn ends with is what it does now, also one without text.
+    // ADR-0175: a thought the turn ends with is what it does now, also one without text.
     if (thinking && !ending.text.trim() && entries.at(-1)?.kind !== "thought")
       entries.push({ kind: "thought", key: ending.key, members: [ending], text: "", live: true });
     const last = entries.at(-1);

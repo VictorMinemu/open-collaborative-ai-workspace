@@ -390,7 +390,7 @@ test("hover: the section + on focus and the project + in place of the count (rev
     const create = eng.getByTestId("section-create");
     await expect(create).toHaveCount(1);
     await expect(eng.getByTestId("project-new-session")).toHaveCount(1);
-    // Keyboard focus reveals the section's ⋯ (ADR-0170) and "+" (Tab from its toggle); the pointer rests on Customer portal.
+    // Keyboard focus reveals the section's ⋯ (ADR-0174) and "+" (Tab from its toggle); the pointer rests on Customer portal.
     await eng.getByTestId("section-toggle").focus();
     await page.keyboard.press("Tab");
     await expect(eng.getByTestId("row-order-menu").first()).toBeFocused();

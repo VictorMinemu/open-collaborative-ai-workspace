@@ -4,7 +4,7 @@ import { Id } from "./common";
 /**
  * ADR-0159: how one person arranges their own sidebars (Work Zone, Chats, Agents), stored on the server so it follows
  * them to every device. Which sections are open, personal groups of chats and their own order of the Work Zone
- * (ADR-0170). All are a private view: they
+ * (ADR-0174). All are a private view: they
  * grant nothing, change nothing for anyone else and hold ids only, never the name of a chat, a project or a person.
  */
 
@@ -37,7 +37,7 @@ export function sidebarOpenByDefault(key: string): boolean {
 export const SidebarSections = z.record(SidebarSectionKey, z.boolean());
 export type SidebarSections = z.infer<typeof SidebarSections>;
 
-// ---------------------------------------------------------------- the person's own order (ADR-0170)
+// ---------------------------------------------------------------- the person's own order (ADR-0174)
 
 /**
  * A list of the Work Zone sidebar that the person can order: the sections themselves, the repositories of Personal, the
@@ -120,7 +120,7 @@ export type SidebarGroupList = z.infer<typeof SidebarGroupList>;
 /** `GET /api/v1/me/sidebar`. */
 export const SidebarState = SidebarGroupList.extend({
   sections: SidebarSections,
-  /** Absent from an API before ADR-0170. */
+  /** Absent from an API before ADR-0174. */
   orders: SidebarOrders.optional(),
 });
 export type SidebarState = z.infer<typeof SidebarState>;

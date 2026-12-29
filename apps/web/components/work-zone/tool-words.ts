@@ -1,7 +1,7 @@
 import type { ToolItem } from "./timeline-model";
 
 /**
- * ADR-0171: what a tool row says. The shared timeline carries a tool's kind, its times and its outcome, never what it
+ * ADR-0175: what a tool row says. The shared timeline carries a tool's kind, its times and its outcome, never what it
  * was asked or what it answered, so a row says that much in plain words and says what is not kept.
  */
 

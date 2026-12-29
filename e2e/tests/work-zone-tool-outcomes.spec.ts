@@ -6,7 +6,7 @@ import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-dev
 import { ADMIN } from "./env";
 
 /**
- * ADR-0171: failures and thinking in the Work Zone timeline, in the real app at 1440 and 390, light and dark. The fake
+ * ADR-0175: failures and thinking in the Work Zone timeline, in the real app at 1440 and 390, light and dark. The fake
  * runtime never fails a tool, so a real session's detail is answered with events as the API stores them: a command, a
  * file tool, a tool of no named kind and a connector that failed, one failure in a group, and a long turn of thoughts
  * and tools.

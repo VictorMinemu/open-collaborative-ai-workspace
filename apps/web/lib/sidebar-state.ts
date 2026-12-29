@@ -22,7 +22,7 @@ import { useMe } from "./queries";
 
 /**
  * A person's sidebar (ADR-0159): which sections are open, their groups of chats and their own order of the Work Zone
- * (ADR-0170). The server keeps them, so they are the same on every device. The browser keeps, per person and
+ * (ADR-0174). The server keeps them, so they are the same on every device. The browser keeps, per person and
  * organization, a copy of the open sections and the order (to draw the sidebar at once, also offline) and the changes the
  * server does not have yet. It holds section keys, booleans and stable ids only: a group's name is never written to the
  * browser's storage.
@@ -47,7 +47,7 @@ export interface LocalSidebar {
   pending: SidebarSections;
   /** The old versions' state was sent (or there was none). */
   imported: boolean;
-  /** The server's orders as last seen (ADR-0170). */
+  /** The server's orders as last seen (ADR-0174). */
   orders: SidebarOrders;
   /** Orders the server does not have yet; an empty one returns a list to the automatic order. */
   pendingOrders: SidebarOrders;
@@ -191,7 +191,7 @@ export function sectionIsOpen(
 }
 
 /**
- * The orders as they apply now: the server's (or its last copy; an API before ADR-0170 has none), then this browser's
+ * The orders as they apply now: the server's (or its last copy; an API before ADR-0174 has none), then this browser's
  * unsent changes. A list back in its automatic order is not among them.
  */
 export function ordersNow(
@@ -384,7 +384,7 @@ export function useSidebarSections(): SidebarSectionState {
 }
 
 /**
- * The person's own order of the Work Zone (ADR-0170), on every device. `save` applies at once, also offline; an empty
+ * The person's own order of the Work Zone (ADR-0174), on every device. `save` applies at once, also offline; an empty
  * list returns it to the automatic order. `saved` reads it as it is at that moment, after any change of the same tick.
  */
 export function useSidebarOrders() {
