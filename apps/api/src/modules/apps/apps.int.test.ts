@@ -225,12 +225,14 @@ describe("a full app", () => {
   it("answers a filtered, sorted page of 50,000 rows quickly and refuses one more", async () => {
     const { appId } = await make(s.ana);
     await share(appId, "person", s.miaId, "use");
-    await s.su.query(
-      `insert into app.app_rows(organization_id,app_id,collection,author_id,updated_by,values)
-       select $1,$2,'issues',$3,$3,jsonb_build_object('title','Row '||i,'points',i%1000,'priority',(array['low','medium','high'])[1+i%3])
-         from generate_series(1,50000) i`,
-      [s.orgA, appId, s.anaId],
-    );
+    // In parts: the trigger that counts rows touches one row each time, which one long transaction makes slow.
+    for (let from = 1; from <= 50_000; from += 1000)
+      await s.su.query(
+        `insert into app.app_rows(organization_id,app_id,collection,author_id,updated_by,values)
+         select $1,$2,'issues',$3,$3,jsonb_build_object('title','Row '||i,'points',i%1000,'priority',(array['low','medium','high'])[1+i%3])
+           from generate_series($4::int,$4::int+999) i`,
+        [s.orgA, appId, s.anaId, from],
+      );
     await s.su.query("analyze app.app_rows");
     const wanted = {
       where: [{ field: "points", op: "gte", value: 500 }],
@@ -247,7 +249,7 @@ describe("a full app", () => {
     expect(took).toBeLessThan(1500);
     const full = await fails(add(s.ana, appId, { title: "One more" }), 409, "app_limit");
     expect(full.error.message).toContain("50,000 rows");
-  }, 60_000);
+  }, 180_000);
 });
 
 describe("who reads and writes a shared app", () => {
