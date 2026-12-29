@@ -10,7 +10,9 @@ it("adds four standard queues only once under the migrator and keeps the applica
     await c.connect();
     const names = async () =>
       (
-        await c.query("select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name")
+        await c.query(
+          `select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate "C"`,
+        )
       ).rows.map((row) => row.name);
     const initial = await names();
     expect(initial).toEqual([...JOB_QUEUE_NAMES].sort());

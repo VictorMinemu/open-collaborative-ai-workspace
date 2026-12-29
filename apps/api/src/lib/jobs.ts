@@ -304,6 +304,8 @@ export const JOB_QUEUES = {
   // Phase 07.45 (D-10, D-37): materialize the build's skill catalog into one organization (`skills/catalog-sync.ts`),
   // enqueued for every organization at API start and after setup. The payload key follows the repo's `organizationId`.
   "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
+  "agent_turn.lost_sweep": Empty,
+  "agent_chat.title_sweep": Empty,
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -354,6 +356,8 @@ export type TickQueue =
   | "web.cache_purge"
   | "bot_task.tick"
   | "bot_chat_queue.sweep"
+  | "agent_turn.lost_sweep"
+  | "agent_chat.title_sweep"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"

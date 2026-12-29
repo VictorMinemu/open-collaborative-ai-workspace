@@ -1027,12 +1027,21 @@ export const agentTurns = appSchema.table(
      */
     stoppedAt: ts("stopped_at"),
     stoppedByUserId: uuid("stopped_by_user_id"),
+    /**
+     * ADR-0156: a private chat's turn whose cell went silent (no typing for minutes, no done). It no longer counts as
+     * running and the person may try again; cleared if the cell speaks for it again before that.
+     */
+    lostAt: ts("lost_at"),
   },
   (t) => [
     unique("agent_turns_org_event_uq").on(t.organizationId, t.eventId),
     index("agent_turns_running_idx")
       .on(t.conversationId, t.agentId)
       .where(sql`done_at is null and stopped_at is null`),
+    /** ADR-0156: the minute sweep's candidates, whatever the organization. */
+    index("agent_turns_open_idx")
+      .on(t.createdAt)
+      .where(sql`done_at is null and stopped_at is null and lost_at is null`),
     check("agent_turns_context_reads_check", sql`${t.contextReads} between 0 and 10`),
     check("agent_turns_effort_check", sql`${t.effort} in ('low','medium','high')`),
     check("agent_turns_model_choice_check", sql`${t.modelChoice} in ('auto','fixed','fallback')`),
@@ -4062,6 +4071,13 @@ export const agentChats = appSchema.table(
     openKey: text("open_key"),
     /** D-14: the opening turn had read outside content, so the chat starts tainted. */
     tainted: boolean("tainted").notNull().default(false),
+    /**
+     * ADR-0156: the chat still carries the rule-based title because no model could be asked. When to ask again; null =
+     * nothing to do. `title_attempts` counts the calls a model did answer (or failed), so a bad answer is never bought
+     * again and again.
+     */
+    titleRetryAt: ts("title_retry_at"),
+    titleAttempts: smallint("title_attempts").notNull().default(0),
     /** D-05: the owner's archive. Never `conversations.archived_at`, which is the system's lock on posting. */
     archivedAt: ts("archived_at"),
     /** The newest message time, for the date groups and the order of the list. */
@@ -4085,6 +4101,8 @@ export const agentChats = appSchema.table(
       .where(sql`open_key is not null`),
     /** The owner's list of one agent's chats, newest first. */
     index("agent_chats_owner_activity_idx").on(t.organizationId, t.ownerUserId, t.agentId, t.lastActivityAt),
+    /** ADR-0156: the titles still owed. */
+    index("agent_chats_title_retry_idx").on(t.titleRetryAt).where(sql`title_retry_at is not null`),
     /** D-03: the daily count of chats an agent opened (`AGENT_CHAT_OPEN_DAILY_CAP`). */
     index("agent_chats_chat_open_day_idx")
       .on(t.organizationId, t.agentId, t.createdAt)

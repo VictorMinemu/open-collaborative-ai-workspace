@@ -10,7 +10,7 @@ import {
   SendToChatResponse,
 } from "@ocw/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ApiRequestError, api } from "./api";
+import { ApiRequestError, api, bareResponseError } from "./api";
 import { getRuntimeConfig } from "./config";
 import { type FileItem, isFilesItem, type ViewerLocator } from "./file-actions";
 import { fileKeys } from "./file-query-keys";
@@ -112,8 +112,7 @@ async function fetchOk(url: string, init: RequestInit): Promise<Response> {
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }
-  if (!res.ok)
-    throw new ApiRequestError(res.status, `http_${res.status}`, res.statusText || "Request failed");
+  if (!res.ok) throw bareResponseError(res.status);
   return res;
 }
 

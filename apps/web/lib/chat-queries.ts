@@ -528,6 +528,8 @@ export function postMessage(
   return api.post(`/api/v1/conversations/${channelId}/messages`, {
     body: clientTimeZone ? { ...body, clientTimeZone } : body,
     schema: MessageSchema,
+    // No answer by then counts as undelivered. Sending it again is safe: the API knows the `clientMessageId`.
+    signal: AbortSignal.timeout(30_000),
   });
 }
 

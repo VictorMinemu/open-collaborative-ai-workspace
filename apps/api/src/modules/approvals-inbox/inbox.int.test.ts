@@ -629,6 +629,38 @@ describe("questions and pointers (07.24-16 Task 1, D-02, D-04, D-36)", () => {
     expect(serialized).not.toContain(vault);
   });
 
+  it("what waited in a chat Sam archived leaves his inbox and its count, undecided, and is back when he restores it (ADR-0156)", async () => {
+    await setRule(f, { mode: "always", approverKind: "requester" });
+    const inChat = { conversationId: novaChat, conversationKind: "agent_chat", agentId: novaId } as const;
+    const asked = await question(inChat);
+    const call = await toolCall(inChat);
+    const elsewhere = await question();
+    const archive = async (archived: boolean) =>
+      expect((await f.sam.request("PATCH", `/api/v1/agent-chats/${novaChat}`, { archived })).status).toBe(
+        200,
+      );
+
+    const before = await inbox(f.sam);
+    expect(before.total).toBe(3);
+    expect(before.byConversation[novaChat]).toBe(2);
+
+    await archive(true);
+    const put = await inbox(f.sam);
+    expect(ids(put)).toEqual([elsewhere.id]);
+    expect(put.total).toBe(1);
+    expect(put.byConversation).toEqual({ [f.dm]: 1 });
+    const { rows } = await f.su.query("select status from app.approval_requests where id = $1", [call]);
+    expect(rows[0].status).toBe("pending");
+
+    await archive(false);
+    expect(ids(await inbox(f.sam)).sort()).toEqual([asked.id, call, elsewhere.id].sort());
+
+    // Something new that needs Sam brings the chat, and what waited in it, back by itself.
+    await archive(true);
+    const fresh = await question(inChat);
+    expect(ids(await inbox(f.sam)).sort()).toEqual([asked.id, call, elsewhere.id, fresh.id].sort());
+  });
+
   it("byConversation counts items per readable conversation; a pointer-less item is in total only", async () => {
     await setRule(f, { mode: "always", approverKind: "requester" });
     const inDm = await toolCall();

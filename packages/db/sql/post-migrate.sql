@@ -3457,6 +3457,7 @@ CREATE POLICY message_context_refs_owner_backstop ON app.message_context_refs AS
 REVOKE TRUNCATE ON app.message_context_refs FROM ocw_app;
 
 -- A pre-tenant tick discovers only ids. The worker rechecks under the chat lock as the author.
+-- Replaced at the end of this file where the schema knows lost turns (ADR-0156).
 CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
 RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
@@ -12886,3 +12887,76 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.grandfather_work_session(uuid) TO ocw_app;
 END
 $grandfathered$;
+
+-- ADR-0156 lost turns and owed titles. Last, and guarded: some upgrade tests install this file on an earlier schema
+-- without the columns (the `due_bot_chat_queues` above then stays).
+DO $lost_turns$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.agent_turns')
+                   AND attname='lost_at' AND NOT attisdropped) THEN RETURN; END IF;
+
+  -- A lost turn no longer holds its chat's queue. The grants of the first definition stay.
+  CREATE OR REPLACE FUNCTION app.due_bot_chat_queues(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 200)
+  RETURNS TABLE (organization_id uuid, agent_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT q.organization_id, q.agent_id, q.conversation_id
+    FROM app.bot_chat_queue q
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND q.state IN ('queued','steering')
+      AND ((q.state = 'steering' AND q.steer_requested_at <= c.at - interval '2 minutes')
+        OR q.created_at <= c.at - interval '24 hours'
+        OR (q.state = 'queued' AND NOT EXISTS (
+          SELECT 1 FROM app.agent_turns t
+          WHERE t.organization_id = q.organization_id AND t.agent_id = q.agent_id
+            AND t.conversation_id = q.conversation_id AND t.private_kind IS NULL
+            AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+            AND t.created_at > c.at - interval '30 minutes')))
+    GROUP BY q.organization_id, q.agent_id, q.conversation_id
+    ORDER BY min(q.updated_at), q.conversation_id
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+
+  -- ADR-0156. Private-chat turns nobody has reported done, minutes after they were sent: ids and their age only, for a
+  -- pre-tenant tick. Whether the cell still works on one is the caller's question (its signs of life are in Redis).
+  -- `answered` = the agent already wrote in the chat after the turn began.
+  CREATE OR REPLACE FUNCTION app.silent_agent_turns(p_now timestamptz DEFAULT NULL, p_limit integer DEFAULT 500)
+  RETURNS TABLE (organization_id uuid, event_id uuid, stale boolean, answered boolean)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT t.organization_id, t.event_id, t.created_at <= c.at - interval '30 minutes',
+      EXISTS (SELECT 1 FROM app.messages m
+        WHERE m.organization_id = t.organization_id AND m.conversation_id = t.conversation_id
+          AND m.author_kind = 'agent' AND m.author_id = t.agent_id AND m.created_at > t.created_at)
+    FROM app.agent_turns t
+    CROSS JOIN (SELECT coalesce(p_now, now()) AS at) c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND t.done_at IS NULL AND t.stopped_at IS NULL AND t.lost_at IS NULL
+      AND t.private_kind IS NULL AND t.task_id IS NULL
+      AND t.conversation_kind IN ('dm', 'agent_chat')
+      AND t.created_at <= c.at - interval '3 minutes'
+      AND t.created_at > c.at - interval '24 hours'
+    ORDER BY t.created_at DESC
+    LIMIT least(greatest(p_limit, 1), 1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.silent_agent_turns(timestamptz, integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.silent_agent_turns(timestamptz, integer) TO ocw_app;
+
+  -- ADR-0156. The chats whose title is still owed and due, for a pre-tenant tick: ids only.
+  CREATE OR REPLACE FUNCTION app.owed_agent_chat_titles(p_limit integer DEFAULT 20)
+  RETURNS TABLE (organization_id uuid, conversation_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT c.organization_id, c.conversation_id
+    FROM app.agent_chats c
+    WHERE nullif(current_setting('app.organization_id', true), '') IS NULL
+      AND nullif(current_setting('app.user_id', true), '') IS NULL
+      AND c.title_retry_at <= now() AND c.title_source IN ('pending', 'auto')
+      AND c.last_activity_at > now() - interval '90 days'
+    ORDER BY c.title_retry_at
+    LIMIT least(greatest(p_limit, 1), 200)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.owed_agent_chat_titles(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.owed_agent_chat_titles(integer) TO ocw_app;
+END
+$lost_turns$;

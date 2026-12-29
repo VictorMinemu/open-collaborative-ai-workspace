@@ -11,7 +11,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ApiRequestError, api, isApiError } from "./api";
+import { ApiRequestError, api, bareResponseError, isApiError } from "./api";
 import { getRuntimeConfig } from "./config";
 import { installedTransfer, workspaceFetch } from "./workspace-transfer";
 
@@ -113,8 +113,7 @@ async function fetchBytes(agentId: string, path: string, signal?: AbortSignal): 
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }
-  if (!res.ok)
-    throw new ApiRequestError(res.status, `http_${res.status}`, res.statusText || "Request failed");
+  if (!res.ok) throw bareResponseError(res.status);
   return res.blob();
 }
 

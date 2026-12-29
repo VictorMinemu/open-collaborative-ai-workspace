@@ -218,6 +218,8 @@ const PROJECT_REMOVAL = "20270101094000_project_removal";
 const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 /** ADR-0140: a grandfathered admission (a column and its check) and the audit index of its two marks. */
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
+/** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
+const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
 const POST_MIGRATE = join(
@@ -357,6 +359,7 @@ const HEAD_ONLY = [
   PROJECT_REMOVAL,
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
+  CHAT_TITLES_LOST_TURNS,
   PROPOSAL_HOST_REQUESTS,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
@@ -832,7 +835,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const ns = await c.query("select to_regnamespace('pgboss') is not null as installed");
       if (!ns.rows[0].installed) return null;
       const { rows } = await c.query<{ name: string }>(
-        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name",
+        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate \"C\"",
       );
       return rows.map((r) => r.name);
     } finally {
@@ -2607,6 +2610,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PROJECT_REMOVAL,
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
+        CHAT_TITLES_LOST_TURNS,
         PROPOSAL_HOST_REQUESTS,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });

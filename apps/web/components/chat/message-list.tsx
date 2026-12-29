@@ -3,7 +3,7 @@
 import type { Attachment, LearningInput, Message, MessageAuthor, OriginsResponse } from "@ocw/contracts";
 import { BRIEF_REQUEST, removeChatSecrets } from "@ocw/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Bookmark, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
+import { AlertCircle, Bookmark, Clock, Eye, MoreHorizontal, Pin, RotateCw, Trash2 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { OriginChip } from "@/components/agent/origin-chip";
@@ -84,6 +84,8 @@ export interface PendingMessage extends QuoteSubmission {
   body: string;
   threadRootId: string | null;
   failed: boolean;
+  /** The server did not answer: it goes out by itself when it does (`lib/chat-outbox.ts`). */
+  waiting?: boolean;
   createdAt: string;
   /** Verified uploads sent with the message (CHAT-12); shown in the optimistic row and resent on retry. */
   attachments?: Attachment[];
@@ -1027,7 +1029,7 @@ function PendingRow({
       className={cn(
         "flex gap-3 px-4 py-0.5 sm:px-5",
         continuation ? "" : privateAgent ? "mt-5 py-1" : "mt-2 pt-1.5",
-        !pending.failed && !privateAgent && "opacity-60",
+        !pending.failed && !pending.waiting && !privateAgent && "opacity-60",
       )}
     >
       {privateAgent ? null : (
@@ -1043,14 +1045,27 @@ function PendingRow({
         ) : continuation ? null : (
           <div className="flex items-baseline gap-1.5">
             <span className="font-semibold text-[14.5px] leading-6">{me.name}</span>
-            <span className="text-muted-foreground text-xs">Sending…</span>
+            {pending.waiting ? null : <span className="text-muted-foreground text-xs">Sending…</span>}
           </div>
         )}
         {pending.body ? (
           <Markdown body={pending.body} className={privateAgent && !quick ? agentProse : undefined} />
         ) : null}
         <MessageAttachments attachments={pending.attachments} onOpenImage={() => {}} />
-        {privateAgent && !pending.failed ? (
+        {pending.waiting ? (
+          <p
+            role="status"
+            data-testid="message-waiting"
+            className={cn(
+              "mt-1 flex items-center gap-1.5 text-muted-foreground text-xs",
+              privateAgent && "justify-end",
+            )}
+          >
+            <Clock aria-hidden className="size-3.5 shrink-0" /> Waiting for the connection. It will be sent
+            automatically.
+          </p>
+        ) : null}
+        {privateAgent && !pending.failed && !pending.waiting ? (
           <span
             role="status"
             className="mt-1 flex items-center justify-end gap-1 text-muted-foreground text-xs"
