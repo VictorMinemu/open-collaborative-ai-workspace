@@ -46,7 +46,8 @@ import { ADMIN } from "./env";
  * question card answered through Other…; Nova's profile proposal posts the profile card, Save writes PROFILE.md in one
  * tap and renames Nova, and the next turn lists PROFILE.md first with role `profile`; first tasks are only proposed
  * (nothing exists until Ana confirms). An agent from before the interview gets the one-time offer (Not now, then
- * Start); the slash menu lists both commands, `/perfil` restarts the interview and Skip interview ends it. Mia never
+ * Start); the slash menu lists both commands, `/perfil` restarts the interview and the system's idle end ends it (the
+ * owner has no Skip, Phase 35 D-16: `expireInterview` runs the product's own sweep while the page watches). Mia never
  * reaches Nova's interview, and the team bot Finanzas ignores `/perfil`. The profile card's blocked (secret, over
  * `MEMORY_LIMITS.profileBytes`: 6 KB since Phase 33 D-03), stale and Edit states are reached against the real API, and
  * only the card ever writes PROFILE.md. Nova proposes the ten D-03 sections. Phase 33 (D-01): the subtle fog sits in
@@ -58,9 +59,6 @@ import { ADMIN } from "./env";
  * settled screen goes through `reviewScreen` (axe, names, sideways scroll, 44 px targets below 1024, light and dark)
  * or `captureHeld` for the saved card with its toast: the 12 `0726-*` names of UI-SPEC § Screenshots of this spec.
  */
-
-/** The toast after Skip interview (UI-SPEC § 1.3). */
-const SKIPPED = "Interview skipped. Type /profile any time to start it again.";
 
 const MIA: Actor = { name: "Mia Torres", email: "mia-0726@ocw.test", password: "mia-e2e-password-123" };
 
@@ -606,7 +604,7 @@ test.describe("the interview", () => {
     }
   });
 
-  test("the slash menu lists both commands, /perfil restarts the interview, Skip interview ends it and import only navigates", async ({
+  test("the slash menu lists both commands, /perfil restarts the interview, the system end ends it and import only navigates", async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -685,15 +683,16 @@ test.describe("the interview", () => {
       ]);
       await expect(strip(page)).toBeVisible(WAIT);
 
-      // Finish the restart before Skip so its reply cannot satisfy the next exchange.
+      // Finish the restart before the end so its reply cannot satisfy the next exchange.
       await expect
         .poll(() => cell.doneReports.find((r) => r.eventId === restarted.eventId), WAIT)
         .toMatchObject({ outcome: "replied", status: 200 });
 
-      // Skip again: the turns after it carry no interview
-      await page.getByTestId("interview-skip").click();
-      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
-      await expect(strip(page)).toHaveCount(0);
+      // The system ends the restarted run too: the strip leaves, the run's own paused notice, no interview after it
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
+      expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
+      expect(await pausedNotices(ana, nova.dmId)).toHaveLength(2);
       const LATER = "Thanks, that's all for now.";
       await exchange(ana, nova.dmId, LATER);
       const later = await turnFor(cell, nova.dmId, LATER);
@@ -718,7 +717,7 @@ test.describe("the interview", () => {
     }
   });
 
-  test("the subtle fog sits in the interview chat's tray only while the interview runs and leaves after Skip", async ({
+  test("the subtle fog sits in the interview chat's tray only while the interview runs and leaves when the system ends it", async ({
     browser,
   }, info) => {
     test.setTimeout(240_000);
@@ -742,10 +741,10 @@ test.describe("the interview", () => {
       await expect(page.getByTestId("message-list").locator('[data-testid="fog-background"]')).toHaveCount(0);
       await captureReview(page, `0033-interview-fog-${tagOf(info.project.name)}`);
 
-      // ---- Skip interview: the strip leaves and the fog fades out with it (600 ms), gone within 2 s
-      await page.getByTestId("interview-skip").click();
-      await expect(toastWith(page, SKIPPED)).toBeVisible(WAIT);
-      await expect(strip(page)).toHaveCount(0);
+      // ---- No Skip (D-16); the system ends it: the strip leaves and the fog fades out with it (600 ms), gone within 2 s
+      await expect(page.getByTestId("interview-skip")).toHaveCount(0);
+      await expireInterview(ana, nova.id);
+      await expect(strip(page)).toHaveCount(0, WAIT);
       await expect(trayFog).toHaveCount(0, { timeout: 2_000 });
       await expect(page.locator('[data-chat-tray] [data-testid="fog-background"]')).toHaveCount(0);
       expect((await onboardingState(ana, nova.id)).status).toBe("skipped");
