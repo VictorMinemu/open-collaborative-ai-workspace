@@ -153,3 +153,43 @@ describe("expireInterview", () => {
     ).rejects.toThrow(/skipped/);
   });
 });
+
+const CREATED = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+vi.mock("./actors", () => ({
+  BASE_URL: "http://127.0.0.1:3290",
+  apiAs: vi.fn(async () => ({
+    get: vi.fn(async () => ({ ok: () => true, status: () => 200, json: async () => ({ agents: [] }) })),
+    delete: vi.fn(),
+    post: vi.fn(async () => ({
+      ok: () => true,
+      status: () => 201,
+      json: async () => ({ agent: { id: CREATED }, dmId: "dm-1" }),
+    })),
+    dispose: vi.fn(async () => undefined),
+  })),
+}));
+
+describe("freshPersonalBot", () => {
+  const ends = () =>
+    calls.filter((c) => /^update app\.agent_onboarding set status = \$2/.test(c.sql)).map((c) => c.params[0]);
+  const user = { email: "sam@example.test", password: "x" } as never;
+
+  it("ends the created agent's interview by default (a normal agent, D-17)", async () => {
+    row = { status: "running" };
+    const { freshPersonalBot } = await import("./bot-tools");
+    expect(await freshPersonalBot(user, "u-1")).toEqual({ id: CREATED, dmId: "dm-1" });
+    expect(ends()).toEqual([CREATED]);
+    expect(row).toEqual({ status: "skipped" });
+  });
+
+  it('keeps the interview running with { interview: "running" }', async () => {
+    row = { status: "running" };
+    const { freshPersonalBot } = await import("./bot-tools");
+    expect(await freshPersonalBot(user, "u-1", { interview: "running" })).toEqual({
+      id: CREATED,
+      dmId: "dm-1",
+    });
+    expect(ends()).toEqual([]);
+    expect(row).toEqual({ status: "running" });
+  });
+});
