@@ -1,7 +1,7 @@
 import type { ApiModule, Core } from "../../core";
 import { type AppTools, createAppTools } from "./agent";
 import { companyKind } from "./company-kind";
-import type { Apps, ReviewAsk } from "./context";
+import type { AppServicePort, Apps, ReviewAsk } from "./context";
 import { registerAppTopic } from "./live";
 import { registerAppRoutes } from "./routes";
 import { shareKind } from "./share-kind";
@@ -11,7 +11,7 @@ import { createWorkApps, type WorkApps } from "./work-zone";
 /** Mini apps made by talking (ADR-0173). */
 export function createAppsModule(
   core: Core,
-  deps: Omit<Apps, "core">,
+  deps: Omit<Apps, "core" | "services">,
 ): ApiModule & {
   ctx: Apps;
   sweeper: ReturnType<typeof createAppSweeper>;
@@ -19,6 +19,8 @@ export function createAppsModule(
   workZone: WorkApps;
   /** The review is built on this module, so it is given afterwards. */
   reviewWith(ask: ReviewAsk): void;
+  /** The same for the connected services an app may use. */
+  servicesWith(port: AppServicePort): void;
 } {
   const ctx: Apps = { core, ...deps };
   registerAppTopic(ctx);
@@ -39,6 +41,9 @@ export function createAppsModule(
     reviewWith(ask) {
       review = ask;
     },
+    servicesWith(port) {
+      ctx.services = port;
+    },
     register(app) {
       registerAppRoutes(app, ctx);
       sweeper.start();
@@ -48,8 +53,15 @@ export function createAppsModule(
 }
 
 export type { AppTools } from "./agent";
-export { type AppActor, type Apps, invalid, type ReviewAsk } from "./context";
+export {
+  type AppActor,
+  type AppServicePort,
+  type Apps,
+  auditActor,
+  invalid,
+  type ReviewAsk,
+} from "./context";
 export { rowChanged } from "./live";
 export { fold } from "./share-kind";
-export { type OpenApp, openApp } from "./store";
+export { assertGrain, namedServices, type OpenApp, openApp, strangers } from "./store";
 export type { WorkApps, WorkAppTool } from "./work-zone";

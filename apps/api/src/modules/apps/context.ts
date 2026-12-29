@@ -1,4 +1,4 @@
-import type { AppRole, AppsCall } from "@ocw/contracts";
+import type { AppRole, AppService, AppServiceInput, AppsCall } from "@ocw/contracts";
 import type { Tx } from "@ocw/db";
 import type { Core } from "../../core";
 import { HttpError, notFound } from "../../lib/errors";
@@ -13,6 +13,20 @@ export interface Apps {
   approvals: ApprovalService;
   /** Null when the installation keeps no files. */
   storage: ObjectStorage | null;
+  /** Connected services in apps. That module is built on this one, so it is given afterwards. */
+  services?: AppServicePort;
+}
+
+/** What `modules/app-services` knows of the services of an app's writer. */
+export interface AppServicePort {
+  /** For the model: the services, the tools of one, or what some of them take. */
+  describe(
+    tx: Tx,
+    actor: AppActor,
+    ask: { service?: string | undefined; tools?: string[] | undefined },
+  ): Promise<string>;
+  /** Names to ids. `had`: what the app used before, which whoever changes it may keep without having it themselves. */
+  resolve(tx: Tx, actor: AppActor, wanted: AppServiceInput[], had: AppService[]): Promise<AppService[]>;
 }
 
 /** Who acts: a person, or an agent with that person's rights. */

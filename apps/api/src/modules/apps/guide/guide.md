@@ -72,6 +72,32 @@ await ocw.picture(f, "large");                       // its address, for a canva
 Only `f.image` files have a picture; show the name of the rest. `<div class="thumbs">` lays them out in small squares.
 Disable the save button while files upload.
 
+## Connected services
+
+An app can use services the company connected to Tandem (a CRM, a calendar, a spreadsheet), and only those. Look for them
+with the action `services`, then ask again with `service` and `tools` to see what each tool takes. Declare what the page
+uses next to `collections`:
+
+```json
+"services": [{ "key": "crm", "service": "HubSpot", "tools": ["search_contacts", "create_note"] }]
+```
+
+```js
+const { data, text, truncated } = await ocw.service("crm").call("search_contacts", { query: "Ana", limit: 20 });
+```
+
+`data` is the answer when it is JSON, else null; `text` is what the service said. Every person uses their own account, so
+two people can see different things. Tandem asks them once whether the app may use it, and shows them each call that
+changes something before it is sent: never build that question yourself, and never make such a call by itself when the page
+opens. The call throws when they say no, have no account or the service refuses: say it with `error.message` where the
+result would be, with a button to try again, and keep the rest of the app working.
+
+- Declare only the tools the page needs. Do not ask the person for a key or an address.
+- An answer is cut at 32 KB (`truncated`): ask for few fields and small pages. At most 60 calls a minute for each person,
+  so read when something is opened or searched, not in a loop.
+- What was read with one person's account may be private. Do not store it in a collection others see unless the person
+  asked for exactly that.
+
 ## Work on a row
 
 When a person has a list reviewed every night (`ocw_apps`, action `review`), Tandem investigates what people write there
@@ -83,7 +109,7 @@ or improvements, as the example does. It is apart from the status people set the
 
 ## What does not exist here
 
-- Internet: no fetch, scripts, fonts, pictures or styles from outside. Draw with inline SVG, CSS or canvas.
+- Internet: no fetch, scripts, fonts, pictures or styles from outside, except connected services as above. Draw with inline SVG, CSS or canvas.
 - `localStorage`, cookies, `eval`, `alert`, `confirm`, `prompt`, imports, JSX, frames.
 - `onclick="…"` in HTML. Use `addEventListener`.
 - Never put a password or key in the page.

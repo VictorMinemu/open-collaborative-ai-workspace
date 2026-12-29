@@ -184,6 +184,38 @@ describe("mini apps from a Work Zone session", () => {
     expect(JSON.stringify(audits)).not.toContain("Secret canary");
   });
 
+  it("finds the author's services, declares one in an app, and says what does not exist", async () => {
+    expect((await call(await start(), APPS, { action: "services" })).text).toContain('"connected":false');
+    const lease = await start(ana);
+    const { text } = await call(lease, APPS, { action: "services" });
+    const service = JSON.parse(text.split("\n").find((l) => l.startsWith("{"))!) as Json;
+    expect(service).toMatchObject({ connected: true, tools: expect.any(Number) });
+    const tools = (await call(lease, APPS, { action: "services", service: service.service })).text;
+    expect(tools).toContain('"whoami"');
+    expect(tools).not.toContain("takes");
+    const one = await call(lease, APPS, { action: "services", service: service.id, tools: ["whoami"] });
+    expect(JSON.parse(one.text.split("\n")[1]!)).toMatchObject({ tool: "whoami", takes: { type: "object" } });
+
+    const wrong = await call(lease, APPS, {
+      action: "create",
+      ...example(),
+      services: [{ key: "crm", service: service.service, tools: ["fly"] }],
+    });
+    expect(wrong).toMatchObject({ isError: true });
+    expect(wrong.text).toContain('has no tool "fly"');
+    const made = await call(lease, APPS, {
+      action: "create",
+      ...example(),
+      services: [{ key: "crm", service: service.service, tools: ["whoami"] }],
+    });
+    expect(made, made.text).toMatchObject({ isError: false });
+    const appId = idIn(made.text);
+    expect((await call(lease, APPS, { action: "read", appId })).text).toContain(service.id);
+    expect((await ok(ana.request("GET", `/api/v1/apps/${appId}`))).services).toEqual([
+      { key: "crm", name: service.service },
+    ]);
+  });
+
   it("says what to repair when a page is wrong, and stores nothing", async () => {
     const lease = await start();
     const broken = await call(lease, APPS, {

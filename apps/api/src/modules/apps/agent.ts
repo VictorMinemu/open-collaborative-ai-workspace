@@ -139,6 +139,7 @@ export function createAppTools(ctx: Apps, review: ReviewAsk): AppTools {
       problemsWhileRunning:
         data && !page && reported ? `${reported} reported. Read them with action: problems` : app.problems,
       collections: open.collections,
+      services: open.services.map(({ key, serverId, tools }) => ({ key, service: serverId, tools })),
     };
     const head = from === 0 ? JSON.stringify(about) : "";
     const piece = pieceOf(version.source, from, turn, Buffer.byteLength(head) + 200);
@@ -178,6 +179,7 @@ export function createAppTools(ctx: Apps, review: ReviewAsk): AppTools {
       icon: call.icon ?? app.icon,
       description: call.description ?? app.description,
       collections: call.collections ?? collections,
+      ...(call.services ? { services: call.services } : {}),
       html: call.html ?? (call.edits ? edited(version.source, call.edits) : version.source),
       note: call.note,
     });
@@ -223,6 +225,9 @@ export function createAppTools(ctx: Apps, review: ReviewAsk): AppTools {
               : "No apps yet.",
         };
       }
+      case "services":
+        if (!ctx.services) throw new Error("the services of apps are not wired");
+        return { text: await ctx.services.describe(tx, actor, call) };
       case "read":
         return read(tx, actor, turn, call.appId, call.from);
       case "create":

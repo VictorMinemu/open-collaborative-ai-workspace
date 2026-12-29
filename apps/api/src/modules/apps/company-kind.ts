@@ -1,10 +1,11 @@
-import { APP_COMPANY_KIND, AppCollections } from "@ocw/contracts";
+import { APP_COMPANY_KIND, AppCollections, AppServices } from "@ocw/contracts";
 import { appShareRequests, apps, appUsage, appVersions, orgMembers, type Tx } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { ApprovalKind, ApprovalRow } from "../approval";
 import type { AppActor, Apps } from "./context";
 import { accessChanged } from "./live";
 import { administrators, companySize, writeShare } from "./share";
+import { namedServices } from "./store";
 
 /**
  * `app.company` (ADR-0173): an owner who is not an administrator asks to share an app with everybody. One administrator
@@ -36,6 +37,7 @@ async function asked(tx: Tx, row: ApprovalRow) {
         request: appShareRequests,
         app: apps,
         collections: appVersions.collections,
+        services: appVersions.services,
         rows: appUsage.rows,
         owner: orgMembers.displayName,
       })
@@ -89,6 +91,7 @@ export function companyKind(ctx: Apps): ApprovalKind {
       const it = await asked(tx, row);
       if (!it) return { type: "fields", title: "Share a mini app", fields: [] };
       const lists = AppCollections.parse(it.collections);
+      const services = await namedServices(tx, { services: AppServices.parse(it.services) });
       const hidden = lists.filter((c) => c.sees !== "everyone").map((c) => c.label);
       return {
         type: "fields",
@@ -101,6 +104,14 @@ export function companyKind(ctx: Apps): ApprovalKind {
           { label: "They can", value: it.request.role === "view" ? "Look at it" : "Use it and add to it" },
           { label: "Lists", value: lists.map((c) => c.label).join(", ") || "None" },
           ...(hidden.length ? [{ label: "Not seen by everyone", value: hidden.join(", ") }] : []),
+          ...(services.length
+            ? [
+                {
+                  label: "Asks each person to use",
+                  value: `${services.map((s) => s.name).join(", ")}, with their own account`,
+                },
+              ]
+            : []),
           { label: "Rows now", value: String(it.rows ?? 0) },
         ],
       };

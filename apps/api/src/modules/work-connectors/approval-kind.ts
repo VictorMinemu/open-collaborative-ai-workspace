@@ -67,6 +67,30 @@ export async function somebodyDecides(
 /** Nobody can approve what no screen can show in full. */
 export const showable = (args: Record<string, unknown>) => !argumentsDisplay(args).cut;
 
+/** The arguments of a call as a person reads them before saying yes, and how much of them the fields show as it is. */
+export function whatIsSent(
+  args: Record<string, unknown>,
+  max = FIELDS,
+): Omit<ApprovalSent, "from"> & { fields: ApprovalField[] } {
+  const preview = orderPreview(args);
+  const shown = preview.fields.slice(0, max);
+  const all = argumentsDisplay(args);
+  return {
+    fields: shown.map((f) => ({ label: f.label, value: f.value.trim() || "(empty)" })),
+    cut:
+      preview.truncated ||
+      shown.length < preview.fields.length ||
+      // A label that long may have lost its end.
+      shown.some((f) => f.label.length >= LABEL),
+    // Of every argument, also those the fields leave out and those deep inside a value.
+    notices: {
+      hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
+      maskedSecret: preview.notices.maskedSecret || all.masked,
+    },
+    json: all.json,
+  };
+}
+
 async function nameOf(tx: Tx, userId: string): Promise<string> {
   const [member] = await tx
     .select({ name: orgMembers.displayName })
@@ -130,25 +154,10 @@ export function workConnectorCallKind(deps: {
       { label: "Effect", value: call.readOnly ? "Only reads" : "Changes data" },
       ...people,
     ];
-    const preview = orderPreview(args);
-    const shown = preview.fields.slice(0, FIELDS - fields.length);
-    const all = argumentsDisplay(args);
-    const sent: ApprovalSent = {
-      from: fields.length,
-      cut:
-        preview.truncated ||
-        shown.length < preview.fields.length ||
-        // A label that long may have lost its end.
-        shown.some((f) => f.label.length >= LABEL),
-      // Of every argument, also those the fields leave out and those deep inside a value.
-      notices: {
-        hiddenCharacters: preview.notices.hiddenCharacters || all.hidden,
-        maskedSecret: preview.notices.maskedSecret || all.masked,
-      },
-      json: all.json,
-    };
+    const { fields: shown, ...rest } = whatIsSent(args, FIELDS - fields.length);
+    const sent: ApprovalSent = { from: fields.length, ...rest };
     return {
-      fields: [...fields, ...shown.map((f) => ({ label: f.label, value: f.value.trim() || "(empty)" }))],
+      fields: [...fields, ...shown],
       sent,
     };
   }

@@ -22,12 +22,13 @@ const TOOLS = [
     name: APPS_TOOL,
     label: "Mini apps",
     description:
-      "The person's mini apps: small pages with their own data that people open in Tandem (an issue list, a form, a dashboard, a calculator). list (deleted: true for deleted ones). guide: how to write one, with an example; read it before your first create in a chat. create with name, icon, description, collections and html. read an app's page, collections, versions and the problems it had while running; continue a long page with from. change with only what changes: name, icon, description, collections (the whole list), edits (exact find and replace pieces of the page) or a whole new html with the versionId you read as baseVersionId; add a short note. problems: what its page reported while people used it. versions, and restore with versionId. share with one person or team by name, or company for everybody (role view, use or edit; one call each), only when the person says who; unshare takes it back. review sets up a nightly look at one collection, for an app that collects work for a project (bugs, improvements, requests): each night at `at` new rows are grouped and looked into in that Work Zone project without changing it, and at tellAt the person gets a short list to start or discard; needs collection, project (its name) and timeZone. Call it when they ask for that, and the person confirms it. delete, and undelete within 30 days. A save checks the page first: fix the problems it returns and save again. Then give the person the link it returns.",
+      "The person's mini apps: small pages with their own data that people open in Tandem (an issue list, a form, a dashboard, a calculator). list (deleted: true for deleted ones). guide: how to write one, with an example; read it before your first create in a chat. create with name, icon, description, collections and html. services: the person's connected services an app can use (their CRM, calendar, spreadsheets), and with service the tools of one; an app that should show or change something there declares them in services. read an app's page, collections, services, versions and the problems it had while running; continue a long page with from. change with only what changes: name, icon, description, collections or services (the whole list), edits (exact find and replace pieces of the page) or a whole new html with the versionId you read as baseVersionId; add a short note. problems: what its page reported while people used it. versions, and restore with versionId. share with one person or team by name, or company for everybody (role view, use or edit; one call each), only when the person says who; unshare takes it back. review sets up a nightly look at one collection, for an app that collects work for a project (bugs, improvements, requests): each night at `at` new rows are grouped and looked into in that Work Zone project without changing it, and at tellAt the person gets a short list to start or discard; needs collection, project (its name) and timeZone. Call it when they ask for that, and the person confirms it. delete, and undelete within 30 days. A save checks the page first: fix the problems it returns and save again. Then give the person the link it returns.",
     parameters: z.object({
       action: z.enum([
         "list",
         "guide",
         "create",
+        "services",
         "read",
         "change",
         "versions",
@@ -44,6 +45,17 @@ const TOOLS = [
       icon: z.string().max(16).describe("One emoji").optional(),
       description: z.string().max(300).optional(),
       collections: z.array(json).max(20).optional(),
+      services: z
+        .array(json)
+        .max(5)
+        .describe("Connected services the page uses: { key, service, tools }")
+        .optional(),
+      service: z.string().max(200).describe("With action services: one service, by name").optional(),
+      tools: z
+        .array(z.string())
+        .max(20)
+        .describe("With action services: what these tools of the service take")
+        .optional(),
       html: z.string().describe("The whole page").optional(),
       edits: z
         .array(z.object({ find: z.string(), replace: z.string() }))

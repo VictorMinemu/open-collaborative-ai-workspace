@@ -82,18 +82,28 @@ export interface WorkPromptPrincipal {
   permissionMode: PermissionMode;
 }
 
+/** The person who has a mini app open (ADR-0173). */
+export interface MiniAppPrincipal {
+  kind: "mini_app";
+  organizationId: string;
+  userId: string;
+  appId: string;
+}
+
 /** Whose accounts a call may use. Closed: a new caller is a new kind here, with its own audit surface. */
-export type ConnectorPrincipal = BotTurnPrincipal | WorkPromptPrincipal;
+export type ConnectorPrincipal = BotTurnPrincipal | WorkPromptPrincipal | MiniAppPrincipal;
 
 /** Where the call ran, as the audit says it: from the principal alone, never from a caller. */
 export function surfaceOf(
   principal: ConnectorPrincipal,
-): Extract<ConnectorCallSurface, "bot_turn" | "work_zone"> {
+): Extract<ConnectorCallSurface, "bot_turn" | "work_zone" | "mini_app"> {
   switch (principal.kind) {
     case "bot_turn":
       return "bot_turn";
     case "work_prompt":
       return "work_zone";
+    case "mini_app":
+      return "mini_app";
   }
 }
 
@@ -107,6 +117,9 @@ function actingOf(principal: ConnectorPrincipal): { userId: string; agentId: str
       return { userId: principal.humanUserId, agentId: principal.agentId };
     case "work_prompt":
       return { userId: principal.authorUserId, agentId: null };
+    // Their own accounts and those shared with them, never the ones of the app's owner.
+    case "mini_app":
+      return { userId: principal.userId, agentId: null };
   }
 }
 

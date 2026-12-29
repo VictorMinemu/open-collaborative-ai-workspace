@@ -34,7 +34,7 @@ import { structuralInputSchema, usableMcpServerSql } from "../mcp";
 import { agentResource, orgResource, type PermissionService } from "../organization";
 import type { StoredPolicy } from "../tool-approval";
 import { withoutSchemaAddresses } from "./addresses";
-import { type Verdict, verdictsFor } from "./approval-hold";
+import { type CallPeople, type Verdict, verdictsFor } from "./approval-hold";
 import { cleanWords, mintBridgeNames } from "./names";
 import {
   hasAccountField,
@@ -111,13 +111,13 @@ export function accountFilterOf(principal: WorkPromptPrincipal): AccountFilter {
  * The catalog tools the prompt's people may use now, before any account is looked at: the server is on, ready, in the
  * author's audience and answered through the API's proxy with an account; and no permission rule denies the tool to the
  * author or to the person who asked their bot. A bot's prompt also needs the bot's own leave (`botAllows`). `only`
- * narrows it to the one tool of a call.
+ * narrows it to one service, or to the one tool of a call.
  */
 export async function usableTools(
   tx: Tx,
-  principal: WorkPromptPrincipal,
+  principal: CallPeople,
   perms: GrantDeps["perms"],
-  only?: { serverId: string; toolName: string },
+  only?: { serverId: string; toolName?: string },
 ): Promise<UsableTool[]> {
   let rows: UsableTool[] = await tx
     .select({ server: mcpServers, tool: mcpServerTools })
@@ -132,7 +132,8 @@ export async function usableTools(
         eq(mcpServers.orgEnabled, true),
         eq(mcpServers.status, "ready"),
         usableMcpServerSql(principal.authorUserId),
-        ...(only ? [eq(mcpServers.id, only.serverId), eq(mcpServerTools.name, only.toolName)] : []),
+        only && eq(mcpServers.id, only.serverId),
+        only?.toolName === undefined ? undefined : eq(mcpServerTools.name, only.toolName),
       ),
     );
   rows = rows.filter(({ server }) => isRemoteMcp(server.transport) || isApiConnector(server.transport));
@@ -151,7 +152,7 @@ export async function usableTools(
  */
 async function botAllows(
   tx: Tx,
-  principal: WorkPromptPrincipal,
+  principal: CallPeople,
   agentId: string,
   perms: GrantDeps["perms"],
   rows: UsableTool[],

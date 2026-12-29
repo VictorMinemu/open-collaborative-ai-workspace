@@ -28,7 +28,8 @@ import { decideFloor, ruleAsks } from "./floor";
  * - an own rule, or a bot's own default, of the person who asked: they are not the author, whose accounts these are.
  */
 export type Verdict = "run" | "ask" | "plan_mode" | "approval_required";
-type People = Pick<WorkPromptPrincipal, "authorUserId" | "requesterUserId" | "sponsorAgentId">;
+/** Whose accounts, who asked and through which bot. A person at a mini app is the first two, without a bot. */
+export type CallPeople = Pick<WorkPromptPrincipal, "authorUserId" | "requesterUserId" | "sponsorAgentId">;
 
 /**
  * The own rules of the person who asked a bot. Only their own transaction may read them (owner-only RLS), so they are
@@ -46,7 +47,7 @@ export async function requesterRules(
 }
 
 /** The units a call reaches: the bot's, the author's and the asker's. */
-async function factsOf(tx: Tx, { authorUserId, requesterUserId, sponsorAgentId }: People) {
+async function factsOf(tx: Tx, { authorUserId, requesterUserId, sponsorAgentId }: CallPeople) {
   const facts: ApprovalFacts[] = [];
   for (const userId of new Set([authorUserId, requesterUserId]))
     facts.push(
@@ -66,7 +67,7 @@ async function factsOf(tx: Tx, { authorUserId, requesterUserId, sponsorAgentId }
 /** The rule of the organization or a unit that asks for this tool now; null when none does. Reads no personal rule. */
 export async function sharedRuleAsking(
   tx: Tx,
-  people: People,
+  people: CallPeople,
   tool: string,
   tainted: boolean,
 ): Promise<ResolvedApproval | null> {
@@ -85,7 +86,7 @@ const ownMode = (rules: readonly StoredPolicy[], userId: string, tool: string) =
 /** The verdict on each tool, by its catalog name. In the author's transaction; `requester` is `requesterRules`. */
 export async function verdictsFor(
   tx: Tx,
-  principal: WorkPromptPrincipal,
+  principal: CallPeople & Pick<WorkPromptPrincipal, "tainted" | "permissionMode">,
   tools: readonly { name: string; readOnly: boolean }[],
   requester: readonly StoredPolicy[],
 ): Promise<ReadonlyMap<string, Verdict>> {

@@ -6,6 +6,8 @@ import {
   type AppDraft,
   type AppPerson,
   type AppRole,
+  type AppService,
+  AppServices,
   type AppVersionInfo,
   canEditApp,
 } from "@ocw/contracts";
@@ -15,6 +17,7 @@ import {
   apps,
   appUsage,
   appVersions,
+  mcpServers,
   orgMembers,
   type Tx,
   withSavepoint,
@@ -56,7 +59,12 @@ export async function openApp(tx: Tx, appId: string) {
     .innerJoin(appVersions, eq(appVersions.id, apps.versionId))
     .where(and(eq(apps.id, appId), isNull(apps.archivedAt)));
   if (!found?.role) throw noApp();
-  return { ...found, role: found.role, collections: AppCollections.parse(found.version.collections) };
+  return {
+    ...found,
+    role: found.role,
+    collections: AppCollections.parse(found.version.collections),
+    services: AppServices.parse(found.version.services),
+  };
 }
 /**
  * Whether an app's page and its data hold words that are not this person's own. The page writes data, so it counts for
@@ -67,6 +75,21 @@ export async function strangers(tx: Tx, appId: string, userId: string) {
   if (!app) throw noApp();
   const page = app.ownerId !== userId || app.outsideSource;
   return { page, data: page || app.outsideData };
+}
+/** The connected services of an app by the name the company gave them. */
+export async function namedServices(tx: Tx, { services }: { services: AppService[] }) {
+  if (!services.length) return [];
+  const rows = await tx
+    .select({ id: mcpServers.id, name: mcpServers.name })
+    .from(mcpServers)
+    .where(
+      inArray(
+        mcpServers.id,
+        services.map((s) => s.serverId),
+      ),
+    );
+  const names = new Map(rows.map((r) => [r.id, r.name]));
+  return services.map(({ key, serverId }) => ({ key, name: names.get(serverId) ?? key }));
 }
 export type OpenApp = Awaited<ReturnType<typeof openApp>>;
 
@@ -208,6 +231,11 @@ export async function saveApp(tx: Tx, ctx: Apps, actor: AppActor, { appId, baseV
     throw conflict("Somebody changed this app meanwhile. Read it again first.", "app_changed");
   const problems = pageProblems(draft.html, draft.collections);
   if (problems.length) throw invalid(problems);
+  let services = before?.services ?? [];
+  if (draft.services?.length) {
+    if (!ctx.services) throw new Error("the services of apps are not wired");
+    services = await ctx.services.resolve(tx, actor, draft.services, services);
+  } else if (draft.services) services = [];
   const { organizationId } = actor;
   let id: string;
   if (appId) id = appId;
@@ -234,6 +262,7 @@ export async function saveApp(tx: Tx, ctx: Apps, actor: AppActor, { appId, baseV
   const version = await addVersion(tx, actor, id, {
     source: draft.html,
     collections: draft.collections,
+    services,
     note: draft.note,
   });
   await tx
@@ -263,7 +292,7 @@ async function addVersion(
   tx: Tx,
   actor: AppActor,
   appId: string,
-  v: { source: string; collections: AppCollections; note: string },
+  v: { source: string; collections: AppCollections; services: AppService[]; note: string },
 ) {
   await syncCollections(tx, appId, actor.organizationId, v.collections);
   const [row] = await tx
@@ -319,6 +348,7 @@ export async function restoreVersion(tx: Tx, ctx: Apps, actor: AppActor, appId: 
   const version = await addVersion(tx, actor, appId, {
     source: old.source,
     collections: AppCollections.parse(old.collections),
+    services: AppServices.parse(old.services),
     note: `Back to version ${old.number}`,
   });
   await tx

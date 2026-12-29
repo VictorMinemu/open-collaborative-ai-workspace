@@ -367,6 +367,17 @@
       learn(people);
       return people;
     },
+    /** A connected service the app declared. Tandem asks the person before the first call and before each change. */
+    service: (key) => ({
+      call: async (tool, args = {}) => {
+        const said = await call("service", { key, tool, args });
+        let data = null;
+        try {
+          data = JSON.parse(said.text);
+        } catch {}
+        return { data, ...said };
+      },
+    }),
     toast,
     confirm,
     picture,

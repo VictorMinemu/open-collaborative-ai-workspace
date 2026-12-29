@@ -70,7 +70,7 @@ const TOOLS: readonly WorkAppTool[] = [
     name: "mini_apps",
     title: "Mini apps · Make and change",
     description:
-      "Mini apps of Tandem: small pages with their own data (an issue list, a form, a dashboard) that the person who wrote this prompt opens and shares there. guide: how to write one; read it first. list. create: name, icon, description, collections, html. read: page, versionId, collections; go on with from. change: only what changes, as edits (exact find and replace) or a new html with baseVersionId, and a note. versions, restore. problems: what the page reported in use. delete, undelete. One call holds 30 KB: start a bigger page with create and add the rest with edits. A save checks the page: fix what it returns and save again. Give the person the link it returns. They share it themselves in Tandem.",
+      "Mini apps of Tandem: small pages with their own data (an issue list, a form, a dashboard) that the person who wrote this prompt opens and shares there. guide: how to write one; read it first. list. services: connected services an app can use. create: name, icon, description, collections, services, html. read: page, versionId, collections; go on with from. change: only what changes, as edits (exact find and replace) or a new html with baseVersionId, and a note. versions, restore. problems: what the page reported in use. delete, undelete. One call holds 30 KB: start a bigger page with create and add the rest with edits. A save checks the page: fix what it returns and save again. Give the person the link it returns. They share it themselves in Tandem.",
     inputSchema: inputSchema(AppsCall, ["share", "unshare", "review"]),
   },
   {
@@ -86,6 +86,7 @@ const TOOLS: readonly WorkAppTool[] = [
 const ACTIONS: Record<string, { title: string; readOnly?: true }> = {
   guide: { title: "Read how to make one", readOnly: true },
   list: { title: "Look for apps", readOnly: true },
+  services: { title: "Look for services", readOnly: true },
   read: { title: "Read an app", readOnly: true },
   versions: { title: "Read its versions", readOnly: true },
   problems: { title: "Read its problems", readOnly: true },
