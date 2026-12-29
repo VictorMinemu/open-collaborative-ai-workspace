@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  ConnectChooseAnswer,
-  ConnectDecisionAnswer,
-  ConnectOptionsAnswer,
-  ConnectSignInAnswer,
-} from "@ocw/contracts";
+import { ConnectChooseAnswer, ConnectDecisionAnswer, ConnectOptionsAnswer } from "@ocw/contracts";
 import {
   keepPreviousData,
   type QueryClient,
@@ -17,6 +12,14 @@ import {
 import { useCallback, useEffect, useRef } from "react";
 import { api } from "./api";
 import { cardKeys, refreshCard } from "./card-queries";
+import {
+  cardSignIn,
+  safeAuthorizeUrl,
+  UnsafeAuthorizeUrlError,
+  useCardSignInWaiting,
+} from "./connect-installed-signin";
+
+export { safeAuthorizeUrl, UnsafeAuthorizeUrlError } from "./connect-installed-signin";
 
 /**
  * Phase 07.41 (D-03, D-05, R-03; UI-SPEC W2): the `connect` card's decision routes. Every route acts on one request by
@@ -67,31 +70,6 @@ function useRefreshConnectCard(host: ConnectHost): () => void {
   );
 }
 
-/**
- * The authorize address the page may go to: absolute https only; http only when the page itself is http (a local
- * stack). Anything else (a relative path, `javascript:`, `data:`, a protocol-relative address) is never followed
- * (T-07.41-08-02).
- */
-export function safeAuthorizeUrl(raw: string, pageProtocol: string): string | null {
-  if (!/^https?:\/\//i.test(raw)) return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol === "https:" || (url.protocol === "http:" && pageProtocol === "http:")) return raw;
-  return null;
-}
-
-/** Raised when the server answered an address the page refuses to follow (shown as the insecure-install line). */
-export class UnsafeAuthorizeUrlError extends Error {
-  constructor() {
-    super("unsafe_authorize_url");
-    this.name = "UnsafeAuthorizeUrlError";
-  }
-}
-
 // ---------------------------------------------------------------- the vendor round trip
 
 /**
@@ -108,23 +86,33 @@ function followAuthorizeUrl(raw: string): string {
 
 /**
  * The sign-in tap (R-03: the tap is the consent to exactly the audience the hash binds): `POST …/sign-in {actionHash}`,
- * then the whole page goes to the vendor. A refused tap (expired, replaced, no longer allowed) reads the card again so
- * it shows the server's state.
+ * then the vendor's page: the whole page on the web, the system browser from the installed app (ADR-0169), where the
+ * card stays on screen and is read again as the sign-in moves. A refused tap (expired, replaced, no longer allowed)
+ * reads the card again so it shows the server's state.
  */
 export function useConnectSignIn(host: ConnectHost) {
   const refresh = useRefreshConnectCard(host);
   return useMutation({
-    mutationFn: async ({ requestId, actionHash }: { requestId: string; actionHash: string }) => {
-      const answer = await api.post(connectRoute(requestId, "sign-in"), {
-        body: { actionHash },
-        schema: ConnectSignInAnswer,
-      });
-      return followAuthorizeUrl(answer.authorizeUrl);
+    mutationFn: ({ requestId, actionHash }: { requestId: string; actionHash: string }) =>
+      cardSignIn().start(requestId, actionHash),
+    onSuccess: (how) => {
+      if (how === "installed") refresh();
     },
     onError: (err) => {
       if (!(err instanceof UnsafeAuthorizeUrlError)) refresh();
     },
   });
+}
+
+/**
+ * ADR-0169: opens the provider's page again while this page waits for that card's sign-in in the system browser; null
+ * otherwise. The card is read again once the wait ends, however it ended.
+ */
+export function useConnectReopen(host: ConnectHost, requestId: string): (() => void) | null {
+  const refresh = useRefreshConnectCard(host);
+  const waiting = useCardSignInWaiting(requestId);
+  useEffect(() => (waiting ? refresh : undefined), [waiting, refresh]);
+  return waiting ? () => cardSignIn().reopen(requestId) : null;
 }
 
 /** 07.41 review ME-02: while a sign-in waits on the vendor, the card is read again this often. */

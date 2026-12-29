@@ -29,6 +29,8 @@ const kit = (slug, name, schemes, managed = []) => ({ slug, name, schemes, manag
 export const FAKE_TOOLKITS = [
   kit("gmail", "Gmail", ["OAUTH2"], ["OAUTH2"]),
   kit("outlook", "Outlook", ["OAUTH2"], ["OAUTH2"]),
+  kit("googlecalendar", "Google Calendar", ["OAUTH2"], ["OAUTH2"]),
+  kit("googledrive", "Google Drive", ["OAUTH2"], ["OAUTH2"]),
   kit("googlesheets", "Google Sheets", ["OAUTH2"], ["OAUTH2"]),
   kit("slack", "Slack", ["OAUTH2"], ["OAUTH2"]),
   kit("tiktok", "Tiktok", ["OAUTH2"], ["OAUTH2"]),

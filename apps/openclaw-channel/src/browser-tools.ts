@@ -78,7 +78,8 @@ export const BROWSER_REFUSAL_SENTENCE: Record<BrowserRefusal, string> = {
   paused: "A person has control of the browser right now. Wait until they hand it back.",
   no_context: "No page is open. Open one with ocw_browser_open first.",
   signin_not_allowed: SIGNIN_SENTENCES.notAllowed,
-  signin_pending: "A sign-in card is already waiting for {requester}. Don't post another one; wait for them.",
+  signin_pending:
+    "A sign-in is under way on this page: {requester} has to finish it first. If they can't find the card, call ocw_browser_signin and it comes again at the end of the chat. Never insist that a card is waiting.",
   element_gone: "That element is gone. Take a new snapshot with ocw_browser_snapshot and use its refs.",
   secret_field:
     "That field asks for a password or a code, and I can't type those, not even one {requester} wrote in the chat. Call ocw_browser_signin: a card asks {requester} for it and fills it in.",
