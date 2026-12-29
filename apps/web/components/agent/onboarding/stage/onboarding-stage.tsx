@@ -48,7 +48,7 @@ import {
 import { StageProgress } from "./stage-progress";
 import { plainText, type StageEcho, StageStep } from "./stage-step";
 import { StageTopBar } from "./stage-top-bar";
-import { StageVoiceLead } from "./stage-voice";
+import { StageVoiceLead, useStageTyping } from "./stage-voice";
 
 /**
  * Phase 35 (D-01, D-02, D-03, D-05; UI-SPEC § 1): the onboarding stage at `/agent/<botId>/welcome`. The interview is
@@ -527,15 +527,30 @@ export function StageLive({
   const slow = useAfter(state === "waiting", SLOW_AFTER_MS);
 
   // D-19 (35-25): voice first while dictation is on, by the composer's own rule; the composer decides when it shows.
+  // "I'd rather type" is remembered for this interview; the field it reveals takes focus once it is shown.
+  const [typed, chooseTyping] = useStageTyping(agent.id, conversationId);
+  const focusField = useRef(false);
+  useEffect(() => {
+    if (!typed || !focusField.current) return;
+    focusField.current = false;
+    composerApi.current?.focus();
+  }, [typed]);
   const voiceLead = useMemo(
     () => ({
-      active: true,
+      active: !typed,
       placeholder: copy.placeholder,
       render: (dictation: Dictation) => (
-        <StageVoiceLead dictation={dictation} copy={copy} onType={() => {}} />
+        <StageVoiceLead
+          dictation={dictation}
+          copy={copy}
+          onType={() => {
+            focusField.current = true;
+            chooseTyping();
+          }}
+        />
       ),
     }),
-    [copy],
+    [copy, typed, chooseTyping],
   );
 
   let content: ReactNode = null;

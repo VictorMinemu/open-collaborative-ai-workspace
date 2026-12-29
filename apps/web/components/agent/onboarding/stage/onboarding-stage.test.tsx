@@ -1137,3 +1137,51 @@ describe("OnboardingStage, voice first when dictation is available (35-25 task 1
     expect(textAfter(html, tagOf(html, "stage-voice-type"))).toContain("Prefiero escribir");
   });
 });
+
+const TYPING_KEY = `ocw.stage.typing/${BOT}/${DM}`;
+
+/** The lead's `onType`, read from the element the stage's `voiceLead.render` returns. */
+function leadOnType(): () => void {
+  const lead = h.composer.at(-1)?.voiceLead as {
+    render: (d: Dictation) => { props: { onType: () => void } };
+  };
+  return lead.render(h.dictation).props.onType;
+}
+
+describe("OnboardingStage, I'd rather type, remembered for the interview (35-25 task 2, D-19)", () => {
+  beforeEach(() => {
+    h.dictation = dictationOf();
+    h.messages.data = { messages: [msg({ body: "What does a normal working day look like?" })], lastSeq: 1 };
+  });
+
+  it("pressing I'd rather type writes ocw.stage.typing/<agentId>/<conversationId> = 1", () => {
+    const storage = fakeStorage();
+    vi.stubGlobal("sessionStorage", storage);
+    render();
+    leadOnType()();
+    expect(storage.setItem).toHaveBeenCalledWith(TYPING_KEY, "1");
+  });
+
+  it("a stage mounted with the choice stored shows the field and no lead, still with the dictation placeholder", () => {
+    const storage = fakeStorage();
+    storage.map.set(TYPING_KEY, "1");
+    vi.stubGlobal("sessionStorage", storage);
+    const html = render();
+    expect(html).not.toContain("stage-voice-start");
+    expect(tagOf(html, "composer-stub")).toContain('data-field="shown"');
+    expect((h.composer.at(-1)?.voiceLead as { active: boolean } | undefined)?.active).toBe(false);
+  });
+
+  it("the choice belongs to one interview: another conversation still leads with voice", () => {
+    const storage = fakeStorage();
+    storage.map.set(`ocw.stage.typing/${BOT}/00000000-0000-4000-8000-0000000000c9`, "1");
+    vi.stubGlobal("sessionStorage", storage);
+    expect(render()).toContain('data-testid="stage-voice-start"');
+  });
+
+  it("blocked storage: the lead still shows and choosing to type does not throw (kept in memory)", () => {
+    vi.stubGlobal("sessionStorage", fakeStorage(true));
+    expect(render()).toContain('data-testid="stage-voice-start"');
+    expect(() => leadOnType()()).not.toThrow();
+  });
+});
