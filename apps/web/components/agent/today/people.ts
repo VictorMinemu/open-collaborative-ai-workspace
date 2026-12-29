@@ -82,6 +82,7 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
       ? ` (${person.email ?? person.userId.slice(-8)})`
       : "");
   const notice = d.kind === "notice";
+  const question = d.kind === "question";
   const proposal = CoordinationCreate.safeParse({
     ...d,
     requestId: crypto.randomUUID(),
@@ -102,10 +103,15 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
     : "";
   const summary = notice
     ? say(`Avisaré a ${who} sin pedirle trabajo.`, `I’ll notify ${who} without assigning work.`)
-    : say(
-        `Se lo pediré a ${who}. Podrá aceptar o proponer otra opción.`,
-        `I’ll ask ${who}. They can accept or suggest another option.`,
-      );
+    : question
+      ? say(
+          `Se lo preguntaré a ${who}. La respuesta llegará a tu chat.`,
+          `I’ll ask ${who}. The answer will arrive in your chat.`,
+        )
+      : say(
+          `Se lo pediré a ${who}. Podrá aceptar o proponer otra opción.`,
+          `I’ll ask ${who}. They can accept or suggest another option.`,
+        );
   const deadline =
     dueAt && !notice
       ? say(
@@ -131,10 +137,15 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
               `Aviso entregado a ${who}. Todavía no ha confirmado la lectura.`,
               `Delivered to ${who}. They haven’t acknowledged it yet.`,
             )
-          : say(
-              `Petición enviada a ${who}. Aún no ha aceptado.`,
-              `Sent to ${who}. Acceptance is still pending.`,
-            ),
+          : question
+            ? say(
+                `Pregunta enviada a ${who}. La respuesta llegará a tu chat.`,
+                `Sent to ${who}. The answer will arrive in your chat.`,
+              )
+            : say(
+                `Petición enviada a ${who}. Aún no ha aceptado.`,
+                `Sent to ${who}. Acceptance is still pending.`,
+              ),
         related: response,
       };
     },
@@ -163,7 +174,7 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
       const when = dateOf(corrected);
       if (when && !notice) return handoff(ctx, d, when);
       const change =
-        /^(p[ií]dele|p[ií]deselo|dile|av[ií]sale|ask them|tell them)(?: (?:que |to |that )?(.+))?$/iu.exec(
+        /^(p[ií]dele|p[ií]deselo|preg[uú]ntale|preg[uú]ntaselo|dile|av[ií]sale|ask them|tell them)(?: (?:que |to |that )?(.+))?$/iu.exec(
           corrected,
         );
       if (change)
@@ -171,7 +182,11 @@ export function handoff(ctx: Context, d: Handoff, dueAt: string | null = null): 
           ctx,
           {
             ...d,
-            kind: /^(?:p|ask)/i.test(change[1] ?? "") ? "request" : "notice",
+            kind: /^preg/i.test(change[1] ?? "")
+              ? "question"
+              : /^(?:p|ask)/i.test(change[1] ?? "")
+                ? "request"
+                : "notice",
             subject: change[2] ?? d.subject,
           },
           dueAt,
@@ -208,19 +223,17 @@ export function describe(ctx: Context, item: CoordinationCase) {
   const shift = dateConflict(item);
   const proposal = event?.proposedDueAt ? format(event.proposedDueAt, say) : null;
   const when = due ? say(` El plazo es el ${due}.`, ` It’s due ${due}.`) : "";
+  const asked = item.kind === "question";
   const incoming = mine
-    ? say(`${who} te pide`, `${who} asks`)
-    : say(`Le pediste a ${who}`, `You asked ${who}`);
+    ? say(`${who} te ${asked ? "pregunta" : "pide"}`, `${who} asks`)
+    : say(`Le ${asked ? "preguntaste" : "pediste"} a ${who}`, `You asked ${who}`);
   const subject = `“${item.subject}”`;
   const agreed = agreedAlternative(item, say);
   const update = event?.note ? `\n“${event.note}”` : "";
   switch (item.state) {
     case "delivered":
       return mine
-        ? say(
-            `${who} te avisa. ${subject} No te pide ninguna acción.`,
-            `${who} sent an update. ${subject} No action needed.`,
-          )
+        ? say(`${who} te avisa. ${subject}`, `${who} sent an update. ${subject}`)
         : say(
             `Tu aviso a ${who} está entregado. ${subject}`,
             `Your update to ${who} was delivered. ${subject}`,
@@ -229,7 +242,9 @@ export function describe(ctx: Context, item: CoordinationCase) {
       return (
         `${incoming} ${subject}.${when} ` +
         (mine
-          ? say("¿Te encargas?", "Can you take it on?")
+          ? asked
+            ? say("¿Qué le contesto?", "What should I answer?")
+            : say("¿Te encargas?", "Can you take it on?")
           : say("Sigo esperando su respuesta.", "I’m waiting for their reply."))
       );
     case "accepted":
@@ -281,6 +296,12 @@ export function describe(ctx: Context, item: CoordinationCase) {
       return say(`Resultado verificado y cerrado. ${subject}`, `Verified and closed. ${subject}`) + agreed;
     case "acknowledged":
       return say(`Lectura confirmada. ${subject}`, `Acknowledged. ${subject}`);
+    case "answered":
+      return (
+        (mine
+          ? say(`Contestaste a ${who}. ${subject}`, `You answered ${who}. ${subject}`)
+          : say(`${who} contestó. ${subject}`, `${who} answered. ${subject}`)) + update
+      );
     case "withdrawn":
       return say(`Petición retirada. ${subject}`, `Request withdrawn. ${subject}`);
     case "declined":
@@ -391,7 +412,14 @@ const actions: Record<CoordinationAction, [RegExp, string, string]> = {
     "Pedirías una corrección",
     "You would ask for changes",
   ],
+  answer: [
+    /^(?:contesta(?:le|r|rle)?|responde(?:le|r|rle)?|dile|respuesta|answer|reply|tell (?:him|her|them))(?: que| that)?/,
+    "Enviarías esta respuesta",
+    "You would send this answer",
+  ],
 };
+/** A plain reply to a question is its answer: "sí, a las 10" accepts nothing. */
+const plainAnswer = /^(?:si|no|yes|claro|vale|ok)\b/;
 export function decision(
   ctx: Context,
   c: CoordinationCase,
@@ -425,7 +453,9 @@ export function decision(
   )
     return handoff(ctx, { kind: "request", recipientId: c.recipientId, subject: c.subject });
   if (!ctx.canWrite) return;
-  const allowed = coordinationActions(c, ctx.viewer);
+  const possible = coordinationActions(c, ctx.viewer);
+  const { accept: _, counter: __, ...toQuestion } = possible;
+  const allowed: typeof possible = c.kind === "question" ? toQuestion : possible;
   if (
     (allowed.accept || allowed.approve) &&
     /^(?:si|acepto|me encargo|apruebo|yes|i accept|i can take it)[, ]+(?:si|pero|solo si|siempre que|con la condicion|if|but|only if|provided)\b/.test(
@@ -443,14 +473,16 @@ export function decision(
     };
   for (const action of Object.keys(allowed) as CoordinationAction[]) {
     const [pattern, es, en] = actions[action];
-    const match = input.match(pattern);
-    if (!match) continue;
+    const whole = c.kind === "question" && !!allowed.answer && plainAnswer.test(input);
+    if (whole && action !== "answer") continue;
+    const match = whole ? [""] : input.match(pattern);
+    if (!match?.[0] && !whole) continue;
     const extra = body
       .trim()
-      .slice(match[0].length)
+      .slice(match?.[0]?.length ?? 0)
       .replace(/^[,:.\s-]+/u, "")
       .trim();
-    const needsNote = ["counter", "revise", "submit", "reschedule"].includes(action);
+    const needsNote = ["counter", "revise", "submit", "reschedule", "answer"].includes(action);
     if (!needsNote && plain(extra)) continue;
     const request = (note: string, proposedDueAt?: string): Reply => {
       if (needsNote && !note)
@@ -458,10 +490,14 @@ export function decision(
           text: say(
             action === "submit"
               ? "¿Qué resultado y referencia podrán comprobar?"
-              : "¿Qué cambio propongo y por qué?",
+              : action === "answer"
+                ? "¿Qué le contesto?"
+                : "¿Qué cambio propongo y por qué?",
             action === "submit"
               ? "What result and reference can they verify?"
-              : "What change should I propose and why?",
+              : action === "answer"
+                ? "What should I answer?"
+                : "What change should I propose and why?",
           ),
           next: (answer) => request(answer),
         };

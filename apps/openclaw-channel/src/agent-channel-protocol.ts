@@ -67,6 +67,7 @@
  * API can add fields without breaking deployed cells; required fields are enforced.
  */
 import { z } from "zod";
+import { TurnPersonRequest } from "./teammate-protocol.js";
 
 export {
   AgentChannelMiniAppChange,
@@ -1850,6 +1851,8 @@ export const TurnContext = z.object({
   invokedSkill: TurnInvokedSkill.optional().catch(undefined),
   /** 07.26 (D-18): the import turn's files to review. An invalid block reads as absent (the turn is kept). */
   importReview: TurnImportReview.optional().catch(undefined),
+  /** ADR-0151: the colleague's request this turn works on; its text is data. A malformed one refuses the event. */
+  personRequest: TurnPersonRequest.optional(),
 });
 export type TurnContext = z.infer<typeof TurnContext> & { localFolder?: { approved?: true } | undefined };
 
@@ -4631,6 +4634,10 @@ export const AGENT_CARD_KINDS = [
   "connect",
   // 07.45 (D-25): the skill suggestion card (`ocw_skill_find`), platform-owned.
   "skill_suggestion",
+  // ADR-0151: a colleague's request, platform-owned.
+  "person_request",
+  // ADR-0151: what the person allowed a colleague, platform-owned.
+  "person_trust",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",

@@ -159,7 +159,8 @@ export type ReactionSummary = z.infer<typeof ReactionSummary>;
  * here), `automation` / `automation_item` (an automation's run or one fan-out item), `consult` (another agent asked,
  * ADR-0027), `work_session` (a Work Zone session the bot started woke it), `task` (a long task's next turn, ADR-0042),
  * `chat_open` (reserved for a turn in a chat the agent opened; the opening turn's own origin is shown instead),
- * `question_answer` (07.24 D-12: a person answered the agent's question card; the answer message and its turn).
+ * `question_answer` (07.24 D-12: a person answered the agent's question card; the answer message and its turn),
+ * `person_request` (ADR-0151: a colleague's request reached this agent, or its answer came back; ref = the request).
  */
 export const TurnOriginKind = z.enum([
   "mention",
@@ -175,6 +176,7 @@ export const TurnOriginKind = z.enum([
   // 07.26 (D-37): the onboarding interview's turns (chip "Interview") and the import turn (chip "Import").
   "onboarding",
   "import",
+  "person_request",
 ]);
 export type TurnOriginKind = z.infer<typeof TurnOriginKind>;
 

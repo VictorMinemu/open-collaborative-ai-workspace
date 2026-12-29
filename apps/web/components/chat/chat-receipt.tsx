@@ -6,13 +6,13 @@ import { type ReactNode, useId, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
-const ACTION =
+export const RECEIPT_ACTION =
   "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11";
 
 /** Links the message that gave the permission, when this surface can. */
 export function AllowedByMessage({ href }: { href?: string | undefined }) {
   return href ? (
-    <Link href={href} data-testid="chat-receipt-message" className={ACTION}>
+    <Link href={href} data-testid="chat-receipt-message" className={RECEIPT_ACTION}>
       Allowed by your message
     </Link>
   ) : (
@@ -58,7 +58,7 @@ export function ChatReceipt({
           <div className="flex flex-wrap items-center gap-x-3">
             <AllowedByMessage href={messageHref} />
             {openHref ? (
-              <Link href={openHref} data-testid="chat-receipt-open" className={ACTION}>
+              <Link href={openHref} data-testid="chat-receipt-open" className={RECEIPT_ACTION}>
                 Open
               </Link>
             ) : null}
@@ -67,7 +67,7 @@ export function ChatReceipt({
               aria-expanded={open}
               aria-controls={details}
               data-testid="chat-receipt-details"
-              className={ACTION}
+              className={RECEIPT_ACTION}
               onClick={() => setOpen(!open)}
             >
               Details

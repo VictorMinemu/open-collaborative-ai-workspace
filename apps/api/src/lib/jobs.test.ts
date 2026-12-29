@@ -709,8 +709,22 @@ describe("private messaging queues", () => {
   });
 });
 
+it("moves a request between two people by ids and a step only, never by its text (ADR-0151)", () => {
+  const ids = {
+    organizationId: "0190b000-0000-7000-8000-000000000001",
+    requestId: "0190b000-0000-7000-8000-000000000002",
+    userId: "0190b000-0000-7000-8000-000000000003",
+  };
+  const schema = JOB_QUEUES["person_request.step"];
+  expect(JOB_QUEUE_NAMES).toContain("person_request.step");
+  for (const step of ["deliver", "run", "watch", "sync", "return"])
+    expect(schema.safeParse({ ...ids, step, run: 1 }).success).toBe(true);
+  expect(schema.safeParse({ ...ids, step: "answer", run: 1 }).success).toBe(false);
+  expect(schema.safeParse({ ...ids, step: "run", run: 1, message: "hola" }).success).toBe(false);
+});
+
 it("appends the child session answers, by ids only (ADR-0158)", () => {
-  expect(JOB_QUEUE_NAMES.at(-1)).toBe("work_session.child_result");
+  expect(JOB_QUEUE_NAMES).toContain("work_session.child_result");
   const ids = { organizationId: randomUUID(), workSessionId: randomUUID() };
   const schema = JOB_QUEUES["work_session.child_result"];
   expect(schema.parse(ids)).toEqual(ids);

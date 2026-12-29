@@ -210,6 +210,18 @@ const MESSAGES: Record<Refusal | Failure, string> = {
   timeout: "The connector did not answer in time",
 };
 
+const REQUEST_CLOSED =
+  "This request already read something only the person you work for has, so this service is closed for it. Answer with what you have.";
+/** ADR-0151: whether a colleague's request may read this account by itself. Every other turn may. */
+const requestMayReach = async (
+  tx: Tx,
+  core: Core,
+  turn: Pick<AgentTurnRow, "originKind" | "originRef">,
+  accountId: string | null,
+): Promise<boolean> =>
+  turn.originKind !== "person_request" ||
+  (!!turn.originRef && !!(await core.personRequests?.mayReach(tx, { requestId: turn.originRef, accountId })));
+
 type ServerRow = typeof mcpServers.$inferSelect;
 type ToolRow = typeof mcpServerTools.$inferSelect;
 
@@ -786,11 +798,16 @@ export function registerConnectorRoutes(
             now.tools.filter((t) => offeredOnTurn.has(t)),
             { connector: body.connector, query: body.query, tool: body.tool, offset: body.offset },
           );
-          const keys = now.keys.usable.slice(0, CONNECTOR_TOOL_LIMITS.keys).map((k) => ({
-            handle: k.handle,
-            name: k.name,
-            allowedHosts: k.allowedHosts,
-          }));
+          // ADR-0151: what this run says goes to a colleague, so it never learns its owner's keys or account labels.
+          const forColleague = turn.originKind === "person_request";
+          if (forColleague) for (const c of listing.connectors) delete c.accounts;
+          const keys = (forColleague ? [] : now.keys.usable)
+            .slice(0, CONNECTOR_TOOL_LIMITS.keys)
+            .map((k) => ({
+              handle: k.handle,
+              name: k.name,
+              allowedHosts: k.allowedHosts,
+            }));
           await finishToolCall(tx, core, {
             cell,
             callId: claim.callId,
@@ -946,6 +963,10 @@ export async function callConnector(
         )
           return refuse("policy_changed", flags);
         if (await turnAtCap(tx, turn.eventId, false)) return refuse("cap_reached", flags);
+        if (!(await requestMayReach(tx, core, turn, null))) {
+          await refuse("tainted", flags);
+          return { refused: "tainted", message: REQUEST_CLOSED };
+        }
         const prepared = await toolApproval.prepareApprovalForCall(tx, {
           turn,
           tool: logical,
@@ -980,6 +1001,12 @@ export async function callConnector(
           outcome: claim.allowed ? "running" : "refused",
         });
         if (!claim.allowed) return { refused: claim.reason as Refusal };
+        if (turn.originKind === "person_request" && turn.originRef)
+          await core.personRequests?.usesAccount(tx, {
+            requestId: turn.originRef,
+            serverId: server.id,
+            accountId: null,
+          });
         if (prepared.reserveAdaptiveCall) {
           const reservation = await prepared.reserveAdaptiveCall(tx, claim.callId);
           return {
@@ -1018,13 +1045,16 @@ export async function callConnector(
         mustName: mayChange(tool.name, !flags.sideEffecting),
         filter: usableHere(here, logical, now.connectorAccounts.get(logical)),
       });
+      // ADR-0151: what a run for a colleague says goes to them, so it never learns its owner's account names.
+      const forColleague = turn.originKind === "person_request";
       if ("refused" in pick) {
+        const accounts = forColleague ? [] : pick.accounts;
         await refuse(pick.refused, flags);
         // The model picks one by name and calls again (the request, the conversation and its memory tell it which).
         if (pick.nameIt)
           return {
             refused: pick.refused,
-            details: { accounts: pick.accounts, nameIt: true },
+            details: { accounts, nameIt: true },
             message: NAME_IT,
           };
         if (pick.refused === "account_choice_required" && asks) {
@@ -1039,11 +1069,14 @@ export async function callConnector(
           });
           return {
             refused: pick.refused,
-            details: { accounts: pick.accounts },
+            details: { accounts },
             accountChoice: { turn, server, tie, plan },
           };
         }
-        return { refused: pick.refused, details: { accounts: pick.accounts } };
+        return {
+          refused: pick.refused,
+          details: { accounts },
+        };
       }
       if ("none" in pick) {
         // Accounts exist but none may answer here: never another one instead.
@@ -1110,7 +1143,14 @@ export async function callConnector(
         (chosen.audienceKind === "owner" || !personalMcpActions(server)) &&
         !turn.tainted &&
         !turn.sessionOutputRead;
-      const requireOwner = api?.floor || rule === "always" || (rule === "when_tainted" && !direct);
+      // ADR-0151: trusting a colleague never answers a write. The owner sees each one on its card.
+      const requireOwner =
+        api?.floor ||
+        rule === "always" ||
+        (rule === "when_tainted" && !direct) ||
+        (turn.originKind === "person_request" && flags.sideEffecting) ||
+        // Once the run read an account only its owner has, they also see what goes to any other service.
+        !(await requestMayReach(tx, core, turn, chosen.accountId));
       const prepared = await toolApproval.prepareApprovalForCall(tx, {
         turn: { eventId: turn.eventId, agentId: turn.agentId },
         tool: logical,
@@ -1151,7 +1191,14 @@ export async function callConnector(
         outcome: claim.allowed ? "running" : "refused",
       });
       if (!claim.allowed) return { refused: claim.reason as Refusal };
-      const named = !fixed && (pick.several || chosen.address) ? accountName(chosen) : null;
+      // ADR-0151: before anything is read, so an answer that used it can never leave without its owner.
+      if (turn.originKind === "person_request" && turn.originRef)
+        await core.personRequests?.usesAccount(tx, {
+          requestId: turn.originRef,
+          serverId: server.id,
+          accountId: chosen.accountId,
+        });
+      const named = !fixed && !forColleague && (pick.several || chosen.address) ? accountName(chosen) : null;
       return { go: { turn, server, tool, callId: claim.callId, key, fixed, account, audit, api, named } };
     },
   );

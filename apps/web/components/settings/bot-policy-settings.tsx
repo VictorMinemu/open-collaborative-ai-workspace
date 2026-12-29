@@ -29,6 +29,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { ServerUnreachable } from "@/components/common/server-unreachable";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -86,6 +87,26 @@ const CAPABILITIES: Array<{
     icon: ListChecks,
     personalApplies: true,
   },
+];
+
+/** ADR-0151: the organization's maximum over every member's own choice per person. */
+const PERSON_MESSAGES: ReadonlyArray<{ value: BotPolicy["personMessages"]; label: string; hint: string }> = [
+  {
+    value: "always",
+    label: "Members decide per person",
+    hint: "A member can let a trusted colleague’s requests start at once. Asking first is the default.",
+  },
+  {
+    value: "ask",
+    label: "Always ask the member",
+    hint: "An agent works on a colleague’s request only after its owner says so each time.",
+  },
+  {
+    value: "notify",
+    label: "Only show the message",
+    hint: "Agents deliver the message. The member answers it.",
+  },
+  { value: "off", label: "Off", hint: "Agents do not carry messages between people." },
 ];
 
 type TaskLimit = keyof BotPolicy["tasks"];
@@ -199,6 +220,7 @@ export function toPolicyBody(draft: Draft, saved: Draft, restrictModels: boolean
     }
   }
   if (Object.keys(conversations).length > 0) body.conversations = conversations;
+  if (draft.personMessages !== saved.personMessages) body.personMessages = draft.personMessages;
   if (draft.memberRegistryInstalls !== saved.memberRegistryInstalls) {
     body.memberRegistryInstalls = draft.memberRegistryInstalls;
   }
@@ -534,6 +556,38 @@ export function PolicyForm({
               onChange={(memberRegistryInstalls) => setDraft((d) => ({ ...d, memberRegistryInstalls }))}
             />
           </ul>
+        </div>
+      </Section>
+
+      <Section
+        title="Messages between people"
+        description="The most a member may let their agent do when a colleague asks something through theirs."
+      >
+        <div className="grid gap-2 rounded-2xl border bg-card p-4 shadow-xs">
+          <Select
+            items={PERSON_MESSAGES.map(({ value, label }) => ({ value, label }))}
+            value={draft.personMessages}
+            onValueChange={(v) => {
+              if (v !== null) setDraft((d) => ({ ...d, personMessages: v as BotPolicy["personMessages"] }));
+            }}
+          >
+            <SelectTrigger
+              aria-label="Messages between people"
+              aria-describedby="person-messages-hint"
+              data-testid="policy-person-messages"
+              className="h-11 w-full sm:h-9 sm:max-w-sm"
+            />
+            <SelectContent>
+              {PERSON_MESSAGES.map((o) => (
+                <SelectItem key={o.value} value={o.value}>
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p id="person-messages-hint" className="text-muted-foreground text-xs">
+            {PERSON_MESSAGES.find((o) => o.value === draft.personMessages)?.hint}
+          </p>
         </div>
       </Section>
 

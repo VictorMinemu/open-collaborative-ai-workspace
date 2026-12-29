@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
-import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
+import { cardKeys, hasViewerCopy, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn, ToolFieldList } from "./agent-card";
 import { MailFields } from "./private-mail";
 import {
@@ -1962,6 +1962,17 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
     expect(badgeOf(render(setupCard(setupView("member")), "c", { me: ANA, author: NOVA }))).toEqual(english);
   });
 
+  it("reads a card that changed by itself again when its live copy lost the viewer's view", () => {
+    // After a decision the cached copy carries `viewerCan`; the next live update keeps it and has no view.
+    const request = { ...connectCard(undefined), kind: "person_request" as const, viewerCan: [] };
+    expect(hasViewerCopy(request)).toBe(false);
+    expect(hasViewerCopy({ ...request, personRequest: {} as AgentCard["personRequest"] })).toBe(true);
+    expect(hasViewerCopy(connectCard(undefined))).toBe(false);
+    expect(hasViewerCopy(connectCard(connectView()))).toBe(true);
+    expect(hasViewerCopy({ ...request, kind: "generic" })).toBe(true);
+    expect(hasViewerCopy({ ...request, kind: "generic", viewerCan: undefined })).toBe(false);
+  });
+
   it("keepViewerView keeps the viewer's connect view across a live update that carries none", () => {
     const kept = keepViewerView(connectCard(undefined, { version: 2 }), connectCard(connectView()));
     expect(kept.connect).toEqual(connectView());
@@ -1995,6 +2006,8 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
         "connector_setup",
         "mini_app",
         "mini_app_draft",
+        "person_request",
+        "person_trust",
         "profile",
         "skill_draft",
         "skill_suggestion",
