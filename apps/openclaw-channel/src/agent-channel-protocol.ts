@@ -4634,6 +4634,8 @@ export const AGENT_CARD_KINDS = [
   "skill_suggestion",
   // ADR-0151: a colleague's request, platform-owned.
   "person_request",
+  // ADR-0151: what the person allowed a colleague, platform-owned.
+  "person_trust",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",

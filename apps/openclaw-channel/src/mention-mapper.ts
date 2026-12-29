@@ -46,7 +46,8 @@ import {
 } from "./agent-channel-protocol.js";
 import { permissionGuidance } from "./permission-guidance.js";
 import { SIGNIN_SENTENCES } from "./signin-sentences.js";
-import { personRequestGuidance, TEAMMATE_GUIDANCE } from "./teammate-tool.js";
+import { TEAMMATE_GUIDANCE } from "./teammate-guidance.js";
+import { personRequestGuidance } from "./teammate-tool.js";
 import {
   ATTACHMENT_TOOL_NAME,
   BOARD_TOOL_NAME,
