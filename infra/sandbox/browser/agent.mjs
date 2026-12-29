@@ -1543,8 +1543,16 @@ async function contextLock(input) {
   const subdomains = input.siteLockSubdomains === true;
   const linkedHosts = linkedHostsOf(input.linkedHosts);
   if (!HOST_RE.test(lock)) fail("invalid_request", "siteLock is not a host");
-  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on.
-  if (ctx.siteLock && ctx.siteLock !== lock && !ctx.signingIn && !hostInSite(lock, subdomains, ctx.siteLock))
+  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on:
+  // the card's, or one the person did by hand on a host of that site (ADR-0172).
+  const byHand = [...ctx.visited].some((h) => hostInSite(lock, subdomains, h));
+  if (
+    ctx.siteLock &&
+    ctx.siteLock !== lock &&
+    !ctx.signingIn &&
+    !byHand &&
+    !hostInSite(lock, subdomains, ctx.siteLock)
+  )
     fail("invalid_request", "the context is locked to another host");
   return serialize(ctx, async () => {
     ctx.siteLock = lock;

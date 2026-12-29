@@ -382,8 +382,11 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
     expect(codeOf(await decide(messageId, "denied"))).toBe("card_already_decided");
   });
 
-  it("another turn while a sign-in waits on the page: 409 signin_pending, no second card", async () => {
+  it("another turn while the person signs in on the page: 409 signin_pending, no second card", async () => {
     const { contextId } = await asked();
+    await l.s.su.query("update app.browser_signin_requests set status = 'signing_in' where context_id = $1", [
+      contextId,
+    ]);
     const next = await l.s.turnOf(l.s.sam, l.s.samDm);
     const r = await l.browser("signin", next, { reason: "Again please" });
     expect(r.status).toBe(409);

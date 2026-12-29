@@ -442,6 +442,92 @@ describe("what the person writes in the chat (ADR-0150)", () => {
   });
 });
 
+describe("asked again while a card still waits (ADR-0172)", () => {
+  const cardOf = async (messageId: string) =>
+    (await ok(l.s.sam.request("GET", `/api/v1/cards/${messageId}`))) as Json;
+
+  it("the page went on to another site: that site's card is posted, and the old one says so", async () => {
+    const [FIRST, SECOND] = ["www.steps-again-one.test", "www.steps-other-one.test"];
+    await flow(FIRST, [{ kind: "credentials", accept: ANA }]);
+    await flow(SECOND, [{ kind: "credentials", accept: ANA }]);
+    const a = await ask(FIRST);
+    const next = await l.s.turnOf(l.s.sam, l.s.samDm, l.s.scoutId);
+    await ok(bot("open", next, l.s.scoutId, { url: `https://${SECOND}/login` }));
+    expect(await ok(bot("signin", next, l.s.scoutId, { reason: "Post the photo" }))).toEqual({
+      posted: true,
+      status: "posted",
+      host: SECOND,
+    });
+    const r = await requestOf(a.contextId);
+    expect(r).toMatchObject({ host: SECOND, status: "waiting", event_id: next.eventId });
+    expect(r.card_message_id).not.toBe(a.messageId);
+    expect((await cardOf(a.messageId)).browserSignIn).toMatchObject({ status: "stopped", stopReason: null });
+    expect(
+      (await answer(a.messageId, { action: "submit", stepNo: 1, values: ANA, save: false })).status,
+    ).toBe(409);
+    expect(await ok(view(r.card_message_id))).toMatchObject({ step: { origin: `https://${SECOND}` } });
+    expect(await submit(r.card_message_id, 1, ANA, false)).toMatchObject({ status: "signed_in" });
+  });
+
+  it("the same page in a later turn: the card comes again at the end of the chat", async () => {
+    const FIRST = "www.steps-again-two.test";
+    await flow(FIRST, [{ kind: "credentials", accept: ANA }]);
+    const a = await ask(FIRST);
+    const next = await l.s.turnOf(l.s.sam, l.s.samDm, l.s.scoutId);
+    expect(await ok(bot("signin", next, l.s.scoutId, { reason: "Again" }))).toMatchObject({ posted: true });
+    const r = await requestOf(a.contextId);
+    expect(r.card_message_id).not.toBe(a.messageId);
+    expect(await submit(r.card_message_id, 1, ANA, false)).toMatchObject({ status: "signed_in" });
+  });
+
+  it("half way, what was typed is kept: the new card goes on from the code", async () => {
+    const FIRST = "www.steps-again-three.test";
+    await flow(FIRST, [
+      { kind: "credentials", accept: ANA },
+      { kind: "code", accept: { code: CODE } },
+    ]);
+    const a = await ask(FIRST);
+    const second = await submit(a.messageId, 1, ANA);
+    expect(second.step.kind).toBe("code");
+    const next = await l.s.turnOf(l.s.sam, l.s.samDm, l.s.scoutId);
+    // The bot can't look at the page, and learns that asking again brings the card back.
+    expect(codeOf(await bot("snapshot", next, l.s.scoutId))).toBe("signin_pending");
+    expect(await ok(bot("signin", next, l.s.scoutId, { reason: "Again" }))).toMatchObject({ posted: true });
+    expect(await rows("select closed_at from app.browser_contexts where id = $1", [a.contextId])).toEqual([
+      { closed_at: null },
+    ]);
+    const [r] = (await rows(
+      "select * from app.browser_signin_requests where context_id = $1 and event_id = $2",
+      [a.contextId, next.eventId],
+    )) as Json[];
+    if (!r) throw new Error("no new request");
+    expect(r.card_message_id).not.toBe(a.messageId);
+    const shown = await ok(view(r.card_message_id));
+    expect(shown).toMatchObject({ status: "waiting", stepNo: second.stepNo, step: { kind: "code" } });
+    expect(await submit(r.card_message_id, shown.stepNo, { code: CODE })).toMatchObject({
+      status: "signed_in",
+    });
+    // The password typed on the first card was kept with the sign-in.
+    expect(await profilesOf(`https://${FIRST}`)).toHaveLength(1);
+  });
+
+  it("in the same turn the card follows the page", async () => {
+    const [FIRST, SECOND] = ["www.steps-again-four.test", "www.steps-other-four.test"];
+    await flow(FIRST, [{ kind: "credentials" }]);
+    await flow(SECOND, [{ kind: "identifier" }]);
+    const a = await ask(FIRST);
+    await ok(bot("open", a.ev, l.s.scoutId, { url: `https://${SECOND}/login` }));
+    expect(await ok(bot("signin", a.ev, l.s.scoutId, { reason: "Post the photo" }))).toMatchObject({
+      posted: true,
+      host: SECOND,
+    });
+    const r = await requestOf(a.contextId);
+    expect(await ok(view(r.card_message_id))).toMatchObject({
+      step: { kind: "identifier", origin: `https://${SECOND}` },
+    });
+  });
+});
+
 describe("the other questions a sign-in asks", () => {
   it("a choice of methods, then an approval on the phone that the card notices by itself, then “stay signed in?”", async () => {
     const HOST = "app.steps-three.test";
