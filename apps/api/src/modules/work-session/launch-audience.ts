@@ -44,6 +44,7 @@ const unavailable = () => conflict("Review the destination again.", "launch_unav
 
 async function destination(
   tx: Tx,
+  core: Core,
   perms: PermissionService,
   hub: DeviceHub,
   userId: string,
@@ -113,14 +114,18 @@ async function destination(
   const grant = delivery
     ? delivery.grant
     : remote
-      ? await currentWorkHostGrant(tx, perms, {
-          projectId: target.projectId,
-          deviceId: d.id,
-          ownerUserId: d.ownerUserId,
-          keyGeneration: d.keyGeneration,
-          runtime: input.runtime,
-          permissionMode: input.settings.permissionMode,
-        })
+      ? await currentWorkHostGrant(
+          tx,
+          { core, perms },
+          {
+            projectId: target.projectId,
+            deviceId: d.id,
+            ownerUserId: d.ownerUserId,
+            keyGeneration: d.keyGeneration,
+            runtime: input.runtime,
+            permissionMode: input.settings.permissionMode,
+          },
+        )
       : null;
   return {
     target,
@@ -169,6 +174,7 @@ export async function reviewLaunchAudience(
   const perms = createPermissionService(core);
   const { target, settings, requiresHostConsent, binding } = await destination(
     tx,
+    core,
     perms,
     deviceHub,
     userId,

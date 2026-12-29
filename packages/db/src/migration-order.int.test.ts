@@ -30,6 +30,7 @@ const OURS = [
   "20270103090000_person_tour",
   "20270122090000_personal_whatsapp_name_source",
   "20270122091000_personal_whatsapp_previous_name",
+  "20270123090000_shared_host_grants",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

@@ -379,6 +379,14 @@ describe("TRACER: a member creates a team project with its folder (D-07, D-21)",
       ])
     ).rows[0];
     expect(link).toEqual({ unit_id: unitId, device_id: server.deviceId });
+    // ADR-0168 recognises the link this creation wrote by its person, its project and its transaction's time.
+    const own = await su.query(
+      `select r.linked_by = c.requested_by and r.unit_id = c.unit_id and r.linked_at = c.finished_at as own
+         from app.work_project_repos r join app.work_project_creations c on c.project_id = r.project_id
+        where r.project_id = $1`,
+      [folderId],
+    );
+    expect(own.rows).toEqual([{ own: true }]);
     const membership = (
       await su.query("select role from app.unit_memberships where unit_id = $1 and user_id = $2", [
         unitId,

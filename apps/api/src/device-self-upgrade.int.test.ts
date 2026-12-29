@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkSessionDraft } from "@ocw/contracts";
+import { WorkSession } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Daemon, FakeRuntime } from "../../local-runtime/src/index";
@@ -82,7 +82,7 @@ const quiet = (lines: string[]) => {
 };
 
 describe("a v0.6.8 service device upgrades itself on start (ADR-0110)", () => {
-  it("binds the same device on start, then a teammate's admitted session runs with 'Allow for this session'", async () => {
+  it("binds the same device on start, then a teammate's session starts at once and runs with 'Allow for this session'", async () => {
     const { deviceId, token } = await pairLegacyDevice(stack, owner.client, "Ubuntu server");
     const { root, home } = serviceHome("ocw-self-upgrade-");
     // Exactly what a v0.6.8 install leaves: its public settings and the token file. No manual step follows.
@@ -153,7 +153,7 @@ describe("a v0.6.8 service device upgrades itself on start (ADR-0110)", () => {
       await shareDevice(owner.client, deviceId, member.userId);
       await settled(stack, owner.organizationId);
 
-      // The teammate asks to start a session; the owner admits it through the existing flow.
+      // ADR-0168: the owner shared this server, so the teammate's session starts without asking them.
       const launch = await member.client.request("POST", "/api/v1/work-sessions", {
         projectId,
         runtime: "claude-code",
@@ -161,15 +161,8 @@ describe("a v0.6.8 service device upgrades itself on start (ADR-0110)", () => {
         title: "Teammate on the server",
         visibility: { kind: "project" },
       });
-      expect(launch.status, JSON.stringify(launch.body)).toBe(202);
-      const draft = WorkSessionDraft.parse(launch.body);
-      const decided = await owner.client.request(
-        "POST",
-        `/api/v1/work-admissions/${draft.requestId}/decision`,
-        { expectedRevision: draft.revision, decision: "accept" },
-      );
-      expect(decided.status, JSON.stringify(decided.body)).toBe(200);
-      const id = draft.sessionId;
+      expect(launch.status, JSON.stringify(launch.body)).toBe(200);
+      const { id } = WorkSession.parse(launch.body);
       const session = async () =>
         (await member.client.request("GET", `/api/v1/work-sessions/${id}`)).body as {
           session: { status: string; deviceOnline: boolean };

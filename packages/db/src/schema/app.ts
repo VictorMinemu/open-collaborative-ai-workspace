@@ -2766,6 +2766,10 @@ export const workHostGrants = appSchema.table(
     runtime: text("runtime", { enum: ["claude-code", "codex"] }).notNull(),
     maxMode: text("max_mode", { enum: PERMISSION_MODES }).notNull(),
     revision: integer("revision").notNull().default(1),
+    /** ADR-0168: `shared_server` was written because the owner shared the server, and ends with that reason. */
+    source: text("source", { enum: ["owner", "shared_server"] })
+      .notNull()
+      .default("owner"),
     createdAt: createdAt(),
     revokedAt: ts("revoked_at"),
   },
@@ -2793,6 +2797,7 @@ export const workHostGrants = appSchema.table(
       .on(t.organizationId, t.deviceId, t.ownerUserId, t.keyGeneration, t.projectId, t.teamUnitId, t.runtime)
       .where(sql`revoked_at is null and team_unit_id is not null`),
     modeCheck("host_grant_mode_ck", t.maxMode),
+    check("host_grant_source_ck", sql`source in ('owner','shared_server')`),
     check(
       "host_grant_scope_ck",
       sql`key_generation > 0 and revision > 0 and runtime in ('claude-code','codex')`,

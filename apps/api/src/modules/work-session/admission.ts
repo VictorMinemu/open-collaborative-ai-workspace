@@ -720,16 +720,48 @@ export async function commandAdmissionCurrent(
   );
 }
 
+/** ADR-0168: a service device its owner shared needs no second yes for a team project. The first start by somebody
+ * else records the owner's ordinary standing permission, which they see and revoke like any other. */
+async function ensureSharedHostGrants(tx: Tx, core: Pick<Core, "audit">, projectId: string) {
+  const { rows } = await tx.execute<{
+    id: string;
+    owner_user_id: string;
+    device_id: string;
+    runtime: RuntimeId;
+  }>(sql`select * from app.ensure_shared_host_grants(${projectId}::uuid)`);
+  for (const row of rows)
+    await core.audit.record(tx, {
+      action: "work_host_grant.created",
+      resourceType: "work_host_grant",
+      resourceId: row.id,
+      actorKind: "system",
+      actorId: null,
+      userId: row.owner_user_id,
+      deviceId: row.device_id,
+      metadata: { projectId, runtime: row.runtime, source: "shared_server" },
+    });
+}
+
 /** Read the exact same host decision for review and launch. Only admission can create a draft. */
-export async function currentWorkHostGrant(tx: Tx, perms: PermissionService, scope: Scope) {
+export async function currentWorkHostGrant(
+  tx: Tx,
+  { core, perms }: { core: Pick<Core, "audit">; perms: PermissionService },
+  scope: Scope,
+) {
   const current = await verifiedHost(tx, scope);
   if (!current) throw conflict("The host is unavailable.", "host_unavailable");
-  const { rows } = await tx.execute<Grant>(
-    sql`select * from app.work_host_authority(${scope.projectId}::uuid,${scope.runtime})`,
-  );
-  let grant = rows.find((g) => modeWithin(scope.permissionMode, g.max_mode));
-  if (grant && !(await ownerCanUse(tx, perms, current))) grant = undefined;
-  return grant;
+  const read = async () => {
+    const { rows } = await tx.execute<Grant>(
+      sql`select * from app.work_host_authority(${scope.projectId}::uuid,${scope.runtime})`,
+    );
+    return rows.find((g) => modeWithin(scope.permissionMode, g.max_mode));
+  };
+  const grant = await read();
+  if (!(await ownerCanUse(tx, perms, current))) return undefined;
+  if (grant) return grant;
+  // A start at the same moment may have written it first: read again either way.
+  await ensureSharedHostGrants(tx, core, scope.projectId);
+  return read();
 }
 
 /** All project, sharing, audience and mode checks are independent and have already passed. */
@@ -745,7 +777,7 @@ export async function admitRemote(
   reservation?: Pick<Request, "sessionId" | "createdAt" | "expiresAt">,
 ): Promise<{ draft: WorkSessionDraft } | { launch: Launch; grant: Grant }> {
   const actor = requester(tx);
-  const grant = await currentWorkHostGrant(tx, perms, scope);
+  const grant = await currentWorkHostGrant(tx, { core, perms }, scope);
   // Throw through proposal savepoints so tentative votes, approval consumption and other writes roll back.
   if (!grant && !allowDraft) throw conflict("Host consent is required.", "host_consent_required");
   if (Boolean(input.origin) !== Boolean(reservation)) throw missing();

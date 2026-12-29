@@ -193,7 +193,7 @@ it("binds every proposal to one owner decision, creates the folder first and sta
     ),
   ).not.toContain("Invoices");
 });
-it("keeps why the first session did not start on a colleague's server that has not allowed it", async () => {
+it("starts the first session on a colleague's shared server, and keeps why it did not elsewhere", async () => {
   const paired = await pairDevice(s, admin, "Sam's server");
   const { device: server } = await connectWithProject(
     s,
@@ -210,22 +210,41 @@ it("keeps why the first session did not start on a colleague's server that has n
           .runtime_catalog?.length === 2,
     );
     await shareDevice(admin, paired.deviceId, owner);
-    const p = await request("create", {
-      name: "Renewals",
-      deviceId: paired.deviceId,
-      teamUnitId,
-      firstPrompt: "List the renewals",
+    const created = async (name: string, before: () => Promise<unknown>) => {
+      const p = await request("create", {
+        name,
+        deviceId: paired.deviceId,
+        teamUnitId,
+        firstPrompt: "List the renewals",
+      });
+      await ok(p.decide(ana));
+      const { id } = (
+        await db.query("select id from app.work_project_creations where approval_id=$1", [p.id])
+      ).rows[0];
+      await before();
+      server.answerProjectCreate(id, { localId: `lp_${name}`, name }, name.toLowerCase());
+      server.ack(id);
+      const view = await eventually(async () => {
+        const c = await p.card();
+        return c.workProject?.state === "created" ? c.workProject : undefined;
+      });
+      // The daily limit test below counts today's proposals.
+      await db.query("update app.approval_requests set created_at=created_at-interval '1 day' where id=$1", [
+        p.id,
+      ]);
+      return { id, view };
+    };
+    // ADR-0168: sharing the server was the owner's yes for its team projects.
+    expect((await created("Contracts", async () => {})).view).toMatchObject({
+      firstSessionId: expect.any(String),
+      error: null,
+      partial: null,
     });
-    await ok(p.decide(ana));
-    const { id } = (await db.query("select id from app.work_project_creations where approval_id=$1", [p.id]))
-      .rows[0];
-    server.answerProjectCreate(id, { localId: "lp_renewals", name: "Renewals" }, "renewals");
-    server.ack(id);
-    const done = await eventually(async () => {
-      const c = await p.card();
-      return c.workProject?.state === "created" ? c.workProject : undefined;
-    });
-    expect(done).toMatchObject({
+    // A host that is no server keeps asking, and the card says so.
+    const { id, view } = await created("Renewals", () =>
+      db.query("update app.devices set host_kind='desktop' where id=$1", [paired.deviceId]),
+    );
+    expect(view).toMatchObject({
       firstSessionId: null,
       error: null,
       partial: { teamsNotAdded: [], sessionFailed: true, sessionError: "host_consent_required" },

@@ -400,7 +400,7 @@ docker create --name "${P}-openclaw" "${OOM[@]}" ${CELL_LIMIT[@]+"${CELL_LIMIT[@
   -e OCW_CLAWHUB_URL=http://fake-model:18999 \
   -e OCW_BREAKER_BACKOFF_MS=5000 \
   -e OCW_CELL_RESTARTABLE=1 \
-  -e NODE_OPTIONS="${CELL_NODE_OPTIONS:---max-old-space-size=512}" \
+  -e NODE_OPTIONS="${CELL_NODE_OPTIONS:---max-old-space-size-percentage=25}" \
   "$CELL_IMAGE" >/dev/null
 if [[ "${SMOKE_BUILD:-0}" != "1" ]]; then
   # OpenClaw refuses an install-policy script that is not root- (or gateway-) owned: a bind mount would carry the

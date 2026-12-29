@@ -187,7 +187,9 @@ function HostPanel({
           Session requests
         </h3>
         <p className="text-muted-foreground text-xs">
-          Approve a single start on this device. Sharing and mode limits still apply.
+          {device.hostKind === "service" && device.shared
+            ? "Team projects on this shared server start without asking you. Revoke a project’s permission to approve its starts yourself."
+            : "Approve a single start on this device. Sharing and mode limits still apply."}
         </p>
       </div>
       {failed ? (
