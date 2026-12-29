@@ -96,6 +96,7 @@ const project = (over: Partial<ProjectRowModel> = {}): ProjectRowModel => ({
   more: 0,
   active: false,
   repoCount: 1,
+  fold: null,
   ...over,
 });
 
@@ -108,6 +109,7 @@ const repo = (over: Partial<RepoRowModel> = {}): RepoRowModel => ({
   sessions: [],
   more: 0,
   expanded: false,
+  fold: null,
   ...over,
 });
 

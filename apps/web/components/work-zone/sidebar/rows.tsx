@@ -1,7 +1,7 @@
 "use client";
 
 import type { WorkSession } from "@ocw/contracts";
-import { CloudOff, FolderGit2, FolderKanban, Hand, Plus, Users } from "lucide-react";
+import { ChevronRight, CloudOff, FolderGit2, FolderKanban, Hand, Plus, Users } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { sectionItemClass } from "@/components/shell/section-sidebar";
@@ -13,7 +13,7 @@ import { useSessionFolderLabel } from "../../local-folders/folder-status-provide
 import { RUNTIMES } from "../meta";
 import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
-import { needsApproval, type ProjectRowModel, type RepoRowModel, rowStatusText } from "./model";
+import { needsApproval, type ProjectRowModel, type RepoRowModel, type RowFold, rowStatusText } from "./model";
 
 /**
  * The rows of the Work Zone sidebar tree (Phase 07.10, UI-SPEC § 5-§ 7): project rows that open the project page,
@@ -54,6 +54,41 @@ export function LiveCount({ n, testId, className }: { n: number; testId: string;
 const PLUS =
   "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/40";
 
+function FoldChevron({ collapsed }: { collapsed: boolean }) {
+  return (
+    <ChevronRight
+      aria-hidden
+      className={cn(
+        "size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform",
+        !collapsed && "rotate-90",
+      )}
+    />
+  );
+}
+
+/**
+ * A project row's own chevron (ADR-0159), before its link: the name opens the project, the chevron its sessions. The
+ * arrow keys skip it (`data-row-actions`); ←/→ on the link use it. With nothing to fold, only its space.
+ */
+function FoldButton({ fold, name, onToggle }: { fold: RowFold | null; name: string; onToggle: () => void }) {
+  if (!fold) return <span aria-hidden data-row-fold="" className="w-5 shrink-0 max-md:w-8" />;
+  const hidden = fold.hidden > 0 ? `, ${fold.hidden} hidden` : "";
+  return (
+    <button
+      type="button"
+      data-testid="project-toggle"
+      data-row-actions=""
+      data-row-fold=""
+      aria-expanded={!fold.collapsed}
+      aria-label={`Sessions in ${name}${hidden}`}
+      onClick={onToggle}
+      className="inline-flex h-8 w-5 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11 max-md:w-8"
+    >
+      <FoldChevron collapsed={fold.collapsed} />
+    </button>
+  );
+}
+
 /**
  * A team project's row (D-03, UI-SPEC § 5). With `onNewSession` and at least one repository, a "+" ("New session in
  * {project}") sits beside the link (never inside it) in the live count's slot: with a pointer it shows on the row's
@@ -64,10 +99,13 @@ export function ProjectRow({
   project,
   muted = false,
   onNewSession,
+  onToggle,
 }: {
   project: ProjectRowModel;
   muted?: boolean;
   onNewSession?: (() => void) | undefined;
+  /** Folds the project's sessions; absent where a row has none under it (search results). */
+  onToggle?: (() => void) | undefined;
 }) {
   const { id, name, pill, live, active } = project;
   const plus = onNewSession !== undefined && project.repoCount > 0;
@@ -81,7 +119,12 @@ export function ProjectRow({
       data-testid={`project-row-${id}`}
       data-active={active ? "true" : undefined}
       aria-current={active ? "page" : undefined}
-      className={cn(sectionItemClass(active), "max-md:h-11", muted && !active && "text-muted-foreground")}
+      className={cn(
+        sectionItemClass(active),
+        "max-md:h-11",
+        onToggle && "min-w-0 flex-1 pl-1",
+        muted && !active && "text-muted-foreground",
+      )}
     >
       <FolderKanban
         aria-hidden
@@ -116,10 +159,20 @@ export function ProjectRow({
       />
     </Link>
   );
-  if (!plus) return link;
+  const chevron = onToggle ? <FoldButton fold={project.fold} name={name} onToggle={onToggle} /> : null;
+  if (!plus)
+    return chevron ? (
+      <div data-row="" className="flex items-center">
+        {chevron}
+        {link}
+      </div>
+    ) : (
+      link
+    );
   const label = `New session in ${name}`;
   return (
-    <div className="group/project relative">
+    <div data-row="" className={cn("group/project relative", chevron && "flex items-center")}>
+      {chevron}
       {link}
       <Tooltip content={label}>
         <button
@@ -285,16 +338,19 @@ export function ExpandRow({
 export const HIDDEN_PROJECT_HINT = "Linked to a project you can't open";
 
 /**
- * A personal repository (UI-SPEC § 7): plain text, not a link (a repository has no page), with its live count. A
- * repository linked to a project the viewer may not see named carries only `HIDDEN_PROJECT_HINT` in its `title`.
+ * A personal repository (UI-SPEC § 7): not a link (a repository has no page), with its live count; with sessions to
+ * fold, its name is their toggle (ADR-0159). A repository linked to a project the viewer may not see named carries only `HIDDEN_PROJECT_HINT` in its `title`.
  */
 export function RepoRow({
   repo,
   muted = false,
   onNewSession,
+  onToggle,
 }: {
   repo: RepoRowModel;
   muted?: boolean;
+  /** Folds the repository's sessions; absent where a row has none under it (search results). */
+  onToggle?: (() => void) | undefined;
   /**
    * The repository's "+" ("New session in {repo}", UI-SPEC § 7): hover-revealed with a pointer, visible on touch with
    * a 44 px target. Never on a repository whose project the viewer can't open: nobody can start there (D-14).
@@ -303,6 +359,20 @@ export function RepoRow({
 }) {
   const plus = onNewSession !== undefined && !repo.hiddenProject;
   const label = `New session in ${repo.name}`;
+  const { fold } = repo;
+  const name = (
+    <>
+      <FolderGit2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span title={repo.hiddenProject ? undefined : repo.name} className="min-w-0 flex-1 truncate">
+        {repo.name}
+        {/* 07.10-07 (LO-04): the hint reaches screen readers and touch, not only a pointer's tooltip. */}
+        {repo.hiddenProject ? <span className="sr-only">, {HIDDEN_PROJECT_HINT}</span> : null}
+        {repo.sharing ? <span className="sr-only">, {repo.sharing}</span> : null}
+        {repo.live > 0 ? <span className="sr-only">, {repo.live} running</span> : null}
+        {fold && fold.hidden > 0 ? <span className="sr-only">, {fold.hidden} hidden</span> : null}
+      </span>
+    </>
+  );
   return (
     <div
       data-testid={`repo-row-${repo.projectId}`}
@@ -311,16 +381,29 @@ export function RepoRow({
         "flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13.5px] text-sidebar-foreground max-md:h-11",
         muted && "text-muted-foreground",
         plus && "group/repo",
+        onToggle && "pl-0",
       )}
     >
-      <FolderGit2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <span title={repo.hiddenProject ? undefined : repo.name} className="min-w-0 flex-1 truncate">
-        {repo.name}
-        {/* 07.10-07 (LO-04): the hint reaches screen readers and touch, not only a pointer's tooltip. */}
-        {repo.hiddenProject ? <span className="sr-only">, {HIDDEN_PROJECT_HINT}</span> : null}
-        {repo.sharing ? <span className="sr-only">, {repo.sharing}</span> : null}
-        {repo.live > 0 ? <span className="sr-only">, {repo.live} running</span> : null}
-      </span>
+      {onToggle && fold ? (
+        <button
+          type="button"
+          data-testid="repo-toggle"
+          data-row-toggle=""
+          aria-expanded={!fold.collapsed}
+          onClick={onToggle}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none transition-colors hover:bg-sidebar-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        >
+          <span className="-mr-1 inline-flex w-5 shrink-0 justify-center max-md:w-8">
+            <FoldChevron collapsed={fold.collapsed} />
+          </span>
+          {name}
+        </button>
+      ) : (
+        <>
+          {onToggle ? <span aria-hidden className="-mr-1 w-5 shrink-0 max-md:w-8" /> : null}
+          {name}
+        </>
+      )}
       {repo.sharing ? (
         <span title={repo.sharing} aria-hidden data-testid="repo-shared" className="inline-flex shrink-0">
           <Users className="size-3.5 text-muted-foreground" />

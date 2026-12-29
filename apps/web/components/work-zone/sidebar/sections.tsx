@@ -34,6 +34,7 @@ export interface RowContext {
   now: number;
   viewerId: string | null;
   openSessionId: string | null;
+  /** Opens or closes a section, a project (`project:<id>`) or a repository (`repo:<projectId>`), kept (ADR-0159). */
   onToggle: (key: string) => void;
   /** Flips an inline expansion: `section:<key>`, `personal`, `repo:<projectId>`. */
   onExpand: (key: string) => void;
@@ -208,6 +209,7 @@ export function UnitSection({
         <li key={p.id} className="grid grid-cols-1 gap-px">
           <ProjectRow
             project={p}
+            onToggle={() => ctx.onToggle(`project:${p.id}`)}
             onNewSession={onNewSession && (canStartIn?.(p.id) ?? true) ? () => onNewSession(p.id) : undefined}
           />
           <SessionList
@@ -261,6 +263,7 @@ export function PersonalSection({
         <li key={r.projectId} className="grid grid-cols-1 gap-px">
           <RepoRow
             repo={r}
+            onToggle={() => ctx.onToggle(`repo:${r.projectId}`)}
             onNewSession={startable.repos.has(r.projectId) ? () => start(r.projectId) : undefined}
           />
           <SessionList
