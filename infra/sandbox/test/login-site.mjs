@@ -228,7 +228,8 @@ export async function startLoginSite() {
         return html(
           page(
             "Files",
-            `<h1>Files</h1><a href="/file">Own</a> <a href="/to-cdn">Elsewhere</a> <a href="/to-mail-file">Mailed</a> <a href="/to-mail-signed">Signed</a><iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>`,
+            `<h1>Files</h1><a href="/file">Own</a> <a href="/to-cdn">Elsewhere</a> <a href="/to-mail-file">Mailed</a> <a href="/to-mail-signed">Signed</a> <a href="/to-mail-signed#x">Marked</a> <div id="hidden"></div><iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>`,
+            `document.getElementById("hidden").attachShadow({ mode: "closed" }).innerHTML = '<iframe src="https://${PROVIDER_MAIL}/" style="width:300px;height:150px"></iframe>';`,
           ),
         );
       if (route === "GET /to-cdn") return go(`https://${EVIL}/file`);

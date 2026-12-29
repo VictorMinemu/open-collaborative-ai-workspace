@@ -235,6 +235,8 @@ const hostOf = (url) => {
     return null;
   }
 };
+/** A download's address keeps its `#…`, its request's may not. */
+const withoutHash = (url) => String(url).replace(/#.*$/s, "");
 const clip = (s, max) => String(s ?? "").slice(0, max);
 
 function getContext(input) {
@@ -332,9 +334,10 @@ function attachPage(ctx) {
   ctx.context.on("request", (req) => {
     if (ctx.linkedHosts.length > 0 && req.isNavigationRequest()) {
       const from = req.redirectedFrom();
-      const way = [...((from && ctx.ways.get(from.url())) ?? []), req.url()];
-      ctx.ways.delete(req.url());
-      ctx.ways.set(req.url(), way.slice(-20));
+      const at = withoutHash(req.url());
+      const way = [...((from && ctx.ways.get(withoutHash(from.url()))) ?? []), at];
+      ctx.ways.delete(at);
+      ctx.ways.set(at, way.slice(-20));
       if (ctx.ways.size > 50) ctx.ways.delete(ctx.ways.keys().next().value);
     }
     if (isMainNavigation(req, page)) ctx.pendingNav.add(req);
@@ -930,7 +933,7 @@ async function contextAct(input) {
 
 /** Viewport boxes of every field the snapshot would redact, and of every frame once a person typed on this page. */
 async function maskRects(ctx) {
-  const { facts, marks, contextId } = await readFieldState(ctx);
+  const { facts, marks } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
   const ids = new Set(marks);
   const hidden = hiddenFrom(ctx);
@@ -944,17 +947,12 @@ async function maskRects(ctx) {
   if (ctx.humanInput || ctx.linkedHosts.length > 0) {
     // Fields inside frames are outside this document's tree: after a takeover, whole frames are masked. So are they while
     // the browser holds the member's identity provider, whose pages the site can embed (ADR-0152).
-    const group = `ocw-${randomBytes(6).toString("hex")}`;
-    try {
-      const frames = await ctx.cdp.send("Runtime.evaluate", {
-        contextId,
-        expression: 'Array.from(document.querySelectorAll("iframe, frame, embed, object"))',
-        objectGroup: group,
-      });
-      if (frames.result?.objectId)
-        for (const id of await backendIds(ctx.cdp, frames.result.objectId)) ids.add(id);
-    } finally {
-      await ctx.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }).catch(() => {});
+    // Read through the protocol: a page can keep a frame in a closed shadow root.
+    const { root } = await ctx.cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    const todo = [root];
+    for (let n = todo.pop(); n; n = todo.pop()) {
+      if (/^(iframe|frame|fencedframe|embed|object)$/i.test(n.nodeName)) ids.add(n.backendNodeId);
+      else todo.push(...(n.children ?? []), ...(n.shadowRoots ?? []));
     }
   }
   const rects = [];
@@ -1363,11 +1361,18 @@ async function contextDownload(input) {
  * theirs, never the bot's. A provider the site only passed through before it answered itself is the usual silent renewal.
  */
 async function fetchedAsMember(ctx, url) {
+  if (ctx.linkedHosts.length === 0) return false;
   const inside = (u) => hostInSite(ctx.siteLock, ctx.siteLockSubdomains, hostOf(u));
-  if (ctx.linkedHosts.length === 0 || inside(url) || hostOf(url) === ctx.approvedHost) return false;
-  const way = ctx.ways.get(url) ?? [url];
+  // Text the page made itself, unless another service's frame on it may have.
+  if (url.startsWith("data:"))
+    return ctx.page.frames().some((f) => !/^about:|^$/.test(f.url()) && !inside(f.url()));
+  if (inside(url)) return false;
+  const way = ctx.ways.get(withoutHash(url));
+  // Where it came from is not known: not the bot's.
+  if (!way) return true;
   for (const hop of way.slice(way.findLastIndex(inside) + 1)) {
-    if (!/^https?:/.test(hop)) continue;
+    if (!/^https?:/.test(hop)) return true;
+    if (hostOf(hop) === ctx.approvedHost) continue;
     const sent = await ctx.context.cookies(hop);
     if (sent.some((c) => ctx.linkedHosts.some((h) => domainMatch(h.replace(/:\d+$/, ""), c.domain))))
       return true;
@@ -1383,7 +1388,8 @@ async function onDownload(ctx, download) {
   }
   // A download answers its navigation request without committing a document. Another one may still be on its way.
   for (const req of ctx.pendingNav)
-    if (ctx.linkedHosts.length === 0 || req.url() === download.url()) ctx.pendingNav.delete(req);
+    if (ctx.linkedHosts.length === 0 || withoutHash(req.url()) === withoutHash(download.url()))
+      ctx.pendingNav.delete(req);
   ctx.pendingDownloads += 1;
   try {
     const token = randomBytes(24).toString("base64url");

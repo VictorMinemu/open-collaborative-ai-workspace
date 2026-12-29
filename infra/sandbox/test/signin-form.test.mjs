@@ -414,11 +414,17 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       return r.result.download?.name ?? null;
     };
     assert.deepEqual(
-      [await get("Own"), await get("Elsewhere"), await get("Mailed"), await get("Signed")],
-      ["file.csv", "file.csv", null, null],
+      [
+        await get("Own"),
+        await get("Elsewhere"),
+        await get("Mailed"),
+        await get("Signed"),
+        await get("Marked"),
+      ],
+      ["file.csv", "file.csv", null, null, null],
     );
-    // An embedded page of the provider's is masked.
-    assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 1);
+    // An embedded page of the provider's is masked, one in a closed shadow root too.
+    assert.ok((await agent.ok("contextScreenshot", { contextId: c })).masked >= 2);
     // The person approved another host: a page that sends the bot on to the provider opens nothing.
     const other = { contextId: c, allowCrossSite: true, crossSiteHost: EVIL };
     const sent = await agent.ok("contextNavigate", { ...other, url: `https://${EVIL}/to-provider` });
