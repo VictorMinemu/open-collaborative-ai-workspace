@@ -26,6 +26,16 @@ workers: each job runs once and each tick once a minute, whichever replica takes
 replicas that should only answer requests; keep it `on` on at least one, or nothing scheduled ever runs. Stopping the
 API lets jobs in flight finish (up to 8 seconds); queued jobs wait for the next start.
 
+## Watches
+
+A watch is a schedule of a person's own agent that looks at their connected services and writes only when something
+matters. People ask for one by talking ("tell me about important mail", "a summary every morning") and accept the card.
+They change it by talking or in the agent's Scheduled page: alerts a day, daily summary and quiet hours.
+
+- Each check uses one of the agent's daily turns (30 by default), also when it finds nothing.
+- It only uses tools that their service marks as read-only.
+- An account that is missing or expired is said once, with how to fix it.
+
 ## Webhook URLs
 
 A lead or an admin (the `automation.webhook` permission) creates a webhook automation and copies its URL and secret
