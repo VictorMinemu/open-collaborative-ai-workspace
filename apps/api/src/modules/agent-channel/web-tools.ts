@@ -7,6 +7,7 @@ import {
   OCW_WEB_TOOL_FLAGS,
   WEB_RESEARCH_REFUSAL_SENTENCES,
 } from "@ocw/contracts";
+import type { Tx } from "@ocw/db";
 import type { App, Core } from "../../core";
 import { forbidden, HttpError } from "../../lib/errors";
 import { personTimeZone } from "../identity";
@@ -14,7 +15,7 @@ import type { PermissionService } from "../organization";
 import type { SandboxdClient } from "../sandbox";
 import { scopedSources, type WebAccess, type WebSearchScope } from "../web-research";
 import { type CellPrincipal, cellOf } from "./auth";
-import { auditUnknownTurn, cellAuditBase, claimToolCall, finishToolCall } from "./claim";
+import { type AgentTurnRow, auditUnknownTurn, cellAuditBase, claimToolCall, finishToolCall } from "./claim";
 import { budgetRefusal, chargeResearchBudget, closedResearch, researchBudgetFor } from "./research-budget";
 import { endOnResearchLimit } from "./research-loop";
 import { turnHumanOf } from "./sandbox";
@@ -37,6 +38,17 @@ const rejected = (kind: Request["kind"]) => {
   return new HttpError(429, code, WEB_RESEARCH_REFUSAL_SENTENCES[code]);
 };
 
+/** ADR-0151: a colleague's request that read something only its owner has may not carry it to a web address. */
+async function requestRefusal(tx: Tx, core: Core, turn: AgentTurnRow): Promise<HttpError | null> {
+  if (turn.originKind !== "person_request") return null;
+  if (turn.originRef && (await core.personRequests?.mayReach(tx, { requestId: turn.originRef }))) return null;
+  return new HttpError(
+    403,
+    "tainted",
+    "This request already read something only the person you work for has, so the web is closed for it. Answer with what you have.",
+  );
+}
+
 async function execute({ core, perms, web, client }: Dependencies, cell: CellPrincipal, call: Request) {
   const { eventId, agentId } = call.body;
   const tool = call.kind === "search" ? BUILTIN_TOOLS.ocwWebSearch : BUILTIN_TOOLS.ocwWebRead;
@@ -58,7 +70,10 @@ async function execute({ core, perms, web, client }: Dependencies, cell: CellPri
       return turn;
     }
     const budget = await researchBudgetFor(tx, turn);
-    const refusal = budget instanceof HttpError ? budget : budget && budgetRefusal(budget, amount);
+    const refusal =
+      budget instanceof HttpError
+        ? budget
+        : ((budget && budgetRefusal(budget, amount)) ?? (await requestRefusal(tx, core, turn)));
     const claim = await claimToolCall(tx, core, {
       cell,
       turn,

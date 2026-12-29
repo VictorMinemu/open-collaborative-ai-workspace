@@ -368,7 +368,9 @@ async function evaluateApproval(
       expected.pinned
     ),
   );
-  if (denied && !permitted) return review || adaptive ? refused("approval_denied") : deniedBy(tx, denied);
+  // ADR-0151: what this run says goes to a colleague, so it learns that its owner refused and never their note.
+  const noNote = review || adaptive || turn.originKind === "person_request";
+  if (denied && !permitted) return noNote ? refused("approval_denied") : deniedBy(tx, denied);
 
   if (
     adaptive &&
@@ -527,7 +529,7 @@ async function evaluateApproval(
       if ((adaptive || review) && retry.actionHash !== hash) return refused("policy_changed");
       if (retry.status === "pending" && retry.live) return required(retry.id, false);
       return retry.status === "denied"
-        ? review
+        ? noNote
           ? refused("approval_denied")
           : deniedBy(tx, retry)
         : refused("approval_used");

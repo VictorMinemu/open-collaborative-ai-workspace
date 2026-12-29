@@ -433,6 +433,29 @@ describe("what the session asks is answered in the chat", () => {
     });
   });
 
+  it.each([
+    ["the colleague's words", "update app.messages set origin_kind = 'person_request' where id = $1"],
+    [
+      "the answer written for them",
+      `update app.agent_turns set origin_kind = 'person_request'
+        where event_id = (select turn_event_id from app.messages where id = $1)`,
+    ],
+  ])("a request that only %s showed is never allowed by a message (ADR-0151)", async (_, sql) => {
+    const { id } = await launched();
+    const approvalId = await asks(id, "npm install left-pad");
+    const [wake] = await wakes(id);
+    const shown = await replies(wake?.eventId, "Quiere ejecutar `npm install left-pad`. ¿Lo permito?");
+    expect((await su.query(sql, [shown.messageId])).rowCount).toBe(1);
+    const out = await cell(await says("sí, que lo instale"), "/work-zone/control", {
+      action: "answer_approval",
+      workSessionId: id,
+      approvalId,
+      decision: "once",
+    });
+    expect(out).toMatchObject({ status: "proposed", consent: "card;outside_content" });
+    expect((await decisionOf(approvalId)).status).toBe("pending");
+  });
+
   it("one they were not shown waits for their tap on a card with the exact request", async () => {
     const { id } = await launched();
     const approvalId = await asks(id, "git push --force origin main");

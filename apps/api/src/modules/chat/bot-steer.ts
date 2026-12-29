@@ -34,7 +34,7 @@ export async function markSteering(
   const message = await getMessage(tx, messageId);
   if (row?.state !== "queued" || !message || message.deletedAt || message.authorId !== p.authorUserId)
     return "not_queued";
-  const turn = await runningTurnOf(tx, p);
+  const turn = await runningTurnOf(tx, p, { ownOnly: true });
   if (!turn || turn.userId !== p.authorUserId) {
     await renumber(tx, p, row.id);
     await publishQueueChanged(tx, core, row);
@@ -106,7 +106,7 @@ export async function settleSteer(
     .from(queue)
     .where(and(match, eq(queue.id, candidate.id), eq(queue.state, "steering")));
   if (!row) return true;
-  const running = await runningTurnOf(tx, key);
+  const running = await runningTurnOf(tx, key, { ownOnly: true });
   const joined =
     outcome === "steered" &&
     running?.eventId === eventId &&

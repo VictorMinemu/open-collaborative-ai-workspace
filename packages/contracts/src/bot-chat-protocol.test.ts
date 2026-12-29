@@ -53,7 +53,8 @@ describe("private bot chat protocol", () => {
   });
   it("decides the reserved read by attached ordinal, never a target id", () => {
     // Includes four private work tools. 70 since ADR-0150: ocw_approval_answer keeps one more.
-    expect(c.TURN_PLATFORM_RESERVE).toBe(70);
+    // ADR-0151 ocw_teammate takes one more: the reserve is 71 and the catalog maximum 57.
+    expect(c.TURN_PLATFORM_RESERVE).toBe(71);
     expect(c.CONTEXT_READ_FLAGS).toEqual({ untrustedOutput: true, sideEffecting: false });
     expect(c.isApprovableTool(c.CONTEXT_READ_TOOL_NAME)).toBe(false);
     expect(c.offersContextRead({})).toBe(false);

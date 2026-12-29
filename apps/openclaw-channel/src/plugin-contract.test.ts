@@ -2479,6 +2479,7 @@ const PLUGIN_TOOLS = [
   "ocw_work_zone_read",
   "ocw_work_zone_control",
   "ocw_approval_answer",
+  "ocw_teammate",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2646,6 +2647,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_zone_read",
         "ocw_work_zone_control",
         "ocw_approval_answer",
+        "ocw_teammate",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -5093,10 +5095,18 @@ describe("07.17.1.1.2 tasks", () => {
     // 07.27 (D-11, D-47): the skill draft card is platform-owned too.
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
-    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it, last.
-    expect(m.AGENT_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
+    // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it; ADR-0151's
+    // two cards are last.
+    expect(m.AGENT_CARD_KINDS.slice(-4)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "person_request",
+      "person_trust",
+    ]);
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_request");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_trust");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7167,7 +7177,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
     // Reserve two more slots for personal schedules and open work. 58 since ADR-0150: ocw_approval_answer takes one.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(58);
+    // ADR-0151 ocw_teammate takes one more: the reserve is 71 and the catalog maximum 57.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(57);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7484,8 +7495,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it.
-    expect(m.AGENT_CARD_KINDS.slice(-7)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion and ADR-0151 its two.
+    expect(m.AGENT_CARD_KINDS.slice(-9)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
@@ -7493,6 +7504,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "mini_app",
       "connect",
       "skill_suggestion",
+      "person_request",
+      "person_trust",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
@@ -8297,9 +8310,10 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(t.BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
     expect(withTurnScopedTools(["ocw_agent_card"])).toContain("ocw_skill_find");
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
-    // D-36: the reserve is 70 (with the five personal work tools) and the catalog maximum 58 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(70);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(58);
+    // D-36: the reserve is 71 (with the five personal work tools) and the catalog maximum 57 of the provider's 128.
+    // ADR-0151 ocw_teammate takes one more: the reserve is 71 and the catalog maximum 57.
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(71);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(57);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });

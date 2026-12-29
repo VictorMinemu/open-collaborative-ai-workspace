@@ -45,6 +45,7 @@ import {
   consentUsed,
   destinationsAllowed,
   exactlyShown,
+  exchangeOf,
   proveConsent,
   readOnlySession,
   reportConsent,
@@ -367,7 +368,8 @@ const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export function createApprovalService(
-  core: Pick<Core, "audit" | "realtime" | "chatAgent" | "notices"> & Partial<Pick<Core, "jobs">>,
+  core: Pick<Core, "audit" | "realtime" | "chatAgent" | "notices"> &
+    Partial<Pick<Core, "jobs" | "personRequests">>,
 ): ApprovalService {
   const registry: ApprovalRegistry = createApprovalRegistry();
 
@@ -1005,6 +1007,12 @@ export function createApprovalService(
           "choose",
           cards.map(({ approvalId, title }) => ({ approvalId, title })),
         );
+      // ADR-0151: the same yes may be for a colleague's request. Nobody guesses which.
+      if (core.personRequests) {
+        const { said, shown } = await exchangeOf(tx, proof);
+        if (await core.personRequests.waits(tx, [said, ...shown.map((m) => m.text)]))
+          return refuse("colleague_waits");
+      }
       const row = await lockRow(tx, card.approvalId);
       const kind = row ? registry.get(row.kind) : undefined;
       if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");

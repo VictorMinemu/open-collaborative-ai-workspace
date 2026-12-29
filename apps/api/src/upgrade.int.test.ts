@@ -220,6 +220,8 @@ const SANDBOX_LIMITS_WIDER = "20270101095000_sandbox_limits";
 const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 /** ADR-0150: the message that approved a request (three columns, a check and the replay index). */
 const CHAT_CONSENT = "20270110090000_chat_consent";
+/** ADR-0151: messages between people through their agents, and trust per person. */
+const PERSON_REQUESTS = "20270111090000_person_requests";
 /** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
 const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 /** ADR-0153: the id of a browser takeover lease (one nullable column). */
@@ -370,6 +372,7 @@ const HEAD_ONLY = [
   SANDBOX_LIMITS_WIDER,
   GRANDFATHERED_ADMISSIONS,
   CHAT_CONSENT,
+  PERSON_REQUESTS,
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
@@ -860,7 +863,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
       const ns = await c.query("select to_regnamespace('pgboss') is not null as installed");
       if (!ns.rows[0].installed) return null;
       const { rows } = await c.query<{ name: string }>(
-        "select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate \"C\"",
+        `select name from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate "C"`,
       );
       return rows.map((r) => r.name);
     } finally {
@@ -2636,6 +2639,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         SANDBOX_LIMITS_WIDER,
         GRANDFATHERED_ADMISSIONS,
         CHAT_CONSENT,
+        PERSON_REQUESTS,
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,

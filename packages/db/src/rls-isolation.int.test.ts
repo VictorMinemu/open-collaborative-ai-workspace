@@ -2248,6 +2248,48 @@ describe("tenant isolation (RLS)", () => {
         "insert into app.coordination_source_proofs (organization_id,user_id,case_id,agent_id,source_kind,source_id,case_version) select $1,$2,id,$3,'board',uuidv7(),1 from app.coordination_cases where organization_id=$1 and sender_id=$2",
         [org, owner, actor],
       );
+      // ADR-0151: a relayed case and the recipient's trust in its sender.
+      await migrator.query(
+        "insert into app.person_requests (id,organization_id,sender_id,recipient_id,kind,to_agent_id) select id,$1,sender_id,recipient_id,kind,$2 from app.coordination_cases where organization_id=$1 and sender_id=$3",
+        [org, actor, owner],
+      );
+      await migrator.query(
+        "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','settings')",
+        [org, reader, owner],
+      );
+      const visible = (user: string, table: string) =>
+        inTenant(org, async () => (await app.query(`select 1 from ${table}`)).rowCount, user);
+      expect(await visible(owner, "app.person_requests"), "the sender").toBe(1);
+      expect(await visible(reader, "app.person_requests"), "the recipient").toBe(1);
+      expect(await visible(admin, "app.person_requests"), "an admin").toBe(0);
+      expect(await visible(reader, "app.person_trust"), "the owner of the trust").toBe(1);
+      expect(await visible(owner, "app.person_trust"), "the trusted person").toBe(0);
+      expect(await visible(admin, "app.person_trust"), "an admin").toBe(0);
+      // Nobody gives themselves somebody else's trust, not even with an upsert.
+      for (const user of [owner, admin]) {
+        await expect(
+          inTenant(
+            org,
+            () =>
+              app.query(
+                "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','chat') on conflict (organization_id,owner_id,person_id) do update set level='always'",
+                [org, reader, owner],
+              ),
+            user,
+          ),
+        ).rejects.toThrow(/row-level security/);
+      }
+      await expect(
+        inTenant(
+          org,
+          () =>
+            app.query(
+              "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$2,'always','chat')",
+              [org, owner],
+            ),
+          owner,
+        ),
+      ).rejects.toThrow(/person_trust_self_ck/);
       const device = randomUUID(),
         project = randomUUID(),
         request = randomUUID(),
@@ -2328,6 +2370,8 @@ describe("tenant isolation (RLS)", () => {
       const scoped =
         tbl === "app.coordination_cases" ||
         tbl === "app.coordination_drafts" ||
+        tbl === "app.person_requests" ||
+        tbl === "app.person_trust" ||
         tbl === "app.coordination_source_proofs" ||
         tbl === "app.preparation_grants" ||
         tbl === "app.company_procedures" ||
@@ -2923,6 +2967,8 @@ describe("tenant isolation (RLS)", () => {
     expect((await cardWith("report", "succeeded", "approved")).rowCount).toBe(1);
     // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card.
     expect((await cardWith("skill_suggestion", "info", null)).rowCount).toBe(1);
+    // ADR-0151: a colleague's request.
+    expect((await cardWith("person_request", "pending", null)).rowCount).toBe(1);
     await expect(cardWith("poll", "pending", null)).rejects.toThrow(/message_cards_kind_check/);
     await expect(cardWith("report", "done", null)).rejects.toThrow(/message_cards_status_check/);
     await expect(cardWith("report", "pending", "maybe")).rejects.toThrow(/message_cards_decision_check/);

@@ -23,7 +23,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { Core } from "../../core";
 import { cellSteerable } from "../../lib/cell-caps";
@@ -65,15 +65,20 @@ export async function lockBotQueue(tx: Tx, p: QueueKey) {
   return next - 1;
 }
 
-export async function runningTurnOf(tx: Tx, p: QueueKey) {
+/**
+ * The turn this chat is waiting for. `ownOnly` (steering) leaves out a run about a colleague's request (ADR-0151): what
+ * its owner writes would end in the answer that colleague gets.
+ */
+export async function runningTurnOf(tx: Tx, p: QueueKey, o: { ownOnly?: boolean } = {}) {
   const [turn] = await tx
-    .select({ eventId: agentTurns.eventId, userId: agentTurns.userId })
+    .select({ eventId: agentTurns.eventId, userId: agentTurns.userId, originKind: agentTurns.originKind })
     .from(agentTurns)
     .where(
       and(
         eq(agentTurns.conversationId, p.conversationId),
         eq(agentTurns.agentId, p.agentId),
         isNull(agentTurns.privateKind),
+        o.ownOnly ? ne(agentTurns.originKind, "person_request") : undefined,
         isNull(agentTurns.doneAt),
         isNull(agentTurns.stoppedAt),
         isNull(agentTurns.lostAt),
@@ -121,6 +126,10 @@ export async function publishQueueChanged(
     conversationId: p.conversationId,
   });
 }
+/** Whether a message may join the running turn: never a colleague's request, whatever the cell can do. */
+const steerableNow = async (core: Core, p: QueueKey, turn: { originKind: string } | null | undefined) =>
+  turn?.originKind !== "person_request" && (await cellSteerable(core, p.organizationId));
+
 export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<BotQueueView> {
   const turn = await runningTurnOf(tx, p);
   const lostTurn = await lostTurnOf(tx, p);
@@ -135,7 +144,7 @@ export async function botQueueView(tx: Tx, core: Core, p: QueueKey): Promise<Bot
     )
     .orderBy(desc(live), asc(queue.position), desc(queue.updatedAt));
   return {
-    steerable: await cellSteerable(core, p.organizationId),
+    steerable: await steerableNow(core, p, turn),
     running: !!turn,
     runningEventId: turn?.eventId ?? null,
     items: rows.map(({ messageId, state, position, hasContext, intoEventId, steerRequestedAt }) => ({
@@ -354,7 +363,7 @@ export async function editQueued(
   const row = (await liveQueue(tx, p)).find((r) => r.messageId === messageId);
   if (
     row?.state !== "queued" ||
-    (action === "run-next" && !row.hasContext && (await cellSteerable(core, p.organizationId)))
+    (action === "run-next" && !row.hasContext && (await steerableNow(core, p, await runningTurnOf(tx, p))))
   )
     throw new HttpError(409, "not_queued", BOT_STEER_REFUSAL_TEXT.not_queued);
   if (action === "remove")

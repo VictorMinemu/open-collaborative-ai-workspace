@@ -530,7 +530,12 @@ export async function turnDone(
             authorUserId: turn.userId,
           });
       }
-      const base = { userId: turn.userId, conversationId: turn.conversationId };
+      const base = {
+        userId: turn.userId,
+        conversationId: turn.conversationId,
+        // ADR-0151: a run about a colleague's request reports its end to that request.
+        requestId: turn.originKind === "person_request" ? turn.originRef : null,
+      };
       if (turn.chainId) return { ...base, chainId: turn.chainId };
       const [rooted] = await tx
         .select({ id: agentChains.id })
@@ -571,6 +576,28 @@ export async function turnDone(
       },
       "task turn done failed",
     );
+  }
+  // ADR-0151: like the task half, its own transaction and never in the way of the chain half. A lost report is caught by
+  // the request's own `watch` step.
+  if (found.requestId) {
+    try {
+      await core.personRequests?.runDone({
+        organizationId: cell.organizationId,
+        userId: found.userId,
+        requestId: found.requestId,
+        eventId,
+        outcome: body.outcome,
+      });
+    } catch (err) {
+      core.log.warn(
+        {
+          eventId,
+          requestId: found.requestId,
+          err: { name: (err as Error)?.name, code: (err as { code?: unknown })?.code },
+        },
+        "person request turn done failed",
+      );
+    }
   }
   const { chainId } = found;
   if (!chainId) return;

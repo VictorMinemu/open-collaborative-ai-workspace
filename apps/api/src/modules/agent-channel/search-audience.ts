@@ -5,14 +5,32 @@ import type { Core } from "../../core";
 import { agentFactsOf, BOT_TURN_KINDS, createConversationAccess, loadDirectory } from "../chat";
 import type { MemoryService } from "../memory";
 import { agentResource, createPermissionService } from "../organization";
-import { projectReadable, type ReadableSet, readableSet, readableShared, type SearchHit } from "../search";
+import {
+  outsideOrigin,
+  projectReadable,
+  type ReadableSet,
+  readableSet,
+  readableShared,
+  type SearchHit,
+} from "../search";
 import type { AgentTurnRow } from "./claim";
 import { conversationAudience, isOneHumanDm } from "./memory-files";
 
-type Turn = Pick<AgentTurnRow, "conversationId" | "userId" | "agentId">;
+type Turn = Pick<AgentTurnRow, "conversationId" | "userId" | "agentId" | "originKind" | "originRef">;
 const ids = (values: readonly string[]) => sql`${`{${values.join(",")}}`}::uuid[]`;
 
 type Readers = { userIds: string[]; unbounded: boolean };
+/**
+ * ADR-0151: who a turn's findings may reach. The answer of a run about a colleague's request goes to that colleague, so
+ * it finds only what both people can read, whatever chat it runs in. An unknown colleague is an open audience.
+ */
+async function answerAudience(tx: Tx, core: Core, turn: Turn): Promise<Readers | null> {
+  if (turn.originKind !== "person_request") return null;
+  const sender = turn.originRef ? await core.personRequests?.sender(tx, turn.originRef) : null;
+  return sender
+    ? { userIds: [turn.userId, sender], unbounded: false }
+    : { userIds: [turn.userId], unbounded: true };
+}
 /** Search is the sole bot tool allowed to receive the approved Saved projection.
  * Keep attachments (including a saved upload) on their original thread and memory
  * on its own scope and folder path. A user's Editor role never authorizes a bot. */
@@ -77,7 +95,7 @@ export async function checkSharedResults(
     tx,
     core,
     turn,
-    await conversationAudience(tx, turn),
+    (await answerAudience(tx, core, turn)) ?? (await conversationAudience(tx, turn)),
     (readable.sharedFiles ?? []).filter((f) => returned.has(f.ref.itemId)),
   );
   const ids = new Set(allowed.map((f) => f.ref.itemId));
@@ -93,9 +111,12 @@ export async function audienceFilter(
   options: { includeShared?: boolean; includeMemory: boolean; scopes?: readonly MemoryToolScope[] },
 ): Promise<{ readable: ReadableSet; hidden: ReadableSet }> {
   const { userId, agentId } = turn;
-  const own = await readableSet(tx, core, { userId, memory, includeMemory: options.includeMemory });
-  const solo = await isOneHumanDm(tx, turn.conversationId, userId);
-  const audience = solo ? { userIds: [userId], unbounded: false } : await conversationAudience(tx, turn);
+  const includeMemory = options.includeMemory && turn.originKind !== "person_request";
+  const own = await readableSet(tx, core, { userId, memory, includeMemory });
+  const colleague = await answerAudience(tx, core, turn);
+  const solo = !colleague && (await isOneHumanDm(tx, turn.conversationId, userId));
+  const audience =
+    colleague ?? (solo ? { userIds: [userId], unbounded: false } : await conversationAudience(tx, turn));
   let conversationIds = own.conversationIds;
   if (audience.unbounded || !audience.userIds.length) {
     // For an open audience, reading the answer proves access only to that very conversation.
@@ -155,7 +176,10 @@ export async function audienceFilter(
       ownerUserId: solo ? userId : null,
       ...(options.includeShared ? projectReadable(await sharedForSearch(tx, core, turn, audience)) : {}),
     },
-    hidden: { ...own, conversationIds: excluded, memoryFileIds: withheld, ownerUserId: solo ? null : userId },
+    // Not even how much was left out: that number would reach the colleague in the answer.
+    hidden: colleague
+      ? { ...own, conversationIds: [], memoryFileIds: [], ownerUserId: null }
+      : { ...own, conversationIds: excluded, memoryFileIds: withheld, ownerUserId: solo ? null : userId },
   };
 }
 
@@ -175,7 +199,7 @@ export async function hitTaints(
     union all
     select 1 from app.messages m left join app.agent_turns t
       on t.organization_id=m.organization_id and t.event_id=m.turn_event_id
-    where m.id=any(${ids(messages)}) and (m.origin_kind in ('automation_item','import') or t.tainted
+    where m.id=any(${ids(messages)}) and (${outsideOrigin} or t.tainted
       or app.transfer_untrusted(m.conversation_id,coalesce(m.thread_id,m.id)))
     limit 1`);
   return rows.rows.length > 0;

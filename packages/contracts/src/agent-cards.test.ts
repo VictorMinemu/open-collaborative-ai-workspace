@@ -71,6 +71,9 @@ describe("07.26 platform cards (D-34, D-55)", () => {
     "connect",
     // 07.45 (D-25): the skill suggestion card joins after it.
     "skill_suggestion",
+    // ADR-0151: a colleague's request and the line about trust join last.
+    "person_request",
+    "person_trust",
   ];
   const POSTABLE = [
     "work_zone",
@@ -134,9 +137,19 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
   it("every platform-owned kind — browser, task, hr, question, profile, connector_offer, connector_setup — is excluded from AgentCardInput", () => {
     // 07.27 appended skill_draft after the three 07.26 kinds; 07.41 appended connect, 07.45 skill_suggestion after it.
-    expect(AgentCardKind.options.slice(-10, -7)).toEqual(["profile", "connector_offer", "connector_setup"]);
-    expect(AgentCardKind.options.slice(-2)).toEqual(["connect", "skill_suggestion"]);
-    expect(PLATFORM_OWNED_CARD_KINDS.slice(-2)).toEqual(["connect", "skill_suggestion"]);
+    expect(AgentCardKind.options.slice(-12, -9)).toEqual(["profile", "connector_offer", "connector_setup"]);
+    expect(AgentCardKind.options.slice(-4)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "person_request",
+      "person_trust",
+    ]);
+    expect(PLATFORM_OWNED_CARD_KINDS.slice(-4)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "person_request",
+      "person_trust",
+    ]);
     expect([...AgentCardKind.options].sort()).toEqual([...PLATFORM, ...POSTABLE].sort());
     for (const kind of PLATFORM) {
       expect(AgentCardInput.safeParse({ ...input, kind }).success, kind).toBe(false);
@@ -294,10 +307,10 @@ describe("07.26 platform cards (D-34, D-55)", () => {
 
 describe("07.27 skill_draft card (D-11, D-47)", () => {
   it("skill_draft is platform-owned and excluded from AgentCardInput", () => {
-    // 07.41 appended connect after it and 07.45 skill_suggestion, so skill_draft is seventh from the end.
-    expect(AgentCardKind.options.at(-7)).toBe("skill_draft");
+    // 07.41 appended connect after it and 07.45 skill_suggestion, ADR-0151 two more, so skill_draft is ninth from the end.
+    expect(AgentCardKind.options.at(-9)).toBe("skill_draft");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_draft");
-    expect(PLATFORM_OWNED_CARD_KINDS.at(-7)).toBe("skill_draft");
+    expect(PLATFORM_OWNED_CARD_KINDS.at(-9)).toBe("skill_draft");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_draft" }).success).toBe(false);
     expect(AgentCardInput.safeParse(input).success).toBe(true);
   });
@@ -444,8 +457,8 @@ describe("07.45 skill suggestion card (D-25)", () => {
     platformOwned: true,
   };
 
-  it("is platform-owned and last: an agent can never post it", () => {
-    expect(AgentCardKind.options.at(-1)).toBe("skill_suggestion");
+  it("is platform-owned: an agent can never post it", () => {
+    expect(AgentCardKind.options).toContain("skill_suggestion");
     expect(PLATFORM_OWNED_CARD_KINDS).toContain("skill_suggestion");
     expect(AgentCardInput.safeParse({ ...input, kind: "skill_suggestion" }).success).toBe(false);
   });

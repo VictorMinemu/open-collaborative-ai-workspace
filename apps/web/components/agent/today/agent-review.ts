@@ -130,7 +130,9 @@ export function agentReview(
   const hint =
     draft.kind === "notice"
       ? say("Aviso sin encargo", "Notice only")
-      : say("Petición sin compromiso", "Request awaiting acceptance");
+      : draft.kind === "question"
+        ? say("Pregunta", "Question")
+        : say("Petición sin compromiso", "Request awaiting acceptance");
   return {
     id,
     recipient,
@@ -187,7 +189,15 @@ export function actOnReview(
           text:
             kind === "notice"
               ? say(`Aviso entregado a ${review.recipient}.`, `Notice delivered to ${review.recipient}.`)
-              : say(`Petición entregada a ${review.recipient}.`, `Request delivered to ${review.recipient}.`),
+              : kind === "question"
+                ? say(
+                    `Pregunta enviada a ${review.recipient}. La respuesta llegará a tu chat.`,
+                    `Question sent to ${review.recipient}. The answer will arrive in your chat.`,
+                  )
+                : say(
+                    `Petición entregada a ${review.recipient}.`,
+                    `Request delivered to ${review.recipient}.`,
+                  ),
         };
       });
   }

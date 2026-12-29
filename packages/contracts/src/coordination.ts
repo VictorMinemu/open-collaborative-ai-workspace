@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Id, IsoDateTime } from "./common";
 import { UnitRole } from "./permissions";
 
-export const CoordinationKind = z.enum(["notice", "request"]);
+export const CoordinationKind = z.enum(["notice", "question", "request"]);
 export const CoordinationState = z.enum([
   "delivered",
   "requested",
@@ -14,6 +14,7 @@ export const CoordinationState = z.enum([
   "acknowledged",
   "alternative",
   "at_risk",
+  "answered",
 ]);
 export const CoordinationContent = z
   .strictObject({
@@ -23,7 +24,7 @@ export const CoordinationContent = z
     dueAt: IsoDateTime.nullable(),
     routing: z.strictObject({ unitId: Id, unitName: z.string().min(1).max(80), role: UnitRole }).optional(),
   })
-  .refine((x) => x.kind === "request" || x.dueAt === null, "Notices cannot impose deadlines");
+  .refine((x) => x.kind !== "notice" || x.dueAt === null, "Notices cannot impose deadlines");
 export type CoordinationContent = z.infer<typeof CoordinationContent>;
 export const CoordinationCreate = CoordinationContent.safeExtend({
   requestId: Id,
@@ -42,6 +43,7 @@ export const CoordinationAction = z.enum([
   "reschedule",
   "keep",
   "approve",
+  "answer",
 ]);
 export type CoordinationAction = z.infer<typeof CoordinationAction>;
 export const CoordinationDecision = z
@@ -57,7 +59,7 @@ export const CoordinationDecision = z
   )
   .refine(
     (x) =>
-      ["submit", "revise", "counter", "reschedule"].includes(x.action)
+      ["submit", "revise", "counter", "reschedule", "answer"].includes(x.action)
         ? x.note.length > 0
         : x.note.length === 0,
     "Include a result or proposed change only when needed",
@@ -106,12 +108,15 @@ const transitions: Partial<
 > = {
   delivered: { recipient: { acknowledge: "acknowledged" } },
   requested: {
-    recipient: { accept: "accepted", decline: "declined", counter: "alternative" },
+    recipient: { accept: "accepted", decline: "declined", counter: "alternative", answer: "answered" },
     sender: { withdraw: "withdrawn" },
   },
   alternative: { sender: { approve: "accepted", withdraw: "withdrawn" }, recipient: { decline: "declined" } },
-  accepted: { recipient: { submit: "submitted", reschedule: "at_risk" } },
-  at_risk: { sender: { approve: "accepted", keep: "accepted" }, recipient: { submit: "submitted" } },
+  accepted: { recipient: { submit: "submitted", reschedule: "at_risk", answer: "answered" } },
+  at_risk: {
+    sender: { approve: "accepted", keep: "accepted" },
+    recipient: { submit: "submitted", answer: "answered" },
+  },
   submitted: { sender: { verify: "verified", revise: "accepted" } },
 };
 export function coordinationActions(

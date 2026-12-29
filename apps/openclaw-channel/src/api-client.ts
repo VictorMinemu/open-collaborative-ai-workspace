@@ -537,6 +537,7 @@ export function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/u, "");
 }
 
+import { type TeammateInput, TeammateResult } from "./teammate-protocol.js";
 import { isPrivateTurn, privateRequestHeaders } from "./turn-auth.js";
 export function createAgentChannelClient(opts: AgentChannelClientOptions) {
   const doFetch = opts.fetch ?? fetch;
@@ -1684,6 +1685,11 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async automationManage(body: AgentChannelAutomationManage, signal?: AbortSignal) {
       const raw = await request("POST", "/automations/manage", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return AgentChannelAutomationManageResponse.parse(raw);
+    },
+    // A message may have been sent even when the response was lost: one attempt. The API makes a repeat the same request.
+    async teammate(body: { eventId: string; agentId: string; call: TeammateInput }, signal?: AbortSignal) {
+      const raw = await request("POST", "/teammate", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
+      return TeammateResult.parse(raw);
     },
     async workStatus(body: AgentChannelWorkStatus, signal?: AbortSignal) {
       const raw = await request("POST", "/work/status", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
