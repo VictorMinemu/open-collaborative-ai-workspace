@@ -53,6 +53,7 @@ const createdAt = () => ts("created_at").notNull().defaultNow();
  * Phase 07.24 (D-12; ADR-0060): `question_answer` (a person's answer to the agent's question card, delivered as that
  * person's turn; its ref is the question).
  * Phase 07.26 (D-37): `onboarding` (an interview turn) and `import` (the import review turn).
+ * ADR-0151: `person_request` (a colleague's request reached this agent; its ref is the request).
  */
 const TURN_ORIGIN_KINDS = [
   "mention",
@@ -67,6 +68,7 @@ const TURN_ORIGIN_KINDS = [
   "question_answer",
   "onboarding",
   "import",
+  "person_request",
 ] as const;
 const TURN_ORIGIN_KINDS_SQL = sql.raw(`(${TURN_ORIGIN_KINDS.map((k) => `'${k}'`).join(",")})`);
 /** Phase 07.23 (D-08): the closed palette of agent colours, the eight keys of `@ocw/contracts` `AGENT_COLORS`. */
@@ -917,8 +919,13 @@ export const botPolicies = appSchema.table(
      * default for every organization; an admin turns it off in Settings.
      */
     memberRegistryInstalls: boolean("member_registry_installs").notNull().default(true),
+    /** ADR-0151: the most a member may let a colleague's request do through their agent (`off` = none is relayed). */
+    personMessages: text("person_messages", { enum: ["always", "ask", "notify", "off"] })
+      .notNull()
+      .default("always"),
   },
   (t) => [
+    check("bot_policies_person_messages_check", sql`${t.personMessages} in ('always','ask','notify','off')`),
     check("bot_policies_egress_private_hosts_check", sql`cardinality(${t.egressPrivateHosts}) <= 64`),
     check("bot_policies_max_automations_per_user_check", sql`${t.maxAutomationsPerUser} between 0 and 1000`),
     check("bot_policies_min_schedule_minutes_check", sql`${t.minScheduleMinutes} between 1 and 1440`),
@@ -4050,9 +4057,12 @@ export const agentChats = appSchema.table(
     /**
      * How the chat started: `human` (the owner's "New chat"), `dm` (the backfilled first chat), `chat_open` (the agent
      * opened it, `ocw_chat_open`, D-03), `automation` ("A new chat each run", D-15). Phase 07.26 (D-52): `import` (the
-     * chat an import from another assistant opened for its review; its ref is the import).
+     * chat an import from another assistant opened for its review; its ref is the import). ADR-0151: `person` (the
+     * standing chat about one colleague; its ref is their user id).
      */
-    originKind: text("origin_kind", { enum: ["human", "dm", "chat_open", "automation", "import"] }).notNull(),
+    originKind: text("origin_kind", {
+      enum: ["human", "dm", "chat_open", "automation", "import", "person"],
+    }).notNull(),
     /**
      * The opening turn's event id for `chat_open`, the automation id for `automation`, the import id
      * (`assistant_imports.id`) for `import`; a plain ledger id.
@@ -4094,11 +4104,11 @@ export const agentChats = appSchema.table(
     check("agent_chats_emoji_check", sql`${t.emoji} ~ '^[a-z_]{1,32}$'`),
     check(
       "agent_chats_origin_kind_check",
-      sql`${t.originKind} in ('human','dm','chat_open','automation','import')`,
+      sql`${t.originKind} in ('human','dm','chat_open','automation','import','person')`,
     ),
     check(
       "agent_chats_origin_ref_check",
-      sql`${t.originKind} not in ('chat_open','automation','import') or ${t.originRef} is not null`,
+      sql`${t.originKind} not in ('chat_open','automation','import','person') or ${t.originRef} is not null`,
     ),
     check(
       "agent_chats_open_key_check",
@@ -5382,6 +5392,8 @@ export const messageCards = appSchema.table(
         // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card (`ocw_skill_find`); the DB check below
         // admits it since the 07.45 migration.
         "skill_suggestion",
+        // ADR-0151: a colleague's request.
+        "person_request",
       ],
     }).notNull(),
     title: text("title").notNull(),
@@ -5429,7 +5441,7 @@ export const messageCards = appSchema.table(
     ),
     check(
       "message_cards_kind_check",
-      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion')`,
+      sql`${t.kind} in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','person_request')`,
     ),
     check(
       "message_cards_status_check",
