@@ -134,6 +134,7 @@ import {
 } from "./control-client";
 import {
   buildDaemonEnv,
+  daemonStdio,
   folderRestoreState,
   ocwHomeDir,
   prepareDesktopLaunch,
@@ -456,7 +457,7 @@ function spawnDaemon(instanceId: string): ChildProcess {
       env,
       detached: true,
       windowsHide: true,
-      stdio: ["ignore", out, out, identity ? "pipe" : "ignore", "pipe"],
+      stdio: daemonStdio(out, identity !== null),
     });
     folderPipe?.close();
     invalidateFolderContext();
