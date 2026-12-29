@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { SIDEBAR_GROUP_ITEMS_MAX, SIDEBAR_GROUPS_MAX, SIDEBAR_SECTIONS_MAX } from "@ocw/contracts";
+import {
+  SIDEBAR_GROUP_ITEMS_MAX,
+  SIDEBAR_GROUPS_MAX,
+  SIDEBAR_ORDER_ITEMS_MAX,
+  SIDEBAR_ORDER_LISTS_MAX,
+  SIDEBAR_ORDER_TOTAL_MAX,
+  SIDEBAR_SECTIONS_MAX,
+} from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startTestStack, TEST_SETUP_TOKEN, TestClient, type TestStack } from "../../testing";
@@ -143,12 +150,13 @@ afterAll(async () => {
 beforeEach(async () => {
   await su.query("delete from app.sidebar_groups");
   await su.query("delete from app.sidebar_sections");
+  await su.query("delete from app.sidebar_orders");
   await su.query("delete from app.stream_events where type = 'sidebar.updated'");
 });
 
 describe("open sections", () => {
   it("a new person has none; a choice is kept per person and read on every device", async () => {
-    expect(await state(sam)).toEqual({ sections: {}, groups: [] });
+    expect(await state(sam)).toEqual({ sections: {}, groups: [], orders: {} });
     const project = `wz:project:${randomUUID()}`;
     const saved = await ok(setOpen(sam, { "wz:personal": true, [project]: true, "chat:org": false }));
     expect(saved.sections).toEqual({ "wz:personal": true, [project]: true, "chat:org": false });
@@ -186,6 +194,164 @@ describe("open sections", () => {
 
   it("needs a session", async () => {
     expect((await new TestClient(stack.baseUrl).request("GET", "/api/v1/me/sidebar")).status).toBe(401);
+  });
+});
+
+describe("the person's own order (ADR-0170)", () => {
+  const setOrders = (as: TestClient, orders: Json) =>
+    as.request("PATCH", "/api/v1/me/sidebar/orders", { orders });
+  const orders = async (as: TestClient) => (await state(as)).orders as Json;
+
+  /** `n` units (departments, or projects under `parent`) of an organization. */
+  const units = async (n: number, org = orgId, parent: string | null = null): Promise<string[]> => {
+    const ids = Array.from({ length: n }, () => randomUUID());
+    await su.query(
+      `insert into app.org_units (id, organization_id, parent_id, kind, name, path)
+       select u, $2, $3::uuid, case when $3::uuid is null then 'department' else 'project' end, 'Unit ' || u,
+         array_remove(array[$3::uuid, u], null) from unnest($1::uuid[]) u`,
+      [ids, org, parent],
+    );
+    return ids;
+  };
+  const deviceOf = async (owner: string) =>
+    (
+      await su.query(
+        "insert into app.devices (organization_id, owner_user_id, name, platform, token_hash) values ($1, $2, 'Laptop', 'darwin', $3) returning id",
+        [orgId, owner, randomUUID()],
+      )
+    ).rows[0].id as string;
+  const repo = async (owner: string, device: string) =>
+    (
+      await su.query(
+        "insert into app.projects (organization_id, device_id, local_id, name, created_by, personal) values ($1, $2, $3, 'repo', $4, true) returning id",
+        [orgId, device, randomUUID(), owner],
+      )
+    ).rows[0].id as string;
+  const session = async (owner: string, device: string, project: string) => {
+    const chat = randomUUID();
+    await su.query(
+      "insert into app.conversations (id, organization_id, kind, name, visibility) values ($1, $2, 'work_session', 'S', 'private')",
+      [chat, orgId],
+    );
+    return (
+      await su.query(
+        "insert into app.work_sessions (organization_id, conversation_id, project_id, device_id, title, visibility, created_by) values ($1, $2, $3, $4, 'S', 'owner', $5) returning id",
+        [orgId, chat, project, device, owner],
+      )
+    ).rows[0].id as string;
+  };
+
+  it("keeps each list as the person left it, on every device, and [] returns it to the automatic order", async () => {
+    const [a, b] = (await units(2)) as [string, string];
+    const [p, q] = (await units(2, orgId, a)) as [string, string];
+    const saved = await ok(setOrders(sam, { "wz:sections": [b, "personal", a], [`wz:unit:${a}`]: [q, p] }));
+    expect(saved).toEqual({ orders: { "wz:sections": [b, "personal", a], [`wz:unit:${a}`]: [q, p] } });
+    await ok(setOrders(sam, { [`wz:unit:${a}`]: [p, q] }));
+    expect(await orders(sam)).toEqual({ "wz:sections": [b, "personal", a], [`wz:unit:${a}`]: [p, q] });
+    await ok(setOrders(sam, { "wz:sections": [] }));
+    expect(await orders(sam)).toEqual({ [`wz:unit:${a}`]: [p, q] });
+  });
+
+  it("orders repositories, sessions and child sessions", async () => {
+    const device = await deviceOf(samId);
+    const r = await repo(samId, device);
+    const [s1, s2, s3] = [
+      await session(samId, device, r),
+      await session(samId, device, r),
+      await session(samId, device, r),
+    ];
+    const mine = { "wz:personal": [r], [`wz:repo:${r}`]: [s2, s1], [`wz:session:${s1}`]: [s3] };
+    expect((await ok(setOrders(sam, mine))).orders).toEqual(mine);
+  });
+
+  it("another member, an admin and another organization neither read nor change it", async () => {
+    const [a, b] = (await units(2)) as [string, string];
+    await ok(setOrders(sam, { "wz:sections": [b, a] }));
+    for (const other of [alex, admin, eve]) {
+      expect(await orders(other)).toEqual({});
+      await ok(setOrders(other, { "wz:sections": ["personal"] }));
+      await ok(setOrders(other, { "wz:sections": [] }));
+      const named = await other.request("PATCH", "/api/v1/me/sidebar/orders", {
+        orders: { "wz:sections": [a] },
+        userId: samId,
+      });
+      expect(named.status).toBe(400);
+    }
+    expect(await orders(sam)).toEqual({ "wz:sections": [b, a] });
+    expect((await setOrders(new TestClient(stack.baseUrl), { "wz:sections": [a] })).status).toBe(401);
+  });
+
+  it("a write drops what is gone, and says the same of what the person may not see", async () => {
+    const [a, gone] = (await units(2)) as [string, string];
+    const orgB = (
+      await su.query(
+        "select organization_id from app.org_members where user_id <> $1 and organization_id <> $2",
+        [samId, orgId],
+      )
+    ).rows[0].organization_id;
+    const [foreign] = (await units(1, orgB)) as [string];
+    await ok(setOrders(sam, { "wz:sections": [gone, a], [`wz:unit:${gone}`]: [a] }));
+    await su.query("delete from app.org_units where id = $1", [gone]);
+    const samDevice = await deviceOf(samId);
+    const mine = await repo(samId, samDevice);
+    const alexDevice = await deviceOf(alexId);
+    const theirs = await repo(alexId, alexDevice);
+    const [open1, archived] = [await session(samId, samDevice, mine), await session(samId, samDevice, mine)];
+    const hidden = await session(alexId, alexDevice, theirs);
+    await su.query("update app.work_sessions set status = 'archived' where id = $1", [archived]);
+    const after = await ok(
+      setOrders(sam, {
+        "wz:sections": [foreign, gone, a, randomUUID()],
+        "wz:personal": [theirs, mine],
+        [`wz:repo:${mine}`]: [archived, hidden, open1],
+        // A list with nothing left, and lists of a parent that is not there for this person.
+        [`wz:unit:${a}`]: [gone],
+        [`wz:repo:${theirs}`]: [open1],
+        [`wz:session:${hidden}`]: [open1],
+      }),
+    );
+    expect(after.orders).toEqual({
+      "wz:sections": [a],
+      "wz:personal": [mine],
+      [`wz:repo:${mine}`]: [open1],
+    });
+  });
+
+  it("announces only a change, to the person alone, and writes no audit event", async () => {
+    const [a, b] = (await units(2)) as [string, string];
+    const audits = async () => (await su.query("select count(*)::int n from app.audit_events")).rows[0].n;
+    const before = await audits();
+    await ok(setOrders(sam, { "wz:sections": [a, b] }));
+    await ok(setOrders(sam, { "wz:sections": [a, b] }));
+    await ok(setOrders(sam, { "wz:personal": [] }));
+    expect(await events(samId)).toEqual([{ part: "orders" }]);
+    expect(await events(alexId)).toEqual([]);
+    expect(await audits()).toBe(before);
+  });
+
+  it("stays within its limits: the lists changed longest ago leave first", async () => {
+    const items = await units(SIDEBAR_ORDER_ITEMS_MAX);
+    const parents = await units(SIDEBAR_ORDER_LISTS_MAX + 1);
+    const lists = parents.map((p) => `wz:unit:${p}`);
+    for (const [i, key] of lists.entries()) {
+      await su.query(
+        "insert into app.sidebar_orders (organization_id, user_id, key, items, updated_at) values ($1, $2, $3, $4, now() - make_interval(mins => $5))",
+        [orgId, samId, key, [items[0]], lists.length - i],
+      );
+    }
+    await ok(setOrders(sam, { "wz:sections": [items[1]] }));
+    const kept = await orders(sam);
+    expect(Object.keys(kept)).toHaveLength(SIDEBAR_ORDER_LISTS_MAX);
+    expect(kept).toHaveProperty(["wz:sections"]);
+    expect(kept).not.toHaveProperty([lists[0] as string]);
+    expect(kept).toHaveProperty([lists[2] as string]);
+
+    const full = Math.floor(SIDEBAR_ORDER_TOTAL_MAX / SIDEBAR_ORDER_ITEMS_MAX);
+    for (const key of lists.slice(0, full + 1)) await ok(setOrders(sam, { [key]: items }));
+    const total = Object.values(await orders(sam)).flat().length;
+    expect(total).toBeLessThanOrEqual(SIDEBAR_ORDER_TOTAL_MAX);
+    expect(await orders(sam)).toHaveProperty([lists[full] as string]);
+    expect(await orders(sam)).not.toHaveProperty([lists[0] as string]);
   });
 });
 
