@@ -51,6 +51,16 @@ describe("holeFor", () => {
     expect(holeFor({ x: 2000, y: 10, width: 20, height: 20 }, DESKTOP)).toBeNull();
   });
 
+  it("a tight hole (data-tour-pad 0) on the 32 px Tools header keeps its ring off the Skills row below", () => {
+    // Desktop sidebar at 1440: Tools at y 270 (32 px tall), Skills starts 2 px under it.
+    const tools = { x: 12, y: 270, width: 216, height: 32 };
+    const skillsTop = tools.y + tools.height + 2;
+    const tight = holeFor(tools, DESKTOP, 0);
+    expect(tight && tight.y + tight.height + RING_REACH).toBeLessThanOrEqual(skillsTop + 4);
+    const loose = holeFor(tools, DESKTOP);
+    expect(loose && loose.y + loose.height).toBeGreaterThan(skillsTop);
+  });
+
   it("takes a custom padding", () => {
     expect(holeFor({ x: 100, y: 100, width: 40, height: 40 }, DESKTOP, 0)).toEqual({
       x: 100,

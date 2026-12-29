@@ -111,9 +111,13 @@ export const ONBOARDING_ANCHOR_TEXT = "Getting to know you";
 /** The anchor card's title per language (Phase 35 D-21: the interview speaks the owner's language from its start). */
 export const ONBOARDING_ANCHOR_TITLES = { en: ONBOARDING_ANCHOR_TEXT, es: "Conociéndote" } as const;
 
-/** The anchor's language: `es` when the locale starts with `es` (the web's `connectLanguage` rule), otherwise `en`. */
+/**
+ * The interview's language: `es` for Spanish and for Catalan, Galician and Basque (people in Spain, who read Spanish
+ * better than English; the interview has no copy of its own in those languages), otherwise `en`. The person can still
+ * ask for another language in the chat.
+ */
 export function onboardingLanguage(locale: string | null | undefined): keyof typeof ONBOARDING_ANCHOR_TITLES {
-  return typeof locale === "string" && /^es(?:$|[-_])/i.test(locale) ? "es" : "en";
+  return typeof locale === "string" && /^(?:es|ca|gl|eu)(?:$|[-_])/i.test(locale) ? "es" : "en";
 }
 
 /** Whether `text` is the anchor card's title in any language, or starts like its sentence (the stage finds it so). */
@@ -139,8 +143,8 @@ function anchorName(name: string, fallback: string): string {
 }
 
 /**
- * The platform-owned info card the interview's first turn anchors on (D-43), in the owner's language (D-21: `locale`
- * starting with `es` → Spanish, anything else English). The agent's name is placed as plain text: invisible characters
+ * The platform-owned info card the interview's first turn anchors on (D-43), in the owner's language (D-21:
+ * `onboardingLanguage`: Spanish, Catalan, Galician or Basque → Spanish, anything else English). The agent's name is placed as plain text: invisible characters
  * and line breaks become spaces, Markdown characters are removed, at most 40 characters; an empty name reads "your
  * agent" ("tu agente").
  */

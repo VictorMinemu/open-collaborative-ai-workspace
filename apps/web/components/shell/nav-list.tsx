@@ -198,6 +198,8 @@ export function NavList({
     <button
       type="button"
       data-testid="workspace-tools"
+      // The tour's Tools step: a hole tight to this 32 px header, so its ring never covers the Skills row under it.
+      data-tour-pad="0"
       aria-label="Tools"
       aria-expanded={!folded}
       onClick={toggle}
