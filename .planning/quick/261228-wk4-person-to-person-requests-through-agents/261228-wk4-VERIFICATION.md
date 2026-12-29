@@ -42,11 +42,16 @@ Fixed in this last round, all provable: a yes after something else arrived in th
 changed; a colleague's display name counted as their words; and, from the merge of ADR-0166, the owner's account name
 reaching a colleague's run.
 
-FINAL
-
 ## Checks run
 
-RESULTS
+On the tree merged with `integration/reunion-2812` (41f5665fe):
+
+- Unit: contracts, openclaw-channel and the api modules background, connectors and approval: 5,129 passed. Web chat,
+  settings and lib: 2,647 passed. Typecheck clean in contracts, db, api, web and openclaw-channel.
+- Integration, two batches: 237 of 237 (person requests, connectors, stopped turns, chat consent), and 255 of 257
+  (schema, RLS isolation, upgrade, tool approvals, several accounts). The two failures are the known `whatsapp` ones.
+- Spanish evaluation: Claude Code 42 of 43, Codex 43 of 43. The miss only leaves an answer waiting for Send.
+- Browser, two people, desktop and mobile: 5 of 5. `pnpm guard` passed.
 
 Not run, by COORDINACION.md: `pnpm verify`, full `verify:changed`, CI, release gate. Not tried with a real OpenClaw model:
 the cell and the model are played by the tests.
