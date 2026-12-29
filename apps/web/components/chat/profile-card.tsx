@@ -77,6 +77,12 @@ function effectiveState(
   return open && new Date(view.expiresAt).getTime() <= now ? "expired" : view.state;
 }
 
+/** The onboarding stage's root (not the hero's fog, which shares `data-fog-stage`). */
+const ONBOARDING_STAGE = '[data-testid="onboarding-stage"]';
+/** The onboarding stage is open (35-18): its completion moment, not a toast, confirms a Save made there. */
+const onOnboardingStage = () =>
+  typeof document !== "undefined" && document.querySelector(ONBOARDING_STAGE) !== null;
+
 export function profileShownState(
   view: Pick<AgentCardProfileView, "state" | "expiresAt" | "refusal">,
   now: number,
@@ -614,7 +620,8 @@ export function ProfileCard({
         // The profile is saved; the name stays as it was.
       }
     }
-    toast.success("Profile saved.");
+    // On the onboarding stage the completion moment says it ("Profile saved. Opening the chat."): no second toast.
+    if (!onOnboardingStage()) toast.success("Profile saved.");
   };
 
   const onSave = async () => {

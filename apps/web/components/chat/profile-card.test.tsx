@@ -451,6 +451,24 @@ describe("ProfileCard: Save and Not now", () => {
     expect(api.patch).not.toHaveBeenCalled();
   });
 
+  it("on the onboarding stage Save shows no toast: the stage's completion says it (35-18)", async () => {
+    vi.mocked(api.post).mockResolvedValue({ scopeId: SCOPE_ID, path: "PROFILE.md", version: 1 });
+    vi.mocked(api.get).mockResolvedValue(card(profile({ state: "saved" })));
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector === '[data-testid="onboarding-stage"]' ? {} : null),
+    });
+    try {
+      renderCard(profile());
+      press("profile-card-save");
+      await vi.waitFor(() => expect(api.get).toHaveBeenCalled());
+      await vi.waitFor(() => expect(vi.mocked(api.post)).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(toast.success).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a failed rename after a saved profile toasts Profile saved. and leaves the name", async () => {
     vi.mocked(api.post).mockResolvedValue({ scopeId: SCOPE_ID, path: "PROFILE.md", version: 1 });
     vi.mocked(api.patch).mockRejectedValue(new ApiRequestError(409, "agent_name_taken", "Taken"));
