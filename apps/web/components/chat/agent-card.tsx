@@ -147,6 +147,7 @@ import { HrCard } from "./hr-card";
 import { McpLogo, mcpSource } from "./mcp-logo";
 import { MiniAppCard } from "./mini-app-card";
 import { PersonRequestCard, personRequestPillOf } from "./person-request-body";
+import { PersonTrustReceipt } from "./person-trust-receipt";
 import { MailFields, type MailPreview, MailSource, PrivateMailEditor, privateMail } from "./private-mail";
 import { ProfileCard, type ProfileLocal, profilePillOf, withProfileLocal } from "./profile-card";
 import { ProjectCard, projectPill } from "./project-card";
@@ -208,6 +209,7 @@ const KIND: Record<AgentCardKind, { label: string; icon: ComponentType<{ classNa
   skill_suggestion: { label: "Skills", icon: Puzzle },
   // ADR-0151: a colleague's message through their agent (body: `PersonRequestCard`).
   person_request: { label: "Message", icon: MessageCircle },
+  person_trust: { label: "Message", icon: MessageCircle },
 };
 
 /** Status pill colours: text at AA contrast on its tint in light and dark. */
@@ -2852,6 +2854,8 @@ function OrdinaryAgentCard({
       ) : null}
     </article>
   );
+  if (plain && card.kind === "person_trust")
+    return <PersonTrustReceipt messageId={messageId} title={card.title} view={card.personTrust ?? null} />;
   // ADR-0150: a message of the person allowed it, so there was never a question to show.
   const consent = link?.consent;
   const result = AgentCardRoute.safeParse(link?.resultRoute).data;

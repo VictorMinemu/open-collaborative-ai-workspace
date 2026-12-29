@@ -52,12 +52,10 @@ class Agents extends FakeCellPlugin {
       const out = await this.teammate(m, { action: "send", person: ask[1], kind, message: ask[2] });
       return out.status === "sent" ? `Se lo he dicho a ${ask[1]}. Te aviso cuando conteste.` : out.text;
     }
-    const trusted = /^Todo lo que me pida (\p{L}+), adelante$/u.exec(text);
+    const trusted = /a lo que me pida (\p{L}+) tú tira sin preguntarme$/u.exec(text);
     if (trusted) {
       const out = await this.teammate(m, { action: "trust", person: trusted[1], level: "always" });
-      return out.status === "trust_saved"
-        ? `Hecho. Lo que pida ${trusted[1]} lo hago sin preguntarte.`
-        : out.text;
+      return out.status === "trust_saved" ? "Hecho." : out.text;
     }
     return "Vale.";
   }
@@ -176,13 +174,22 @@ test.describe("a colleague's request through the agents (ADR-0151)", () => {
     await expect(lastCard(h.page)).toHaveAttribute("data-phase", "answered", WAIT);
     await expect(r.page.getByText("Sí, llego a las dos.")).toBeVisible(WAIT);
 
-    // And given again just by saying it.
+    // And given again just by saying it, as people dictate. One line stays, with Undo.
     await h.page.goto(chatUrl(hugo, hugo.agent.dmId));
-    await send(h.page, "Todo lo que me pida Rosa, adelante");
-    await expect(h.page.getByText("Hecho. Lo que pida Rosa lo hago sin preguntarte.")).toBeVisible(WAIT);
-    await reviewScreen(h.page, "0151-trust-by-talking");
-    const list = await (await hugo.api.get("/api/v1/person-trust")).json();
-    expect(list.people).toMatchObject([{ userId: rosa.id, level: "always" }]);
+    await send(h.page, "vale y a lo que me pida rosa tú tira sin preguntarme");
+    const receipt = h.page.getByTestId("person-trust-receipt").last();
+    await expect(receipt).toContainText(`Haré lo que pida ${ROSA.name} sin preguntarte`, WAIT);
+    await expect(h.page.getByText("Hecho.")).toBeVisible(WAIT);
+    const levels = async () => {
+      const list = await (await hugo.api.get("/api/v1/person-trust")).json();
+      return (list.people as Array<{ level: string }>).map((p) => p.level);
+    };
+    expect(await levels()).toEqual(["always"]);
+    await reviewScreen(h.page, "0151-trust-by-talking", { touch: '[data-testid="person-trust-receipt"]' });
+    await receipt.getByTestId("person-trust-undo").click();
+    await expect(receipt).toContainText("Ya no se aplica", WAIT);
+    expect(await levels()).not.toContain("always");
+    await reviewScreen(h.page, "0151-trust-undone");
   });
 
   test("an admin sets the most members may allow", async ({ browser }, info) => {

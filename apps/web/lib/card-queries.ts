@@ -106,7 +106,7 @@ function patchCachedCard(qc: QueryClient, messageId: string, patch: (card: Agent
  * the `skill_draft` card's view (its asker's alone) joins them. 07.41 (D-03, T-07.41-08-01): the `connect` card's view
  * (the asker's widget, or the reader's line) joins them, so a realtime frame never carries it. 07.45 (D-25): the
  * `skill_suggestion` card's view (each item's live state for its reader) joins them. ADR-0151: the
- * `person_request` card's view (its recipient's alone) joins them.
+ * `person_request` and `person_trust` cards' views (their owner's alone) join them.
  */
 export const PER_VIEWER_CARD_KINDS = [
   "profile",
@@ -118,6 +118,7 @@ export const PER_VIEWER_CARD_KINDS = [
   "connect",
   "skill_suggestion",
   "person_request",
+  "person_trust",
 ] as const;
 type PerViewerKind = (typeof PER_VIEWER_CARD_KINDS)[number];
 
@@ -132,6 +133,7 @@ const VIEW_FIELD = {
   connect: "connect",
   skill_suggestion: "skillSuggestion",
   person_request: "personRequest",
+  person_trust: "personTrust",
 } as const satisfies Record<PerViewerKind, keyof AgentCard>;
 
 const viewFieldOf = (kind: AgentCard["kind"]) =>

@@ -2003,6 +2003,7 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC ยง 2.1, ย
         "mini_app",
         "mini_app_draft",
         "person_request",
+        "person_trust",
         "profile",
         "skill_draft",
         "skill_suggestion",
