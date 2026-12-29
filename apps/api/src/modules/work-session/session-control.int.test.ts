@@ -581,6 +581,49 @@ describe("a yes in the chat to an order the card cuts (ADR-0171)", () => {
     expect(await sent(id)).toBe(0);
   });
 
+  it.each(["default", "auto"])(
+    "running a waiting prompt next, asked for after outside content, needs that prompt read (%s)",
+    async (mode) => {
+      const { id } = await running();
+      await su.query("update app.work_sessions set permission_mode = $2 where id = $1", [id, mode]);
+      for (const body of ["first", order])
+        await ok(
+          sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, {
+            body,
+            requestedMode: "queue",
+            operationId: crypto.randomUUID(),
+          }),
+        );
+      const queued = async () =>
+        (await read(id)).prompts.filter((p: Json) => p.status === "queued") as Json[];
+      const last = (await queued()).at(-1) as Json;
+      await readOutside();
+      const asking = await freshTurn("tidy the queue");
+      // In a session nobody watches the older reading is enough. Otherwise the asking turn itself read outside.
+      if (mode === "default")
+        await su.query("update app.agent_turns set tainted = true where event_id = $1", [asking]);
+      const out = await control(asking, {
+        action: "run_next",
+        workSessionId: id,
+        promptId: last.promptId,
+        expectedVersion: last.version,
+      });
+      expect(out).toMatchObject({ ok: true, status: "proposed" });
+      expect(await says("go ahead", out.approvalId)).toMatchObject({ ok: false, code: "review_needed" });
+      expect((await queued()).at(-1)?.promptId).toBe(last.promptId);
+    },
+  );
+
+  it("a change without a text, asked for in a turn that read outside content, stays on its review", async () => {
+    const { id } = await running();
+    const eventId = await freshTurn("read that page and archive it");
+    await su.query("update app.agent_turns set tainted = true where event_id = $1", [eventId]);
+    const out = await control(eventId, { action: "archive", workSessionId: id });
+    expect(out).toMatchObject({ ok: true, status: "proposed" });
+    expect(await says("go ahead", out.approvalId)).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await detail(out.approvalId)).status).toBe("pending");
+  });
+
   it("two waiting cards still need the person to choose on them", async () => {
     const { id } = await running();
     await readOutside();

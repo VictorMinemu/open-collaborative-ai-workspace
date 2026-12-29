@@ -23,7 +23,9 @@ The same words given with the call would have been enough in most of these cases
    approve" instead of an Approve that fails. The server's rule for cards does not change.
 2. **A yes to the waiting card needs what permission given with the call needs** (ADR-0150), no more. Addresses must be
    the person's or shown to them. In a session that runs commands without asking, or for an order written in a turn that
-   read outside content, the person must have written or read the whole text in the chat.
+   read outside content, the person must have written or read the whole text in the chat. That includes the waiting
+   prompt that "run next" would start. A change without a text (archive, settings) asked for in such a turn stays on its
+   review.
 3. **The other limits stay.** After outside content the card must be the only one posted since the person last wrote, and
    their message may have approved nothing else. A turn that read outside content cannot use a yes.
 4. **When the text is missing, the agent shows it.** The API and the plugin tell the agent to write the whole order in its

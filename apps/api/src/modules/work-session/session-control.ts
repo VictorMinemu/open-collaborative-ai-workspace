@@ -829,11 +829,9 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   const shownWhole = (t: Pick<WorkZoneChangeText, "current" | "proposed">) =>
     [t.current, t.proposed].every((v) => v === undefined || (v.trim() !== "" && v.length <= L.cardChars));
 
-  /** `tainted`: the change was written in a turn that read outside content, so the person must have read all of it. */
-  const consentSessionOf = (s: SessionRow, change: WorkZoneChange, tainted = false) => ({
+  const consentSessionOf = (s: SessionRow, change: WorkZoneChange) => ({
     id: s.id,
-    unattended:
-      tainted || ("text" in change && PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto),
+    unattended: "text" in change && PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto,
   });
 
   const TEXT_LABEL = (action: WorkZoneOperation, side: "current" | "proposed") =>
@@ -868,7 +866,23 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       const found = data && (await open(tx, data.p.requestedForUserId, data.sessionId));
       if (!data || !found) return null;
       const { change } = data.stored;
-      return { args: change, session: consentSessionOf(found.s, change, data.p.tainted) };
+      const { tainted } = data.p;
+      const { current, proposed } = textOf(data.stored);
+      // Written in a turn that read outside content: with no text for the person to have read, only the review decides.
+      if (tainted && current === undefined && proposed === undefined) return null;
+      const session = consentSessionOf(found.s, change);
+      // The prompt this runs is on the card and not in the change: it is what they must have read.
+      const runs = change.action === "run_next";
+      return {
+        args: tainted || runs ? { ...change, current } : change,
+        session: {
+          ...session,
+          unattended:
+            tainted ||
+            session.unattended ||
+            (runs && PERMISSION_MODE_RANK[found.s.permissionMode] >= PERMISSION_MODE_RANK.auto),
+        },
+      };
     },
     async sameAction(tx, row) {
       return (await load(tx, row))?.stored ?? [row.id];
