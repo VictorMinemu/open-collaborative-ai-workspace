@@ -2,7 +2,7 @@ import { type APIRequestContext, expect } from "@playwright/test";
 import { Id } from "../../packages/contracts/src/common";
 import type { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions";
 
-/** A role alone cannot queue or steer. Keep the exact user rule id for teardown. */
+/** A rule for someone who acts on other people's messages: one's own need none (ADR-0170). Keep its id for teardown. */
 export async function grantPromptAction(
   admin: APIRequestContext,
   subjectId: string,

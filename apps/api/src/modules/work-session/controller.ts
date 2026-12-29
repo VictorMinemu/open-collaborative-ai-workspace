@@ -2,11 +2,10 @@ import type { PromptReferencePayload, RuntimeId, WorkLearningInput, WorkPrompt }
 import { type Tx, workPrompts } from "@ocw/db";
 import { and, eq, sql } from "drizzle-orm";
 import type { Core } from "../../core";
-import { conflict, HttpError, notFound } from "../../lib/errors";
-import { AuthzDeniedError } from "../organization";
+import { conflict, forbidden, HttpError, notFound } from "../../lib/errors";
 import { sessionAdmission } from "./admission";
 import { promptOperation, recordPromptTransition, transitionIdentity } from "./prompt-identity";
-import { publishQueue, reserveNext } from "./queue-order";
+import { mayJump, othersWaiting, publishQueue, queueDenied, reserveNext } from "./queue-order";
 import { pendingConversion } from "./scratch";
 import type { SessionRow, WorkSessionService } from "./service";
 import { assertSkillsReady } from "./skills-refresh";
@@ -102,12 +101,11 @@ export async function submitWorkPrompt(
 
   const authorize = async (
     action: "work_session.prompt" | "work_session.queue" | "work_session.reorder_queue",
+    queuedPrompt?: "own",
   ) => {
-    const result = await svc.promptPermission(tx, s, actor.userId, opts.authorAgentId, action);
+    const result = await svc.promptPermission(tx, s, actor.userId, opts.authorAgentId, action, queuedPrompt);
     if (!result.allowed)
-      throw new AuthzDeniedError(
-        result.denial ?? { permission: action, layer: "role", reason: "missing_permission" },
-      );
+      throw queueDenied(result.denial ?? { permission: action, layer: "role", reason: "missing_permission" });
   };
   const { operation, prior } = await promptOperation(tx, startDeps.core, actor, {
     verb: opts.control?.requestedMode ?? "submit",
@@ -141,7 +139,11 @@ export async function submitWorkPrompt(
     if (!prompt || prompt.authorAgentId !== (opts.authorAgentId ?? null)) throw notFound("Prompt not found");
     const original = await svc.promptAction(tx, s, prompt);
     await authorize(original);
-    if (opts.control && original === "work_session.queue") await authorize("work_session.reorder_queue");
+    if (opts.control && original === "work_session.queue")
+      await authorize(
+        "work_session.reorder_queue",
+        opts.control.requestedMode === "steer" ? "own" : undefined,
+      );
     const current = (await svc.prompts(tx, s.id)).find((row) => row.id === prompt.id);
     if (!current) throw notFound("Prompt not found");
     return current;
@@ -167,7 +169,9 @@ export async function submitWorkPrompt(
       throw conflict("The running turn cannot accept this instruction.", "author_not_allowed");
     if (fallback || interrupt) {
       await authorize("work_session.queue");
-      await authorize("work_session.reorder_queue");
+      // A steer the runtime cannot take runs next instead: their own message, ahead of nobody else's (ADR-0170).
+      await authorize("work_session.reorder_queue", fallback ? "own" : undefined);
+      if (fallback && !(await mayJump(tx, svc, s, actor.userId))) throw othersWaiting();
     }
   }
   const waiting = target
@@ -175,6 +179,15 @@ export async function submitWorkPrompt(
     : opts.requestedMode === "queue" || !(await svc.readyForTurn(tx, s, true));
   // QUEUE independently requires PROMPT. A bot and its sponsor each need the exact action.
   await authorize(waiting ? "work_session.queue" : "work_session.prompt");
+  // This message would start the session again. Ask what that start asks (`restart`), or it would wait for ever.
+  if (
+    (s.status === "failed" || s.status === "completed") &&
+    (await sessionAdmission(tx, startDeps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed"
+  )
+    throw forbidden(
+      "This session cannot start again. The person who created it can no longer use its computer or project.",
+      "host_admission_required",
+    );
   // ADR-0045 (supersedes 06.1's `images_not_supported` at submit): an image the model cannot read is copied into the
   // working tree like any other file; `queueWorkPrompt` decides every attachment (`decidePromptAttachments`).
   await joinConversation(tx, actor, s);

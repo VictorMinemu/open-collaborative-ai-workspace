@@ -44,6 +44,7 @@ export interface SteerRouteDeps {
     tx: Tx,
     id: string,
     permission: readonly ["work_session.prompt", "work_session.steer"],
+    promptId: string,
   ): Promise<SessionRow>;
 }
 
@@ -61,9 +62,9 @@ export function registerSteerRoutes(app: App, core: Core, deps: SteerRouteDeps):
         if (!parsed.success) throw badRequest("Supply the operation ID and both versions.");
         const { operationId, expectedVersion, expectedQueueRevision } = parsed.data;
         if (operationId) await lockPromptOperation(tx, operationId);
-        const s = await lockedFor(req, tx, req.params.id, ["work_session.prompt", "work_session.steer"]);
-        const actor = authOf(req);
         const id = req.params.pid.toLowerCase();
+        const s = await lockedFor(req, tx, req.params.id, ["work_session.prompt", "work_session.steer"], id);
+        const actor = authOf(req);
         const key =
           operationId && expectedVersion && expectedQueueRevision
             ? await promptOperation(tx, core, actor, {
@@ -219,7 +220,7 @@ export async function steerQueuedPrompt(
   if (
     !into.permissionMode ||
     !into.executionGrant ||
-    !(await deps.svc.controllerAllowed(tx, s, actorUserId, "work_session.steer", into.permissionMode)) ||
+    !(await deps.svc.controllerAllowed(tx, s, actorUserId, "work_session.steer", into.permissionMode, p)) ||
     !(await deps.svc.authorTurn(tx, s, p, into.permissionMode, direct ? p.id : undefined)).ok ||
     !(await deps.svc.authorTurn(tx, s, into, into.permissionMode)).ok
   )

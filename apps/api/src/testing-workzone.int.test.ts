@@ -388,8 +388,15 @@ it("uses one operation per authenticated intent and captures current revisions o
     expect(spy.mock.calls.at(-1)?.[2]).toEqual(partial);
     await ana.request("POST", path, submission, { noCookies: true });
     expect(spy.mock.calls.at(-1)?.[2]).toEqual(submission);
+    const denial = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: anaId,
+      permission: "work_session.cancel",
+      effect: "deny",
+    });
+    expect(denial.status).toBe(200);
     expect((await ana.request("DELETE", rowPath)).status).toBe(403);
-    await grantSessionActions(admin, anaId, ["work_session.cancel"]);
+    expect((await admin.request("DELETE", `/api/v1/permission-rules/${denial.body!.id}`)).status).toBe(200);
     expect((await ana.request("DELETE", rowPath)).status).toBe(200);
     expect(spy.mock.calls.at(-1)?.[2]).toMatchObject({
       operationId: expect.any(String),

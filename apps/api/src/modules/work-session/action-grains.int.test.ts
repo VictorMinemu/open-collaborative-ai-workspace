@@ -32,6 +32,17 @@ beforeAll(async () => {
   });
   expect(setup.status).toBe(200);
   core = await workSessionCore(stack, admin, su);
+  // Queue and steer come with prompting (ADR-0170), so the requester is denied both by name.
+  for (const permission of [G.QUEUE, G.STEER]) {
+    const denial = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: core.requester.userId,
+      permission,
+      effect: "deny",
+      scopeUnitId: core.unitId,
+    });
+    expect(denial.status).toBe(200);
+  }
 });
 
 afterAll(async () => {
@@ -57,7 +68,7 @@ async function effects(id: string) {
   return { prompts, status: session.status, rows, ...(await coreEffects(stack, core.organizationId, id)) };
 }
 
-it("prompt alone cannot enqueue, reorder, cancel or steer", async () => {
+it("a person denied queue and steer keeps only prompt, and nobody else's message is theirs to change", async () => {
   const {
     requester: { client: member },
     teammate,
@@ -85,11 +96,15 @@ it("prompt alone cannot enqueue, reorder, cancel or steer", async () => {
   expect((await submit(member, id)).status).toBe(403);
   expect((await member.request("POST", url + "/commands", { text: "/compact" })).status).toBe(403);
   expect((await member.request("PATCH", queued, { body: "Changed" })).status).toBe(403);
-  for (const as of [member, teammate.client]) {
-    expect((await as.request("PATCH", queued, { index: 1, body: "Changed" })).status).toBe(403);
-    expect((await as.request("PATCH", queued, { status: "cancelled" })).status).toBe(403);
-    expect((await as.request("DELETE", queued)).status).toBe(403);
-    expect((await as.request("POST", queued + "/steer")).status).toBe(403);
+  const others = url + "/prompts/" + another.body!.id;
+  for (const [as, target] of [
+    [member, queued],
+    [teammate.client, others],
+  ] as const) {
+    expect((await as.request("PATCH", target, { index: 0 })).status).toBe(403);
+    expect((await as.request("PATCH", target, { status: "cancelled" })).status).toBe(403);
+    expect((await as.request("DELETE", target)).status).toBe(403);
+    expect((await as.request("POST", target + "/steer")).status).toBe(403);
   }
   for (const as of [denied.client, outsider.client]) {
     expect((await submit(as, id)).status).toBe(404);
@@ -191,7 +206,7 @@ it("checks a first provisioning instruction before creating a session or contact
   await deviceBarrier(device);
 });
 
-it("requires the named queue action on an offline host", async () => {
+it("refuses a person denied queue on an offline host", async () => {
   const { requester, teammate, device, projectId } = core;
   const id = await startSession(admin, device, projectId, {
     title: "Offline",
