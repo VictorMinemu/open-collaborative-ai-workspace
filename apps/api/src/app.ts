@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -491,6 +492,16 @@ export async function buildApp(
       WorkSessionEditorRequest.safeParse(req.body).success
     )
       return;
+    // A raw upload that its route streams to storage is not in memory here. The same type and size are asked of what it
+    // declares; HTTP never delivers more than that, and the route measures what arrives.
+    const raw = viewer && operation?.raw;
+    if (raw && !raw.confirmation && req.body instanceof Readable) {
+      const size = Number(req.headers["content-length"] ?? Number.NaN);
+      const type = req.headers["content-type"] ?? "";
+      if (!raw.types.includes(type) || !Number.isSafeInteger(size) || size < 1 || size > raw.maxBytes)
+        throw rejectOrigin();
+      return;
+    }
     if (
       !WorkspaceRequest.safeParse({
         method: req.method,

@@ -29,6 +29,7 @@ const run: ProbeExec = (file, args, _deadline, options) =>
       env: options.env,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     let bytes = 0;
     let invalid = false;

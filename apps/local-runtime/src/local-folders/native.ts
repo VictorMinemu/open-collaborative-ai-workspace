@@ -116,6 +116,7 @@ async function invoke(
       env: {},
       cwd: helper.directory,
       stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
       timeout: 5000,
       killSignal: "SIGKILL",
     });
@@ -206,6 +207,7 @@ export async function probeFolderVolume(helper: FolderHelper, root: string, vaul
         env: {},
         cwd: helper.directory,
         stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
       });
       let released = false;
       const finished = new Promise<void>((resolve) => child.once("close", () => resolve()));

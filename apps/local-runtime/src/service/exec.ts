@@ -52,12 +52,12 @@ export const defaultServiceExec: ServiceExecFn = (file, args, opts = {}) => {
   }
   return new Promise((resolve) => {
     if (opts.inherit) {
-      const child = spawn(file, args, { shell: false, stdio: "inherit" });
+      const child = spawn(file, args, { shell: false, stdio: "inherit", windowsHide: true });
       child.on("error", () => resolve({ code: null, stdout: "", stderr: "" }));
       child.on("close", (code) => resolve({ code, stdout: "", stderr: "" }));
       return;
     }
-    const child = spawn(file, args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(file, args, { shell: false, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const out = { stdout: "", stderr: "" };
     const collect = (key: "stdout" | "stderr") => (chunk: Buffer) => {
       const room = MAX_SERVICE_OUTPUT_BYTES - out[key].length;

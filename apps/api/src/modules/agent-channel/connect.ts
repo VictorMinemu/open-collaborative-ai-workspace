@@ -16,6 +16,7 @@ import {
   type ConnectUnreviewed,
   type ConnectWidget,
   ConnectWorkspace,
+  composioToolkitFor,
   connectModelSentence,
   connectText,
   directoryByAlias,
@@ -44,10 +45,13 @@ import {
   isInstallableUrl,
   latestApiVersion,
   markSigninKind,
+  matchToolkits,
   memberRegistryInstallsOn,
   nameRestricted,
+  type ProviderToolkit,
   previewWayIn,
   previewWayInAt,
+  providerToolkits,
   type RegistryMirrorEntry,
   registryMirrorEntry,
   resolveAccount,
@@ -100,6 +104,7 @@ import {
   type FindMirrorHit,
   type FindPick,
   findStation,
+  type HostedCandidate,
   installPlan,
   isPersonalMicrosoft,
   isSecretShaped,
@@ -371,6 +376,8 @@ type Located =
   | { rebind: ChoiceSpec }
   | { server: CatalogServer }
   | { install: InstallDraft }
+  /** ADR-0174: a service of the company's connection provider (its sign-in card follows). */
+  | { hosted: ProviderToolkit }
   | { choice: ChoiceSpec }
   | { step: ConnectStep };
 
@@ -381,6 +388,21 @@ interface InstallDraft {
   auth: "oauth" | "key";
   /** The public-list row (its way in is cached on it); null for a directory entry. */
   registry: RegistryMirrorEntry | null;
+}
+
+/**
+ * ADR-0174: what the company's connection provider offers this person for `said`. Nothing after outside content (R-05:
+ * nobody of the company vetted a service found this way), nor for a bot's fixed account.
+ */
+async function hostedToolkits(
+  core: Core,
+  perms: PermissionService,
+  draft: ConnectDraft,
+): Promise<ProviderToolkit[]> {
+  if (draft.audience.kind === "bot") return [];
+  if (draft.tainted && !allowedAfterOutsideContent("provider")) return [];
+  const ctx = { organizationId: draft.organizationId, userId: askerOf(draft.origin) };
+  return providerToolkits(core, perms, ctx, draft.understood.service);
 }
 
 /** The member URL rules as the template station applies them. */
@@ -530,11 +552,15 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
   const mirror = await searchRegistryMirror(core, draft.understood.service).catch(
     () => ({ state: "off" }) as const,
   );
-  const found = findStation({
+  const search = {
     words: draft.understood.service,
     catalog,
     mirror: mirror.state === "ok" ? mirror.hits : [],
-  });
+  };
+  // The provider is asked only when nothing the company holds or reviewed already answers.
+  let found = findStation(search);
+  if (!("pick" in found) && !("stop" in found && found.stop === "not_available_here"))
+    found = findStation({ ...search, toolkits: await hostedToolkits(core, perms, draft) });
 
   if ("stop" in found) return { step: outcome(draft, found.stop, CONNECT_STATION.find) };
   if ("choose" in found) {
@@ -542,7 +568,7 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
     if (draft.tainted && !allowedAfterOutsideContent("registry"))
       return { step: outsideContent(CONNECT_STATION.find) };
     const [only] = found.choose;
-    if (found.choose.length === 1 && only && only.pick.source === "registry") {
+    if (found.choose.length === 1 && only?.pick.source === "registry") {
       const checked = await registryStation(core, draft, only.pick.name);
       if ("step" in checked) return checked;
       if ("install" in checked) {
@@ -552,7 +578,7 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
     }
     return { choice: serviceChoice(draft, found.choose) };
   }
-  return locatePick(core, draft, found.pick);
+  return locatePick(core, perms, draft, found.pick);
 }
 
 /**
@@ -560,31 +586,46 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
  * WHOLE host it answers at, the namespace the public list verified, and "not reviewed". Its server-held value is the
  * pick, resumed by `advanceConnect` after the tap.
  */
-function serviceChoice(draft: ConnectDraft, candidates: readonly FindCandidate[]): ChoiceSpec {
+function serviceChoice(
+  draft: ConnectDraft,
+  candidates: ReadonlyArray<FindCandidate | HostedCandidate>,
+): ChoiceSpec {
   const language = draft.understood.language;
   return {
     question: "which_service",
     station: CONNECT_STATION.find,
     options: candidates
-      .map((c) => ({
-        label: c.label,
-        detail: connectText(language, "registry_option_detail", { host: c.host, publisher: c.publisher }),
-        value: {
-          kind: "service",
-          pick: c.pick,
-          // The tap installs only this exact row: what the person read and the row's version and registry time.
-          shown: { host: c.host, version: c.version, updatedAtRegistry: c.updatedAtRegistry },
-        } as const,
-      }))
+      .map((c) =>
+        "host" in c
+          ? {
+              label: c.label,
+              detail: connectText(language, "registry_option_detail", {
+                host: c.host,
+                publisher: c.publisher,
+              }),
+              value: {
+                kind: "service",
+                pick: c.pick,
+                // The tap installs only this exact row: what the person read and the row's version and registry time.
+                shown: { host: c.host, version: c.version, updatedAtRegistry: c.updatedAtRegistry },
+              } as const,
+            }
+          : { label: c.label, detail: null, value: { kind: "service", pick: c.pick } as const },
+      )
       // Never cut: an option that can't be shown whole is not offered.
-      .filter((o) => o.detail.length <= CONNECT_LIMITS.optionDetailMax),
+      .filter((o) => o.detail === null || o.detail.length <= CONNECT_LIMITS.optionDetailMax),
     // A templated row's address is filled after the tap from the workspace the person named (D-04).
     candidate: draft.understood.workspace ? { workspace: draft.understood.workspace } : null,
   };
 }
 
 /** Station 3 for one pick: the catalog checks, the reviewed directory's install plan, or the public-list row's. */
-async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Promise<Located> {
+async function locatePick(
+  core: Core,
+  perms: PermissionService,
+  draft: ConnectDraft,
+  pick: FindPick,
+): Promise<Located> {
   const ctx = { organizationId: draft.organizationId, userId: askerOf(draft.origin) };
   if (draft.tainted && !allowedAfterOutsideContent(pick.source))
     return { step: outsideContent(CONNECT_STATION.find) };
@@ -594,6 +635,10 @@ async function locatePick(core: Core, draft: ConnectDraft, pick: FindPick): Prom
       if (!server) return { step: outcome(draft, "not_found", CONNECT_STATION.find) };
       return catalogStation(tx, draft, server);
     });
+  }
+  if (pick.source === "provider") {
+    const toolkit = (await hostedToolkits(core, perms, draft)).find((t) => t.slug === pick.slug);
+    return toolkit ? { hosted: toolkit } : { step: outcome(draft, "not_found", CONNECT_STATION.find) };
   }
   if (pick.source === "directory") {
     const entry = CONNECTOR_DIRECTORY.find((e) => e.id === pick.entryId);
@@ -839,6 +884,8 @@ async function cardStep(
           actionHash: hashOf(request.id),
           expiresAt,
           resultCode: null,
+          // ADR-0174: "zoho" matched several services of the provider; from the tap on, the card names the one chosen.
+          ...(d.pick?.source === "provider" && spec.server ? { service } : {}),
           ...(spec.options ? { options: spec.options } : {}),
           ...(spec.change !== undefined ? { change: spec.change } : {}),
           ...(spec.candidate !== undefined ? { candidate: spec.candidate } : {}),
@@ -969,6 +1016,7 @@ async function advancedStep(
   d: ConnectDraft,
   prior: ConnectStep,
   serverId?: string,
+  hosted?: ProviderToolkit,
 ): Promise<ConnectStep> {
   if (!serverId && (prior.kind !== "outcome" || !["advanced_not_yet", "has_api"].includes(prior.outcome)))
     return prior;
@@ -976,8 +1024,22 @@ async function advancedStep(
   const ctx = { organizationId: d.organizationId, userId: askerOf(d.origin) };
   const said = d.understood.service;
   const entryId = directoryByAlias(said)?.id ?? "";
+  // A service that turned out to need a registered app: the provider may have one for it.
+  const toolkit =
+    hosted ??
+    (serverId ||
+    (prior.kind === "outcome" && prior.outcome !== "advanced_not_yet") ||
+    composioToolkitFor(entryId, said)
+      ? undefined
+      : (matchToolkits(await hostedToolkits(core, perms, d), said).exact ?? undefined));
   const next = await core.db.withTenant(ctx, (tx) =>
-    advancedWayIn(core, tx, { ...ctx, entryId, said, serverId }),
+    advancedWayIn(core, tx, {
+      ...ctx,
+      entryId,
+      said,
+      ...(serverId ? { serverId } : {}),
+      ...(toolkit ? { toolkit } : {}),
+    }),
   );
   if (next.kind === "unavailable") {
     if (prior.kind !== "outcome" || prior.outcome !== "has_api") return prior;
@@ -1099,8 +1161,17 @@ async function runStations(
   let unreviewed: { host: string; publisher: string } | null = null;
 
   if (from <= CONNECT_STATION.find || !d.server) {
-    const found = d.pick ? await locatePick(core, d, d.pick) : await locate(core, perms, d);
+    const found = d.pick ? await locatePick(core, perms, d, d.pick) : await locate(core, perms, d);
     if ("step" in found) return advancedStep(core, perms, d, found.step);
+    if ("hosted" in found)
+      return advancedStep(
+        core,
+        perms,
+        d,
+        outcome(d, "advanced_not_yet", CONNECT_STATION.find),
+        undefined,
+        found.hosted,
+      );
     if ("choice" in found) return choiceStep(core, perms, d, found.choice);
     if ("rebind" in found) return rebindStep(core, perms, d, found.rebind);
     if ("install" in found) {

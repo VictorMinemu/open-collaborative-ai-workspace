@@ -4,6 +4,7 @@ import {
   type ConnectorAccountAudience,
   ConnectorAccountLabel,
   type ConnectorErrorCode,
+  type ConnectorLoopback,
   type ConnectorOAuthStatus,
   CreateMcpServerRequest,
   connectorLabelKey,
@@ -193,7 +194,9 @@ export async function previewWayIn(
 // ---------------------------------------------------------------- the sign-in tap (07.41-05, D-02 station 7, R-03)
 
 /** What the tap gets back: the authorize URL, or `unavailable` when the asker can no longer sign in to this server. */
-export type ConnectSignInStart = { kind: "started"; authorizeUrl: string } | { kind: "unavailable" };
+export type ConnectSignInStart =
+  | { kind: "started"; authorizeUrl: string; flowId?: string | undefined }
+  | { kind: "unavailable" };
 
 /**
  * Starts the sign-in a `connect` card's tap consented to, for the request's user (`req`'s session), with `connect`
@@ -224,6 +227,8 @@ export async function startConnectSignIn(
     perms?: PermissionService;
     /** The server audience the card consented to widen to (`serverAudienceFit`), carried to the sealing step. */
     serverAudience?: McpServerAudience | null;
+    /** The installed app's loopback (ADR-0169). Used for the asker's own account only, as in Settings. */
+    loopback?: ConnectorLoopback | undefined;
   },
 ): Promise<ConnectSignInStart> {
   const userId = req.auth?.userId ?? "";
@@ -318,8 +323,9 @@ export async function startConnectSignIn(
         ? { mode: "new", label: p.label }
         : undefined,
     connect: p.connect,
+    loopback: p.loopback,
   });
-  return { kind: "started", authorizeUrl: started.authorizeUrl };
+  return { kind: "started", authorizeUrl: started.authorizeUrl, flowId: started.flowId };
 }
 
 /**
@@ -571,7 +577,7 @@ export async function widenServerAudience(
 export async function answerConnectCard(
   core: Core,
   req: FastifyRequest,
-  flow: FlowRecord,
+  flow: Pick<FlowRecord, "organizationId" | "userId" | "serverId" | "connect">,
   act: (cards: ConnectCards, tx: Tx) => Promise<{ route: string | null }>,
 ): Promise<string | null> {
   const cards = flow.connect ? core.chatAgent.connectCards() : null;

@@ -1,50 +1,65 @@
-import { composioToolkitFor, toolkitName } from "@ocw/contracts";
+import { composioToolkitFor } from "@ocw/contracts";
 import { mcpServers, type Tx, tenantOf, advancedConnectionWaiters as waiters } from "@ocw/db";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { Core } from "../../../core";
 import { mcpServerUsable } from "../../mcp";
 import { orgResource } from "../../organization";
+import { nameRestricted, ruleRowsOf } from "../catalog-rules";
+import { askerCatalog } from "../connect-api";
 import { proposalDepsOf } from "../proposals";
 import { providerState } from "../providers/registry";
+import type { ProviderToolkit } from "../providers/types";
 import { ensureAdvancedRequest } from "./requests";
-import { ensureProviderServer } from "./servers";
+import { ensureProviderServer, mayConnectProviderServer, mayUseUnreviewed } from "./servers";
 
 export async function advancedWayIn(
   core: Core,
   tx: Tx,
-  p: { organizationId: string; userId: string; entryId: string; said: string; serverId?: string },
+  p: {
+    organizationId: string;
+    userId: string;
+    entryId: string;
+    said: string;
+    serverId?: string;
+    toolkit?: ProviderToolkit;
+  },
 ) {
   const { userId, organizationId } = tenantOf(tx);
   if (!userId || p.userId !== userId || organizationId !== p.organizationId)
     return { kind: "unavailable" } as const;
   const state = await providerState(tx, core);
   if (state === "unavailable") return { kind: "unavailable" } as const;
-  let toolkit = composioToolkitFor(p.entryId, p.said);
+  let toolkit = p.toolkit ?? composioToolkitFor(p.entryId, p.said);
   if (p.serverId) {
     const [s] = await tx.select().from(mcpServers).where(eq(mcpServers.id, p.serverId));
     const slug = s?.providerToolkit;
-    const name = slug && toolkitName(slug);
-    if (!name || !slug || s?.connectionProvider !== "composio") return { kind: "unavailable" } as const;
-    toolkit = { slug, name };
+    if (!slug || s?.connectionProvider !== "composio") return { kind: "unavailable" } as const;
+    toolkit = { slug, name: s.name };
   }
   if (!toolkit) return { kind: "unavailable" } as const;
+  const { perms } = proposalDepsOf(core);
+  const mayManage = async () =>
+    (await perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource())).allowed;
+  // ADR-0174: decided where the server is created, on every path to it: a card may be tapped long after it was posted.
+  if (
+    p.toolkit &&
+    (!(await mayUseUnreviewed(tx, perms, userId)) ||
+      nameRestricted(ruleRowsOf(await askerCatalog(tx, userId)), [p.toolkit.name, p.said]))
+  )
+    return { kind: "refused" } as const;
   const serverId =
     p.serverId ??
     (await ensureProviderServer(tx, core, {
       toolkit: toolkit.slug,
       name: toolkit.name,
       actorUserId: userId,
+      byAdmin: await mayManage(),
     }));
   const [server] = await tx.select().from(mcpServers).where(eq(mcpServers.id, serverId));
   if (!server?.orgEnabled || !(await mcpServerUsable(tx, serverId, userId)))
     return { kind: "refused" } as const;
-  const kind =
-    state === "on"
-      ? "ready"
-      : (await proposalDepsOf(core).perms.decide(tx, { kind: "user", userId }, "mcp.manage", orgResource()))
-            .allowed
-        ? "turn_on"
-        : "waiting_admin";
+  if (!(await mayConnectProviderServer(tx, perms, server, userId))) return { kind: "refused" } as const;
+  const kind = state === "on" ? "ready" : (await mayManage()) ? "turn_on" : "waiting_admin";
   return { kind, toolkit, server } as const;
 }
 

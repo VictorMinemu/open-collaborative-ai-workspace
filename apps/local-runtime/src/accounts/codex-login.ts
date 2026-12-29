@@ -93,7 +93,12 @@ export function codexAccountSpawner(codexPath: string | null, log: Logger = sile
     if (!codexPath || !existsSync(codexPath)) {
       throw new CodexLoginError("unsupported", CODEX_NOT_AVAILABLE_MESSAGE);
     }
-    const child = spawn(codexPath, [...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(codexPath, [...args], {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     child.on("error", (err) => {
       // The code only: the error text names the binary's absolute path.
       log.warn("codex app-server for an account slot could not be started", {
