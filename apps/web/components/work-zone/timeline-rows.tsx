@@ -9,7 +9,9 @@ import {
   FilePen,
   FileText,
   Globe,
+  History,
   ListTodo,
+  Minus,
   Search,
   Terminal,
   Wrench,
@@ -18,12 +20,13 @@ import {
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
+import { timeText } from "@/lib/clock";
 import { cn } from "@/lib/utils";
 import type { Item } from "./event-stream";
 import { RuntimeLogo } from "./meta";
 import { isSteering } from "./prompt-state";
-import { ThoughtLine } from "./thought-line";
 import {
+  type EarlierRun,
   type LiveWork,
   STEER_MARK_TEXT,
   STEER_WAITING_TOOLTIP,
@@ -33,6 +36,8 @@ import {
   workingLabel,
   workspaceOutcome,
 } from "./timeline-model";
+import { failureReason, isCommand, isCut, notKept, toolLabel } from "./tool-words";
+import { formatDuration } from "./turn-summary";
 
 /**
  * 07.13.1.1.6 (D-02, D-04, D-07, ADR-0053): the rows of the compact work log. The model (`timeline-model.ts`) decides
@@ -101,11 +106,6 @@ const TOOL_ICONS: Array<[RegExp, typeof Wrench]> = [
 
 const toolIcon = (name: string) => TOOL_ICONS.find(([re]) => re.test(name))?.[1] ?? Wrench;
 
-/** Runtimes often prefix the summary with the tool name ("Read README.md"); the row already shows it. */
-function stripToolName(name: string, summary: string): string {
-  return summary.startsWith(`${name} `) ? summary.slice(name.length + 1) : summary;
-}
-
 /** Compact rows show shared metadata only. Terminal output belongs to its authorized live stream. */
 export function CompactToolRow({ item, defaultOpen = false }: { item: ToolItem; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -136,14 +136,9 @@ export function CompactToolRowView({
       </div>
     );
   const Icon = toolIcon(item.name);
-  const running = !item.done;
-  const status: ReactNode = running ? (
-    <Spinner className="size-3.5 shrink-0" />
-  ) : item.done?.ok ? (
-    <Check aria-label="Done" className="size-3.5 shrink-0 text-success" />
-  ) : (
-    <X aria-label="Failed" className="size-3.5 shrink-0 text-destructive" />
-  );
+  const cut = isCut(item);
+  const running = !item.done && !cut;
+  const reason = failureReason(item);
   return (
     <div className="grid grid-cols-[minmax(0,1fr)]" data-testid="tool-card">
       <button
@@ -153,31 +148,64 @@ export function CompactToolRowView({
         className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-1.5 lg:min-h-8 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
         <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="shrink-0 font-medium text-foreground/85">{item.name}</span>
-        <span className={cn("min-w-0 flex-1 truncate font-mono text-[12px]", running && "wz-shimmer")}>
-          {stripToolName(item.name, item.summary || item.done?.summary || "")}
+        <span className="grid min-w-0 flex-1">
+          <span className={cn("truncate font-medium text-foreground/85", running && "wz-shimmer")}>
+            {toolLabel(item)}
+          </span>
+          {reason ? (
+            <span data-testid="tool-reason" className="truncate text-[12px] max-sm:whitespace-normal">
+              {reason}
+            </span>
+          ) : null}
         </span>
-        {status}
+        <ToolStatus item={item} />
         <ChevronRight
           aria-hidden
           className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
         />
       </button>
       {open ? (
-        <div data-testid="tool-details" className="mt-1 ml-6 rounded-lg border bg-muted/30 px-3 py-2">
-          <p className="mb-1.5 whitespace-pre-wrap break-words font-mono text-[12px] text-muted-foreground">
-            {item.summary}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {running ? "Running…" : item.done?.ok ? "Done" : "Failed"}
-          </p>
+        <div
+          data-testid="tool-details"
+          className="mt-1 ml-6 grid gap-1 rounded-lg border bg-muted/30 px-3 py-2 text-muted-foreground text-xs"
+        >
+          <p className="tabular-nums">{timesOf(item)}</p>
+          <p>{notKept(item.name)}</p>
         </div>
       ) : null}
     </div>
   );
 }
 
-/** How a group member reads inside its fold: tools as compact rows, thoughts as settled lines, the rest by the stream. */
+/** A command that returned an error is calm (often it is an answer); any other failure is marked. */
+function ToolStatus({ item }: { item: ToolItem }) {
+  const icon = "size-3.5 shrink-0";
+  if (isCut(item)) return <Minus aria-hidden className={icon} />;
+  if (!item.done) return <Spinner className={icon} />;
+  if (item.done.ok) return <Check role="img" aria-label="Done" className={cn(icon, "text-success")} />;
+  return isCommand(item.name) ? (
+    <CircleAlert role="img" aria-label="Failed" className={icon} />
+  ) : (
+    <X role="img" aria-label="Failed" className={cn(icon, "text-destructive")} />
+  );
+}
+
+/** "Started 15:40:12 · took 3s". A row whose start is not loaded only has its end. */
+function timesOf(item: ToolItem): string {
+  const clock = (iso: string) =>
+    timeText(new Date(iso), [], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const ended = item.done?.at;
+  if (!item.at) return toolLabel(item);
+  if (ended === item.at) return `Ended ${clock(item.at)}`;
+  const end = ended
+    ? ` · took ${formatDuration(Date.parse(ended) - Date.parse(item.at))}`
+    : isCut(item)
+      ? " · no outcome was reported"
+      : " · still running";
+  return `Started ${clock(item.at)}${end}`;
+}
+
+/** How a group member reads inside its fold: tools as compact rows, the rest by the stream. */
 function GroupMember({
   item,
   renderItem,
@@ -185,15 +213,13 @@ function GroupMember({
   item: Item;
   renderItem?: ((item: Item) => ReactNode) | undefined;
 }) {
-  if (item.kind === "tool") return <CompactToolRow item={item} />;
-  if (item.kind === "thinking") return <ThoughtLine text={item.text} className="px-1.5 py-1" />;
-  return <>{renderItem?.(item) ?? null}</>;
+  return item.kind === "tool" ? <CompactToolRow item={item} /> : <>{renderItem?.(item) ?? null}</>;
 }
 
 /**
  * D-04: a work group. Settled: one collapsed summary row ("Read 4 files, ran 3 commands") over its compact rows. Live
- * (the last entry of a running turn): only the work before the live tool, as one summary row; the live tool and the
- * latest thought are in `LiveWorkBlock`.
+ * (the last entry of a running turn): only the work before the live tool, as one summary row; the live tool is in
+ * `LiveWorkBlock`.
  */
 export function WorkGroupRows({
   group,
@@ -231,25 +257,16 @@ export function WorkGroupView({
   onToggle: () => void;
   renderItem?: ((item: Item) => ReactNode) | undefined;
 }) {
-  // Review WR-12: thoughts without text have nothing to expand: one muted "Thinking" line, no button (live, the live
-  // block already says it).
-  if (group.textless) {
-    if (live) return null;
-    return (
-      <div data-testid="tool-group" className="grid grid-cols-[minmax(0,1fr)]">
-        <ThoughtLine text="" live />
-      </div>
-    );
-  }
   const liveTool = live ? group.liveTool : null;
   const summary = live ? group.earlierSummary : group.summary;
-  // A live group with nothing before its live tool (or only thoughts, shown live) has no row of its own.
+  // A live group with nothing before its live tool has no row of its own.
   if (live && !summary) return null;
   const members = liveTool ? group.members.filter((m) => m !== liveTool) : group.members;
   // A Codex steer can fold a segment while its command still runs (plan 02): the row says it is not finished.
-  const busy = members.some((m) => m.kind === "tool" && !m.done);
+  const busy = members.some((m) => m.kind === "tool" && !m.done && !m.cut);
   return (
-    <div data-testid="tool-group" className="grid grid-cols-[minmax(0,1fr)] gap-1">
+    // The 44 px rows of a phone already hold the space between them.
+    <div data-testid="tool-group" className="grid grid-cols-[minmax(0,1fr)] gap-1 max-lg:-my-1.5">
       <button
         type="button"
         aria-expanded={open}
@@ -276,9 +293,32 @@ export function WorkGroupView({
   );
 }
 
+/** ADR-0171: the first part of a long run of thoughts and work groups, one row that opens in place. */
+export function EarlierSteps({ run, children }: { run: EarlierRun; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="earlier-steps" className="grid grid-cols-[minmax(0,1fr)] gap-3 max-lg:-my-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-fit max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13.5px] text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 lg:min-h-0"
+      >
+        <History aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0">{run.summary}</span>
+        <ChevronRight
+          aria-hidden
+          className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+        />
+      </button>
+      {open ? <div className="grid grid-cols-[minmax(0,1fr)] gap-3 pl-3">{children}</div> : null}
+    </div>
+  );
+}
+
 /**
  * D-04: what a running turn does now, at the end of its running segment: "Working for {timer}" (the only ticking
- * component), the latest thought and the latest tool as a compact row that shimmers while it runs.
+ * component) and the latest tool as a compact row that shimmers while it runs.
  */
 export function LiveWorkBlock({
   live,
@@ -298,7 +338,6 @@ export function LiveWorkBlock({
           {workingLabel(live.startedAt, now)}
         </span>
       </p>
-      {showLatest && live.thought ? <ThoughtLine text={live.thought.text} live className="px-1.5" /> : null}
       {showLatest && live.tool ? <CompactToolRow item={live.tool} /> : null}
     </div>
   );

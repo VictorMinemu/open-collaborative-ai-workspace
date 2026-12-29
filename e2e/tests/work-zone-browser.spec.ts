@@ -258,7 +258,7 @@ test.describe("work zone browser", () => {
         .fill([line("open", { url: site.url("/") }), line("snapshot", { expect: "Fixture app" })].join("\n"));
       await page.getByTestId("send-prompt").click();
       // The authorized assistant answer identifies the site. Shared tool cards carry safe summaries only.
-      const cards = page.getByTestId("tool-card").filter({ has: page.getByText("Tool", { exact: true }) });
+      const cards = page.getByTestId("tool-card").filter({ hasText: "Used a tool" });
       await expect(cards.first()).toBeAttached({ timeout: COLD });
       await expect(browserAnswer(page, /Opened /u)).toContainText(`Opened ${site.host}`, { timeout: COLD });
       await expect(browserAnswer(page, /Contains .Fixture app.: yes/)).toBeVisible({ timeout: TURN });
@@ -272,9 +272,7 @@ test.describe("work zone browser", () => {
       for (const row of await turn.locator('[data-testid="tool-group"] > button').all()) {
         if ((await row.getAttribute("aria-expanded")) === "false") await row.click();
       }
-      const browserCards = turn
-        .getByTestId("tool-card")
-        .filter({ has: page.getByText("Tool", { exact: true }) });
+      const browserCards = turn.getByTestId("tool-card").filter({ hasText: "Used a tool" });
       await expect(browserCards).toHaveCount(2);
       await expect(browserCards.first()).toBeVisible();
       await expect(browserCards.locator('[aria-label="Done"]')).toHaveCount(2);

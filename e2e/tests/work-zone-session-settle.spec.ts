@@ -489,7 +489,7 @@ test("the session's agent settles it when asked; the next prompt brings it back"
     .locator("[data-turn]")
     .filter({ has: reply })
     .getByTestId("tool-card")
-    .filter({ has: piaPage.getByText("Tool", { exact: true }) });
+    .filter({ hasText: "Used a tool" });
   await expect(tool).toHaveCount(1);
   await expect(tool.locator('[aria-label="Done"]')).toBeAttached();
   await expect(tool).not.toContainText("ocw_session_settle");
