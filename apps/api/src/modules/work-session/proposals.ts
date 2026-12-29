@@ -478,10 +478,13 @@ export function workZoneStartKind(deps: {
       const p = await loadProposal(tx, row.resourceId);
       return !!p && !p.finding && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
     },
-    // ADR-0171: a new session starts in `default`, where commands still ask.
+    // ADR-0171: a new session starts in `default`, where commands still ask. A finding of the night only starts on
+    // Tandem's own screen (ADR-0173): nobody asked for it, and strangers' words are in it.
     async asCalled(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
-      return p && { args: { prompt: p.prompt }, session: { id: null, unattended: p.tainted } };
+      return !p || p.finding
+        ? null
+        : { args: { prompt: p.prompt }, session: { id: null, unattended: p.tainted } };
     },
 
     async card(tx, row) {
