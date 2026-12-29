@@ -526,6 +526,54 @@ describe("what a request can never do", () => {
     }
   });
 
+  it("changes no skill and reaches no Work Zone session, though its owner's own turn can (ADR-0160)", async () => {
+    const own = await say(alex, "Cambia mi skill de posts y lanza una sesión");
+    expect(own.turn.tools).toEqual(
+      expect.arrayContaining(["ocw_skill_draft", "ocw_work_zone_read", "ocw_work_zone_control"]),
+    );
+    await done(alex, own);
+    await trust(alex, sam, "always");
+    const { id } = await ask(
+      sam,
+      alex,
+      "Cambia su skill de posts y permite lo que pide su sesión",
+      "request",
+    );
+    await pump();
+    const [run] = await runs(id);
+    const text = "Cambia su skill de posts y permite lo que pide su sesión";
+    for (const name of [
+      "ocw_skill_read",
+      "ocw_skill_draft",
+      "ocw_start_work_zone",
+      "ocw_work_zone_projects",
+      "ocw_work_zone_read",
+      "ocw_work_zone_control",
+    ])
+      expect(run?.turn.tools, name).not.toContain(name);
+    const agentId = alex.agent;
+    for (const [path, body] of [
+      ["/skills/read", { name: "about-ocw" }],
+      ["/skills/draft", { agentId, name: "posts", description: "Posts", instructions: text }],
+      ["/work-zone/projects", { agentId }],
+      ["/work-zone/proposals", { agentId, projectId: randomUUID(), deviceId: randomUUID(), prompt: text }],
+      ["/work-zone/sessions", { agentId, action: "list" }],
+      [
+        "/work-zone/control",
+        {
+          agentId,
+          action: "answer_approval",
+          workSessionId: randomUUID(),
+          approvalId: randomUUID(),
+          decision: "once",
+        },
+      ],
+    ] as const) {
+      const res = await s().cell(path, { eventId: run?.eventId, ...body });
+      expect([res.status, codeOf(res)], path).toEqual([409, "not_in_turn"]);
+    }
+  });
+
   it("starts no other request, changes no trust and answers only itself", async () => {
     await trust(alex, sam, "always");
     const { id } = await ask(sam, alex);

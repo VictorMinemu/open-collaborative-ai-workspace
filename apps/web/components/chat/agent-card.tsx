@@ -14,6 +14,7 @@ import {
   Id,
   type Message,
   researchPill,
+  revealInvisible,
   SETTINGS_CHANGE_KIND,
   taskCardStatus,
   taskStatusLabel,
@@ -130,7 +131,7 @@ import { useApproval } from "@/lib/approval-queries";
 import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
 import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
-import { useSkillDraftDiff } from "@/lib/skill-chat-queries";
+import { useSkillDraftDiff, useUndoSkillDraft } from "@/lib/skill-chat-queries";
 import { cn } from "@/lib/utils";
 import { useDevices, useWorkZoneOrgSync } from "@/lib/workzone-queries";
 import { AllowedByMessage, ChatReceipt } from "./chat-receipt";
@@ -161,6 +162,7 @@ import {
   SkillDraftCard,
   skillCardPill,
   skillCardShownState,
+  skillUndoneText,
 } from "./skill-draft-card";
 import { SkillDraftDiffDialog } from "./skill-draft-diff-dialog";
 import { SkillSuggestionCard, skillSuggestionPillOf } from "./skill-suggestion-body";
@@ -2504,7 +2506,7 @@ function OrdinaryAgentCard({
           profileNow,
         )
       : skillDraft
-        ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker)
+        ? skillCardPill(skillCardShownState(skillDraft, skillNow), skillAsker, skillDraft.undone)
         : connectorOffer
           ? connectorOfferPillOf(connectorOffer)
           : connectorSetup
@@ -2870,6 +2872,17 @@ function OrdinaryAgentCard({
   // ADR-0150: a message of the person allowed it, so there was never a question to show.
   const consent = link?.consent;
   const result = AgentCardRoute.safeParse(link?.resultRoute).data;
+  if (link && consent && isReceipt(link) && skillDraft)
+    return (
+      <SkillReceipt
+        messageId={messageId}
+        title={card.title}
+        view={skillDraft}
+        messageHref={reportLinkFor?.(consent.messageId)}
+      >
+        {article}
+      </SkillReceipt>
+    );
   return link && consent && isReceipt(link) ? (
     <ChatReceipt
       title={mail?.action ?? automation?.title ?? card.title}
@@ -2885,6 +2898,42 @@ function OrdinaryAgentCard({
 }
 
 // ---------------------------------------------------------------- 07.27-34: the skill_draft card, wired
+
+/** ADR-0160: a skill the person changed by saying so. The line says what changed and takes it back. */
+function SkillReceipt({
+  messageId,
+  title,
+  view,
+  messageHref,
+  children,
+}: {
+  messageId: string;
+  title: string;
+  view: NonNullable<AgentCard["skillDraft"]>;
+  messageHref?: string | undefined;
+  children: ReactNode;
+}) {
+  const undo = useUndoSkillDraft(messageId, view);
+  const note = view.undone ? skillUndoneText(view) : view.changelog && revealInvisible(view.changelog);
+  return (
+    <ChatReceipt
+      title={title}
+      note={
+        note ? (
+          <p data-testid="skill-receipt-note" className="wrap-anywhere line-clamp-3">
+            {note}
+          </p>
+        ) : null
+      }
+      running={false}
+      messageHref={messageHref}
+      openHref={view.skillId && !(view.undone && view.mode === "new") ? `/skills/${view.skillId}` : undefined}
+      undo={view.mayUndo ? { busy: undo.isPending, run: () => undo.mutate() } : undefined}
+    >
+      {children}
+    </ChatReceipt>
+  );
+}
 
 const SKILL_SAVE_FAILED = "Couldn't save the skill. Try again.";
 const SKILL_DISCARD_FAILED = "Couldn't discard the draft. Try again.";
@@ -2944,6 +2993,7 @@ function SkillDraftCardHost({
   const [busy, setBusy] = useState<"save" | "discard" | null>(null);
   const [already, setAlready] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
+  const undo = useUndoSkillDraft(messageId, view);
   const diff = useSkillDraftDiff(view, diffOpen);
   const now = useMinuteClock(view.state === "pending" || view.state === "blocked" || view.state === "stale");
   const shown = skillCardShownState(view, now);
@@ -3038,6 +3088,8 @@ function SkillDraftCardHost({
         onSave={() => void decide("approved")}
         onEdit={onEdit}
         onDiscard={() => void decide("denied")}
+        onUndo={() => undo.mutate()}
+        undoing={undo.isPending}
         onShowChanges={() => setDiffOpen(true)}
       />
       {view.mode === "update" && view.current ? (

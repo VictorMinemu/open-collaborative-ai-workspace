@@ -215,6 +215,28 @@ const NAME_WORDS = 8;
 /** Lines too short to say anything alone, such as a heading. More of them could spell out a new instruction. */
 const SHORT_LINES = 3;
 
+const CODE = /(`+)([\s\S]+?)\1(?!`)/g;
+const plainBlock = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+
+const CODE_FENCE = /^(?:|text|txt|plain|sh|shell|bash|zsh|console)$/i;
+/** Tags, links and tilde blocks can hold code that the page does not show. */
+const HIDES = /<[!?/a-z]|\]\s*[([:]|~{3}/i;
+
+/** Whether one code span or block of these messages is `text`, character by character: a command is not its words. */
+export function blockShown(text: string, messages: readonly string[]): boolean {
+  const wanted = plainBlock(text);
+  if (!wanted) return false;
+  return messages.some((message) => {
+    const body = plainBlock(message);
+    if (HIDES.test(body.replace(CODE, " "))) return false;
+    return [...body.matchAll(CODE)].some(([, fence = "", inside = ""]) => {
+      const [, info = "", block = ""] = /^([^\n]*)\n([\s\S]*)$/.exec(inside) ?? [];
+      const code = fence.length < 3 ? inside : CODE_FENCE.test(info.trim()) ? block : "";
+      return plainBlock(code) === wanted;
+    });
+  });
+}
+
 /**
  * Whether the person wrote or read what an action says, line by line and in that order. For what outside text could
  * otherwise put in their name: a message in the turn that read it, or instructions and notes that stay.

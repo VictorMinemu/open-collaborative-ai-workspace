@@ -112,6 +112,8 @@ export async function workZoneOfferFor(
     .where(
       and(
         eq(botWorkSessions.agentId, p.agentId),
+        // ADR-0160: one it only follows is the person's, never its own to control.
+        eq(workSessions.startedByAgentId, p.agentId),
         eq(botWorkSessions.originConversationId, p.conversationId),
         inArray(workSessions.status, ACTIVE_STATES),
       ),

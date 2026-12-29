@@ -10,7 +10,10 @@ import { HttpError } from "../../lib/errors";
 import {
   closeSkillDraft,
   KNOWN_OCW_TOOLS,
+  keptIsTrusted,
   loadSkillDraft,
+  payloadOf,
+  prepareStoredDraft,
   SKILL_SAVE_KIND,
   type SkillDraftRow,
 } from "./drafts";
@@ -121,14 +124,36 @@ export async function createSkillFromForm(
   if ((await reservedSkillNames()).has(r.name)) {
     throw new HttpError(409, "skill_name_reserved", "This name is reserved for a built-in skill");
   }
-  const prepared = await prepareSkillVersion([{ path: SKILL_MD, kind: "text", text: formSkillMd(r) }], {
-    knownOcwTools: KNOWN_OCW_TOOLS,
-  });
-  if (!prepared.ok) throw preparedRefusal(prepared);
-  if (prepared.blocked) throw skillBlocked(prepared.findings);
+  const main = { path: SKILL_MD, kind: "text" as const, text: formSkillMd(r) };
+  const alone = await prepareSkillVersion([main], { knownOcwTools: KNOWN_OCW_TOOLS });
+  if (!alone.ok) throw preparedRefusal(alone);
+  if (alone.blocked) throw skillBlocked(alone.findings);
 
   const draft = r.draftId ? await ownNewSkillDraft(tx, p.userId, r.draftId) : null;
   if (draft?.growthSuggestionId && !(await growthDraftBinding(tx, ctx, draft))) throw notFound();
+  // ADR-0160: a copy brings the other files of its skill, and their mark.
+  const payload = draft ? payloadOf(draft) : null;
+  const copied = payload?.keep ? await prepareStoredDraft(tx, ctx, payload) : null;
+  const prepared = copied
+    ? await prepareSkillVersion(
+        [
+          main,
+          ...copied.prepared.files
+            .filter((f) => f.path !== SKILL_MD)
+            .map((f) =>
+              f.kind === "text"
+                ? { path: f.path, kind: "text" as const, text: f.text ?? "" }
+                : { path: f.path, kind: "binary" as const, bytes: f.bytes },
+            ),
+        ],
+        { knownOcwTools: KNOWN_OCW_TOOLS },
+      )
+    : alone;
+  if (!prepared.ok) throw preparedRefusal(prepared);
+  if (prepared.blocked) throw skillBlocked(prepared.findings);
+  const outsideContent =
+    draft !== null &&
+    (draft.tainted || (payload?.keep ? !(await keptIsTrusted(tx, payload, p.userId)) : false));
   const make = () =>
     createPersonalSkill(tx, ctx, {
       ownerUserId: p.userId,
@@ -144,7 +169,7 @@ export async function createSkillFromForm(
         origin: "editor",
         authorUserId: p.userId,
         authorAgentId: draft?.agentId ?? null,
-        outsideContent: draft?.tainted ?? false,
+        outsideContent,
       },
     });
   if (!draft?.approvalRequestId) {

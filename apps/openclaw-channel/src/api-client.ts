@@ -103,6 +103,7 @@ import {
   type AgentChannelRuntimeReport,
   type AgentChannelSearch,
   AgentChannelSentenceAnswer,
+  type AgentChannelSkillChange,
   type AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
   type AgentChannelSkillFind,
@@ -1540,7 +1541,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      * on the error); an ended turn throws (404 `unknown_turn`). Never logs the draft.
      */
     async skillDraft(
-      body: AgentChannelSkillDraft,
+      body: AgentChannelSkillDraft | AgentChannelSkillChange,
       signal?: AbortSignal,
     ): Promise<AgentChannelSkillDraftResponse> {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);
