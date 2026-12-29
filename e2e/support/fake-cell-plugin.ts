@@ -27,6 +27,10 @@ import {
   ChatOpenRefusal,
 } from "../../packages/contracts/src/agent-chats";
 import {
+  AgentChannelSettings,
+  AgentChannelSettingsResponse,
+} from "../../packages/contracts/src/agent-settings";
+import {
   AgentChannelAutomationManage,
   AgentChannelAutomationManageResponse,
   AgentChannelReminderCancel,
@@ -1022,6 +1026,19 @@ const TURN_TOOLS: Readonly<Record<string, TurnTool>> = {
     answer: AgentChannelWorkZoneControlResponse,
     log: "workspaceRequests",
     done: (a) => (a.status === "proposed" ? `proposed ${a.approvalId}` : `requested ${a.action}`),
+    sentences: "api",
+  },
+  [BUILTIN_TOOLS.settings]: {
+    path: "/settings",
+    keys: new Set(["action", "area", "changes"]),
+    turnIds: BOTH_TURN_IDS,
+    body: AgentChannelSettings,
+    answer: AgentChannelSettingsResponse,
+    log: "workspaceRequests",
+    done: (a) =>
+      a.action === "change"
+        ? `proposed ${a.approvalId}`
+        : `read ${a.settings.area}, ${a.settings.missing.length} missing`,
     sentences: "api",
   },
   [BUILTIN_TOOLS.reminderCreate]: {

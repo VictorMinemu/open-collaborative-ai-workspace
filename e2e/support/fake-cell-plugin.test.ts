@@ -2767,6 +2767,45 @@ describe("FakeCellPlugin ocw_ask, ocw_notice and the reminder tools (07.24-12, D
     });
   });
 
+  it("reads OCW's settings and proposes a change on the settings route", async () => {
+    const path = "/agent-channel/v1/settings";
+    const settings = {
+      area: "hr",
+      canChange: true,
+      askInstead: [],
+      current: { setUp: false },
+      missing: ["HR is not set up"],
+      operations: [{ op: "hr.setup", needsId: false, values: "preset" }],
+    };
+    const answers: unknown[] = [
+      { ok: true, action: "read", settings },
+      { ok: true, action: "change", status: "proposed", approvalId: APPROVAL_ID },
+    ];
+    const route: Route = (method, url) =>
+      method === "POST" && url === path ? [200, answers.shift()] : undefined;
+    await withRoutes([route], async () => {
+      const m = turn({ turn: { tools: ["ocw_settings"] } });
+      const change = { action: "change", changes: [{ op: "hr.setup", values: { preset: "A" } }] };
+      const from = seen.length;
+      expect(
+        await plugin.simulateToolCalls(m, [
+          { tool: "ocw_settings", args: { action: "read", area: "hr" } },
+          { tool: "ocw_settings", args: change },
+          { tool: "ocw_settings", args: { ...change, route: "/api/v1/hr" } },
+        ]),
+      ).toEqual([
+        "Tool ocw_settings: read hr, 1 missing",
+        `Tool ocw_settings: proposed ${APPROVAL_ID}`,
+        "Tool ocw_settings: refused (bad_args)",
+      ]);
+      const ids = { eventId: m.eventId, agentId: NOVA.id };
+      expect(seen.slice(from)).toEqual([
+        { path, body: { action: "read", area: "hr", ...ids } },
+        { path, body: { ...change, ...ids } },
+      ]);
+    });
+  });
+
   it("ocw_reminder_list posts only the turn to /reminders/list (`<n> reminders`); ocw_reminder_cancel posts the automationId to /reminders/cancel (`Cancelled.`)", async () => {
     let cancel: readonly [number, unknown] = [200, { ok: true }];
     const list: Route = (method, url) =>
