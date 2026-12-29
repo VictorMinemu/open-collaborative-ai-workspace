@@ -1,6 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { expectNoSeriousA11y } from "../support/a11y";
-import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { type Actor, apiAs, BASE_URL, ensureMember, openAs } from "../support/actors";
 import { clearPendingApprovals, proposeWorkZoneFromDm } from "../support/approvals";
 import { cellToken } from "../support/cell-token";
 import { FakeCellPlugin } from "../support/fake-cell-plugin";
@@ -27,6 +27,9 @@ const PROMPT = [
   "4. Save the title, the link and the minute.",
   "5. Write the result to videos.md and stop.",
 ].join("\n");
+
+// This spec's own standard member: the shared Sam (`actors.ts`) is a developer in every other spec of a run.
+const SAM: Actor = { name: "Sam Standard", email: "sam-0154@ocw.test", password: "sam-e2e-password-123" };
 
 let admin: APIRequestContext;
 let samApi: APIRequestContext;
