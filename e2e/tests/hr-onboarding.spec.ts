@@ -297,7 +297,7 @@ test("the hire signs up through the link and the HR agent welcomes them in their
   await page.getByLabel("Your name").fill(hire.name);
   await page.getByLabel("Choose a password").fill(hire.password);
   await form.getByRole("button", { name: /join/i }).click();
-  await expect(page).toHaveURL(/\/chat/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/agent/, { timeout: 30_000 });
 
   // ---- The accept links the account to the person (by invitation id), then the welcome is posted
   await waitFor<HrOnboardingView, true>(
