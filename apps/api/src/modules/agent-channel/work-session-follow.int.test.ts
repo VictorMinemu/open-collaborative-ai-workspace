@@ -461,6 +461,7 @@ describe("what the session asks is answered in the chat", () => {
     ["shortened by the runtime", `$ npm run build ${"x".repeat(80)}…`, []],
     ["shortened in the middle", "ask… $ npm run build", []],
     ["with files it does not name", "Edit src/a.ts (+1 more)", ["src/a.ts", "src/b.ts"]],
+    ["that names a longer path", "Edit src/a.ts.bak", ["src/a.ts"]],
     ["with a file outside the text", "Edit src/a.ts", ["src/a.ts", "src/secrets.ts"]],
   ] as const)(
     "a request %s is never allowed by a message, however it was shown",
@@ -479,25 +480,30 @@ describe("what the session asks is answered in the chat", () => {
     },
   );
 
-  it("one with a masked secret is allowed in the session only, and may be denied here", async () => {
-    const { id } = await launched();
-    const approvalId = randomUUID();
-    device.emitApproval(id, { approvalId, tool: "Bash", paths: [], summary: "$ deploy" });
-    await eventually(async () => (await statusOf(id)) === "waiting_approval");
-    // A device that did not mask it.
-    await su.query(
-      "update app.work_approvals set request = jsonb_set(request, '{summary}', $2) where id = $1",
-      [approvalId, JSON.stringify(`$ deploy --token ghp_${"a1B2".repeat(9)}`)],
-    );
-    const answer = { action: "answer_approval", workSessionId: id, approvalId };
-    const t = await says("sí");
-    expect(await cell(t, "/work-zone/control", { ...answer, decision: "once" })).toMatchObject({
-      ok: false,
-      code: "protected_text",
-    });
-    const no = await cell(await says("no"), "/work-zone/control", { ...answer, decision: "deny" });
-    expect(no.consent).toMatch(/^applied;/u);
-  });
+  it.each([
+    ["a secret", `$ deploy --token ghp_${"a1B2".repeat(9)}`, []],
+    ["a secret the device masked", "$ deploy --token [REDACTED:github-token]", []],
+    ["more files than fit", "Edit a (+1 more)", ["a".repeat(300), "b".repeat(300)]],
+  ] as const)(
+    "one with %s is allowed in the session only, and may be denied here",
+    async (_, summary, paths) => {
+      const { id } = await launched();
+      const approvalId = await asks(id, "$ deploy");
+      // As a device that did not mask it would have sent it.
+      await su.query("update app.work_approvals set request = request || $2::jsonb where id = $1", [
+        approvalId,
+        JSON.stringify({ summary, paths }),
+      ]);
+      const answer = { action: "answer_approval", workSessionId: id, approvalId };
+      const t = await says("sí");
+      expect(await cell(t, "/work-zone/control", { ...answer, decision: "once" })).toMatchObject({
+        ok: false,
+        code: "protected_text",
+      });
+      const no = await cell(await says("no"), "/work-zone/control", { ...answer, decision: "deny" });
+      expect(no.consent).toMatch(/^applied;/u);
+    },
+  );
 
   it("a no needs no more than the no, and a request already closed is said so", async () => {
     const { id } = await launched();

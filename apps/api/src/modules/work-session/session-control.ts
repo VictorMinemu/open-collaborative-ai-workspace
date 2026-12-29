@@ -360,15 +360,27 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
   const requestText = (r: Request) => scrubHostPaths(redactSecrets(rawRequest(r)));
   /**
    * Whether the text says all of it. A runtime shortens long commands and arguments with an ellipsis, names a few files
-   * of many and cuts a plan at 4,000 characters. A site or a file outside the text is only on the card.
+   * of many and cuts a long plan without a mark. A site or a file outside the text is only on the card. `.` is the
+   * project's own folder.
    */
   const saysAll = (r: Request) => {
     const text = rawRequest(r);
     return (
       !isBrowserRequest(r) &&
       !/…|\(\+\d+ more\)/u.test(text) &&
-      text.length < 4000 &&
-      r.paths.every((p) => text.includes(p))
+      r.tool !== "ExitPlanMode" &&
+      r.paths.every((p) => p === "." || text.split(/[\s,"'`]+/u).includes(p))
+    );
+  };
+  const filesOf = (r: Request) => r.paths.join(", ");
+  /** Something the card cannot show as it is: masked here or on the device, invisible, or longer than its place. */
+  const concealed = (r: Request) => {
+    const all = [rawRequest(r), r.tool, ...r.paths];
+    return (
+      requestText(r) !== rawRequest(r) ||
+      all.some((v) => hasInvisible(v) || /\[REDACTED|<path>|<outside/iu.test(v)) ||
+      r.tool.length > 100 ||
+      filesOf(r).length > 500
     );
   };
 
@@ -582,8 +594,8 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         if (!found.ok) return refused(found.code);
         // What a card or the chat cannot show whole is answered where it is.
         const current = requestText(found.approval.request);
-        const masked = c.decision === "once" && current !== rawRequest(found.approval.request);
-        if (masked || hasInvisible(current) || current.length > WORK_ZONE_PROPOSAL_LIMITS.promptChars)
+        const hidden = c.decision === "once" && concealed(found.approval.request);
+        if (hidden || hasInvisible(current) || current.length > WORK_ZONE_PROPOSAL_LIMITS.promptChars)
           return refused("protected_text");
         return { ok: true, bound: { current } };
       }
@@ -789,7 +801,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       const request = await requestOf(tx, c);
       fields.push({ label: "Answer", value: c.decision === "once" ? "Allow this one time" : "Deny" });
       if (request) fields.push({ label: "Tool", value: clean(request.tool, 100) });
-      if (request?.paths.length) fields.push({ label: "Files", value: clean(request.paths.join(", "), 500) });
+      if (request?.paths.length) fields.push({ label: "Files", value: clean(filesOf(request), 500) });
       const site = browserRequestOf((request as { browser?: unknown } | undefined)?.browser);
       if (site) fields.push({ label: "Site", value: clean(site.origin, 200) });
     }
