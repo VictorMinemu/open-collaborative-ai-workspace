@@ -1,21 +1,29 @@
 "use client";
 
 import { SkipForward, UserRound } from "lucide-react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useOnboardingAction, useOnboardingPending } from "@/lib/onboarding-queries";
 import { Routines } from "../background/routines";
+import { welcomePath } from "../model";
 import { failureText, STRIP_BUTTON, STRIP_FRAME } from "./interview-offer";
+import { STAGE_COPY, stageLanguage } from "./stage/stage-copy";
 
 /**
  * 07.26 (D-01, D-03, UI-SPEC § 1.3): the strip above the composer of the conversation the interview runs in. Skip
  * interview ends it in one tap (nothing that exists changes; `/profile` restarts it); the agent hears it on its next
  * turn, no message is posted. `onSettled` runs after a successful skip so the composer takes the focus (plan 31).
+ *
+ * Phase 35 (D-05, D-07, D-17, UI-SPEC § 3.2): its first action, right after the text, is "Continue where I left off",
+ * a link back to the onboarding stage at the same step (`welcomePath`), in the browser's language; below 640 it reads
+ * "Continue" with the full label as its accessible name. The tray fog keys on this same strip, so both show together.
  */
 export function InterviewStrip({ agentId, onSettled }: { agentId: string; onSettled?: () => void }) {
   const act = useOnboardingAction(agentId);
   const busy = useOnboardingPending(agentId) !== null || act.isPending;
+  const copy = STAGE_COPY[stageLanguage()];
 
   const skip = async () => {
     try {
@@ -38,6 +46,17 @@ export function InterviewStrip({ agentId, onSettled }: { agentId: string; onSett
             {" · Answer, skip a question or ask anything."}
           </span>
         </p>
+        <Button
+          size="sm"
+          className={STRIP_BUTTON}
+          nativeButton={false}
+          render={<Link href={welcomePath(agentId)} />}
+          aria-label={copy.stripResume}
+          data-testid="interview-resume"
+        >
+          <span className="max-sm:hidden">{copy.stripResume}</span>
+          <span className="sm:hidden">{copy.stripResumeShort}</span>
+        </Button>
         <Button
           size="sm"
           variant="ghost"
