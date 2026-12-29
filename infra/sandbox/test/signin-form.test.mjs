@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { scrubTyped } from "../browser/signin-form.mjs";
 import { APP, CODE, EVIL, ID, PASSWORD, PROVIDER, startLoginSite } from "./login-site.mjs";
 import { NativeAgent } from "./native-agent.mjs";
 
@@ -168,6 +169,15 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       code: "changed",
     });
     await close(c);
+    for (const path of ["/clobbered", "/second-button"]) {
+      const hidden = await open(`https://${EVIL}${path}`);
+      assert.deepEqual(
+        await fill(hidden, { username: "ana", password: secret }, `https://${EVIL}`),
+        { ok: false, code: "insecure_form" },
+        path,
+      );
+      await close(hidden);
+    }
     const clear = await open(`https://${EVIL}/clear`);
     assert.deepEqual(await fill(clear, { username: "ana", password: secret }, `https://${EVIL}`), {
       ok: false,
@@ -201,6 +211,21 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     await close(c);
   });
 
+  test("a repeated password is hidden however it is quoted, spaced or cut", async () => {
+    const odd = 'pa"ss\\ two  spaces' + "x".repeat(180);
+    const c = await open(`https://${ID}/echo`);
+    await fill(c, { username: "ana", password: odd });
+    await lockAndExport(c);
+    const snap = JSON.stringify(await agent.ok("contextSnapshot", { contextId: c }));
+    assert.match(snap, /Your password is \[redacted\]/);
+    for (const part of ["pa\\", "two", "spaces", "xxxx"]) assert.ok(!snap.includes(part), part);
+    await close(c);
+    assert.equal(
+      scrubTyped("code 481516 or 481 516", new Set(["481 516", "481516"])),
+      "code [redacted] or [redacted]",
+    );
+  });
+
   test("an identity provider on another domain: its state is kept, and only the site may send the page there", async () => {
     const c = await open(`https://${APP}/sso`);
     const step = await read(c);
@@ -216,6 +241,10 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     assert.ok(JSON.parse(storageState).cookies.some((k) => k.name === "idp"));
     const direct = await agent.ok("contextNavigate", { contextId: c, url: `https://${PROVIDER}/login` });
     assert.deepEqual(direct.blockedNavigation, { host: PROVIDER });
+    for (const odd of [`https://${PROVIDER}/login#x`, `https://${PROVIDER.toUpperCase()}/a^b|c?q='#`]) {
+      const nav = await agent.ok("contextNavigate", { contextId: c, url: odd });
+      assert.deepEqual(nav.blockedNavigation, { host: PROVIDER }, odd);
+    }
     await close(c);
     site.expireUser("ana (provider)");
     const renewed = await open(`https://${APP}/sso`, { storageState, memberId: randomUUID(), ...lock });

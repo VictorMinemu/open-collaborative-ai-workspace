@@ -319,8 +319,8 @@ async function onRoute(ctx, route) {
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
   if ((ctx.allowCrossSite || ctx.signingIn) && host) return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
-  // The bot may not go there by itself: `opening` is its own address.
-  if (host && ctx.linkedHosts.includes(host) && ctx.opening !== req.url()) return route.fallback();
+  // The bot may not go there by itself: while it opens an address on that host, nothing on the host loads.
+  if (host && ctx.linkedHosts.includes(host) && ctx.openingHost !== host) return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -387,7 +387,7 @@ async function contextOpen(input) {
     signingIn: false,
     typed: new Set(),
     framesMutedUntil: 0,
-    opening: null,
+    openingHost: null,
     routed: false,
     memberId: input.memberId ?? null,
     viewport,
@@ -479,7 +479,7 @@ async function contextNavigate(input) {
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
     return withCrossSite(ctx, input.allowCrossSite, async () => {
       let response = null;
-      ctx.opening = new URL(url).href;
+      ctx.openingHost = host;
       try {
         response = await ctx.page.goto(url, { waitUntil: "load", timeout: LIMITS.navigationTimeoutMs });
       } catch (err) {
@@ -488,7 +488,7 @@ async function contextNavigate(input) {
           fail("navigation_refused", "the page could not be loaded");
         }
       } finally {
-        ctx.opening = null;
+        ctx.openingHost = null;
       }
       // An https refusal fails the tunnel (above); an http one is the proxy's own 403/502 answer, marked with
       // X-OCW-Egress (07.8-12): the same refusal, never a page the bot "reached" (07.8-13).
@@ -511,18 +511,16 @@ function refusedByProxy(response) {
 async function redactedSnapshot(ctx) {
   const { facts, marks } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
-  const snap = serializeSnapshot(nodes, marks, facts);
-  if (ctx.typed.size === 0) return snap;
-  // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot.
-  return {
-    ...snap,
-    nodes: snap.nodes.map((n) => ({
-      ...n,
-      name: clip(scrubTyped(n.name, ctx.typed), 200),
-      value: n.value === null ? null : scrubTyped(n.value, ctx.typed).slice(0, 2000),
-    })),
-    text: scrubTyped(snap.text, ctx.typed).slice(0, 32_000),
-  };
+  if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
+  // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
+  // values, before the serializer collapses, cuts or quotes them.
+  const scrubbed = (v) =>
+    typeof v?.value === "string" ? { ...v, value: scrubTyped(v.value, ctx.typed) } : v;
+  return serializeSnapshot(
+    nodes.map((n) => ({ ...n, name: scrubbed(n.name), value: scrubbed(n.value) })),
+    marks,
+    facts,
+  );
 }
 
 async function contextSnapshot(input) {
@@ -1126,7 +1124,8 @@ async function contextSignIn(input) {
       for (const [id, value] of Object.entries(values)) {
         if (typeof value !== "string" || value.length < 1 || value.length > 4096)
           fail("invalid_request", "a value of 1 to 4096 characters");
-        if (!id.startsWith("username")) ctx.typed.add(value);
+        // A code is written without its spaces: hide what reaches the page too.
+        if (!id.startsWith("username")) ctx.typed.add(value).add(value.replace(/\s+/g, ""));
       }
       out = await driver.fill({ origin, values, remember: input.remember === true });
     } else if (input.action === "choose") {
