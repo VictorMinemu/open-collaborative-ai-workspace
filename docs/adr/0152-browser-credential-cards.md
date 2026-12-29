@@ -125,7 +125,9 @@ visit only. A page opened signed out in a turn with member data keeps the narrow
   scrubbed as text: a site that itself prints a password back in another form (split, encoded, drawn) is not caught, and on
   a site that prints it back plainly a bot that types the right guess sees it appear. A refusal on a page of its own is
   told by its words (six languages); one it can't tell counts as signed in until the bot meets the login again. An image
-  the site loads from the provider can still show in a screenshot.
+  the site loads from the provider can still show in a screenshot. The bot is kept out of secret fields, not out
+  of clicks: a list of characters inside a frame, or one that appears under the pointer, can still be clicked. The Work Zone
+  browser has no `secret_field` yet.
 - Sessions sealed before this change load as they are and are replaced by the site's on the next sign-in.
 
 ## Validation

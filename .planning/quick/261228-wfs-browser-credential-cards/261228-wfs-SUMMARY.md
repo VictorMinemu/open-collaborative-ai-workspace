@@ -36,4 +36,5 @@ out and then overwrote the good state. And the only way to sign in was the live 
 
 Four independent rounds plus the automatic review of each commit. All findings above LOW were fixed, each with a test
 where one could be written; what stays is in the ADR's known limits. The last round found that one press could type a whole
-password as a chord. Its four findings were fixed, and only tests looked at those fixes since.
+password as a chord. Its four findings were fixed; since then those fixes had only
+tests and the automatic review, whose last two findings (clicks on a list inside a frame or under the pointer) are known limits.
