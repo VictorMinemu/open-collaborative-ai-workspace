@@ -1,11 +1,13 @@
 import { type APIRequestContext, expect } from "@playwright/test";
 import type { BotWorkZoneProfileInput } from "../../packages/contracts/src/bot-work-zone.ts";
+import { WORK_SESSION_GRAINS as G } from "../../packages/contracts/src/permissions.ts";
 import { type Actor, apiAs, ensureMember } from "./actors";
 import { ensureUnit, ensureUnitRole } from "./approvals";
 import { columnId, createBoardChannel } from "./board";
 import { FAKE_URL } from "./bot-tools";
 import { allowBot, expectProfileActive, saveBotProfile } from "./bot-work-zone";
 import { ERP_TOKEN } from "./watched";
+import { grantSessionAction } from "./work-zone-actions";
 import type { FakeDeviceHandle } from "./work-zone-device";
 
 /**
@@ -91,7 +93,7 @@ export async function seedAtlasWorkZone(
   admin: APIRequestContext,
   device: FakeDeviceHandle,
   agentId: string,
-): Promise<void> {
+): Promise<string[]> {
   const profile: BotWorkZoneProfileInput = {
     deviceId: device.deviceId,
     runtime: "claude-code",
@@ -114,6 +116,11 @@ export async function seedAtlasWorkZone(
   await saveBotProfile(admin, agentId, profile);
   await allowBot(admin, device.deviceId, agentId, { allowFullAccess: true });
   await expectProfileActive(admin, agentId);
+  // A bot opens and writes a session only with its own rules for it, besides its sponsor's rights.
+  return [
+    await grantSessionAction(admin, { agentId }, G.VIEW),
+    await grantSessionAction(admin, { agentId }, G.PROMPT),
+  ];
 }
 
 /** One JSON-RPC tool call to the fake ERP on loopback (its own session each time): the result as the ERP sent it. */
