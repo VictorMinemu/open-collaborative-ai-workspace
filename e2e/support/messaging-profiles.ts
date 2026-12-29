@@ -142,9 +142,9 @@ export async function consent(page: Page, label: string, approve = true) {
   );
   await button(panel, approve ? "Approve public replies" : "Withdraw approval").click();
   expect((await changed).ok()).toBe(true);
-  await expect(
-    panel.getByText(approve ? /Approved · Revision/ : /Approval withdrawn · Revision/),
-  ).toBeVisible();
+  // The summary row shows the status and the revision as separate items (the 261223-lm0 consent layout).
+  await expect(panel.getByText(approve ? "Approved" : "Approval withdrawn", { exact: true })).toBeVisible();
+  await expect(panel.getByText(/^Revision \d+$/u)).toBeVisible();
 }
 export async function enable(page: Page, admin: APIRequestContext, id: string) {
   const change = page.waitForResponse(
