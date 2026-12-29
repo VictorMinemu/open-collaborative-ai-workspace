@@ -118,14 +118,14 @@ export const openHrefOf = (id: string) => `/approvals/${encodeURIComponent(id)}`
 
 /**
  * 07.26-32 (D-61, U-4, UI-SPEC § 2.5): where an item's Open goes. A profile is decided on its card, so Open is the card's
- * message (the pointer's route, only when the server sent one, D-36); every other kind, and a profile without a pointer,
- * opens the 07.5 review.
+ * message (the pointer's route, only when the server sent one, D-36). A kind decided on a page of its own (HR's) opens it
+ * when the server says the viewer may. Every other kind, and a profile without a pointer, opens the 07.5 review.
  */
 export function itemOpenHref(item: InboxApprovalItem): string {
   // 07.27 (D-27, UI-SPEC § 6.4): a skill to save is decided on its card too.
   const onCard = item.approval.kind === "memory.profile" || item.approval.kind === "skill.save";
   if (onCard && item.pointer) return item.pointer.route;
-  return openHrefOf(item.approval.id);
+  return item.approval.headline?.open?.target ?? openHrefOf(item.approval.id);
 }
 
 /** The confirmation of one outcome: the in-chat card's title, sentence and confirm button, and whether it takes a note. */
@@ -360,7 +360,7 @@ export function quorumAction(progress: ApprovalSummary["quorum"]) {
   if (!progress?.canDecide || progress.state !== "pending") return null;
   return progress.requesterConfirmation?.canConfirm ? "Review and confirm" : "Review and vote";
 }
-function OpenLink({ href, label = "Review request" }: { href: string; label?: string }) {
+function OpenLink({ href, label = "Review request" }: { href: string; label?: string | undefined }) {
   return (
     <Link
       href={href}
@@ -773,7 +773,8 @@ export function ApprovalItemDecision({
     item.approval.headline?.title.startsWith("Add ")
   )
     labels = { ...labels, approve: "Add folder" };
-  if (item.decision === "open" || !labels) return <OpenLink href={itemOpenHref(item)} />;
+  if (item.decision === "open" || !labels)
+    return <OpenLink href={itemOpenHref(item)} label={item.approval.headline?.open?.label} />;
   const props = { item, labels, desktop, onOutcome, onActive };
   if (item.approval.kind === "work_zone.start") return <WorkZoneDecision {...props} />;
   return <InlineDecision {...props} block={null} />;

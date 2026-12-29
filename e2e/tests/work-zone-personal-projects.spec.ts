@@ -12,6 +12,7 @@ import {
   startSession,
   typeFirstPrompt,
 } from "../support/new-session";
+import { unfoldWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
 
@@ -131,6 +132,7 @@ test("Personal projects: create on my other computer from the web, start a sessi
 
     // ---- the sidebar lists it under Personal (desktop: the sidebar is visible)
     if (!mobile) {
+      await unfoldWorkZone(page);
       await page.goto(`${BASE_URL}/work-zone`);
       await expect(page.getByTestId("personal-section")).toContainText(projectName, { timeout: 15_000 });
     }

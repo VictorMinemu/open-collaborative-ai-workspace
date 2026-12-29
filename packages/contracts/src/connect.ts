@@ -417,6 +417,11 @@ export const ConnectSignInView = z.strictObject({
    * the action hash. Absent or null otherwise.
    */
   opensServer: z.literal("company").nullable().optional(),
+  /**
+   * ADR-0166: this sign-in takes work or school accounts only, said before the tap. `other_way`: a personal account of
+   * the same service can be connected another way here; `only`: it cannot. Absent = any account.
+   */
+  workAccountsOnly: z.enum(["other_way", "only"]).optional(),
 });
 
 /** W3: the sealed secret field. Its value goes to the secret store only; never in a view. */

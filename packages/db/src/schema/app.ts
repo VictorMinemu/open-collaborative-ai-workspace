@@ -5,7 +5,16 @@ import type {
   SessionArtifactManifest,
   SessionFileSelection,
 } from "@ocw/contracts";
-import { isOrgCredentialMode, isPerMemberMode } from "@ocw/contracts";
+import {
+  APPEARANCE_CHAT_STYLES,
+  APPEARANCE_CLOCKS,
+  APPEARANCE_FONTS,
+  APPEARANCE_TEXT_SIZES,
+  APPEARANCE_THEMES,
+  isOrgCredentialMode,
+  isPerMemberMode,
+  SIDEBAR_SECTION_KEY_PATTERN,
+} from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
@@ -2109,6 +2118,77 @@ export const workZoneUserPreferences = appSchema.table(
     primaryKey({ columns: [t.organizationId, t.userId] }),
     modeCheck("work_zone_user_preferences_default_mode_ck", t.defaultPermissionMode),
     modeCheck("work_zone_user_preferences_last_mode_ck", t.lastPermissionMode),
+  ],
+);
+
+/**
+ * ADR-0159: which sidebar sections a person has open, one row per section they touched (an absent row means the default
+ * of `sidebarOpenByDefault`). `key` is a fixed word or a stable id, never a name. The person's own rows only
+ * (RESTRICTIVE `personal_owner_only` in post-migrate.sql), like the two tables below.
+ */
+export const sidebarSections = appSchema.table(
+  "sidebar_sections",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    key: text("key").notNull(),
+    open: boolean("open").notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.key] }),
+    check("sidebar_sections_key_ck", sql`${t.key} ~ ${sql.raw(`'${SIDEBAR_SECTION_KEY_PATTERN}'`)}`),
+  ],
+);
+
+/**
+ * ADR-0159: a person's own groups of chats. `agent_id` names the personal agent whose chats an `agent` group holds.
+ * `position` orders the groups of one area; the API renumbers it under the person's lock.
+ */
+export const sidebarGroups = appSchema.table(
+  "sidebar_groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    area: text("area", { enum: ["chats", "agent"] }).notNull(),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    position: integer("position").notNull(),
+    createdAt: createdAt(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("sidebar_groups_owner_uq").on(t.organizationId, t.userId, t.id),
+    check("sidebar_groups_area_ck", sql`${t.area} in ('chats','agent')`),
+    check("sidebar_groups_agent_ck", sql`(${t.area} = 'agent') = (${t.agentId} is not null)`),
+    check("sidebar_groups_name_ck", sql`char_length(${t.name}) between 1 and 60`),
+  ],
+);
+
+/**
+ * ADR-0159: the chats in those groups: one group per chat and person. Ids only; whether the person may still read the
+ * chat is decided when the groups are read. The composite key keeps a chat inside a group of the same person.
+ */
+export const sidebarGroupItems = appSchema.table(
+  "sidebar_group_items",
+  {
+    organizationId: orgId(),
+    userId: uuid("user_id").notNull(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    groupId: uuid("group_id").notNull(),
+    addedAt: ts("added_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId, t.conversationId] }),
+    foreignKey({
+      name: "sidebar_group_items_group_fk",
+      columns: [t.organizationId, t.userId, t.groupId],
+      foreignColumns: [sidebarGroups.organizationId, sidebarGroups.userId, sidebarGroups.id],
+    }).onDelete("cascade"),
+    index("sidebar_group_items_group_idx").on(t.organizationId, t.userId, t.groupId),
   ],
 );
 
@@ -4373,6 +4453,27 @@ export const notices = appSchema.table(
   ],
 );
 
+/** ADR-0163: the six values of an appearance layer. The accent is one lower-case `#rrggbb`, checked here too. */
+const appearanceColumns = () => ({
+  theme: text("theme", { enum: APPEARANCE_THEMES }),
+  accent: text("accent"),
+  font: text("font", { enum: APPEARANCE_FONTS }),
+  textSize: text("text_size", { enum: APPEARANCE_TEXT_SIZES }),
+  chatStyle: text("chat_style", { enum: APPEARANCE_CHAT_STYLES }),
+  clock: text("clock", { enum: APPEARANCE_CLOCKS }),
+});
+const appearanceChecks = (
+  table: string,
+  t: Record<"theme" | "accent" | "font" | "textSize" | "chatStyle" | "clock", AnyPgColumn>,
+) => [
+  check(`${table}_theme_ck`, sql`${t.theme} in (${sqlList(APPEARANCE_THEMES)})`),
+  check(`${table}_accent_ck`, sql`${t.accent} ~ '^#[0-9a-f]{6}$'`),
+  check(`${table}_font_ck`, sql`${t.font} in (${sqlList(APPEARANCE_FONTS)})`),
+  check(`${table}_text_size_ck`, sql`${t.textSize} in (${sqlList(APPEARANCE_TEXT_SIZES)})`),
+  check(`${table}_chat_style_ck`, sql`${t.chatStyle} in (${sqlList(APPEARANCE_CHAT_STYLES)})`),
+  check(`${table}_clock_ck`, sql`${t.clock} in (${sqlList(APPEARANCE_CLOCKS)})`),
+];
+
 /**
  * Phase 07.24 (D-08, D-18, D-32; ADR-0060): a person's own preferences in one organization. `time_zone` is the IANA
  * zone every schedule, reminder, snooze and digest of the person uses (validated by the API with `isKnownTimeZone`;
@@ -4389,16 +4490,33 @@ export const personPreferences = appSchema.table(
     /** `HH:MM`, 24-hour, in the person's zone. */
     digestTime: text("digest_time").notNull().default("09:00"),
     lastDigestOn: date("last_digest_on", { mode: "string" }),
+    /** ADR-0163: how the app looks for this person; null = the company's default. */
+    ...appearanceColumns(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.organizationId, t.userId] }),
+    ...appearanceChecks("person_preferences", t),
     check(
       "person_preferences_time_zone_len_check",
       sql`${t.timeZone} is null or char_length(${t.timeZone}) between 1 and 64`,
     ),
     check("person_preferences_digest_time_check", sql`${t.digestTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
   ],
+);
+
+/**
+ * ADR-0163: how the app looks by default for everyone in the company. One row per organization, absent until an admin
+ * sets something; null = the app's own. Every member reads it (`GET /me`); only an admin's route writes it, audited.
+ */
+export const organizationAppearance = appSchema.table(
+  "organization_appearance",
+  {
+    organizationId: orgId().primaryKey(),
+    ...appearanceColumns(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => appearanceChecks("organization_appearance", t),
 );
 
 /**

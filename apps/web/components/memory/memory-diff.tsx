@@ -5,7 +5,7 @@ import { MergeView, unifiedMergeView } from "@codemirror/merge";
 import { EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import { useEffect, useRef, useState } from "react";
-import { markdownHighlight, memoryTheme, PALETTE } from "@/lib/use-codemirror";
+import { markdownHighlight, memoryTheme, PALETTE, scaled } from "@/lib/use-codemirror";
 import { cn } from "@/lib/utils";
 
 /**
@@ -105,7 +105,7 @@ const diffTheme = EditorView.theme({
   "&.cm-editor .cm-collapsedLines": {
     background: "var(--muted) !important",
     color: "var(--muted-foreground) !important",
-    fontSize: "12px",
+    fontSize: scaled(12),
     padding: "4px 16px",
   },
   // Sensitive spans (07.2-13): amber background and a 2 px amber underline.

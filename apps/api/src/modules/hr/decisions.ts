@@ -24,8 +24,8 @@ export function registerHrDecisions(
 ): void {
   bindHrApprovals(core, approvals);
   approvals.register(monthConfirmKind({ core, perms: deps.perms, approvals: () => approvals }));
-  approvals.register(payoutMarkKind({ core }));
-  approvals.register(fundingMarkKind({ core, approvals: () => approvals }));
+  approvals.register(payoutMarkKind({ core, perms: deps.perms }));
+  approvals.register(fundingMarkKind({ core, perms: deps.perms, approvals: () => approvals }));
   approvals.register(changeKind({ core, perms: deps.perms }));
   // 07.20-06: `hr.time_correct` (a time correction the person, then a manager when pay depends on it, confirms).
   approvals.register(timeCorrectKind({ core, perms: deps.perms }));
@@ -36,6 +36,6 @@ export function registerHrDecisions(
   // 07.21-05: `hr.profile_confirm` (the HR agent's profile summary, confirmed by the one who asked).
   approvals.register(profileConfirmKind({ core, perms: deps.perms }));
   // 07.21-09: `hr.payout_receipt` (the recipient's "Did you receive …?", decided only by them).
-  approvals.register(payoutReceiptKind({ core }));
+  approvals.register(payoutReceiptKind({ core, perms: deps.perms }));
   core.chatAgent.registerHrCards(createHrCards());
 }

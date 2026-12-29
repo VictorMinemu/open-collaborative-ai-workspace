@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage, isApiError } from "@/lib/api";
 import { useDecideApproval } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import {
   dateLabel,
   instantDateLabel,
@@ -446,7 +447,7 @@ const LOG_KIND: Record<HrLogKind, string> = {
 };
 
 function when(iso: string, timeZone?: string): string {
-  const time = new Intl.DateTimeFormat("en-GB", {
+  const time = clockFormat("en-GB", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",

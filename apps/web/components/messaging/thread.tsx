@@ -22,6 +22,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { providers } from "./accounts";
 import { Assignment } from "./assignment";
 import {
@@ -356,7 +357,7 @@ function Transcript({ detail, refresh }: { detail: MessagingDetail; refresh: () 
             >
               <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
                 <span className="font-medium">{sender[m.direction]}</span>
-                <time dateTime={m.createdAt}>{new Date(m.createdAt).toLocaleString()}</time>
+                <time dateTime={m.createdAt}>{dateTimeText(new Date(m.createdAt))}</time>
                 <Delivery message={m} />
               </div>
               <MessageText text={m.text} />

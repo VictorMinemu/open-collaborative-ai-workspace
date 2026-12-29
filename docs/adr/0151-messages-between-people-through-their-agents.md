@@ -68,6 +68,7 @@ no "no", condition or tone.
 
 - take "summarize what Sam wants" or "do it if the manager approves" for a yes to that one request;
 - decline what they had not refused;
+- send the draft on screen when they said "better not";
 - send a part of their message that was for the agent, or that says less than the whole ("I can send it" out of "I
   can't send it"), to the colleague they named or whose chat it is, and to nobody else;
 - give the second half of "tell Guille yes and Rosa that the key is red" to Guille, who is named too;
@@ -80,7 +81,9 @@ and Stop ends a run. A sent message cannot be taken back once the colleague read
 
 `apps/openclaw-channel/src/eval/person-requests` measures that judgement with dictated Spanish chats: yes and no in many
 words, conditions, "wait", notes to the agent, standing trust, orders hidden in a request, sending and not sending, and
-cases where asking again is the mistake. It is opt-in and uses a signed-in CLI. RESULT
+cases where asking again is the mistake. It is opt-in and uses a signed-in CLI. On 2026-12-29 the default
+models got 42 (Claude Code) and 43 (Codex) of 43. The miss was a rewording ("pasarle" sent as "pasarte"): the server takes
+only the words as typed, so that answer waits for Send.
 
 ### What an accepted request may do
 

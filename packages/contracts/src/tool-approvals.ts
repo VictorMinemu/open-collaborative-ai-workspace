@@ -301,7 +301,12 @@ export type ToolCallBrowserAction = z.infer<typeof ToolCallBrowserAction>;
  * the requester ever receive it. Every string that came from the model is plain text, revealed and masked by the server.
  */
 export const ToolCallAccountFact = z.union([
-  z.strictObject({ name: z.string().min(1).max(60), isDefault: z.boolean() }),
+  z.strictObject({
+    name: z.string().min(1).max(60),
+    /** ADR-0166: the provider's name for the viewer's own account, when it says more than `name`. */
+    address: z.string().min(1).max(200).optional(),
+    isDefault: z.boolean(),
+  }),
   z.strictObject({ other: z.literal(true) }),
   z.strictObject({ removed: z.literal(true) }),
 ]);

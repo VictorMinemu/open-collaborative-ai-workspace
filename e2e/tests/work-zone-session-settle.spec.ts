@@ -17,6 +17,7 @@ import {
   unnamedControls,
 } from "../support/layout";
 import { sessionActions, showDetails } from "../support/session-controls";
+import { resetWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { startSessionAs, waitIdle } from "../support/work-zone-owners";
 import {
@@ -76,6 +77,7 @@ const T = { main: "", second: "", agent: "" };
 async function open(browser: Browser, who: Actor): Promise<Page> {
   const { context, page } = await openAs(browser, who, test.info().project.name);
   contexts.push(context);
+  await resetWorkZone(page);
   return page;
 }
 

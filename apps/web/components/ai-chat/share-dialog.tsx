@@ -12,6 +12,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useCopy } from "@/hooks/use-copy";
 import { createAiShare, revokeAiShare, shareUrl, useAiChatShares } from "@/lib/ai-share-queries";
 import { errorMessage } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { SharePeople } from "./share-people";
@@ -150,7 +151,7 @@ function LinkSection({ chatId, open }: { chatId: string; open: boolean }) {
 }
 
 const when = (iso: string) =>
-  new Date(iso).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  dateTimeText(new Date(iso), "en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /**
  * One link: its URL (read-only, selectable), when it was taken and how many messages it holds, Copy and Revoke.

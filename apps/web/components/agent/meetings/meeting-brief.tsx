@@ -3,6 +3,7 @@
 import type { BriefSource, CalendarEnrollment, LiveOccurrence, NoticePreferences } from "@ocw/contracts";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { clockFormat, wallTimeText } from "@/lib/clock";
 import { useNoticePreferences, useNotices } from "@/lib/notice-queries";
 import { messagePath } from "@/lib/search-model";
 import { action, field } from "./meeting-request";
@@ -12,7 +13,7 @@ type Preference = keyof typeof labels;
 const preferences: Preference[] = ["prepare", "remind"];
 type Settings<T> = { busy: boolean; onChange: (name: Preference, value: T) => void };
 function localTime(iso: string, zone?: string | null) {
-  return new Intl.DateTimeFormat(undefined, {
+  return clockFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
     timeZone: zone ?? undefined,
@@ -111,7 +112,7 @@ export function noticeStatus(prefs: NoticePreferences, until: string | null) {
   if (prefs.digestEnabled)
     return (
       "Reminders go to your digest at " +
-      prefs.digestTime +
+      wallTimeText(prefs.digestTime) +
       (prefs.timeZone ? " · " + prefs.timeZone : "") +
       "."
     );

@@ -22,6 +22,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { HostChip } from "@/components/browser/host-chip";
 import { buttonVariants } from "@/components/ui/button";
+import { accountName } from "@/lib/account-name";
 import type { EmailDraft } from "@/lib/email-revision";
 import { cn } from "@/lib/utils";
 import { ArgumentsView } from "./arguments-view";
@@ -67,7 +68,7 @@ export function sourceText(view: ToolCallApprovalView, meId: string | null): str
       if (view.account && "removed" in view.account && own(view, meId))
         return s.name + " · an account that was removed";
       if (view.account && "name" in view.account && own(view, meId))
-        return s.name + " · " + view.account.name + (view.account.isDefault ? " · Default" : "");
+        return s.name + " · " + accountName(view.account) + (view.account.isDefault ? " · Default" : "");
       if (s.account === "requester") {
         return `${s.name} · ${own(view, meId) ? "your" : `${view.requestedFor.displayName}'s`} account`;
       }

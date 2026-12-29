@@ -58,7 +58,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
   const list = sessions.data ?? NO_SESSIONS;
   const seen = useSeenSessions();
   const [query, setQuery] = useState("");
-  const { collapsed, toggle } = useSidebarCollapse();
+  const { ready, collapsed, toggle } = useSidebarCollapse();
   // Inline expansions ("{n} more projects", "Show {n} more", "Show all {n}", …) last for this page.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const expand = useCallback((key: string) => {
@@ -118,7 +118,8 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
   );
 
   // The sessions request: first load, or failed with nothing to show (a refetch that fails keeps the list drawn).
-  const loading = sessions.isPending && !sessions.isError;
+  // Until the person's own folds are known, sections would only open or close on their own (ADR-0159).
+  const loading = !ready || (sessions.isPending && !sessions.isError);
   const failed = sessions.isError && !sessions.data;
   const nothing =
     sessions.data !== undefined &&
@@ -183,7 +184,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
           <SidebarSearchResults query={q} result={result} {...ctx} />
         ) : (
           <>
-            <NeedsYouSection model={model.needsYou} {...ctx} />
+            <NeedsYouSection model={ready ? model.needsYou : null} {...ctx} />
             {failed ? (
               <p
                 data-testid="sessions-error"
@@ -204,7 +205,7 @@ export function WorkZoneSidebar({ historyAction }: { historyAction?: ReactNode }
               <DepartmentSections model={model} projects={projects} sessions={list} {...ctx} />
             )}
             {!loading && model.personal ? <PersonalSection personal={model.personal} ctx={ctx} /> : null}
-            <SettledSection model={model.settled} {...ctx} />
+            <SettledSection model={ready ? model.settled : null} {...ctx} />
             {nothing ? <NoSessionsLine /> : null}
           </>
         )}

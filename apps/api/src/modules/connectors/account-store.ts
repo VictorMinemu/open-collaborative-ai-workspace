@@ -45,6 +45,7 @@ import {
   memberAccounts,
   orgAccountServer,
   perMemberServer,
+  removeMemberAccount,
   revokeProviderAccount,
   StoredBundle,
 } from "./credentials";
@@ -84,9 +85,23 @@ export async function accountCandidates(
           from app.connector_account_candidates(${p.serverId}::uuid, ${p.userId}::uuid, ${p.agentId}::uuid)
          order by rank desc, label_key asc, account_id asc`,
   );
-  return (res.rows as unknown[]).map((raw) => {
-    const r = CandidateRow.parse(raw);
+  const rows = (res.rows as unknown[]).map((raw) => CandidateRow.parse(raw));
+  // ADR-0166: what the provider calls the person's own accounts. Never read for a shared or a bot's account.
+  const own = rows.filter((r) => r.audience_kind === "owner").map((r) => r.account_id);
+  const addresses = new Map(
+    own.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: connectorAccounts.id, address: connectorAccounts.accountLabel })
+            .from(connectorAccounts)
+            .where(and(inArray(connectorAccounts.id, own), eq(connectorAccounts.ownerUserId, p.userId)))
+        ).map((r) => [r.id, r.address] as const),
+  );
+  return rows.map((r) => {
+    const address = addresses.get(r.account_id);
     return {
+      ...(address ? { address } : {}),
       accountId: r.account_id,
       label: r.label,
       labelKey: r.label_key,
@@ -904,14 +919,24 @@ export async function storeProviderAccount(
     accountId: string;
     externalAccountId: string;
     label: string | null;
+    /** What the provider calls a personal account (ADR-0166); a shared one keeps the name it was given. */
+    address?: string | null;
     audience: ConnectorAccountAudience;
   },
 ) {
   const { organizationId } = tenantOf(tx);
   const { audience } = p;
   const personal = audience.kind === "owner";
+  const address = personal ? (p.address ?? null) : null;
+  const own = personal ? await memberAccounts(tx, p.userId, p.serverId, true) : [];
+  // Signing in again to the same mailbox takes the place of the sign-in that stopped working: its name and its default.
+  const replaced = address
+    ? own.find((r) => r.status === "needs_reconnect" && r.method === "provider" && r.accountLabel === address)
+    : undefined;
+  if (replaced)
+    await removeMemberAccount(tx, core, replaced, { method: "provider", replacedBy: p.accountId });
   const rows = personal
-    ? await memberAccounts(tx, p.userId, p.serverId, true)
+    ? own.filter((r) => r !== replaced)
     : await tx
         .select({
           id: connectorAccounts.id,
@@ -921,7 +946,7 @@ export async function storeProviderAccount(
         .from(connectorAccounts)
         .where(and(eq(connectorAccounts.serverId, p.serverId), eq(connectorAccounts.custody, "org")));
   const { label, labelKey } = freeLabel(
-    p.label,
+    p.label ?? replaced?.label ?? address,
     personal ? "Account 1" : "Company",
     new Set(rows.map((r) => r.labelKey)),
   );
@@ -943,9 +968,10 @@ export async function storeProviderAccount(
       audienceKind: audience.kind,
       createdBy: p.userId,
       status: "connected",
-      isDefault: personal && rows.length === 0,
+      isDefault: personal && (rows.length === 0 || !!replaced?.isDefault),
       label,
       labelKey,
+      accountLabel: address,
       connectedAt: new Date().toISOString(),
     })
     .returning();
@@ -970,7 +996,8 @@ export async function storeProviderAccount(
       method: row.method,
       audience: row.audienceKind,
       targetCount: targets.length,
+      ...(replaced ? { replacedAccountId: replaced.id } : {}),
     },
   });
-  return row;
+  return { row, replaced: replaced?.providerExternalId ? replaced : null };
 }

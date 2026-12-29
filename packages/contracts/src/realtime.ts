@@ -308,6 +308,8 @@ export const EventTypes = {
    * running); the client refetches the list and `me.personalAgents` (AgentChatUpdatedEvent).
    */
   agentChatUpdated: "agent_chat.updated",
+  /** Durable on `user:<id>`: the person's own sidebar changed (SidebarUpdatedEvent; ADR-0159). */
+  sidebarUpdated: "sidebar.updated",
   botChatQueueChanged: "bot_chat_queue.changed",
   /**
    * On `conv:<id>`: a bot turn was stopped, so clients clear its typing and activity at once (AgentTurnStoppedEvent).

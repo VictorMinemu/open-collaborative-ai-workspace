@@ -81,6 +81,21 @@ const ALWAYS_VERB = new RegExp(`(?:^|_)(?:${ALWAYS})(?:_|$)`);
 const RISKY_VERB = new RegExp(`(?:^|_)(?:${ALWAYS}|${TIDY})(?:_|$)`);
 
 /**
+ * Whether a connector call may change something (ADR-0166): such a call never runs on an account nobody named while the
+ * person has several. It fails closed. Only a tool the catalog marks read-only can be a read, and its name can still
+ * say otherwise (MARK_AS_READ, CREATE_LIST, SEARCH_AND_ARCHIVE).
+ */
+export function mayChange(tool: string, readOnly: boolean): boolean {
+  if (!readOnly) return true;
+  const words = approvalWords(tool);
+  const action = actionTypeFor(words);
+  if (action !== "read" && action !== "other") return true;
+  const verb = READ_VERB.exec(words);
+  const led = verb && !/_(?:and|then|or)_/.test(words) ? words.slice(0, verb.index) : words;
+  return EDIT_VERB.test(led) || RISKY_VERB.test(led) || /(?:^|_)mark(?:_|$)/.test(led);
+}
+
+/**
  * Whether an owner's action on their own connector is announced on a card and waits for their acceptance (ADR-0125):
  * sending, sharing, publishing, deleting, paying, and changes to access or credentials. Reads and everyday edits run
  * directly. Pass the provider's own tool name, never the shortened one. A name led by a read verb is a read

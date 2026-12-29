@@ -301,6 +301,7 @@ export function registerAgentChatRoutes(
           ownerUserId: authOf(req).userId,
           archived: req.query.archived,
           cursor: req.query.cursor,
+          ids: req.query.ids,
         });
       }),
   );

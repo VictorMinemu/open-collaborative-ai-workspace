@@ -23,9 +23,9 @@ derived "no action needed" from the kind the model picked, so a request filed as
   `person_request.step`.
 - **api** `modules/background/person-request-{tool,run,routes}.ts`, `person-trust.ts`; cell route `POST /teammate`; the
   closed tool set of a run; the account and web limits; no steering into a run.
-- **api** `person-request-said.ts`, `person-request-words.ts`: what the server proves about the person's words. The model
-  judges them (ADR-0150's mechanism); there is no list of accepted phrases.
-- **openclaw-channel** `ocw_teammate`, its guidance and a Spanish evaluation of 28 dictated chats, one session per request, the request as a data block.
+- **api** `person-request-said.ts`, `person-request-words.ts`: what the server proves: whose words, in which chat,
+  about whom and in what order. The model judges what they mean (ADR-0150's mechanism).
+- **openclaw-channel** `ocw_teammate`, its guidance and a Spanish evaluation of 43 dictated chats, one session per request, the request as a data block.
 - **web** request card, one line with Undo when trust changes in the chat, one chat per person, Settings, Preferences and the organization's maximum.
 
 ## Security review
@@ -35,6 +35,7 @@ accepted in ADR-0151. Details in the VERIFICATION file.
 
 ## Known limits
 
+- A write from a run stops when its owner has several accounts of that service: the run may not know their names.
 - A recipient deactivated between sending and delivery: the sender is not told.
 - Two identical writes inside 15 minutes: the second answers `approval_used`.
 - A company service that wrongly declares a tool read-only escapes the write approval (existing limit).

@@ -12,6 +12,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
   it("everything is listed while every grain is on", () => {
     expect(ids([], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",
@@ -27,6 +28,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
   it("Bots off with nothing of the member's own: Connections and Keychain leave", () => {
     expect(ids(["connector.connect", "vault.use", "automation.create"], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",
@@ -41,6 +43,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       ids(["connector.connect", "vault.use", "automation.create"], { connections: false, keychain: true }),
     ).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",
@@ -58,7 +61,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
   });
 
   it("Digest sits after Requests from people and leaves with automations (Bots off, 07.6-16)", () => {
-    expect(ids([], nothingToKeep).slice(2, 5)).toEqual(["notifications", "people", "digest"]);
+    expect(ids([], nothingToKeep).slice(3, 6)).toEqual(["notifications", "people", "digest"]);
     expect(ids(["automation.create"], nothingToKeep)).not.toContain("digest");
   });
 
@@ -70,6 +73,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       }),
     ).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",
@@ -84,6 +88,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     expect(all.slice(all.indexOf("ai-chat"), all.indexOf("ai-chat") + 2)).toEqual(["ai-chat", "work-zone"]);
     expect(ids(["work_session.create"], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",
@@ -109,6 +114,7 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     });
     expect(ids(["dictation.use"], { connections: true, keychain: true })).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
       "people",

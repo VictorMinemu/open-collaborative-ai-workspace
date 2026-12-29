@@ -140,6 +140,18 @@ it("keeps an answer built from the owner's own account until they send it", asyn
   expect(await lastForBen()).toContain("Se decidió la opción B.");
 }, 60_000);
 
+it("never learns which account of its owner it used", async () => {
+  await su("update app.connector_accounts set account_label='ana@firma.test' where owner_user_id=$1", [f.anaId]);
+  const own = await f.turnOf(f.ana, f.novaDm, f.novaId, { text: "mira mis notas" });
+  expect(await ok(call(own, notes, "whoami"))).toMatchObject({ account: { address: "ana@firma.test" } });
+  await ok(f.cell(`/turns/${own.eventId}/done`, { agentId: f.novaId, outcome: "replied" }));
+  const { run } = await ask("con qué cuenta miras las notas");
+  const used = await ok(call(run, notes, "whoami"));
+  expect(used.isError).toBe(false);
+  expect(JSON.stringify(used)).not.toContain("ana@firma.test");
+  await finish(run, "Con la suya.");
+}, 60_000);
+
 it("answers at once from a service the asker could use too", async () => {
   const { id, run } = await ask("busca el plano en la carpeta de la empresa");
   expect((await ok(call(run, drive, "whoami"))).isError).toBe(false);

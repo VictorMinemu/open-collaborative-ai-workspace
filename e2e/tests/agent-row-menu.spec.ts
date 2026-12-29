@@ -132,6 +132,7 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
       "Pin to top",
       "Rename",
       "Change icon",
+      "Move to group",
       unread ? "Mark as read" : "Mark as unread",
       "Invite a colleague",
       "Hand off to a team bot",

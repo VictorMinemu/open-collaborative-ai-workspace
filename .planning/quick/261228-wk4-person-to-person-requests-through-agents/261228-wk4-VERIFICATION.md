@@ -23,18 +23,24 @@ date: 2026-12-29
 
 | # | Severity | Problem | Fix and test |
 | --- | --- | --- | --- |
-| 1 | High | An ordinary reply ("tell Sam it's ok") could store `always` | `givesTrust`: the words speak of every request to come and are for that person only |
+| 1 | High | An ordinary reply ("tell Sam it's ok") could store `always` | `givesTrust`: with a colleague's text in the chat, the words speak of every request to come and name that person |
 | 2 | High | The owner's message could be steered into a colleague's run and leave with its answer | refused by the API and by the cell |
 | 3 | Medium | A run could list the owner's account labels and key names | the run's list carries neither |
 | 4 | Medium | After a private read, another service could carry it out | only the same account stays open; any other asks the owner |
 | 5 | Medium | A "no" could be sent as a "yes" | `wordsToSend`: the person's own words, or a draft they read, or it waits for Send |
-| 6 | Low | "Tell him no" could start the work | `isPlain` and `isTheOneMeant`: no "no", condition or question, and one request only |
+| 6 | Low | "Tell him no" could start the work | `isTheOneMeant` binds the yes to one request. The wording is the model's to judge: accepted risk |
 | 7 | Low | Any message could raise `notify` to `ask` | the message has to be about that person (`isAbout`) |
 | 8 | Low | A counter-offer during a run left the request "working" | it goes back to its owner |
 
-Three more readings by the same reviewer led to closed lists of accepted phrases. The coordinator rejected them: people
-dictate, and Víctor decided that the model judges. The chat words were rebuilt on ADR-0150's mechanism, the abuse cases
-kept as tests, and the new code reviewed again.
+Later readings asked for more and more word rules, first accepted phrases, then reasons to ask. The coordinator rejected
+both, following Víctor's decision that the model judges. The server now checks identity, chat, order, audience and
+whose words they are, plus one rule on words (`lasting`). Ambiguous phrases moved to the Spanish evaluation, and what the
+model decides is listed in ADR-0151 as accepted risk. Automated reviews of these commits keep raising those phrases;
+the answer is that list.
+
+Fixed in this last round, all provable: a yes after something else arrived in the chat; Send on a card whose answer had
+changed; a colleague's display name counted as their words; and, from the merge of ADR-0166, the owner's account name
+reaching a colleague's run.
 
 FINAL
 

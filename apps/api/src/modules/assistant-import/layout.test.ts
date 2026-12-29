@@ -187,6 +187,10 @@ describe("routines/<slug>.md, skills/<slug>.md, topics/<slug>.md for every item 
   });
 
   it("the cut lines are fixed sentences", () => {
-    expect(CUT_LINES).toEqual({ conversation: "[cut: longer than 16 KB]", item: "[cut: longer than 64 KB]" });
+    expect(CUT_LINES).toEqual({
+      conversation: "[cut: longer than 16 KB]",
+      item: "[cut: longer than 64 KB]",
+      file: "[cut: longer than 1 MB]",
+    });
   });
 });

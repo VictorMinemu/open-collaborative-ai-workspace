@@ -136,3 +136,56 @@ test("control modes have closed error envelopes and reset clears counters", asyn
   }
   assert.deepEqual((await patch({ reset: true })).hits, {});
 });
+
+test("each Outlook account answers as its own mailbox and can fail alone", async (t) => {
+  const { patch, api, control } = await start(t);
+  const { auth_config } = await (
+    await api("/auth_configs", {
+      toolkit: { slug: "outlook" },
+      auth_config: { type: "use_composio_managed_auth" },
+    })
+  ).json();
+  const session = async (mailbox) => {
+    const link = await (
+      await api("/connected_accounts/link", {
+        auth_config_id: auth_config.id,
+        user_id: mailbox,
+        callback_url: "http://127.0.0.1/callback",
+      })
+    ).json();
+    await fetch(`${link.redirect_url}?decision=allow&mailbox=${encodeURIComponent(mailbox)}`, {
+      redirect: "manual",
+    });
+    const created = await api("/tool_router/session", {
+      user_id: mailbox,
+      toolkits: { enable: ["outlook"] },
+      connected_accounts: { outlook: [link.connected_account_id] },
+    });
+    return (await created.json()).mcp.url;
+  };
+  const call = async (url) => {
+    const post = (body, id) =>
+      fetch(url, {
+        method: "POST",
+        headers: { "x-api-key": key, ...(id && { "mcp-session-id": id }) },
+        body: JSON.stringify({ id: 1, jsonrpc: "2.0", ...body }),
+      });
+    const init = await post({ method: "initialize", params: { protocolVersion: "2025-03-26" } });
+    if (!init.ok) return init.status;
+    const res = await post(
+      { method: "tools/call", params: { name: "OUTLOOK_GET_PROFILE", arguments: {} } },
+      init.headers.get("mcp-session-id"),
+    );
+    return JSON.parse((await res.json()).result.content[0].text).data.userPrincipalName;
+  };
+  const one = await session("one@outlook.test");
+  const two = await session("two@outlook.test");
+  assert.equal(await call(one), "one@outlook.test");
+  await patch({ failingMailboxes: ["two@outlook.test"] });
+  assert.equal(await call(two), 503);
+  assert.equal(await call(one), "one@outlook.test");
+  assert.deepEqual((await (await fetch(control)).json()).toolCalls, [
+    { tool: "OUTLOOK_GET_PROFILE", mailbox: "one@outlook.test" },
+    { tool: "OUTLOOK_GET_PROFILE", mailbox: "one@outlook.test" },
+  ]);
+});

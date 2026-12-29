@@ -132,9 +132,11 @@ export type ResolvedCallAccount =
       reference: AccountReference;
       /** The caller refuses anything but `connected`; it never tries another account. */
       status: "connected" | "needs_reconnect" | "not_connected";
+      /** Another account could have answered too, so the answer says which one did (ADR-0166). */
+      several: boolean;
     }
   /** `tie`: the accounts `accounts` names, for the person to choose from; empty unless `account_choice_required`. */
-  | { refused: AccountPickRefusal; accounts: string[]; tie: AccountCandidate[] }
+  | { refused: AccountPickRefusal; accounts: string[]; nameIt?: true; tie: AccountCandidate[] }
   /** No account to use. `any`: some exist, but the filter kept none. */
   | { none: true; any: boolean };
 
@@ -209,6 +211,8 @@ export interface ConnectorCallService {
       requestedLabel?: string | undefined;
       boundAccountId?: string | null | undefined;
       chosenAccountId: string | null;
+      /** The call changes something: with several accounts, one must be named or chosen (ADR-0166). */
+      mustName: boolean;
       filter: AccountFilter;
     },
   ): Promise<ResolvedCallAccount>;
@@ -334,6 +338,7 @@ export function createConnectorCallService(
         boundAccountId: p.boundAccountId,
         accountChoice: server.accountChoice,
         chosenAccountId: p.chosenAccountId,
+        mustName: p.mustName,
       };
       const pick = pickAccount(input);
       if ("refused" in pick) return { ...pick, tie: accountChoiceTie(input) };
@@ -351,7 +356,7 @@ export function createConnectorCallService(
       const reference = await deps.credentialReference(tx, key);
       const stored = reference?.status;
       const status = stored === "connected" || stored === "needs_reconnect" ? stored : "not_connected";
-      return { account, key, reference, status };
+      return { account, key, reference, status, several: kept.length > 1 };
     },
 
     async execute({ key: accountKey, server, tool, arguments: args, fixed, signal, api }) {
