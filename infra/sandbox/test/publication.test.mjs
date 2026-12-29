@@ -28,6 +28,37 @@ test("a field holds the whole approved text, after the name of who is answered o
   assert.equal(holds("thanks 🖕", "thanks"), false);
   assert.equal(holds("thanks 🖕", "thanks 🎉"), false);
   assert.equal(holds("we came 👨‍👩‍👧 today", "we came 👨‍👩‍👧 today"), true);
+  // Emoji: whole, in their order, only ever fewer.
+  const party = "we 🎉 open ❤️ 1️⃣ now 👨‍👩‍👧";
+  for (const ok of [party, "we  open   now ", "we 🎉 open ❤ 1️⃣ now 👨‍👩‍👧", "we open ❤️ now"])
+    assert.equal(holds(ok, party), true, ok);
+  for (const no of [
+    "we ❤️ open 🎉 1️⃣ now 👨‍👩‍👧",
+    "we 🎉🎉 open ❤️ 1️⃣ now 👨‍👩‍👧",
+    "we 🎉 open ❤️ 1️⃣ now 👨‍👩",
+    "we 🎉 open ❤️ 1️⃣ now 👨👩👧",
+    "we open now 🎉",
+    "weopen now",
+  ])
+    assert.equal(holds(no, party), false, no);
+  assert.equal(holds("🇪🇸", "🇸🇪"), false);
+  // Nothing invisible travels with the text.
+  const tags = String.fromCodePoint(...[..."secret"].map((c) => 0xe0000 + c.charCodeAt(0)));
+  for (const more of [
+    tags,
+    "\u200d",
+    "\u200b\u200b",
+    "\ufe0f\ufe0f",
+    "\ufe01",
+    "\u2003",
+    "\u2060",
+    "\u200e",
+    " ".repeat(9),
+  ])
+    for (const at of [`we 🎉${more} open`, `we${more} 🎉 open`, `we 🎉 open${more}`, `${more}we 🎉 open`])
+      assert.equal(holds(at, "we 🎉 open"), false, JSON.stringify(at));
+  assert.equal(unwritten(`\u200b\n`), true);
+  assert.equal(unwritten(tags), false);
 });
 
 test("a page is ready with the whole publication in the composer of the button, and nothing else on it", () => {

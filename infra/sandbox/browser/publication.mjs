@@ -73,42 +73,70 @@ export function buttonNow() {
   return { there, off: this.disabled === true || this.getAttribute("aria-disabled") === "true" };
 }
 
-const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu;
-const PICTURE =
-  /(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator})(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f|[\u{e0020}-\u{e007f}])*/gu;
-/** A site leaves these around its text. Inside a word they would change it: a mention or a link ends there. */
-const HIDDEN =
-  /(?<=^|\s)(?:[\u200b\u200c\u200e\u200f\u2060]|\u200d)+|(?:[\u200b\u200c\u200e\u200f\u2060]|\u200d)+(?=\s|$)/gu;
-/** A site breaks lines its own way and may draw an emoji as a picture. Where a word ends is part of the text. */
-const bare = (s) =>
+/** The spaces a page lays its text out with. Any other kind, and any invisible character, counts as text. */
+const SPACE = /[ \u00a0\t\r\n]/;
+/** An editor keeps one of these at the edge of a line, for its cursor. */
+const CURSOR = /^[\u200b\ufeff]|[\u200b\ufeff]$/gm;
+const clean = (s) =>
   s
     .normalize("NFC")
-    .replace(PICTURE, "")
-    .replace(/\u20e3|[\ufe00-\ufe0f]/gu, "")
-    .replace(HIDDEN, "")
-    .replace(/\s+/gu, " ")
-    .trim();
-/** The site may lose an emoji, but never have one that nobody approved. */
-const addsEmoji = (value, approved) => {
-  const known = new Set(approved.match(EMOJI));
-  return (value.match(EMOJI) ?? []).some((e) => !known.has(e));
+    .replace(CURSOR, "")
+    // Asks for the drawing of an emoji: a site adds it and drops it.
+    .replace(/(?<!\ufe0f)\ufe0f(?!\ufe0f)/g, "");
+
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** The characters as a person sees them, and whether a space stands before each. An emoji is whole, with all it holds. */
+const signs = (s) => {
+  const out = [];
+  let gap = false;
+  for (const { segment } of graphemes.segment(s)) {
+    if ([...segment].every((c) => SPACE.test(c))) gap = true;
+    else {
+      out.push({
+        is: segment,
+        gap,
+        emoji: /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(segment),
+      });
+      gap = false;
+    }
+  }
+  return out;
 };
+const spaces = (s) => [...s].filter((c) => SPACE.test(c)).length;
+
+/** The approved text in its order, from which a site may only have lost whole emoji: it can draw them as pictures. */
+function matches(value, approved) {
+  const want = signs(approved);
+  const have = signs(value);
+  // A page doubles the line breaks at most: the number of spaces must not say anything either.
+  if (want.length === 0 || spaces(value) > 2 * spaces(approved) + 2) return false;
+  const mayLose = want.some((w) => !w.emoji);
+  let at = 0;
+  let gap = false;
+  for (const w of want) {
+    gap ||= w.gap;
+    const h = have[at];
+    if (h?.is === w.is && (at === 0 || h.gap === gap)) {
+      at += 1;
+      gap = false;
+    } else if (!w.emoji || !mayLose) return false;
+  }
+  return at === have.length;
+}
 
 /**
  * An answer often starts with the name of the person it answers, written by the site. `named`: the site wrote it, after
  * the approved press on Reply. Any other name in front is one that nobody approved.
  */
-const MENTION = /^\s*@[\p{L}\p{N}._]{1,60}(?:\s+|$)/u;
+const MENTION = /^[ \u00a0\n]*@[\p{L}\p{N}._]{1,60}(?:[ \u00a0\n]|$)/u;
 /** Nothing in it but, at most, that name. */
-export const unwritten = (s, named = true) => (named ? s.replace(MENTION, "") : s).trim() === "";
+export const unwritten = (s, named = true) =>
+  signs(named ? clean(s).replace(MENTION, "") : clean(s)).length === 0;
 
 /** Whether a field holds the whole approved text, after that name or not. */
 export function holds(value, approved, named = true) {
-  const text = bare(approved);
-  if (addsEmoji(value, approved)) return false;
-  // Only emoji, which a site may have drawn: compared as they are.
-  if (text === "") return approved.trim() !== "" && value.trim() === approved.trim();
-  return bare(value) === text || (named && bare(value.replace(MENTION, "")) === text);
+  const [has, text] = [clean(value), clean(approved)];
+  return matches(has, text) || (named && MENTION.test(has) && matches(has.replace(MENTION, ""), text));
 }
 
 /**
