@@ -27,7 +27,7 @@ export { auditVia, type IdentityResult, IdentityService } from "./service";
 export { personTimeZone } from "./time-zone";
 
 /**
- * Mounts /api/v1/{setup,me,me/time-zone,me/sessions,me/password,me/profile,password-reset,invitations} and the
+ * Mounts /api/v1/{setup,me,me/time-zone,me/appearance,me/sessions,me/password,me/profile,password-reset,invitations} and the
  * better-auth allowlist under /api/auth. 07.21-03 (D-20, PD-03, PD-04): the invitation service is built once by the app and shared with HR
  * (which invites a confirmed hire); the accept route enqueues `hr.onboarding_start` on `jobs` beside `member.joined`.
  */

@@ -376,6 +376,15 @@ describe("blockShown (ADR-0160)", () => {
       expect(blockShown(text, [ask])).toBe(false);
     },
   );
+  it.each([
+    "<!-- `rm -rf ./build` --> ¿Sigo?",
+    '[la sesión](/work-zone/1 "`rm -rf ./build`") pide permiso',
+    "<span hidden>`rm -rf ./build`</span> ¿Sigo?",
+    "```mermaid\nrm -rf ./build\n```",
+    "~~~mermaid\n`rm -rf ./build`\n~~~",
+  ])("not where the page may hide it: %j", (message) => {
+    expect(blockShown("rm -rf ./build", [message])).toBe(false);
+  });
   it("not when only the words around it say so, or two messages together", () => {
     expect(blockShown("rm -rf ./build", ["Quiere ejecutar rm -rf ./build"])).toBe(false);
     expect(blockShown("a\nb", ["`a`", "`b`"])).toBe(false);

@@ -151,6 +151,7 @@ import { createOnlineSet, createRealtimeModule, createRealtimeService } from "./
 import { createSandboxModule, pushPolicy, type SandboxModule } from "./modules/sandbox";
 import { createSearchModule } from "./modules/search";
 import { createSecretsModule, createSecretsService } from "./modules/secrets";
+import { createSidebarModule } from "./modules/sidebar";
 import {
   catalogSkills,
   createSkillsModule,
@@ -877,6 +878,7 @@ export async function buildApp(
     miniApps,
     // 07.25-14: Files (D-02, D-07): Saved files and the file reference resolver
     createFilesModule(core, { memory, sandbox, storage: artifactModule.storage }),
+    createSidebarModule(core), // ADR-0159: a person's open sections and groups of chats
     createPersonalExportModule(core, { memory, storage: artifactModule.storage }),
     webResearch,
     createSearchModule(core, {

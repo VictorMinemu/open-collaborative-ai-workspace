@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { refreshCard } from "@/lib/card-queries";
+import { dateTimeText } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { type PrivateService, secureSignIn, serviceChoices } from "@/lib/secure-signin";
 import type { LiveBot } from "./live-store";
@@ -32,7 +33,7 @@ type Stage = "private" | "factor" | "mail" | "waiting_mail" | "ready";
 type Held = { operation: PrivateSignInCommand; profile: Profile; expiresAt: string };
 const recovery = "Private sign-in ended. Ask for a new request.";
 const permission = { recipient: "Shared with you", shared: "You share this sign-in", personal: "Only you" };
-const expires = (at: string) => new Date(at).toLocaleString();
+const expires = (at: string) => dateTimeText(new Date(at));
 
 export function PrivateServiceChoices({
   service,

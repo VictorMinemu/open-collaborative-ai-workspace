@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/panel-dialog";
 import { isApiError } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useRealtimeStatus } from "@/lib/realtime";
 import { unresolved, type WorkLaunch } from "@/lib/work-admission";
 import { currentCheckoutViewer, refreshAfterStart } from "@/lib/workzone-queries";
@@ -64,7 +65,7 @@ export function AdmissionPanel({ receipt, problem, busy, withdraw, dismiss, chec
         {waiting && (
           <p className="text-sm text-muted-foreground">
             Request expires{" "}
-            <time dateTime={receipt.expiresAt}>{new Date(receipt.expiresAt).toLocaleString()}</time>.
+            <time dateTime={receipt.expiresAt}>{dateTimeText(new Date(receipt.expiresAt))}</time>.
           </p>
         )}
         {problem && (

@@ -559,6 +559,10 @@ it("names a connector account only for its requester in an exact card, never in 
   const own = renderTool(toolCard({}, { account }));
   expect(own).toContain('data-testid="tool-call-account"');
   expect(own).toContain("Work billing (default)");
+  // ADR-0166: the address too, so two accounts of one service cannot be confused.
+  const mailbox = { name: "personal", address: "ana@outlook.test", isDefault: false };
+  expect(renderTool(toolCard({}, { account: mailbox }))).toContain("personal (ana@outlook.test)");
+  expect(renderTool(summaryCard({}, { account: mailbox }))).not.toContain("ana@outlook.test");
   expect(renderTool(summaryCard({}, { account }))).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account }), "other-viewer")).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account: { removed: true } }))).toContain(

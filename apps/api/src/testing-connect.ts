@@ -40,7 +40,7 @@ export interface ConnectFixture {
   soporteId: string;
   supportChannel: string;
   /** POST `/agent-channel/v1${path}` with the cell token. */
-  cell(path: string, body: unknown): Promise<Res>;
+  cell(path: string, body: unknown, headers?: Record<string, string>): Promise<Res>;
   /**
    * `who` writes in `conversationId` (mentioning `agentId` when asked); answers `agentId`'s one delivered turn event,
    * with `ocw_connect` and `ocw_connections` on the stored turn unless `withTool` is false (then `tool`, by default
@@ -112,10 +112,14 @@ export async function startConnectFixture(
       await ok(s.victor.request("POST", `/api/v1/channels/${supportChannel}/members`, member));
     }
 
-    const cell = async (path: string, body: unknown): Promise<Res> => {
+    const cell = async (path: string, body: unknown, headers: Record<string, string> = {}): Promise<Res> => {
       const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1${path}`, {
         method: "POST",
-        headers: { authorization: `Bearer ${CONNECT_CELL_TOKEN}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${CONNECT_CELL_TOKEN}`,
+          "content-type": "application/json",
+          ...headers,
+        },
         body: JSON.stringify(body),
       });
       const text = await res.text();

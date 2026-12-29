@@ -2,6 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { apiAs } from "../support/actors";
 import { test } from "../support/keys-test";
 import { hideOptions, showOptions } from "../support/session-controls";
+import { unfoldWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import { ADMIN, shot } from "./env";
 
@@ -50,6 +51,8 @@ test("a session changes agent, and starts a child session on the other one", asy
     };
 
     await signIn(page);
+    // The sidebar starts closed (ADR-0159); the child's row shows in its open repository.
+    await unfoldWorkZone(page);
     await page.goto(`/work-zone/${id}`);
     const view = page.getByTestId("session-view");
     await expect(view).toHaveAttribute("data-status", "idle", { timeout: 30_000 });

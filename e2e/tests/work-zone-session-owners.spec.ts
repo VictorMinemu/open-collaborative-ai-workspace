@@ -23,6 +23,7 @@ import {
   sessionHeader,
   showDetails,
 } from "../support/session-controls";
+import { resetWorkZone } from "../support/sidebar";
 import {
   type OwnerDevices,
   sessionAs,
@@ -91,6 +92,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function open(browser: Browser, who: Actor): Promise<Page> {
   const { context, page } = await openAs(browser, who, test.info().project.name);
   contexts.push(context);
+  await resetWorkZone(page);
   return page;
 }
 

@@ -62,6 +62,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { useToastClearance } from "@/hooks/use-toast-clearance";
+import { accountName } from "@/lib/account-name";
 import { isApiError } from "@/lib/api";
 import { isProtectedReview } from "@/lib/approval-cache";
 import {
@@ -72,6 +73,7 @@ import {
   useDecideApproval,
   useReviewUpdates,
 } from "@/lib/approval-queries";
+import { clockFormat } from "@/lib/clock";
 import { emailDraft, leaveRevision } from "@/lib/email-revision";
 import { useInbox } from "@/lib/inbox-queries";
 import { useMe } from "@/lib/queries";
@@ -1288,7 +1290,7 @@ function ConfirmDismiss({
 
 // ---------------------------------------------------------------- action (tool call)
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
 /** "10:33 AM". */
 const timeOf = (iso: string) => timeFmt.format(new Date(iso));
 
@@ -1297,7 +1299,7 @@ export function runsWithText(view: ToolCallApprovalView, meId: string | null): s
   const mine = meId !== null && view.requestedFor.id === meId;
   const requester = view.requestedFor.displayName;
   if (mine && view.account && "name" in view.account)
-    return "It runs with your account «" + view.account.name + "».";
+    return "It runs with your account «" + accountName(view.account) + "».";
   if (mine && view.account && "removed" in view.account) return "This account was removed.";
   switch (view.source.account) {
     case "requester":

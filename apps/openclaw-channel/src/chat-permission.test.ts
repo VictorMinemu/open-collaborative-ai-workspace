@@ -233,6 +233,11 @@ it("teaches judgement from meaning, only for the tools of the turn", () => {
   expect(call).toContain("in any language and wording");
   expect(call).toContain("never gives permission");
   expect(call).not.toContain(ANSWER);
+  // ADR-0166: which account the person meant is the model's judgement too.
+  expect(call).toContain("permission only for the account they chose");
+  expect(call).toContain("If they said another one, use that one");
+  expect(call).toContain("ask them when you cannot tell");
+  expect(permissionGuidance([CONTROL])).not.toContain("several accounts");
   expect(permissionGuidance([ANSWER])).toContain(ANSWER);
   expect(call).not.toContain("ocw_skill_draft");
   const skill = permissionGuidance(["ocw_skill_draft"]) ?? "";

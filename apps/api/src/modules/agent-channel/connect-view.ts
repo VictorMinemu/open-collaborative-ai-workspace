@@ -5,6 +5,7 @@ import {
   ApiScanFinding,
   ApiScanWarningCode,
   CONNECT_LIMITS,
+  CONNECTOR_DIRECTORY,
   type ConnectApiPreview,
   type ConnectAskerView,
   type ConnectAudienceLine,
@@ -273,6 +274,19 @@ export interface ConnectBoundServer {
   toolsUnavailable?: boolean;
   name: string;
   url: string | null;
+  /** ADR-0166: whether this workspace has another way in for an account its own app refuses. */
+  otherWay?: boolean;
+}
+
+/** ADR-0166: a directory service that takes work or school accounts only, at its own address (as `signInServiceOf`). */
+function workOnlyOf(server: ConnectBoundServer | null): "other_way" | "only" | null {
+  const url = server?.url ? normalizeConnectorUrl(server.url) : null;
+  const entry =
+    url === null
+      ? undefined
+      : CONNECTOR_DIRECTORY.find((e) => e.accounts === "work" && normalizeConnectorUrl(e.url) === url);
+  if (!entry) return null;
+  return server?.otherWay ? "other_way" : "only";
 }
 
 /**
@@ -637,6 +651,8 @@ export interface ConnectNames {
   previousLabels: ReadonlyMap<string, string>;
   /** Request id → its card's message id (the newer card a superseded one points at). */
   cards: ReadonlyMap<string, string>;
+  /** Account id → what its provider calls it, for receipts of the asker's own account nobody named (ADR-0166). */
+  accounts: ReadonlyMap<string, string>;
   /** Server id → its name and address, for the rows' bound servers the viewer can read (the sign-in provider). */
   servers: ReadonlyMap<string, ConnectBoundServer>;
 }
@@ -648,6 +664,7 @@ export const emptyConnectNames = (): ConnectNames => ({
   counts: new Map(),
   previousLabels: new Map(),
   cards: new Map(),
+  accounts: new Map(),
   servers: new Map(),
 });
 
@@ -881,10 +898,12 @@ function askerViewOfRow(
     case "sign_in": {
       if (audience === undefined) return null;
       const candidate = ConnectStoredCandidate.safeParse(row.candidate ?? {});
+      const workOnly = workOnlyOf(boundServerOf(row, names));
       return {
         ...base,
         ...(api ? { api } : {}),
         widget: "sign_in",
+        ...(workOnly ? { workAccountsOnly: workOnly } : {}),
         ...(row.wayIn === "advanced" ? { advancedOn: true } : {}),
         label: row.label,
         labelKind: row.label ? labelKindOf(row.label) : "account",
@@ -969,7 +988,10 @@ function askerViewOfRow(
         ...(outcome === "connected" && boundServerOf(row, names)?.toolsUnavailable
           ? { toolsUnavailable: true }
           : {}),
-        label: row.label,
+        // Nobody named the account, so the receipt says which one was connected. Never stored as the person's words.
+        label:
+          row.label ??
+          (outcome === "connected" && row.accountId ? (names.accounts.get(row.accountId) ?? null) : null),
         audience: outcome === "asked_admin" ? null : line(shown),
         providerLabel: mismatch ? row.providerLabel : null,
         undo:
@@ -1052,7 +1074,11 @@ const uuidArray = (ids: readonly string[]) =>
  * team" / "Former member"), how many active people each audience reaches (a team counts its members and those of the
  * teams below it), the same-service hint of sign-in cards and the newer card of superseded ones (the asker's own rows).
  */
-export async function connectNamesOf(tx: Tx, rows: readonly AnyConnectRequestRow[]): Promise<ConnectNames> {
+export async function connectNamesOf(
+  tx: Tx,
+  core: Core,
+  rows: readonly AnyConnectRequestRow[],
+): Promise<ConnectNames> {
   const audiences: ConnectorAccountAudience[] = [];
   for (const row of rows) {
     const audience = storedAudienceOf(row.audience);
@@ -1175,9 +1201,39 @@ export async function connectNamesOf(tx: Tx, rows: readonly AnyConnectRequestRow
             })
             .from(mcpServers)
             .where(inArray(mcpServers.id, serverIds))
-        ).map((m) => [m.id, { name: m.name, url: m.url, toolsUnavailable: m.status === "error" }]),
+        ).map((m) => [
+          m.id,
+          {
+            name: m.name,
+            url: m.url,
+            toolsUnavailable: m.status === "error",
+            otherWay: core.env.composioBaseUrl !== null,
+          },
+        ]),
   );
-  return { units, people, bots, counts, previousLabels, cards, servers };
+  const unnamed = rows.flatMap((r) =>
+    r.widget === "receipt" && r.outcome === "connected" && r.label === null && r.accountId
+      ? [r.accountId]
+      : [],
+  );
+  const accounts = new Map(
+    unnamed.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: connectorAccounts.id, address: connectorAccounts.accountLabel })
+            .from(connectorAccounts)
+            .innerJoin(
+              connectRequests,
+              and(
+                eq(connectRequests.accountId, connectorAccounts.id),
+                eq(connectRequests.askerUserId, connectorAccounts.ownerUserId),
+              ),
+            )
+            .where(and(inArray(connectorAccounts.id, unnamed), eq(connectorAccounts.audienceKind, "owner")))
+        ).flatMap((a) => (a.address && a.address.length <= 60 ? [[a.id, a.address] as const] : [])),
+  );
+  return { units, people, bots, counts, previousLabels, cards, accounts, servers };
 }
 
 /** The `connect` views of `messageIds` as `viewerId` sees them (see the file's comment). */
@@ -1297,7 +1353,7 @@ async function connectViewsOf(
             ),
         );
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const ownNames = rows.length === 0 ? emptyConnectNames() : await connectNamesOf(tx, rows);
+  const ownNames = rows.length === 0 ? emptyConnectNames() : await connectNamesOf(tx, core, rows);
 
   const askerIds = [
     ...new Set(parsed.filter((c) => c.header.askerId !== viewerId).map((c) => c.header.askerId)),
@@ -1358,7 +1414,7 @@ export async function sessionCardView(
   const own = await loadDecidableRequest(tx, perms, requestId);
   if (own)
     return isSessionRequest(own)
-      ? await ownerView(tx, core, perms, own, userId, await connectNamesOf(tx, [own]))
+      ? await ownerView(tx, core, perms, own, userId, await connectNamesOf(tx, core, [own]))
       : null;
   const [card] = await tx
     .select()

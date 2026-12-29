@@ -10,6 +10,7 @@ import { FileViewerHost } from "@/components/files/file-viewer-host";
 import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
 import { useIsDesktop } from "@/hooks/use-media-query";
+import { useClock } from "@/lib/clock";
 import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
@@ -36,6 +37,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const navigatedFromDrawer = useRef(false);
   // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
   useEnsureTimeZone(me);
+  // ADR-0163: what stays on screen beside Settings (sidebar, dock) follows the clock the person just chose.
+  useClock();
 
   // The drawer closes after a navigation the person starts while it is open: an item in it (e.g. picking a channel
   // from the section sidebar) or back/forward. Not after one they did not start: /chat redirects to the default

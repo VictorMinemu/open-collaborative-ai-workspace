@@ -20,7 +20,7 @@ import {
   searchSidebar,
   shortAgo,
 } from "./model";
-import { collapsedKeys, parseCollapseMap, SIDEBAR_STORAGE_KEY, toggledMap } from "./use-sidebar-collapse";
+import { sectionKeyOf } from "./use-sidebar-collapse";
 
 /**
  * The Work Zone sidebar model (07.10-03, UI-SPEC § 4-§ 7, PD-07): a pure grouping of what `/work-sessions` and
@@ -589,28 +589,92 @@ describe("the project cap of a section (D-09, UI-SPEC § 4)", () => {
   });
 });
 
-describe("collapse state (useSidebarCollapse, UI-SPEC § 2)", () => {
-  it("lives in one versioned localStorage key", () => {
-    expect(SIDEBAR_STORAGE_KEY).toBe("ocw.workzone.sidebar.v1");
+describe("projects and repositories fold (ADR-0159)", () => {
+  const portal = project("Customer portal");
+  const repoId = "01a11635-d6e7-7c87-9f17-0000000000b7";
+  const personal = { personalRepos: [{ projectId: repoId, name: "scratch" }] } as Partial<WorkProjectIndex>;
+  const inPortal = (over: Partial<WorkSession> = {}) => session({ teamProject: at(portal), ...over });
+  const closed = new Set([`project:${portal.id}`, `repo:${repoId}`]);
+  const projectOf = (over: Partial<SidebarInput>) =>
+    build({ index: index([portal]), ...over }).sections[0]?.projects[0];
+
+  it("a closed project hides its sessions and says how many; an open one says it can close", () => {
+    const sessions = [inPortal(), inPortal(), inPortal(), inPortal(), inPortal()];
+    expect(projectOf({ sessions, collapsed: closed })).toMatchObject({
+      sessions: [],
+      more: 0,
+      fold: { collapsed: true, hidden: 5 },
+    });
+    expect(projectOf({ sessions })).toMatchObject({ more: 2, fold: { collapsed: false, hidden: 0 } });
   });
 
-  it("reads a map of booleans; corrupt or foreign values mean defaults", () => {
-    expect(parseCollapseMap(null)).toEqual({});
-    expect(parseCollapseMap("{not json")).toEqual({});
-    expect(parseCollapseMap("[1,2]")).toEqual({});
-    expect(parseCollapseMap('"x"')).toEqual({});
-    expect(parseCollapseMap('{"a":true,"b":false,"c":"yes","d":1}')).toEqual({ a: true, b: false });
+  it("a closed project keeps the open session and what waits on the viewer, and its live count", () => {
+    const open = inPortal({ status: "completed" });
+    const waits = inPortal({
+      status: "waiting_approval",
+      pendingApprovals: 1,
+      attention: { approval: true, lastTurnEndedAt: null },
+    });
+    const quiet = inPortal({ status: "running" });
+    const row = projectOf({ sessions: [open, waits, quiet], collapsed: closed, openSessionId: open.id });
+    expect(row?.sessions.map((s) => s.id)).toEqual([open.id, waits.id]);
+    expect(row).toMatchObject({ live: 2, fold: { collapsed: true, hidden: 1 } });
   });
 
-  it("defaults every section to expanded except Settled", () => {
-    expect([...collapsedKeys({})]).toEqual(["settled"]);
-    expect([...collapsedKeys({ settled: false, [ENG.id]: true, [OPS.id]: false })]).toEqual([ENG.id]);
+  it("a closed project keeps a child right under the parent it also keeps (ADR-0158)", () => {
+    const waits = { approval: true, lastTurnEndedAt: null };
+    const asks = (over: Partial<WorkSession>) =>
+      inPortal({ status: "waiting_approval", pendingApprovals: 1, attention: waits, ...over });
+    const lead = asks({ title: "Lead" });
+    const kid = asks({ title: "Kid", parentSessionId: lead.id });
+    const grandkid = asks({ title: "Grandkid", parentSessionId: kid.id });
+    const other = asks({ title: "Other" });
+    const quiet = inPortal({ title: "Quiet kid", status: "running", parentSessionId: lead.id });
+    const titles = (sessions: WorkSession[]) =>
+      projectOf({ sessions, collapsed: closed })?.sessions.map((s) => s.title);
+    expect(titles([grandkid, kid, other, quiet, lead])).toEqual(["Other", "Lead", "Kid", "Grandkid"]);
+    // Alone, a child is a row like any other.
+    expect(titles([kid, quiet])).toEqual(["Kid"]);
   });
 
-  it("a toggle flips the effective state of one key", () => {
-    expect(toggledMap({}, ENG.id)).toEqual({ [ENG.id]: true });
-    expect(toggledMap({ [ENG.id]: true }, ENG.id)).toEqual({ [ENG.id]: false });
-    expect(toggledMap({}, "settled")).toEqual({ settled: false });
+  it("a project with no session to show has nothing to fold", () => {
+    expect(projectOf({ sessions: [], collapsed: closed })?.fold).toBeNull();
+    expect(projectOf({ sessions: [inPortal({ status: "completed" })] })?.fold).toBeNull();
+  });
+
+  it("a repository of Personal folds the same way, its inline expansion aside", () => {
+    const sessions = [1, 2, 3, 4].map(() => session({ projectId: repoId }));
+    const repo = (over: Partial<SidebarInput>) =>
+      build({ index: index([], personal), sessions, ...over }).personal?.repos[0];
+    expect(repo({ collapsed: closed, expanded: new Set([`repo:${repoId}`]) })).toMatchObject({
+      sessions: [],
+      more: 0,
+      expanded: false,
+      fold: { collapsed: true, hidden: 4 },
+    });
+    expect(repo({})).toMatchObject({ more: 1, fold: { collapsed: false } });
+  });
+
+  it("inside a closed department a kept row offers no fold of its own", () => {
+    const open = inPortal();
+    const row = projectOf({ sessions: [open], collapsed: new Set([ENG.id]), openSessionId: open.id });
+    expect(row?.sessions).toHaveLength(1);
+    expect(row?.fold).toBeNull();
+  });
+});
+
+describe("the sidebar's keys as stored sections (useSidebarCollapse, ADR-0159)", () => {
+  it("maps each model key to its section key", () => {
+    expect(
+      ["needs", "personal", "settled", ENG.id, `project:${ENG.id}`, `repo:${ENG.id}`].map(sectionKeyOf),
+    ).toEqual([
+      "wz:needs",
+      "wz:personal",
+      "wz:settled",
+      `wz:unit:${ENG.id}`,
+      `wz:project:${ENG.id}`,
+      `wz:repo:${ENG.id}`,
+    ]);
   });
 });
 
@@ -813,7 +877,7 @@ describe("Settled (D-04, UI-SPEC § 8, scope rule)", () => {
     const model = build({
       index: index([portal]),
       sessions: [done("a", "2026-10-20T10:00:00Z")],
-      collapsed: collapsedKeys(parseCollapseMap(null)),
+      collapsed: new Set(["settled"]),
     });
     expect(model.settled).toMatchObject({ collapsed: true, rows: [], total: 1, more: 0 });
     expect(build({ index: index([portal]), sessions: [] }).settled).toBeNull();

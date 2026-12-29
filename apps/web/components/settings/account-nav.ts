@@ -5,6 +5,7 @@ import {
   Languages,
   Link2,
   Newspaper,
+  Palette,
   ShieldCheck,
   Sparkles,
   SquareTerminal,
@@ -18,6 +19,8 @@ import type { SettingsSection } from "./settings-nav";
  */
 export const ACCOUNT_SECTIONS: readonly SettingsSection[] = [
   { id: "profile", label: "Profile", href: "/settings/profile", icon: UserRound },
+  // ADR-0163: theme, accent, typeface, text size, chat layout and clock.
+  { id: "appearance", label: "Appearance", href: "/settings/appearance", icon: Palette },
   { id: "security", label: "Security", href: "/settings/security", icon: ShieldCheck },
   { id: "notifications", label: "Notifications", href: "/settings/notifications", icon: Bell },
   // Phase 07.6 (07.6-16, UI-SPEC Surface 6): the member's own digest is one of their automations (Bots module).

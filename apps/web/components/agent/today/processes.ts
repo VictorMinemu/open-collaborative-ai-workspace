@@ -8,6 +8,7 @@ import {
   SchedulePreviewResponse,
 } from "@ocw/contracts";
 import { api } from "@/lib/api";
+import { wallTimeText } from "@/lib/clock";
 import { followChange, saveTerms } from "@/lib/follow-up-queries";
 import { routineRequest } from "@/lib/routine-queries";
 import { type Context, confirm, format, pick, plain, type Reply, spokenDay } from "./language";
@@ -151,8 +152,8 @@ async function schedule(
   return confirm(
     say,
     say(
-      `«${task}»\n${weekly ? "Cada lunes" : "De lunes a viernes"} a las ${hour}:${String(minute).padStart(2, "0")} en ${ctx.zone}. Se ejecutará en un nuevo chat privado con el modelo predeterminado (${model.modelId}) y las fuentes autorizadas del espacio. Puede consumir cuota.\nPróximas ejecuciones en tu dispositivo · ${next}\n¿La activo?`,
-      `“${task}”\n${weekly ? "Mondays" : "Weekdays"} at ${hour}:${String(minute).padStart(2, "0")} in ${ctx.zone}. Each run uses the default model (${model.modelId}) in a new private chat with permitted workspace sources. Usage may apply.\nNext runs in device time · ${next}\nShould I enable it?`,
+      `«${task}»\n${weekly ? "Cada lunes" : "De lunes a viernes"} a las ${wallTimeText(`${hour}:${String(minute).padStart(2, "0")}`)} en ${ctx.zone}. Se ejecutará en un nuevo chat privado con el modelo predeterminado (${model.modelId}) y las fuentes autorizadas del espacio. Puede consumir cuota.\nPróximas ejecuciones en tu dispositivo · ${next}\n¿La activo?`,
+      `“${task}”\n${weekly ? "Mondays" : "Weekdays"} at ${wallTimeText(`${hour}:${String(minute).padStart(2, "0")}`)} in ${ctx.zone}. Each run uses the default model (${model.modelId}) in a new private chat with permitted workspace sources. Usage may apply.\nNext runs in device time · ${next}\nShould I enable it?`,
     ),
     activate,
     async () => {

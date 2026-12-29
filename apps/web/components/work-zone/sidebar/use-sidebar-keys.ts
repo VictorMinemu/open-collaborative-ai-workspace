@@ -5,8 +5,9 @@ import { type KeyboardEvent, type RefObject, useCallback, useEffect } from "reac
 /**
  * Arrow keys in the Work Zone sidebar (Phase 07.10-04, UI-SPEC § Keyboard, Accessibility Contract): a small handler on
  * the `<nav>` that moves focus between the row-level targets in DOM order (section toggles, project and session links,
- * "more" rows, the foot links), skipping the "+" buttons and the repository rows. No roving tabindex: Tab keeps its
- * native order. ←/→ collapse and expand a section on its toggle (Enter and Space toggle natively); ArrowDown in the
+ * "more" rows, the foot links), skipping the "+" buttons, the projects' chevrons and the repository rows with nothing to
+ * fold. No roving tabindex: Tab keeps its native order. ←/→ collapse and expand a section on its toggle, and a project
+ * or a repository on its row (Enter and Space toggle natively); ArrowDown in the
  * search field enters the rows or the results, Escape clears the query and keeps focus in the field. When the focused
  * row disappears on a live update (its approval decided, its session settled), focus moves to the next row of the same
  * section, else to that section's toggle; never to the top. 07.13.1.1.2-05 (D-05): a session row's ⋯ (the shared
@@ -23,6 +24,12 @@ export const TARGETS = "a[href], button[aria-expanded]";
 /** The candidates the arrows stop on, in document order: a row's ⋯ (`data-row-actions`) never is one. */
 export function arrowTargets<T extends Pick<Element, "hasAttribute">>(candidates: readonly T[]): T[] {
   return candidates.filter((el) => !el.hasAttribute("data-row-actions"));
+}
+
+/** What ←/→ fold from a row: the row itself when it is a toggle (a repository), or its project's chevron (ADR-0159). */
+function rowToggle(target: HTMLElement): HTMLElement | null {
+  if (target.hasAttribute("data-row-toggle")) return target;
+  return target.closest("[data-row]")?.querySelector<HTMLElement>("button[data-row-fold]") ?? null;
 }
 
 /** A section's toggle carries the `wz-section-{key}` id (`SidebarSectionHeader`). */
@@ -183,9 +190,11 @@ export function useSidebarKeys(
       const all = targetsIn(nav);
       const index = all.indexOf(target);
       if (index < 0) return;
-      if (isToggle(target) && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const toggle = isToggle(target) ? target : rowToggle(target);
+        if (!toggle) return;
         e.preventDefault();
-        if (toggleKey(e.key, target.getAttribute("aria-expanded") === "true")) target.click();
+        if (toggleKey(e.key, toggle.getAttribute("aria-expanded") === "true")) toggle.click();
         return;
       }
       const to = moveFocus(all.length, index, e.key);

@@ -428,6 +428,20 @@ async function seedOrg(c: pg.Client, org: string) {
     org,
     user,
   ]);
+  // ADR-0159: the member's own sidebar (an open section, a group and the chat in it), owner-only.
+  const sidebarGroup = randomUUID();
+  await q(
+    "insert into app.sidebar_sections (organization_id, user_id, key, open) values ($1, $2, 'wz:personal', true)",
+    [org, user],
+  );
+  await q(
+    "insert into app.sidebar_groups (id, organization_id, user_id, area, name, position) values ($1, $2, $3, 'chats', 'Clients', 0)",
+    [sidebarGroup, org, user],
+  );
+  await q(
+    "insert into app.sidebar_group_items (organization_id, user_id, conversation_id, group_id) values ($1, $2, $3, $4)",
+    [org, user, conv, sidebarGroup],
+  );
   await q(
     "insert into app.ai_generations (id, organization_id, conversation_id, assistant_message_id, requester_user_id, backend, provider, model_id, status, instance_id, finished_at) values ($1, $2, $3, $4, $5, 'org_key', 'anthropic', 'claude-sonnet-5-5', 'completed', 'api-1', now())",
     [completedGen, org, conv, assistant, user],
@@ -1377,6 +1391,8 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.notices (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title, body, link_kind, link_conversation_id) values ($1, $2, $3, 'agent.notice', 'agent', 'agent_turn', $4, 'Mine sent you a notice', 'The report is ready.', 'conversation', $5)",
     [org, user, personal, eventId, dm],
   );
+  // ADR-0163: the company's look.
+  await q("insert into app.organization_appearance (organization_id, accent) values ($1, '#0f766e')", [org]);
   await q(
     "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
     [org, user],
@@ -2361,6 +2377,9 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.work_browser_signins" ||
                   tbl === "app.work_session_follows" ||
                   tbl === "app.work_zone_user_preferences" ||
+                  tbl === "app.sidebar_sections" ||
+                  tbl === "app.sidebar_groups" ||
+                  tbl === "app.sidebar_group_items" ||
                   tbl === "app.dictation_user_preferences" ||
                   tbl === "app.notices" ||
                   tbl === "app.saved_files" ||
@@ -3416,6 +3435,10 @@ describe("tenant isolation (RLS)", () => {
         "memory_files",
         "memory_proposals",
         "memory_scopes",
+        // ADR-0159: a person's sidebar.
+        "sidebar_group_items",
+        "sidebar_groups",
+        "sidebar_sections",
         "vault_items",
         "work_browser_signins",
         "work_zone_user_preferences",

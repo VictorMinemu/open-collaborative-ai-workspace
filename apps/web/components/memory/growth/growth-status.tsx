@@ -6,6 +6,7 @@ import {
   isGrowthPool,
   type MemoryGrowthSettings,
 } from "@ocw/contracts";
+import { clockFormat } from "@/lib/clock";
 
 /** ADR-0115: the organization's ChatGPT subscription pool, an explicit choice that names no model. */
 export const GROWTH_POOL_LABEL = "Organization ChatGPT subscription (pool)";
@@ -52,7 +53,7 @@ export const growthStateText: Record<GrowthState, string> = {
   refused: "Blocked",
 };
 export function localReviewTime(iso: string, zone: string) {
-  return new Intl.DateTimeFormat("en", {
+  return clockFormat("en", {
     month: "short",
     day: "numeric",
     hour: "numeric",

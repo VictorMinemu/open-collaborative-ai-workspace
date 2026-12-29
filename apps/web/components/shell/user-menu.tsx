@@ -9,6 +9,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  Palette,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -35,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useProfile } from "@/lib/account-queries";
 import { errorMessage } from "@/lib/api";
+import { useSetAppearance } from "@/lib/appearance";
 import { dndActive, updateNotificationPrefs, useNotificationPrefs } from "@/lib/notification-queries";
 import { DND_PRESETS, dndPresetUntil, formatDndUntil } from "@/lib/os-notifications";
 import { useSignOut } from "@/lib/queries";
@@ -53,6 +55,7 @@ export function UserMenu({
 }) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
+  const { mutate: saveLook } = useSetAppearance();
   const signOut = useSignOut();
   const conn = useConnectionMeta();
   const prefs = useNotificationPrefs();
@@ -115,7 +118,13 @@ export function UserMenu({
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuLabel>Theme</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={(v: string) => setTheme(v)}>
+          <DropdownMenuRadioGroup
+            value={theme ?? "system"}
+            onValueChange={(v: "light" | "dark" | "system") =>
+              // Saved for the person (ADR-0163); an older server keeps it in this browser, as before.
+              me.appearance ? saveLook({ theme: v }) : setTheme(v)
+            }
+          >
             <DropdownMenuRadioItem value="light">
               <Sun /> Light
             </DropdownMenuRadioItem>
@@ -133,6 +142,12 @@ export function UserMenu({
         </DropdownMenuItem>
         <DropdownMenuItem data-testid="user-menu-security" onClick={() => router.push("/settings/security")}>
           <ShieldCheck /> Security
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          data-testid="user-menu-appearance"
+          onClick={() => router.push("/settings/appearance")}
+        >
+          <Palette /> Appearance
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => router.push("/settings")}>
           <Settings /> Settings

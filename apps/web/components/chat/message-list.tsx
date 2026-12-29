@@ -44,6 +44,7 @@ import {
   unpinMessage,
   unsaveMessage,
 } from "@/lib/chat-queries";
+import { clockFormat, useClock } from "@/lib/clock";
 import type { AskContext } from "@/lib/open-context";
 import { checkChatIntent } from "@/lib/secret-preflight";
 import { useGrowthInput } from "@/lib/use-growth-input";
@@ -53,6 +54,7 @@ import { AnswerModelLine } from "./answer-model-line";
 import { MessageAttachments } from "./attachments/attachment-grid";
 import { ChatLightboxMenu } from "./attachments/file-card";
 import { Lightbox } from "./attachments/lightbox";
+import { ChatName } from "./chat-name";
 import { CompactedDivider } from "./compacted-divider";
 import { ConsultChip } from "./consult-chip";
 import { ContextRefChip } from "./context-ref-chip";
@@ -95,8 +97,8 @@ export interface PendingMessage extends QuoteSubmission {
 
 const GROUP_WINDOW_MS = 5 * 60_000;
 
-const timeFmt = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const timeFmt = clockFormat("en", { hour: "numeric", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 export function formatTime(iso: string) {
   return timeFmt.format(new Date(iso));
@@ -404,6 +406,7 @@ const MessageRow = memo(function MessageRow({
   widget,
   steered,
 }: RowProps) {
+  useClock();
   const author = message.author ?? {
     kind: message.authorKind,
     id: message.authorId,
@@ -571,6 +574,8 @@ const MessageRow = memo(function MessageRow({
       data-message-id={message.id}
       data-author-kind={author.kind}
       data-outgoing={outgoing || undefined}
+      data-chat-row={privateAgent ? "private" : "shared"}
+      data-chat-own={own || undefined}
       data-highlighted={anchored ? "true" : undefined}
       onPointerDown={(e) => {
         if (e.pointerType !== "touch" || !actionable) return;
@@ -654,6 +659,8 @@ const MessageRow = memo(function MessageRow({
         </div>
       )}
       <div
+        // A card, an editor, a report or a tombstone is not something said: it never takes a bubble (ADR-0163).
+        data-chat-body={deleted || message.card || editing || message.research ? "plain" : "said"}
         className={cn(
           outgoing ? promptClass(quick) : "min-w-0 flex-1",
           outgoing && actionable && "[@media(hover:none)]:ml-0",
@@ -666,6 +673,9 @@ const MessageRow = memo(function MessageRow({
             {outgoing ? "You, " : "Assistant, "}
             <time dateTime={message.createdAt}>{timestamp}</time>
           </span>
+        ) : null}
+        {privateAgent && !continuation && !deleted ? (
+          <ChatName>{outgoing ? "You" : author.displayName}</ChatName>
         ) : null}
         {(message.pinned || message.saved) && !deleted ? (
           <div className="flex items-center gap-2.5 pb-0.5 font-medium text-[11.5px]">
@@ -685,7 +695,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         ) : null}
         {outgoing || reply || continuation || deleted ? null : (
-          <div className="flex items-baseline gap-1.5">
+          <div data-chat-head="" className="flex items-baseline gap-1.5">
             <span className="truncate font-semibold text-[14.5px] leading-6" data-testid="message-author">
               {author.displayName}
             </span>
@@ -952,6 +962,7 @@ function LiveActivityRowView({
   return (
     <div
       data-testid="bot-activity-row"
+      data-chat-row={privateAgent ? "private" : "shared"}
       data-agent-id={row.agentId}
       className={cn("flex gap-3 px-4 py-1 sm:px-5", continuation ? "mt-0" : "mt-2 pt-1.5")}
     >
@@ -1025,6 +1036,8 @@ function PendingRow({
   return (
     <div
       data-testid="message-pending"
+      data-chat-row={privateAgent ? "private" : "shared"}
+      data-chat-own="true"
       data-outgoing={privateAgent || undefined}
       className={cn(
         "flex gap-3 px-4 py-0.5 sm:px-5",
@@ -1039,11 +1052,12 @@ function PendingRow({
           )}
         </div>
       )}
-      <div className={privateAgent ? promptClass(quick) : "min-w-0 flex-1"}>
+      <div data-chat-body="said" className={privateAgent ? promptClass(quick) : "min-w-0 flex-1"}>
+        {privateAgent && !continuation ? <ChatName>You</ChatName> : null}
         {privateAgent ? (
           <span className="sr-only">You</span>
         ) : continuation ? null : (
-          <div className="flex items-baseline gap-1.5">
+          <div data-chat-head="" className="flex items-baseline gap-1.5">
             <span className="font-semibold text-[14.5px] leading-6">{me.name}</span>
             {pending.waiting ? null : <span className="text-muted-foreground text-xs">Sending…</span>}
           </div>

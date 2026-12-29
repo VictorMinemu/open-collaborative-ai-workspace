@@ -30,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useCopy } from "@/hooks/use-copy";
+import { dateTimeText, timeText } from "@/lib/clock";
 import { answerKey } from "@/lib/live-answers";
 import { useMe, useMembers } from "@/lib/queries";
 import type { LiveSession } from "@/lib/use-live-session";
@@ -125,7 +126,7 @@ export const runtimeSwitchedSentence = (e: { from: RuntimeId; to: RuntimeId; mod
 
 /** The timeline's short time, in the viewer's locale and time zone ("15:40"). */
 const hhmm = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  timeText(new Date(iso), [], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 const OWNER_CHANGED_LINE = "owner-changed-line";
 const FORMER_MEMBER = "a former member";
@@ -566,7 +567,7 @@ function HistoryTimeline({ history, onClose }: { history: HistoryResult; onClose
               )}
             >
               <div className="mb-1 flex gap-2 text-xs text-muted-foreground">
-                <time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time>
+                <time dateTime={row.at}>{dateTimeText(new Date(row.at))}</time>
                 {match ? <span className="font-medium text-primary">Search match</span> : null}
               </div>
               <HistoryRow row={row} nameOf={nameOf} />

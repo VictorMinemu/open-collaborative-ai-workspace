@@ -293,6 +293,16 @@ import {
   UpdateWorkSessionSettingsRequest,
 } from "./session-settings";
 import {
+  CreateSidebarGroupRequest,
+  CreateSidebarGroupResponse,
+  PlaceSidebarChatRequest,
+  SidebarGroupList,
+  SidebarState,
+  UpdateSidebarGroupRequest,
+  UpdateSidebarSectionsRequest,
+  UpdateSidebarSectionsResponse,
+} from "./sidebar";
+import {
   BotSkillsView,
   BuiltinSkillView,
   ExportSkillsRequest,
@@ -774,7 +784,11 @@ const operations = new Map<string, Operation>([
   ["GET agents/personal", member(PersonalAgentsResponse)],
   [
     "GET agents/:id/chats",
-    member(AgentChatListResponse, undefined, z.strictObject({ archived: z.enum(["true", "false"]), cursor })),
+    member(
+      AgentChatListResponse,
+      undefined,
+      z.strictObject({ archived: z.enum(["true", "false"]), cursor, ids: ids.optional() }),
+    ),
   ],
   ["GET agent-chats/:id", member(AgentChatSummary)],
   ["POST agents/:id/chats", member(CreateAgentChatResponse, CreateAgentChatRequest)],
@@ -827,6 +841,12 @@ const operations = new Map<string, Operation>([
   ["GET projects/:id/grants", member(ProjectGrantList)],
   ["GET attachments/config", member(AttachmentsConfig)],
   ["GET me/work-zone-preferences", member(WorkZoneUserPreferences)],
+  ["GET me/sidebar", member(SidebarState)],
+  ["PATCH me/sidebar/sections", member(UpdateSidebarSectionsResponse, UpdateSidebarSectionsRequest)],
+  ["POST me/sidebar/groups", member(CreateSidebarGroupResponse, CreateSidebarGroupRequest)],
+  ["PATCH me/sidebar/groups/:id", member(SidebarGroupList, UpdateSidebarGroupRequest)],
+  ["DELETE me/sidebar/groups/:id", member(SidebarGroupList)],
+  ["PUT me/sidebar/placements/:id", member(SidebarGroupList, PlaceSidebarChatRequest)],
   ["GET work-projects", member(WorkProjectIndex)],
   ["GET work-projects/parents", member(WorkProjectParents)],
   ["GET work-projects/creation-targets", primary(WorkProjectCreationTargets)],

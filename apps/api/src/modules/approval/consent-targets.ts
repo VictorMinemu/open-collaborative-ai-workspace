@@ -90,7 +90,7 @@ const PLAIN_FENCE = /^(?:|text|txt|plain|markdown|md|email)$/i;
  * What a person surely read of a Markdown message. Anything that can hold text the page does not show (links,
  * references, tags, diagrams, formulas) drops its whole block, so an address there needs a card.
  */
-function visibleText(markdown: string): string {
+export function visibleText(markdown: string): string {
   const widget = readWidget(markdown);
   if (widget)
     return widget.source === "mail"
@@ -218,18 +218,23 @@ const SHORT_LINES = 3;
 const CODE = /(`+)([\s\S]+?)\1(?!`)/g;
 const plainBlock = (text: string) => text.replace(/\r\n?/g, "\n").trim();
 
+const CODE_FENCE = /^(?:|text|txt|plain|sh|shell|bash|zsh|console)$/i;
+/** Tags, links and tilde blocks can hold code that the page does not show. */
+const HIDES = /<[!?/a-z]|\]\s*[([:]|~{3}/i;
+
 /** Whether one code span or block of these messages is `text`, character by character: a command is not its words. */
 export function blockShown(text: string, messages: readonly string[]): boolean {
   const wanted = plainBlock(text);
   if (!wanted) return false;
-  return messages.some((body) =>
-    [...plainBlock(body).matchAll(CODE)].some(([, fence = "", inside = ""]) =>
-      // A fenced block starts with its language line.
-      [inside, ...(fence.length > 2 ? [inside.replace(/^[^\n]*\n/, "")] : [])].some(
-        (code) => plainBlock(code) === wanted,
-      ),
-    ),
-  );
+  return messages.some((message) => {
+    const body = plainBlock(message);
+    if (HIDES.test(body.replace(CODE, " "))) return false;
+    return [...body.matchAll(CODE)].some(([, fence = "", inside = ""]) => {
+      const [, info = "", block = ""] = /^([^\n]*)\n([\s\S]*)$/.exec(inside) ?? [];
+      const code = fence.length < 3 ? inside : CODE_FENCE.test(info.trim()) ? block : "";
+      return plainBlock(code) === wanted;
+    });
+  });
 }
 
 /**

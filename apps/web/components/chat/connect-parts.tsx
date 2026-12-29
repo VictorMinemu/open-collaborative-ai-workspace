@@ -10,8 +10,10 @@ import {
 } from "@ocw/contracts";
 import { createElement, Fragment, type ReactNode } from "react";
 import { untrustedNodes } from "@/components/approvals/untrusted-text";
+import { CARD_ACTIONS } from "@/components/chat/agent-card-styles";
 import { isApiError } from "@/lib/api";
 import { UnsafeAuthorizeUrlError } from "@/lib/connect-queries";
+import { cn } from "@/lib/utils";
 
 /**
  * The connect card's shared parts (07.41 D-05; UI-SPEC "Shared card anatomy"): copy rows as nodes, audience lines, the
@@ -93,6 +95,11 @@ export function audienceNames(language: ConnectLanguage, line: ConnectAudienceLi
 export const HINT = "break-words text-muted-foreground text-xs leading-4";
 export const BODY = "break-words text-[13px] leading-5";
 export { CARD_ACTIONS as FOOTER } from "@/components/chat/agent-card-styles";
+/** A widget's own padding, or none where the chat's compact frame already insets it (ADR-0163). */
+export const bodyOf = (compact: boolean) => cn("grid min-w-0 gap-2", !compact && "px-3.5 pb-3.5");
+/** A widget's actions: the footer band, or a plain row under the text in the compact frame. */
+export const footerOf = (compact: boolean) =>
+  compact ? "mt-2 flex flex-wrap items-center gap-2" : CARD_ACTIONS;
 /** The footer's button row: right-aligned inline, stacked full width with the primary on top at 390. */
 export const FOOTER_ROW =
   "flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch";
