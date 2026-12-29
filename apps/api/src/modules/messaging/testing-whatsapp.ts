@@ -113,7 +113,7 @@ export type SyntheticPeer = {
 type FetchFrame = Extract<MessagingFrame, { kind: "fetch_history" }>;
 type SendFrame = Extract<MessagingFrame, { kind: "personal_send" }>;
 /** A test's answer to one `fetch_history`: the reply, then frames the worker pushes afterwards (results). */
-export type FetchAnswer = { reply: MessagingFrame; then?: MessagingFrame[] };
+export type FetchAnswer = { reply: MessagingFrame; after?: MessagingFrame[] };
 export function personalWorker() {
   const byId = new Map<string, SyntheticPeer>();
   /** Every `start` frame the controller answered, across links and sessions (the pairing number tests count them). */
@@ -151,10 +151,10 @@ export function personalWorker() {
             return { kind: "result", outcome: sendOutcome };
           case "fetch_history": {
             const answer = onFetch?.(linkId, frame) ?? { reply: { kind: "ack" } };
-            if (answer.then?.length)
+            if (answer.after?.length)
               setImmediate(() => {
                 void (async () => {
-                  for (const next of answer.then ?? []) await w.request(next);
+                  for (const next of answer.after ?? []) await w.request(next);
                 })().catch(() => {});
               });
             return answer.reply;

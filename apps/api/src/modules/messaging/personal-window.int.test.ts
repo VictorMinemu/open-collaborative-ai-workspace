@@ -319,7 +319,7 @@ describe("scope pushes, paced history and readiness", () => {
       const items = historyItems(frame.chat, ages);
       return {
         reply: { kind: "ack" },
-        then: [
+        after: [
           { kind: "personal", items },
           { kind: "history_done", chats: 0, messages: items.length },
         ],
