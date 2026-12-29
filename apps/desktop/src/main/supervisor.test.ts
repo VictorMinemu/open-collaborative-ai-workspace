@@ -462,6 +462,15 @@ describe("deliberate shutdown", () => {
         await h.sup.stopForInstall({ instanceId: original.instanceId, holdId: "mine" }, () => true, true),
       ).toBe(level === "automatic");
       expect(h.requestStop).toHaveBeenCalledTimes(Number(level === "automatic"));
+      // ADR-0162: a required update also at `notify`, never at `off` or an unknown level.
+      if (level === "automatic") return;
+      expect(
+        await h.sup.stopForInstall(
+          { instanceId: original.instanceId, holdId: "mine" },
+          () => true,
+          "required",
+        ),
+      ).toBe(level === "notify");
     },
   );
   it("does not retire a stopped owner when authorization changes during discovery", async () => {

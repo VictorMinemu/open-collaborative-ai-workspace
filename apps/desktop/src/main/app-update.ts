@@ -16,12 +16,17 @@
 // - ADR-0109: where the platform updater can switch, the person picks the Stable or Staging channel (tray and Runtime
 //   menu only). The controller accepts only the chosen channel's versions, switches only while nothing is downloaded,
 //   waiting or restarting, and checks again at once. No downgrade: leaving Staging waits for a newer stable release.
+// - ADR-0162: the title bar shows this state (title-bar-update.ts). `off` looks once a day and downloads nothing. A
+//   required release (required-update.ts) restarts by itself at `automatic` and `notify`: after a notice, only when the
+//   daemon holds without draining and no window has unsent text, and never again for a version that did not install.
 
 import { AppUpdateHoldAnswer, DaemonAppUpdate, type OnboardingUpdate } from "../shared/ipc";
+import { isRequiredUpdate, RequiredSchedule, type RequiredScheduleView } from "./required-update";
 import { channelOfVersion, isChannelVersion, UpdateChannel } from "./update-channel";
 import { compareVersions, isReleasePageUrl } from "./update-check";
 
-const RELEASE_TAG_URL = "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/tag/v";
+export const RELEASE_TAG_URL =
+  "https://github.com/VictorMinemu/open-collaborative-ai-workspace/releases/tag/v";
 const STABLE_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 
 /** The person has been away this long (system idle time) before an unattended restart (D-08). */
@@ -46,6 +51,9 @@ export const UPDATE_SENTENCES = {
   upToDate: "OCW is up to date.",
   /** ADR-0109: on Stable while a Staging build runs, and no newer stable release exists yet (no downgrade). */
   stableWaits: "OCW stays on this staging build until a newer stable release is out.",
+  /** ADR-0162, title bar only. */
+  downloadFailed: "The download did not finish.",
+  installFailed: "The update could not be installed.",
 } as const;
 
 /**
@@ -120,12 +128,20 @@ export interface AppUpdateDeps {
   /** Opaque main-process installation, generation and instance snapshot. */
   owner: () => string | null;
   /** Re-prove this hold on its own instance or prove absence. */
-  shutdown: (holdId: string | null, current: () => boolean, automatic: boolean) => Promise<boolean>;
+  shutdown: (
+    holdId: string | null,
+    current: () => boolean,
+    automatic: boolean | "required",
+  ) => Promise<boolean>;
   quit: () => void;
   /** `app.relaunch()`: the quit goes on and this version opens again (an install that did not start, WR-01). */
   relaunch: () => void;
   /** Records an install that did not start, for a one-time "OCW was not updated" notice at the next start (WR-01). */
   recordFailure: (version: string) => void;
+  /** ADR-0162: a restart is about to install this version; the next start tells whether it did. */
+  recordAttempt?: (version: string) => void;
+  /** ADR-0162: a window has text the person has not sent, or a dictation in progress. */
+  unsentWork?: () => Promise<boolean>;
   /** The system idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
   idleSeconds: () => number;
   notify: (title: string, body: string) => void;
@@ -160,13 +176,21 @@ type WaitingFor = "sessions" | "runtime_update";
 type Phase =
   | { kind: "idle" }
   | { kind: "checking" }
+  /** ADR-0162: seen at `off`, not downloaded. */
+  | { kind: "available"; version: string }
   | { kind: "downloading"; version: string; percent: number }
   | { kind: "ready"; version: string }
   | { kind: "waiting"; version?: string; running: number; waitingFor: WaitingFor }
   | { kind: "restarting"; version?: string }
   | { kind: "fallback"; version: string; url: string };
 
-/** What the tray, the Runtime menu and the onboarding window render. */
+/** ADR-0162: why the last step failed, for the title bar. The menus keep `notice`, which only a click sets. */
+interface UpdateProblem {
+  sentence: string;
+  version?: string;
+}
+
+/** What the title bar, the tray, the Runtime menu and the onboarding window render. */
 export interface AppUpdateView {
   phase: Phase["kind"];
   version?: string;
@@ -180,6 +204,13 @@ export interface AppUpdateView {
   notice: string | null;
   /** ADR-0109: the update channel; present only where the person can switch it. */
   channel?: UpdateChannel;
+  /** ADR-0162: a click started the running check. */
+  clicked?: true;
+  /** ADR-0162: the release requires this version of the app to update. */
+  required?: true;
+  /** ADR-0162: when a required update restarts the app by itself; absent when it will not. */
+  schedule?: RequiredScheduleView;
+  problem?: UpdateProblem;
 }
 
 type Action = () => void | Promise<void>;
@@ -192,9 +223,11 @@ interface PendingHold {
   /** A hold request of this wait is queued or in flight. */
   asking: boolean;
 }
+/** Who asked for the restart: a click, an absence at `automatic`, or a required release (ADR-0162). */
+type RestartMode = "click" | "away" | "required";
 interface Acting {
   owner: string;
-  automatic: boolean;
+  mode: RestartMode;
   previous: Phase;
   /** The hold the action runs under (null: none was needed). */
   holdId: string | null;
@@ -281,6 +314,13 @@ export class AppUpdateController {
   private level: UpdateLevel = "notify";
   private channel: UpdateChannel;
   private readyVersion: string | null = null;
+  private requiredVersion: string | null = null;
+  /** A runtime of this run reported the level (ADR-0162): nothing is forced on a guess. */
+  private levelKnown = false;
+  private readonly schedule = new RequiredSchedule();
+  private problem: UpdateProblem | null = null;
+  /** The version whose install did not go through: only a click tries it again. */
+  private failedVersion: string | null = null;
   private attempt = 0;
   private delivery?: { version: string; downloadedFile: string };
   /** The quit is the update's restart (a click or the unattended restart): install silently and relaunch. */
@@ -363,41 +403,59 @@ export class AppUpdateController {
     if (!status.reported) {
       if (this.pending) this.endWait(this.pending, UPDATE_SENTENCES.runtimeUnreachable, true);
       this.syncIdleTimer();
+      // Paused or stopped by the person: nothing runs, so a required update need not wait for it.
+      if (this.deps.daemon() !== "ours") this.tickRequired(0);
       return;
     }
     const next = status.level ?? "notify";
     const changed = next !== this.level;
+    // Seen at `off` and not downloaded: any other level downloads it now.
+    if (changed && this.level === "off" && this.phase.kind === "available") this.lastAutoAt = null;
     this.level = next;
+    this.levelKnown = !!status.level;
     if (!this.firstDone) this.firstCheck();
     else if (changed) this.scheduleAuto();
     this.syncIdleTimer();
     const parsed = DaemonAppUpdate.safeParse(status.appUpdate);
     if (parsed.success) this.onHoldStatus(parsed.data);
+    this.tickRequired(parsed.success ? parsed.data.running : 0);
   }
 
   /** Check, and download what it finds. Never throws: a failure becomes a sentence (a click) or nothing (automatic). */
   async check(source: "auto" | "click"): Promise<void> {
     const updater = this.updater;
     if (!updater || this.stopped || this.pending || this.acting) return;
-    if (this.phase.kind !== "idle" && this.phase.kind !== "fallback") return;
-    if (source === "auto" && this.level === "off") return;
+    if (source === "auto" && this.phase.kind === "ready") return this.checkBeyondReady(updater);
+    if (source === "click" && this.phase.kind === "checking") {
+      // The daily check is already asking: its answer now goes to the person.
+      this.source = "click";
+      this.problem = null;
+      return this.deps.onChange();
+    }
+    if (!this.resting()) return;
+    const seen = this.phase.kind === "available" ? this.phase : null;
     const attempt = ++this.attempt;
     this.delivery = undefined;
     this.source = source;
     this.notice = null;
+    if (source === "click") this.problem = null;
     this.set({ kind: "checking" });
     let result: Awaited<ReturnType<UpdaterLike["checkForUpdates"]>>;
     try {
       result = await updater.checkForUpdates();
     } catch (error) {
-      if (this.attempt === attempt) this.fail(error);
+      if (this.attempt !== attempt) return;
+      this.fail(error);
+      if (seen && this.source === "auto") this.set(seen);
       return;
     }
     if (this.stopped || this.attempt !== attempt || this.current().kind !== "checking") return;
-    const version = this.channelVersion(result?.updateInfo?.version);
-    if (!result?.isUpdateAvailable || !version || compareVersions(version, this.deps.currentVersion) <= 0) {
+    const version = this.newerVersion(result, this.deps.currentVersion);
+    if (!version) {
+      this.requiredVersion = null;
+      this.problem = null;
       this.set({ kind: "idle" });
-      if (source === "click") {
+      if (this.source === "click") {
         const waits = this.channel === "stable" && channelOfVersion(this.deps.currentVersion) === "staging";
         this.deps.notify(
           waits ? UPDATE_SENTENCES.stableWaits : UPDATE_SENTENCES.upToDate,
@@ -406,6 +464,43 @@ export class AppUpdateController {
       }
       return;
     }
+    this.requiredVersion = isRequiredUpdate(result?.updateInfo, this.deps.currentVersion) ? version : null;
+    // `off` never downloads by itself (D-08); the title bar offers it.
+    if (this.source === "auto" && this.level === "off") return this.set({ kind: "available", version });
+    await this.download(updater, version, attempt);
+  }
+
+  /** The offered version when this channel accepts it and it is newer than `than`. */
+  private newerVersion(
+    result: Awaited<ReturnType<UpdaterLike["checkForUpdates"]>>,
+    than: string,
+  ): string | null {
+    const version = result?.isUpdateAvailable ? this.channelVersion(result.updateInfo?.version) : null;
+    return version && compareVersions(version, than) > 0 ? version : null;
+  }
+
+  /**
+   * ADR-0162: the daily check with an update already waiting. A newer release takes its place, so a required one is not
+   * hidden behind one the person ignored; anything else leaves the ready update as it is.
+   */
+  private async checkBeyondReady(updater: UpdaterLike): Promise<void> {
+    const ready = this.phase;
+    if (ready.kind !== "ready" || this.level === "off" || this.finishing || this.permission) return;
+    const result = await updater.checkForUpdates().catch(() => null);
+    // A restart, a sleep or a quit meanwhile keeps the update it started with.
+    if (this.stopped || this.phase !== ready || this.finishing || this.permission || this.unattendedAsking)
+      return;
+    const version = this.newerVersion(result, ready.version);
+    if (!version) return;
+    const attempt = ++this.attempt;
+    this.delivery = undefined;
+    this.source = "auto";
+    this.readyVersion = null;
+    this.requiredVersion = isRequiredUpdate(result?.updateInfo, this.deps.currentVersion) ? version : null;
+    await this.download(updater, version, attempt);
+  }
+
+  private async download(updater: UpdaterLike, version: string, attempt: number): Promise<void> {
     this.set({ kind: "downloading", version, percent: 0 });
     try {
       const paths = await updater.downloadUpdate();
@@ -435,19 +530,19 @@ export class AppUpdateController {
     if (!switchChannel(next)) return false;
     this.channel = next;
     this.notice = null;
+    this.problem = null;
     this.deps.onChange();
     void this.check("click");
     return true;
   }
 
   private channelSwitchable(): boolean {
-    return (
-      (this.phase.kind === "idle" || this.phase.kind === "fallback") &&
-      !this.pending &&
-      !this.acting &&
-      !this.finishing &&
-      !this.permission
-    );
+    return this.resting() && !this.pending && !this.acting && !this.finishing && !this.permission;
+  }
+
+  /** Nothing is running and nothing is downloaded: a check may start. */
+  private resting(): boolean {
+    return this.phase.kind === "idle" || this.phase.kind === "fallback" || this.phase.kind === "available";
   }
 
   private channelVersion(value: unknown): string | null {
@@ -457,7 +552,23 @@ export class AppUpdateController {
   /** "Restart to update": hold the daemon (drain), then quit; the install starts from the quit event. */
   async restart(): Promise<void> {
     if (this.phase.kind !== "ready") return;
+    this.schedule.interrupt();
     await this.holdThen(this.restartAction);
+  }
+
+  /** "Later" on a required update's countdown (ADR-0162). False when there is nothing to postpone, or no more. */
+  postpone(): boolean {
+    if (!this.forced() || !this.schedule.postpone(this.now())) return false;
+    this.deps.onChange();
+    return true;
+  }
+
+  /** The last restart did not leave `version` running (read once at the start). */
+  installFailed(version: string): void {
+    if (this.stopped) return;
+    this.failedVersion = version;
+    this.problem = { sentence: UPDATE_SENTENCES.installFailed, version };
+    this.deps.onChange();
   }
 
   /**
@@ -469,17 +580,18 @@ export class AppUpdateController {
     if (this.stopped || this.pending || this.acting || this.finishing || this.permission) return;
     const previous = this.phase;
     this.notice = null;
+    this.problem = null;
     const daemon = this.deps.daemon();
     if (daemon === "external_install") {
-      this.notice = UPDATE_SENTENCES.externalRuntime;
+      this.refuse(UPDATE_SENTENCES.externalRuntime, previous);
       return this.set(previous);
     }
     const owner = this.deps.owner();
     if (!owner) {
-      this.notice = UPDATE_SENTENCES.runtimeUnreachable;
+      this.refuse(UPDATE_SENTENCES.runtimeUnreachable, previous);
       return this.set(previous);
     }
-    if (daemon !== "ours") return this.run(action, previous, null, owner);
+    if (daemon !== "ours") return this.run(action, previous, null, owner, "click");
     const pending: PendingHold = { action, previous, holdId: null, asking: false, owner };
     this.pending = pending;
     this.boundTimer = this.timer(WAIT_BOUND_MS, () => {
@@ -509,6 +621,7 @@ export class AppUpdateController {
     if (this.stopped) return;
     this.epoch++;
     this.reported = false;
+    this.schedule.interrupt();
     this.cancelWait();
     if (this.phase.kind === "checking" || this.phase.kind === "downloading") {
       this.attempt++;
@@ -527,6 +640,8 @@ export class AppUpdateController {
     const version = this.readyVersion;
     const restart = this.restartRequested;
     const acting = this.acting;
+    // An ordinary quit installs at `automatic`, and a required update wherever it may be enforced (ADR-0162).
+    const mode = restart ? acting?.mode : this.enforced() ? "required" : undefined;
     let acquired: string | null = null;
     try {
       if (
@@ -545,8 +660,9 @@ export class AppUpdateController {
         this.epoch === epoch &&
         this.readyVersion === version &&
         this.acting === acting &&
-        (!acting?.automatic || this.away()) &&
-        ((restart && !acting?.automatic) || (this.level === "automatic" && this.reported));
+        (mode !== "away" || this.away()) &&
+        (mode === "click" ||
+          (mode === "required" ? this.enforced() : this.level === "automatic" && this.reported));
       if (!owner || daemon === "external_install" || (acting && acting.owner !== owner) || !valid())
         return false;
       if (!restart && daemon === "ours") {
@@ -573,7 +689,8 @@ export class AppUpdateController {
         this.readyVersion = null;
         return false;
       }
-      if (!(await this.deps.shutdown(id, valid, !restart || !!acting?.automatic)) || !valid()) return false;
+      if (!(await this.deps.shutdown(id, valid, mode === "required" ? mode : mode !== "click")) || !valid())
+        return false;
       this.permission = { version, restart, epoch };
       return true;
     } catch {
@@ -626,6 +743,13 @@ export class AppUpdateController {
     // Review WR-03: the installer or the swap would kill a daemon started by hand from the install folder.
     this.installStarted = true;
     let started = false;
+    if (restart) {
+      try {
+        this.deps.recordAttempt?.(version);
+      } catch {
+        // Best effort: the installers' own results still count.
+      }
+    }
     try {
       // Silent; relaunch only when the quit is the update's restart (a normal quit at `automatic` stays quit).
       started = this.deps.daemon() !== "external_install" && updater.install(true, restart) === true;
@@ -659,6 +783,11 @@ export class AppUpdateController {
     }
     if (p.kind === "fallback") view.url = p.url;
     if (this.deps.switchChannel) view.channel = this.channel;
+    if (p.kind === "checking" && this.source === "click") view.clicked = true;
+    if (version && version === this.requiredVersion) view.required = true;
+    const schedule = this.forced() ? this.schedule.view() : null;
+    if (schedule) view.schedule = schedule;
+    if (this.problem) view.problem = this.problem;
     return view;
   }
 
@@ -757,7 +886,7 @@ export class AppUpdateController {
     this.pending = null;
     this.clear(this.boundTimer);
     this.boundTimer = null;
-    await this.run(pending.action, pending.previous, pending.holdId, pending.owner);
+    await this.run(pending.action, pending.previous, pending.holdId, pending.owner, "click");
   }
 
   /** Ends a wait. Its known hold is released by id; a request still in flight releases the hold it started itself. */
@@ -767,8 +896,15 @@ export class AppUpdateController {
     this.clear(this.boundTimer);
     this.boundTimer = null;
     if (release && pending.holdId) this.releaseHold(pending.holdId);
-    this.notice = notice;
+    this.notice = null;
+    if (notice) this.refuse(notice, pending.previous);
     this.set(pending.previous);
+  }
+
+  /** Why a restart did not happen, on the menus and, for an update, in the title bar. */
+  private refuse(sentence: string, previous: Phase): void {
+    this.notice = sentence;
+    if (previous.kind === "ready") this.problem = { sentence, version: previous.version };
   }
 
   private async run(
@@ -776,9 +912,9 @@ export class AppUpdateController {
     previous: Phase,
     holdId: string | null,
     owner: string,
-    automatic = false,
+    mode: RestartMode,
   ): Promise<void> {
-    const acting: Acting = { previous, holdId, owner, automatic };
+    const acting: Acting = { previous, holdId, owner, mode };
     this.acting = acting;
     const version = versionOf(previous);
     this.set(version ? { kind: "restarting", version } : { kind: "restarting" });
@@ -836,11 +972,11 @@ export class AppUpdateController {
     this.scheduleAuto();
   }
 
-  /** The next automatic check: now when none ran within `checkEveryMs`, else when it is due; never at `off`. */
+  /** The next automatic check: now when none ran within `checkEveryMs`, else when it is due. */
   private scheduleAuto(): void {
     this.clear(this.autoTimer);
     this.autoTimer = null;
-    if (!this.firstDone || this.stopped || !this.updater || this.level === "off") return;
+    if (!this.firstDone || this.stopped || !this.updater) return;
     const every = this.deps.checkEveryMs ?? CHECK_EVERY_MS;
     const due = this.lastAutoAt === null ? 0 : this.lastAutoAt + every - this.now();
     if (due <= 0) {
@@ -865,6 +1001,7 @@ export class AppUpdateController {
       this.updater !== null &&
       this.level === "automatic" &&
       this.reported &&
+      this.readyVersion !== this.failedVersion &&
       !this.finishing &&
       !this.permission &&
       this.phase.kind === "ready" &&
@@ -897,44 +1034,110 @@ export class AppUpdateController {
     }
   }
 
+  /** ADR-0162: a required version is ready and a level reported in this run allows installing it unasked. */
+  private enforced(): boolean {
+    return (
+      this.updater !== null &&
+      this.readyVersion !== null &&
+      this.readyVersion === this.requiredVersion &&
+      this.readyVersion !== this.failedVersion &&
+      this.levelKnown &&
+      this.level !== "off"
+    );
+  }
+
+  /** `enforced`, with nothing else going on. */
+  private forced(): boolean {
+    return (
+      this.enforced() &&
+      !this.stopped &&
+      !this.finishing &&
+      !this.permission &&
+      this.phase.kind === "ready" &&
+      !this.pending &&
+      !this.acting &&
+      this.deps.daemon() !== "external_install"
+    );
+  }
+
+  /** Every status poll drives a required update's notice, waits and restart. */
+  private tickRequired(running: number): void {
+    if (!this.forced()) return;
+    const before = JSON.stringify(this.schedule.view());
+    const next = this.schedule.tick(this.now(), running);
+    if (next === "notify") {
+      const view = this.schedule.view();
+      const later = view?.kind === "countdown" && view.canPostpone;
+      this.deps.notify(
+        "A required update is ready",
+        `OCW restarts in 5 minutes to install v${this.readyVersion}, once no session is running.${later ? " You can postpone it from the title bar." : ""}`,
+      );
+    }
+    if (next === "due") void this.requiredDue();
+    if (JSON.stringify(this.schedule.view()) !== before) this.deps.onChange();
+  }
+
+  private async requiredDue(): Promise<void> {
+    if (this.unattendedAsking) return;
+    this.unattendedAsking = true;
+    let unsent = false;
+    try {
+      unsent = (await this.deps.unsentWork?.()) ?? false;
+    } catch {
+      // A page that does not answer has nothing left to save.
+    }
+    this.unattendedAsking = false;
+    if (!this.forced()) return;
+    if (unsent) this.schedule.wait("unsent");
+    else if (!this.schedule.clear(this.now())) return this.unattendedRestart("required");
+    this.deps.onChange();
+  }
+
   /** Away ≥ 30 min and the daemon holds without draining (nothing runs): restart into the update. */
   private async idleTick(): Promise<void> {
     if (this.unattendedAsking || !this.unattendedAllowed() || !this.away()) return;
+    await this.unattendedRestart("away");
+  }
+
+  /** Restarts only on an idle hold (never a drain) while `mode` still allows it. */
+  private async unattendedRestart(mode: "away" | "required"): Promise<void> {
+    const allowed = () => (mode === "away" ? this.unattendedAllowed() : this.forced());
+    const present = () => mode === "away" && !this.away();
     const daemon = this.deps.daemon();
     const owner = this.deps.owner();
     const epoch = this.epoch;
     if (daemon === "external_install" || !owner) return;
-    if (daemon !== "ours") return this.run(this.restartAction, this.phase, null, owner, true);
+    if (daemon !== "ours") return this.run(this.restartAction, this.phase, null, owner, mode);
     this.unattendedAsking = true;
     // Review CR-01: the answer is handled inside its own turn of the chain, so a click that came meanwhile sends its
     // hold only after this one was released.
     const holdId = await this.serial(async () => {
-      if (!this.unattendedAllowed() || epoch !== this.epoch || owner !== this.deps.owner() || !this.away())
-        return null;
+      if (!allowed() || epoch !== this.epoch || owner !== this.deps.owner() || present()) return null;
       const answer = await this.askHold(false);
       if (!answer) await this.releaseLostHold();
-      if (
-        !this.idleHold(answer) ||
-        !this.unattendedAllowed() ||
-        epoch !== this.epoch ||
-        owner !== this.deps.owner()
-      ) {
+      if (!this.idleHold(answer) || !allowed() || epoch !== this.epoch || owner !== this.deps.owner()) {
         if (answer?.holdId) await this.sendRelease(answer.holdId);
+        if (mode === "required" && allowed())
+          this.schedule.wait(answer?.blocked ? "runtime_update" : "sessions", answer?.running ?? 0);
         return null;
       }
       return answer.holdId;
     });
     this.unattendedAsking = false;
-    if (!holdId) return;
+    if (!holdId) {
+      if (mode === "required") this.deps.onChange();
+      return;
+    }
     if (
-      !this.unattendedAllowed() ||
-      !this.away() ||
+      !allowed() ||
+      present() ||
       epoch !== this.epoch ||
       owner !== this.deps.owner() ||
       this.deps.daemon() !== "ours"
     )
       return this.releaseHold(holdId);
-    await this.run(this.restartAction, this.phase, holdId, owner, true);
+    if (mode === "required") this.schedule.interrupt();
+    await this.run(this.restartAction, this.phase, holdId, owner, mode);
   }
 
   private completedDelivery() {
@@ -956,11 +1159,13 @@ export class AppUpdateController {
       } catch {
         if (this.stopped || this.attempt !== attempt) return;
         this.notice = UPDATE_SENTENCES.macPrepareFailed;
+        this.problem = { sentence: UPDATE_SENTENCES.macPrepareFailed, version };
         return this.set({ kind: "fallback", version, url: `${RELEASE_TAG_URL}${version}` });
       }
       if (this.stopped || this.attempt !== attempt || this.current().kind !== "downloading") return;
     }
     this.readyVersion = version;
+    if (this.problem && version !== this.failedVersion) this.problem = null;
     this.set({ kind: "ready", version });
   }
 
@@ -968,7 +1173,16 @@ export class AppUpdateController {
     if (this.stopped) return;
     this.attempt++;
     this.delivery = undefined;
-    if (this.source === "click") this.notice = updateErrorSentence(error);
+    const sentence = updateErrorSentence(error);
+    if (this.source === "click") this.notice = sentence;
+    // Unasked, only a download that fails is worth a word: there is an update and it did not arrive (ADR-0162).
+    const version = versionOf(this.phase);
+    if (version)
+      this.problem = {
+        sentence: sentence === UPDATE_SENTENCES.checkFailed ? UPDATE_SENTENCES.downloadFailed : sentence,
+        version,
+      };
+    else if (this.source === "click") this.problem = { sentence };
     this.set({ kind: "idle" });
   }
 
@@ -1006,7 +1220,7 @@ const CHECK_LABEL = "Check for updates…";
 const MOVE_LABEL = "Move OCW to Applications to get automatic updates";
 
 /** D-05, ADR-0046 § 5: from a disk image, a translocated copy or an unwritable folder outside Applications (IN-02). */
-function canMove(view: AppUpdateView): boolean {
+export function canMove(view: AppUpdateView): boolean {
   return (
     view.fallback === "dmg" ||
     view.fallback === "translocated" ||
@@ -1020,7 +1234,7 @@ function updateAvailableLabel(view: AppUpdateView, version: string): string {
     : `Update available (v${version})`;
 }
 
-function waitingLabel(view: AppUpdateView): string {
+export function waitingLabel(view: AppUpdateView): string {
   if (view.waitingFor === "runtime_update") return "Waiting for a runtime update to finish…";
   const n = view.running ?? 0;
   if (n === 1) return "Waiting for 1 session to finish…";
@@ -1078,7 +1292,7 @@ export interface UpdateChannelMenu {
 export function updateChannelMenu(view: AppUpdateView): UpdateChannelMenu | null {
   const current = view.channel;
   if (!current) return null;
-  const enabled = view.phase === "idle" || view.phase === "fallback";
+  const enabled = view.phase === "idle" || view.phase === "fallback" || view.phase === "available";
   return {
     label: "Update channel",
     items: [

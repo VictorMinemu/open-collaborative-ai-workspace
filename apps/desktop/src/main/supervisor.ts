@@ -349,7 +349,7 @@ export class DaemonSupervisor extends EventEmitter {
   async stopForInstall(
     hold: { instanceId: string; holdId: string } | null,
     current: () => boolean = () => true,
-    automatic = false,
+    automatic: boolean | "required" = false,
   ) {
     if (!current() || this.stopping || (this.checking && this._state !== "running")) return false;
     if (!hold) {
@@ -374,7 +374,10 @@ export class DaemonSupervisor extends EventEmitter {
         !previousEnrollment &&
         revision + 1 === this.revision &&
         isDeepStrictEqual(owner, fresh) &&
-        (!automatic || report.runtimeUpdates?.effectiveLevel === "automatic") &&
+        (!automatic ||
+          report.runtimeUpdates?.effectiveLevel === "automatic" ||
+          // ADR-0162: a required update installs at `notify` too, never at `off` or an unknown level.
+          (automatic === "required" && report.runtimeUpdates?.effectiveLevel === "notify")) &&
         held?.state === "held" &&
         held.running === 0 &&
         held.holdId === hold.holdId &&
