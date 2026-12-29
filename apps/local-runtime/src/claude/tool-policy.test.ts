@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promptFilePath, WORK_PROMPT_UPLOADS_DIR } from "@ocw/contracts";
 import { afterAll, describe, expect, it } from "vitest";
-import { readOnlyDenyReason, secretDenyReason } from "./tool-policy.js";
+import { readOnlyDenyReason, readOnlyDenyRules, secretDenyReason } from "./tool-policy.js";
 
 describe("Work Zone prompt uploads in shell commands (ADR-0045)", () => {
   const home = mkdtempSync(join(tmpdir(), "ocw-upload-policy-"));
@@ -63,6 +63,10 @@ describe("a session that only reads its project (ADR-0173)", () => {
   writeFileSync(join(home, "project-two", "b.ts"), "");
   symlinkSync(join(home, "outside.txt"), join(cwd, "link.txt"));
   symlinkSync(home, join(cwd, "up"));
+  for (const name of [".env", ".env.staging", ".npmrc", ".mcp.json"]) writeFileSync(join(cwd, name), "");
+  mkdirSync(join(cwd, ".git"));
+  writeFileSync(join(cwd, ".git", "config"), "");
+  symlinkSync(join(cwd, ".env.staging"), join(cwd, "notes.txt"));
 
   it.each([
     ["Read", { file_path: "src/a.ts" }],
@@ -115,5 +119,37 @@ describe("a session that only reads its project (ADR-0173)", () => {
     ["Grep", { pattern: "x", glob: "../*" }],
   ])("stays inside the project: %s %j", async (tool, input) => {
     expect(await readOnlyDenyReason(cwd, tool, input)).not.toBeNull();
+  });
+
+  it.each([
+    ["Read", { file_path: ".env" }],
+    ["Read", { file_path: "notes.txt" }],
+    ["Read", { file_path: ".npmrc" }],
+    ["Read", { file_path: ".mcp.json" }],
+    ["Read", { file_path: ".git/config" }],
+    ["Grep", { pattern: "url", path: ".git" }],
+    ["Grep", { pattern: "x", path: ".env.staging" }],
+    ["Grep", { pattern: "x", glob: ".env.staging" }],
+    ["Grep", { pattern: "x", glob: "**/.env*" }],
+    ["Grep", { pattern: "x", glob: "{*.ts,.npmrc}" }],
+    ["Grep", { pattern: "x", glob: "*.ts .npmrc" }],
+    ["Grep", { pattern: "x", glob: "*.pem" }],
+  ])("reads no secret of the project: %s %j", async (tool, input) => {
+    expect(await readOnlyDenyReason(cwd, tool, input)).toMatch(/cannot read that part/);
+  });
+
+  it("keeps a search without a name away from every secret name", () => {
+    const rules = readOnlyDenyRules();
+    for (const name of [
+      ".env",
+      ".env.*",
+      "*.pem",
+      ".npmrc",
+      ".netrc",
+      "credentials.json",
+      ".git/**",
+      ".mcp.json",
+    ])
+      expect(rules).toContain(`Read(**/${name})`);
   });
 });

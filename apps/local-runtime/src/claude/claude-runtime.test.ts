@@ -4353,7 +4353,12 @@ describe("ClaudeCodeRuntime — a session that only reads (ADR-0173)", () => {
       settingSources: [],
       strictMcpConfig: true,
       mcpServers: {},
+      settings: { autoMemoryEnabled: false },
+      env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
     });
+    expect((q.params.options.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(
+      "Read(**/.env.*)",
+    );
     expect("plugins" in q.params.options).toBe(false);
     expect("managedSettings" in q.params.options).toBe(false);
   });
@@ -4405,6 +4410,10 @@ describe("ClaudeCodeRuntime — a session that only reads (ADR-0173)", () => {
     await settle();
     const last = queries.at(-1) as FakeQuery;
     expect("plugins" in last.params.options).toBe(false);
-    expect(last.params.options.settingSources).toEqual([]);
+    expect(last.params.options).toMatchObject({
+      settingSources: [],
+      settings: { autoMemoryEnabled: false },
+      env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" },
+    });
   });
 });

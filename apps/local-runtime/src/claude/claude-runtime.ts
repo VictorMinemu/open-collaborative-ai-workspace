@@ -125,6 +125,7 @@ import {
   folderToolDenyReason,
   READ_ONLY_CLAUDE_TOOLS,
   readOnlyDenyReason,
+  readOnlyDenyRules,
   secretDenyReason,
   secretDenyRules,
   summarizeToolInput,
@@ -885,13 +886,18 @@ export class ClaudeCodeRuntime implements AgentRuntime {
       settings: {
         permissions: bypass
           ? { deny: secretDenyRules() }
-          : { deny: secretDenyRules(), disableBypassPermissionsMode: "disable" },
+          : {
+              deny: [...secretDenyRules(), ...(s.readOnly ? readOnlyDenyRules() : [])],
+              disableBypassPermissionsMode: "disable",
+            },
+        // The device owner's own notes about this folder are loaded without any setting source.
+        ...(s.readOnly ? { autoMemoryEnabled: false } : {}),
         // 07.18 (D-13, A-06): the flag layer beats project settings, so a repository cannot redirect the token.
         // 07.18.1 (D-04): for a proxy credential it pins the proxy's base URL; the credential itself never goes here.
         ...(credential.flagEnv ? { env: credential.flagEnv } : {}),
         ...(personal ? PERSONAL_SETUP_PINS : {}),
       },
-      env: credential.env,
+      env: s.readOnly ? { ...credential.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : credential.env,
       abortController: s.abort,
       stderr: (data: string) => {
         if (!s.workspace && !s.connectors) this.log.debug(`[claude-code ${s.id}] ${redact(data.trimEnd())}`);
