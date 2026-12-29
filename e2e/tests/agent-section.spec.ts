@@ -1065,10 +1065,14 @@ test("the first page opens private work, negotiates a deadline and returns the r
     await say("Confirmo", /Enviaste el resultado/);
     await decide("verify", 5);
     await expect(desk).toContainText("Resultado verificado", { timeout: 12000 });
-    await say("Oye, avisa a Nacho de que llega mañana", /A quién te refieres|Avisaré/);
-    await say("Cancela", /No he aplicado/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // Anything that is not a decision on this work is the agent's: it opens a private chat with the words.
+    const other = "Oye, avisa a Nacho de que llega mañana";
+    await composer.fill(other);
+    await composer.press("Enter");
+    await expect.poll(() => chatIdOf(page), { timeout: 15000 }).not.toBeNull();
+    await expect(page.getByTestId("message").filter({ hasText: other })).toBeVisible();
   } finally {
     await sam.context.close();
     await admin.dispose();
