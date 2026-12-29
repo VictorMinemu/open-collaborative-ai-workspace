@@ -18,6 +18,7 @@ import {
   QuickChatOpenInAppArgs,
   QuickChatSizeArgs,
   SetBadgeCountArgs,
+  TitleBarUpdateActionArgs,
   toPublicProject,
   UpdateActionArgs,
 } from "./ipc";
@@ -761,6 +762,76 @@ it("the main window's workspace bridge forwards connector loopback commands and 
     vi.unstubAllGlobals();
     vi.doUnmock("electron");
   }
+});
+
+describe("the title bar bridge (ADR-0162)", () => {
+  type Bridge = Record<string, ((...args: unknown[]) => unknown) | undefined>;
+  const update = ["appUpdate", "appUpdateAction", "onAppUpdate"];
+  const menu = ["setTitleBarTheme", "showAppMenu"];
+
+  async function preload(platform: string, argv: string[], isMainFrame = true) {
+    const invoke = vi.fn(async (..._args: unknown[]) => null);
+    const on = vi.fn();
+    const removeListener = vi.fn();
+    const expose = vi.fn();
+    vi.doMock("electron", () => ({
+      contextBridge: { exposeInMainWorld: expose },
+      ipcRenderer: { invoke, on, removeListener },
+    }));
+    vi.stubGlobal(
+      "process",
+      Object.create(process, {
+        isMainFrame: { value: isMainFrame },
+        argv: { value: argv },
+        platform: { value: platform },
+      }),
+    );
+    vi.stubGlobal("window", { addEventListener: vi.fn() });
+    vi.resetModules();
+    await import("../preload/main");
+    const api = (expose.mock.calls.find(([name]) => name === "ocwDesktop")?.[1] ?? {}) as Bridge;
+    const names = Object.keys(api).filter((key) => [...update, ...menu].includes(key));
+    return { api, names: names.sort(), invoke, on, removeListener };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.doUnmock("electron");
+  });
+
+  it("only the main window gets it: the update everywhere, the menu on Windows and Linux", async () => {
+    const main = ["--ocw-main-window"];
+    expect((await preload("darwin", main)).names).toEqual(update);
+    for (const platform of ["win32", "linux"])
+      expect((await preload(platform, main)).names).toEqual([...update, ...menu].sort());
+    expect((await preload("darwin", [])).names).toEqual([]);
+    expect((await preload("win32", [...main, "--ocw-detached-window"])).names).toEqual([]);
+    expect((await preload("win32", main, false)).names).toEqual([]);
+  });
+
+  it("asks, listens and sends one word; main checks the word against its closed list", async () => {
+    const m = await preload("darwin", ["--ocw-main-window"]);
+    await m.api.appUpdate?.();
+    expect(m.invoke).toHaveBeenLastCalledWith(Channels.appUpdate);
+    await m.api.appUpdateAction?.("restart");
+    expect(m.invoke).toHaveBeenLastCalledWith(Channels.appUpdateAction, "restart");
+    await expect(m.api.appUpdateAction?.({ url: "https://evil.test" })).rejects.toThrow(TypeError);
+    expect(m.invoke).toHaveBeenCalledTimes(2);
+
+    const seen = vi.fn();
+    const stop = m.api.onAppUpdate?.(seen) as () => void;
+    const [channel, listener] = m.on.mock.calls.at(-1) as [string, (event: unknown, v: unknown) => void];
+    expect(channel).toBe(Channels.appUpdateChanged);
+    listener({ sender: "private" }, null);
+    expect(seen).toHaveBeenCalledExactlyOnceWith(null);
+    stop();
+    expect(m.removeListener).toHaveBeenCalledWith(channel, listener);
+
+    for (const action of ["check", "restart", "cancelWait", "postpone", "openRelease", "moveToApplications"])
+      expect(parseArgs(TitleBarUpdateActionArgs, action)).toBe(action);
+    for (const bad of ["install", "", undefined, { action: "restart" }, "https://evil.test"])
+      expect(() => parseArgs(TitleBarUpdateActionArgs, bad)).toThrow();
+  });
 });
 
 describe("scoped folder APIs (ADR-0072)", () => {

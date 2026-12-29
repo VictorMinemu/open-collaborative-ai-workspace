@@ -22,6 +22,9 @@ export interface SupervisorDeps {
   holdIdle?: (owner: VerifiedDaemon) => Promise<string | null>;
   /** `appUpdateRelease` for a hold `holdIdle` returned; never throws. */
   releaseHold?: (owner: VerifiedDaemon, holdId: string) => Promise<void>;
+  /** ADR-0162: an unpaired computer's own updates level, null once paired. Counts only for a required update, and
+   * only while the runtime reports no level. */
+  unpairedLevel?: () => string | null;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -349,7 +352,7 @@ export class DaemonSupervisor extends EventEmitter {
   async stopForInstall(
     hold: { instanceId: string; holdId: string } | null,
     current: () => boolean = () => true,
-    automatic = false,
+    automatic: boolean | "required" = false,
   ) {
     if (!current() || this.stopping || (this.checking && this._state !== "running")) return false;
     if (!hold) {
@@ -370,11 +373,17 @@ export class DaemonSupervisor extends EventEmitter {
     const revision = this.revision;
     const stopped = await this.stop((report, fresh, previousEnrollment) => {
       const held = report.appUpdate;
+      const level =
+        report.runtimeUpdates?.effectiveLevel ??
+        (automatic === "required" ? this.deps.unpairedLevel?.() : undefined);
       return (
         !previousEnrollment &&
         revision + 1 === this.revision &&
         isDeepStrictEqual(owner, fresh) &&
-        (!automatic || report.runtimeUpdates?.effectiveLevel === "automatic") &&
+        (!automatic ||
+          level === "automatic" ||
+          // ADR-0162: a required update installs at `notify` too, never at `off` or an unknown level.
+          (automatic === "required" && level === "notify")) &&
         held?.state === "held" &&
         held.running === 0 &&
         held.holdId === hold.holdId &&
