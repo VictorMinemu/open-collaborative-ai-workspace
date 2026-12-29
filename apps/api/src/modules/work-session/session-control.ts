@@ -860,6 +860,10 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     tainted: boolean,
   ): Promise<{ approvalId: string } | Refused> {
     const { change } = stored;
+    const consentSession = {
+      id: s.id,
+      unattended: s.permissionMode === "fullAccess" && "text" in change,
+    };
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:changes:${turn.agentId}:${turn.userId}`}, 0))`,
     );
@@ -885,7 +889,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
       .limit(1);
     if (same) {
       if (same.status !== "pending" || !same.active) return refused("already_decided");
-      await deps.approvals.consentPending(tx, same.id, s.id);
+      await deps.approvals.consentPending(tx, same.id, consentSession);
       return { approvalId: same.id };
     }
     const [pending] = await tx
@@ -940,7 +944,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
         ...(turn.messageId ? { inReplyToMessageId: turn.messageId } : {}),
         threadRootMessageId: asked?.threadId ?? null,
       },
-      consentSessionId: s.id,
+      consentSession,
     });
     return { approvalId: id };
   }

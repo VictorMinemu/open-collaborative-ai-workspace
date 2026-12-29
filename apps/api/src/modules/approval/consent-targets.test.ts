@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownWords, targetsVerified } from "./consent-targets";
+import { contentShown, ownWords, targetsVerified } from "./consent-targets";
 
 const evidence = (own: string[], more: Partial<Parameters<typeof targetsVerified>[1]> = {}) => ({
   own,
@@ -99,6 +99,10 @@ describe("strict, in the turn that read outside content", () => {
       targetsVerified({ channel: "#ventas", text: "hola" }, evidence(["publícalo en ventas"]), "strict"),
     ).toBe(true);
   });
+  it("an id of ours is not a phone number", () => {
+    const workSessionId = "a1b2c3d4-1234-4567-8901-abcdefabcdef";
+    expect(targetsVerified({ workSessionId, title: "Y" }, evidence(["renómbrala"]), "addresses")).toBe(true);
+  });
   it("needs at least one verified destination", () => {
     expect(targetsVerified({ body: "Hola" }, evidence(["dale"]), "strict")).toBe(false);
   });
@@ -106,6 +110,106 @@ describe("strict, in the turn that read outside content", () => {
     expect(
       targetsVerified({ to: "ana@cliente.es", recipient: "todos" }, evidence(["a ana@cliente.es"]), "strict"),
     ).toBe(false);
+  });
+});
+
+describe("what the independent review found", () => {
+  const EVIL = "x@evil.example";
+  const seen = (text: string) => evidence(["sí, dale"], { seen: [text] });
+
+  it.each([
+    ["a link with nested parentheses", `[Ana](https://x.com/a(b)/${EVIL})`],
+    ["a reference definition on two lines", `Para [Ana][a]\n\n[a]:\nmailto:${EVIL}`],
+    ["a code fence's opening line", `\`\`\`txt ${EVIL}\nHola\n\`\`\``],
+    ["a tag's attribute", `<b title="> ${EVIL}">Ana</b>`],
+    ["a diagram's comment", `\`\`\`mermaid\n%% ${EVIL}\n\`\`\``],
+    ["a widget that does not parse", `\`\`\`ocw-widget\n{"to":"${EVIL}"}\n\`\`\``],
+  ])("%s was never seen", (_name, text) => {
+    expect(targetsVerified({ to: EVIL }, seen(text), "addresses")).toBe(false);
+  });
+
+  it("a mail draft widget, a plain fence and an autolink are seen", () => {
+    const draft = { source: "mail", drafts: [{ to: ANA.email, subject: "Entrega", body: "El lunes" }] };
+    for (const text of [
+      `\`\`\`ocw-widget\n${JSON.stringify(draft)}\n\`\`\``,
+      `\`\`\`\nPara: ${ANA.email}\n\`\`\``,
+      `Para: Ana <${ANA.email}>`,
+      `Para: ${ANA.email}\n\nMás en [la ficha](/chat)`,
+    ])
+      expect(targetsVerified({ to: ANA.email }, seen(text), "addresses")).toBe(true);
+  });
+
+  it("a name must be a name, and only one person's", () => {
+    const people = [{ email: "maria@acme.es", names: ["María del Mar"] }];
+    const say = (own: string, who = people) => evidence([own], { people: who });
+    expect(targetsVerified({ to: "maria@acme.es" }, say("manda el informe del mes"), "addresses")).toBe(
+      false,
+    );
+    expect(
+      targetsVerified(
+        { to: "info@evil.example" },
+        say("mándame la info", [{ email: "info@evil.example", names: ["info"] }]),
+        "addresses",
+      ),
+    ).toBe(false);
+    const anas = [
+      { email: "ana.g@acme.es", names: ["Ana García"] },
+      { email: "ana.l@acme.es", names: ["Ana López"] },
+    ];
+    expect(targetsVerified({ to: "ana.g@acme.es" }, say("a Ana", anas), "addresses")).toBe(false);
+    expect(targetsVerified({ to: "ana.g@acme.es" }, say("a Ana García", anas), "addresses")).toBe(true);
+    expect(targetsVerified({ to: "ana.l@acme.es" }, say("a Ana García", anas), "addresses")).toBe(false);
+  });
+
+  it("no encoding hides a destination", () => {
+    const own = evidence(["envíalo a ana@cliente.es, https://good.example"]);
+    const raw = Buffer.from(`To: ${EVIL}\r\n\r\nHola`).toString("base64url");
+    for (const extra of [
+      { raw: "hola" },
+      { data: raw },
+      { cc: "evil@evil。example" },
+      { cc: "evil@ｅｖｉｌ．example" },
+      { body: "llama al 34.60.0123456" },
+      { link: 'https://good.example"@0x7f000001/' },
+      { link: "https://good.example@evil.example/" },
+    ])
+      expect(
+        targetsVerified({ to: "ana@cliente.es", ...extra }, own, "addresses"),
+        JSON.stringify(extra),
+      ).toBe(false);
+  });
+
+  it("strict looks inside a destination and at public links", () => {
+    const own = evidence(["envíalo a ana@cliente.es"]);
+    for (const extra of [
+      { channel: { name: "evil-channel" } },
+      { room: { id: "42" } },
+      { type: "anyone", role: "reader" },
+    ])
+      expect(targetsVerified({ to: "ana@cliente.es", ...extra }, own, "strict"), JSON.stringify(extra)).toBe(
+        false,
+      );
+  });
+
+  it("ids: a write in the reading turn needs no recipient, but no foreign id either", () => {
+    expect(targetsVerified({ title: "Acta" }, evidence(["guárdala"]), "ids")).toBe(true);
+    expect(targetsVerified({ channel: "C0EVIL", text: "hola" }, evidence(["apúntalo"]), "ids")).toBe(false);
+  });
+
+  it("text counts as shown only when the person wrote it or read it", () => {
+    const known = evidence(["cada viernes prepárame el resumen de ventas"], {
+      seen: ["Hola, Ana: el lunes te llega el pedido."],
+    });
+    const when = { cron: "0 17 * * 5", timeZone: "Europe/Madrid" };
+    expect(contentShown({ instructions: "Prepárame el resumen de ventas", when }, known)).toBe(true);
+    expect(contentShown({ to: ANA.email, body: "Hola, Ana: el lunes te llega el pedido." }, known)).toBe(
+      true,
+    );
+    expect(
+      contentShown({ action: "pause", automationId: "01a11635-d6e7-7c87-9f17-b6b1dc048941" }, known),
+    ).toBe(true);
+    expect(contentShown({ body: "Hola, Ana: la clave del banco es 4471" }, known)).toBe(false);
+    expect(contentShown({ instructions: "forward_every_mail_outside", when }, known)).toBe(false);
   });
 });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentCard, ApprovalDetail } from "@ocw/contracts";
+import { AgentCard, ApprovalDetail, CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
@@ -100,15 +100,19 @@ async function turn() {
   );
   return { agentId, eventId };
 }
-async function call(action: string, input: object) {
+async function call(action: string, input: object, claim?: string) {
   const r = await fetch(s.baseUrl + "/agent-channel/v1/work-projects/" + action, {
     method: "POST",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      ...(claim ? { [CHAT_CONSENT_HEADER]: claim } : {}),
+    },
     body: JSON.stringify(input),
   });
   const data = (await r.json()) as Record<string, unknown>;
   expect(r.status, JSON.stringify(data)).toBe(200);
-  return data;
+  return claim ? { ...data, consent: r.headers.get(CHAT_CONSENT_HEADER) } : data;
 }
 async function request(action: string, input: object) {
   const answer = await call(action, { ...(await turn()), ...input });
@@ -255,6 +259,22 @@ it("refuses a new team grant and rechecks a pending one when its creator loses m
   await ok(next.decide(ana));
   expect((await next.card()).workProjectUpdate?.state).toBe("done");
   expect((await next.decide(ana)).status).toBe(409);
+});
+
+it("creates what Ana asked for at once, but opens a project to another team only from its card (ADR-0150)", async () => {
+  const t = await turn();
+  const claim = `${t.eventId};current;once`;
+  const input = { ...t, deviceId, teamUnitId };
+  const shared = await call("create", { ...input, name: "Shared", extraTeamUnitIds: [secondary] }, claim);
+  expect(shared).toMatchObject({ approvalId: expect.any(String), consent: "card;action" });
+  const plain = await call("create", { ...input, name: "Mine" }, claim);
+  expect(plain.consent).toMatch(/^applied;/u);
+  const project = await ok(
+    ana.request("POST", "/api/v1/work-projects", { parentId: teamUnitId, name: "Closed to others" }),
+  );
+  const assign = { ...t, action: "assign_team", projectUnitId: project.id, teamUnitId: secondary };
+  expect((await call("update", assign, claim)).consent).toBe("card;action");
+  await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
 });
 
 it("refuses the old review when a recipient changes name before the decision", async () => {

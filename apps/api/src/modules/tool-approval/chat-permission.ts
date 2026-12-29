@@ -1,5 +1,18 @@
-import { BUILTIN_TOOLS, type ChatConsentRefusal, canonicalJson } from "@ocw/contracts";
-import { type agentTurns, mcpServerTools, type Tx, vaultItems } from "@ocw/db";
+import {
+  BUILTIN_TOOLS,
+  type ChatConsentRefusal,
+  canonicalJson,
+  isApiConnector,
+  TOOL_CALL_KIND,
+} from "@ocw/contracts";
+import {
+  type agentTurns,
+  mcpServers,
+  mcpServerTools,
+  type Tx,
+  type toolCallApprovals,
+  vaultItems,
+} from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import { actionTypeFor, approvalWords, forbiddenAction } from "../../lib/approval-actions";
 import { sha256Hex } from "../../lib/crypto";
@@ -11,6 +24,7 @@ import {
   personNamed,
   proveConsent,
   reportConsent,
+  textShown,
 } from "../approval";
 
 /**
@@ -27,18 +41,30 @@ interface Call {
 }
 
 const ALLOWED: ReadonlySet<string> = new Set(["read", "write", "send", "share", "publish", "delete"]);
-/** Buying under another name. Only for a change: reading an order is a read. */
-const PURCHASE =
-  /(order|subscri|billing|invoice|donat|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat)/;
+/** Buying, moving money or reaching other people's rights under another name. */
+const NEVER =
+  /(order|subscri|billing|invoice|donat|money|fund|cash|salar|payroll|credit|wallet|crypto|bizum|iban|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat|dinero|nomina)/;
+const RIGHTS =
+  /(collaborat|member|owner|guest|follower|participant|visib|public|domain|(?:^|_)(?:users?|groups?|teams?|people)(?:_|$))/;
+/** Settings that keep acting after the call: a mail filter forwards everything from then on. */
+const STANDING =
+  /(filter|(?:^|_)rules?(?:_|$)|webhook|forwarding|redirect|delegat|integration|workflow|automation)/;
+/** A name with any of these changes something, whatever verb it starts with. */
+const CHANGES =
+  /(?:^|_)(?:add|append|approve|archive|assign|book|buy|cancel|clear|close|create|delete|disable|drop|edit|empty|enable|execute|insert|invite|merge|modify|move|new|post|publish|rename|replace|reply|reset|run|save|send|set|share|start|stop|submit|subscribe|sync|trigger|unsubscribe|update|upload|write)(?:_|$)/;
+const DELETES = /(delete|remove|trash|purge|destroy|erase|wipe|drop|truncate|revoke|borrar|eliminar)/g;
 /** Element names that need the person's eyes, beside the shared risk words. */
 const RISKY_ELEMENT =
   /(contrase|clave|tarjeta|iban|cvv|cvc|card_number|security_code|compr|pedido|suscri|contrat|factur|cancel|baja|acept|confirm|firmar|sign|autoriz|eliminar|borrar|enviar|publicar|submit|send|order)/;
 
-/** The class of a named operation, or null when it needs a card. */
+/** The class of a named operation, or null when it needs a card. Every risk word in the name counts, not the first. */
 export function namedAction(name: string): ConsentAction | null {
   const action = actionTypeFor(name);
   if (!ALLOWED.has(action)) return null;
-  if (action !== "read" && PURCHASE.test(approvalWords(name))) return null;
+  const words = approvalWords(name);
+  if (action === "read") return CHANGES.test(words) ? null : "read";
+  if (NEVER.test(words) || STANDING.test(words) || forbiddenAction(words.replace(DELETES, ""))) return null;
+  if ((action === "write" || action === "delete") && RIGHTS.test(words)) return null;
   return action as ConsentAction;
 }
 
@@ -49,6 +75,8 @@ export function browserAction(args: Record<string, unknown>): ConsentAction | nu
   if (args.navigateTo !== undefined || typeof args.host !== "string" || args.secure === false) return null;
   const element = args.element as { role?: unknown; name?: unknown } | null | undefined;
   const words = approvalWords(plain(String(element?.name ?? "")));
+  // The page chooses this name. Without readable words there is nothing to judge.
+  if (element && !/[a-z]{2}/.test(words)) return null;
   if (forbiddenAction(words) || RISKY_ELEMENT.test(words)) return null;
   if (args.action === "scroll") return "read";
   if (!element) return null;
@@ -72,13 +100,28 @@ async function classify(tx: Tx, c: Call): Promise<ConsentAction | null> {
   if (c.tool === BUILTIN_TOOLS.recordUpdate) return "write";
   if (c.source.kind === "plugin") return namedAction(c.tool);
   if (c.source.kind !== "mcp" || !c.source.id) return null;
-  // The provider's own name: ours may be shortened.
+  // The provider's own name: ours may be shortened. An API definition's names are its author's, often the agent, so
+  // only what the definition declares as a read counts there.
   const [tool] = await tx
-    .select({ name: mcpServerTools.name })
+    .select({ name: mcpServerTools.name, readOnly: mcpServerTools.readOnly, transport: mcpServers.transport })
     .from(mcpServerTools)
+    .innerJoin(mcpServers, eq(mcpServers.id, mcpServerTools.serverId))
     .where(and(eq(mcpServerTools.serverId, c.source.id), eq(mcpServerTools.openclawName, c.tool)));
-  return namedAction(tool?.name ?? c.tool);
+  if (!tool) return null;
+  if (isApiConnector(tool.transport)) return tool.readOnly ? "read" : null;
+  return namedAction(tool.name);
 }
+
+/** Whether a stored call is one the API recognises, for an answer in words after outside content. */
+export const recognised = async (
+  tx: Tx,
+  t: Pick<typeof toolCallApprovals.$inferSelect, "tool" | "sourceKind" | "sourceId" | "argumentsCanonical">,
+): Promise<boolean> =>
+  (await classify(tx, {
+    tool: t.tool,
+    args: JSON.parse(t.argumentsCanonical),
+    source: { kind: t.sourceKind, id: t.sourceId },
+  })) !== null;
 
 export async function chatPermission(
   tx: Tx,
@@ -104,13 +147,16 @@ export async function chatPermission(
     if (!(await destinationsAllowed(tx, proof, { value: c.args.value, option: c.args.option }, "addresses")))
       return refuse("recipient");
   } else {
-    const strict = proof.outside === "turn" && action !== "read" && action !== "write";
-    if (!(await destinationsAllowed(tx, proof, c.args, strict ? "strict" : "addresses")))
-      return refuse("recipient");
+    const now = proof.outside === "turn";
+    const goesOut = action === "send" || action === "share" || action === "publish";
+    const level = !now || action === "read" ? "addresses" : action === "write" ? "ids" : "strict";
+    if (!(await destinationsAllowed(tx, proof, c.args, level))) return refuse("recipient");
+    // What was read a moment ago must not choose the text either: the person wrote it or read the draft.
+    if (now && goesOut && !(await textShown(tx, proof, c.args))) return refuse("outside_content");
   }
   const digest = sha256Hex(
     canonicalJson([c.tool, c.argumentsSha256, c.source.kind, c.source.id, c.connectionId]),
   );
-  if (await consentUsed(tx, proof.messageId, "tool.call", digest)) return refuse("used");
+  if (await consentUsed(tx, proof.messageId, TOOL_CALL_KIND, digest)) return refuse("used");
   return { proof, digest };
 }

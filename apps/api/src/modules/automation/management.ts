@@ -188,6 +188,11 @@ function approval(deps: Deps): ApprovalKind {
         automationText: { action: change.action, current, ...(proposed !== undefined ? { proposed } : {}) },
       };
     },
+    // ADR-0150: the title says the whole of a pause, a run or an end; an edit is only shown on the review.
+    async answerable(tx, row, { outside }) {
+      const data = await load(tx, row);
+      return !!data && (!outside || data.change.action !== "update");
+    },
     async headline(tx, row) {
       const data = await load(tx, row);
       return {

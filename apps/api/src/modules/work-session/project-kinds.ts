@@ -221,6 +221,13 @@ function projectKind(deps: Deps, kind: "work_project.create" | "work_project.upd
       const { p, action } = await load(tx, row);
       return [p.requestedBy, p.agentId, p.conversationId, p.eventId, JSON.stringify(action)];
     },
+    // ADR-0150: these open a project to more teams, so the person sees which first.
+    async needsCard(tx, row) {
+      const { action } = await load(tx, row);
+      return action.kind === "work_project_update"
+        ? action.action === "assign_team"
+        : action.extraTeams.length > 0;
+    },
     async canDecide(tx, userId, row) {
       if (userId !== row.requestedForUserId) return false;
       const [p] = await tx

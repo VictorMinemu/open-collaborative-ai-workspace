@@ -21,15 +21,7 @@ import {
   TOOL_CALL_KIND,
   WORK_ZONE_START_KIND,
 } from "@ocw/contracts";
-import {
-  agentTurns,
-  approvalRequests,
-  messageCards,
-  messages,
-  type Tx,
-  tenantOf,
-  withSavepoint,
-} from "@ocw/db";
+import { approvalRequests, messageCards, messages, type Tx, tenantOf, withSavepoint } from "@ocw/db";
 import { and, asc, desc, eq, inArray, isNull, lt, ne, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import type { CardAction, LinkedCardInfo, LinkedCards } from "../../lib/chat-agent-bridge";
@@ -46,6 +38,7 @@ import {
   mirrorCardUsed,
 } from "../chat";
 import {
+  answersNext,
   type ConsentProof,
   consentScope,
   consentUsed,
@@ -54,6 +47,7 @@ import {
   readOnlySession,
   reportConsent,
   scopeDigest,
+  textShown,
 } from "./chat-consent";
 import { actionHash } from "./hash";
 import { approvalParent, parentCard } from "./lineage";
@@ -105,10 +99,16 @@ export interface RequestApprovalInput {
    * message may decide it, because applying some kinds reads those rows.
    */
   linked?: (tx: Tx, request: { id: string; cardMessageId: string | null }) => Promise<void>;
-  /** ADR-0150: the Work Zone session a change is about, the one session its turn may have read. */
-  consentSessionId?: string;
+  /** ADR-0150: the Work Zone session a change is about. */
+  consentSession?: ConsentSession;
   /** ADR-0150: permission the caller already proved for this exact action (`tool.call`). */
   consent?: ProvedConsent;
+}
+
+/** The one session its turn may have read, and whether text sent to it now runs without anyone's approval. */
+export interface ConsentSession {
+  id: string;
+  unattended: boolean;
 }
 
 /** ADR-0150: a proved message and the digest of the action it approves. */
@@ -167,7 +167,7 @@ export interface ApprovalService {
    * ADR-0150: an identical request already waits and the person's message now allows it, so that one is decided. True
    * when it was. Does nothing without a claim.
    */
-  consentPending(tx: Tx, id: string, consentSessionId?: string): Promise<boolean>;
+  consentPending(tx: Tx, id: string, session?: ConsentSession): Promise<boolean>;
   /** ADR-0150: the same for permission the caller already proved. */
   decideConsented(tx: Tx, id: string, consent: ProvedConsent): Promise<boolean>;
   /**
@@ -336,6 +336,15 @@ const CONSENT_KINDS: ReadonlySet<string> = new Set([
   "work_zone.change",
   "work_project.create",
   "work_project.update",
+  "automation.create",
+  "automation.change",
+  "skill.save",
+  "memory.write",
+  "memory.profile",
+]);
+
+/** Their text is read again in later turns, or runs on its own. */
+const STORED_TEXT_KINDS: ReadonlySet<string> = new Set([
   "automation.create",
   "automation.change",
   "skill.save",
@@ -704,14 +713,23 @@ export function createApprovalService(
    * ADR-0150: the claim of the call being served, proved for this server-applied request. Null leaves the card waiting
    * and says why.
    */
-  async function consentFor(tx: Tx, row: ApprovalRow, sessionId?: string): Promise<ProvedConsent | null> {
+  async function consentFor(
+    tx: Tx,
+    row: ApprovalRow,
+    session?: ConsentSession,
+  ): Promise<ProvedConsent | null> {
     const scope = consentScope();
     if (!scope) return null;
     const refuse = (reason: Parameters<typeof reportConsent>[0]) => {
       reportConsent(reason);
       return null;
     };
-    if (!CONSENT_KINDS.has(row.kind) || row.eventId === null) return refuse({ card: "action" });
+    if (
+      !CONSENT_KINDS.has(row.kind) ||
+      row.eventId === null ||
+      (await registry.get(row.kind)?.needsCard?.(tx, row))
+    )
+      return refuse({ card: "action" });
     const proved = await proveConsent(tx, scope.claim);
     if (!proved.ok) return refuse({ card: proved.reason });
     const { proof } = proved;
@@ -719,11 +737,17 @@ export function createApprovalService(
       return refuse({ card: "turn" });
     if (
       proof.outside === "turn" &&
-      !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, sessionId)))
+      !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, session?.id)))
     )
       return refuse({ card: "outside_content" });
     if (!(await destinationsAllowed(tx, proof, scope.args, "addresses")))
       return refuse({ card: "recipient" });
+    // Text that acts again later, or in a session nobody watches, must not come from what the agent read.
+    if (
+      (STORED_TEXT_KINDS.has(row.kind) || (session?.unattended && proof.foreign)) &&
+      !(await textShown(tx, proof, scope.args))
+    )
+      return refuse({ card: "outside_content" });
     const digest = scopeDigest(scope, row.kind);
     if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
     return { proof, digest };
@@ -735,7 +759,7 @@ export function createApprovalService(
    */
   async function decideWith(tx: Tx, id: string, c: ProvedConsent): Promise<boolean> {
     const before = await readRow(tx, id);
-    const twins = before ? await twinsOf(tx, before) : [];
+    const twins = before ? await lockTwins(tx, before) : [];
     try {
       const hash = before?.actionHash ?? "";
       const done = await withSavepoint(
@@ -764,7 +788,7 @@ export function createApprovalService(
     const link = row && kind?.mode === "server_apply" ? await kind.link?.(tx, row) : undefined;
     reportConsent({ applied: link?.resultRoute ?? null });
     for (const twin of twins) {
-      const waiting = await lockRow(tx, twin);
+      const waiting = await readRow(tx, twin);
       if (kind && waiting?.status === "pending") await close(tx, kind, waiting, "answered_in_chat");
     }
     return true;
@@ -799,6 +823,13 @@ export function createApprovalService(
     const same: string[] = [];
     for (const other of waiting) if ((await shown(other)) === mine) same.push(other.id);
     return same;
+  }
+
+  /** The same, with every row locked before any stream: a tap on one of them takes its locks in that order too. */
+  async function lockTwins(tx: Tx, row: ApprovalRow): Promise<string[]> {
+    const twins = await twinsOf(tx, row);
+    if (twins.length) for (const id of [row.id, ...twins].sort()) await lockRow(tx, id);
+    return twins;
   }
 
   /** Closes a pending request nobody decided: `failed` with a code, audited, on its card and announced. */
@@ -870,9 +901,9 @@ export function createApprovalService(
       });
       // Stream lock order (`announce`): the card's conversation, then the `user:` streams, taken up front because the
       // card's own post notifies people (their `user:` streams) before this request is announced.
-      const consent =
-        input.consent ?? (input.card ? await consentFor(tx, row, input.consentSessionId) : null);
+      const consent = input.consent ?? (input.card ? await consentFor(tx, row, input.consentSession) : null);
       if (input.card && consent) {
+        await lockTwins(tx, row);
         // Everything the decision will append to as well, in the same order.
         await lockDecisionStreams(tx, kind, row, consent.proof.turn.userId, input.card.conversationId);
       } else if (input.card) {
@@ -888,10 +919,10 @@ export function createApprovalService(
       return { id: row.id, actionHash: hash, cardMessageId, consented };
     },
 
-    async consentPending(tx, id, consentSessionId) {
+    async consentPending(tx, id, session) {
       const row = await readRow(tx, id);
       if (row?.status !== "pending" || row.expired) return false;
-      const consent = await consentFor(tx, row, consentSessionId);
+      const consent = await consentFor(tx, row, session);
       return consent ? decideWith(tx, id, consent) : false;
     },
 
@@ -914,11 +945,10 @@ export function createApprovalService(
       if (agentId !== input.agentId) return refuse("not_in_turn");
       if (proof.outside === "turn") return refuse("tainted");
       const cards = await tx
-        .select({ approvalId: approvalRequests.id, title: messageCards.title, turn: agentTurns })
+        .select({ approvalId: approvalRequests.id, title: messageCards.title, seq: messages.seq })
         .from(approvalRequests)
         .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
         .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
-        .leftJoin(agentTurns, eq(agentTurns.eventId, approvalRequests.eventId))
         .where(
           and(
             inArray(approvalRequests.kind, [TOOL_CALL_KIND, ...CONSENT_KINDS]),
@@ -946,14 +976,18 @@ export function createApprovalService(
       const kind = row ? registry.get(row.kind) : undefined;
       if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");
       const link = await kind.link?.(tx, row, userId);
-      const sourceRead =
-        !card.turn || card.turn.tainted || card.turn.memberData || card.turn.sessionOutputRead;
+      // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
+      // they meant and what it said is not enough: it must be the last thing they were shown, and complete.
+      const outside = proof.outside !== "never";
+      const approvable = async () =>
+        !link?.privateReview &&
+        !link?.blocked &&
+        (!outside || (await answersNext(tx, proof, card.seq))) &&
+        (await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact")));
       if (
         (await kind.reviewAccess?.(tx, row, userId)) ||
         !(await kind.canDecide(tx, userId, row)) ||
-        (input.outcome === "approved" &&
-          // After outside content only a card that showed the whole action can be answered in words.
-          (link?.privateReview || link?.blocked || (sourceRead && link?.display !== "exact")))
+        (input.outcome === "approved" && !(await approvable()))
       )
         return refuse("review_needed");
       try {

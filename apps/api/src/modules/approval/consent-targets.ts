@@ -1,3 +1,5 @@
+import { readWidget } from "@ocw/contracts";
+
 /**
  * ADR-0150: whether an action goes only where the person said. Pure. Used once outside content reached the chat's
  * agent: the person's yes still counts, but an email or a page must not choose who receives something. It judges
@@ -14,10 +16,10 @@ export interface TargetEvidence {
 }
 
 /**
- * `addresses`: every email address, link, host and phone number. `strict` adds destination fields and ids, and needs
- * at least one destination the person named.
+ * `addresses`: every email address, link, host and phone number. `ids` adds destination fields and ids. `strict` also
+ * needs at least one destination the person named.
  */
-export type TargetLevel = "addresses" | "strict";
+export type TargetLevel = "addresses" | "ids" | "strict";
 
 const EMAIL = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/giu;
 const URL_LIKE =
@@ -27,13 +29,18 @@ const DESTINATION_KEY =
   /(?:^|_)(?:to|cc|bcc|recipients?|destination|target|emails?|address(?:es)?|channels?|domain|url|link|host|webhook|phone|contacts?|audience|attendees?|invitees?|guests?|users?|members?|groups?|chat|room|folder|parent)(?:_|$)/;
 const CONTENT_KEY =
   /^(?:subject|title|name|body|text|message|content|html|markdown|summary|description|note|notes|caption|comment|filename|file_name)$/;
+/** Names a thing inside a destination ({channel: {name}}), not content. */
+const LABEL_KEY = /^(?:title|name|filename|file_name)$/;
+/** A whole message in one value: its headers name recipients nobody checked. */
+const ENVELOPE_KEY = /(?:^|_)(?:raw|mime|rfc_?822|eml)(?:_|$)/;
 /** Values that say how, never where. */
 const FORMAT_VALUE =
-  /^(?:true|false|null|yes|no|html|text|plain|markdown|json|utf-?8|normal|high|low|default|primary|me|reader|writer|commenter|viewer|editor|user|anyone|[a-z]{2}(?:-[a-z]{2})?|\d{1,4}|\d{4}-\d{2}-\d{2}(?:t[\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?|[a-z]+\/[a-z.+-]+)$/i;
+  /^(?:true|false|null|yes|no|html|text|plain|markdown|json|utf-?8|normal|high|low|default|primary|me|reader|writer|commenter|viewer|editor|user|[a-z]{2}(?:-[a-z]{2})?|\d{1,4}|\d{4}-\d{2}-\d{2}(?:t[\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?|[a-z]+\/[a-z.+-]+)$/i;
 
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-/** Addresses keep their accents: ána@x.es is not ana@x.es. */
-const exact = (s: string) => s.normalize("NFC").toLowerCase();
+/** One spelling per address: full-width letters and dots are folded, accents stay (ána@x.es is not ana@x.es). */
+const straight = (s: string) => s.normalize("NFKC").replace(/[。｡]/gu, ".");
+const exact = (s: string) => straight(s).toLowerCase();
 /** File endings that are not top-level domains (.zip, .md and .sh are, so they count as hosts). */
 const FILE_NAME = /\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|webp|svg|json|html?|xml|mp[34])$/;
 const wordsOf = (s: string) =>
@@ -50,14 +57,37 @@ export function ownWords(body: string): string {
     .trim();
 }
 
-/** What a person reads of a Markdown message: no link destinations, reference definitions, comments or tags. */
+const PLAIN_FENCE = /^(?:|text|txt|plain|markdown|md|email)$/i;
+
+/**
+ * What a person surely read of a Markdown message. Anything that can hold text the page does not show (links,
+ * references, tags, diagrams, formulas) drops its whole block, so an address there needs a card.
+ */
 function visibleText(markdown: string): string {
-  return markdown
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
-    .replace(/^\s*\[[^\]]+\]:.*$/gm, " ")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1 ")
-    .replace(/!?\[([^\]]*)\]\[[^\]]*\]/g, "$1 ")
-    .replace(/<\/?[a-z][^>]*>/gi, " ");
+  const widget = readWidget(markdown);
+  if (widget)
+    return widget.source === "mail"
+      ? widget.drafts.map((d) => [d.to, d.subject, d.body].filter(Boolean).join("\n")).join("\n\n")
+      : "";
+  if (/<!|<\?|<(?:pre|script|style|textarea)\b/i.test(markdown)) return "";
+  const lines: string[] = [];
+  let fence: { mark: string; plain: boolean } | null = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const [, mark = "", info = ""] = /^\s*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (!fence && mark) {
+      fence = { mark, plain: PLAIN_FENCE.test(info.trim()) };
+      lines.push("");
+    } else if (fence && mark.startsWith(fence.mark) && !info.trim()) {
+      fence = null;
+      lines.push("");
+    } else if (!fence || fence.plain) lines.push(line);
+  }
+  return lines
+    .join("\n")
+    .replace(/<([^\s<>"'@]+@[^\s<>"'@]+)>/g, " $1 ")
+    .split(/\n\s*\n/)
+    .filter((block) => !/\]\s*[([:]|<\/?[a-z]|\$\$/i.test(block))
+    .join("\n\n");
 }
 
 const trimUrl = (s: string) =>
@@ -67,9 +97,11 @@ const trimUrl = (s: string) =>
     .replace(/^www\./, "")
     .replace(/\/$/, "");
 const digits = (s: string) => s.replace(/\D/g, "").replace(/^00/, "");
-const isDate = (s: string) => /^\s*(?:\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d{1,2}[-.]\d{1,2}[-.]\d{4})/.test(s);
+const isDate = (s: string) =>
+  /^\s*(?:\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d{1,2}[-.]\d{1,2}[-.]\d{4})(?:\s+\d{1,2})?\s*$/.test(s);
 
-function addressesIn(text: string) {
+function addressesIn(raw: string) {
+  const text = straight(raw);
   const emails = (text.match(EMAIL) ?? []).map((e) => exact(e).replace(/\.+$/, ""));
   const rest = text.replace(EMAIL, " ");
   const urls = (rest.match(URL_LIKE) ?? [])
@@ -82,20 +114,88 @@ function addressesIn(text: string) {
   return { emails, urls, phones };
 }
 
-function* leaves(value: unknown, key = ""): Generator<{ key: string; value: string }> {
-  if (typeof value === "string" || typeof value === "number") yield { key, value: String(value) };
-  else if (Array.isArray(value)) for (const v of value) yield* leaves(v, key);
+interface Leaf {
+  /** The field's own name, and the fields around it. */
+  key: string;
+  inside: string;
+  value: string;
+}
+
+function* leaves(value: unknown, key = "", inside = ""): Generator<Leaf> {
+  if (typeof value === "string" || typeof value === "number") yield { key, inside, value: String(value) };
+  else if (Array.isArray(value)) for (const v of value) yield* leaves(v, key, inside);
   else if (value && typeof value === "object")
     for (const [k, v] of Object.entries(value)) {
       // A key can carry an address too ({"ana@x.es": "writer"}).
-      if (/[@/]|\.\p{L}/u.test(k)) yield { key, value: k };
-      yield* leaves(v, k.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase());
+      if (/[@/]|\.\p{L}/u.test(k)) yield { key, inside, value: k };
+      yield* leaves(v, k.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase(), `${inside}_${key}`);
     }
 }
 
+/** A sign-in part, a backslash or a quote in the host makes two readers see two different sites. */
+const trickyUrl = (s: string) => /:\/\/[^/?#\s]*[@\\"'<>]/.test(straight(s));
+
+/** The text inside a Base64 value, when it holds one. */
+function decoded(raw: string): string {
+  const value = raw.replace(/[\r\n]/g, "");
+  if (value.length < 16 || !/^[\w+/=-]+$/.test(value)) return "";
+  const text = Buffer.from(value, "base64").toString("latin1");
+  return /^[\t\r\n\x20-\xff]*$/.test(text) && /@|:\/\//.test(text) ? text : "";
+}
+
+const PARTICLES: ReadonlySet<string> = new Set("del los las san van von der den the and dos das".split(" "));
+/** Mailboxes, not people: these words appear in ordinary requests. */
+const SHARED_BOX =
+  /^(?:info|contact[oa]?s?|hola|hello|admin\w*|support|soporte|ayuda|help|ventas|sales|mail|email|correo|team|equipo|office|oficina|factura\w*|billing|invoice\w*|pedidos?|orders?|noreply|no|reply|news\w*|marketing|compras|clientes?|empresa|company|web|test)$/;
+
+/** The people the person named, when their words fit one person better than anyone else. */
+function namedPeople(people: TargetEvidence["people"], said: ReadonlySet<string>): string[] {
+  const hits = people
+    .map((p) => ({
+      email: exact(p.email),
+      words: new Set(
+        p.names
+          .flatMap(wordsOf)
+          .filter((w) => w.length >= 3 && !PARTICLES.has(w) && !SHARED_BOX.test(w) && said.has(w)),
+      ),
+    }))
+    .filter((p) => p.words.size > 0);
+  return hits
+    .filter((p) =>
+      hits.every(
+        (q) =>
+          q.email === p.email || q.words.size < p.words.size || ![...q.words].some((w) => p.words.has(w)),
+      ),
+    )
+    .map((p) => p.email);
+}
+
+const knownText = (e: TargetEvidence) => [...e.own.map(ownWords), ...e.seen.map(visibleText)];
+
+/** Settings the API validates against its own lists, and ids it checks itself. */
+const SETTING_KEY =
+  /^(?:op|action|kind|type|scope|mode|runtime|effort|delivery|unit|weekdays?|days?|time_zone|timezone|cron)$/;
+const ID_VALUE = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+/**
+ * Whether the person wrote or read every word an action carries. For what outside text could otherwise put in their
+ * name: a message in the turn that read it, or instructions and notes that stay.
+ */
+export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
+  const known = new Set(knownText(evidence).flatMap(wordsOf));
+  for (const { key, value } of leaves(args)) {
+    const text = value.trim();
+    if (ID_VALUE.test(text) || FORMAT_VALUE.test(text)) continue;
+    if (SETTING_KEY.test(key) && text.length <= 40 && (key === "cron" || !/\s/.test(text))) continue;
+    // Addresses have their own check.
+    const words = wordsOf(straight(text).replace(EMAIL, " ").replace(URL_LIKE, " "));
+    if (!words.every((w) => (w.length < 3 && !/^\d{2}$/.test(w)) || known.has(w))) return false;
+  }
+  return true;
+}
+
 export function targetsVerified(args: unknown, evidence: TargetEvidence, level: TargetLevel): boolean {
-  const own = evidence.own.map(ownWords);
-  const known = [...own, ...evidence.seen.map(visibleText)];
+  const known = knownText(evidence);
   const emails = new Set<string>();
   const urls = new Set<string>();
   const phones = new Set<string>();
@@ -105,15 +205,15 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
     for (const u of found.urls) urls.add(u);
     for (const p of found.phones) phones.add(p);
   }
-  const said = new Set(own.flatMap(wordsOf));
-  const named = (names: readonly string[]) =>
-    names.some((n) => wordsOf(n).some((w) => w.length >= 3 && said.has(w)));
-  for (const p of evidence.people) if (named(p.names)) emails.add(exact(p.email));
+  const said = new Set(evidence.own.map(ownWords).flatMap(wordsOf));
+  for (const email of namedPeople(evidence.people, said)) emails.add(email);
   const knownWords = new Set(known.flatMap(wordsOf));
 
   let verified = 0;
   for (const leaf of leaves(args)) {
-    const found = addressesIn(leaf.value);
+    if (ENVELOPE_KEY.test(leaf.key) || trickyUrl(leaf.value)) return false;
+    // Groups of digits in one of our ids are not a phone number.
+    const found = addressesIn(ID_VALUE.test(leaf.value) ? "" : `${leaf.value}\n${decoded(leaf.value)}`);
     for (const [list, set] of [
       [found.emails, emails],
       [found.urls, urls],
@@ -124,11 +224,12 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
         verified += 1;
       }
     }
-    if (level !== "strict" || found.emails.length || found.urls.length || found.phones.length) continue;
-    if (CONTENT_KEY.test(leaf.key)) continue;
+    if (level === "addresses" || found.emails.length || found.urls.length || found.phones.length) continue;
+    const within = DESTINATION_KEY.test(leaf.inside);
+    if (CONTENT_KEY.test(leaf.key) && !(within && LABEL_KEY.test(leaf.key))) continue;
     const value = leaf.value.trim();
     if (!value) continue;
-    const destination = DESTINATION_KEY.test(leaf.key);
+    const destination = within || DESTINATION_KEY.test(leaf.key);
     if (!destination && FORMAT_VALUE.test(value)) continue;
     // Prose outside a content field is content. A single token or a destination field must be the person's.
     if (!destination && /\s/.test(value)) continue;
@@ -136,5 +237,5 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
     if (parts.length === 0 || !parts.every((w) => knownWords.has(w))) return false;
     if (destination) verified += 1;
   }
-  return level === "addresses" || verified > 0;
+  return level !== "strict" || verified > 0;
 }

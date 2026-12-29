@@ -429,6 +429,12 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
       return { type: "memory_proposal", proposal };
     },
 
+    // ADR-0150: something sensitive was found, so the person sees it before it is saved.
+    async needsCard(tx, row) {
+      const p = await loadProposal(tx, row);
+      return !p || storedFindings(p).some((f) => f.severity !== "info");
+    },
+
     async headline(tx, row, viewer): Promise<ApprovalHeadline> {
       const found = await proposalAndScope(tx, row);
       if (

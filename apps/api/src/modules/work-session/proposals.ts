@@ -363,6 +363,12 @@ export function workZoneStartKind(deps: Pick<WorkZoneProposalDeps, "perms" | "st
       };
     },
 
+    // ADR-0150: the card cuts a long prompt.
+    async answerable(tx, row, { outside }) {
+      const p = await loadProposal(tx, row.resourceId);
+      return !!p && (!outside || p.prompt.length <= WORK_ZONE_PROPOSAL_LIMITS.excerptChars);
+    },
+
     async card(tx, row) {
       const p = await loadProposal(tx, row.resourceId);
       if (!p) throw conflict(GONE_TITLE, "proposal_gone");
@@ -520,6 +526,7 @@ export async function proposeWorkZone(
         eq(workZoneProposals.projectId, input.projectId),
         eq(workZoneProposals.deviceId, input.deviceId),
         eq(workZoneProposals.promptSha256, promptSha256),
+        eq(workZoneProposals.runtime, runtime),
       ),
     )
     .limit(1);

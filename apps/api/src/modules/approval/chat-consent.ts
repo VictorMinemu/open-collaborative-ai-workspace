@@ -18,6 +18,7 @@ import {
   agentTurns,
   approvalRequests,
   botChatQueue,
+  browserSigninRequests,
   conversationMembers,
   conversations,
   messages,
@@ -28,9 +29,16 @@ import {
   transferOrigins,
 } from "@ocw/db";
 import { and, count, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { getDomain, getDomainWithoutSuffix } from "tldts";
 import type { App } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
-import { ownWords, type TargetEvidence, type TargetLevel, targetsVerified } from "./consent-targets";
+import {
+  contentShown,
+  ownWords,
+  type TargetEvidence,
+  type TargetLevel,
+  targetsVerified,
+} from "./consent-targets";
 
 /**
  * ADR-0150: the server's half of permission given in the chat. The agent's model judged that the person agreed and
@@ -105,6 +113,8 @@ export interface ConsentProof {
   scope: ChatConsentScope;
   /** Outside content reached this chat's agent in this turn or an earlier one. */
   outside: "never" | "earlier" | "turn";
+  /** Some of it came from beyond the person's own Work Zone sessions. */
+  foreign: boolean;
 }
 
 export type Proved = { ok: true; proof: ConsentProof } | { ok: false; reason: ChatConsentRefusal };
@@ -184,7 +194,8 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
   if (!agent || !conv || !isPrivateBotChat(conv.kind) || humans.length !== 1 || humans[0]?.id !== userId)
     return no("turn");
 
-  const messageId = claim.message === "current" ? await currentMessage(tx, turn) : claim.message;
+  const joined = await currentMessage(tx, turn);
+  const messageId = claim.message === "current" ? joined : claim.message;
   await lockConsentMessage(tx, messageId);
   const [message] = await tx
     .select({
@@ -200,9 +211,11 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
         select 1 from ${approvalRequests} d join ${messages} c on c.id = d.card_message_id
          where d.status = 'denied' and d.decided_by = ${userId} and c.conversation_id = ${turn.conversationId}
            and d.decided_at > ${messages.createdAt} and d.consent_message_id is distinct from ${messages.id})`,
+      // Whatever they wrote since: for one action after this message, for a series after what this turn received.
       latest: sql<boolean>`not exists (
         select 1 from app.messages n where n.conversation_id = ${turn.conversationId} and n.author_kind = 'user'
-           and n.author_id = ${userId} and n.deleted_at is null and n.seq > ${messages.seq})`,
+           and n.author_id = ${userId} and n.deleted_at is null
+           and n.seq > ${claim.scope === "once" ? messages.seq : sql`(select j.seq from app.messages j where j.id = ${joined})`})`,
     })
     .from(messages)
     .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
@@ -224,8 +237,8 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
     message.transferred ||
     message.withdrawn ||
     !ownWords(message.body) ||
-    // One action needs the person's last word: a later "wait" must be able to stop it.
-    (claim.scope === "once" && !message.latest)
+    // A later "wait" must be able to stop it, also one the agent has not read yet.
+    !message.latest
   )
     return no("message");
   // Not edited or deleted, and the app session that sent it is still open.
@@ -238,31 +251,32 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
     .where(eq(approvalRequests.consentMessageId, messageId));
   if ((spent?.n ?? 0) >= CHAT_CONSENT_MAX_ACTIONS) return no("used");
 
-  let outside: ConsentProof["outside"] = "never";
-  if (turn.tainted || turn.memberData || turn.sessionOutputRead) outside = "turn";
-  else {
-    // The model keeps what it read in earlier turns, although the mark does not carry over.
-    const [earlier] = await tx
-      .select({ id: agentTurns.eventId })
-      .from(agentTurns)
-      .where(
-        and(
-          eq(agentTurns.conversationId, turn.conversationId),
-          eq(agentTurns.agentId, turn.agentId),
-          or(
-            eq(agentTurns.tainted, true),
-            eq(agentTurns.memberData, true),
-            eq(agentTurns.sessionOutputRead, true),
-          ),
-        ),
-      )
-      .limit(1);
-    if (earlier) outside = "earlier";
-  }
-  return { ok: true, proof: { turn, messageId, seq: message.seq, scope: claim.scope, outside } };
+  const read = turn.tainted || turn.memberData || turn.sessionOutputRead;
+  // The model keeps what it read in earlier turns, although the mark does not carry over.
+  const [before] = await tx
+    .select({
+      any: sql<boolean>`coalesce(bool_or(${agentTurns.tainted} or ${agentTurns.memberData} or ${agentTurns.sessionOutputRead}), false)`,
+      foreign: sql<boolean>`coalesce(bool_or(${agentTurns.tainted} or ${agentTurns.memberData}), false)`,
+    })
+    .from(agentTurns)
+    .where(and(eq(agentTurns.conversationId, turn.conversationId), eq(agentTurns.agentId, turn.agentId)));
+  return {
+    ok: true,
+    proof: {
+      turn,
+      messageId,
+      seq: message.seq,
+      scope: claim.scope,
+      outside: read ? "turn" : before?.any ? "earlier" : "never",
+      foreign: before?.foreign ?? false,
+    },
+  };
 }
 
-/** The same message never approves the same action twice. */
+/**
+ * The same message never approves the same action twice, and one that answered a waiting card was about that card, not
+ * about another action of its kind.
+ */
 export async function consentUsed(tx: Tx, messageId: string, kind: string, digest: string): Promise<boolean> {
   const [used] = await tx
     .select({ id: approvalRequests.id })
@@ -271,7 +285,7 @@ export async function consentUsed(tx: Tx, messageId: string, kind: string, diges
       and(
         eq(approvalRequests.consentMessageId, messageId),
         eq(approvalRequests.kind, kind),
-        eq(approvalRequests.consentDigest, digest),
+        or(eq(approvalRequests.consentDigest, digest), eq(approvalRequests.consentScope, "answer")),
       ),
     )
     .limit(1);
@@ -289,8 +303,8 @@ const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
   const { conversationId, userId, agentId } = p.turn;
   const recent = gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
-  const own = await tx
-    .select({ seq: messages.seq, body: messages.body })
+  const written = await tx
+    .select({ seq: messages.seq, body: messages.body, originKind: messages.originKind })
     .from(messages)
     .leftJoin(transferOrigins, eq(transferOrigins.messageId, messages.id))
     .where(
@@ -309,7 +323,10 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
     )
     .orderBy(desc(messages.seq))
     .limit(100);
-  const previous = own.find((m) => m.seq < p.seq)?.seq ?? 0;
+  const previous = written.find((m) => m.seq < p.seq)?.seq ?? 0;
+  // An answer to a question may be a choice the agent worded: the person read it, but did not write it.
+  const own = written.filter((m) => m.originKind === null);
+  const chosen = written.filter((m) => m.originKind !== null);
   const seen = await tx
     .select({ body: messages.body })
     .from(messages)
@@ -349,7 +366,7 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
   const self = people.find((m) => m.id === userId)?.email;
   return {
     own: [...own.map((m) => m.body), ...(self ? [self] : [])],
-    seen: seen.map((m) => m.body),
+    seen: [...seen, ...chosen].map((m) => m.body),
     people: [
       ...people.flatMap((m) => (m.email ? [{ email: m.email, names: [m.name] }] : [])),
       ...[...approved].map((email) => ({ email, names: [email.split("@")[0] ?? ""] })),
@@ -357,18 +374,59 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
   };
 }
 
-/** Whether the person named this site: its host, or the name people use for it ("holded" for app.holded.com). */
+/** Whether the person wrote or read this whole text, once outside content reached the chat. */
+export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise<boolean> {
+  return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
+}
+
+const domains = { allowPrivateDomains: true };
+const HOSTS = /(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]{2,}/gu;
+
+/**
+ * Whether the person named this site: its host, or the name people use for it ("holded" for app.holded.com). A name
+ * alone fits any domain that contains it, so it only counts for a site the person signed in to.
+ */
 export async function personNamed(tx: Tx, p: ConsentProof, host: string): Promise<boolean> {
   const { own } = await evidenceFor(tx, p);
-  const said = own.map(ownWords).join("\n").toLowerCase();
+  const said = own.map(ownWords).join("\n").normalize("NFKC").toLowerCase();
   const bare = host
     .toLowerCase()
     .replace(/:\d+$/, "")
     .replace(/^www\./, "");
-  const labels = bare.split(".");
-  const name = labels.slice(0, -1).reduce((a, b) => (b.length >= a.length ? b : a), "");
-  const spoken = new Set(said.split(/[^\p{L}\p{N}-]+/u));
-  return said.includes(bare) || (name.length >= 3 && spoken.has(name));
+  const domain = getDomain(bare, domains);
+  const hosts = (said.match(HOSTS) ?? []).map((h) => h.replace(/^www\./, ""));
+  if (hosts.includes(bare) || (domain && hosts.includes(domain))) return true;
+  const name = getDomainWithoutSuffix(bare, domains);
+  if (!domain || !name || name.length < 3 || !said.split(/[^\p{L}\p{N}-]+/u).includes(name)) return false;
+  const signedIn = await tx
+    .selectDistinct({ host: browserSigninRequests.host })
+    .from(browserSigninRequests)
+    .where(
+      and(
+        eq(browserSigninRequests.requesterUserId, p.turn.userId),
+        eq(browserSigninRequests.status, "signed_in"),
+      ),
+    )
+    .limit(500);
+  return signedIn.some((r) => getDomain(r.host, domains) === domain);
+}
+
+/** Whether the person wrote nothing between this card and the message that answers it. */
+export async function answersNext(tx: Tx, p: ConsentProof, cardSeq: number): Promise<boolean> {
+  const [between] = await tx
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        eq(messages.authorKind, "user"),
+        eq(messages.authorId, p.turn.userId),
+        gt(messages.seq, cardSeq),
+        lt(messages.seq, p.seq),
+      ),
+    )
+    .limit(1);
+  return !between;
 }
 
 /** Addresses in a destination field of an approved call. One in its text was never the recipient. */

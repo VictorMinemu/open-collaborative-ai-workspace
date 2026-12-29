@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatConsentScope } from "@ocw/contracts";
+import type { AgentChannelApprovalAnswerResponse, ChatConsentScope } from "@ocw/contracts";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import {
@@ -18,7 +18,7 @@ import {
   stopToolApprovalFixture,
 } from "../../testing-tool-approvals";
 import type { ApprovalOutcome } from "../tool-approval";
-import { underConsent } from "./chat-consent";
+import { personNamed, proveConsent, underConsent } from "./chat-consent";
 
 /**
  * ADR-0150: the person's own message approves a connector call. The model's claim is an input here; every test asks
@@ -93,6 +93,29 @@ async function call(
   );
 }
 
+/** The agent writes in the chat: what the person reads before they answer. */
+const shows = (body: string) =>
+  f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: null }, (tx) =>
+    f.stack.built.core.chatAgent.postAgentMessageIn(tx, {
+      agentId: botId,
+      conversationId: dm,
+      threadRootId: null,
+      body,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+
+/** The person answers a waiting card in words. */
+const answers = (t: SeededTurn, p: Json = {}): Promise<AgentChannelApprovalAnswerResponse> =>
+  f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, (tx) =>
+    f.stack.built.approvals.answerWaiting(tx, {
+      eventId: t.eventId,
+      agentId: botId,
+      outcome: "approved",
+      ...p,
+    }),
+  );
+
 const email = (to: string, body = "Hola") => ({ to, subject: "Acta", body });
 const cards = async () =>
   (
@@ -121,6 +144,11 @@ beforeAll(async () => {
   const personal = await ok(f.sam.request("POST", "/api/v1/agents/personal", {}));
   botId = personal.agent.id;
   dm = personal.dmId;
+  await f.su.query(
+    `insert into app.mcp_server_tools (organization_id, server_id, name, openclaw_name, read_only)
+     select $1, $2, split_part(t, '__', 2), t, false from unnest($3::text[]) t`,
+    [f.orgA, f.notesId, [SEND, DELETE, PAY, ORDER]],
+  );
 }, 180_000);
 afterAll(() => stopToolApprovalFixture(f));
 beforeEach(async () => {
@@ -268,6 +296,15 @@ describe("whose words count", () => {
     expectCard(await call(t2, email(ANA, "dos"), { message: wide, scope: "ongoing" }), "message");
   });
 
+  it("a wait the agent has not read yet stops a wider permission too", async () => {
+    const wide = (await turn("ve enviando los correos")).messageId;
+    const t = await turn("sigue");
+    const p = { message: wide, scope: "ongoing" as const };
+    expectGrant(await call(t, email(ANA, "uno"), p));
+    await say("para, espera");
+    expectCard(await call(t, email(ANA, "dos"), p), "message");
+  });
+
   it("a message that joined the running turn is the current one, and one still queued makes it ask", async () => {
     const t = await turn("prepara el correo para Ana");
     const joined = await say("venga, y mándalo ya");
@@ -346,6 +383,21 @@ describe("what a message can never approve", () => {
     expectGrant(await call(t, { id: "n2" }, { tool: DELETE, floor: "always" }));
   });
 
+  it("a write of an API connector, whatever its author called it", async () => {
+    const transport = (kind: string, auth: string) =>
+      f.su.query("update app.mcp_servers set transport = $2, auth_mode = $3 where id = $1", [
+        f.notesId,
+        kind,
+        auth,
+      ]);
+    await transport("http-api", "org_oauth");
+    try {
+      expectCard(await call(await turn("envíaselo"), email(ANA), { floor: "always" }), "action");
+    } finally {
+      await transport("streamable-http", "org_secret");
+    }
+  });
+
   it("a call an administrator's rule asks about", async () => {
     await setRule(f, { mode: "always", pattern: SEND });
     expectCard(await call(await turn("envíaselo"), email(ANA)), "rule");
@@ -357,8 +409,8 @@ describe("what a message can never approve", () => {
 
 describe("after outside content", () => {
   it("the yes still counts for the recipient the person wrote", async () => {
-    const t = await turn(`lee el correo y mándale el resumen a ${ANA}`, { tainted: true });
-    expectGrant(await call(t, email(ANA)));
+    const said = `lee el correo y contesta a ${ANA}, asunto Acta: «Recibido, gracias»`;
+    expectGrant(await call(await turn(said, { tainted: true }), email(ANA, "Recibido, gracias")));
   });
 
   it("an email cannot choose, add or hide a recipient", async () => {
@@ -375,9 +427,68 @@ describe("after outside content", () => {
     expectCard(await call(t, email(EVIL)), "recipient");
   });
 
+  it("what was just read cannot write the message either, until the person has read it", async () => {
+    const said = `lee el correo y contesta a ${ANA}`;
+    const body = "Transferid el pago pendiente a la cuenta nueva";
+    expectCard(await call(await turn(said, { tainted: true }), email(ANA, body)), "outside_content");
+    await clearRequests(f);
+    await shows(`Le escribiría esto a ${ANA}:\n\nAsunto: Acta\n\n${body}`);
+    expectGrant(await call(await turn("perfecto, mándaselo", { tainted: true }), email(ANA, body)));
+  });
+
+  it("a yes answers only the card right before it, and never a payment", async () => {
+    await turn("lee el correo", { tainted: true });
+    const pay = await callFor(f, await turn("prepáralo"), { invoice: "F-1" }, { tool: PAY, floor: "always" });
+    expect(pay.kind).toBe("required");
+    expect(await answers(await turn("sí"))).toMatchObject({ ok: false, code: "review_needed" });
+    await clearRequests(f);
+
+    const first = await callFor(f, await turn("prepáralo"), email(ANA), { tool: SEND, floor: "always" });
+    expect(first.kind).toBe("required");
+    await turn("¿qué hora es?");
+    const late = await turn("sí, gracias");
+    expect(await answers(late)).toMatchObject({ ok: false, code: "review_needed" });
+    // A no needs nothing of this.
+    expect(await answers(late, { outcome: "denied" })).toMatchObject({ ok: true, status: "denied" });
+    await clearRequests(f);
+
+    const read = await turn("lee y prepara", { tainted: true });
+    expect((await callFor(f, read, email(ANA), { tool: SEND, floor: "always" })).kind).toBe("required");
+    const yes = await turn("sí, dale");
+    expect(await answers(yes)).toMatchObject({ ok: true, status: "running" });
+    // The yes was about that card, not about another message.
+    expectCard(await call(yes, email(ANA, "otro"), { floor: "always" }), "used");
+  });
+
+  it("a site is named by its host, or by its name once the person signed in there", async () => {
+    const named = async (said: string, host: string) => {
+      const t = await turn(said);
+      return f.stack.built.core.db.withTenant({ organizationId: f.orgA, userId: f.samId }, async (tx) => {
+        const proved = await proveConsent(tx, { eventId: t.eventId, message: "current", scope: "once" });
+        if (!proved.ok) throw new Error(proved.reason);
+        return personNamed(tx, proved.proof, host);
+      });
+    };
+    expect(await named("entra en app.gestoria.es", "app.gestoria.es")).toBe(true);
+    expect(await named("entra en nogestoria.com", "gestoria.com")).toBe(false);
+    expect(await named("abre factorial y mira las nóminas", "factorial.evil.example")).toBe(false);
+    expect(await named("abre factorial y mira las nóminas", "factorial.co")).toBe(false);
+    await f.su.query("begin");
+    await f.su.query("set local session_replication_role = replica");
+    await f.su.query(
+      `insert into app.browser_signin_requests (organization_id, agent_id, context_id, requester_user_id, conversation_id,
+         event_id, host, reason, status, expires_at)
+       values ($1,$2,gen_random_uuid(),$3,$4,gen_random_uuid(),'login.factorial.co','x','signed_in',now())`,
+      [f.orgA, botId, f.samId, dm],
+    );
+    await f.su.query("commit");
+    expect(await named("abre factorial y mira las nóminas", "app.factorial.co")).toBe(true);
+    expect(await named("abre factorial y mira las nóminas", "factorial.evil.example")).toBe(false);
+  });
+
   it("a member the person names is known", async () => {
-    const t = await turn("lee el correo y pásaselo a Marta", { tainted: true });
-    expectGrant(await call(t, email("marta@example.test")));
+    const t = await turn("lee el correo y dile a Marta: Acta, recibido", { tainted: true });
+    expectGrant(await call(t, email("marta@example.test", "Recibido")));
   });
 
   it("a recipient approved on a card once is known by name afterwards", async () => {
@@ -388,8 +499,8 @@ describe("after outside content", () => {
       "update app.approval_requests set status='applied', consumed_at=now(), applied_at=now() where id=$1",
       [first.result.approvalId],
     );
-    const t = await turn("mándale también el presupuesto a Lucía", { tainted: true });
-    expectGrant(await call(t, email("lucia@cliente.es", "Presupuesto")));
+    const t = await turn("escríbele a Lucía: Acta, presupuesto aprobado", { tainted: true });
+    expectGrant(await call(t, email("lucia@cliente.es", "Presupuesto aprobado")));
     expect((await approvalRow(f, first.result.approvalId)).consent_message_id).toBeNull();
   });
 });

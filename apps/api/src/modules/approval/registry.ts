@@ -53,6 +53,13 @@ export interface ApprovalKind {
   /** Only a grant kind with both hooks can accept explicit longer consent. */
   reusableScopes?(tx: Tx, row: ApprovalRow, viewerId: string): Promise<ReusableScope[]>;
   remember?(tx: Tx, row: ApprovalRow, userId: string, scope: ReusableScope): Promise<void>;
+  /**
+   * ADR-0150: what a person's message may decide for this kind. `needsCard`: only a person who saw the card can approve
+   * it, so a request never runs on the message that asked for it. `answerable`: whether a yes in words may approve the
+   * waiting card. Default: always before outside content reached the chat, and only when `link` says `exact` after it.
+   */
+  needsCard?(tx: Tx, row: ApprovalRow): Promise<boolean>;
+  answerable?(tx: Tx, row: ApprovalRow, chat: { outside: boolean }): Promise<boolean>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   canDecide(tx: Tx, deciderUserId: string, row: ApprovalRow): Promise<boolean>;

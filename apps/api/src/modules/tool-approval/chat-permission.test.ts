@@ -6,6 +6,10 @@ describe("namedAction", () => {
   it.each([
     ["m0123abcd__send_email", "send"],
     ["listOrders", "read"],
+    ["GMAIL_SEND_EMAIL", "send"],
+    ["send_channel_message", "send"],
+    ["create_calendar_event", "write"],
+    ["share_file", "share"],
     ["delete_event", "delete"],
     ["publish_page", "publish"],
   ])("recognises %s as %s", (name, action) => expect(namedAction(name)).toBe(action));
@@ -21,6 +25,20 @@ describe("namedAction", () => {
     "update_role",
     "create_api_key",
     "set_password",
+    "find_and_book_flight",
+    "create_order_from_list",
+    "subscribe_to_list",
+    "clear_list",
+    "revoke_admin_access",
+    "remove_payment_method",
+    "delete_api_key",
+    "delete_and_refund",
+    "add_collaborator",
+    "add_user_to_group",
+    "set_owner",
+    "send_money",
+    "create_mail_filter",
+    "update_forwarding",
     "do_it",
     "run",
   ])("never %s", (name) => expect(namedAction(name)).toBeNull());
@@ -46,6 +64,7 @@ describe("browserAction", () => {
       expect(act("type", "textbox", name)).toBeNull();
     for (const name of ["Confirmar compra", "Delete account", "Cancelar suscripción"])
       expect(act("click", "link", name)).toBeNull();
+    for (const name of ["", "支付", "→"]) expect(act("click", "link", name)).toBeNull();
     expect(browserAction({ action: "click", host: "app.example.org" })).toBeNull();
   });
 });

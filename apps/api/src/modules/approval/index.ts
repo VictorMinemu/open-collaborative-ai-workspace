@@ -17,6 +17,7 @@ export {
   proveConsent,
   registerChatConsent,
   reportConsent,
+  textShown,
   underConsent,
 } from "./chat-consent";
 export { actionHash, type HashAtom } from "./hash";
