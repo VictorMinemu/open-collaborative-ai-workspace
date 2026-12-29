@@ -93,6 +93,7 @@ const RUN_OPS = new Set([
   "contextHold",
   "contextTakeover",
   "contextPrivate",
+  "contextSignIn",
   "contextResize",
   "contextInput",
   // Package runs start review and installer containers (sandboxd's POLICY_GATE "run", 07.8-17).
@@ -146,6 +147,7 @@ const OPS = {
   "POST /v1/browsers/contexts/lock": "contextLock",
   "POST /v1/browsers/contexts/takeover": "contextTakeover",
   "POST /v1/browsers/contexts/private": "contextPrivate",
+  "POST /v1/browsers/contexts/signin": "contextSignIn",
   "POST /v1/browsers/contexts/resize": "contextResize",
   "GET /v1/browsers/contexts/frames": "contextFrames",
   "POST /v1/browsers/contexts/input": "contextInput",
@@ -361,6 +363,10 @@ export function createFakeSandboxd(opts = {}) {
   /** frame subscribers to end on reset or close: Set<() => void>. */
   let streams = new Set();
   let leakNext = false;
+  /** ADR-0152: the scripted sign-ins by host, the session values the fake sites gave, and those they forgot. */
+  let flows = new Map();
+  let issued = new Set(["fake-signed-in"]);
+  let expired = new Set();
   let failLockNext = false;
   /** 07.25-04: the bot's sbx runs an image whose helper lacks `sha`, `mv` and `overwrite-if` (`/__control/files/old-helper`). */
   let oldHelper = false;
@@ -661,8 +667,56 @@ export function createFakeSandboxd(opts = {}) {
   /** A bot operation on the page (not the person's takeover input). */
   function botContext(body) {
     const ctx = contextOf(body);
-    if (ctx.takeover) throw new OpError(409, "paused", "a person is in control of this browser");
+    if (ctx.takeover || ctx.signingIn)
+      throw new OpError(409, "paused", "a person is in control of this browser");
     return ctx;
+  }
+
+  /** ADR-0152: `host` belongs to the page's site, as the agent's `hostInSite`. */
+  const inSite = (site, subdomains, host) =>
+    host === site || (subdomains === true && host.endsWith(`.${site}`));
+
+  /**
+   * ADR-0152: the step the fake site shows. A host has a sign-in only when a test scripted one (`/__control/browser/flow`);
+   * any other page is one the reader does not understand, so its card stays the live view's.
+   */
+  function stepOf(ctx, error = null) {
+    const at = ctx.signedIn ? null : (flows.get(ctx.flowHost ?? ctx.host)?.steps[ctx.flowAt] ?? null);
+    const kind = ctx.signedIn ? "none" : (at?.kind ?? "unknown");
+    const kinds = {
+      credentials: ["username", "password"],
+      identifier: ["username"],
+      password: ["password"],
+      code: ["code"],
+    };
+    const labels = { username: "Email or username", password: "Password", code: "6-digit code" };
+    return {
+      kind,
+      origin: `https://${ctx.host}`,
+      secure: true,
+      fields: (kinds[kind] ?? []).map((id) => ({ id, kind: id, label: labels[id] })),
+      options: (at?.options ?? []).map((label, i) => ({ id: `o${i + 1}`, label })),
+      error,
+      hint: at?.hint ?? null,
+      number: at?.number ?? null,
+      captcha: kind === "captcha",
+      confirm: at?.confirm === true,
+    };
+  }
+  /** The site took the answer: its next step, or signed in with a session of its own. */
+  function nextStep(ctx) {
+    const flow = flows.get(ctx.flowHost ?? ctx.host);
+    ctx.flowHost ??= ctx.host;
+    ctx.flowAt += 1;
+    const next = flow?.steps[ctx.flowAt];
+    if (next?.host) ctx.host = next.host;
+    if (next) return;
+    ctx.signedIn = true;
+    ctx.host = flow?.landing ?? ctx.flowHost;
+    ctx.cookieValue = `fake-${randomBytes(9).toString("hex")}`;
+    issued.add(ctx.cookieValue);
+    ctx.cookieExpires = Math.floor(Date.now() / 1000) + 30 * 86_400;
+    browserEvent(ctx, "navigated", { host: ctx.host });
   }
 
   const browserEvent = (ctx, event, extra = {}) =>
@@ -727,7 +781,8 @@ export function createFakeSandboxd(opts = {}) {
    * stays) and reported, except for the one op that carries `allowCrossSite` (D-13, P-18).
    */
   function go(ctx, host, allowCrossSite) {
-    if (ctx.siteLock && host !== ctx.siteLock && allowCrossSite !== true) return { host };
+    if (ctx.siteLock && !inSite(ctx.siteLock, ctx.siteLockSubdomains, host) && allowCrossSite !== true)
+      return { host };
     ctx.host = host;
     ctx.navigations += 1;
     browserEvent(ctx, "navigated", { host });
@@ -1408,7 +1463,8 @@ export function createFakeSandboxd(opts = {}) {
             : undefined;
           signedIn = session !== undefined;
           // A loaded session keeps its cookie (value and expiry) so a later export rolls the same one (07.8-21).
-          if (session) {
+          if (session && expired.has(session.value)) signedIn = false;
+          else if (session) {
             cookieValue = typeof session.value === "string" ? session.value : null;
             cookieExpires = typeof session.expires === "number" ? session.expires : -1;
           }
@@ -1422,6 +1478,12 @@ export function createFakeSandboxd(opts = {}) {
           cookieExpires,
           loadedState: body.storageState !== undefined,
           siteLock: body.siteLock ?? null,
+          siteLockSubdomains: body.siteLockSubdomains === true,
+          linkedHosts: body.linkedHosts ?? [],
+          signingIn: false,
+          flowAt: 0,
+          flowHost: null,
+          fills: 0,
           memberId: body.memberId ?? null,
           viewport: { width: v.width, height: v.height },
           takeover: false,
@@ -1534,11 +1596,50 @@ export function createFakeSandboxd(opts = {}) {
         }
         const lock = typeof body.siteLock === "string" ? body.siteLock : "";
         if (hostOfUrl(`https://${lock}/`) !== lock) throw invalid("siteLock");
-        if (ctx.siteLock && ctx.siteLock !== lock) throw invalid("siteLock");
+        const subdomains = body.siteLockSubdomains === true;
+        if (
+          ctx.siteLock &&
+          ctx.siteLock !== lock &&
+          !ctx.signingIn &&
+          !inSite(lock, subdomains, ctx.siteLock)
+        )
+          throw invalid("siteLock");
         if (!UUID.test(String(body.memberId))) throw invalid("memberId");
         ctx.siteLock = lock;
+        ctx.siteLockSubdomains = subdomains;
+        ctx.linkedHosts = body.linkedHosts ?? [];
+        ctx.signingIn = false;
         ctx.memberId = body.memberId;
         return { locked: true };
+      }
+      case "contextSignIn": {
+        const ctx = contextOf(body);
+        if (body.action === "read") return { ok: true, step: stepOf(ctx) };
+        const at = flows.get(ctx.flowHost ?? ctx.host)?.steps[ctx.flowAt];
+        if (body.action === "check") {
+          if (at?.kind === "approval" && at.approved === true) nextStep(ctx);
+          return { ok: true, step: stepOf(ctx) };
+        }
+        if (ctx.takeover) throw new OpError(409, "paused", "a person is in control of this browser");
+        if (body.origin !== `https://${ctx.host}`) return { ok: false, code: "origin" };
+        const shown = stepOf(ctx);
+        if (body.action === "choose") {
+          if (!shown.options.some((o) => o.id === body.optionId && o.label === body.label))
+            return { ok: false, code: "changed" };
+          ctx.signingIn = true;
+          nextStep(ctx);
+          return { ok: true, step: stepOf(ctx) };
+        }
+        if (body.action !== "fill" || !isObject(body.values)) throw invalid("action");
+        const ids = Object.keys(body.values);
+        if (ids.length === 0 || ids.some((id) => !shown.fields.some((f) => f.id === id)))
+          return { ok: false, code: "changed" };
+        ctx.signingIn = true;
+        ctx.fills += 1;
+        // Compared and dropped: what was typed is never kept, logged or counted.
+        const right = Object.entries(at?.accept ?? {}).every(([id, want]) => body.values[id] === want);
+        if (right) nextStep(ctx);
+        return { ok: true, step: stepOf(ctx, right ? null : (at?.error ?? "That is incorrect. Try again.")) };
       }
       case "contextPrivate": {
         const ctx = contextOf(body);
@@ -1690,6 +1791,30 @@ export function createFakeSandboxd(opts = {}) {
         // 07.8-21: the session cookie's value and expiry (unix seconds, -1 = a session cookie) the export carries.
         if (typeof body.cookieValue === "string") ctx.cookieValue = body.cookieValue;
         if (typeof body.expires === "number") ctx.cookieExpires = body.expires;
+        return send(res, 200, { ok: true });
+      }
+      case "POST /__control/browser/flow": {
+        // ADR-0152: the sign-in a host shows: `steps` of `{ kind, accept, options, hint, number, confirm, error, host }`.
+        const body = await readJson(req);
+        if (typeof body?.host !== "string" || !Array.isArray(body.steps))
+          return send(res, 400, { error: "flow" });
+        flows.set(body.host, { steps: body.steps, landing: body.landing ?? null });
+        return send(res, 200, { ok: true });
+      }
+      case "POST /__control/browser/approve": {
+        for (const flow of flows.values())
+          for (const step of flow.steps) if (step.kind === "approval") step.approved = true;
+        return send(res, 200, { ok: true });
+      }
+      case "POST /__control/browser/expire": {
+        // The site forgets every session it gave: a sealed one that loads later is signed out.
+        for (const value of issued) expired.add(value);
+        for (const ctx of contexts.values()) {
+          if (ctx.cookieValue) expired.add(ctx.cookieValue);
+          ctx.signedIn = false;
+          ctx.flowAt = 0;
+          ctx.flowHost = null;
+        }
         return send(res, 200, { ok: true });
       }
       case "POST /__control/browser/pre-cookie": {
@@ -1857,6 +1982,9 @@ export function createFakeSandboxd(opts = {}) {
             host: c.host,
             signedIn: c.signedIn,
             siteLock: c.siteLock,
+            siteLockSubdomains: c.siteLockSubdomains,
+            linkedHosts: [...c.linkedHosts],
+            fills: c.fills,
             takeover: c.takeover,
             held: c.held,
             holdReason: c.holdReason ?? null,
@@ -1887,6 +2015,9 @@ export function createFakeSandboxd(opts = {}) {
       contexts = new Map();
       streams = new Set();
       leakNext = false;
+      flows = new Map();
+      issued = new Set(["fake-signed-in"]);
+      expired = new Set();
       failLockNext = false;
       oldHelper = false;
       convertRefusal = null;

@@ -680,6 +680,36 @@ describe("createBrowsers", () => {
     ).rejects.toMatchObject({ code: "no_context" });
   });
 
+  it("ADR-0152: a site's scope reaches the agent, and the periodic save and a waiting look are not use", async () => {
+    const s = setup();
+    const scope = { siteLock: "example.test", siteLockSubdomains: true, linkedHosts: ["login.other.test"] };
+    await s.browsers.open({ target, contextId: CTX, viewport, ...scope });
+    const link = s.links[0] as FakeLink;
+    expect(link.calls.find((c) => c.op === "contextOpen")?.input).toMatchObject(scope);
+    link.replies.contextLock = () => ({ locked: true });
+    const memberId = "33333333-3333-4333-8333-333333333333";
+    await s.browsers.lock({ target, contextId: CTX, memberId, ...scope });
+    expect(link.calls.at(-1)?.input).toEqual({ contextId: CTX, memberId, ...scope });
+
+    const step = { ok: true, step: { kind: "none" } };
+    link.replies.contextSignIn = () => step;
+    link.replies.contextExportState = () => ({ storageState: "{}" });
+    const fill = {
+      action: "fill" as const,
+      origin: "https://id.example.test",
+      values: { password: "fixture-value" },
+      remember: true,
+    };
+    await expect(s.browsers.signIn({ target, contextId: CTX, ...fill })).resolves.toEqual(step);
+    expect(link.calls.at(-1)).toEqual({ op: "contextSignIn", input: { contextId: CTX, ...fill } });
+    s.advance(BROWSER_IDLE_MS - 1000);
+    await s.browsers.exportState({ target, contextId: CTX, passive: true });
+    await s.browsers.signIn({ target, contextId: CTX, action: "check" });
+    s.advance(2000);
+    await s.browsers.sweep(s.now());
+    expect(link.calls.at(-1)?.op).toBe("contextClose");
+  });
+
   it("two slow subscribers each get only the latest frame, as bare JPEGs without the context tag", async () => {
     const s = setup();
     await s.browsers.open({ target, contextId: CTX, viewport });

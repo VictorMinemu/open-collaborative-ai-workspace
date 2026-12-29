@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { LiveInputFrame } from "./browser";
+import {
+  BROWSER_SIGNIN_LIMITS,
+  BrowserSignInFieldId,
+  BrowserSignInOptionId,
+  BrowserSignInStep,
+  LiveInputFrame,
+} from "./browser";
 import { Id, IsoDateTime } from "./common";
 import {
   SandboxRestoreRequest,
@@ -603,6 +609,16 @@ export const SandboxdBrowserStatus = z.object({
 export type SandboxdBrowserStatus = z.infer<typeof SandboxdBrowserStatus>;
 
 /**
+ * ADR-0152: how far a site reaches. `siteLockSubdomains`: the site is a registrable domain and every host under it
+ * belongs to it (the API decides, with the public suffix list). `linkedHosts`: exact identity provider hosts the member
+ * signed in on for this site; their state is kept and the site may redirect there, the bot may not go there itself.
+ */
+const SiteScopeFields = {
+  siteLockSubdomains: z.boolean().optional(),
+  linkedHosts: z.array(SiteHost).max(3).optional(),
+};
+
+/**
  * A new ephemeral browser context. With a member's sealed session, `memberId` and `storageState` are set and
  * `siteLock` is the session's host: every top-level or pop-up navigation to another host is blocked and reported
  * (D-13, P-18).
@@ -613,6 +629,7 @@ export const SandboxdContextOpen = z.strictObject({
   memberId: Id.optional(),
   storageState: StorageStateBlob.optional(),
   siteLock: SiteHost.optional(),
+  ...SiteScopeFields,
   viewport: SandboxdViewport,
 });
 export type SandboxdContextOpen = z.infer<typeof SandboxdContextOpen>;
@@ -677,6 +694,51 @@ export type SandboxdContextWait = z.infer<typeof SandboxdContextWait>;
 export const SandboxdWaitResult = z.object({ ok: z.boolean(), host: z.string().min(1).max(260) });
 export type SandboxdWaitResult = z.infer<typeof SandboxdWaitResult>;
 
+/**
+ * `scope`: what to keep, for a page that is not locked yet. `passive`: the platform's periodic save, which does not count
+ * as use of the page.
+ */
+export const SandboxdContextExportState = ContextRef.extend({
+  scope: z
+    .strictObject({ site: SiteHost, subdomains: z.boolean(), linkedHosts: z.array(SiteHost).max(3) })
+    .optional(),
+  passive: z.boolean().optional(),
+});
+export type SandboxdContextExportState = z.infer<typeof SandboxdContextExportState>;
+
+/**
+ * ADR-0152: read which step of a sign-in the page shows, and write the person's answer. Sent by the API for a person,
+ * never for a bot call. `values` holds passwords and codes: never logged, kept or echoed by sandboxd or the agent.
+ */
+const HttpsOrigin = z
+  .string()
+  .max(320)
+  .regex(/^https:\/\/[^/@?#\s]+$/, "an https origin");
+export const SandboxdContextSignIn = z.discriminatedUnion("action", [
+  ContextRef.extend({ action: z.literal("read") }),
+  /** One quick look, for a page that waits for an approval on the phone. */
+  ContextRef.extend({ action: z.literal("check") }),
+  ContextRef.extend({
+    action: z.literal("fill"),
+    origin: HttpsOrigin,
+    values: z.partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars)),
+    remember: z.boolean(),
+  }),
+  ContextRef.extend({
+    action: z.literal("choose"),
+    origin: HttpsOrigin,
+    optionId: BrowserSignInOptionId,
+    label: z.string().max(90),
+  }),
+]);
+export type SandboxdContextSignIn = z.infer<typeof SandboxdContextSignIn>;
+/** `ok: false`: nothing was written (another origin, a form that changed, or one that posts in the clear). */
+export const SandboxdSignInResult = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), step: BrowserSignInStep }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(["origin", "changed", "insecure_form"]) }),
+]);
+export type SandboxdSignInResult = z.infer<typeof SandboxdSignInResult>;
+
 /** The context's storage state after a sign-in or at the end of a turn, re-sealed by the API (P-09). */
 export const SandboxdExportStateResult = z.object({ storageState: StorageStateBlob });
 export type SandboxdExportStateResult = z.infer<typeof SandboxdExportStateResult>;
@@ -701,6 +763,7 @@ export const SandboxdContextLock = z.strictObject({
   contextId: Id,
   memberId: Id,
   siteLock: SiteHost,
+  ...SiteScopeFields,
 });
 export type SandboxdContextLock = z.infer<typeof SandboxdContextLock>;
 
@@ -931,6 +994,7 @@ export const SandboxdOp = z.enum([
   "contextLock",
   "contextTakeover",
   "contextPrivate",
+  "contextSignIn",
   "contextResize",
   "contextFrames",
   "contextInput",
@@ -1102,7 +1166,7 @@ export const SANDBOXD_ROUTES = {
   contextExportState: {
     method: "POST",
     path: "/v1/browsers/contexts/export-state",
-    input: ContextRef,
+    input: SandboxdContextExportState,
     output: SandboxdExportStateResult,
   },
   contextClose: {
@@ -1128,6 +1192,12 @@ export const SANDBOXD_ROUTES = {
     path: "/v1/browsers/contexts/private",
     input: PrivateSignInOperation,
     output: PrivateSignInResult,
+  },
+  contextSignIn: {
+    method: "POST",
+    path: "/v1/browsers/contexts/signin",
+    input: SandboxdContextSignIn,
+    output: SandboxdSignInResult,
   },
   contextTakeover: {
     method: "POST",

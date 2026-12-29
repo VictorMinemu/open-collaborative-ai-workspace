@@ -372,11 +372,18 @@ export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowser
 export const AgentChannelBrowserSignIn = z.strictObject({
   ...turnFields,
   reason: z.string().trim().min(1).max(BROWSER_LIMITS.reasonMaxChars),
+  /** ADR-0152: the page shows a sign-in the reader did not recognise (`no_form`); a person finishes it in the live view. */
+  manual: z.boolean().optional(),
 });
 export type AgentChannelBrowserSignIn = z.infer<typeof AgentChannelBrowserSignIn>;
 
+/**
+ * ADR-0152: `signed_in` = a saved sign-in worked and the page is in; `posted` = the person got a card with exactly what the
+ * page asks; `no_form` = the page shows no sign-in yet, nothing was posted. Never what was asked, typed or stored.
+ */
 export const AgentChannelBrowserSignInResponse = z.strictObject({
-  posted: z.literal(true),
+  posted: z.boolean(),
+  status: z.enum(["signed_in", "posted", "no_form"]),
   host: BrowserHost,
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;
@@ -558,6 +565,101 @@ export const BrowserSignInStatus = z.enum([
 ]);
 export type BrowserSignInStatus = z.infer<typeof BrowserSignInStatus>;
 
+/** ADR-0152: one step of a sign-in as the page asks it. `none`: no sign-in on the page. */
+export const BrowserSignInStepKind = z.enum([
+  "credentials",
+  "identifier",
+  "password",
+  "code",
+  "choice",
+  "approval",
+  "captcha",
+  "unknown",
+  "none",
+]);
+export type BrowserSignInStepKind = z.infer<typeof BrowserSignInStepKind>;
+
+export const BROWSER_SIGNIN_LIMITS = {
+  fields: 6,
+  options: 12,
+  valueMaxChars: 4096,
+  /** A sign-in that keeps moving is held this long after each step, never past `totalMinutes` from its start. */
+  stepMinutes: 15,
+  totalMinutes: 60,
+  /** Answers the site may reject before the card stops asking (a real site locks the account). */
+  attempts: 5,
+} as const;
+
+export const BrowserSignInFieldId = z.string().regex(/^(username|password|code|text)[2-6]?$/);
+export const BrowserSignInOptionId = z.string().regex(/^o([1-9]|1[0-2])$/);
+
+/**
+ * What the page asks, read by the platform's own reader in the browser. Labels, the error and the hint are the site's
+ * words: untrusted plain text for the person's card only, never for the model, a log or the audit.
+ */
+export const BrowserSignInStep = z.strictObject({
+  kind: BrowserSignInStepKind,
+  origin: z.string().max(320),
+  secure: z.boolean(),
+  fields: z
+    .array(
+      z.strictObject({
+        id: BrowserSignInFieldId,
+        kind: z.enum(["username", "password", "code", "text"]),
+        label: z.string().max(80),
+      }),
+    )
+    .max(BROWSER_SIGNIN_LIMITS.fields),
+  options: z
+    .array(z.strictObject({ id: BrowserSignInOptionId, label: z.string().max(90) }))
+    .max(BROWSER_SIGNIN_LIMITS.options),
+  error: z.string().max(200).nullable(),
+  hint: z.string().max(200).nullable(),
+  /** The number to pick on the phone. */
+  number: z
+    .string()
+    .regex(/^\d{1,3}$/)
+    .nullable(),
+  captcha: z.boolean(),
+  /** A yes or no question ("Stay signed in?") rather than a choice of methods. */
+  confirm: z.boolean(),
+});
+export type BrowserSignInStep = z.infer<typeof BrowserSignInStep>;
+
+/**
+ * `GET /api/v1/browser/sign-in-requests/:messageId`: the step the card shows, for the person it asks only (404 to
+ * everyone else). Never in the card's payload, which every reader of the conversation gets.
+ */
+export const BrowserSignInView = z.strictObject({
+  status: BrowserSignInStatus,
+  stepNo: z.number().int().nonnegative(),
+  /** Null: the person signs in in the live view. */
+  step: BrowserSignInStep.nullable(),
+  expiresAt: IsoDateTime,
+  /** Whether what is typed is kept for next time (the person's last choice in this sign-in). */
+  save: z.boolean(),
+  /** The person's own saved sign-ins for this exact address, by name only. */
+  saved: z.array(z.strictObject({ id: Id, alias: z.string().max(80) })).max(20),
+});
+export type BrowserSignInView = z.infer<typeof BrowserSignInView>;
+
+const stepNo = z.number().int().positive();
+/** `POST /api/v1/browser/sign-in-requests/:messageId`: the person's answer to step `stepNo`, refused if it moved on. */
+export const BrowserSignInAnswer = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("submit"),
+    stepNo,
+    values: z
+      .partialRecord(BrowserSignInFieldId, z.string().min(1).max(BROWSER_SIGNIN_LIMITS.valueMaxChars))
+      .refine((v) => Object.keys(v).length > 0),
+    save: z.boolean(),
+  }),
+  z.strictObject({ action: z.literal("choose"), stepNo, optionId: BrowserSignInOptionId }),
+  z.strictObject({ action: z.literal("saved"), stepNo, profileId: Id }),
+  z.strictObject({ action: z.literal("check"), stepNo }),
+]);
+export type BrowserSignInAnswer = z.infer<typeof BrowserSignInAnswer>;
+
 const Actor = z.strictObject({ id: Id, displayName: z.string().max(NAME_MAX) });
 
 /**
@@ -566,7 +668,7 @@ const Actor = z.strictObject({ id: Id, displayName: z.string().max(NAME_MAX) });
  */
 export const BrowserSessionItem = z.strictObject({
   id: Id,
-  /** The exact host the session was sealed for (P-09). */
+  /** The site it was saved for: its registrable domain, or one exact host (P-09, ADR-0152). */
   site: BrowserHost,
   agentId: Id,
   agentName: z.string().max(NAME_MAX),

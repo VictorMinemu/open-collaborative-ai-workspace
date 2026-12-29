@@ -17,7 +17,7 @@ import {
   SUBQUESTION_STATES,
   TASK_RESEARCH_DEPTHS,
 } from "./bot-tasks";
-import { BrowserEndReason, BrowserHost, BrowserSignInStatus } from "./browser";
+import { BrowserEndReason, BrowserHost, BrowserSignInStatus, BrowserSignInStepKind } from "./browser";
 import { Id, IsoDateTime, PrincipalKind } from "./common";
 import { ConnectCardView } from "./connect";
 import { ProfileSectionKey, ProfileSections } from "./memory";
@@ -262,6 +262,14 @@ export const AgentCardBrowserSignInLink = z.object({
   requesterName: z.string().max(200).optional(),
   /** 07.8-26 (additive): when the sign-in was decided (signed in, skipped, expired, stopped): "Signed in by … · {time}". */
   decidedAt: IsoDateTime.nullable().optional(),
+  /**
+   * ADR-0152 (additive): the step the page is at, so the requester's card fetches it (`BrowserSignInView`). Its kind only:
+   * the site's words and the fields never travel in a card.
+   */
+  step: z
+    .strictObject({ no: z.number().int().positive(), kind: BrowserSignInStepKind })
+    .nullable()
+    .optional(),
 });
 export type AgentCardBrowserSignInLink = z.infer<typeof AgentCardBrowserSignInLink>;
 

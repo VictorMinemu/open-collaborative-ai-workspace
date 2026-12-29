@@ -485,6 +485,7 @@ describe("sandboxd protocol (D-11, Pattern 1)", () => {
     "contextLock",
     "contextTakeover",
     "contextPrivate",
+    "contextSignIn",
     "contextResize",
     "contextFrames",
     "contextInput",

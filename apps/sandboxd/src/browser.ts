@@ -11,12 +11,14 @@ import {
   type SandboxdBrowserStatus,
   type SandboxdContextAct,
   type SandboxdContextDownload,
+  type SandboxdContextExportState,
   type SandboxdContextHold,
   type SandboxdContextInput,
   type SandboxdContextLock,
   type SandboxdContextNavigate,
   type SandboxdContextOpen,
   type SandboxdContextResize,
+  type SandboxdContextSignIn,
   type SandboxdContextTakeover,
   type SandboxdContextWait,
   type SandboxdDownloadContent,
@@ -24,6 +26,7 @@ import {
   type SandboxdExportStateResult,
   type SandboxdFrameControl,
   type SandboxdNavigateResult,
+  type SandboxdSignInResult,
   type SandboxdTarget,
   type SandboxdWaitResult,
   type ScreenshotResult,
@@ -258,7 +261,9 @@ export interface Browsers {
   act(input: SandboxdContextAct): Promise<SandboxdActResult>;
   screenshot(input: { target: SandboxdTarget; contextId: string }): Promise<ScreenshotResult>;
   wait(input: SandboxdContextWait): Promise<SandboxdWaitResult>;
-  exportState(input: { target: SandboxdTarget; contextId: string }): Promise<SandboxdExportStateResult>;
+  exportState(input: SandboxdContextExportState): Promise<SandboxdExportStateResult>;
+  /** ADR-0152: the platform reads a sign-in step or writes the person's answer; passed through once, never kept. */
+  signIn(input: SandboxdContextSignIn): Promise<SandboxdSignInResult>;
   close(input: { target: SandboxdTarget; contextId: string }): Promise<{ closed: true }>;
   hold(input: SandboxdContextHold): Promise<{ held: boolean }>;
   /** 07.8-21: site-locks an open context in place after a member signed in to it (D-13). */
@@ -637,6 +642,8 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       if (input.memberId !== undefined) body.memberId = input.memberId;
       if (input.storageState !== undefined) body.storageState = input.storageState;
       if (input.siteLock !== undefined) body.siteLock = input.siteLock;
+      if (input.siteLockSubdomains) body.siteLockSubdomains = true;
+      if (input.linkedHosts?.length) body.linkedHosts = input.linkedHosts;
       try {
         await bot.link.request("contextOpen", body);
       } catch (err) {
@@ -686,7 +693,22 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
       return onContext<SandboxdWaitResult>(input, "contextWait", rest);
     },
 
-    exportState: (input) => onContext<SandboxdExportStateResult>(input, "contextExportState", {}),
+    exportState: (input) =>
+      onContext<SandboxdExportStateResult>(
+        input,
+        "contextExportState",
+        { ...(input.scope ? { scope: input.scope } : {}), ...(input.passive ? { passive: true } : {}) },
+        // The API's periodic save is not use: the idle rule still closes the page.
+        { activity: input.passive !== true },
+      ),
+
+    signIn(input) {
+      const { target: _t, contextId: _c, ...rest } = input;
+      // Looking again while a phone approval waits is not use either; the hold keeps the page.
+      return onContext<SandboxdSignInResult>(input, "contextSignIn", rest, {
+        activity: input.action !== "check",
+      });
+    },
 
     async close(input) {
       const { bot, ctx } = contextOf(input.target, input.contextId);
@@ -709,7 +731,8 @@ export function createBrowsers(options: BrowsersOptions): Browsers {
     },
 
     async lock(input) {
-      await onContext<unknown>(input, "contextLock", { memberId: input.memberId, siteLock: input.siteLock });
+      const { target: _t, contextId: _c, ...rest } = input;
+      await onContext<unknown>(input, "contextLock", rest);
       return { locked: true };
     },
 
