@@ -23,7 +23,7 @@ vi.mock("@/components/chat/private-bot-chat-view", () => ({
 
 /**
  * The first chat's body depends on the interview's state (offer strip or not). Showing it before that answer and
- * swapping it after mounted the composer twice: a file picked in between was lost.
+ * swapping it after mounted the composer twice: a file picked in between was lost. The interview gate waits for it.
  */
 const AGENT = "0b5f0d8e-6c1e-4d6b-9a52-0000000000b1";
 const CHAT = "7a1e2b3c-4d5e-4f60-8a71-000000000c01";
@@ -37,9 +37,9 @@ const agent: PersonalAgent = {
   unreadChats: 0,
 };
 
-function render(status: PersonalAgent["status"], onboarding?: OnboardingState | null) {
+function render(onboarding?: OnboardingState | null) {
   const qc = new QueryClient();
-  qc.setQueryData(agentKeys.personal, { bots: [{ ...agent, status }], max: 3 });
+  qc.setQueryData(agentKeys.personal, { bots: [agent], max: 3 });
   qc.setQueryData(agentKeys.chat(CHAT), { id: CHAT, agentId: AGENT, isFirstChat: true } as AgentChatSummary);
   if (onboarding !== undefined) qc.setQueryData(onboardingKeys.state(AGENT), onboarding);
   return renderToStaticMarkup(
@@ -51,10 +51,7 @@ function render(status: PersonalAgent["status"], onboarding?: OnboardingState | 
 
 describe("an open agent chat", () => {
   it("shows its body only once the interview's state is known", () => {
-    expect(render("ready")).not.toContain("chat-body");
-    expect(render("ready", null)).toContain("chat-body");
-  });
-  it("does not wait for an agent that is turned off (nothing is asked)", () => {
-    expect(render("disabled")).toContain("chat-body");
+    expect(render()).not.toContain("chat-body");
+    expect(render(null)).toContain("chat-body");
   });
 });

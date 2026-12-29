@@ -26,7 +26,6 @@ import {
   usePersonalAgents,
 } from "@/lib/agent-queries";
 import { isApiError } from "@/lib/api";
-import { useOnboarding } from "@/lib/onboarding-queries";
 import { openAskMyAgent, parseContextParam } from "@/lib/open-context";
 import { AgentChatHeader } from "./agent-chat-header";
 import { AgentChatList } from "./agent-chat-list";
@@ -356,10 +355,7 @@ function AgentChatColumn({
     void qc.invalidateQueries({ queryKey: agentKeys.chat(chatId) });
   }, [qc, agent.id, chatId]);
 
-  // The interview's strip decides which body the chat gets. Wait for its first answer: a body that changes just after it
-  // showed mounts the composer again, and a file picked meanwhile is lost. A failed or slow retry never holds the chat.
-  const interview = useOnboarding(agent.id, { enabled: agent.status !== "disabled" });
-  if (chat.isPending || (interview.isLoading && interview.failureCount === 0)) return <ChatLoading />;
+  if (chat.isPending) return <ChatLoading />;
   // Unknown, foreign or another agent's chat: one identical state (T-07.23-18-01).
   if (chat.isError || !chat.data || chat.data.agentId !== agent.id) {
     // A server or network failure can be retried; every 4xx is the one "isn't available" state.
