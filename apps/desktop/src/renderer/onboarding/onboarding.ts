@@ -25,6 +25,7 @@ interface OnboardingApi {
   finish(skipPairing: boolean): Promise<unknown>;
   /** 07.13.1 (D-09): one of `UpdateActionArgs`; main checks it again. */
   updateAction(action: string): Promise<unknown>;
+  retryRuntime(): Promise<unknown>;
   onStatus(cb: (s: OnboardingStatus) => void): void;
 }
 
@@ -162,12 +163,26 @@ function renderStatus(s: OnboardingStatus): void {
           ? "warn"
           : "off";
   const runtimeText =
-    s.state === "online" ? "Online" : s.state === "connecting" ? "Running · connecting to server" : s.label;
-  set("runtime", runtimeTone, runtimeText);
+    s.state === "online"
+      ? "Online"
+      : s.daemon === "starting" && s.state === "connecting"
+        ? "Starting…"
+        : s.state === "connecting"
+          ? "Running · connecting to server"
+          : s.label;
+  const problem = s.runtimeProblem;
+  set("runtime", problem || s.pairAgain ? "warn" : runtimeTone, s.pairAgain ? "Needs pairing" : runtimeText);
+  // An empty live region (collapsed by CSS) rather than a hidden one, so the reason is announced.
+  const reason = $("runtime-problem-text");
+  if (reason.textContent !== (problem ?? "")) reason.textContent = problem ?? "";
+  $("runtime-problem").dataset.shown = String(!!problem);
+  button("runtime-retry").hidden = !problem;
   const reported = s.runtimes.length > 0;
   for (const id of ["claude-code", "codex"]) {
     const r = s.runtimes.find((x) => x.id === id);
-    const st = reported ? runtimeState(r, s) : { tone: "off", text: "Checking…" };
+    // Without a runtime nothing checks the tools: "Checking…" would never end.
+    const waiting = problem || s.daemon !== "running" ? "Not checked yet" : "Checking…";
+    const st = reported ? runtimeState(r, s) : { tone: "off", text: waiting };
     set(id, st.tone, st.text);
   }
 }
@@ -221,6 +236,7 @@ function displayPairing(view: EnrollResult) {
   const working = view.state === "working";
   const active = waiting || working;
   const ready = view.state === "ready";
+  const removed = view.state === "removed";
   const recovering = ready && view.recovery;
   const reconnect = ready && view.intent === "reconnect";
   const replacement = "intent" in view && view.intent === "replace_lost_key";
@@ -238,47 +254,53 @@ function displayPairing(view: EnrollResult) {
   button("pair-cancel").hidden = !waiting;
   button("pair-submit").hidden = waiting;
   busy(button("pair-submit"), working);
-  $("pair-title").textContent = working
-    ? "Checking pairing…"
-    : recovering
-      ? "Recover this pairing"
-      : replacement
-        ? "Replace a lost key"
-        : upgrade
-          ? "Upgrade this device"
-          : reconnect
-            ? "Reconnect this computer"
-            : view.state === "locked"
-              ? "Unlock secure storage"
-              : "Pair this computer";
-  $("pair-lead").textContent = waiting
-    ? "Open Settings › Devices in your workspace. Enter this code and compare the computer, organization and key checksum before approving."
-    : recovering
-      ? "Check the original request using the key saved on this computer."
-      : replacement
-        ? "The owner must approve a new key for this device in Settings. Approval immediately disconnects the old key."
-        : upgrade
-          ? "Ask the owner to link the existing device to a protected key. Your device ID and local folders stay the same."
-          : reconnect
-            ? "The saved device key is available. Reconnect to resume Work Zone."
-            : view.state === "locked"
-              ? "Unlock the protected system keyring. Pairing requires secure storage."
-              : working
-                ? "Keep this window open while your workspace responds."
-                : "Give this computer a name you will recognize in Settings.";
-  $("pair-action").textContent = working
-    ? "Working…"
-    : recovering
-      ? "Recover pairing"
-      : replacement
-        ? "Request key replacement"
-        : upgrade
-          ? "Request upgrade"
-          : reconnect
-            ? "Reconnect"
-            : view.state === "locked"
-              ? "Check again"
-              : "Request pairing";
+  $("pair-title").textContent = removed
+    ? "Pair this computer again"
+    : working
+      ? "Checking pairing…"
+      : recovering
+        ? "Recover this pairing"
+        : replacement
+          ? "Replace a lost key"
+          : upgrade
+            ? "Upgrade this device"
+            : reconnect
+              ? "Reconnect this computer"
+              : view.state === "locked"
+                ? "Unlock secure storage"
+                : "Pair this computer";
+  $("pair-lead").textContent = removed
+    ? "This workspace no longer recognizes this computer. It may have been removed in Settings › Devices. Pair it again to use Work Zone here."
+    : waiting
+      ? "Open Settings › Devices in your workspace. Enter this code and compare the computer, organization and key checksum before approving."
+      : recovering
+        ? "Check the original request using the key saved on this computer."
+        : replacement
+          ? "The owner must approve a new key for this device in Settings. Approval immediately disconnects the old key."
+          : upgrade
+            ? "Ask the owner to link the existing device to a protected key. Your device ID and local folders stay the same."
+            : reconnect
+              ? "The saved device key is available. Reconnect to resume Work Zone."
+              : view.state === "locked"
+                ? "Unlock the protected system keyring. Pairing requires secure storage."
+                : working
+                  ? "Keep this window open while your workspace responds."
+                  : "Give this computer a name you will recognize in Settings.";
+  $("pair-action").textContent = removed
+    ? "Pair again"
+    : working
+      ? "Working…"
+      : recovering
+        ? "Recover pairing"
+        : replacement
+          ? "Request key replacement"
+          : upgrade
+            ? "Request upgrade"
+            : reconnect
+              ? "Reconnect"
+              : view.state === "locked"
+                ? "Check again"
+                : "Request pairing";
   $("pair-progress").textContent = waiting
     ? `Waiting for approval. Code expires at ${new Date(view.expiresAt).toLocaleTimeString()}.`
     : "";
@@ -331,6 +353,7 @@ function cancelPairing() {
 async function onPairSubmit(e: Event): Promise<void> {
   e.preventDefault();
   if (pairing?.state === "locked") return updatePairing({ action: "status" });
+  if (pairing?.state === "removed") return updatePairing({ action: "again" });
   if (pairing?.state !== "ready") return;
   const deviceName = input("device-name").value.trim();
   if (!deviceName || /[\p{Cc}\p{Cf}\\/]/u.test(deviceName))
@@ -379,6 +402,19 @@ async function init(): Promise<void> {
     void api.status().then(renderStatus);
   });
   button("open-workspace").addEventListener("click", () => void api.finish(skipped));
+  button("runtime-retry").addEventListener("click", () => {
+    const retry = button("runtime-retry");
+    retry.disabled = true;
+    void api
+      .retryRuntime()
+      .catch(() => undefined)
+      .then(() => api.status())
+      .then(renderStatus)
+      .catch(() => undefined)
+      .finally(() => {
+        retry.disabled = false;
+      });
+  });
   button("update-action").addEventListener("click", () => void onUpdateAction());
   api.onStatus(renderStatus);
   // Main pushes the status only on a change: ask once, so an update that is already ready shows when the window opens.

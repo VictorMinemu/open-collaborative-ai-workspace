@@ -66,4 +66,6 @@ export const Channels = {
   onboardingFinish: "ocw-onboarding:finish",
   /** 07.13.1 (D-09): the app update's actions (`UpdateActionArgs`), from the onboarding window only. */
   onboardingUpdateAction: "ocw-onboarding:update-action",
+  /** Retry a local runtime that did not start, from the onboarding window only. */
+  onboardingRetryRuntime: "ocw-onboarding:retry-runtime",
 } as const;

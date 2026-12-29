@@ -288,6 +288,12 @@ h1 {
   margin-bottom: 8px;
 }
 
+/* `display` on .field and .btn would otherwise win over the attribute, and empty pairing fields would show. */
+.field[hidden],
+.btn[hidden] {
+  display: none;
+}
+
 .btn {
   position: relative;
   display: inline-flex;
@@ -384,6 +390,29 @@ h1 {
   border: 1px solid oklch(0.66 0.2 22 / 35%);
   border-radius: var(--radius);
   user-select: text;
+}
+
+.runtime-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.runtime-problem p {
+  margin: 0;
+}
+
+.runtime-problem .btn {
+  flex: none;
+}
+
+/* Kept in the page while empty, so the reason is announced when it appears. */
+.runtime-problem[data-shown="false"] {
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
 
 .success-mark {

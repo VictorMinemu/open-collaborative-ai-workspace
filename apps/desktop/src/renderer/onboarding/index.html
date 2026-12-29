@@ -106,6 +106,10 @@
           <li data-check="claude-code"><span class="dot"></span><span class="name">Claude Code</span><span class="state">Checking…</span></li>
           <li data-check="codex"><span class="dot"></span><span class="name">Codex</span><span class="state">Checking…</span></li>
         </ul>
+        <div class="alert runtime-problem" id="runtime-problem" data-shown="false">
+          <p id="runtime-problem-text" role="status"></p>
+          <button class="btn ghost" type="button" id="runtime-retry" hidden>Retry</button>
+        </div>
         <button class="btn primary" type="button" id="open-workspace">Open workspace</button>
       </section>
 

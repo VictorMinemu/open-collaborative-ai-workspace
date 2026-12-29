@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.invoke(Channels.onboardingFinish, { skipPairing: skipPairing === true }),
     updateAction: (action: string): Promise<unknown> =>
       ipcRenderer.invoke(Channels.onboardingUpdateAction, String(action)),
+    retryRuntime: (): Promise<unknown> => ipcRenderer.invoke(Channels.onboardingRetryRuntime),
     onStatus: (callback: (status: unknown) => void): void => {
       ipcRenderer.on(Channels.statusChanged, (_e, s: unknown) => callback(s));
     },
