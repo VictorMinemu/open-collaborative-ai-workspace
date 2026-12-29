@@ -219,12 +219,16 @@ const fold = (text: string) =>
 export function ownWords(body: string): string {
   return body
     .replace(/(?:```|~~~)[\s\S]*?(?:```|~~~|$)/gu, " ")
-    .replace(/^\s*>.*$/gmu, " ")
+    .replace(/^[ \t]*>.*$/gmu, " ")
     .replace(/«[^»]*»|“[^”]*”|"[^"\n]*"/gu, " ");
 }
 
-const EVERYDAY =
-  /^(?:tod[oa]s?|siempre|vale|ok|okay|si|no|adelante|hazlo|dale|claro|gracias|hola|dile|tell|yes|all|sure|please|you|me|yo|el|ella|la|lo|que)$/u;
+/** Words for anybody ("trust her", "confío en mi jefe"): a display name made only of these names nobody. */
+const ANYBODY = new Set(
+  "a al de del el la los las lo un una mi mis tu tus su sus me te se nos os ti si yo ella ellos ellas usted ustedes nosotros vosotros esto eso todo toda todos todas alguien nadie jefe jefa equipo cliente clientes agente asistente admin administrador empresa gente the my your his her him he she it its we us our they them their this that everyone everybody anyone someone nobody all boss team client customer agent assistant manager company people siempre vale ok okay no adelante hazlo dale claro gracias hola dile tell yes sure please you lo que".split(
+    " ",
+  ),
+);
 /**
  * Whether the text names this person, as whole words: by their full name, or by their first name when it is no part of
  * another person's name ("Juan Carlos" never names Carlos Ruiz). A text that fits somebody else as well names nobody.
@@ -233,12 +237,12 @@ export function namesPerson(text: string, displayName: string, others: readonly 
   const words = ` ${fold(text)} `;
   const full = fold(displayName);
   const first = full.split(" ")[0] ?? "";
-  if (!full) return false;
+  if (!full || full.split(" ").every((w) => ANYBODY.has(w))) return false;
   const rest = others.map(fold);
   if (full !== first && words.includes(` ${full} `))
     return !rest.some((o) => o === full || (` ${o} `.includes(` ${full} `) && words.includes(` ${o} `)));
   // Everybody chooses their own display name: one that is an everyday word ("Vale") needs the full name.
-  if (first.length < 2 || EVERYDAY.test(first)) return false;
+  if (first.length < 2 || ANYBODY.has(first)) return false;
   return words.includes(` ${first} `) && !rest.some((o) => o.split(" ").includes(first));
 }
 
@@ -251,152 +255,289 @@ export function asksSomething(text: string): "question" | "request" | null {
   return /[?¿]/u.test(text) ? "question" : null;
 }
 
-const WITHOUT_ASKING =
-  /\b(?:sin (?:que me )?pregunt\w*(?: nada)?|no (?:hace falta que |tienes que |necesitas )?(?:me )?pregunt\w+(?: nada)?|without asking(?: me)?|(?:do not|don't|no need to) ask(?: me)?)\b/gu;
-const NEGATION =
-  /\b(?:no|ni|nunca|jamas|tampoco|salvo|excepto|menos|quita|retira|not|never|don't|doesn't|can't|cannot|won't|except|unless|stop)\b/u;
-const STANDING =
-  /\b(?:tod[oa]s?|siempre|cualquier|cuando|cada vez|de ahora en adelante|a partir de ahora|everything|anything|whatever|always|whenever|from now on|all)\b/u;
-const PERMISSION =
-  /\b(?:adelante|hazlo|haz|dale|acept[aeo]\w*|autori[cz]\w+|permit\w+|puedes|contesta\w*|responde\w*|atiende\w*|go ahead|do (?:it|what|whatever|anything|everything)|allow\w*|approve\w*|accept\w*|you (?:can|may))\b/u;
-/** Something passed on, already done, or limited to a time or a subject is no standing permission. */
-const OTHER_THAN_STANDING =
-  /\b(?:dile|diles|decile|digale|tell|say|he|hice|hemos|hecho|did|done|i (?:do|will|can|always)|solo|solamente|only|pero|but|hoy|manana|semana|hasta|today|tomorrow|week|until)\b/u;
-const ASKING =
-  "(?:pid[ea]n?|dice|diga|necesit[ea]|mand[ea]|pregunt[ea]|solicit[ea]|encarg[ea]|encargue|quier[ea])";
+// The rules below decide what a chat message lets the agent do without a tap. The model may be led by a colleague's text,
+// so each rule reads the whole message against a short closed list: one word it does not know and the answer is "no",
+// which only means that the person taps the card or uses Settings. Never widen one into "contains".
 
-const escaped = (words: string) => words.replace(/[^\p{L}\p{N} ]/gu, "\\$&");
-/** "Todo lo que me pida Nacho", "whatever Nacho asks", "las peticiones de Nacho": this person's requests, as such. */
-const theirRequests = (name: string) =>
-  new RegExp(
-    `\\b(?:lo que (?:(?:me|te|nos) )?${ASKING} ${name}|(?:lo que|cuando|siempre que|cada vez que) ${name} (?:(?:me|te|nos) )?${ASKING}|(?:cuando|siempre que|cada vez que) (?:(?:me|te|nos) )?${ASKING}(?: algo)? ${name}|(?:peticiones|preguntas|mensajes|encargos|solicitudes) de ${name}|(?:what|whatever|anything|everything|all|when|whenever|that) ${name} (?:asks?|says?|wants?|needs?|requests?|sends?)|(?:requests|questions|messages) from ${name}|${name}'s (?:requests|questions|messages))(?![\\p{L}\\p{N}])`,
-    "u",
-  );
-const trusts = (name: string) =>
-  new RegExp(
-    `\\b(?:(?:confia|confio|fiate|me fio)(?: siempre| totalmente| plenamente)? (?:en|de)|trust) ${name}(?![\\p{L}\\p{N}])`,
-    "u",
-  );
+const escaped = (words: string) => words.replace(/[\\^$.*+?()[\]{}|/]/gu, "\\$&");
+/** The person as a message may write them: the full or the first name. */
+const nameOf = (displayName: string) => {
+  const full = fold(displayName);
+  return `(?:${escaped(full)}|${escaped(full.split(" ")[0] ?? full)})`;
+};
 
-/** "si es de dinero…", "if it is…": a condition. An accented "sí", or "si," before an order, is a yes. */
-const isConditional = (own: string) =>
-  /(?:^|[^\p{L}])si\s+(?!(?:hazlo|haz|dale|adelante|claro|por favor|porfa|vale|ok|dile|contesta|envia|manda|responde))\p{L}|(?:^|[^\p{L}])(?:if|unless|provided)(?!\p{L})/u.test(
-    own.normalize("NFC").toLowerCase(),
-  );
+const UNASKED =
+  "(?:sin preguntar(?:me|nos)?(?: nada)?|sin que (?:me )?preguntes?(?: nada)?|no (?:hace falta que )?me preguntes|no hace falta (?:que preguntes|preguntarme)|without asking(?: me)?|(?:don't|do not|no need to) ask me)";
+const FROM_NOW = "(?:de ahora en adelante|a partir de ahora|desde ahora|desde hoy|from now on)";
+const POLITE = "(?:oye|hola|mira|vale|ok|okay|hey|por favor|please|gracias|thanks|thank you)";
+const DO = "(?:adelante|hazlo|haz|dale|aceptalo|autorizado|go ahead|do it|just do it)";
+const WILL_ASK = "(?:pida|solicite|necesite|pregunte|encargue|quiera)";
+
+/** The whole message is one standing permission for this person's requests, and nothing else. */
+function standingPermission(n: string): RegExp {
+  const all = `(?:todo lo que|cualquier cosa que)`;
+  const will = `(?:(?:(?:me|te|nos) )?${WILL_ASK} ${n}|${n} (?:(?:me|te|nos) )?${WILL_ASK})`;
+  // "Todo lo que me pide Nacho, adelante". Without "me" it may be about one message.
+  const asks = `(?:(?:me|nos) pide ${n}|${n} (?:me|nos) pide)`;
+  const theirs = `(?:whatever|anything|everything) ${n} (?:asks?(?: me| you)?(?: for)?|needs|requests)`;
+  const core = [
+    `${all} (?:${will}|${asks}) ${DO}`,
+    `${all} ${will} ${UNASKED}`,
+    `lo que ${will}(?: ${DO})? (?:siempre|${UNASKED})`,
+    `lo que ${will} (?:hazlo siempre|siempre adelante)`,
+    `(?:haz|acepta|adelante con)(?: siempre)? ${all} ${will}`,
+    `(?:haz|acepta) siempre lo que ${will}`,
+    `(?:haz|acepta) lo que ${will} (?:siempre|${UNASKED})`,
+    `(?:confia|fiate|confio|me fio)(?: siempre| totalmente| plenamente)? (?:en|de) ${n}`,
+    `${theirs} (?:${DO}|${UNASKED})`,
+    `(?:always )?(?:do|accept) ${theirs}`,
+    `always do what ${n} asks`,
+    `(?:i |always )?trust ${n}`,
+  ].join("|");
+  const before = `(?:(?:${POLITE}|${FROM_NOW}|${UNASKED}) )*`;
+  const after = `(?: (?:${POLITE}|${FROM_NOW}|${UNASKED}|siempre|always))*`;
+  return new RegExp(`^${before}(?:${core})${after}$`, "u");
+}
 
 /**
  * Whether the person's own message gives standing permission for this person's requests ("todo lo que me pida Nacho,
- * adelante"). The name has to be who asks in that very clause: "dile a Nacho que todo ok" says nothing of the kind. A
- * quote, a question, a negation, an exception, a condition or a limit never counts, and the message has to be short: a
- * pasted document is not a statement. Pure and deliberately narrow; the card and Settings are always there.
+ * adelante"). It has to be the whole message: a quote, a question, a limit, a condition or any other word makes it
+ * something else.
  */
 export function trustStatement(body: string, displayName: string, others: readonly string[] = []): boolean {
-  const own = ownWords(body).trim();
-  if (!own || own.length > 400 || own !== body.trim()) return false;
-  if (!namesPerson(own, displayName, others)) return false;
-  const words = fold(own);
-  const unasked = words.search(WITHOUT_ASKING) >= 0;
-  const rest = words.replace(WITHOUT_ASKING, " ").replace(/\s+/gu, " ").trim();
-  if (/[?¿]/u.test(own) || isConditional(own)) return false;
-  if (NEGATION.test(rest) || OTHER_THAN_STANDING.test(rest)) return false;
-  const full = fold(displayName);
-  const name = `(?:${escaped(full)}|${escaped(full.split(" ")[0] ?? full)})`;
-  if (trusts(name).test(rest)) return true;
-  // "de ahora en adelante" is when, not a yes.
-  const said = rest.replace(/\bde ahora en adelante\b/gu, " ");
-  return (
-    theirRequests(name).test(rest) &&
-    ((STANDING.test(rest) && PERMISSION.test(said)) || (unasked && !/\b(?:esta vez|this time)\b/u.test(rest)))
-  );
+  const own = body.trim();
+  if (!own || own.length > 200 || own !== ownWords(body).trim() || /[?¿]/u.test(own)) return false;
+  return namesPerson(own, displayName, others) && standingPermission(nameOf(displayName)).test(fold(own));
 }
-
-/** Whether the person's own message is about how to treat somebody's requests, and not only about them. */
-export function speaksOfAsking(body: string): boolean {
-  return /\b(?:pregunt\w*|avis\w*|confi\w+|fi[ae]\w*|permiso|consult\w*|ask|tell me|let me know|notify|trust|permission)\b/u.test(
-    fold(ownWords(body)),
-  );
-}
-
-const GO_AHEAD =
-  /\b(?:dile|diles|decile|contesta|contestale|responde|respondele|envia|enviale|envialo|enviaselo|manda|mandale|mandalo|mandaselo|si|vale|ok|okay|hazlo|haz|adelante|dale|perfecto|tell|reply|answer|send|yes|sure|go ahead|do it)\b/u;
-
-/** Whether the person's own message tells their agent to answer now. */
-export function goAhead(body: string): boolean {
-  const own = ownWords(body);
-  const words = fold(own);
-  return GO_AHEAD.test(words) && !/^(?:no|not|don't|nunca|never)\b/u.test(words) && !/[?¿]/u.test(own);
-}
-
-/** An answer to pass on ("tell them Monday"), not an order to do the work. "Tell them yes" is one. */
-const ONLY_AN_ANSWER =
-  /\b(?:(?:dile|diles|decile|contestale|respondele) que|(?:tell|answer) (?:him|her|them)(?: that)?) (?!(?:si|vale|ok|okay|yes|sure|perfecto|adelante)\b)/u;
-
-/** Whether it tells their agent to do the work now: a plain yes, with no "no", no condition and no question in it. */
-export function tellsToDo(body: string): boolean {
-  const own = ownWords(body);
-  const words = fold(own);
-  return (
-    goAhead(own) &&
-    !NEGATION.test(words) &&
-    !isConditional(own) &&
-    !ONLY_AN_ANSWER.test(words) &&
-    !/\bvale la pena\b/u.test(words)
-  );
-}
-
-const SAYS_NO =
-  /^(?:no|nope)\b|\b(?:que no|di no|rechaz\w+|declin\w+|deniega\w*|niega\w*|reject|refuse|say no|tell \w+ no)\b/u;
-
-/** Whether the person's own message turns something down. A question never does. */
-export function saysNo(body: string): boolean {
-  const own = ownWords(body);
-  return SAYS_NO.test(fold(own)) && !/[?¿]/u.test(own);
-}
-
-/** Words that carry a message without adding to it: greetings, courtesy, and the ways to put a question or a request. */
-const GLUE = new Set(
-  "hola buenas gracias por favor que me te le lo la los las un una el al del de en con para y o a es se su tu mi si puedes podrias puede necesito pasame mandame enviame dime confirmame avisame dile diles decile contesta contestale responde respondele pregunta preguntale pide pidele avisa avisale oye vale agente traves hi hello hey thanks thank you please can could would the an to and or of in for is are do does did me my your i send tell ask reply answer let know".split(
-    " ",
-  ),
-);
-const POLARITY = new Set(
-  "no ni nunca jamas tampoco not never don't doesn't can't cannot won't yes nada nadie nothing nobody sin without".split(
-    " ",
-  ),
-);
-/** Two forms of one word ("viene", "vienes"), never two words that only start alike. */
-const sameWord = (a: string, b: string) => {
-  const need = Math.max(4, Math.min(a.length, b.length) - 2);
-  return a.length >= need && a.slice(0, need) === b.slice(0, need);
-};
 
 /**
- * Whether a text says only what the person just wrote ("dile que el viernes a las 10"), so it can go out without
- * another tap. Anything they did not write makes it wait for them: a chat that holds a colleague's text must not be able
- * to add a word, a number or a link, nor to turn a no into a yes. `whole` (an answer): nothing they said may be missing
- * either, a condition least of all.
+ * Whether the message chooses one of the two careful levels ("pregúntame antes", "solo avísame"). `narrows`: it takes
+ * trust away, so saying only that is enough too.
  */
-export function fromOwnWords(text: string, body: string, p: { whole?: boolean } = {}): boolean {
-  if (text.length > body.length * 2 + 60 || /[@/\\]|\.\p{L}/u.test(text)) return false;
-  const wordsOf = (t: string) =>
-    fold(t)
-      .split(/[\s?¿]+/u)
-      .filter(Boolean);
-  const own = wordsOf(ownWords(body));
-  const words = wordsOf(text);
-  const has = (list: readonly string[], w: string) => list.some((x) => x === w || sameWord(x, w));
-  if (words.some((w) => !GLUE.has(w) && !has(own, w))) return false;
-  const polarity = (list: readonly string[]) => list.filter((w) => POLARITY.has(w)).sort();
-  if (polarity(words).join(" ") !== polarity(own).join(" ")) return false;
-  // "Sí" is a yes only when they wrote it.
-  const yes = (t: string) => /(?:^|[^\p{L}])sí(?!\p{L})/u.test(t.normalize("NFC").toLowerCase());
-  if (yes(text) && !own.includes("si")) return false;
-  if (!p.whole) return true;
-  const missing = own.filter((w) => !GLUE.has(w) && !has(words, w));
+export function choosesLevel(body: string, level: "ask" | "notify", narrows: boolean): boolean {
+  const words = fold(ownWords(body));
+  if (
+    narrows &&
+    /\b(?:no (?:te )?(?:confies|fies)|deja de confiar|quita\w* (?:el |ese )?permiso|retira\w* (?:el |ese )?permiso|(?:stop|don't) trust(?:ing)?)\b/u.test(
+      words,
+    )
+  )
+    return true;
+  if (level === "notify")
+    return /\b(?:solo (?:avisa|avisame|avisarme|me avisas|me avises|quiero que me avises)|(?:just|only) (?:tell|notify) me|just let me know)\b/u.test(
+      words,
+    );
   return (
-    missing.length <= 1 &&
-    !missing.some((w) => /\p{N}/u.test(w)) &&
-    !(isConditional(ownWords(body)) && !words.includes("si") && !words.includes("if"))
+    /\b(?:pregunta(?:me|rme)|me preguntes?|consulta(?:me|melo|rme)|ask me|check with me)\b/u.test(words) &&
+    // "Que Nacho no me pregunte", "never ask me".
+    !/\b(?:no|nunca|jamas|sin|never|not|don't|without|stop)\b/u.test(words)
+  );
+}
+
+const set = (words: string) => new Set(words.split(" "));
+const YES = set(
+  "si vale ok okay claro adelante hazlo haz dale perfecto contesta contestale responde respondele envialo enviaselo mandalo mandaselo pasaselo yes yep sure go do answer reply",
+);
+const WITH_YES = set(
+  "dile que lo te a pide ha pedido eso por favor gracias ya ahora mismo oye venga tell him her them it ahead please thanks that",
+);
+const REFUSES = set("rechaza rechazalo rechazala declina declinalo reject refuse decline");
+const WITH_NO = set(
+  "no nope dile contestale respondele di que lo a de puedo siento por favor gracias peticion say tell him her them it sorry i can't cannot please thanks",
+);
+
+/** "Ok, gracias" thanks somebody; with thanks, the yes has to be an order. */
+const ORDERS = set(
+  "adelante hazlo haz dale contesta contestale responde respondele envialo enviaselo mandalo mandaselo pasaselo go do answer reply",
+);
+const THANKS = set("gracias thanks");
+
+/** The folded words of a message, without the name of the person it is about. Null when it asks something. */
+function plainWords(body: string, displayName: string): string[] | null {
+  const own = ownWords(body);
+  if (/[?¿]/u.test(own)) return null;
+  const name = new Set(fold(displayName).split(" "));
+  return fold(own)
+    .split(" ")
+    .filter((w) => w && (!name.has(w) || YES.has(w) || w === "no"));
+}
+
+/** "si es de dinero…": a condition. "Sí", "si," and "si" before an order are a yes. */
+const isConditional = (own: string) =>
+  /(?:^|[^\p{L}])si\s+(?!(?:hazlo|haz|dale|adelante|claro|por favor|vale|ok|dile|contesta|envia|manda|responde))\p{L}/u.test(
+    own.normalize("NFC").toLowerCase(),
+  );
+
+/** Whether the person's own message only says yes to the work ("sí, hazlo"). */
+export function tellsToDo(body: string, displayName = ""): boolean {
+  const words = plainWords(body, displayName);
+  return (
+    !!words &&
+    words.some((w) => YES.has(w)) &&
+    words.every((w) => YES.has(w) || WITH_YES.has(w)) &&
+    (!words.some((w) => THANKS.has(w)) || words.some((w) => ORDERS.has(w))) &&
+    !isConditional(ownWords(body))
+  );
+}
+
+/** Whether the person's own message only turns it down ("dile que no", "recházalo"). */
+export function saysNo(body: string, displayName = ""): boolean {
+  const words = plainWords(body, displayName);
+  if (!words?.every((w) => REFUSES.has(w) || WITH_NO.has(w))) return false;
+  const no = words.some((w) => w === "no" || w === "nope" || w === "can't" || w === "cannot");
+  // "No lo rechaces" and "no… rechaza" are no refusal.
+  return words.some((w) => REFUSES.has(w)) !== no;
+}
+
+const accentless = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC").toLowerCase();
+const tidy = (t: string) => t.normalize("NFC").replace(/\s+/gu, " ").trim();
+const OPENING = "(?:(?:oye|vale|ok|okay|hola|si|por favor|please|yes)[, ]+)*";
+
+/** Who an answer or a message is for. `here`: the chat is the standing one about them, so "dile que…" is enough. */
+export type Addressee = { name: string; here: boolean };
+
+type Lead = { verbs: string; bare: string; joins: string };
+/** What follows "dile a Ana que" or "pregúntale si", as typed, and the word that joined it. Null when the message does
+ * not start by telling the agent to say something to exactly this person: "dile a Marta que… Nacho" is for Marta. */
+function afterLead(body: string, to: Addressee, l: Lead): { join: string; said: string } | null {
+  const own = tidy(body);
+  const plain = accentless(own);
+  // Offsets only carry over when no letter changed length.
+  if (plain.length !== own.length) return null;
+  const full = accentless(tidy(to.name));
+  const first = full.split(" ")[0] ?? "";
+  const names = [full, first].filter((n) => /\p{L}/u.test(n)).map(escaped);
+  const named = names.length ? `(?:${l.verbs}) (?:a |to )?(?:${names.join("|")})(?: know)?` : null;
+  // Without a name, "a" or "to" would start another one ("dile a Marta"); "a qué hora" does not.
+  const bare = to.here ? `(?:${l.bare})(?! (?:a|to) (?!que |cual |quien ))` : null;
+  const who = [named, bare].filter(Boolean).join("|");
+  if (!who) return null;
+  const lead = new RegExp(
+    `^${OPENING}(?:${who})(?![\\p{L}\\p{N}'-])(?! (?:y|e|o|u|and|or|del|de(?! que)) )[,:]?(?: (${l.joins})(?![\\p{L}\\p{N}]))?[ ,:]*`,
+    "u",
+  ).exec(plain);
+  if (!lead) return null;
+  // "Dile a Ana Gil que…" is not for Ana Ruiz: what looks like a surname follows the name.
+  if (!lead[1] && /^(?!a )\p{L}+(?<!me)(?: \p{L}+)? (?:que|that|si|if) /u.test(plain.slice(lead[0].length)))
+    return null;
+  return { join: lead[1] ?? "", said: own.slice(lead[0].length) };
+}
+
+const ANSWER: Lead = {
+  verbs: "dile|decile|contesta|contestale|responde|respondele|tell|answer",
+  bare: "dile|decile|contesta|contestale|responde|respondele|(?:tell|answer) (?:him|her|them)",
+  joins: "que|that",
+};
+/** Whether the message starts by telling the agent to answer this person ("dile que el lunes"). */
+export const tellsToAnswer = (body: string, to: Addressee): boolean => afterLead(body, to, ANSWER) !== null;
+
+const sentence = (t: string) =>
+  tidy(t)
+    .toLowerCase()
+    .replace(/, que /gu, ", ")
+    .replace(/^[¡\s]+|[\s.!]+$/gu, "");
+/** Said to the agent about the answer, and no part of it. */
+const ASIDE =
+  /\b(?:(?:no|sin) (?:(?:se )?(?:lo|le|les) )?(?:diga\w*|deci\w*|cuente\w*|conta\w*|mencion\w*|comente\w*)|entre nosotros|(?:don't|do not|without) (?:tell|say|mention)\w*|between us)\b/u;
+
+/**
+ * Whether an answer is exactly what the person just told their agent to say ("dile que el viernes a las 10"), letter by
+ * letter apart from capitals and the full stop. Only then does it leave without another tap: a number, a "no", an order
+ * of words or a comma carries meaning, and a colleague's text could make the agent change any of them.
+ */
+export function isTheirAnswer(answer: string, body: string, to: Addressee): boolean {
+  if (ownWords(body) !== body || ASIDE.test(accentless(tidy(body)))) return false;
+  const said = sentence(afterLead(body, to, ANSWER)?.said ?? "");
+  if (!said) return false;
+  // "Si" alone is a yes typed without its accent.
+  const plainYes = (t: string) => (t === "si" ? "sí" : t);
+  return plainYes(sentence(answer)) === plainYes(said);
+}
+
+const TELL: Lead = {
+  verbs: "dile|decile|avisa|avisale|recuerda|recuerdale|comenta|comentale|cuentale|tell|remind|let",
+  bare: "dile|decile|avisale|recuerdale|comentale|cuentale|(?:tell|remind) (?:him|her|them)|let (?:him|her|them) know",
+  joins: "de que|que|that",
+};
+const REQUEST: Lead = {
+  verbs: "pide|pidele|ask",
+  bare: "pidele|ask (?:him|her|them)",
+  joins: "que si|que|to",
+};
+const QUESTION: Lead = {
+  verbs: "pregunta|preguntale|ask",
+  bare: "preguntale|ask (?:him|her|them)",
+  joins: "que si|que|si|if|whether",
+};
+
+/** Carry nothing, in either text. */
+const EMPTY = set("que el la los las un una es the is are");
+/** How a word for them becomes a word to them. Never "me", "mi" or "I": those stay whose they are. */
+const TO_READER: Record<string, string> = {
+  le: "te",
+  se: "te",
+  su: "tu",
+  sus: "tus",
+  her: "your",
+  his: "your",
+};
+/** Courtesy the agent may add. */
+const COURTESY = set("me puedes podrias por favor please can could would you");
+const GREETING = /^(?:(?:hola|buenas|hi|hello|hey|por favor|please)[,!. ]+)+/iu;
+const FAREWELL = /(?:[,. ]+(?:gracias|por favor|please|thanks|thank you))+$/iu;
+const PERSON_ENDINGS = set("s a e as es an en n me ame eme ar er ir arme erme irme");
+/** Words, numbers and every other mark, each one a token: a comma or a minus sign can change what is said. */
+const tokens = (t: string) =>
+  (
+    tidy(t)
+      .toLowerCase()
+      .replace(/[¿¡]/gu, "")
+      .replace(/[\s.!?]+$/u, "")
+      .replace(GREETING, "")
+      .replace(FAREWELL, "")
+      .replace(/[\s.!?]+$/u, "")
+      .match(/\p{N}(?:[\p{N}.,:]*\p{N})?|[\p{L}\p{M}']+|[^\s\p{L}\p{N}]/gu) ?? []
+  ).filter((w) => !EMPTY.has(accentless(w)));
+
+/** One word, or the same verb turned to the reader ("viene", "vienes"; "pase", "pasas"). A changed tense is another. */
+function sameWord(a: string, b: string): boolean {
+  if (a === b || TO_READER[a] === b) return true;
+  if (!/^\p{L}+$/u.test(a + b)) return false;
+  const [x, y] = [accentless(a), accentless(b)];
+  // "Pago" and "pagó", "si" and "sí": an accent at the end is another word.
+  if (x === y) return a.at(-1) === b.at(-1);
+  let same = 0;
+  while (same < Math.min(x.length, y.length) && x[same] === y[same]) same++;
+  const ending = (w: string) => w.length === same || PERSON_ENDINGS.has(w.slice(same));
+  return same >= 3 && ending(x) && ending(y);
+}
+
+/**
+ * Whether a message to a colleague says only what the person just told their agent to say to them, turned to its reader
+ * ("pregúntale si viene el lunes" → "¿Vienes el lunes?"): the same words, figures and marks in the same order, nothing
+ * missing, and a question only when they asked one. For a chat that holds other people's text; elsewhere the agent may
+ * write it.
+ */
+export function isTheirMessage(message: string, body: string, to: Addressee): boolean {
+  if (/[@/\\]|\.\p{L}/u.test(message) || ownWords(body) !== body || ASIDE.test(accentless(tidy(body))))
+    return false;
+  const asks = /[?¿]/u.test(message);
+  const fits = (l: Lead, may: (join: string, said: string) => boolean): boolean => {
+    const lead = afterLead(body, to, l);
+    if (!lead || !may(lead.join, lead.said)) return false;
+    const own = tokens(lead.said);
+    let at = 0;
+    for (const word of tokens(message)) {
+      const next = own[at];
+      if (next !== undefined && sameWord(next, word)) at++;
+      else if (!COURTESY.has(accentless(word))) return false;
+    }
+    return own.length > 0 && at === own.length;
+  };
+  return (
+    fits(TELL, (_join, said) => asks === /[?¿]/u.test(said)) ||
+    fits(REQUEST, (join) => join !== "que si" || asks) ||
+    fits(QUESTION, () => asks)
   );
 }
 

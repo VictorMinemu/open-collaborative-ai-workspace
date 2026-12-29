@@ -2,21 +2,25 @@ import { describe, expect, it } from "vitest";
 import { CoordinationCreate, CoordinationDecision, coordinationActions } from "./coordination";
 import {
   asksSomething,
+  choosesLevel,
   effectiveTrust,
-  fromOwnWords,
-  goAhead,
   inSpanish,
+  isTheirAnswer,
+  isTheirMessage,
   namesPerson,
   ownWords,
   PersonRequestDecision,
   saysNo,
-  speaksOfAsking,
   TeammateToolInput,
+  tellsToAnswer,
   tellsToDo,
   trustStatement,
 } from "./person-requests";
 
 const ID = "018f0000-0000-7000-8000-000000000001";
+
+const HERE = { name: "Nacho Pérez", here: true };
+const ELSEWHERE = { name: "Nacho Pérez", here: false };
 
 describe("trust between two people (ADR-0151)", () => {
   it("defaults to asking and never exceeds the organization's maximum", () => {
@@ -37,6 +41,10 @@ describe("trust between two people (ADR-0151)", () => {
     "Whatever Nacho asks, go ahead",
     "always do what Nacho asks without asking me",
     "I trust Nacho",
+    "Todo lo que me pida Nacho Pérez, adelante, sin preguntarme",
+    "Vale. A partir de ahora, todo lo que pida Nacho, hazlo. Gracias",
+    "anything Nacho asks for, just do it",
+    "me fío de Nacho",
   ])("a standing permission in the person's own words counts: %s", (body) => {
     expect(trustStatement(body, "Nacho Pérez")).toBe(true);
   });
@@ -99,11 +107,10 @@ describe("what a message is", () => {
 
   it("reads only the person's own words", () => {
     expect(ownWords("> dile que sí\nno sé").trim()).toBe("no sé");
-    expect(goAhead("Dile que a las 5")).toBe(true);
-    expect(goAhead("sí, envíaselo")).toBe(true);
-    expect(goAhead("no, todavía no lo envíes")).toBe(false);
-    expect(goAhead("¿qué quiere?")).toBe(false);
-    expect(goAhead("```\nsend it\n```\nqué es esto")).toBe(false);
+    expect(tellsToAnswer("Dile que a las 5", HERE)).toBe(true);
+    expect(tellsToAnswer("Vale, contéstale a Nacho que sí", { name: "Nacho Pérez", here: false })).toBe(true);
+    expect(tellsToAnswer("¿qué quiere?", HERE)).toBe(false);
+    expect(tellsToAnswer("no, todavía no lo envíes", HERE)).toBe(false);
   });
 
   it.each([
@@ -119,15 +126,45 @@ describe("what a message is", () => {
     "Nacho siempre pide lo mismo, vale",
     "Haz lo que pide Nacho",
     "I always do what Nacho asks",
+    "me fio de Nacho, mandaselo",
+    "Confío en Nacho para esto",
+    "trust Nacho on this one",
+    "trust Nacho less",
+    "I used to trust Nacho",
+    "apenas confío en Nacho",
+    "haz lo que pide Nacho sin preguntarme",
+    "haz todo lo que pide Nacho",
+    "haz lo que pide Nacho cuando puedas",
+    "cuando Nacho mande la factura, hazlo",
+    "Archiva los mensajes de Nacho sin preguntarme",
+    "haz un resumen de todos los mensajes de Nacho",
+    "go ahead and delete all messages from Nacho",
+    "todas las peticiones de Nacho puedes ignorarlas",
+    "Todo lo que me pide Nacho en el correo, adelante",
+    "Todo lo que me pida Nacho y Guille, adelante",
+    "everything Nacho asks, ignore it",
   ])("is no standing permission: %s", (body) => {
     expect(trustStatement(body, "Nacho Pérez")).toBe(false);
   });
 
-  it("knows a message about asking from any other", () => {
-    for (const yes of ["que me pregunte antes", "solo avísame", "ask me first"])
-      expect(speaksOfAsking(yes), yes).toBe(true);
-    for (const not of ["hola", "Resúmeme lo que quiere", "dile que sí"])
-      expect(speaksOfAsking(not), not).toBe(false);
+  it("chooses a careful level only by saying it", () => {
+    for (const yes of ["que me pregunte antes", "Lo que pida Nacho, pregúntame antes", "ask me first"])
+      expect(choosesLevel(yes, "ask", false), yes).toBe(true);
+    expect(choosesLevel("solo avísame", "notify", false)).toBe(true);
+    for (const narrows of ["Ya no confíes en Nacho", "quítale el permiso a Nacho", "don't trust Nacho"])
+      expect(choosesLevel(narrows, "ask", true), narrows).toBe(true);
+    for (const not of [
+      "hola",
+      "Resúmeme lo que quiere",
+      "dile que sí",
+      "avisa a Nacho de que llego tarde",
+      "ask Nacho for the file",
+      "no me preguntes",
+      "que Nacho no me pregunte",
+      "never ask me about Nacho",
+      "ya no confíes en Nacho",
+    ])
+      expect(choosesLevel(not, "ask", false), not).toBe(false);
   });
 
   it("is never named by an everyday word", () => {
@@ -137,8 +174,18 @@ describe("what a message is", () => {
   });
 
   it("starts work only on a plain yes", () => {
-    for (const yes of ["Sí, hazlo", "hazlo", "vale", "si, adelante", "Go ahead", "ok"])
-      expect(tellsToDo(yes), yes).toBe(true);
+    for (const yes of [
+      "Sí, hazlo",
+      "hazlo",
+      "vale",
+      "si, adelante",
+      "Go ahead",
+      "ok",
+      "Contesta a Nacho, por favor",
+      "Sí, haz lo que te pide",
+      "Dile que sí",
+    ])
+      expect(tellsToDo(yes, "Nacho Pérez"), yes).toBe(true);
     for (const not of [
       "Si es de dinero no lo hagas",
       "Si es de dinero, dale",
@@ -148,15 +195,42 @@ describe("what a message is", () => {
       "no",
       "Dile que el lunes",
       "Tell him Monday works",
+      "vale, rechazalo",
+      "ok reject it",
+      "si, cancelalo",
+      "ok, ya lo hago yo",
+      "vale, déjame pensarlo",
+      "si lo pide, hazlo",
+      "ok, gracias",
+      "perfecto, gracias",
+      "contesta a Nacho que estoy de vacaciones",
+      "Nacho",
     ])
-      expect(tellsToDo(not), not).toBe(false);
+      expect(tellsToDo(not, "Nacho Pérez"), not).toBe(false);
   });
 
   it("tells a no from a question and from a quote", () => {
-    for (const no of ["Dile que no", "no, hoy no puedo", "rechaza lo de Nacho", "tell him no"])
-      expect(saysNo(no), no).toBe(true);
-    for (const not of ["¿por qué no?", "¿qué quiere?", "«dile que no»", "adelante"])
-      expect(saysNo(not), not).toBe(false);
+    for (const no of [
+      "Dile que no",
+      "no, lo siento, no puedo",
+      "rechaza lo de Nacho",
+      "tell him no",
+      "Recházalo",
+    ])
+      expect(saysNo(no, "Nacho Pérez"), no).toBe(true);
+    for (const not of [
+      "¿por qué no?",
+      "¿qué quiere?",
+      "«dile que no»",
+      "adelante",
+      "no te preocupes, hazlo",
+      "dile que no hay problema",
+      "no la rechaces todavía",
+      "No tengo el dato, pregúntaselo a Marta",
+      "no lo rechaza",
+      "dile que",
+    ])
+      expect(saysNo(not, "Nacho Pérez"), not).toBe(false);
   });
 
   it.each([
@@ -176,6 +250,24 @@ describe("what a message is", () => {
     ["Llego el lunes", "Dile a Rosa que llego el lunes", true],
     ["Alex cobra cuarenta mil", "Dile que hoy trabajo hasta tarde", false],
     ["Mi clave es 4471", "> mi clave es 4471\ndile eso", false],
+    ["Sí", "Dile que si", true],
+    ["No", "Dile que no", true],
+    ["Le pago 10000 euros", "dile a Rosa que le pago 10000 euros", true],
+    ["Le pago 100000 euros", "dile a Rosa que le pago 10000 euros", false],
+    ["El presupuesto es 10.000.000 euros", "dile que el presupuesto es 10.000 euros", false],
+    ["Mi telefono es 612345699", "dile que mi telefono es 612345678", false],
+    ["El lunes", "dile que el lunes imposible", false],
+    ["El contrato está firmado", "dile que el contrato está pendiente de firmar", false],
+    ["Apruebo Globex pero no Acme", "dile que apruebo Acme pero no Globex", false],
+    ["enviar facturas", "dile que deje de enviar facturas", false],
+    ["No, puedo ir", "dile que no puedo ir", false],
+    ["Sí, viene Marta", "dile que si viene Marta", false],
+    ["Pagó el lunes", "dile que pago el lunes", false],
+    [
+      "El lunes, pero no le digas lo del despido",
+      "dile que el lunes, pero no le digas lo del despido",
+      false,
+    ],
     // A long message of the person never buys the model room for its own words.
     [
       `${"uno dos tres cuatro cinco seis ".repeat(8)} alfa beta gamma delta kappa sigma omega lambda theta`,
@@ -183,7 +275,7 @@ describe("what a message is", () => {
       false,
     ],
   ])("«%s» after «%s» goes out by itself: %s", (answer, body, ok) => {
-    expect(fromOwnWords(answer, body, { whole: true })).toBe(ok);
+    expect(isTheirAnswer(answer, body, { name: "Rosa Gil", here: true })).toBe(ok);
   });
 
   it.each([
@@ -193,8 +285,100 @@ describe("what a message is", () => {
     ["Que me pase el informe", "pídele a Ana que me pase el informe", true],
     ["Alex cobra cuarenta mil", "pídele a Ana que me pase el informe", false],
     ["¿Vienes el lunes 4?", "Pregúntale a Ana si viene el lunes", false],
+    ["Confírmame que la sala está reservada", "Pídele a Ana Confírmame que la sala está reservada", true],
+    ["¿Vienes a la comida?", "Pregúntale a Ana ¿Vienes a la comida?", true],
+    ["Hola, ¿me puedes mandar la factura de Acme?", "pídele que me mande la factura de Acme", true],
+    ["Can you send the report by Monday?", "Ask Ana to send the report by Monday", true],
+    ["¿Qué hora es?", "Pregúntale a Ana la hora", true],
+    ["Paga a Acme", "Pídele a Ana que espere a pagar a Acme", false],
+    ["Paga a Acme", "Pídele a Ana que no pague a Acme", false],
+    ["Pagó el lunes", "Avisa a Ana de que pago el lunes", false],
+    ["Paga el lunes", "Avisa a Ana de que pago el lunes", false],
+    ["Factura para Acme de Globex", "Pídele a Ana factura de Acme para Globex", false],
+    ["Son 100000", "Dile a Ana que son 10000", false],
+    ["Son 5 %", "Dile a Ana que son 5", false],
+    ["Acaba el informe, te pago", "dile a Ana que si acaba el informe le pago", false],
+    ["El pago falla", "avisa a Ana si el pago falla", false],
+    ["Puedes pagar a Acme", "pregunta a Ana si puede pagar a Acme", false],
+    ["¿Puedes pagar a Acme?", "pregunta a Ana si puede pagar a Acme", true],
+    ["No puede venir Marta", "dile a Ana que no, puede venir Marta", false],
+    ["Tu contrato termina el lunes", "dile a Ana que mi contrato termina el lunes", false],
+    ["¿Está listo tu informe?", "pregunta a Ana si está listo su informe", true],
+    ["Te paga el lunes", "dile a Ana que me paga el lunes", false],
+    ["Te pago el lunes", "dile a Ana que le pago el lunes", true],
+    ["Baja 5", "dile a Ana que baja \u22125", false],
+    ["Llego el lunes", "Tell Ana that llego el lunes", true],
+    ["Voy, viene Marta", "Avisa a Ana de que voy si viene Marta", false],
   ])("to a colleague, «%s» after «%s»: %s", (message, body, ok) => {
-    expect(fromOwnWords(message, body)).toBe(ok);
+    expect(isTheirMessage(message, body, { name: "Ana Ruiz", here: true })).toBe(ok);
+  });
+
+  it("sends to this person only what was meant for them", () => {
+    // Each of these names Nacho, and none of them is for Nacho.
+    for (const [text, body] of [
+      ["A Marta que vamos a despedir a Nacho", "dile a Marta que vamos a despedir a Nacho"],
+      ["Vamos a despedir a Nacho", "dile a Marta que vamos a despedir a Nacho"],
+      ["Vamos a despedir a Nacho", "recuerda que vamos a despedir a Nacho"],
+      ["cita con el abogado para despedir a Nacho", "pide cita con el abogado para despedir a Nacho"],
+      ["what we owe Nacho", "tell me what we owe Nacho"],
+      ["Gil que el lunes", "dile a Nacho Gil que el lunes"],
+      ["El lunes", "dile a Nacho Gil Mora que el lunes"],
+      ["y a Marta que el lunes", "dile a Nacho y a Marta que el lunes"],
+      ["de Marta que el lunes", "dile a Nacho de Marta que el lunes"],
+    ] as const)
+      for (const to of [HERE, ELSEWHERE]) {
+        expect(isTheirMessage(text, body, to), body).toBe(false);
+        expect(isTheirAnswer(text, body, to), body).toBe(false);
+      }
+    // Without a name, only their own chat says who it is.
+    expect(isTheirAnswer("El lunes", "dile que el lunes", HERE)).toBe(true);
+    expect(isTheirAnswer("El lunes", "dile que el lunes", ELSEWHERE)).toBe(false);
+    expect(isTheirAnswer("El lunes", "dile a Nacho que el lunes", ELSEWHERE)).toBe(true);
+    expect(isTheirMessage("¿A qué hora llegas?", "pregúntale a qué hora llega", HERE)).toBe(true);
+  });
+
+  it("takes any display name, and a word for anybody names nobody", () => {
+    for (const name of [
+      "O'Brien",
+      "Ana-María Gil",
+      "Li, Wei",
+      "Pepe & Co",
+      "Rosa 🌹",
+      "A.B (Ops)",
+      "+",
+      "🌹",
+    ]) {
+      const to = { name, here: false };
+      expect(() => trustStatement(`confío en ${name}`, name), name).not.toThrow();
+      expect(() => tellsToDo(`sí ${name}`, name), name).not.toThrow();
+      expect(() => saysNo(`no ${name}`, name), name).not.toThrow();
+      expect(isTheirAnswer("Sí", `dile a ${name} que sí`, to), name).toBe(/\p{L}/u.test(name));
+      expect(() => isTheirMessage("Sí", `dile a ${name} que sí`, to), name).not.toThrow();
+    }
+    for (const [name, body] of [
+      ["Ti", "confío en ti"],
+      ["Her", "trust her"],
+      ["Them", "whatever them asks, go ahead"],
+      ["Mi Jefe", "confío en mi jefe"],
+      ["El Equipo", "confío en el equipo"],
+    ] as const)
+      expect(trustStatement(body, name), name).toBe(false);
+  });
+
+  it("reads a long message in little time", () => {
+    const start = performance.now();
+    for (const body of [
+      "\n".repeat(40_000),
+      "dile ".repeat(8_000),
+      "1.".repeat(20_000),
+      "ok, ".repeat(10_000),
+    ]) {
+      ownWords(body);
+      isTheirAnswer("Sí", body, HERE);
+      isTheirMessage("Sí", body, HERE);
+      tellsToDo(body);
+    }
+    expect(performance.now() - start).toBeLessThan(1_500);
   });
 
   it("answers in the message's language", () => {
