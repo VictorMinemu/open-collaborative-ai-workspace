@@ -718,7 +718,7 @@ describe("who is who", () => {
     // With two open, the words say neither: an answer waits on its card, a no is not guessed.
     const more = await ask(sam, alex, "¿Vienes el viernes?");
     await pump();
-    const both = await say(alex, "Dile que no", chat);
+    const both = await say(alex, "Dile a Sam que no", chat);
     expect(await reply(both, files.id, "decline")).toMatchObject({ status: "needs_confirmation" });
     expect(await reply(both, more.id, "answer", "No")).toMatchObject({ status: "returned" });
     expect(await row(more.id)).toMatchObject({ phase: "review", hold: "confirm" });
@@ -727,7 +727,7 @@ describe("who is who", () => {
     // One left, but Sam wrote something else since: a "yes" may be about that.
     await ask(sam, alex, "Llevo yo las bebidas", "notice");
     await pump();
-    const vague = await say(alex, "Sí, adelante", chat);
+    const vague = await say(alex, "Sí, contesta a Sam", chat);
     expect(await reply(vague, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
     await done(alex, vague);
     await su("delete from app.person_requests where kind='notice'");
@@ -736,17 +736,17 @@ describe("who is who", () => {
     await pump();
     await ok(decide(sam, own.id, { action: "answer", text: "Sí, tarta. ¿Te parece bien?" }));
     await pump();
-    const about = await say(alex, "Sí, adelante", chat);
+    const about = await say(alex, "Sí, contesta a Sam", chat);
     expect(await reply(about, files.id, "do")).toMatchObject({ status: "needs_confirmation" });
     await done(alex, about);
     await su("delete from app.person_requests where id=$1", [own.id]);
     // What Sam took back after this card keeps it doubtful too.
-    const after = await say(alex, "Dile que no", chat);
+    const after = await say(alex, "Dile a Sam que no", chat);
     expect(await reply(after, files.id, "decline")).toMatchObject({ status: "needs_confirmation" });
     await done(alex, after);
     await su("delete from app.person_requests where id=$1", [lunch.id]);
     // One left, the last thing from Sam before the message: the words are enough.
-    const no = await say(alex, "Dile que no", chat);
+    const no = await say(alex, "Dile a Sam que no", chat);
     expect(await reply(no, files.id, "decline")).toMatchObject({ status: "declined" });
   });
 
@@ -760,6 +760,9 @@ describe("who is who", () => {
     for (const [body, outcome] of [
       ["Sí, hazlo", "do"],
       ["No, gracias", "decline"],
+      // Of whom? The agent may just have asked about somebody else.
+      ["Dile que sí", "do"],
+      ["Dile que no", "decline"],
     ] as const) {
       const ev = await say(alex, body, chat);
       expect(await tool(alex, ev, { action: "reply", requestId: id, outcome }), body).toMatchObject({

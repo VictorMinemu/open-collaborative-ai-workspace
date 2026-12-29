@@ -10,6 +10,7 @@ import {
   PERSON_REQUEST_FINAL,
   type PersonRequestPhase,
   resolveDraftRecipient,
+  saysForWhom,
   saysNo,
   type TeammateListItem,
   type TeammateToolInput,
@@ -143,7 +144,7 @@ const addressee = async (tx: Tx, turn: Turn, person: Person): Promise<Addressee>
 /**
  * Whether the person's message can only be about this request. Its card was in front of them before they wrote, and since
  * then that colleague sent nothing else, answered nothing and took nothing back. `addressed`: the message says whom it
- * is for ("tell Nacho yes"). A bare "yes, do it" answers whatever was said last, so then nobody else, the agent
+ * is for, by name ("tell Nacho yes"). A bare "yes, do it" or "tell them yes" answers whatever was said last, so then nobody else, the agent
  * included, may have written in that chat after the card. The colleague chooses what arrives and when, and the model
  * picks the id and what it asks: neither may decide what a "yes" was about.
  */
@@ -365,8 +366,7 @@ export function teammateTool(deps: RunDeps) {
     if (!sender || !(await isAbout(tx, turn, own, sender)))
       return needsWord("Ask the person whose request they mean, by name, or point to the card.");
     const to = await addressee(tx, turn, sender);
-    const addressed = tellsToAnswer(own, to) || namesPerson(ownWords(own), to.name, to.others);
-    const meant = await isTheOneMeant(tx, turn, row, addressed);
+    const meant = await isTheOneMeant(tx, turn, row, saysForWhom(own, to.name, to.others));
     if (!meant && call.outcome !== "answer")
       return needsWord(
         "Their words may be about something else that colleague sent, or this request is newer than them. Point to its card.",
