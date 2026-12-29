@@ -7,11 +7,23 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+// The catalog is code (ADR-0024): a module is turned off for one member with exactly the rows the catalog lists.
+import { MODULE_CATALOG, type ModuleId } from "../../packages/contracts/src/module-access.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
-import { type Actor, BASE_URL, expectChannelLanding, openAs, SAM } from "../support/actors";
+import {
+  type Actor,
+  apiAs,
+  BASE_URL,
+  ensureMember,
+  expectChannelLanding,
+  openAs,
+  SAM,
+} from "../support/actors";
 import { freshPersonalAgent, reviewScreen, samApi, screenChecks, tagOf } from "../support/agent-section";
+import { endInterview } from "../support/interview-seed";
 import { captureReview } from "../support/layout";
 import { resetTour, tourState } from "../support/tour";
+import { ADMIN } from "./env";
 
 /**
  * Phase 35 (D-08, D-11, D-12; POS-01, POS-07, POS-08; UI-SPEC § 4, § 5): the guided tour started from the user menu.
@@ -416,6 +428,20 @@ async function next(card: Locator): Promise<string> {
   return (await card.getAttribute("data-step")) ?? "";
 }
 
+/** Walks the whole tour with Next, answering every step id and its count line; stops on the last step (Done shown). */
+async function walk(card: Locator): Promise<{ ids: string[]; counts: string[] }> {
+  const ids: string[] = [];
+  const counts: string[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    await expect(card.getByTestId(/^tour-(next|done)$/)).toBeVisible();
+    ids.push((await card.getAttribute("data-step")) ?? "");
+    counts.push((await countLine(card).textContent()) ?? "");
+    if ((await card.getByTestId("tour-done").count()) > 0) break;
+    await next(card);
+  }
+  return { ids, counts };
+}
+
 /** Whether the focused element sits inside the open phone drawer. */
 const focusInDrawer = (page: Page) =>
   page.evaluate(() => !!document.activeElement?.closest("[data-mobile-nav]"));
@@ -636,6 +662,272 @@ test.describe("review", () => {
       await expect(card).toHaveAttribute("data-step", "settings");
       await card.getByTestId("tour-done").click();
       await expect.poll(() => storedTour(api)).toBe("done");
+    } finally {
+      await sam.context.close();
+      await api.dispose();
+    }
+  });
+});
+
+// ---------------------------------------------------------------- 35-14: what each person sees
+
+const TIA: Actor = { name: "Tia Tour", email: "tia-tour@ocw.test", password: "tia-e2e-password-123" };
+const ERI: Actor = { name: "Eri Earlier", email: "eri-tour@ocw.test", password: "eri-e2e-password-123" };
+
+test.describe("what each person sees", () => {
+  let admin: APIRequestContext;
+  let tiaId = "";
+  const rules: string[] = [];
+
+  /** Turns `module` off for Tia: one deny row per catalog pattern, at organization scope (module-gating's pattern). */
+  async function turnOff(module: ModuleId): Promise<string[]> {
+    const ids: string[] = [];
+    for (const permission of MODULE_CATALOG[module].patterns) {
+      const res = await admin.post("/api/v1/permission-rules", {
+        data: { scopeUnitId: null, subjectKind: "user", subjectId: tiaId, permission, effect: "deny" },
+      });
+      expect(res.ok(), `deny ${permission} for Tia: ${res.status()}`).toBe(true);
+      ids.push(((await res.json()) as { id: string }).id);
+    }
+    rules.push(...ids);
+    return ids;
+  }
+
+  /** Deletes the rows `turnOff` wrote. */
+  async function turnOn(ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      expect((await admin.delete(`/api/v1/permission-rules/${id}`)).ok(), `delete rule ${id}`).toBe(true);
+      rules.splice(rules.indexOf(id), 1);
+    }
+  }
+
+  test.beforeAll(async () => {
+    admin = await apiAs(ADMIN);
+    tiaId = await ensureMember(admin, TIA, "developer");
+  });
+
+  // Every rule this describe wrote is removed, also when a case failed half-way.
+  test.afterAll(async () => {
+    for (const id of [...rules]) await admin.delete(`/api/v1/permission-rules/${id}`);
+    rules.length = 0;
+    await admin.dispose();
+  });
+
+  test("a member without Work Zone and Mini apps sees 7 steps and none for them; with both, 9", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(300_000);
+    const project = info.project.name;
+    await freshPersonalAgent(TIA, tiaId);
+    const denied = [...(await turnOff("work_zone")), ...(await turnOff("mini_apps"))];
+
+    // ---- Both areas off: 7 steps, none of them Work Zone or Mini apps
+    const off = await openAs(browser, TIA, project);
+    try {
+      const card = await startOnAgent(off.page, project);
+      expect(await totalOf(card)).toBe(7);
+      const { ids, counts } = await walk(card);
+      expect(ids).toHaveLength(7);
+      expect(ids).not.toContain("work-zone");
+      expect(ids).not.toContain("mini-apps");
+      expect(counts.at(-1)).toBe("7 of 7");
+      await expect(off.page.getByTestId("nav-work-zone")).toHaveCount(0);
+      await off.page.keyboard.press("Escape");
+      await expect(off.page.locator(COACHMARK)).toHaveCount(0);
+    } finally {
+      await off.context.close();
+    }
+
+    // ---- Both areas on again: 9 steps, Work Zone and Mini apps among them
+    await turnOn(denied);
+    const on = await openAs(browser, TIA, project);
+    try {
+      const card = await startOnAgent(on.page, project);
+      expect(await totalOf(card)).toBe(9);
+      const { ids, counts } = await walk(card);
+      expect(ids).toEqual([
+        "alter",
+        "pending",
+        "docs",
+        "tools",
+        "team-chat",
+        "work-zone",
+        "mini-apps",
+        "search",
+        "settings",
+      ]);
+      expect(counts.at(-1)).toBe("9 of 9");
+      await on.page.keyboard.press("Escape");
+      await expect(on.page.locator(COACHMARK)).toHaveCount(0);
+    } finally {
+      await on.context.close();
+    }
+  });
+
+  test("a step whose anchor is missing is dropped when reached and the count stays true", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const project = info.project.name;
+    const { api } = await samWithAgent();
+    const sam = await openAs(browser, SAM, project);
+    try {
+      const { page } = sam;
+      await openAgentHome(page);
+      // The Pending and Docs anchors (the Agent section's entries and their rail fallbacks) leave the page, now and
+      // whenever they render again: the steps that point at them have nothing to show.
+      await page.evaluate(() => {
+        const gone = ["agent-entry-approvals", "nav-approvals", "agent-entry-files", "nav-memory"];
+        const hide = (root: ParentNode) => {
+          for (const id of gone) {
+            for (const el of root.querySelectorAll(`[data-testid="${id}"]`)) {
+              el.setAttribute("data-testid", `${id}-hidden-by-test`);
+            }
+          }
+        };
+        hide(document);
+        new MutationObserver(() => hide(document)).observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["data-testid"],
+        });
+      });
+      await takeTheTour(page);
+      const card = page.locator(COACHMARK);
+      await expect(card).toHaveAttribute("data-step", "alter");
+      const total = await totalOf(card);
+      const { ids, counts } = await walk(card);
+      expect(ids).not.toContain("pending");
+      expect(ids).not.toContain("docs");
+      expect(ids[1], "Next from step 1 lands past both dropped steps").toBe("tools");
+      expect(total - ids.length, "the two dropped steps left the count").toBe(2);
+      // Step 1 was true when it showed (nothing had been dropped yet); from the step after the drops every count is
+      // the shown length, and the last step reads "N of N".
+      expect(counts[0]).toBe(`1 of ${total}`);
+      expect(counts.slice(1)).toEqual(ids.slice(1).map((_, i) => `${i + 2} of ${ids.length}`));
+      expect(counts.at(-1)).toBe(`${ids.length} of ${ids.length}`);
+      await card.getByTestId("tour-done").click();
+      await expect.poll(() => storedTour(api)).toBe("done");
+    } finally {
+      await sam.context.close();
+      await api.dispose();
+    }
+  });
+
+  test("someone who finished onboarding before this phase never sees the tour start by itself", async ({
+    browser,
+  }, info) => {
+    test.setTimeout(240_000);
+    const project = info.project.name;
+    const eriId = await ensureMember(admin, ERI, "developer");
+    const agent = await freshPersonalAgent(ERI, eriId, { interview: "running" });
+    await endInterview(agent.id, "done");
+    await resetTour(eriId);
+    const api = await apiAs(ERI);
+    const eri = await openAs(browser, ERI, project);
+    try {
+      const { page } = eri;
+      expect(await tourState(api)).toBeNull();
+      for (const path of ["/agent", `/agent/${agent.id}/c/${agent.dmId}`, "/chat"]) {
+        await page.goto(`${BASE_URL}${path}`);
+        await expect(page).not.toHaveURL(/\/welcome(?:[?#]|$)/);
+        await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeVisible();
+        await page.waitForTimeout(3_000);
+        await expect(page.locator(COACHMARK), `no tour by itself on ${path}`).toHaveCount(0);
+        await page.reload();
+        await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeVisible();
+        await page.waitForTimeout(3_000);
+        await expect(page.locator(COACHMARK), `no tour by itself on ${path} after a reload`).toHaveCount(0);
+      }
+      expect(await tourState(api), "nothing was stored").toBeNull();
+
+      // ---- The user menu still starts it, and Skip stores the state through PUT /api/v1/me/tour
+      await page.goto(`${BASE_URL}/agent`);
+      await expect(page.getByTestId("user-menu").filter({ visible: true }).first()).toBeVisible();
+      await takeTheTour(page);
+      const card = page.locator(COACHMARK);
+      await expect(card).toHaveAttribute("data-step", "alter");
+      const saved = page.waitForRequest(
+        (r) => r.method() === "PUT" && new URL(r.url()).pathname === "/api/v1/me/tour",
+      );
+      await card.getByTestId("tour-skip").click();
+      expect((await saved).postDataJSON()).toEqual({ state: "skipped" });
+      await expect.poll(async () => (await tourState(api))?.state ?? null).toBe("skipped");
+    } finally {
+      await eri.context.close();
+      await api.dispose();
+    }
+  });
+
+  test("a Spanish browser sees the tour in Spanish", async ({ browser }, info) => {
+    test.setTimeout(180_000);
+    const project = info.project.name;
+    const { api } = await samWithAgent();
+    const es = await openWith(browser, SAM, project, { locale: "es-ES" });
+    try {
+      const { page } = es;
+      await openAgentHome(page);
+      await page.getByTestId("user-menu").filter({ visible: true }).first().click();
+      await expect(page.getByTestId("user-menu-tour")).toHaveText("Ver tutorial");
+      await page.getByTestId("user-menu-tour").click();
+      const card = page.locator(COACHMARK);
+      await expect(card).toHaveAttribute("data-step", "alter");
+      await expect(card).toHaveAccessibleName("Tu Alter");
+      const total = await totalOf(card, "de");
+      await expect(card.getByTestId("tour-next")).toHaveText("Siguiente");
+      await expect(card.getByTestId("tour-skip")).toHaveText("Saltar tutorial");
+      await next(card);
+      await expect(countLine(card)).toHaveText(`2 de ${total}`);
+      await expect(card.getByTestId("tour-back")).toHaveAccessibleName("Atrás");
+      const { counts } = await walk(card);
+      expect(counts.at(-1)).toBe(`${total} de ${total}`);
+      await expect(card).toHaveAccessibleName("Tu cuenta y ajustes");
+      await expect(card.getByTestId("tour-done")).toHaveText("Listo");
+      await expect(card.getByTestId("tour-skip")).toHaveCount(0);
+      await expect(card).not.toContainText(/\b(Next|Skip tour|Done|Back)\b/);
+      await card.getByTestId("tour-done").click();
+      await expect.poll(() => storedTour(api)).toBe("done");
+      await expect(page.getByTestId("tour-status")).toHaveText("Tutorial terminado.");
+    } finally {
+      await es.context.close();
+      await api.dispose();
+    }
+  });
+
+  test("crossing 768 px mid-tour shows the same step in the other form", async ({ browser }, info) => {
+    test.setTimeout(180_000);
+    const project = info.project.name;
+    const mobile = project === "mobile";
+    const { api } = await samWithAgent();
+    const sam = await openAs(browser, SAM, project);
+    try {
+      const { page } = sam;
+      const card = await startOnAgent(page, project);
+      const id = await next(card);
+      await expect(countLine(card)).toHaveText(/^2 of \d+$/);
+      const count = (await countLine(card).textContent()) ?? "";
+      const here = mobile ? "card" : "popover";
+      const there = mobile ? "popover" : "card";
+      await expect(card).toHaveAttribute("data-form", here);
+
+      // Desktop 1440 → 700 → 1440; a phone 390 → 1024 → 390.
+      await page.setViewportSize(mobile ? { width: 1024, height: 900 } : { width: 700, height: 900 });
+      await expect(card).toHaveAttribute("data-form", there);
+      await expect(card).toHaveAttribute("data-step", id);
+      await expect(countLine(card)).toHaveText(count);
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+      if (!mobile) await expect(page.locator(IN_DRAWER)).toHaveAttribute("data-step", id);
+
+      await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+      await expect(card).toHaveAttribute("data-form", here);
+      await expect(card).toHaveAttribute("data-step", id);
+      await expect(countLine(card)).toHaveText(count);
+      await expect(card.getByTestId("tour-next")).toBeFocused();
+
+      await page.keyboard.press("Escape");
+      await expect(card).toHaveCount(0);
+      await expect.poll(() => storedTour(api)).toBe("skipped");
     } finally {
       await sam.context.close();
       await api.dispose();
