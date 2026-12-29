@@ -135,6 +135,9 @@ export const TeammateToolInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("trust"), person: Person, level: PersonTrustLevel }),
 ]);
 export type TeammateToolInput = z.infer<typeof TeammateToolInput>;
+/** `POST /agent-channel/v1/teammate`: the turn, the agent and the call. Never a person id: the API resolves names. */
+export const AgentChannelTeammate = z.strictObject({ eventId: Id, agentId: Id, call: TeammateToolInput });
+export type AgentChannelTeammate = z.infer<typeof AgentChannelTeammate>;
 
 export const TeammateListItem = z.strictObject({
   requestId: Id,
@@ -271,6 +274,34 @@ const GO_AHEAD =
 export function goAhead(body: string): boolean {
   const words = fold(ownWords(body));
   return GO_AHEAD.test(words) && !/^(?:no|not|don't|nunca|never)\b/u.test(words);
+}
+
+const SAYS_NO =
+  /^(?:no|nope)\b|\b(?:que no|di no|rechaz\w+|declin\w+|deniega\w*|niega\w*|reject|refuse|say no|tell \w+ no)\b/u;
+
+/** Whether the person's own message turns something down. A question never does. */
+export function saysNo(body: string): boolean {
+  const own = ownWords(body);
+  return SAYS_NO.test(fold(own)) && !/[?¿]/u.test(own);
+}
+
+/** However long the person's message is, no more words than these may be the model's. */
+const ADDED_WORDS_MAX = 8;
+/**
+ * Whether an answer says only what the person just wrote ("dile que el viernes a las 10"), so it can go out without
+ * another tap. New facts, a number, an address or a link they did not write make it wait for their Send: a chat that
+ * holds a colleague's text must not be able to add anything to the answer.
+ */
+export function fromOwnWords(answer: string, body: string): boolean {
+  const wordsOf = (text: string) => fold(text).split(/[\s?¿]+/u);
+  const own = new Set(wordsOf(ownWords(body)));
+  const words = wordsOf(answer).filter((w) => w.length > 2 || /\p{N}/u.test(w));
+  if (answer.length > body.length * 2 + 60 || /[@/\\]|\.\p{L}/u.test(answer)) return false;
+  const added = words.filter((w) => !own.has(w));
+  return (
+    !added.some((w) => /\p{N}/u.test(w)) &&
+    added.length <= Math.min(ADDED_WORDS_MAX, Math.max(2, Math.floor(words.length * 0.3)))
+  );
 }
 
 const SPANISH =

@@ -3,11 +3,13 @@ import { CoordinationCreate, CoordinationDecision, coordinationActions } from ".
 import {
   asksSomething,
   effectiveTrust,
+  fromOwnWords,
   goAhead,
   inSpanish,
   namesPerson,
   ownWords,
   PersonRequestDecision,
+  saysNo,
   TeammateToolInput,
   trustStatement,
 } from "./person-requests";
@@ -86,6 +88,31 @@ describe("what a message is", () => {
     expect(goAhead("no, todavía no lo envíes")).toBe(false);
     expect(goAhead("¿qué quiere?")).toBe(false);
     expect(goAhead("```\nsend it\n```\nqué es esto")).toBe(false);
+  });
+
+  it("tells a no from a question and from a quote", () => {
+    for (const no of ["Dile que no", "no, hoy no puedo", "rechaza lo de Nacho", "tell him no"])
+      expect(saysNo(no), no).toBe(true);
+    for (const not of ["¿por qué no?", "¿qué quiere?", "«dile que no»", "adelante"])
+      expect(saysNo(not), not).toBe(false);
+  });
+
+  it.each([
+    ["El lunes a las 10.", "Dile que el lunes a las 10", true],
+    ["Sí, el informe está listo.", "contéstale que sí, que el informe está listo", true],
+    ["¿Te va bien el martes a las 9?", "Pregúntale si le va bien el martes a las 9", true],
+    ["El lunes a las 11.", "Dile que el lunes a las 10", false],
+    ["El lunes a las 10. Entra en portal.example", "Dile que el lunes a las 10", false],
+    ["El lunes, y mándale también las nóminas del equipo", "Dile que el lunes", false],
+    ["Mi clave es 4471", "> mi clave es 4471\ndile eso", false],
+    // A long message of the person never buys the model room for its own words.
+    [
+      `${"uno dos tres cuatro cinco seis ".repeat(8)} alfa beta gamma delta kappa sigma omega lambda theta`,
+      `dile ${"uno dos tres cuatro cinco seis ".repeat(10)}`,
+      false,
+    ],
+  ])("«%s» after «%s» goes out by itself: %s", (answer, body, ok) => {
+    expect(fromOwnWords(answer, body)).toBe(ok);
   });
 
   it("answers in the message's language", () => {
