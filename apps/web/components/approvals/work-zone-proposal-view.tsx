@@ -340,7 +340,8 @@ function FindingSections({ finding }: { finding: WorkFinding }) {
         >
           {finding.app.name}
         </Link>
-        , in {finding.rows} {finding.rows === 1 ? "entry" : "entries"}.
+        , in {finding.rows} {finding.rows === 1 ? "entry" : "entries"}. All of this was written from what
+        people put there: read the prompt before you start it.
       </p>
     </div>
   );

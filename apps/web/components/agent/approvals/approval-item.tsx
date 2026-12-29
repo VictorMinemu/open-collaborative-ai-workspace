@@ -269,6 +269,9 @@ function FindingBrief({ approvalId }: { approvalId: string }) {
       <p className="text-muted-foreground">
         <span className="font-medium">Risk:</span> <UntrustedText text={finding.risk} />
       </p>
+      <p className="text-muted-foreground text-xs">
+        Written from what people put in {finding.app.name}. Open it to see the whole prompt.
+      </p>
     </div>
   );
 }

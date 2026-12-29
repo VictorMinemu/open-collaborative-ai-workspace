@@ -992,7 +992,6 @@ function LoadedSession({
                       This session only looked at the project. It changed nothing and takes no messages.
                     </span>
                   </p>
-                  <SessionFooter session={session} workspace={workspace} />
                 </div>
               ) : leftProject ? (
                 // D-12: the creator who left keeps reading and archiving; prompts need project access. One line in

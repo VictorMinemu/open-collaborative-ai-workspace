@@ -53,7 +53,7 @@ export function ReviewFields({
   const id = useId();
   const set = (patch: Partial<ReviewValue>) => onChange({ ...value, ...patch });
   return (
-    <div className="grid gap-2" data-testid="review-fields">
+    <div className="grid gap-4" data-testid="review-fields">
       <div className="grid gap-4 sm:grid-cols-2">
         <FormField id={`${id}-tell`} label="Tell me at">
           <Input

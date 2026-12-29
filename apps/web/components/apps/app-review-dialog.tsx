@@ -95,7 +95,6 @@ export function ReviewAppDialog({ detail, close }: { detail: AppDetail; close: (
             schedule: { kind: "cron", cron: `${minute} ${hour} * * *`, timeZone: browserTimeZone() },
           },
           target: { kind: "dm" },
-          maxRunsPerDay: 1,
           appReview: { appId: app.id, collection, projectId: project.id, ...review },
         },
       });
