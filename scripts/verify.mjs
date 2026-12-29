@@ -169,7 +169,9 @@ async function readMigratedDatabase(root, key) {
     const out = join(folder, "database.json");
     const tsx = pathToFileURL(createRequire(join(root, "packages/db/package.json")).resolve("tsx")).href;
     const args = ["--import", tsx, join(root, "scripts/vitest/read-database.ts"), out];
-    await promisify(execFile)(process.execPath, args, { cwd: root, timeout: 180_000 });
+    const read = () => promisify(execFile)(process.execPath, args, { cwd: root, timeout: 180_000 });
+    // Once more: Testcontainers fails to start while its reaper of the previous run is shutting down.
+    await read().catch(read);
     if (computeTestFingerprints(root).tree.databaseKey !== key)
       throw new Error("the migrations are being edited");
     return JSON.parse(readFileSync(out, "utf8"));
