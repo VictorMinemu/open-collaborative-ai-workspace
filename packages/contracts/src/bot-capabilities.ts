@@ -11,6 +11,7 @@ import { FolderRights, localFolderCall } from "./local-folders";
 import { MEMORY_LIMITS, MemoryPath, MemoryReferences, MemoryScopeKind } from "./memory";
 import { MINI_APP_TOOL_NAMES, type MiniAppToolName } from "./mini-app-tools";
 import { Permission } from "./permissions";
+import { PersonMessagesPolicy, TurnPersonRequest } from "./person-requests";
 import { SANDBOX_LIMITS } from "./sandbox";
 import { DELEGATE_TOOL } from "./tool-approvals";
 
@@ -172,6 +173,8 @@ export const BotPolicy = z.object({
    * an admin instead (the proposal route); the reviewed directory and the company's catalog are unaffected.
    */
   memberRegistryInstalls: z.boolean(),
+  /** ADR-0151: the most a member may let a colleague's request do through their agent. */
+  personMessages: PersonMessagesPolicy,
   /** null = no policy saved yet (the defaults apply). */
   updatedAt: IsoDateTime.nullable(),
 });
@@ -211,6 +214,7 @@ export const DEFAULT_BOT_POLICY: Omit<BotPolicy, "updatedAt"> = {
   },
   conversations: { ...DEFAULT_BOT_CONVERSATIONS },
   memberRegistryInstalls: true,
+  personMessages: "always",
 };
 
 /**
@@ -792,6 +796,8 @@ export const TurnContext = z.object({
   invokedSkill: TurnInvokedSkill.optional(),
   /** 07.26 (D-18): present only on the import turn (origin `import`). */
   importReview: TurnImportReview.optional(),
+  /** ADR-0151: present only on a run turn of a colleague's request (origin `person_request`). */
+  personRequest: TurnPersonRequest.optional(),
 });
 export type TurnContext = z.infer<typeof TurnContext>;
 
@@ -1007,6 +1013,11 @@ export const BUILTIN_TOOLS = {
   reminderCancel: "ocw_reminder_cancel",
   /** Owner-only review of the personal agent's existing scheduled work. Changes require one human decision. */
   automationManage: "ocw_automation_manage",
+  /**
+   * ADR-0151: messages between people through their agents: send one to a colleague, list, answer, and store the owner's
+   * trust in a person. Decided per action by the API from the stored turn. Never approvable.
+   */
+  teammate: "ocw_teammate",
   /** A private, bounded read of the owner's visible requests and processes. */
   workStatus: "ocw_work_status",
   /** ADR-0129: the owner's Work Zone sessions, listed and read. */
@@ -1319,6 +1330,8 @@ export const PERSONAL_WORK_TOOL_NAMES = [
   BUILTIN_TOOLS.workZoneSessions,
   BUILTIN_TOOLS.workZoneControl,
 ] as const;
+/** ADR-0151: `list` returns colleagues' texts, so the API taints that call; the other actions answer with codes. */
+export const TEAMMATE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Proposal and read share a tool, so the whole tool is gated after outside content. */
 export const AUTOMATION_MANAGE_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 export const WORK_STATUS_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: false };
@@ -1422,6 +1435,7 @@ export const TURN_PLATFORM_RESERVE =
   RESEARCH_TOOL_RESERVE +
   1 + // 07.38: ocw_delegate_bot, a proposal only
   1 + // 07.33 D-22: ocw_context_read
+  1 + // ADR-0151: ocw_teammate
   BOOTSTRAP_TOOL_NAMES.length; // Includes 07.44 D-02 API drafting and 07.45 D-23 ocw_skill_find.
 
 /** The most turn tools once the bot's MCP and plugin tools are added: the rest of `TURN_TOOLS_MAX` is reserved. */

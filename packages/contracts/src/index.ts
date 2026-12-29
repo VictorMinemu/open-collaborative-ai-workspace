@@ -105,6 +105,7 @@ export * from "./ocw-mcp";
 export * from "./onboarding";
 export * from "./organization";
 export * from "./permissions";
+export * from "./person-requests";
 export * from "./personal-export";
 export * from "./personal-usage";
 export * from "./portable-manifest";
