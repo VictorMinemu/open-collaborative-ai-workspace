@@ -1185,3 +1185,11 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   animate only `transform` and `opacity`. Verified locally only: the browser specs passed on
   desktop (1440) and mobile (390) and the cached `pnpm verify` passed; the visual review of the screenshots, a Chrome
   performance trace of the fog at 360 px and a live-model interview still need a person's check.
+
+- **34 Personal WhatsApp for Alter** ([ADR-0143](adr/0143-personal-whatsapp.md)). When an organization turns it on, a
+  member links their own WhatsApp for their personal agent, by QR or by pairing code, without the number being kept.
+  The agent reads only the chats the member chooses, drafts replies and sends one only after the member approves it; it
+  can open a follow-up chat when a message matches a rule the member confirmed. Verified locally only: the personal
+  WhatsApp and ADR-0070 messaging browser specs passed on desktop and mobile against a synthetic phone, and a flood
+  check kept the link's key receipts bounded. Pairing a real phone by QR and by code, the media host and history path
+  a real phone uses, one real approved send, unlinking and the `no_device_slot` inference still need a person's check.
