@@ -3,6 +3,8 @@ import {
   CHILD_SESSION_LIMITS,
   type ChildSession,
   type ChildState,
+  PERMISSION_MODE_RANK,
+  type PermissionMode,
   RuntimeId,
   redactSecrets,
   SESSION_CHILD_DECIDE_WITHIN_MS,
@@ -25,7 +27,7 @@ import {
   workSessionGrants,
   workSessions,
 } from "@ocw/db";
-import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, ne, type SQL, sql } from "drizzle-orm";
 import type { Core } from "../../core";
 import { HttpError } from "../../lib/errors";
 import type { JobData } from "../../lib/jobs";
@@ -40,6 +42,8 @@ import { AuthzDeniedError } from "../organization";
 import { loadControlsContext } from "./context";
 import { archiveWorkSession, submitWorkPrompt, type WorkSessionControllerDeps } from "./controller";
 import { buildRuntimeControls, highestAvailableMode } from "./controls";
+import { recordPromptTransition } from "./prompt-identity";
+import { publishQueue } from "./queue-order";
 import { hostBlock, hostOf } from "./runtime-switch";
 import type { SessionRow, WorkSessionDeps } from "./service";
 import { createWorkSession, startIfAdmitted } from "./start";
@@ -142,15 +146,20 @@ const stateOf = (s: SessionRow, waiting: boolean): ChildState => {
 };
 
 /** A child's last answer, of one prompt or of all, without secrets or host paths; null = it said nothing. */
-async function lastAnswer(tx: Tx, childId: string, promptId?: string): Promise<string | null> {
+async function lastAnswer(tx: Tx, child: SessionRow, promptId?: string): Promise<string | null> {
+  // It holds workspace content limited to its own readers, who are not the parent's: they read the answer there.
+  if (child.mcpBound)
+    return "Its answer stays in that session: it used content only its own readers may see.";
+  const childId = child.id;
   const topic = sql`e.organization_id=${tenantOf(tx).organizationId}::uuid and e.stream_id=${`ws:${childId}`}
     and e.type='work_session.event'`;
-  const mark = (type: string) => sql`(select max(e.seq) from app.stream_events e where ${topic}
-    and e.payload->'event'->>'type'=${type} and e.payload->'event'->>'promptId'=${promptId ?? ""})`;
+  // A task a person steered into the running turn has no start of its own.
+  const mark = (types: SQL) => sql`(select max(e.seq) from app.stream_events e where ${topic}
+    and e.payload->'event'->>'type' in (${types}) and e.payload->'event'->>'promptId'=${promptId ?? ""})`;
   const { rows } = await tx.execute<{ text: string }>(sql`
     select e.payload->'event'->>'text' as text from app.stream_events e
      where ${topic} and e.payload->'event'->>'type'='assistant.message' and trim(e.payload->'event'->>'text')<>''
-       ${promptId ? sql`and e.seq>${mark("prompt.started")} and e.seq<=coalesce(${mark("prompt.completed")},e.seq)` : sql``}
+       ${promptId ? sql`and e.seq>${mark(sql`'prompt.started','prompt.steered'`)} and e.seq<=coalesce(${mark(sql`'prompt.completed'`)},e.seq)` : sql``}
      order by e.seq desc limit 1`);
   if (!rows[0]) return null;
   const text = scrubHostPaths(redactSecrets(rows[0].text)).trim();
@@ -182,7 +191,7 @@ async function describe(tx: Tx, rows: SessionRow[], withAnswer = false): Promise
       model: s.model,
       state: stateOf(s, waiting.has(s.id)),
       branch: s.worktree ? (s.branch?.slice(0, 300) ?? null) : null,
-      answer: withAnswer ? await lastAnswer(tx, s.id) : null,
+      answer: withAnswer ? await lastAnswer(tx, s) : null,
     });
   return out;
 }
@@ -227,35 +236,62 @@ async function assertRoom(
   if ((rows[0]?.sent ?? 0) >= CHILD_SESSION_LIMITS.sendsPerRequest) throw new Refused("limit");
 }
 
+const grantedTo = async (tx: Tx, s: SessionRow) =>
+  (
+    await tx
+      .select({ id: workSessionGrants.subjectId })
+      .from(workSessionGrants)
+      .where(and(eq(workSessionGrants.workSessionId, s.id), isNull(workSessionGrants.revokedAt)))
+  ).map((g) => g.id);
+
+/** Whether a child is open to somebody the parent is not: one of them changed since the child started. */
+async function openerThan(tx: Tx, child: SessionRow, parent: SessionRow): Promise<boolean> {
+  if (parent.visibility === "project" || child.visibility === "owner") return false;
+  if (child.visibility === "project" || (child.visibility === "teams" && parent.visibility !== "teams"))
+    return true;
+  const allowed = new Set([...(await grantedTo(tx, parent)), parent.createdBy]);
+  return (await grantedTo(tx, child)).some((id) => !allowed.has(id));
+}
+
 /** The parent's audience, with its creator kept in when somebody else's turn starts the child. */
 async function audienceOf(tx: Tx, parent: SessionRow, userId: string): Promise<SessionAudienceInput> {
-  if (parent.visibility === "owner" || parent.visibility === "project") return { kind: parent.visibility };
-  const grants = await tx
-    .select({ id: workSessionGrants.subjectId })
-    .from(workSessionGrants)
-    .where(and(eq(workSessionGrants.workSessionId, parent.id), isNull(workSessionGrants.revokedAt)));
-  const ids = grants.map((g) => g.id);
+  if (parent.visibility === "project") return { kind: "project" };
+  if (parent.visibility === "owner" && parent.createdBy === userId) return { kind: "owner" };
+  const ids = await grantedTo(tx, parent);
   if (parent.visibility === "teams") return { kind: "teams", teamIds: ids };
   return { kind: "people", userIds: [...new Set([...ids, parent.createdBy])].filter((id) => id !== userId) };
 }
 
 interface Turn {
   parent: SessionRow;
-  prompt: Pick<Prompt, "id" | "tainted">;
+  prompt: Pick<Prompt, "id" | "permissionMode">;
   userId: string;
   operationId: string;
 }
 
-/** Whether anything from outside the company is in the parent's conversation: what it writes for a child carries that. */
-async function carriesOutside(tx: Tx, { parent, prompt }: Turn): Promise<boolean> {
-  if (parent.taintedAt || prompt.tainted) return true;
+/** Whether anything from outside the company is in a session's conversation: what its agent writes carries that. */
+async function carriesOutside(tx: Tx, s: SessionRow): Promise<boolean> {
+  if (s.mcpTainted || s.taintedAt) return true;
   const [found] = await tx
     .select({ id: workPrompts.id })
     .from(workPrompts)
-    .where(and(eq(workPrompts.workSessionId, parent.id), eq(workPrompts.tainted, true)))
+    .where(and(eq(workPrompts.workSessionId, s.id), eq(workPrompts.tainted, true)))
     .limit(1);
   return !!found;
 }
+
+/** The parent's agent reads an answer that carries outside content: from here on its session does too. */
+async function markOutside(tx: Tx, parent: SessionRow): Promise<void> {
+  if (parent.mcpTainted) return;
+  await tx.update(workSessions).set({ mcpTainted: true }).where(eq(workSessions.id, parent.id));
+}
+
+/** The most this turn may give a child: the session's mode, or the running turn's when that one is lower. */
+const ceiling = ({ parent, prompt }: Turn): PermissionMode =>
+  prompt.permissionMode &&
+  PERMISSION_MODE_RANK[prompt.permissionMode] < PERMISSION_MODE_RANK[parent.permissionMode]
+    ? prompt.permissionMode
+    : parent.permissionMode;
 
 async function start(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, input: StartChildInput) {
   const { parent, userId } = turn;
@@ -275,14 +311,14 @@ async function start(tx: Tx, deps: WorkSessionControllerDeps, turn: Turn, input:
   // Only a model the agent named is held to the catalog: the parent's own runs already.
   if (input.model && !models.some((m) => m.id === input.model && m.available))
     throw new Refused("refused", "That model is not available. Use one listed in the tool's description.");
-  const mode = highestAvailableMode(loaded.ctx, model, input.read_only ? "plan" : parent.permissionMode);
+  const mode = highestAvailableMode(loaded.ctx, model, input.read_only ? "plan" : ceiling(turn));
   if (!mode) throw new Refused("refused", "No permission mode this session has is allowed for that agent.");
   const [project] = await tx
     .select({ git: projects.git })
     .from(projects)
     .where(eq(projects.id, parent.projectId));
   const visibility = await audienceOf(tx, parent, userId);
-  const firstPromptTainted = await carriesOutside(tx, turn);
+  const firstPromptTainted = await carriesOutside(tx, parent);
   const result = await startIfAdmitted(() =>
     createWorkSession(
       tx,
@@ -368,6 +404,7 @@ async function perform(
     if (!id) return describe(tx, children);
     const child = children.find((c) => c.id === id);
     if (!child) throw new Refused("not_found");
+    if (await carriesOutside(tx, child)) await markOutside(tx, parent);
     return describe(tx, [child], true);
   }
   const { child_id: id } = call.input;
@@ -375,6 +412,13 @@ async function perform(
   if (!child || child.status === "archived") throw new Refused("not_found");
   if (call.tool === "message_child") {
     await assertRoom(tx, parent, children, false, child);
+    if (PERMISSION_MODE_RANK[child.permissionMode] > PERMISSION_MODE_RANK[ceiling(turn)])
+      throw new Refused(
+        "refused",
+        "A person gave that child session a higher permission mode than this one has, so only they can write to it.",
+      );
+    if (await openerThan(tx, child, parent))
+      throw new Refused("refused", "That child session is open to people who cannot see this one.");
     await submitWorkPrompt(
       tx,
       deps,
@@ -384,11 +428,13 @@ async function perform(
       {
         operationId: turn.operationId,
         sourceSessionId: parent.id,
-        tainted: await carriesOutside(tx, turn),
+        tainted: await carriesOutside(tx, parent),
       },
     );
     await record(tx, deps.core, turn, "work_session.child_messaged", child.id);
   } else {
+    const right = await deps.svc.promptPermission(tx, child, userId, null, "work_session.archive");
+    if (!right.allowed) throw new Refused("refused", "This person may not archive that session.");
     // Recorded first: the answer of a child its own parent stopped is not sent back.
     await record(tx, deps.core, turn, "work_session.child_stopped", child.id);
     await archiveWorkSession(tx, deps, child);
@@ -414,7 +460,7 @@ export function createSessionChildHandler(core: Core, deps: WorkSessionControlle
           id: workPrompts.id,
           userId: workPrompts.authorUserId,
           agentId: workPrompts.authorAgentId,
-          tainted: workPrompts.tainted,
+          permissionMode: workPrompts.permissionMode,
         })
         .from(workPrompts)
         .innerJoin(workSessions, eq(workSessions.id, workPrompts.workSessionId))
@@ -435,6 +481,22 @@ export function createSessionChildHandler(core: Core, deps: WorkSessionControlle
       if (!parent || turn.agentId || !(await mayHaveChildren(tx, parent))) throw new Refused("not_available");
       const [still] = await running(tx);
       if (!still) throw new Refused("no_turn");
+      if (frame.call.tool !== "children") {
+        const [joined] = await tx
+          .select({ id: workPrompts.id })
+          .from(workPrompts)
+          .where(
+            and(
+              eq(workPrompts.workSessionId, parent.id),
+              eq(workPrompts.steeredInto, still.id),
+              ne(workPrompts.authorUserId, userId),
+            ),
+          )
+          .limit(1);
+        // The call runs with one person's rights, so nobody else's words may be behind it.
+        if (joined)
+          throw new Refused("refused", "Another person joined this turn. Try again in the next one.");
+      }
       const right = await deps.svc.promptPermission(tx, parent, userId, null, "work_session.prompt");
       if (!right.allowed) throw new Refused("not_available");
       const children = await perform(
@@ -490,6 +552,7 @@ export function childResultOperation(promptId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const ENDED = ["completed", "failed", "cancelled"] as const;
 const over = (s: SessionRow) => ["failed", "completed", "archived"].includes(s.status);
 
 /** What a person and the parent's agent read; it never starts with a `/`. */
@@ -500,7 +563,7 @@ async function answerText(tx: Tx, child: SessionRow, p: Prompt): Promise<string>
       : p.status === "failed" || child.status === "failed"
         ? "failed"
         : "was stopped before it finished";
-  const answer = await lastAnswer(tx, child.id, p.id);
+  const answer = await lastAnswer(tx, child, p.id);
   const error =
     outcome === "failed" && child.lastError ? scrubHostPaths(redactSecrets(child.lastError)) : null;
   return [
@@ -517,80 +580,112 @@ export async function deliverChildResults(
   deps: WorkSessionControllerDeps,
   { organizationId, workSessionId }: JobData<"work_session.child_result">,
 ): Promise<number> {
-  const [found] = await core.db.withTenant({ organizationId, userId: null }, (tx) =>
-    tx
-      .select({ parentId: workSessions.parentSessionId, userId: workSessions.createdBy })
-      .from(workSessions)
-      .where(eq(workSessions.id, workSessionId)),
-  );
-  if (!found?.parentId) return 0;
-  const { parentId, userId } = found;
-  const list = await core.db.withTenant({ organizationId, userId }, async (tx) => {
-    const child = await tx.select().from(workSessions).where(eq(workSessions.id, workSessionId));
-    if (!child[0]) return [];
-    const [stopped] = await tx
-      .select({ id: auditEvents.id })
-      .from(auditEvents)
-      .where(
-        and(
-          eq(auditEvents.organizationId, organizationId),
-          eq(auditEvents.sessionId, parentId),
-          eq(auditEvents.resourceId, workSessionId),
-          eq(auditEvents.action, "work_session.child_stopped"),
-        ),
-      )
-      .limit(1);
-    if (stopped) return [];
-    return tx
-      .select({ id: workPrompts.id })
+  const found = await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+    const [child] = await tx.select().from(workSessions).where(eq(workSessions.id, workSessionId));
+    if (!child?.parentSessionId) return null;
+    const parentId = child.parentSessionId;
+    if (child.status === "archived") {
+      const [stopped] = await tx
+        .select({ id: auditEvents.id })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.organizationId, organizationId),
+            gte(auditEvents.occurredAt, child.createdAt),
+            eq(auditEvents.sessionId, parentId),
+            eq(auditEvents.resourceId, workSessionId),
+            eq(auditEvents.action, "work_session.child_stopped"),
+          ),
+        )
+        .limit(1);
+      if (stopped) return null;
+    }
+    const asked = await tx
+      .select({ id: workPrompts.id, userId: workPrompts.authorUserId })
       .from(workPrompts)
       .where(
         and(
           eq(workPrompts.workSessionId, workSessionId),
           eq(workPrompts.sourceSessionId, parentId),
-          eq(workPrompts.authorUserId, userId),
-          over(child[0]) ? sql`true` : inArray(workPrompts.status, ["completed", "failed", "cancelled"]),
+          inArray(workPrompts.status, [...ENDED, ...(over(child) ? (["queued"] as const) : [])]),
         ),
       )
       .orderBy(asc(workPrompts.createdAt));
+    return { parentId, asked };
   });
   let delivered = 0;
-  for (const { id } of list) {
-    const operationId = childResultOperation(id);
+  for (const { id, userId } of found?.asked ?? []) {
     try {
-      delivered += await core.db.withTenant({ organizationId, userId }, async (tx) => {
-        const parent = await deps.svc.lock(tx, parentId);
-        // A finished or archived parent is not woken: the person opens the child from it.
-        if (!parent || !ACTIVE_STATES.includes(parent.status)) return 0;
-        const [child] = await tx.select().from(workSessions).where(eq(workSessions.id, workSessionId));
-        const [p] = await tx.select().from(workPrompts).where(eq(workPrompts.id, id));
-        const [sent] = await tx
-          .select({ id: workPrompts.id })
-          .from(workPrompts)
-          .where(and(eq(workPrompts.workSessionId, parentId), eq(workPrompts.operationId, operationId)));
-        if (!child || !p || sent) return 0;
-        await submitWorkPrompt(
-          tx,
-          deps,
-          { userId, organizationId, clientKind: null },
-          parent,
-          await answerText(tx, child, p),
-          {
-            operationId,
-            sourceSessionId: child.id,
-            tainted: p.tainted || child.taintedAt !== null,
-          },
-        );
-        return 1;
-      });
+      // As the person whose turn asked, also when the child has another owner now.
+      if (
+        await core.db.withTenant({ organizationId, userId }, (tx) =>
+          deliver(tx, core, deps, {
+            parentId: found!.parentId,
+            childId: workSessionId,
+            promptId: id,
+            userId,
+          }),
+        )
+      )
+        delivered++;
     } catch (err) {
-      // The person lost the parent, or it closed meanwhile. A device still taking its skills is tried again.
+      // The person lost the parent, it closed meanwhile, or it is busy and they may not queue: then the parent's next
+      // free moment tries again (`syncWaitingAnswers`). A device still taking its skills is tried again by the job.
       const code = err instanceof HttpError ? err.code : null;
       if (!(err instanceof AuthzDeniedError) && (!code || code === "skills_pending")) throw err;
       core.log.info({ workSessionId, code }, "child session answer not delivered");
     }
   }
   return delivered;
+}
+
+/** One answer, once. The parent is locked before the child, as every call of its agent does. */
+async function deliver(
+  tx: Tx,
+  core: Core,
+  deps: WorkSessionControllerDeps,
+  at: { parentId: string; childId: string; promptId: string; userId: string },
+): Promise<boolean> {
+  const { svc } = deps;
+  const operationId = childResultOperation(at.promptId);
+  const parent = await svc.lock(tx, at.parentId);
+  // A finished or archived parent is not woken: the person opens the child from it.
+  if (!parent || !ACTIVE_STATES.includes(parent.status)) return false;
+  const child = await svc.lock(tx, at.childId);
+  const [found] = await tx.select().from(workPrompts).where(eq(workPrompts.id, at.promptId));
+  const [sent] = await tx
+    .select({ id: workPrompts.id })
+    .from(workPrompts)
+    .where(and(eq(workPrompts.workSessionId, parent.id), eq(workPrompts.operationId, operationId)));
+  if (!child || !found || sent) return false;
+  let p = found;
+  if (p.status === "queued") {
+    // The child ended before it ran this. Said to have failed, it must not run later on.
+    if (!over(child)) return false;
+    const cancelled = await tx
+      .update(workPrompts)
+      .set({ status: "cancelled", runNext: false, completedAt: sql`now()` })
+      .where(and(eq(workPrompts.id, p.id), eq(workPrompts.status, "queued")))
+      .returning();
+    if (!cancelled[0]) return false;
+    p = cancelled[0];
+    await recordPromptTransition(tx, core.audit, p, child.deviceId, {
+      action: "cancelled",
+      cause: "child_ended",
+    });
+    await publishQueue(tx, svc, child, cancelled);
+  }
+  const tainted = p.tainted || (await carriesOutside(tx, child));
+  if (tainted) await markOutside(tx, parent);
+  await submitWorkPrompt(
+    tx,
+    deps,
+    { userId: at.userId, organizationId: parent.organizationId, clientKind: null },
+    parent,
+    await answerText(tx, child, p),
+    { operationId, sourceSessionId: child.id, tainted },
+  );
+  return true;
 }
 
 export function registerChildResults(core: Core, deps: WorkSessionControllerDeps): void {

@@ -2094,6 +2094,7 @@ export class WorkSessionService implements DeviceSessionHandler {
     const { rows } = await tx.execute<{ id: string }>(sql`
       select c.id from app.work_sessions c
        where c.organization_id=${parent.organizationId}::uuid and c.parent_session_id=${parent.id}::uuid
+         and c.status<>'archived'
          and (select count(*) from app.work_prompts p where p.organization_id=c.organization_id
                 and p.work_session_id=c.id and p.source_session_id=${parent.id}::uuid
                 and p.status in ('completed','failed','cancelled'))
@@ -2569,7 +2570,9 @@ export class WorkSessionService implements DeviceSessionHandler {
     const source = purpose === "reopen" ? "reopen" : "platform";
     if (s.status !== "provisioning" && !mayTransition(s.status, "provisioning", source)) return;
     // ADR-0158: no process holds the session here, so a waiting change of agent needs no fence of its own.
-    if (s.pendingRuntime && !s.checkoutConflict) await applySwitch(tx, this.deps, this, s, "ended");
+    // One that is refused now leaves its reason on the session.
+    const refused =
+      !!s.pendingRuntime && !s.checkoutConflict && !(await applySwitch(tx, this.deps, this, s, "ended"));
     if (s.checkoutConflict || (await reconcileAllowances(tx, this.deps, s)).pending) return;
     if ((await sessionAdmission(tx, this.deps.perms, s, s.createdBy, s.permissionMode, true)) !== "allowed") {
       if (purpose === "admit")
@@ -2600,7 +2603,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       kind: "session.start",
       payload: await this.startPayload(tx, s, grant, purpose === "admit" ? "admit" : "restart"),
     });
-    await this.setStatus(tx, s, "provisioning", { lastError: null }, false, source);
+    await this.setStatus(tx, s, "provisioning", refused ? {} : { lastError: null }, false, source);
   }
 
   /** Do not replay an old command or overtake an unresolved turn after owner review. */
@@ -2661,7 +2664,11 @@ export class WorkSessionService implements DeviceSessionHandler {
     s: SessionRow,
     userId: string,
     agentId: string | null | undefined,
-    action: "work_session.prompt" | "work_session.queue" | "work_session.reorder_queue",
+    action:
+      | "work_session.prompt"
+      | "work_session.queue"
+      | "work_session.reorder_queue"
+      | "work_session.archive",
   ) {
     const human = await sessionFacts(tx, userId, s);
     const principal = agentId

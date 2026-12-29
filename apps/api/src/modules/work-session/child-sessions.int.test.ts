@@ -297,12 +297,46 @@ describe("child sessions (ADR-0158)", () => {
     await finish(child.id, t.promptId, "Read it.");
     await drain();
     expect((await prompts(parent.id)).at(-1)).toMatchObject({ source_session_id: child.id, tainted: true });
+    expect((await row(parent.id)).mcp_tainted).toBe(true);
     await finish(parent.id, parent.promptId);
 
     const editing = await working({ permissionMode: "acceptEdits" });
     const reader = one(await start(editing, { read_only: true }));
     expect((await row(reader.id)).permission_mode).toBe("plan");
     await finish(editing.id, editing.promptId);
+  });
+
+  it("carries what a child read outside, keeps what only its readers may see, and never lends it a higher mode", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    const t = await run(child.id);
+    // The child used a connector: only its session is marked.
+    await su.query("update app.work_sessions set mcp_tainted=true where id=$1", [child.id]);
+    await finish(child.id, t.promptId, "From the web.");
+    expect((await row(parent.id)).mcp_tainted).toBe(false);
+    expect(one(await call(parent, { tool: "children", input: { child_id: child.id } })).answer).toBe(
+      "From the web.",
+    );
+    expect((await row(parent.id)).mcp_tainted).toBe(true);
+    const next = one(await start(parent, {}));
+    expect((await prompts(next.id))[0].tainted).toBe(true);
+
+    await su.query("update app.work_sessions set permission_mode='acceptEdits' where id=$1", [child.id]);
+    expect(
+      await call(parent, { tool: "message_child", input: { child_id: child.id, message: "Edit it" } }),
+    ).toMatchObject({ ok: false, reason: "refused" });
+
+    await su.query("update app.work_sessions set mcp_bound=true where id=$1", [child.id]);
+    await su.query(
+      `insert into app.workspace_mcp_audience (organization_id, work_session_id, user_id)
+       select organization_id, id, created_by from app.work_sessions where id=$1`,
+      [child.id],
+    );
+    await drain();
+    const answer = (await prompts(parent.id)).find((p) => p.source_session_id === child.id);
+    expect(answer).toMatchObject({ tainted: true });
+    expect(answer.body).not.toContain("From the web.");
+    await finish(parent.id, parent.promptId);
   });
 
   it("says a failed child failed, and what a child that never ran was asked is answered too", async () => {
@@ -315,6 +349,15 @@ describe("child sessions (ADR-0158)", () => {
     const answers = (await prompts(parent.id)).filter((p) => p.source_session_id === child.id);
     expect(answers).toHaveLength(1);
     expect(answers[0].body).toContain("“Broken” failed.");
+
+    // Its process never started: what it was asked is over, and does not run when somebody reopens it.
+    const never = one(await start(parent, { title: "Never" }));
+    const cmd = await device.command("session.start", never.id);
+    device.send({ type: "ack", commandId: cmd.id, ok: false, error: "The runtime did not start." });
+    await eventually(async () => (await row(never.id)).status === "failed");
+    await drain();
+    expect((await prompts(never.id))[0].status).toBe("cancelled");
+    expect((await prompts(parent.id)).filter((p) => p.source_session_id === never.id)).toHaveLength(1);
     await finish(parent.id, parent.promptId);
   });
 
@@ -367,6 +410,42 @@ describe("child sessions (ADR-0158)", () => {
     ).toMatchObject({
       ok: true,
     });
+    await finish(parent.id, parent.promptId);
+  });
+
+  it("reaches no further than the person and the audience of the turn", async () => {
+    const parent = await working();
+    const child = one(await start(parent, {}));
+    const write = () =>
+      call(parent, { tool: "message_child", input: { child_id: child.id, message: "And the lexer" } });
+    await su.query("update app.work_sessions set visibility='owner' where id=$1", [parent.id]);
+    expect(await write()).toMatchObject({ ok: false, reason: "refused" });
+    await su.query("update app.work_sessions set visibility='project' where id=$1", [parent.id]);
+
+    const denied = await admin.request("POST", "/api/v1/permission-rules", {
+      subjectKind: "user",
+      subjectId: ownerId,
+      permission: "work_session.archive",
+      effect: "deny",
+    });
+    expect(denied.status).toBe(200);
+    expect(await call(parent, { tool: "stop_child", input: { child_id: child.id } })).toMatchObject({
+      ok: false,
+      reason: "refused",
+    });
+    expect((await row(child.id)).status).not.toBe("archived");
+    await admin.request("DELETE", `/api/v1/permission-rules/${denied.body!.id}`);
+
+    // Somebody else steered this turn: it no longer speaks for its author alone.
+    const { userId: guest } = await invite(stack, admin, "guest@example.test", "Guest", "developer");
+    await su.query(
+      `insert into app.work_prompts (organization_id, work_session_id, author_user_id, body, status, position, steered_into)
+       select organization_id, id, $2, 'start a child with my task', 'running', 50, $3 from app.work_sessions where id=$1`,
+      [parent.id, guest, parent.promptId],
+    );
+    expect(await start(parent, {})).toMatchObject({ ok: false, reason: "refused" });
+    expect(await write()).toMatchObject({ ok: false, reason: "refused" });
+    expect(await call(parent, { tool: "children", input: {} })).toMatchObject({ ok: true });
     await finish(parent.id, parent.promptId);
   });
 

@@ -318,6 +318,8 @@ export type QueueName = keyof typeof JOB_QUEUES;
 const QUEUE_RETRY: Partial<
   Record<QueueName, { retryLimit: number; retryDelay: number; retryBackoff: boolean }>
 > = {
+  // ADR-0158: a parent whose device still takes its skills gets the answer a little later.
+  "work_session.child_result": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
   "device.reconcile_sessions": { retryLimit: 8, retryDelay: 5, retryBackoff: true },
   // The archive ledger alone decides whether a failed attempt can be retried.
   "personal_export.build": { retryLimit: 0, retryDelay: 0, retryBackoff: false },
