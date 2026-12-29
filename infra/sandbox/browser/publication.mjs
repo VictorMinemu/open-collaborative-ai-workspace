@@ -80,17 +80,20 @@ const bare = (s) =>
     .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}/gu, "")
     .replace(/[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]|\u20e3|[\ufe00-\ufe0f]/gu, "");
 
-/** An answer often starts with the name of the person it answers, written by the site. */
+/**
+ * An answer often starts with the name of the person it answers, written by the site. `named` is false once the bot
+ * wrote a name on the page outside of the publication: nobody can tell the two apart then, and nobody approved it.
+ */
 const MENTION = /^\s*@[\p{L}\p{N}._]{1,60}(?:\s+|$)/u;
 /** Nothing in it but, at most, that name. */
-export const unwritten = (s) => s.replace(MENTION, "").trim() === "";
+export const unwritten = (s, named = true) => (named ? s.replace(MENTION, "") : s).trim() === "";
 
 /** Whether a field holds the whole approved text, after that name or not. */
-export function holds(value, approved) {
+export function holds(value, approved, named = true) {
   const text = bare(approved);
   // Only emoji, which a site may have drawn: compared as they are.
   if (text === "") return approved.trim() !== "" && value.trim() === approved.trim();
-  return bare(value) === text || bare(value.replace(MENTION, "")) === text;
+  return bare(value) === text || (named && bare(value.replace(MENTION, "")) === text);
 }
 
 /**
@@ -100,12 +103,13 @@ export function holds(value, approved) {
  * @param {{ text: string, near: boolean }[]} fields
  * @param {{ text: string, files: string[] }} only
  * @param {ReadonlySet<string>} attached
+ * @param {boolean} named
  */
-export function composerState(fields, only, attached) {
+export function composerState(fields, only, attached, named = true) {
   if (fields.length > 200) return null;
   if ([...attached].some((id) => !only.files.includes(id))) return null;
-  if (!fields.every((f) => unwritten(f.text) || holds(f.text, only.text))) return null;
+  if (!fields.every((f) => unwritten(f.text, named) || holds(f.text, only.text, named))) return null;
   if (attached.size === 0 && fields.every((f) => unwritten(f.text))) return "blank";
-  const written = only.text.trim() === "" || fields.some((f) => f.near && holds(f.text, only.text));
+  const written = only.text.trim() === "" || fields.some((f) => f.near && holds(f.text, only.text, named));
   return written && only.files.every((id) => attached.has(id)) ? "ready" : "partial";
 }

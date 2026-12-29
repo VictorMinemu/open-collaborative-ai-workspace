@@ -511,6 +511,8 @@ async function contextOpen(input) {
     attached: new Set(),
     /** Publication -> how often this page tried to send it. */
     sent: new Map(),
+    /** The bot may have written somebody's name in this page itself, by typing or in an address that fills a field in. */
+    botNamed: false,
     frames: null,
     worldScriptId: null,
     lastFocusSensitive: null,
@@ -594,6 +596,7 @@ async function contextNavigate(input) {
     const host = hostOf(url);
     if (!host || !/^https?:/i.test(url) || url.length > 2000) fail("invalid_request", "an http(s) URL");
     saidByBot(ctx, url);
+    if (/@|%40/i.test(url.replace(/^[^?#]*/, ""))) ctx.botNamed = true;
     return withCrossSite(ctx, input, async () => {
       let response = null;
       ctx.openingHost = host;
@@ -905,7 +908,7 @@ async function perform(ctx, action, backendNodeId, input, still) {
     await boxOf(ctx, backendNodeId);
     // The name of the person an answer goes to, which the site wrote, stays in front of the approved text.
     const held = input.only ? await callOnElement(ctx, backendNodeId, VALUE_OF) : "";
-    const atEnd = String(held).trim() !== "" && unwritten(String(held));
+    const atEnd = String(held).trim() !== "" && unwritten(String(held), !ctx.botNamed);
     const ok = await callOnElement(ctx, backendNodeId, FOCUS_FOR_TYPING, [atEnd]);
     if (ok !== true) fail("invalid_request", "the element is not editable");
     await notSecretFocus(ctx);
@@ -1170,7 +1173,7 @@ async function sendsApproved(ctx, only, backendNodeId) {
   // Typing replaces what a field holds, and it sends nothing.
   if (step === "type") return false;
   const page = await writtenNow(ctx, backendNodeId);
-  const state = page ? composerState(page.fields, only, ctx.attached) : null;
+  const state = page ? composerState(page.fields, only, ctx.attached, !ctx.botNamed) : null;
   if (state === null) fail("content_changed", "the page holds another text or file");
   if (step === "move") return false;
   // An empty answer sends nothing. An empty post may: the site can have put a link or somebody's post in its composer.
@@ -1207,6 +1210,13 @@ async function contextAct(input) {
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
     if (action === "attach" && !input.only?.files?.length) fail("invalid_request", "attach names its files");
+    if (
+      !input.only &&
+      (action === "press"
+        ? /(?:^|\+)[a-z0-9]$/i.test(String(input.key ?? ""))
+        : String(input.text ?? "").includes("@"))
+    )
+      ctx.botNamed = true;
     if (typeof input.text === "string") saidByBot(ctx, input.text);
     else if (action === "press" && [...String(input.key ?? "")].length === 1) saidByBot(ctx, input.key);
     return withCrossSite(ctx, input, async () => {

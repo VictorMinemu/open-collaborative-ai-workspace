@@ -19,6 +19,8 @@ test("a field holds the whole approved text, after the name of who is answered o
   assert.equal(holds("🎉", "🎉"), true);
   assert.equal(unwritten("@ana "), true);
   assert.equal(unwritten("@ana hi"), false);
+  assert.equal(holds(`@ana ${text}`, text, false), false);
+  assert.equal(unwritten("@ana ", false), false);
 });
 
 test("a page is ready with the whole publication in the composer of the button, and nothing else on it", () => {
@@ -251,5 +253,21 @@ describe("on a page", () => {
     // Two of the same publication are too many; an older one gives way.
     assert.equal((await whole(b, 1, [a, b])).error?.code, "too_large");
     assert.equal((await whole(b, 1, [b])).ok, true);
+  });
+
+  test("a name the bot put in front itself is not the site's", async () => {
+    // Last: from here on this page takes no name in front of an answer.
+    await start();
+    const p = publication("We open at nine");
+    await click("Reply to ana", p, "answer");
+    await act("type", "textbox", "Add a comment", { text: `@victim ${p.text}` });
+    const count = site.social.posts.flatMap((x) => x.comments).length;
+    assert.equal(await refused("Post", p, "post"), "content_changed");
+    // The approved text alone still goes out.
+    await act("type", "textbox", "Add a comment", { text: p.text, ...as("type", p) });
+    assert.equal((await click("Post", p, "post")).sent, true);
+    const comments = site.social.posts.flatMap((x) => x.comments);
+    assert.equal(comments.length, count + 1);
+    assert.ok(!comments.some((c) => c.text.includes("@victim")));
   });
 });
