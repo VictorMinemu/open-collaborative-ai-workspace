@@ -1,7 +1,8 @@
 // Screencast and masked screenshots of the bot browser agent (07.8-07, D-06, D-07, D-11).
 //
 // - startScreencast: CDP `Page.startScreencast` JPEG frames, acked so Chromium keeps flowing, forwarded at most `fps`
-//   per second (the rest are acked and dropped, never queued). Frame bytes are never persisted or logged.
+//   per second (the rest are acked and dropped, never queued). `fps` may be a function, asked again for every frame
+//   (ADR-0153: more frames while a person controls the page). Frame bytes are never persisted or logged.
 // - maskedScreenshot: a PNG capture with solid boxes painted over every sensitive or human-typed field. The boxes are
 //   drawn on the decoded pixels in the agent, not overlaid in the page, so a page script can neither hide nor move
 //   them; the mask exists only in the returned image.
@@ -20,7 +21,7 @@ export const MASK_PAD = 2;
  * second. Returns `stop()`.
  */
 export async function startScreencast(cdp, { maxWidth, maxHeight, quality, fps }, onFrame) {
-  const minGap = 1000 / Math.max(1, fps);
+  const minGap = () => 1000 / Math.max(1, typeof fps === "function" ? fps() : fps);
   let last = 0;
   let stopped = false;
   // The newest frame inside the throttle window: delivered when the window ends, so the final state of a page that
@@ -43,7 +44,7 @@ export async function startScreencast(cdp, { maxWidth, maxHeight, quality, fps }
     // Ack first and always, so Chromium keeps producing frames.
     cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
     if (stopped) return;
-    const wait = minGap - (Date.now() - last);
+    const wait = minGap() - (Date.now() - last);
     if (wait <= 0 && timer === null) {
       deliver(f.data);
       return;

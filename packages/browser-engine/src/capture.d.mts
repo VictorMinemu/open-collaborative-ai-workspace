@@ -11,7 +11,8 @@ export interface ScreencastOptions {
   maxWidth: number;
   maxHeight: number;
   quality: number;
-  fps: number;
+  /** Frames per second at most; a function is asked again for every frame. */
+  fps: number | (() => number);
 }
 
 export interface FrameSize {
