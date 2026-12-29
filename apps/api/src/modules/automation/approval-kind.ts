@@ -82,6 +82,9 @@ const RESOURCE_TYPE = "automation_draft";
 const TTL_MS = 24 * 3_600_000;
 const GONE_TITLE = "This proposal is no longer available";
 const FIELD_MAX = 500;
+/** What the chat card shows of the instructions without opening them, on a phone too. */
+const CARD_WHOLE_CHARS = 200;
+const CARD_WHOLE_LINES = 5;
 
 type DraftRow = typeof automationDrafts.$inferSelect;
 /** The delivered turn a proposal comes from (`agent_turns`): its bot, its human, where and in reply to what. */
@@ -586,6 +589,15 @@ export function automationCreateKind(deps: {
         resultRoute: row.status === "applied" && d?.automationId ? automationRoute(d.automationId) : null,
         edited: d?.edited ?? false,
       };
+    },
+
+    // ADR-0150: the chat card cuts long instructions.
+    async answerable(tx, row, { outside }) {
+      const d = await visibleDraft(tx, row);
+      const text = d?.instructions ?? "";
+      return (
+        !!d && (!outside || (text.length <= CARD_WHOLE_CHARS && text.split("\n").length <= CARD_WHOLE_LINES))
+      );
     },
 
     async card(tx, row) {

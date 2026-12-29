@@ -43,15 +43,17 @@ interface Call {
 const ALLOWED: ReadonlySet<string> = new Set(["read", "write", "send", "share", "publish", "delete"]);
 /** Buying, moving money or reaching other people's rights under another name. */
 const NEVER =
-  /(order|subscri|billing|invoice|donat|money|fund|cash|salar|payroll|credit|wallet|crypto|bizum|iban|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat|dinero|nomina)/;
+  /(order|subscri|billing|invoice|donat|money|fund|cash|salar|payroll|credit|wallet|crypto|bizum|iban|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat|dinero|nomina|transaction|deposit|settle|beneficiar|gift_?card|usd[ct]|(?:^|_)bills?(?:_|$))/;
 const RIGHTS =
   /(collaborat|member|owner|guest|follower|participant|visib|public|domain|(?:^|_)(?:users?|groups?|teams?|people)(?:_|$))/;
 /** Settings that keep acting after the call: a mail filter forwards everything from then on. */
 const STANDING =
-  /(filter|(?:^|_)rules?(?:_|$)|webhook|forwarding|redirect|delegat|integration|workflow|automation)/;
+  /(filter|(?:^|_)rules?(?:_|$)|webhook|forwarding|redirect|delegat|integration|workflow|automation|hook|trigger|deploy|autorespon|auto_reply|vacation|(?:^|_)dns(?:_|$))/;
 /** A name with any of these changes something, whatever verb it starts with. */
 const CHANGES =
   /(?:^|_)(?:add|append|approve|archive|assign|book|buy|cancel|clear|close|create|delete|disable|drop|edit|empty|enable|execute|insert|invite|merge|modify|move|new|post|publish|rename|replace|reply|reset|run|save|send|set|share|start|stop|submit|subscribe|sync|trigger|unsubscribe|update|upload|write)(?:_|$)/;
+/** "list_and_…" does something else as well. */
+const CHAINED = /_(?:and|then|or|y|e)_/;
 const DELETES = /(delete|remove|trash|purge|destroy|erase|wipe|drop|truncate|revoke|borrar|eliminar)/g;
 /** Element names that need the person's eyes, beside the shared risk words. */
 const RISKY_ELEMENT =
@@ -62,7 +64,7 @@ export function namedAction(name: string): ConsentAction | null {
   const action = actionTypeFor(name);
   if (!ALLOWED.has(action)) return null;
   const words = approvalWords(name);
-  if (action === "read") return CHANGES.test(words) ? null : "read";
+  if (action === "read") return CHANGES.test(words) || CHAINED.test(words) ? null : "read";
   if (NEVER.test(words) || STANDING.test(words) || forbiddenAction(words.replace(DELETES, ""))) return null;
   if ((action === "write" || action === "delete") && RIGHTS.test(words)) return null;
   return action as ConsentAction;

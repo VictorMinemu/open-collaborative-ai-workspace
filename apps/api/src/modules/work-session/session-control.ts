@@ -862,7 +862,7 @@ export function createSessionControl(deps: SessionControlDeps): WorkSessionContr
     const { change } = stored;
     const consentSession = {
       id: s.id,
-      unattended: s.permissionMode === "fullAccess" && "text" in change,
+      unattended: PERMISSION_MODE_RANK[s.permissionMode] >= PERMISSION_MODE_RANK.auto && "text" in change,
     };
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`work_zone:changes:${turn.agentId}:${turn.userId}`}, 0))`,

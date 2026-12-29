@@ -38,7 +38,7 @@ import {
   mirrorCardUsed,
 } from "../chat";
 import {
-  answersNext,
+  answersOnly,
   type ConsentProof,
   consentScope,
   consentUsed,
@@ -49,6 +49,7 @@ import {
   scopeDigest,
   textShown,
 } from "./chat-consent";
+import { withoutPaths } from "./consent-targets";
 import { actionHash } from "./hash";
 import { approvalParent, parentCard } from "./lineage";
 import {
@@ -740,11 +741,12 @@ export function createApprovalService(
       !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, session?.id)))
     )
       return refuse({ card: "outside_content" });
-    if (!(await destinationsAllowed(tx, proof, scope.args, "addresses")))
-      return refuse({ card: "recipient" });
-    // Text that acts again later, or in a session nobody watches, must not come from what the agent read.
+    const stored = STORED_TEXT_KINDS.has(row.kind);
+    const sent = stored ? withoutPaths(scope.args) : scope.args;
+    if (!(await destinationsAllowed(tx, proof, sent, "addresses"))) return refuse({ card: "recipient" });
+    // Text that acts again later, or in a session nobody watches, must not come from what the agent read elsewhere.
     if (
-      (STORED_TEXT_KINDS.has(row.kind) || (session?.unattended && proof.foreign)) &&
+      (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, session.id, "chat")))) &&
       !(await textShown(tx, proof, scope.args))
     )
       return refuse({ card: "outside_content" });
@@ -945,7 +947,7 @@ export function createApprovalService(
       if (agentId !== input.agentId) return refuse("not_in_turn");
       if (proof.outside === "turn") return refuse("tainted");
       const cards = await tx
-        .select({ approvalId: approvalRequests.id, title: messageCards.title, seq: messages.seq })
+        .select({ approvalId: approvalRequests.id, title: messageCards.title })
         .from(approvalRequests)
         .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
         .innerJoin(messageCards, eq(messageCards.messageId, messages.id))
@@ -977,12 +979,12 @@ export function createApprovalService(
       if (!row || !kind || row.status !== "pending" || row.expired) return refuse("already_decided");
       const link = await kind.link?.(tx, row, userId);
       // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
-      // they meant and what it said is not enough: it must be the last thing they were shown, and complete.
+      // they meant and what it said is not enough: it must be the only one they were just shown, and complete.
       const outside = proof.outside !== "never";
       const approvable = async () =>
         !link?.privateReview &&
         !link?.blocked &&
-        (!outside || (await answersNext(tx, proof, card.seq))) &&
+        (!outside || (await answersOnly(tx, proof, row.id))) &&
         (await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact")));
       if (
         (await kind.reviewAccess?.(tx, row, userId)) ||

@@ -113,8 +113,6 @@ export interface ConsentProof {
   scope: ChatConsentScope;
   /** Outside content reached this chat's agent in this turn or an earlier one. */
   outside: "never" | "earlier" | "turn";
-  /** Some of it came from beyond the person's own Work Zone sessions. */
-  foreign: boolean;
 }
 
 export type Proved = { ok: true; proof: ConsentProof } | { ok: false; reason: ChatConsentRefusal };
@@ -256,7 +254,6 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
   const [before] = await tx
     .select({
       any: sql<boolean>`coalesce(bool_or(${agentTurns.tainted} or ${agentTurns.memberData} or ${agentTurns.sessionOutputRead}), false)`,
-      foreign: sql<boolean>`coalesce(bool_or(${agentTurns.tainted} or ${agentTurns.memberData}), false)`,
     })
     .from(agentTurns)
     .where(and(eq(agentTurns.conversationId, turn.conversationId), eq(agentTurns.agentId, turn.agentId)));
@@ -268,7 +265,6 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
       seq: message.seq,
       scope: claim.scope,
       outside: read ? "turn" : before?.any ? "earlier" : "never",
-      foreign: before?.foreign ?? false,
     },
   };
 }
@@ -411,22 +407,44 @@ export async function personNamed(tx: Tx, p: ConsentProof, host: string): Promis
   return signedIn.some((r) => getDomain(r.host, domains) === domain);
 }
 
-/** Whether the person wrote nothing between this card and the message that answers it. */
-export async function answersNext(tx: Tx, p: ConsentProof, cardSeq: number): Promise<boolean> {
-  const [between] = await tx
-    .select({ id: messages.id })
+/**
+ * Whether this message can only be about this card: it is the one card posted since the person last wrote, and the
+ * message has approved nothing yet.
+ */
+export async function answersOnly(tx: Tx, p: ConsentProof, approvalId: string): Promise<boolean> {
+  const [previous] = await tx
+    .select({ seq: messages.seq })
     .from(messages)
     .where(
       and(
         eq(messages.conversationId, p.turn.conversationId),
         eq(messages.authorKind, "user"),
         eq(messages.authorId, p.turn.userId),
-        gt(messages.seq, cardSeq),
         lt(messages.seq, p.seq),
       ),
     )
+    .orderBy(desc(messages.seq))
     .limit(1);
-  return !between;
+  const shown = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .innerJoin(messages, eq(messages.id, approvalRequests.cardMessageId))
+    .where(
+      and(
+        eq(messages.conversationId, p.turn.conversationId),
+        eq(approvalRequests.status, "pending"),
+        gt(messages.seq, previous?.seq ?? 0),
+        lt(messages.seq, p.seq),
+      ),
+    )
+    .limit(2);
+  if (shown.length !== 1 || shown[0]?.id !== approvalId) return false;
+  const [spent] = await tx
+    .select({ id: approvalRequests.id })
+    .from(approvalRequests)
+    .where(eq(approvalRequests.consentMessageId, p.messageId))
+    .limit(1);
+  return !spent;
 }
 
 /** Addresses in a destination field of an approved call. One in its text was never the recipient. */
@@ -454,21 +472,40 @@ export async function destinationsAllowed(
 }
 
 /**
- * Whether the turn's only outside content is the one Work Zone session a change is about. `ocw_work_zone_read` records
- * the session it opened on its claim; any other reader, a second session or signed-in data disqualifies the turn.
+ * Whether the only outside content of the turn, or of the whole chat, is the one Work Zone session a change is about.
+ * `ocw_work_zone_read` records the session it opened on its claim; any other reader, a second session or signed-in data
+ * disqualifies it.
  */
 export async function readOnlySession(
   tx: Tx,
   turn: Turn,
   workSessionId: string | undefined,
+  within: "turn" | "chat" = "turn",
 ): Promise<boolean> {
   if (!workSessionId || turn.tainted || turn.memberData) return false;
+  const chat = and(eq(agentTurns.conversationId, turn.conversationId), eq(agentTurns.agentId, turn.agentId));
+  if (within === "chat") {
+    const [other] = await tx
+      .select({ id: agentTurns.eventId })
+      .from(agentTurns)
+      .where(and(chat, or(eq(agentTurns.tainted, true), eq(agentTurns.memberData, true))))
+      .limit(1);
+    if (other) return false;
+  }
   const reads = await tx
     .selectDistinct({ tool: agentToolCalls.tool, target: agentToolCalls.target })
     .from(agentToolCalls)
     .where(
       and(
-        eq(agentToolCalls.eventId, turn.eventId),
+        within === "turn"
+          ? eq(agentToolCalls.eventId, turn.eventId)
+          : inArray(
+              agentToolCalls.eventId,
+              tx
+                .select({ id: agentTurns.eventId })
+                .from(agentTurns)
+                .where(and(chat, eq(agentTurns.sessionOutputRead, true))),
+            ),
         eq(agentToolCalls.decision, "allowed"),
         inArray(agentToolCalls.tool, [
           BUILTIN_TOOLS.workZoneSessions,

@@ -38,11 +38,27 @@ const FORMAT_VALUE =
   /^(?:true|false|null|yes|no|html|text|plain|markdown|json|utf-?8|normal|high|low|default|primary|me|reader|writer|commenter|viewer|editor|user|[a-z]{2}(?:-[a-z]{2})?|\d{1,4}|\d{4}-\d{2}-\d{2}(?:t[\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?|[a-z]+\/[a-z.+-]+)$/i;
 
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-/** One spelling per address: full-width letters and dots are folded, accents stay (ána@x.es is not ana@x.es). */
-const straight = (s: string) => s.normalize("NFKC").replace(/[。｡]/gu, ".");
+const char = (code: string, radix: number) => {
+  const n = Number.parseInt(code, radix);
+  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+};
+/**
+ * One spelling per address: escapes are read, invisible characters dropped, full-width letters and dots folded. Accents
+ * stay (ána@x.es is not ana@x.es).
+ */
+const straight = (s: string) =>
+  s
+    .replace(/\\u([\da-f]{4})/gi, (_, c: string) => char(c, 16))
+    .replace(/&#x([\da-f]{1,6});?/gi, (_, c: string) => char(c, 16))
+    .replace(/&#(\d{1,7});?/g, (_, c: string) => char(c, 10))
+    .replace(/&commat;/gi, "@")
+    .replace(/&period;/gi, ".")
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replace(/[。｡]/gu, ".");
 const exact = (s: string) => straight(s).toLowerCase();
-/** File endings that are not top-level domains (.zip, .md and .sh are, so they count as hosts). */
-const FILE_NAME = /\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|webp|svg|json|html?|xml|mp[34])$/;
+/** A bare file name whose ending is no top-level domain (.zip, .md and .sh are, so they count as hosts). */
+const FILE_NAME = /^[^/:]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|webp|svg|json|html?|xml|mp[34])$/;
 const wordsOf = (s: string) =>
   fold(s)
     .split(/[^\p{L}\p{N}]+/u)
@@ -100,13 +116,13 @@ const digits = (s: string) => s.replace(/\D/g, "").replace(/^00/, "");
 const isDate = (s: string) =>
   /^\s*(?:\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d{1,2}[-.]\d{1,2}[-.]\d{4})(?:\s+\d{1,2})?\s*$/.test(s);
 
+const isLink = (u: string) => u.includes("://") || !(/^[\d.:]+$/.test(u) || FILE_NAME.test(exact(u)));
+
 function addressesIn(raw: string) {
   const text = straight(raw);
   const emails = (text.match(EMAIL) ?? []).map((e) => exact(e).replace(/\.+$/, ""));
   const rest = text.replace(EMAIL, " ");
-  const urls = (rest.match(URL_LIKE) ?? [])
-    .filter((u) => u.includes("://") || !(/^[\d.:]+$/.test(u) || FILE_NAME.test(exact(u))))
-    .map(trimUrl);
+  const urls = (rest.match(URL_LIKE) ?? []).filter(isLink).map(trimUrl);
   const phones = (rest.replace(URL_LIKE, " ").match(PHONE) ?? [])
     .filter((p) => !isDate(p))
     .map(digits)
@@ -174,24 +190,61 @@ const knownText = (e: TargetEvidence) => [...e.own.map(ownWords), ...e.seen.map(
 
 /** Settings the API validates against its own lists, and ids it checks itself. */
 const SETTING_KEY =
-  /^(?:op|action|kind|type|scope|mode|runtime|effort|delivery|unit|weekdays?|days?|time_zone|timezone|cron)$/;
+  /^(?:op|action|kind|type|scope|mode|runtime|model|effort|delivery|unit|weekdays?|days?|time_?zone|format|language|locale|(?:mime|content)_type)$/;
+const SETTING = /^[\w+*/.:,-]{1,40}$/;
+const CRON = /^[\w*/,\- ]{1,60}$/;
 const ID_VALUE = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const PLAIN_VALUE =
+  /^(?:true|false|null|-?\d{1,4}(?:\.\d{1,2})?|\d{4}-\d{2}-\d{2}(?:t[\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?|\d{1,2}:\d{2})$/i;
+/** A short name the agent chooses for the person's own words. */
+const NAME_KEY = /^(?:name|title|label|subject|path)$/;
+const NAME_WORDS = 8;
+/** Lines too short to say anything alone, such as a heading. More of them could spell out a new instruction. */
+const SHORT_LINES = 3;
 
 /**
- * Whether the person wrote or read every word an action carries. For what outside text could otherwise put in their
- * name: a message in the turn that read it, or instructions and notes that stay.
+ * Whether the person wrote or read what an action says, line by line and in that order. For what outside text could
+ * otherwise put in their name: a message in the turn that read it, or instructions and notes that stay.
  */
 export function contentShown(args: unknown, evidence: TargetEvidence): boolean {
-  const known = new Set(knownText(evidence).flatMap(wordsOf));
-  for (const { key, value } of leaves(args)) {
+  const texts = knownText(evidence).map((t) => wordsOf(straight(t)));
+  const known = new Set(texts.flat());
+  const lines = texts.map((t) => ` ${t.join(" ")} `);
+  let short = 0;
+  for (const { key, inside, value } of leaves(args)) {
     const text = value.trim();
-    if (ID_VALUE.test(text) || FORMAT_VALUE.test(text)) continue;
-    if (SETTING_KEY.test(key) && text.length <= 40 && (key === "cron" || !/\s/.test(text))) continue;
-    // Addresses have their own check.
-    const words = wordsOf(straight(text).replace(EMAIL, " ").replace(URL_LIKE, " "));
-    if (!words.every((w) => (w.length < 3 && !/^\d{2}$/.test(w)) || known.has(w))) return false;
+    if (ID_VALUE.test(text) || PLAIN_VALUE.test(text)) continue;
+    if (key === "cron" ? CRON.test(text) : SETTING_KEY.test(key) && SETTING.test(text)) continue;
+    if (NAME_KEY.test(key)) {
+      const words = wordsOf(straight(key === "path" ? text.replace(/\.md$/i, "") : text));
+      if (words.length <= NAME_WORDS && words.every((w) => known.has(w))) continue;
+      return false;
+    }
+    // The destination check covers the addresses of a destination field, and only those.
+    const goesTo = DESTINATION_KEY.test(key) || DESTINATION_KEY.test(inside);
+    const said = goesTo
+      ? straight(text)
+          .replace(EMAIL, " ")
+          .replace(URL_LIKE, (u) => (isLink(u) ? " " : u))
+      : straight(text);
+    for (const line of said.split(/[\r\n]+/)) {
+      const words = wordsOf(line);
+      if (!words.length) continue;
+      if (words.length < 3 && !goesTo && ++short > SHORT_LINES) return false;
+      if (!lines.some((l) => l.includes(` ${words.join(" ")} `))) return false;
+    }
   }
   return true;
+}
+
+/** The arguments without file paths of our own: "office.md" is a file there, not a site. */
+export function withoutPaths(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutPaths);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([k, v]) => (k === "path" ? [] : [[k, withoutPaths(v)]])),
+    );
+  return value;
 }
 
 export function targetsVerified(args: unknown, evidence: TargetEvidence, level: TargetLevel): boolean {
@@ -224,8 +277,13 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
         verified += 1;
       }
     }
-    if (level === "addresses" || found.emails.length || found.urls.length || found.phones.length) continue;
     const within = DESTINATION_KEY.test(leaf.inside);
+    // An address nobody can read as one, such as mallory@evil(x).com.
+    if (within || DESTINATION_KEY.test(leaf.key)) {
+      const rest = straight(leaf.value).replace(EMAIL, " ").replace(URL_LIKE, " ");
+      if (/@|=\?/.test(rest) && !wordsOf(rest).every((w) => knownWords.has(w))) return false;
+    }
+    if (level === "addresses" || found.emails.length || found.urls.length || found.phones.length) continue;
     if (CONTENT_KEY.test(leaf.key) && !(within && LABEL_KEY.test(leaf.key))) continue;
     const value = leaf.value.trim();
     if (!value) continue;

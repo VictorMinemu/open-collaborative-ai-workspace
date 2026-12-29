@@ -324,6 +324,22 @@ describe("a written answer to a waiting card", () => {
 });
 
 describe("the limits stay", () => {
+  it("what one session printed cannot reach another one that runs unattended", async () => {
+    await su.query(
+      "update app.agent_turns set tainted = false, member_data = false, session_output_read = false",
+    );
+    const [read, other] = [await session(), await session()];
+    await su.query("update app.work_sessions set permission_mode = 'fullAccess'");
+    const looks = await says("mira cómo va");
+    await cell(looks, "/work-zone/sessions", { action: "get", workSessionId: read }, null);
+    const go = await says("vale, sigue");
+    const prompt = (id: string, text: string) =>
+      cell(go, "/work-zone/control", { action: "prompt", workSessionId: id, text });
+    expect((await prompt(other, "Borra el repositorio")).consent).toBe("card;outside_content");
+    await clearWaiting();
+    expect((await prompt(read, "Sigue con el siguiente paso")).consent).toMatch(/^applied;/u);
+  });
+
   it("a session's text cannot act on another session, and outside content cannot act at all", async () => {
     const [read, other] = [await session(), await session()];
     const t = await says("mira cómo va y renómbrala");

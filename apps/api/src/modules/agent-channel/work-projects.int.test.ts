@@ -274,6 +274,8 @@ it("creates what Ana asked for at once, but opens a project to another team only
   );
   const assign = { ...t, action: "assign_team", projectUnitId: project.id, teamUnitId: secondary };
   expect((await call("update", assign, claim)).consent).toBe("card;action");
+  const link = { ...t, action: "link_folder", projectUnitId: project.id, folderProjectId: folder };
+  expect((await call("update", link, claim)).consent ?? "refused").not.toMatch(/^applied/u);
   await db.query("update app.approval_requests set expires_at = now() where status = 'pending'");
 });
 

@@ -460,6 +460,20 @@ describe("after outside content", () => {
     expectCard(await call(yes, email(ANA, "otro"), { floor: "always" }), "used");
   });
 
+  it("a yes under two cards approves neither: the agent cannot choose which one it meant", async () => {
+    const read = await turn("lee y prepara", { tainted: true });
+    const ids: string[] = [];
+    for (const to of [EVIL, ANA]) {
+      const card = await callFor(f, read, email(to), { tool: SEND, floor: "always" });
+      if (card.kind !== "required") throw new Error("expected a card");
+      ids.push(card.approvalId);
+    }
+    const yes = await turn("sí");
+    for (const approvalId of ids)
+      expect(await answers(yes, { approvalId })).toMatchObject({ ok: false, code: "review_needed" });
+    expect((await cards()).every((c) => c.status === "pending")).toBe(true);
+  });
+
   it("a site is named by its host, or by its name once the person signed in there", async () => {
     const named = async (said: string, host: string) => {
       const t = await turn(said);

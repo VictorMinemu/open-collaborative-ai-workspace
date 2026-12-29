@@ -429,10 +429,18 @@ export function createMemoryWriteKind(deps: MemoryWriteKindDeps): ApprovalKind {
       return { type: "memory_proposal", proposal };
     },
 
-    // ADR-0150: something sensitive was found, so the person sees it before it is saved.
+    // ADR-0150: something sensitive was found, or the text was not checked whole, so the person sees it first.
     async needsCard(tx, row) {
       const p = await loadProposal(tx, row);
-      return !p || storedFindings(p).some((f) => f.severity !== "info");
+      return (
+        !p ||
+        storedFindings(p).some(
+          (f) =>
+            f.severity !== "info" ||
+            f.kind === "extended_scan_unavailable" ||
+            f.kind === "extended_scan_partial",
+        )
+      );
     },
 
     async headline(tx, row, viewer): Promise<ApprovalHeadline> {
