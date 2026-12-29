@@ -116,6 +116,7 @@ export * from "./personal-usage";
 export * from "./portable-manifest";
 export * from "./preparation";
 export * from "./private-action";
+export * from "./product";
 export * from "./project-tools";
 export * from "./public-files";
 export * from "./questions";

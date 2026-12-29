@@ -262,7 +262,7 @@ describe("DTOs toward a browser", () => {
         state: "error",
         verificationUrl: null,
         userCode: null,
-        error: { code: "runtime_too_old", message: "Update the OCW runtime on this device." },
+        error: { code: "runtime_too_old", message: "Update the Tandem runtime on this device." },
       }).success,
     ).toBe(true);
   });
@@ -314,9 +314,9 @@ describe("model proxy pool vocabulary (07.18.1 D-08, D-12, D-13, D-14)", () => {
       AccountPoolPreview.safeParse({ "claude-code": pool, codex: { source: "update_needed" } }).success,
     ).toBe(true);
     expect(accountSourceLabel({ source: "update_needed" })).toBe(
-      "Update OCW on this device to use the account pool",
+      "Update Tandem on this device to use the account pool",
     );
-    expect(UPDATE_FOR_POOL_TEXT).toBe("Update OCW on this device to use the account pool");
+    expect(UPDATE_FOR_POOL_TEXT).toBe("Update Tandem on this device to use the account pool");
     expect(ORG_ACCOUNT_POOL_TEXT).toBe("Org account pool");
     expect(accountSourceLabel({ source: "none", resetsAt: null })).toBe(NO_POOL_ACCOUNT_TEXT);
   });
@@ -349,7 +349,7 @@ describe("model proxy pool vocabulary (07.18.1 D-08, D-12, D-13, D-14)", () => {
   it("words each state and starts only on the pool or the device's own login", () => {
     expect(runtimeAccountStateText("pool")).toBe("Org account pool");
     expect(runtimeAccountStateText("update_needed")).toBe(
-      "Update OCW on this device to use the account pool",
+      "Update Tandem on this device to use the account pool",
     );
     expect(runtimeAccountStateText("sign_in_needed")).toBe("sign in needed");
     expect(runtimeAccountStateText("not_installed")).toBe("not installed");

@@ -385,7 +385,7 @@ export const OCW_RUNTIME_TARGET = "ocw-runtime" as const;
 export const RUNTIME_UPDATE_TARGET_LABEL: Readonly<Record<RuntimeUpdateTarget, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
-  "ocw-runtime": "OCW runtime",
+  "ocw-runtime": "Tandem runtime",
 };
 
 /**

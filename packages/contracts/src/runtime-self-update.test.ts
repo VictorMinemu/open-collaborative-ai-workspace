@@ -114,7 +114,7 @@ const run07_11 = {
 } as const;
 
 describe("target vocabulary (PD-04)", () => {
-  it("the maintenance target adds the OCW runtime; the session runtime id never grows", () => {
+  it("the maintenance target adds the Tandem runtime; the session runtime id never grows", () => {
     expect(RuntimeUpdateTarget.options).toEqual(["claude-code", "codex", "ocw-runtime"]);
     expect(OCW_RUNTIME_TARGET).toBe("ocw-runtime");
     expect(RuntimeId.options).toEqual(["claude-code", "codex"]);
@@ -126,7 +126,7 @@ describe("target vocabulary (PD-04)", () => {
     expect(RUNTIME_UPDATE_TARGET_LABEL).toEqual({
       "claude-code": "Claude Code",
       codex: "Codex",
-      "ocw-runtime": "OCW runtime",
+      "ocw-runtime": "Tandem runtime",
     });
   });
 
@@ -158,7 +158,7 @@ describe("builds (PD-05)", () => {
 });
 
 describe("run frames on the Device Link (PD-04)", () => {
-  it("an OCW runtime run parses started and finished with its builds", () => {
+  it("a Tandem runtime run parses started and finished with its builds", () => {
     expect(DeviceToServerFrame.parse(startedFrame)).toEqual(startedFrame);
     expect(DeviceToServerFrame.parse(finishedFrame)).toEqual(finishedFrame);
   });
@@ -219,7 +219,7 @@ describe("DTOs stay compatible (D-07)", () => {
     expect(DeviceRuntimeMaintenance.parse(none)).toEqual(none);
   });
 
-  it("RuntimeUpdateRun parses a 07.11 row, an OCW runtime row with both builds, and with fromBuild null", () => {
+  it("RuntimeUpdateRun parses a 07.11 row, a Tandem runtime row with both builds, and with fromBuild null", () => {
     expect(RuntimeUpdateRun.parse(run07_11)).toEqual(run07_11);
     const ocw = {
       ...run07_11,
@@ -235,7 +235,7 @@ describe("DTOs stay compatible (D-07)", () => {
     expect(RuntimeUpdateRun.safeParse({ ...ocw, toBuild: "nope" }).success).toBe(false);
   });
 
-  it("route params and the history query accept the OCW runtime", () => {
+  it("route params and the history query accept the Tandem runtime", () => {
     expect(RuntimeUpdateParams.parse({ id: ID, runtime: "ocw-runtime" })).toEqual({
       id: ID,
       runtime: "ocw-runtime",
@@ -279,7 +279,7 @@ describe("refusals and their sentences (D-05, PD-13)", () => {
 });
 
 describe("held-session subject (PD-18)", () => {
-  it("a runtime.update event may name the OCW runtime as what it waits for", () => {
+  it("a runtime.update event may name the Tandem runtime as what it waits for", () => {
     const held = {
       type: "runtime.update",
       runtime: "codex",
