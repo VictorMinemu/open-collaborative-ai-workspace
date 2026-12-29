@@ -149,15 +149,24 @@ export async function agentConversationIds(
  * newest pin first (first page only), then the others newest activity first, in keyset pages of
  * `AGENT_CHAT_PAGE_SIZE`. `archived`: only the archived chats, pinned or not, in `chats`. A chat is a candidate only
  * when the resolver lets its owner read it (`access.readableIds`, the system's archive of a DM included: only the
- * owner's archive hides a chat).
+ * owner's archive hides a chat). `ids` (ADR-0159): only those of the candidates, pinned or not, in `chats`, unpaged.
  */
 export async function listAgentChats(
   tx: Tx,
   access: ConversationAccess,
-  p: { agentId: string; ownerUserId: string; archived: boolean; cursor?: string | undefined },
+  p: {
+    agentId: string;
+    ownerUserId: string;
+    archived: boolean;
+    cursor?: string | undefined;
+    ids?: readonly string[] | undefined;
+  },
 ): Promise<AgentChatListResponse> {
-  const cursor = p.cursor ? decodeCursor(p.cursor) : null;
-  const readable = await access.readableIds(tx, p.ownerUserId, { kinds: CHAT_KINDS, includeArchived: true });
+  const cursor = p.cursor && !p.ids ? decodeCursor(p.cursor) : null;
+  const wanted = p.ids ? new Set(p.ids) : null;
+  const readable = (
+    await access.readableIds(tx, p.ownerUserId, { kinds: CHAT_KINDS, includeArchived: true })
+  ).filter((id) => wanted?.has(id) ?? true);
   if (readable.length === 0) return { pinned: [], chats: [], nextCursor: null };
   const me = conversationMembers;
   const mine = and(
@@ -173,7 +182,7 @@ export async function listAgentChats(
   );
 
   const pinnedRows =
-    p.archived || cursor
+    p.archived || cursor || wanted
       ? []
       : await tx
           .select({ chat: agentChats })
@@ -189,8 +198,8 @@ export async function listAgentChats(
     .where(
       and(
         scope,
-        // Pinned chats are listed apart, except among the archived ones.
-        p.archived ? undefined : isNull(me.pinnedAt),
+        // Pinned chats are listed apart, except among the archived ones and the ones asked for by id.
+        p.archived || wanted ? undefined : isNull(me.pinnedAt),
         cursor
           ? or(
               sql`${agentChats.lastActivityAt} < ${cursor.t}::timestamptz`,

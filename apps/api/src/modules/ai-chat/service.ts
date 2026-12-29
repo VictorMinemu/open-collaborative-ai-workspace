@@ -1048,20 +1048,21 @@ export function createAiChatService(deps: AiChatDeps) {
     /**
      * The caller's own AI chats (05-10, AICHAT-04, P-03): the resolver's readable set with kind `ai_chat` (owner
      * only, admins included), narrowed to `owner_user_id = caller`, newest activity first, keyset-paged; archived
-     * ones only with `archived=true`. A member without `ai_chat.use` simply has none to list.
+     * ones only with `archived=true`. A member without `ai_chat.use` simply has none to list. `ids` (ADR-0159) keeps
+     * only those chats, on one page.
      */
     async list(req: FastifyRequest, q: AiChatListQuery): Promise<AiChatList> {
       const auth = authOf(req);
       return core.db.withTenant(tenant(req), async (tx) => {
-        const cursor = q.cursor ? decodeListCursor(q.cursor) : null;
+        const cursor = q.cursor && !q.ids ? decodeListCursor(q.cursor) : null;
+        const limit = q.ids?.length ?? q.limit;
         // `mine` is the Phase 5 list: a member without `ai_chat.use` has none. Chats shared with the caller are read
         // through their grant (`channel.read`), decided per chat by the readable set below.
         const mayUse = await perms.can(req, tx, "ai_chat.use");
         if (q.scope === "mine" && !mayUse) return { chats: [], nextCursor: null };
-        const readable = await access.readableIds(tx, auth.userId, {
-          kinds: ["ai_chat"],
-          includeArchived: true,
-        });
+        const readable = (
+          await access.readableIds(tx, auth.userId, { kinds: ["ai_chat"], includeArchived: true })
+        ).filter((id) => q.ids?.includes(id) ?? true);
         if (readable.length === 0) return { chats: [], nextCursor: null };
         const rows = await tx
           .select({
@@ -1096,8 +1097,8 @@ export function createAiChatService(deps: AiChatDeps) {
             ),
           )
           .orderBy(desc(aiChats.lastActivityAt), desc(aiChats.conversationId))
-          .limit(q.limit + 1);
-        const page = rows.slice(0, q.limit);
+          .limit(limit + 1);
+        const page = rows.slice(0, limit);
         const ids = page.map((r) => r.conv.id);
         const live = ids.length
           ? await tx
@@ -1132,7 +1133,7 @@ export function createAiChatService(deps: AiChatDeps) {
             return counts ? { ...summary, unreadCount: counts.unreadCount } : summary;
           }),
           nextCursor:
-            rows.length > q.limit && last ? encodeListCursor({ t: last.at, i: last.conv.id }) : null,
+            rows.length > limit && last ? encodeListCursor({ t: last.at, i: last.conv.id }) : null,
         };
       });
     },
