@@ -521,6 +521,24 @@ describe("hardening", () => {
     expect(stored).not.toMatch(/\d{7}|whatsapp\.net|６００/);
   });
 
+  it("drops history older than the member's history window, whatever the worker sends (IN-01)", async () => {
+    const s = f.get();
+    const { peer, read } = await allowedChats(
+      (await addMember(s.stack, s.admin.client, "History Owner")).userId,
+      30,
+    );
+    const DAY = 86_400_000;
+    await peer.emit({
+      kind: "personal",
+      items: [
+        item(work, { source: "history", at: Date.now() - 20 * DAY, text: "Too old history" }),
+        item(work, { source: "history", at: Date.now() - 2 * DAY, text: "Recent history" }),
+        item(work, { source: "live", at: Date.now() - 20 * DAY, text: "Old live" }),
+      ],
+    });
+    expect((await read()).sort()).toEqual(["Old live", "Recent history"]);
+  });
+
   it("never brings a deleted message back from a later copy", async () => {
     const s = f.get();
     const { link, peer, read } = await allowedChats(

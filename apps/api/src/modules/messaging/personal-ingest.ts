@@ -254,7 +254,13 @@ export async function ingestPersonal(core: Core, lease: Lease, items: PersonalTe
       const handle = handles[i] as string;
       let chat = chats.get(handle);
       const group = m.chat.endsWith("@g.us");
-      if ((p.scope === "chosen" && !chat?.allowed) || (group && !m.fromMe && !m.participant)) {
+      // IN-01: like the allowlist, the history window is re-checked here (a worker bug cannot widen what is kept).
+      const beforeWindow = m.source === "history" && m.at < now - p.historyDays * DAY;
+      if (
+        (p.scope === "chosen" && !chat?.allowed) ||
+        (group && !m.fromMe && !m.participant) ||
+        beforeWindow
+      ) {
         dropped++;
         continue;
       }
