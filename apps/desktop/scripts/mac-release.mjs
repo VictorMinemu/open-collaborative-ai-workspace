@@ -345,7 +345,7 @@ export function createMacRelease({ platform, arch, version }, provider) {
         return { url: measured.asset.name, sha512: measured.asset.sha512, size: measured.asset.size };
       }
       const primary = await blockmap(zip);
-      run("/usr/bin/hdiutil", ["create", "-format", "UDZO", "-volname", "OCW", "-srcfolder", app, dmg]);
+      run("/usr/bin/hdiutil", ["create", "-format", "UDZO", "-volname", "Tandem", "-srcfolder", app, dmg]);
       run("/usr/bin/codesign", [
         "--force",
         "--sign",

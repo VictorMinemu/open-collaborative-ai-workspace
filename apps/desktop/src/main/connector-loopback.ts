@@ -45,11 +45,11 @@ let received: PendingFlow | null = null;
 
 const DONE_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OCW</title>
+<title>Tandem</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,sans-serif;color:#18181b;background:#fafafa}
 main{max-width:22rem;padding:1.5rem;text-align:center}p{margin:0}
 @media (prefers-color-scheme:dark){body{color:#fafafa;background:#0f0f12}}</style></head>
-<body><main><p>Done. Return to OCW.</p></main></body></html>
+<body><main><p>Done. Return to Tandem.</p></main></body></html>
 `;
 
 const SECURITY_HEADERS = {

@@ -48,12 +48,12 @@ export const UPDATE_SENTENCES = {
   checksumMismatch: "The downloaded update did not match its checksum and was discarded.",
   noUpdateFile: "This release has no update for this computer yet.",
   macPrepareFailed: "The update could not be prepared. Download it from the release page.",
-  holdTimedOut: "Sessions were still running after 30 minutes, so OCW did not restart.",
-  runtimeUnreachable: "The runtime did not answer, so OCW did not restart.",
-  externalRuntime: "A runtime started from OCW's own folder is running. Stop it, then restart to update.",
-  upToDate: "OCW is up to date.",
+  holdTimedOut: "Sessions were still running after 30 minutes, so Tandem did not restart.",
+  runtimeUnreachable: "The runtime did not answer, so Tandem did not restart.",
+  externalRuntime: "A runtime started from Tandem's own folder is running. Stop it, then restart to update.",
+  upToDate: "Tandem is up to date.",
   /** ADR-0109: on Stable while a Staging build runs, and no newer stable release exists yet (no downgrade). */
-  stableWaits: "OCW stays on this staging build until a newer stable release is out.",
+  stableWaits: "Tandem stays on this staging build until a newer stable release is out.",
   /** ADR-0162, title bar only. */
   downloadFailed: "The download did not finish.",
   installFailed: "The update could not be installed.",
@@ -269,7 +269,7 @@ const PLAIN_FILE_NAME = /^[^/\\]{1,255}$/;
 export function appImageNameNotice(previous: string | null, next: string | null): string | null {
   if (!previous || !next || previous === next) return null;
   if (!PLAIN_FILE_NAME.test(previous) || !PLAIN_FILE_NAME.test(next)) return null;
-  return `OCW now runs from ${next}. Shortcuts to ${previous} no longer work: point them at the new file, or rename it to OCW.AppImage so later updates keep that name.`;
+  return `Tandem now runs from ${next}. Shortcuts to ${previous} no longer work: point them at the new file, or rename it to Tandem.AppImage so later updates keep that name.`;
 }
 
 const RELEASE_NAME_VERSION = /-v(\d{1,9}\.\d{1,9}\.\d{1,9})-/;
@@ -300,16 +300,16 @@ export function installFailureNotice(
   currentVersion: string,
 ): { title: string; body: string } | null {
   if (result?.outcome !== "failed") return null;
-  const title = "OCW was not updated";
+  const title = "Tandem was not updated";
   if (result.reason === "rollback_failed") {
     return {
       title,
-      body: `The update to v${result.version} could not be installed and OCW could not be put back in its folder. Download OCW again from the release page and install it.`,
+      body: `The update to v${result.version} could not be installed and Tandem could not be put back in its folder. Download Tandem again from the release page and install it.`,
     };
   }
   return {
     title,
-    body: `The update to v${result.version} could not be installed. OCW is still on v${currentVersion}.`,
+    body: `The update to v${result.version} could not be installed. Tandem is still on v${currentVersion}.`,
   };
 }
 
@@ -1100,7 +1100,7 @@ export class AppUpdateController {
       const later = view?.kind === "countdown" && view.canPostpone;
       this.deps.notify(
         "A required update is ready",
-        `OCW restarts in 5 minutes to install v${this.readyVersion}, once no session is running.${later ? " You can postpone it from the title bar." : ""}`,
+        `Tandem restarts in 5 minutes to install v${this.readyVersion}, once no session is running.${later ? " You can postpone it from the title bar." : ""}`,
       );
     }
     if (next === "due") void this.requiredDue();
@@ -1263,7 +1263,7 @@ export interface AppUpdateMenuItem {
 }
 
 const CHECK_LABEL = "Check for updates…";
-const MOVE_LABEL = "Move OCW to Applications to get automatic updates";
+const MOVE_LABEL = "Move Tandem to Applications to get automatic updates";
 
 /** D-05, ADR-0046 § 5: from a disk image, a translocated copy or an unwritable folder outside Applications (IN-02). */
 export function canMove(view: AppUpdateView): boolean {

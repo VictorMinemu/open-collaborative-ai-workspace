@@ -35,7 +35,7 @@ import { basename, join } from "node:path";
 import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { LOCAL_CONTROL_PROOF_MS, type WorkspaceViewer } from "@ocw/contracts";
+import { LOCAL_CONTROL_PROOF_MS, PRODUCT_NAME, type WorkspaceViewer } from "@ocw/contracts";
 import {
   FolderChoose,
   type FolderDesktopIdentity,
@@ -614,7 +614,7 @@ function publishStatus(): void {
   if (next.pairAgain && !status?.pairAgain && !resetting)
     notify(
       "This computer needs pairing again",
-      "Your workspace no longer recognizes it. Open the OCW menu and choose “Pair this computer again…”.",
+      "Your workspace no longer recognizes it. Open the Tandem menu and choose “Pair this computer again…”.",
     );
   status = next;
   updatesChromeKey = updatesKey;
@@ -735,8 +735,8 @@ async function moveToApplications(): Promise<void> {
       controller.cancelWait();
       if (notMoved)
         notify(
-          "OCW was not moved",
-          "Move OCW to the Applications folder in the Finder, then open it from there.",
+          "Tandem was not moved",
+          "Move Tandem to the Applications folder in the Finder, then open it from there.",
         );
       void pollStatus();
     };
@@ -1043,7 +1043,7 @@ async function afterUpdateNotices(mode: UpdaterMode): Promise<void> {
       previousVersion: store.config.lastAppVersion ?? null,
       version,
     });
-    if (notice) notify("OCW was updated", notice);
+    if (notice) notify("Tandem was updated", notice);
     if (name !== previous || version !== store.config.lastAppVersion)
       await store.update({ lastAppImageName: name, lastAppVersion: version });
   } catch {
@@ -1212,7 +1212,7 @@ function openOnboarding(): void {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    title: "Welcome to OCW",
+    title: `Welcome to ${PRODUCT_NAME}`,
     // hiddenInset exists only on macOS; elsewhere a hidden title bar would leave no close button.
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : {}),
     ...windowIcon(),
@@ -1285,7 +1285,7 @@ function openMain(target?: string): void {
       // The installed layout reflows at the same narrow widths as a detached Files view.
       minWidth: 360,
       minHeight: 600,
-      title: "OCW",
+      title: PRODUCT_NAME,
       ...windowIcon(),
       // The page draws the title bar; only the native window buttons stay (window-chrome.ts).
       ...mainWindowChrome(process.platform, nativeTheme.shouldUseDarkColors ? "dark" : "light"),
@@ -1343,7 +1343,7 @@ function openDetached(role: "chat" | "file" | "quick", path: string) {
     attachment,
     server: attachment.server,
     api: attachment.api,
-    options: { ...options, title: "OCW", ...windowIcon(), backgroundColor: background() },
+    options: { ...options, title: PRODUCT_NAME, ...windowIcon(), backgroundColor: background() },
     live: () => !quitting && !resetting && detached.get(window.win) === window,
   });
   const { win } = window;
@@ -1900,7 +1900,7 @@ async function unpair(again = false): Promise<void> {
     cancelId: 1,
     message: again ? "Pair this computer again?" : "Unpair this computer?",
     detail: again
-      ? "OCW forgets the old pairing and asks for a new code. The files on this computer stay as they are."
+      ? "Tandem forgets the old pairing and asks for a new code. The files on this computer stay as they are."
       : "The local runtime stops accepting Work Zone sessions until you pair it again.",
   });
   if (response !== 0 || resetting) return;
@@ -2267,13 +2267,13 @@ function refreshChrome(): void {
   if (tray) {
     const online = s.state === "online";
     tray.setImage(trayImage(online));
-    tray.setToolTip(`OCW · ${s.label}`);
+    tray.setToolTip(`${PRODUCT_NAME} · ${s.label}`);
     tray.setContextMenu(
       Menu.buildFromTemplate([
         ...appUpdateItems(),
         ...runtimeItems(s),
         { type: "separator" },
-        { label: "Quit OCW", role: "quit" },
+        { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
       ]),
     );
   }
@@ -2281,25 +2281,29 @@ function refreshChrome(): void {
   const template: MenuItemConstructorOptions[] = [
     isMac
       ? {
-          label: app.name,
+          label: PRODUCT_NAME,
           submenu: [
-            { role: "about" },
+            { role: "about", label: `About ${PRODUCT_NAME}` },
             { type: "separator" },
             ...accountItems(s),
             { type: "separator" },
             { role: "services" },
             { type: "separator" },
-            { role: "hide" },
+            { role: "hide", label: `Hide ${PRODUCT_NAME}` },
             { role: "hideOthers" },
             { role: "unhide" },
             { type: "separator" },
-            { role: "quit" },
+            { role: "quit", label: `Quit ${PRODUCT_NAME}` },
           ],
         }
       : // Windows and Linux had no place for pairing outside the tray: the same OCW menu, first.
         {
-          label: "OCW",
-          submenu: [...accountItems(s), { type: "separator" }, { label: "Quit OCW", role: "quit" }],
+          label: PRODUCT_NAME,
+          submenu: [
+            ...accountItems(s),
+            { type: "separator" },
+            { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
+          ],
         },
     { role: "fileMenu" },
     { role: "editMenu" },
@@ -2355,7 +2359,7 @@ function appMenu(): Menu {
     { label: "Edit", role: "editMenu" },
     { label: "View", submenu: viewItems() },
     { type: "separator" },
-    { label: "Quit OCW", role: "quit" },
+    { label: `Quit ${PRODUCT_NAME}`, role: "quit" },
   ]);
 }
 
@@ -2400,11 +2404,12 @@ function detach() {
 }
 
 async function main(): Promise<void> {
+  // ADR-0165: an identity, not the visible name. It decides the keychain entry that opens the stored session.
   app.setName("OCW");
   app.setAboutPanelOptions({
-    applicationName: "OCW",
+    applicationName: PRODUCT_NAME,
     applicationVersion: app.getVersion(),
-    copyright: "Open Collaborative AI Workspace · AGPL-3.0",
+    copyright: "Tandem · AGPL-3.0",
   });
 
   app.on("second-instance", () => {

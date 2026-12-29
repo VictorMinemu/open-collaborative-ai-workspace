@@ -89,7 +89,7 @@ describe("validateProjectDir (real git)", () => {
     expect((err as Error).message).not.toContain(fakeHome);
   });
 
-  it("refuses files, missing paths, the home folder and OCW state, with or without git", async () => {
+  it("refuses files, missing paths, the home folder and Tandem state, with or without git", async () => {
     await expect(validateProjectDir(join(plain, "a.txt"), { home: fakeHome })).rejects.toThrow(/not a file/);
     await expect(validateProjectDir(join(root, "missing"), { home: fakeHome })).rejects.toThrow(
       ProjectPathError,
