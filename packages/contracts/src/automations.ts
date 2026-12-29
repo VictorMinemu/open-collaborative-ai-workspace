@@ -494,10 +494,27 @@ function listWords(words: readonly string[]): string {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+/** The words of a cron day-of-week field: `Every day`, `Weekdays` or the days, Monday first; null for any other form. */
+function dayWords(dow: string): string | null {
+  if (dow === "*") return "Every day";
+  if (dow === "1-5") return "Weekdays";
+  if (!/^[0-7](?:,[0-7])*$/.test(dow)) return null;
+  // Sunday is 0 or 7 and goes last; each day once.
+  const days = [...new Set(dow.split(",").map((d) => Number(d) % 7))].sort(
+    (a, b) => ((a + 6) % 7) - ((b + 6) % 7),
+  );
+  // A digest's days are a list (`digestCron`): Monday to Friday reads as the preset, all seven as every day.
+  if (days.length === 7) return "Every day";
+  if (days.join(",") === "1,2,3,4,5") return "Weekdays";
+  return listWords(days.map((d) => WEEKDAY_PLURALS[d] as string));
+}
+
 /**
  * The words of a schedule (UI-SPEC § Copy › Trigger summaries), from its cron with the editor's presets: `Every hour at
  * :15`, `Every day at 8:30 AM`, `Weekdays at 9:00 AM`, `Fridays at 5:00 PM` / `Mondays and Thursdays at 9:00 AM`,
- * `Monthly on day 3 at 6:00 PM` / `Monthly on the last day at 11:45 PM`; any other cron is `Custom schedule ({cron})`.
+ * `Monthly on day 3 at 6:00 PM` / `Monthly on the last day at 11:45 PM`. A watch (ADR-0157) looks during working hours,
+ * so those read as words too: `Every hour from 9:00 AM to 6:00 PM on weekdays`. Any other cron is `Custom schedule
+ * ({cron})`.
  * The run card (07.6-09) and the web (07.6-15) share it, so a card and the list never word one schedule two ways.
  */
 export function scheduleSummary(cron: string): string {
@@ -505,30 +522,32 @@ export function scheduleSummary(cron: string): string {
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return custom;
   const [min, hour, dom, month, dow] = f as [string, string, string, string, string];
+  if (month !== "*") return custom;
+  const days = dom === "*" ? dayWords(dow) : null;
+  const hours = /^([0-9]{1,2})-([0-9]{1,2})(?:\/([1-9][0-9]?))?$/.exec(hour);
+  const [from, to, everyHours] = hours ? [Number(hours[1]), Number(hours[2]), Number(hours[3] ?? 1)] : [];
+  const ranged = from !== undefined && to !== undefined && from < to && to < 24;
+  const onDays = days === "Every day" ? "" : ` on ${days === "Weekdays" ? "weekdays" : days}`;
   // 07.17 (D-01): `*/N * * * *`. Only a step that divides the hour fires every N minutes (`*/7` restarts at :00).
   const step = /^\*\/([1-9][0-9]?)$/.exec(min);
-  if (step && hour === "*" && dom === "*" && month === "*" && dow === "*") {
+  if (step && days) {
     const n = Number(step[1]);
-    if (n < 60 && 60 % n === 0) return n === 1 ? "Every minute" : `Every ${n} minutes`;
+    if (n >= 60 || 60 % n !== 0) return custom;
+    const every = n === 1 ? "Every minute" : `Every ${n} minutes`;
+    if (hour === "*") return `${every}${onDays}`;
+    if (ranged && everyHours === 1) return `${every} from ${clock(from, 0)} to ${clock(to, 60 - n)}${onDays}`;
     return custom;
   }
-  if (!MINUTE_RE.test(min) || month !== "*") return custom;
+  if (!MINUTE_RE.test(min)) return custom;
   const minute = Number(min);
-  if (hour === "*" && dom === "*" && dow === "*") return `Every hour at :${String(minute).padStart(2, "0")}`;
+  if (hour === "*" && days) return `Every hour at :${String(minute).padStart(2, "0")}${onDays}`;
+  if (ranged && everyHours && days && (to - from) % everyHours === 0) {
+    const every = everyHours === 1 ? "Every hour" : `Every ${everyHours} hours`;
+    return `${every} from ${clock(from, minute)} to ${clock(to, minute)}${onDays}`;
+  }
   if (!HOUR_RE.test(hour)) return custom;
   const at = clock(Number(hour), minute);
-  if (dom === "*" && dow === "*") return `Every day at ${at}`;
-  if (dom === "*" && dow === "1-5") return `Weekdays at ${at}`;
-  if (dom === "*" && /^[0-7](?:,[0-7])*$/.test(dow)) {
-    // Monday first, Sunday (0 or 7) last, each day once.
-    const days = [...new Set(dow.split(",").map((d) => Number(d) % 7))].sort(
-      (a, b) => ((a + 6) % 7) - ((b + 6) % 7),
-    );
-    // A digest's days are a list (`digestCron`): Monday to Friday reads as the preset, all seven as every day.
-    if (days.length === 7) return `Every day at ${at}`;
-    if (days.join(",") === "1,2,3,4,5") return `Weekdays at ${at}`;
-    return `${listWords(days.map((d) => WEEKDAY_PLURALS[d] as string))} at ${at}`;
-  }
+  if (days) return `${days} at ${at}`;
   if (dow === "*" && dom === "L") return `Monthly on the last day at ${at}`;
   if (dow === "*" && /^(?:[1-9]|1[0-9]|2[0-8])$/.test(dom)) return `Monthly on day ${dom} at ${at}`;
   return custom;
