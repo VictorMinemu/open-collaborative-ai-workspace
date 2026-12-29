@@ -37,10 +37,11 @@ export interface LayoutEntry {
   body: string;
 }
 
-/** The fixed last line of a trimmed item (UI-SPEC § 4.8 "Cut to 16 KB / 64 KB"). */
+/** The fixed last line of a trimmed item (UI-SPEC § 4.8 "Cut to 16 KB / 64 KB"); `file`: a file split and still cut. */
 export const CUT_LINES = {
   conversation: "[cut: longer than 16 KB]",
   item: "[cut: longer than 64 KB]",
+  file: "[cut: longer than 1 MB]",
 } as const;
 
 /** The source's display name in headers, the chat title and the summary card. */

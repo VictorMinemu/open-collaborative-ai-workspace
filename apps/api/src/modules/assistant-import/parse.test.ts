@@ -387,10 +387,8 @@ describe("parseExport: Claude exports (D-14, D-59)", () => {
 });
 
 /** An IDEM export: every entry under one top folder (synthetic Markdown written for these tests). */
-function idemZip(files: Readonly<Record<string, string>>): Uint8Array {
-  return zipOf(
-    Object.entries(files).map(([name, data]) => ({ name: `idem-export/${name}`, data, deflate: true })),
-  );
+function idemZip(files: Readonly<Record<string, string>>, deflate = true): Uint8Array {
+  return zipOf(Object.entries(files).map(([name, data]) => ({ name: `idem-export/${name}`, data, deflate })));
 }
 
 const IDEM_FILES: Readonly<Record<string, string>> = {
@@ -487,6 +485,73 @@ describe("parseExport: IDEM exports (D-14, D-59)", () => {
       }),
     );
     expect(out).toEqual({ ok: true, source: "idem", services: ["gmail", "holded"], items: IDEM_ITEMS });
+  });
+
+  it("finds the folder with memory.md below the top, beside other folders, and reads nothing outside it", async () => {
+    const nested = (extra: Readonly<Record<string, string>>) =>
+      zipOf(
+        Object.entries({
+          ...Object.fromEntries(Object.entries(IDEM_FILES).map(([k, v]) => [`notes/${k}`, v])),
+          ...extra,
+        }).map(([name, data]) => ({ name, data, deflate: true })),
+      );
+    const out = await parsed(
+      nested({ "README.md": "# Read me\n", "shots/one.jpg": "jpeg", "topics/x.md": "# X\n" }),
+    );
+    expect(out).toEqual({ ok: true, source: "idem", services: ["gmail", "holded"], items: IDEM_ITEMS });
+    // One folder more above both.
+    const deeper = await parsed(nested({ "notes/topics/old/memory.md": "", "a/b/c.txt": "c" }));
+    expect(deeper.items).toEqual(IDEM_ITEMS);
+    // Two memories side by side: we don't choose one and lose the other in silence.
+    expect(await parseExport(nested({ "copy/memory.md": "# Copy\n", "copy/topics/a.md": "# A\n" }))).toEqual({
+      ok: false,
+      code: "unknown_archive",
+    });
+  });
+
+  it("skips IDEM's own heartbeat job, and keeps the person's jobs", async () => {
+    const out = await parsed(
+      idemZip({ ...IDEM_FILES, "jobs/heartbeat.md": '---\nschedule: ["*/30 * * * *"]\n---\nCheck in.\n' }),
+    );
+    expect(out.items).toEqual(IDEM_ITEMS);
+  });
+
+  it("a long file comes whole; one over 1 MiB says it was cut", async () => {
+    const line = "A line about the bakery.\n";
+    const long = line.repeat(8_000); // 200 KB
+    const huge = line.repeat(50_000); // 1.25 MB
+    const out = await parsed(idemZip({ "memory.md": long, "topics/huge.md": huge }, false));
+    expect(out.items[0]).toEqual({ kind: "memory", title: "memory", text: long.trim(), date: null });
+    expect(out.items[1]?.cut).toBe(true);
+    expect(Buffer.byteLength(out.items[1]?.text ?? "")).toBeLessThanOrEqual(
+      ASSISTANT_IMPORT_CAPS.fileTextBytes,
+    );
+    expect(huge.startsWith(out.items[1]?.text ?? "-")).toBe(true);
+    expect(out.leftOut).toBeUndefined();
+  });
+
+  it("files that don't fit in one import are counted", async () => {
+    const topics = Object.fromEntries(
+      Array.from({ length: 310 }, (_, i) => [`topics/t${String(i).padStart(3, "0")}.md`, `Topic ${i}.\n`]),
+    );
+    const many = await parsed(idemZip({ "memory.md": "Hello.\n", ...topics }));
+    expect(many.items).toHaveLength(300);
+    expect(many.leftOut).toBe(11);
+    const big = "A line about the bakery.\n".repeat(40_000); // 1 MB each
+    const heavy = await parsed(
+      idemZip(
+        {
+          "memory.md": "Hello.\n",
+          ...Object.fromEntries([1, 2, 3, 4, 5].map((i) => [`topics/b${i}.md`, big])),
+          "topics/z.md": "Small.\n",
+        },
+        false,
+      ),
+    );
+    // The small one after the big ones still fits.
+    expect(heavy.items.at(-1)?.title).toBe("z");
+    expect(heavy.items.length + (heavy.leftOut ?? 0)).toBe(7);
+    expect(heavy.leftOut).toBeGreaterThan(0);
   });
 
   it("titles come from the first # heading, then the frontmatter name or description, else the file stem as plain text", async () => {
