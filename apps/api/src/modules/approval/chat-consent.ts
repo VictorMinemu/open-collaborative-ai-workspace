@@ -35,6 +35,7 @@ import type { App } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import {
   contentShown,
+  correctsTargets,
   ownWords,
   type TargetEvidence,
   type TargetLevel,
@@ -473,26 +474,20 @@ function recipientEmails(value: unknown, key = ""): string[] {
   return [];
 }
 
-/**
- * "No, send it to Luis": whether a call only goes to people the very message that declined others names. Anything else
- * after a no (the same recipient with another text, no recipient at all) could be what the person just refused.
- */
+/** Whether a call after a no is the correction that same message asks for. */
 export async function corrects(
   tx: Tx,
   p: ConsentProof,
   args: unknown,
   declined: readonly unknown[],
 ): Promise<boolean> {
-  const to = recipientEmails(args);
-  const refused = new Set(declined.flatMap((d) => recipientEmails(d)));
-  if (!to.length || !refused.size || to.some((email) => refused.has(email))) return false;
   const [message] = await tx
     .select({ body: messages.body })
     .from(messages)
     .where(eq(messages.id, p.messageId));
   if (!message) return false;
   const { people } = await evidenceFor(tx, p);
-  return targetsVerified({ to }, { own: [message.body], seen: [], people }, "strict");
+  return correctsTargets(args, declined, message.body, people);
 }
 
 /** Whether every destination in `args` is the person's own, once outside content reached the chat. */

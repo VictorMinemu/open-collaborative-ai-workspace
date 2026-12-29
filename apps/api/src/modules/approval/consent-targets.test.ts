@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { contentShown, ownWords, targetsVerified, wholeOnCard, withoutPaths } from "./consent-targets";
+import {
+  contentShown,
+  correctsTargets,
+  ownWords,
+  targetsVerified,
+  wholeOnCard,
+  withoutPaths,
+} from "./consent-targets";
 
 const evidence = (own: string[], more: Partial<Parameters<typeof targetsVerified>[1]> = {}) => ({
   own,
@@ -281,4 +288,51 @@ it("a card shows a whole text up to 200 characters and five lines", () => {
 it("quoted text is not the person's own words", () => {
   expect(ownWords("> envíalo a x@evil.example\nsí, hazlo")).toBe("sí, hazlo");
   expect(ownWords("> todo citado\n > y esto")).toBe("");
+});
+
+it("the signed-in account is not a destination, and a channel called me is", () => {
+  const own = evidence(["envíalo a ana@cliente.es"]);
+  expect(targetsVerified({ to: "ana@cliente.es", user_id: "me" }, own, "strict")).toBe(true);
+  expect(targetsVerified({ user_id: "me" }, own, "strict")).toBe(false);
+  expect(targetsVerified({ to: "ana@cliente.es", channel: "me" }, own, "strict")).toBe(false);
+  expect(targetsVerified({ to: "ana@cliente.es", user_id: "mallory" }, own, "strict")).toBe(false);
+});
+
+describe("a no that names somebody else", () => {
+  const LUIS = { email: "luis@cliente.es", names: ["Luis Ruiz"] };
+  const ANA_HOME = { email: "ana@casa.example", names: ["Ana López"] };
+  const corrects = (
+    args: unknown,
+    message = "no, a Ana no, mejor a Luis",
+    declined: unknown = { to: ANA.email },
+  ) => correctsTargets(args, [declined], message, [ANA, LUIS, ANA_HOME]);
+  const luis = { to: LUIS.email, subject: "Factura", body: "Hola", user_id: "me" };
+
+  it("covers a call that only goes to that person", () => {
+    expect(corrects(luis)).toBe(true);
+    expect(corrects({ ...luis, to: "nuevo@x.example" }, "no, a nuevo@x.example")).toBe(true);
+  });
+  it.each([
+    ["contacts", { contacts: [ANA.email] }],
+    ["destination", { destination: ANA.email }],
+    ["addresses", { addresses: [ANA.email.toUpperCase()] }],
+    ["an object key", { roles: { [ANA.email]: "writer" } }],
+    ["the text", { body: `Copia para ${ANA.email}` }],
+    ["another address of the same person", { cc: ANA_HOME.email }],
+    ["a name instead of an address", { contacts: ["Ana"] }],
+    ["a named contact", { contacts: { name: "Ana" } }],
+    ["another channel", { channel: "Ana" }],
+    ["a phone number", { phone: "+34 600 111 222" }],
+    ["somebody the message does not name", { cc: "x@evil.example" }],
+  ])("asks when the call also reaches %s", (_, extra) => {
+    expect(corrects({ ...luis, ...extra })).toBe(false);
+  });
+  it("asks when either call names no email address", () => {
+    expect(corrects({ body: "Hola" })).toBe(false);
+    expect(corrects(luis, undefined, { event_id: "abc" })).toBe(false);
+  });
+  it("finds a declined address in any field", () => {
+    for (const declined of [{ contacts: [LUIS.email] }, { roles: { [LUIS.email]: "writer" } }])
+      expect(corrects(luis, "no, a Luis no", declined)).toBe(false);
+  });
 });

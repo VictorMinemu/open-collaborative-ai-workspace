@@ -50,6 +50,8 @@ human_verification:
 
 # Quick task 261228-wj8: verification
 
+> **After this report:** the three gaps are closed in `5220d39d0`, `b40de3e30` and the commits that follow, each with tests. The agent's cards and edited messages no longer count as shown. After a no, only a call to another email address that same message names runs; the rest shows a card. Each kind declares what makes two proposals the same (`sameAction`). The two human checks remain. The verifier did not run again.
+
 **Goal:** a person's own chat message is enough permission for their personal agent to act, without a card or a second question. The model judges and the server proves.
 
 **Status:** gaps_found. The main path works. One gap is a security gap and should block the merge.

@@ -40,6 +40,9 @@ const ENVELOPE_KEY = /(?:^|_)(?:raw|mime|rfc_?822|eml)(?:_|$)/;
 const FORMAT_VALUE =
   /^(?:true|false|null|yes|no|html|text|plain|markdown|json|utf-?8|normal|high|low|default|primary|me|reader|writer|commenter|viewer|editor|user|[a-z]{2}(?:-[a-z]{2})?|\d{1,4}|\d{4}-\d{2}-\d{2}(?:t[\d:.]+(?:z|[+-]\d{2}:?\d{2})?)?|[a-z]+\/[a-z.+-]+)$/i;
 
+/** `user_id: "me"`: mail APIs name the signed-in account this way. It is where the call runs, not who receives it. */
+const ownAccount = (key: string, value: string) => /^user(?:_id)?$/.test(key) && value.trim() === "me";
+
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 const char = (code: string, radix: number) => {
   const n = Number.parseInt(code, radix);
@@ -293,7 +296,7 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
     if (level === "addresses" || found.emails.length || found.urls.length || found.phones.length) continue;
     if (CONTENT_KEY.test(leaf.key) && !(within && LABEL_KEY.test(leaf.key))) continue;
     const value = leaf.value.trim();
-    if (!value) continue;
+    if (!value || ownAccount(leaf.key, value)) continue;
     const destination = within || DESTINATION_KEY.test(leaf.key);
     if (!destination && FORMAT_VALUE.test(value)) continue;
     // Prose outside a content field is content. A single token or a destination field must be the person's.
@@ -303,6 +306,40 @@ export function targetsVerified(args: unknown, evidence: TargetEvidence, level: 
     if (destination) verified += 1;
   }
   return level !== "strict" || verified > 0;
+}
+
+/** Every email address anywhere in the arguments, read as `targetsVerified` reads them. */
+function emailsIn(args: unknown): Set<string> {
+  const all = [...leaves(args)].map((l) => `${l.value}\n${decoded(l.value)}`);
+  return new Set(all.flatMap((text) => addressesIn(text).emails));
+}
+
+/**
+ * "No, send it to Luis": whether the call goes only to email addresses that very message names, and to none of those the
+ * declined calls held. Any other destination, or a name shared with somebody declined, is not a clear correction.
+ */
+export function correctsTargets(
+  args: unknown,
+  declined: readonly unknown[],
+  message: string,
+  people: TargetEvidence["people"],
+): boolean {
+  const refused = new Set(declined.flatMap((d) => [...emailsIn(d)]));
+  const to = emailsIn(args);
+  if (!to.size || !refused.size || [...to].some((email) => refused.has(email))) return false;
+  for (const { key, inside, value } of leaves(args))
+    if (
+      (DESTINATION_KEY.test(key) || DESTINATION_KEY.test(inside)) &&
+      value.trim() &&
+      !ownAccount(key, value) &&
+      !addressesIn(value).emails.length
+    )
+      return false;
+  const theirs = new Set(
+    people.filter((p) => refused.has(exact(p.email))).flatMap((p) => p.names.flatMap(wordsOf)),
+  );
+  const others = people.filter((p) => !p.names.flatMap(wordsOf).some((w) => theirs.has(w)));
+  return targetsVerified(args, { own: [message], seen: [], people: others }, "strict");
 }
 
 /** Whether a chat card shows all of a text without scrolling or opening it, on a phone too. */
