@@ -66,7 +66,7 @@ export function DictationButton({
 }
 
 const ACTION =
-  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium text-[12.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40 max-md:h-11 max-md:px-4";
+  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium text-[12.5px] outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40 max-lg:min-h-11 max-lg:px-4";
 
 export function DictationBar({ dictation, className }: { dictation: Dictation; className?: string }) {
   const live = (

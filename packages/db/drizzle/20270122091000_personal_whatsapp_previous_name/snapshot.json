@@ -3,7 +3,15 @@
   "dialect": "postgres",
   "id": "9a05697a-1f7c-4e94-81e8-41566fbda6f9",
   "prevIds": [
-    "03158f43-cb92-4096-ac7d-83d550be4624"
+    "03158f43-cb92-4096-ac7d-83d550be4624",
+    "11965f68-d6db-432b-9326-26f43f39da4a",
+    "34c889cd-86b8-4503-8e13-470cbda2850d",
+    "6fbb8c00-0778-49ed-acf3-4e96c504ccfd",
+    "80c711f1-ef55-484e-8feb-af9ba6c38b41",
+    "8f7eef8e-d902-401c-87cb-8a78db0b9e66",
+    "95d0bc0e-27f0-4f58-91d8-cb1b7499fc73",
+    "a4e019a1-6026-4acc-baae-2353a36da52f",
+    "d6a795e8-525c-4256-8ba9-aa2d30884ae3"
   ],
   "ddl": [
     {
@@ -1204,7 +1212,49 @@
     },
     {
       "isRlsEnabled": false,
+      "name": "messaging_org_settings",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
       "name": "messaging_outbox",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal_aliases",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal_chats",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal_cursors",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal_drafts",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "messaging_personal_messages",
       "entityType": "tables",
       "schema": "app"
     },
@@ -1409,6 +1459,12 @@
     {
       "isRlsEnabled": false,
       "name": "org_units",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "organization_appearance",
       "entityType": "tables",
       "schema": "app"
     },
@@ -1625,6 +1681,24 @@
     {
       "isRlsEnabled": false,
       "name": "settings_proposals",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "sidebar_group_items",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "sidebar_groups",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "sidebar_sections",
       "entityType": "tables",
       "schema": "app"
     },
@@ -2116,6 +2190,12 @@
     },
     {
       "isRlsEnabled": true,
+      "name": "automation_watch_items",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": true,
       "name": "background_evidence",
       "entityType": "tables",
       "schema": "app"
@@ -2297,6 +2377,18 @@
     {
       "isRlsEnabled": true,
       "name": "department_runs",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "person_requests",
+      "entityType": "tables",
+      "schema": "app"
+    },
+    {
+      "isRlsEnabled": true,
+      "name": "person_trust",
       "entityType": "tables",
       "schema": "app"
     },
@@ -5485,6 +5577,32 @@
       "default": null,
       "generated": null,
       "identity": null,
+      "name": "title_retry_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "agent_chats"
+    },
+    {
+      "type": "smallint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "title_attempts",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "agent_chats"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
       "name": "archived_at",
       "entityType": "columns",
       "schema": "app",
@@ -7267,6 +7385,19 @@
       "generated": null,
       "identity": null,
       "name": "stopped_by_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "agent_turns"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lost_at",
       "entityType": "columns",
       "schema": "app",
       "table": "agent_turns"
@@ -10329,6 +10460,45 @@
     {
       "type": "uuid",
       "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "consent_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "approval_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "consent_scope",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "approval_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "consent_digest",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "approval_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
       "default": "uuidv7()",
@@ -12082,6 +12252,45 @@
       "table": "automation_drafts"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_language",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "watch",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -13044,6 +13253,19 @@
       "table": "automations"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automations"
+    },
+    {
       "type": "smallint",
       "typeSchema": null,
       "notNull": true,
@@ -13234,6 +13456,19 @@
       "generated": null,
       "identity": null,
       "name": "reminder_note",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automations"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "watch",
       "entityType": "columns",
       "schema": "app",
       "table": "automations"
@@ -14313,6 +14548,19 @@
       "generated": null,
       "identity": null,
       "name": "member_registry_installs",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "bot_policies"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'always'",
+      "generated": null,
+      "identity": null,
+      "name": "person_messages",
       "entityType": "columns",
       "schema": "app",
       "table": "bot_policies"
@@ -16398,6 +16646,19 @@
       "table": "browser_contexts"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "asked_host",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_contexts"
+    },
+    {
       "type": "boolean",
       "typeSchema": null,
       "notNull": true,
@@ -16471,6 +16732,19 @@
       "generated": null,
       "identity": null,
       "name": "lease_input",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_contexts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "lease_id",
       "entityType": "columns",
       "schema": "app",
       "table": "browser_contexts"
@@ -16679,6 +16953,45 @@
       "generated": null,
       "identity": null,
       "name": "expires_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_sessions"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "pending",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_sessions"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "name": "linked_hosts",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_sessions"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "state_at",
       "entityType": "columns",
       "schema": "app",
       "table": "browser_sessions"
@@ -16900,6 +17213,123 @@
       "generated": null,
       "identity": null,
       "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "step",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "step_no",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "origin",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "filled_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "claimed_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "attempts",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "true",
+      "generated": null,
+      "identity": null,
+      "name": "save",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "draft_secret_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "name": "typed_hosts",
       "entityType": "columns",
       "schema": "app",
       "table": "browser_signin_requests"
@@ -37224,6 +37654,19 @@
       "table": "messaging_links"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_links"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -37702,6 +38145,71 @@
       "name": "organization_id",
       "entityType": "columns",
       "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "personal_whatsapp",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "updated_by",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
       "table": "messaging_outbox"
     },
     {
@@ -37950,6 +38458,1042 @@
       "entityType": "columns",
       "schema": "app",
       "table": "messaging_outbox"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "link_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'chosen'",
+      "generated": null,
+      "identity": null,
+      "name": "scope",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "smallint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "14",
+      "generated": null,
+      "identity": null,
+      "name": "history_days",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "smallint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "14",
+      "generated": null,
+      "identity": null,
+      "name": "retention_days",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "allow_send",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "risk_acknowledged_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "suggest_requested",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "suggested",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_sync_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sync_attempt_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "smallint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "sync_failures",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'idle'",
+      "generated": null,
+      "identity": null,
+      "name": "history_state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "1",
+      "generated": null,
+      "identity": null,
+      "name": "revision",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "link_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "alias_handle",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "canonical_handle",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "link_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "handle",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "address_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "is_group",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name_source",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous_name",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "allowed",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "allowed_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "automation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chat_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "last_seq",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "link_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chat_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "agent_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "event_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'pending'",
+      "generated": null,
+      "identity": null,
+      "name": "state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "edited",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "body",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "digest",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "tainted",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provider_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempted_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": {
+        "type": "always",
+        "name": "messaging_personal_messages_seq_seq",
+        "increment": "1",
+        "startWith": "1",
+        "minValue": "1",
+        "maxValue": "9223372036854775807",
+        "cache": 1,
+        "cycle": false
+      },
+      "name": "seq",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "link_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chat_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "provider_key",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_me",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sender_name",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sender_handle",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "body",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sent_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "edited_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "revoked_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "messaging_personal_messages"
     },
     {
       "type": "uuid",
@@ -42467,6 +44011,110 @@
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "theme",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "accent",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "font",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "text_size",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chat_style",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "clock",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
       "default": "uuidv7()",
       "generated": null,
       "identity": null,
@@ -42679,6 +44327,110 @@
       "generated": null,
       "identity": null,
       "name": "last_digest_on",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tour_state",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "tour_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "theme",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "accent",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "font",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "text_size",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "chat_style",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "clock",
       "entityType": "columns",
       "schema": "app",
       "table": "person_preferences"
@@ -48356,6 +50108,253 @@
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "conversation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "group_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "added_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "area",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "agent_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "name",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "position",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_sections"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_sections"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "key",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_sections"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "open",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_sections"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "sidebar_sections"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
       "default": "uuidv7()",
       "generated": null,
       "identity": null,
@@ -48997,6 +50996,32 @@
       "generated": null,
       "identity": null,
       "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "signin_profiles"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "name": "auto_agent_ids",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "signin_profiles"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "last_used_at",
       "entityType": "columns",
       "schema": "app",
       "table": "signin_profiles"
@@ -58050,6 +60075,19 @@
       "table": "work_prompts"
     },
     {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "source_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_prompts"
+    },
+    {
       "type": "jsonb",
       "typeSchema": null,
       "notNull": false,
@@ -59902,6 +61940,32 @@
       "table": "work_sessions"
     },
     {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "pending_runtime",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "parent_session_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -61564,6 +63628,175 @@
       "entityType": "columns",
       "schema": "auth",
       "table": "verification"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "user_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "agent_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "automation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "key_hash",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "status_hash",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "held_title",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "held_reason",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "told_run_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "told_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "automation_watch_items"
     },
     {
       "type": "uuid",
@@ -66783,6 +69016,409 @@
       "typeSchema": null,
       "notNull": true,
       "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "sender_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "recipient_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "kind",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'queued'",
+      "generated": null,
+      "identity": null,
+      "name": "phase",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_agent_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_conversation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "from_event_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "to_agent_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "to_conversation_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "card_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "run_event_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "name": "runs",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "answer",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "answered_by",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "private_source",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "private_account_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "hold",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "failure",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "name": "failure_told",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "created_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "organization_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "owner_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "person_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "level",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "set_via",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "previous",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "receipt_message_id",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "updated_at",
+      "entityType": "columns",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
       "default": "uuidv7()",
       "generated": null,
       "identity": null,
@@ -67981,6 +70617,27 @@
       "nameExplicit": true,
       "columns": [
         {
+          "value": "title_retry_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "title_retry_at is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "agent_chats_title_retry_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "agent_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
           "value": "organization_id",
           "isExpression": false,
           "asc": true,
@@ -68323,6 +70980,27 @@
       "method": "btree",
       "concurrently": false,
       "name": "agent_turns_running_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "agent_turns"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "done_at is null and stopped_at is null and lost_at is null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "agent_turns_open_idx",
       "entityType": "indexes",
       "schema": "app",
       "table": "agent_turns"
@@ -69117,6 +71795,48 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "approval_consents"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "consent_message_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "kind",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "consent_digest",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "consent_message_id is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "approval_requests_consent_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "approval_requests"
     },
     {
       "nameExplicit": true,
@@ -71124,6 +73844,48 @@
           "opclass": null
         },
         {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "agent_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "site_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "not pending",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "browser_sessions_owner_site_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "browser_sessions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "secret_id",
           "isExpression": false,
           "asc": true,
@@ -71168,6 +73930,97 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "browser_sessions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "event_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "context_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "status in ('waiting','signing_in')",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "browser_signin_requests_live_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "card_message_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "browser_signin_requests_card_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "draft_secret_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "draft_secret_id is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "browser_signin_requests_draft_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "browser_signin_requests"
     },
     {
       "nameExplicit": true,
@@ -76517,6 +79370,34 @@
           "opclass": null
         },
         {
+          "value": "owner_user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "mode = 'personal'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_owner_uq",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_links"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "thread_id",
           "isExpression": false,
           "asc": true,
@@ -76603,6 +79484,174 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "messaging_outbox"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "owner_user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "allowed",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_chats_owner_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "owner_user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "state",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_drafts_owner_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "owner_user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "chat_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "seq",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_messages_read_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "link_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "sender_handle",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "sender_handle is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_messages_sender_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "expires_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "body is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "messaging_personal_messages_expiry_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "messaging_personal_messages"
     },
     {
       "nameExplicit": true,
@@ -79266,6 +82315,41 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "settings_proposals"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "group_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "sidebar_group_items_group_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "sidebar_group_items"
     },
     {
       "nameExplicit": true,
@@ -82407,6 +85491,34 @@
           "opclass": null
         },
         {
+          "value": "parent_session_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "parent_session_id is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "work_sessions_parent_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "admission_id",
           "isExpression": false,
           "asc": true,
@@ -82724,6 +85836,34 @@
       "entityType": "indexes",
       "schema": "auth",
       "table": "session"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "automation_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "told_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "automation_watch_items_told_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "automation_watch_items"
     },
     {
       "nameExplicit": true,
@@ -83746,6 +86886,104 @@
       "entityType": "indexes",
       "schema": "app",
       "table": "department_runs"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "sender_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "person_requests_sender_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "recipient_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "created_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "person_requests_recipient_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "organization_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "person_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "person_trust_person_idx",
+      "entityType": "indexes",
+      "schema": "app",
+      "table": "person_trust"
     },
     {
       "nameExplicit": true,
@@ -88190,6 +91428,25 @@
       "onUpdate": "NO ACTION",
       "onDelete": "SET NULL",
       "name": "browser_signin_requests_session_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "draft_secret_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "secrets",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "browser_signin_requests_draft_fk",
       "entityType": "fks",
       "schema": "app",
       "table": "browser_signin_requests"
@@ -94917,6 +98174,25 @@
       "table": "messaging_links"
     },
     {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "messaging_links_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_links"
+    },
+    {
       "nameExplicit": false,
       "columns": [
         "organization_id"
@@ -94953,6 +98229,42 @@
       "entityType": "fks",
       "schema": "app",
       "table": "messaging_messages"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_org_settings_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "updated_by"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "messaging_org_settings_by_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_org_settings"
     },
     {
       "nameExplicit": false,
@@ -95075,6 +98387,352 @@
       "entityType": "fks",
       "schema": "app",
       "table": "messaging_outbox"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_links",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_link_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_aliases_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_links",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_aliases_link_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_aliases_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_chats_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_links",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_chats_link_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_chats_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "address_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "secrets",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "name": "messaging_personal_chats_address_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_cursors_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "automation_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "automations",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_cursors_automation_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "chat_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_personal_chats",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_cursors_chat_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_drafts_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "chat_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_personal_chats",
+      "columnsTo": [
+        "organization_id",
+        "link_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_drafts_chat_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "agent_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "agents",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_drafts_agent_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_messages_1nJAWBEwNcyC_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_messages"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "chat_id",
+        "owner_user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "messaging_personal_chats",
+      "columnsTo": [
+        "organization_id",
+        "link_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "messaging_personal_messages_chat_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "messaging_personal_messages"
     },
     {
       "nameExplicit": false,
@@ -96996,6 +100654,23 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "name": "organization_appearance_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
       "name": "permission_rules_organization_id_organization_id_fkey",
       "entityType": "fks",
       "schema": "app",
@@ -98598,6 +102273,112 @@
       "entityType": "fks",
       "schema": "app",
       "table": "settings_proposals"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_group_items_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "conversation_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "conversations",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_group_items_conversation_id_conversations_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id",
+        "group_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "sidebar_groups",
+      "columnsTo": [
+        "organization_id",
+        "user_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_group_items_group_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_groups_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "agent_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "agents",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_groups_agent_id_agents_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "sidebar_sections_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "sidebar_sections"
     },
     {
       "nameExplicit": false,
@@ -102780,6 +106561,25 @@
       "table": "work_sessions"
     },
     {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "parent_session_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "work_sessions",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "SET NULL",
+      "name": "work_sessions_parent_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
       "nameExplicit": false,
       "columns": [
         "organization_id"
@@ -103119,6 +106919,86 @@
       "entityType": "fks",
       "schema": "auth",
       "table": "session"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "organization_id"
+      ],
+      "schemaTo": "auth",
+      "tableTo": "organization",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "automation_watch_items_organization_id_organization_id_fkey",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "automation_watch_items_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "agent_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "agents",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "automation_watch_items_personal_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "automation_id",
+        "agent_id",
+        "user_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "automations",
+      "columnsTo": [
+        "organization_id",
+        "id",
+        "agent_id",
+        "run_as_user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "automation_watch_items_automation_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "automation_watch_items"
     },
     {
       "nameExplicit": false,
@@ -105286,6 +109166,63 @@
       "nameExplicit": true,
       "columns": [
         "organization_id",
+        "id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "coordination_cases",
+      "columnsTo": [
+        "organization_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "person_requests_case_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "person_trust_owner_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "person_id"
+      ],
+      "schemaTo": "app",
+      "tableTo": "org_members",
+      "columnsTo": [
+        "organization_id",
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "person_trust_person_fk",
+      "entityType": "fks",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
         "owner_user_id"
       ],
       "schemaTo": "app",
@@ -105815,6 +109752,40 @@
     {
       "columns": [
         "organization_id",
+        "link_id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "columns": [
+        "organization_id",
+        "link_id",
+        "alias_handle"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_aliases_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "columns": [
+        "automation_id",
+        "chat_id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_cursors_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "columns": [
+        "organization_id",
         "generation_id"
       ],
       "nameExplicit": false,
@@ -106001,6 +109972,30 @@
       "entityType": "pks",
       "schema": "app",
       "table": "session_artifacts"
+    },
+    {
+      "columns": [
+        "organization_id",
+        "user_id",
+        "conversation_id"
+      ],
+      "nameExplicit": false,
+      "name": "sidebar_group_items_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "sidebar_group_items"
+    },
+    {
+      "columns": [
+        "organization_id",
+        "user_id",
+        "key"
+      ],
+      "nameExplicit": false,
+      "name": "sidebar_sections_pkey",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "sidebar_sections"
     },
     {
       "columns": [
@@ -106345,6 +110340,18 @@
       "entityType": "pks",
       "schema": "app",
       "table": "pulse_limits"
+    },
+    {
+      "columns": [
+        "organization_id",
+        "owner_id",
+        "person_id"
+      ],
+      "nameExplicit": true,
+      "name": "person_trust_pk",
+      "entityType": "pks",
+      "schema": "app",
+      "table": "person_trust"
     },
     {
       "columns": [
@@ -107948,12 +111955,52 @@
     },
     {
       "columns": [
+        "organization_id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_org_settings_pkey",
+      "schema": "app",
+      "table": "messaging_org_settings",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
         "id"
       ],
       "nameExplicit": false,
       "name": "messaging_outbox_pkey",
       "schema": "app",
       "table": "messaging_outbox",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_chats_pkey",
+      "schema": "app",
+      "table": "messaging_personal_chats",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_drafts_pkey",
+      "schema": "app",
+      "table": "messaging_personal_drafts",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "messaging_personal_messages_pkey",
+      "schema": "app",
+      "table": "messaging_personal_messages",
       "entityType": "pks"
     },
     {
@@ -108194,6 +112241,16 @@
       "name": "org_units_pkey",
       "schema": "app",
       "table": "org_units",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "organization_id"
+      ],
+      "nameExplicit": false,
+      "name": "organization_appearance_pkey",
+      "schema": "app",
+      "table": "organization_appearance",
       "entityType": "pks"
     },
     {
@@ -108494,6 +112551,16 @@
       "name": "settings_proposals_pkey",
       "schema": "app",
       "table": "settings_proposals",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "sidebar_groups_pkey",
+      "schema": "app",
+      "table": "sidebar_groups",
       "entityType": "pks"
     },
     {
@@ -109071,6 +113138,16 @@
         "id"
       ],
       "nameExplicit": false,
+      "name": "automation_watch_items_pkey",
+      "schema": "app",
+      "table": "automation_watch_items",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
       "name": "background_evidence_pkey",
       "schema": "app",
       "table": "background_evidence",
@@ -109324,6 +113401,16 @@
       "name": "department_runs_pkey",
       "schema": "app",
       "table": "department_runs",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "person_requests_pkey",
+      "schema": "app",
+      "table": "person_requests",
       "entityType": "pks"
     },
     {
@@ -110463,20 +114550,6 @@
       "nameExplicit": true,
       "columns": [
         "organization_id",
-        "user_id",
-        "agent_id",
-        "site_key"
-      ],
-      "nullsNotDistinct": false,
-      "name": "browser_sessions_owner_site_uq",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "browser_sessions"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
         "id"
       ],
       "nullsNotDistinct": false,
@@ -110493,19 +114566,6 @@
       ],
       "nullsNotDistinct": false,
       "name": "browser_signin_requests_org_id_uq",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "browser_signin_requests"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "event_id",
-        "context_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "browser_signin_requests_event_uq",
       "entityType": "uniques",
       "schema": "app",
       "table": "browser_signin_requests"
@@ -111842,6 +115902,19 @@
       "nameExplicit": true,
       "columns": [
         "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_links_owner_ref",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_links"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
         "provider",
         "fingerprint"
       ],
@@ -111914,6 +115987,73 @@
       "entityType": "uniques",
       "schema": "app",
       "table": "messaging_outbox"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "owner_user_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_personal_one_per_owner",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "handle"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_personal_chat_handle",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "id",
+        "owner_user_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_personal_chat_ref",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "link_id",
+        "id",
+        "owner_user_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_personal_chat_link_ref",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "chat_id",
+        "provider_key",
+        "from_me",
+        "sender_handle"
+      ],
+      "nullsNotDistinct": true,
+      "name": "messaging_personal_message_once",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "messaging_personal_messages"
     },
     {
       "nameExplicit": true,
@@ -113039,6 +117179,19 @@
       "nameExplicit": true,
       "columns": [
         "organization_id",
+        "user_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "sidebar_groups_owner_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
         "mailbox_id",
         "correlation"
       ],
@@ -113867,6 +118020,19 @@
     {
       "nameExplicit": true,
       "columns": [
+        "automation_id",
+        "kind",
+        "key_hash"
+      ],
+      "nullsNotDistinct": false,
+      "name": "automation_watch_items_key_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
         "organization_id",
         "follow_up_id",
         "revision",
@@ -114027,6 +118193,18 @@
       ],
       "nullsNotDistinct": false,
       "name": "coordination_once",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "coordination_cases"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "coordination_cases_org_id_uq",
       "entityType": "uniques",
       "schema": "app",
       "table": "coordination_cases"
@@ -114552,6 +118730,18 @@
       "nameExplicit": true,
       "columns": [
         "organization_id",
+        "run_event_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "person_requests_run_uq",
+      "entityType": "uniques",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        "organization_id",
         "owner_user_id",
         "request_id"
       ],
@@ -114705,6 +118895,17 @@
       "name": "messaging_outbox_attempt_id_key",
       "schema": "app",
       "table": "messaging_outbox",
+      "entityType": "uniques"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "attempt_id"
+      ],
+      "nullsNotDistinct": false,
+      "name": "messaging_personal_drafts_attempt_id_key",
+      "schema": "app",
+      "table": "messaging_personal_drafts",
       "entityType": "uniques"
     },
     {
@@ -115288,14 +119489,14 @@
       "table": "agent_chats"
     },
     {
-      "value": "\"origin_kind\" in ('human','dm','chat_open','automation','import')",
+      "value": "\"origin_kind\" in ('human','dm','chat_open','automation','import','person')",
       "name": "agent_chats_origin_kind_check",
       "entityType": "checks",
       "schema": "app",
       "table": "agent_chats"
     },
     {
-      "value": "\"origin_kind\" not in ('chat_open','automation','import') or \"origin_ref\" is not null",
+      "value": "\"origin_kind\" not in ('chat_open','automation','import','person') or \"origin_ref\" is not null",
       "name": "agent_chats_origin_ref_check",
       "entityType": "checks",
       "schema": "app",
@@ -115505,7 +119706,7 @@
       "table": "agent_turns"
     },
     {
-      "value": "\"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import')",
+      "value": "\"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request')",
       "name": "agent_turns_origin_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -115743,6 +119944,13 @@
       "table": "approval_push_subscriptions"
     },
     {
+      "value": "(\"consent_message_id\" is null) = (\"consent_scope\" is null) and (\"consent_message_id\" is null) = (\"consent_digest\" is null) and (\"consent_scope\" is null or \"consent_scope\" in ('once','ongoing','answer'))",
+      "name": "approval_requests_consent_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "approval_requests"
+    },
+    {
       "value": "\"shadow_reason\" is null or \"shadow_reason\" in ('eligible','excluded','incidents','external_feedback')",
       "name": "approval_requests_shadow_ck",
       "entityType": "checks",
@@ -115939,8 +120147,22 @@
       "table": "automation_conversations"
     },
     {
+      "value": "\"watch\" is null or (jsonb_typeof(\"watch\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm')",
+      "name": "automation_drafts_watch_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
       "value": "num_nonnulls(\"event_id\", \"growth_suggestion_id\")=1",
       "name": "automation_drafts_origin_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automation_drafts"
+    },
+    {
+      "value": "(\"source_kind\" is null and \"source_language\" is null)\n          or coalesce(\"source_kind\" = 'personal_whatsapp' and \"target_kind\" = 'dm' and \"action_kind\" = 'agent_turn'\n            and \"schedule_kind\" = 'cron' and \"source_language\" in ('es','en'), false)",
+      "name": "automation_drafts_source_ck",
       "entityType": "checks",
       "schema": "app",
       "table": "automation_drafts"
@@ -116149,6 +120371,13 @@
       "table": "automation_tool_consents"
     },
     {
+      "value": "\"watch\" is null or (jsonb_typeof(\"watch\") = 'object' and \"action_kind\" = 'agent_turn'\n          and \"trigger_kind\" = 'schedule' and \"schedule_kind\" = 'cron' and \"target_kind\" = 'dm'\n          and \"dm_delivery\" = 'new_chat')",
+      "name": "automations_watch_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automations"
+    },
+    {
       "value": "\"run_as_user_id\" = \"created_by\"",
       "name": "automations_run_as_creator_check",
       "entityType": "checks",
@@ -116233,8 +120462,15 @@
       "table": "automations"
     },
     {
-      "value": "not \"fan_out_enabled\" or (\"action_kind\" = 'agent_turn' and \"trigger_kind\" = 'schedule'\n          and \"target_kind\" in ('channel','board'))",
+      "value": "not \"fan_out_enabled\" or (\"action_kind\" = 'agent_turn' and \"trigger_kind\" = 'schedule'\n          and (\"target_kind\" in ('channel','board')\n            or (coalesce(\"source_kind\" = 'personal_whatsapp', false) and \"target_kind\" = 'dm')))",
       "name": "automations_fan_out_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automations"
+    },
+    {
+      "value": "\"source_kind\" is null or \"source_kind\" = 'personal_whatsapp'",
+      "name": "automations_source_kind_check",
       "entityType": "checks",
       "schema": "app",
       "table": "automations"
@@ -116476,6 +120712,13 @@
       "entityType": "checks",
       "schema": "app",
       "table": "bot_chat_settings"
+    },
+    {
+      "value": "\"person_messages\" in ('always','ask','notify','off')",
+      "name": "bot_policies_person_messages_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "bot_policies"
     },
     {
       "value": "cardinality(\"egress_private_hosts\") <= 64",
@@ -116842,6 +121085,13 @@
       "table": "browser_contexts"
     },
     {
+      "value": "\"asked_host\" = lower(\"asked_host\") and char_length(\"asked_host\") between 1 and 260\n      and position('/' in \"asked_host\") = 0 and position('@' in \"asked_host\") = 0",
+      "name": "browser_contexts_asked_host_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_contexts"
+    },
+    {
       "value": "\"state\" in ('live','idle','paused','ended')",
       "name": "browser_contexts_state_check",
       "entityType": "checks",
@@ -116877,11 +121127,32 @@
       "table": "browser_sessions"
     },
     {
+      "value": "cardinality(\"linked_hosts\") <= 3",
+      "name": "browser_sessions_linked_hosts_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_sessions"
+    },
+    {
       "value": "\"site_key\" = lower(\"site_key\") and char_length(\"site_key\") between 1 and 260\n      and position('/' in \"site_key\") = 0 and position('@' in \"site_key\") = 0",
       "name": "browser_sessions_site_key_check",
       "entityType": "checks",
       "schema": "app",
       "table": "browser_sessions"
+    },
+    {
+      "value": "\"origin\" is null or \"origin\" ~ '^https://[^/@?#[:space:]]+$'",
+      "name": "browser_signin_requests_origin_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_signin_requests"
+    },
+    {
+      "value": "cardinality(\"typed_hosts\") <= 6",
+      "name": "browser_signin_requests_typed_hosts_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "browser_signin_requests"
     },
     {
       "value": "\"host\" = lower(\"host\") and char_length(\"host\") between 1 and 260\n      and position('/' in \"host\") = 0 and position('@' in \"host\") = 0",
@@ -119453,7 +123724,7 @@
       "table": "message_cards"
     },
     {
-      "value": "\"kind\" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion')",
+      "value": "\"kind\" in ('work_zone','approval','report','artifact','automation','deployment','pr','generic','browser','task','hr','question','profile','connector_offer','connector_setup','skill_draft','work_project','work_project_update','mini_app_draft','mini_app','connect','skill_suggestion','whatsapp','person_request','person_trust')",
       "name": "message_cards_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -119572,7 +123843,7 @@
       "table": "messages"
     },
     {
-      "value": "\"origin_kind\" is null or \"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import')",
+      "value": "\"origin_kind\" is null or \"origin_kind\" in ('mention','reply_mode','automation','automation_item','consult','work_session','workspace_mcp','task','chat_open','question_answer','onboarding','import','person_request')",
       "name": "messages_origin_kind_check",
       "entityType": "checks",
       "schema": "app",
@@ -119607,8 +123878,15 @@
       "table": "messaging_generations"
     },
     {
-      "value": "provider in ('whatsapp','telegram') and mode in ('shared','public') and char_length(label) between 1 and 80",
+      "value": "provider in ('whatsapp','telegram') and mode in ('shared','public','personal') and char_length(label) between 1 and 80",
       "name": "messaging_link_transport",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_links"
+    },
+    {
+      "value": "(mode = 'personal') = (owner_user_id is not null) and (mode <> 'personal' or provider = 'whatsapp')",
+      "name": "messaging_link_personal",
       "entityType": "checks",
       "schema": "app",
       "table": "messaging_links"
@@ -119642,6 +123920,13 @@
       "table": "messaging_messages"
     },
     {
+      "value": "\"revision\" > 0",
+      "name": "messaging_org_settings_revision_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_org_settings"
+    },
+    {
       "value": "(human_id is null) = (command_id is null) and (generation_id is null) <> (command_id is null)",
       "name": "messaging_sender",
       "entityType": "checks",
@@ -119654,6 +123939,83 @@
       "entityType": "checks",
       "schema": "app",
       "table": "messaging_outbox"
+    },
+    {
+      "value": "\"scope\" in ('all','chosen','none') and \"history_days\" between 1 and 30\n        and \"retention_days\" between 1 and 30 and \"history_days\" <= \"retention_days\" and \"revision\" > 0",
+      "name": "messaging_personal_window_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "value": "\"history_state\" in ('idle','pending','done','unavailable')",
+      "name": "messaging_personal_history_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "value": "\"suggested\" is null or cardinality(\"suggested\") <= 500",
+      "name": "messaging_personal_suggested_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "value": "\"sync_failures\" between 0 and 100",
+      "name": "messaging_personal_sync_failures_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal"
+    },
+    {
+      "value": "\"alias_handle\" ~ '^[0-9a-f]{64}$' and \"canonical_handle\" ~ '^[0-9a-f]{64}$'\n        and \"alias_handle\" <> \"canonical_handle\"",
+      "name": "messaging_personal_alias_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_aliases"
+    },
+    {
+      "value": "\"handle\" ~ '^[0-9a-f]{64}$' and (\"name\" is null or char_length(\"name\") between 1 and 100)\n        and (not \"allowed\" or \"allowed_at\" is not null)",
+      "name": "messaging_personal_chat_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "value": "\"name_source\" is null or \"name_source\" in ('contact', 'subject', 'push')",
+      "name": "messaging_personal_chat_name_source_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "value": "\"previous_name\" is null or char_length(\"previous_name\") between 1 and 100",
+      "name": "messaging_personal_chat_previous_name_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_chats"
+    },
+    {
+      "value": "\"last_seq\" >= 0",
+      "name": "messaging_personal_cursors_seq_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_cursors"
+    },
+    {
+      "value": "\"state\" in ('pending','queued','attempting','submitted','unknown','refused','cancelled')\n        and \"digest\" ~ '^[0-9a-f]{64}$' and (\"body\" is null or char_length(\"body\") between 1 and 4096)\n        and (\"provider_id\" is null or \"provider_id\" ~ '^[0-9A-F]{32}$')",
+      "name": "messaging_personal_draft_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_drafts"
+    },
+    {
+      "value": "\"provider_key\" ~ '^[0-9a-f]{64}$' and \"kind\" in ('text','photo','video','file')\n        and \"source\" in ('live','offline','history')\n        and (\"body\" is null or char_length(\"body\") <= 4096)\n        and (\"sender_name\" is null or char_length(\"sender_name\") between 1 and 80)\n        and (\"sender_handle\" is null or \"sender_handle\" ~ '^[0-9a-f]{64}$')\n        and (\"revoked_at\" is null or (\"body\" is null and \"sender_name\" is null))",
+      "name": "messaging_personal_message_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "messaging_personal_messages"
     },
     {
       "value": "consent in ('pending','approved','declined','withdrawn') and revision > 0 and jsonb_typeof(scope)='object'",
@@ -120097,6 +124459,48 @@
       "table": "org_units"
     },
     {
+      "value": "\"theme\" in ('light','dark','system')",
+      "name": "organization_appearance_theme_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "value": "\"accent\" ~ '^#[0-9a-f]{6}$'",
+      "name": "organization_appearance_accent_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "value": "\"font\" in ('geist','inter','atkinson','nunito','source_serif','system')",
+      "name": "organization_appearance_font_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "value": "\"text_size\" in ('small','default','large','extra_large')",
+      "name": "organization_appearance_text_size_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "value": "\"chat_style\" in ('standard','column','column_bubbles','sides','sides_bubbles')",
+      "name": "organization_appearance_chat_style_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
+      "value": "\"clock\" in ('auto','h12','h24')",
+      "name": "organization_appearance_clock_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "organization_appearance"
+    },
+    {
       "value": "\"subject_kind\" in ('everyone','role','user','agent')",
       "name": "permission_rules_subject_kind_check",
       "entityType": "checks",
@@ -120118,6 +124522,48 @@
       "table": "permission_rules"
     },
     {
+      "value": "\"theme\" in ('light','dark','system')",
+      "name": "person_preferences_theme_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"accent\" ~ '^#[0-9a-f]{6}$'",
+      "name": "person_preferences_accent_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"font\" in ('geist','inter','atkinson','nunito','source_serif','system')",
+      "name": "person_preferences_font_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"text_size\" in ('small','default','large','extra_large')",
+      "name": "person_preferences_text_size_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"chat_style\" in ('standard','column','column_bubbles','sides','sides_bubbles')",
+      "name": "person_preferences_chat_style_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"clock\" in ('auto','h12','h24')",
+      "name": "person_preferences_clock_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
       "value": "\"time_zone\" is null or char_length(\"time_zone\") between 1 and 64",
       "name": "person_preferences_time_zone_len_check",
       "entityType": "checks",
@@ -120127,6 +124573,20 @@
     {
       "value": "\"digest_time\" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'",
       "name": "person_preferences_digest_time_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "\"tour_state\" is null or \"tour_state\" in ('done', 'skipped')",
+      "name": "person_preferences_tour_state_check",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_preferences"
+    },
+    {
+      "value": "(\"tour_state\" is null) = (\"tour_at\" is null)",
+      "name": "person_preferences_tour_pair_check",
       "entityType": "checks",
       "schema": "app",
       "table": "person_preferences"
@@ -120802,6 +125262,34 @@
       "entityType": "checks",
       "schema": "app",
       "table": "settings_proposals"
+    },
+    {
+      "value": "\"area\" in ('chats','agent')",
+      "name": "sidebar_groups_area_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "value": "(\"area\" = 'agent') = (\"agent_id\" is not null)",
+      "name": "sidebar_groups_agent_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "value": "char_length(\"name\") between 1 and 60",
+      "name": "sidebar_groups_name_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "sidebar_groups"
+    },
+    {
+      "value": "\"key\" ~ '^(wz:(needs|personal|settled|(unit|project|repo):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|chat:(org|ai|dms|more|unit:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|agent:(pinned|today|yesterday|week|older|archived)|group:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'",
+      "name": "sidebar_sections_key_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "sidebar_sections"
     },
     {
       "value": "\"correlation\" ~ '^[0-9a-f]{64}$'",
@@ -122372,6 +126860,20 @@
       "table": "work_sessions"
     },
     {
+      "value": "pending_runtime is null or (pending_runtime->>'runtime' in ('claude-code','codex')) is true",
+      "name": "work_sessions_pending_runtime_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
+      "value": "parent_session_id is distinct from id",
+      "name": "work_sessions_parent_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "work_sessions"
+    },
+    {
       "value": "\"scratch_retention_days\" between 1 and 90",
       "name": "work_zone_policies_scratch_retention_ck",
       "entityType": "checks",
@@ -122489,6 +126991,20 @@
       "entityType": "checks",
       "schema": "app",
       "table": "workspace_mcp_sources"
+    },
+    {
+      "value": "key_hash ~ '^[0-9a-f]{64}$' and (status_hash is null or status_hash ~ '^[0-9a-f]{64}$')",
+      "name": "automation_watch_items_hash_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "value": "kind in ('item','service','alert','summary') and (told_at is null)=(told_run_id is null) and\n (kind='item' or status_hash is null) and\n ((told_at is null and kind in ('item','service') and num_nonnulls(held_title,held_reason)=2 and char_length(held_title) between 1 and 160 and char_length(held_reason) between 1 and 300)\n or (told_at is not null and held_title is null and held_reason is null))",
+      "name": "automation_watch_items_state_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "automation_watch_items"
     },
     {
       "value": "version>0 and revision>0 and num_nonnulls(follow_up_id,mission_id)=1 and outcome in ('met','pending','review','changed')\n and jsonb_array_length(source_refs)<=5 and (outcome<>'met' or jsonb_array_length(source_refs)>0)",
@@ -122757,6 +127273,69 @@
       "table": "department_runs"
     },
     {
+      "value": "sender_id <> recipient_id",
+      "name": "person_requests_people_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "kind in ('notice','question','request')",
+      "name": "person_requests_kind_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "phase in ('queued','waiting','working','approval','review','answered','declined','withdrawn','noted')\n and (phase not in ('answered','review') or answer is not null) and (phase <> 'noted' or kind = 'notice')",
+      "name": "person_requests_phase_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "(answered_by is null or answered_by in ('person','agent'))\n and (hold is null or hold in ('private_source','secret','confirm'))\n and (failure is null or failure in ('failed','stopped','limit','unavailable','needs_person'))",
+      "name": "person_requests_codes_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "answer is null or char_length(answer) between 1 and 6000",
+      "name": "person_requests_answer_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "runs between 0 and 50",
+      "name": "person_requests_runs_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "value": "owner_id <> person_id",
+      "name": "person_trust_self_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "value": "level in ('always','ask','notify') and (previous is null or previous in ('always','ask','notify'))",
+      "name": "person_trust_level_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "value": "set_via in ('chat','card','settings')",
+      "name": "person_trust_via_ck",
+      "entityType": "checks",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
       "value": "expires_at > started_at and expires_at <= started_at + interval '30 minutes'",
       "name": "preparation_window",
       "entityType": "checks",
@@ -122776,6 +127355,32 @@
       "entityType": "checks",
       "schema": "app",
       "table": "coordination_source_proofs"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
+      "using": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "withCheck": "user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "name": "background_owner",
+      "entityType": "policies",
+      "schema": "app",
+      "table": "automation_watch_items"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
+      "using": "true",
+      "withCheck": "exists(select 1 from app.agents a where a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n     and a.id=agent_id and a.scope='personal' and a.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid)",
+      "name": "background_personal",
+      "entityType": "policies",
+      "schema": "app",
+      "table": "automation_watch_items"
     },
     {
       "as": "RESTRICTIVE",
@@ -123069,6 +127674,32 @@
       "roles": [
         "ocw_app"
       ],
+      "using": "nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id) and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "withCheck": "nullif(current_setting('app.user_id',true),'')::uuid in (sender_id,recipient_id) and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "name": "person_request_participants",
+      "entityType": "policies",
+      "schema": "app",
+      "table": "person_requests"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
+      "using": "nullif(current_setting('app.user_id',true),'')::uuid = owner_id and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "withCheck": "nullif(current_setting('app.user_id',true),'')::uuid = owner_id and exists(select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
+      "name": "person_trust_owner",
+      "entityType": "policies",
+      "schema": "app",
+      "table": "person_trust"
+    },
+    {
+      "as": "RESTRICTIVE",
+      "for": "ALL",
+      "roles": [
+        "ocw_app"
+      ],
       "using": "owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)",
       "withCheck": "owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid and exists (\n select 1 from app.org_members m where m.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n and m.user_id=nullif(current_setting('app.user_id',true),'')::uuid and m.deactivated_at is null)\n    and exists (select 1 from app.agents a where a.organization_id=nullif(current_setting('app.organization_id',true),'')::uuid\n    and a.id=agent_id and a.scope='personal' and a.owner_user_id=nullif(current_setting('app.user_id',true),'')::uuid)",
       "name": "preparation_owner",
@@ -123101,2068 +127732,6 @@
       "entityType": "policies",
       "schema": "app",
       "table": "coordination_source_proofs"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_org_settings",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal_aliases",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal_chats",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal_cursors",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal_drafts",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "isRlsEnabled": false,
-      "name": "messaging_personal_messages",
-      "entityType": "tables",
-      "schema": "app"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "source_kind",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "automation_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "source_language",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "automation_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "source_kind",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "automations"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_links"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "personal_whatsapp",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "type": "integer",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "1",
-      "generated": null,
-      "identity": null,
-      "name": "revision",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "updated_by",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "updated_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "link_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "'chosen'",
-      "generated": null,
-      "identity": null,
-      "name": "scope",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "smallint",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "14",
-      "generated": null,
-      "identity": null,
-      "name": "history_days",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "smallint",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "14",
-      "generated": null,
-      "identity": null,
-      "name": "retention_days",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "allow_send",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "risk_acknowledged_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "suggest_requested",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 1,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "suggested",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "last_sync_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "sync_attempt_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "smallint",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "0",
-      "generated": null,
-      "identity": null,
-      "name": "sync_failures",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "'idle'",
-      "generated": null,
-      "identity": null,
-      "name": "history_state",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "integer",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "1",
-      "generated": null,
-      "identity": null,
-      "name": "revision",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "updated_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "link_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "alias_handle",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "canonical_handle",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "updated_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "uuidv7()",
-      "generated": null,
-      "identity": null,
-      "name": "id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "link_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "handle",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "address_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "is_group",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "name",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "name_source",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "previous_name",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "allowed",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "allowed_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "last_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "automation_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "chat_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "bigint",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "0",
-      "generated": null,
-      "identity": null,
-      "name": "last_seq",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "updated_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "uuidv7()",
-      "generated": null,
-      "identity": null,
-      "name": "id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "link_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "chat_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "agent_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "event_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "'pending'",
-      "generated": null,
-      "identity": null,
-      "name": "state",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "edited",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "body",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "digest",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "name": "tainted",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "provider_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "attempt_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "attempted_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "updated_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "uuidv7()",
-      "generated": null,
-      "identity": null,
-      "name": "id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "bigint",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": {
-        "type": "always",
-        "name": "messaging_personal_messages_seq_seq",
-        "increment": "1",
-        "startWith": "1",
-        "minValue": "1",
-        "maxValue": "9223372036854775807",
-        "cache": 1,
-        "cycle": false
-      },
-      "name": "seq",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "organization_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "link_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "chat_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "owner_user_id",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "provider_key",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "from_me",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "sender_name",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "sender_handle",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "kind",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "body",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "sent_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "source",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "expires_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "edited_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "revoked_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "type": "timestamp with time zone",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "now()",
-      "generated": null,
-      "identity": null,
-      "name": "created_at",
-      "entityType": "columns",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "owner_user_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": true,
-      "where": "mode = 'personal'",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_owner_uq",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_links"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "owner_user_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "allowed",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_chats_owner_idx",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "owner_user_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "state",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_drafts_owner_idx",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "owner_user_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "chat_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "seq",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_messages_read_idx",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "organization_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "link_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "sender_handle",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": "sender_handle is not null",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_messages_sender_idx",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "expires_at",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": "body is not null",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "messaging_personal_messages_expiry_idx",
-      "entityType": "indexes",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "org_members",
-      "columnsTo": [
-        "organization_id",
-        "user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "NO ACTION",
-      "name": "messaging_links_owner_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_links"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_org_settings_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "updated_by"
-      ],
-      "schemaTo": "app",
-      "tableTo": "org_members",
-      "columnsTo": [
-        "organization_id",
-        "user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "NO ACTION",
-      "name": "messaging_org_settings_by_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_links",
-      "columnsTo": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_link_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "org_members",
-      "columnsTo": [
-        "organization_id",
-        "user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_owner_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_aliases_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_links",
-      "columnsTo": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_aliases_link_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "org_members",
-      "columnsTo": [
-        "organization_id",
-        "user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_aliases_owner_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_chats_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_links",
-      "columnsTo": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_chats_link_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "org_members",
-      "columnsTo": [
-        "organization_id",
-        "user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_chats_owner_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "address_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "secrets",
-      "columnsTo": [
-        "organization_id",
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "NO ACTION",
-      "name": "messaging_personal_chats_address_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_cursors_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "automation_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "automations",
-      "columnsTo": [
-        "organization_id",
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_cursors_automation_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "chat_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_personal_chats",
-      "columnsTo": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_cursors_chat_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_drafts_organization_id_organization_id_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "chat_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_personal_chats",
-      "columnsTo": [
-        "organization_id",
-        "link_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_drafts_chat_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "agent_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "agents",
-      "columnsTo": [
-        "organization_id",
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_drafts_agent_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "organization_id"
-      ],
-      "schemaTo": "auth",
-      "tableTo": "organization",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_messages_1nJAWBEwNcyC_fkey",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "chat_id",
-        "owner_user_id"
-      ],
-      "schemaTo": "app",
-      "tableTo": "messaging_personal_chats",
-      "columnsTo": [
-        "organization_id",
-        "link_id",
-        "id",
-        "owner_user_id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "CASCADE",
-      "name": "messaging_personal_messages_chat_fk",
-      "entityType": "fks",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "columns": [
-        "organization_id",
-        "link_id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_pkey",
-      "entityType": "pks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "columns": [
-        "organization_id",
-        "link_id",
-        "alias_handle"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_aliases_pkey",
-      "entityType": "pks",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "columns": [
-        "automation_id",
-        "chat_id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_cursors_pkey",
-      "entityType": "pks",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "columns": [
-        "organization_id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_org_settings_pkey",
-      "schema": "app",
-      "table": "messaging_org_settings",
-      "entityType": "pks"
-    },
-    {
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_chats_pkey",
-      "schema": "app",
-      "table": "messaging_personal_chats",
-      "entityType": "pks"
-    },
-    {
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_drafts_pkey",
-      "schema": "app",
-      "table": "messaging_personal_drafts",
-      "entityType": "pks"
-    },
-    {
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "name": "messaging_personal_messages_pkey",
-      "schema": "app",
-      "table": "messaging_personal_messages",
-      "entityType": "pks"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_links_owner_ref",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_links"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "owner_user_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_personal_one_per_owner",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "handle"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_personal_chat_handle",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "id",
-        "owner_user_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_personal_chat_ref",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "link_id",
-        "id",
-        "owner_user_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_personal_chat_link_ref",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        "organization_id",
-        "chat_id",
-        "provider_key",
-        "from_me",
-        "sender_handle"
-      ],
-      "nullsNotDistinct": true,
-      "name": "messaging_personal_message_once",
-      "entityType": "uniques",
-      "schema": "app",
-      "table": "messaging_personal_messages"
-    },
-    {
-      "nameExplicit": false,
-      "columns": [
-        "attempt_id"
-      ],
-      "nullsNotDistinct": false,
-      "name": "messaging_personal_drafts_attempt_id_key",
-      "schema": "app",
-      "table": "messaging_personal_drafts",
-      "entityType": "uniques"
-    },
-    {
-      "value": "(\"source_kind\" is null and \"source_language\" is null)\n          or coalesce(\"source_kind\" = 'personal_whatsapp' and \"target_kind\" = 'dm' and \"action_kind\" = 'agent_turn'\n            and \"schedule_kind\" = 'cron' and \"source_language\" in ('es','en'), false)",
-      "name": "automation_drafts_source_ck",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "automation_drafts"
-    },
-    {
-      "value": "\"source_kind\" is null or \"source_kind\" = 'personal_whatsapp'",
-      "name": "automations_source_kind_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "automations"
-    },
-    {
-      "value": "(mode = 'personal') = (owner_user_id is not null) and (mode <> 'personal' or provider = 'whatsapp')",
-      "name": "messaging_link_personal",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_links"
-    },
-    {
-      "value": "\"revision\" > 0",
-      "name": "messaging_org_settings_revision_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_org_settings"
-    },
-    {
-      "value": "\"scope\" in ('all','chosen','none') and \"history_days\" between 1 and 30\n        and \"retention_days\" between 1 and 30 and \"history_days\" <= \"retention_days\" and \"revision\" > 0",
-      "name": "messaging_personal_window_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "value": "\"history_state\" in ('idle','pending','done','unavailable')",
-      "name": "messaging_personal_history_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "value": "\"suggested\" is null or cardinality(\"suggested\") <= 500",
-      "name": "messaging_personal_suggested_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "value": "\"sync_failures\" between 0 and 100",
-      "name": "messaging_personal_sync_failures_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal"
-    },
-    {
-      "value": "\"alias_handle\" ~ '^[0-9a-f]{64}$' and \"canonical_handle\" ~ '^[0-9a-f]{64}$'\n        and \"alias_handle\" <> \"canonical_handle\"",
-      "name": "messaging_personal_alias_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_aliases"
-    },
-    {
-      "value": "\"handle\" ~ '^[0-9a-f]{64}$' and (\"name\" is null or char_length(\"name\") between 1 and 100)\n        and (not \"allowed\" or \"allowed_at\" is not null)",
-      "name": "messaging_personal_chat_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "value": "\"name_source\" is null or \"name_source\" in ('contact', 'subject', 'push')",
-      "name": "messaging_personal_chat_name_source_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "value": "\"previous_name\" is null or char_length(\"previous_name\") between 1 and 100",
-      "name": "messaging_personal_chat_previous_name_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_chats"
-    },
-    {
-      "value": "\"last_seq\" >= 0",
-      "name": "messaging_personal_cursors_seq_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_cursors"
-    },
-    {
-      "value": "\"state\" in ('pending','queued','attempting','submitted','unknown','refused','cancelled')\n        and \"digest\" ~ '^[0-9a-f]{64}$' and (\"body\" is null or char_length(\"body\") between 1 and 4096)\n        and (\"provider_id\" is null or \"provider_id\" ~ '^[0-9A-F]{32}$')",
-      "name": "messaging_personal_draft_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_drafts"
-    },
-    {
-      "value": "\"provider_key\" ~ '^[0-9a-f]{64}$' and \"kind\" in ('text','photo','video','file')\n        and \"source\" in ('live','offline','history')\n        and (\"body\" is null or char_length(\"body\") <= 4096)\n        and (\"sender_name\" is null or char_length(\"sender_name\") between 1 and 80)\n        and (\"sender_handle\" is null or \"sender_handle\" ~ '^[0-9a-f]{64}$')\n        and (\"revoked_at\" is null or (\"body\" is null and \"sender_name\" is null))",
-      "name": "messaging_personal_message_check",
-      "entityType": "checks",
-      "schema": "app",
-      "table": "messaging_personal_messages"
     }
   ],
   "renames": []

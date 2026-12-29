@@ -408,7 +408,9 @@ describe("refusing the skip never blocks the agent (35 D-16, D-18, D-20)", () =>
       // No interview question: a done row's first turns carry only the after-save note (Phase 33 WR-01).
       const turn = await s.turnOf(s.sam, agent.dm, agent.id);
       if (agent === mira) {
-        expect(String(turn.turn.onboarding?.skill?.text ?? "")).toMatch(/^Tandem note: the person pressed Save/);
+        expect(String(turn.turn.onboarding?.skill?.text ?? "")).toMatch(
+          /^Tandem note: the person pressed Save/,
+        );
       } else {
         expect(turn.turn.onboarding).toBeUndefined();
       }

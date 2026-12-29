@@ -61,7 +61,7 @@ export function StageTopBar({
           aria-expanded={conversationOpen}
           disabled={onOpenConversation === null}
           onClick={onOpenConversation ?? undefined}
-          className="size-11 gap-1.5 px-0 text-muted-foreground hover:text-foreground sm:w-auto sm:px-3 lg:h-9"
+          className="size-11 gap-1.5 px-0 text-muted-foreground hover:text-foreground motion-reduce:transition-none sm:w-auto sm:px-3 lg:h-9"
         >
           <MessageSquareText className="size-4" aria-hidden="true" />
           <span className="max-sm:hidden">{conversationText}</span>

@@ -135,6 +135,7 @@ describe("route authorization coverage (strict in tests)", () => {
       `PATCH ${item}/settings`,
       `PUT ${item}/follow`,
       `PUT ${item}/participants/:userId/template`,
+      `PUT ${item}/runtime`,
       `PUT ${item}/visibility`,
       "GET /api/v1/work-zone-policy",
       "PUT /api/v1/work-zone-policy",

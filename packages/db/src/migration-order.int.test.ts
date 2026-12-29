@@ -11,7 +11,8 @@ import { bootstrapRoles, MIGRATIONS_DIR, runMigrations } from "./migrate";
 import { type EmptyTestDatabase, startEmptyTestDatabase } from "./testing";
 
 /**
- * Two branches merged with interleaved timestamps: phases 34/35 (20270102…–20270103…) and the reunion-2812 integration
+ * Two branches merged with interleaved timestamps: phases 34/35 (20270102…–20270103…, and the two
+ * follow-ups of 20270122… that need its tables) and the reunion-2812 integration
  * (20270110…–20270121…). drizzle's PostgreSQL migrator (1.0.0-rc) applies every local folder whose NAME is not in
  * `drizzle.__drizzle_migrations`, in folder order, whatever the last applied timestamp. A database already at the
  * integration's head therefore runs our older-timestamped folders AFTER the integration's. Every closed list both
@@ -27,6 +28,8 @@ const OURS = [
   "20270102093000_personal_whatsapp_follow_up_drafts",
   "20270102094000_personal_whatsapp_sync_attempts",
   "20270103090000_person_tour",
+  "20270122090000_personal_whatsapp_name_source",
+  "20270122091000_personal_whatsapp_previous_name",
 ];
 const INTEGRATION_HEAD = "20270121090000_settings_proposals";
 

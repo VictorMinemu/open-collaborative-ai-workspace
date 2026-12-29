@@ -160,7 +160,9 @@ describe("the anchor card (D-43)", () => {
 
   it("D-21: speaks the owner's language: es* is Spanish, anything else (or nothing) English", () => {
     for (const es of ["es", "es-ES", "es-419", "ES-mx", "es_AR"]) expect(onboardingLanguage(es)).toBe("es");
-    for (const en of ["en", "en-US", "ca-ES", "eso", null, undefined, ""])
+    // Catalan, Galician and Basque browsers start in Spanish, never English.
+    for (const es of ["ca", "ca-ES", "gl-ES", "eu", "eu-ES"]) expect(onboardingLanguage(es)).toBe("es");
+    for (const en of ["en", "en-US", "eso", "cat", "fr-FR", null, undefined, ""])
       expect(onboardingLanguage(en)).toBe("en");
     expect(onboardingAnchorText("Nova", "es-ES")).toBe(
       "Conociéndote — Nova te hará unas preguntas para prepararse. Puedes saltarte cualquiera de ellas.",

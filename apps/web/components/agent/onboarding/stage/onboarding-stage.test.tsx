@@ -665,6 +665,8 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     expect(button).toContain('aria-haspopup="dialog"');
     expect(button).toContain('aria-expanded="false"');
     expect(button).toContain('aria-label="View conversation"');
+    // Disabled while the completion plays: no opacity fade under reduced motion.
+    expect(button).toContain("motion-reduce:transition-none");
   });
 
   it("a card-only first turn shows the card, not the waiting state", () => {
