@@ -635,12 +635,14 @@ it("schedules device reconciliation by tenant, device and owner only", () => {
     expect(JOB_QUEUES[queue].safeParse(item).success).toBe(false);
 });
 
-it("sweeps private bot queues with an empty global tick", () => {
-  const name: TickQueue = "bot_chat_queue.sweep";
-  expect(JOB_QUEUE_NAMES).toContain(name);
-  expect(JOB_QUEUES[name].parse({})).toEqual({});
-  expect(JOB_QUEUES[name].safeParse({ body: "private" }).success).toBe(false);
-});
+it.each<TickQueue>(["bot_chat_queue.sweep", "agent_turn.lost_sweep", "agent_chat.title_sweep"])(
+  "%s is an empty global tick",
+  (name) => {
+    expect(JOB_QUEUE_NAMES).toContain(name);
+    expect(JOB_QUEUES[name].parse({})).toEqual({});
+    expect(JOB_QUEUES[name].safeParse({ body: "private" }).success).toBe(false);
+  },
+);
 
 it("accepts only IDs for scratch expiration, empty payloads for global sweeps", () => {
   for (const name of [
@@ -705,4 +707,26 @@ describe("private messaging queues", () => {
         expect(JOB_QUEUES[queue].safeParse({ ...payload, [name]: id }).success).toBe(false);
     }
   });
+});
+
+it("moves a request between two people by ids and a step only, never by its text (ADR-0151)", () => {
+  const ids = {
+    organizationId: "0190b000-0000-7000-8000-000000000001",
+    requestId: "0190b000-0000-7000-8000-000000000002",
+    userId: "0190b000-0000-7000-8000-000000000003",
+  };
+  const schema = JOB_QUEUES["person_request.step"];
+  expect(JOB_QUEUE_NAMES).toContain("person_request.step");
+  for (const step of ["deliver", "run", "watch", "sync", "return"])
+    expect(schema.safeParse({ ...ids, step, run: 1 }).success).toBe(true);
+  expect(schema.safeParse({ ...ids, step: "answer", run: 1 }).success).toBe(false);
+  expect(schema.safeParse({ ...ids, step: "run", run: 1, message: "hola" }).success).toBe(false);
+});
+
+it("appends the child session answers, by ids only (ADR-0158)", () => {
+  expect(JOB_QUEUE_NAMES).toContain("work_session.child_result");
+  const ids = { organizationId: randomUUID(), workSessionId: randomUUID() };
+  const schema = JOB_QUEUES["work_session.child_result"];
+  expect(schema.parse(ids)).toEqual(ids);
+  expect(schema.safeParse({ ...ids, answer: "forbidden" }).success).toBe(false);
 });

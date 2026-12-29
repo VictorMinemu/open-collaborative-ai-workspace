@@ -67,6 +67,7 @@
  * API can add fields without breaking deployed cells; required fields are enforced.
  */
 import { z } from "zod";
+import { TurnPersonRequest } from "./teammate-protocol.js";
 
 export {
   AgentChannelMiniAppChange,
@@ -144,6 +145,8 @@ export const AgentChannelEventTypes = {
    * (`AgentConversationCompactEvent`).
    */
   conversationCompact: "agent.conversation_compact.v1",
+  /** ADR-0156 (contracts `AgentChannelEventTypes.chatTitle`): one plain completion that names a chat. */
+  chatTitle: "agent.chat_title.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -1851,6 +1854,8 @@ export const TurnContext = z.object({
   invokedSkill: TurnInvokedSkill.optional().catch(undefined),
   /** 07.26 (D-18): the import turn's files to review. An invalid block reads as absent (the turn is kept). */
   importReview: TurnImportReview.optional().catch(undefined),
+  /** ADR-0151: the colleague's request this turn works on; its text is data. A malformed one refuses the event. */
+  personRequest: TurnPersonRequest.optional(),
 });
 export type TurnContext = z.infer<typeof TurnContext> & { localFolder?: { approved?: true } | undefined };
 
@@ -1932,7 +1937,7 @@ export const AboutContext = z.strictObject({
 export type AboutContext = z.infer<typeof AboutContext>;
 
 /** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
-export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional(), titles: z.literal(1).optional() });
 export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
 export const AgentTurnSteerEvent = z.strictObject({
   /** Added by the gateway after the durable event is appended. */
@@ -2739,6 +2744,105 @@ export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
 
+// ---------------------------------------------------------------- watches (ADR-0157)
+
+/**
+ * Mirror of the contracts' `watch-reports.ts` and the watch settings of `automations.ts`; parity:
+ * plugin-contract.test.ts. A watch's run answers once through `ocw_watch_report`; the API decides what is told.
+ */
+export const WATCH_REPORT_LIMITS = {
+  alertsPerDayMax: 20,
+  keyMax: 200,
+  titleMax: 160,
+  reasonMax: 300,
+  statusMax: 100,
+  itemsMax: 50,
+  summaryMax: 1500,
+  servicesMax: 5,
+  serviceMax: 80,
+} as const;
+/** Contracts `WATCH_REPORT_FLAGS`. */
+export const WATCH_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `WATCH_REPORT_TOOL_DESCRIPTION`. */
+export const WATCH_REPORT_TOOL_DESCRIPTION =
+  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its id at the source as key, its status if that changes over time, a short title, why it matters and whether it is urgent. List the services you could not read and how to fix each. The platform removes what they already know.";
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
+/** A watch's settings, all of them (contracts `AutomationWatch`). */
+export const AutomationWatch = z.strictObject({
+  quiet: z.strictObject({ from: clock, to: clock }).nullable(),
+  alertsPerDay: z.int().min(0).max(WATCH_REPORT_LIMITS.alertsPerDayMax),
+  summaryAt: clock.nullable(),
+});
+export type AutomationWatch = z.infer<typeof AutomationWatch>;
+/** Only the settings named; a proposal's missing ones take the API's defaults, a change's keep their value. */
+export const AutomationWatchSettings = AutomationWatch.partial();
+export type AutomationWatchSettings = z.infer<typeof AutomationWatchSettings>;
+
+/** Contracts `changesOnlyWatch`: the one schedule change that may be proposed after outside content. */
+export function changesOnlyWatch(change: Record<string, unknown> | undefined): boolean {
+  const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
+  return (
+    change?.action === "pause" ||
+    (change?.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+  );
+}
+
+/** The facts of one watch run (contracts `AutomationRunWatch`). A kind from a newer API reads as a check. */
+export const AutomationRunWatch = z.object({
+  kind: z.enum(["check", "summary"]).catch("check"),
+  since: z.iso.datetime({ offset: true }),
+  alertsLeft: z.number().int().nonnegative(),
+  summary: z.boolean(),
+});
+export type AutomationRunWatch = z.infer<typeof AutomationRunWatch>;
+
+/** `POST /watch-reports`: strict, once per run, also when nothing was found. */
+export const AgentChannelWatchReport = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  items: z
+    .array(
+      z.strictObject({
+        key: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.keyMax),
+        status: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.statusMax).optional(),
+        title: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.titleMax),
+        reason: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+        urgent: z.boolean(),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.itemsMax),
+  summary: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.summaryMax).optional(),
+  unavailable: z
+    .array(
+      z.strictObject({
+        service: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.serviceMax),
+        fix: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.servicesMax),
+});
+export type AgentChannelWatchReport = z.infer<typeof AgentChannelWatchReport>;
+
+export const WatchReportRefusal = z.enum(["not_in_turn", "already_reported", "agent_off"]);
+export type WatchReportRefusal = z.infer<typeof WatchReportRefusal>;
+export const WATCH_REPORT_SENTENCES: Readonly<Record<WatchReportRefusal, string>> = {
+  not_in_turn: "This turn is not a watch, so there is nothing to report here.",
+  already_reported: "This check already has its report. End your turn.",
+  agent_off: "This agent is turned off.",
+};
+/** A refusal code from a newer API stays a string. */
+export const AgentChannelWatchReportResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    told: z.number().int().nonnegative(),
+    held: z.number().int().nonnegative(),
+    known: z.number().int().nonnegative(),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchReportResponse>;
+
 // ---------------------------------------------------------------- file send (Phase 07.25)
 
 /**
@@ -2767,7 +2871,7 @@ export const FILE_SEND_TOOL = "ocw_file_send";
 export const FILE_SEND_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
 /** Plugin-local: what the model is told about the tool. */
 export const FILE_SEND_TOOL_DESCRIPTION =
-  "Attach a text file you wrote (Markdown, plain text, CSV, TSV, JSON or HTML, up to 1 MB) to your reply in this conversation. For PDFs, spreadsheets or images, make them in your sandbox and use ocw_sandbox_share.";
+  "Attach a text file you wrote (Markdown, plain text, CSV, TSV, JSON or HTML, up to 1 MB) to your reply in this conversation. Call it once per file: one reply can carry up to 10 files, which people open and download from the chat. For PDFs, spreadsheets or images, make them in your sandbox and use ocw_sandbox_share.";
 
 /** Contracts `MAX_ATTACHMENTS_PER_MESSAGE` (attachments.ts), read only by the sentence below. */
 const FILE_SEND_MESSAGE_ATTACHMENTS_MAX = 10;
@@ -3073,6 +3177,9 @@ export const SKILL_REFUSAL_CODES = [
   "sandbox_unavailable",
   "skill_draft_unavailable",
   "skill_catalog_read_only",
+  "skill_required",
+  "skill_change_not_found",
+  "skill_nothing_to_undo",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -3095,6 +3202,12 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
   skill_catalog_read_only:
     "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+  skill_required:
+    "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
+  skill_change_not_found:
+    "The text to replace is not in that file exactly once, so nothing changed. Read the skill and copy the exact text, or leave find out to add the text at the end.",
+  skill_nothing_to_undo:
+    "There is no earlier version of that skill to go back to. If it was just created, the person can undo it on its receipt in the chat.",
 };
 
 /**
@@ -3160,6 +3273,44 @@ export const AgentChannelSkillDraft = z.strictObject({
 });
 export type AgentChannelSkillDraft = z.infer<typeof AgentChannelSkillDraft>;
 
+/** ADR-0160: how much one `changes` call edits. */
+export const SKILL_CHANGE_LIMITS = Object.freeze({ edits: 10, textBytes: 16_384 });
+const withinEditBytes = (s: string) => utf8Bytes(s) <= SKILL_CHANGE_LIMITS.textBytes;
+
+/**
+ * ADR-0160: one edit of a skill the person already uses. `find` is the exact text it replaces (once in the file) and an
+ * empty `text` removes it. Without `find` the text goes at the end. `file` is `SKILL.md` unless named.
+ */
+export const AgentChannelSkillEdit = z
+  .strictObject({
+    file: SkillPath.optional(),
+    find: z.string().min(1).refine(withinEditBytes, { message: "too large" }).optional(),
+    text: z.string().refine(withinEditBytes, { message: "too large" }),
+  })
+  .refine((e) => e.find !== undefined || e.text.trim() !== "", { message: "nothing to change" });
+export type AgentChannelSkillEdit = z.infer<typeof AgentChannelSkillEdit>;
+
+const SkillChangelog = z
+  .string()
+  .min(STORE_SKILL_LIMITS.changelogMin)
+  .max(STORE_SKILL_LIMITS.changelogMax)
+  .optional();
+
+/**
+ * ADR-0160: the same tool on a skill named as the turn lists it. `changes` edits it and keeps everything else. `undo`
+ * goes back to the version before. The API finds the skill, so the model never needs an id.
+ */
+export const AgentChannelSkillChange = z.union([
+  z.strictObject({
+    eventId: Id,
+    name: SkillName,
+    changes: z.array(AgentChannelSkillEdit).min(1).max(SKILL_CHANGE_LIMITS.edits),
+    changelog: SkillChangelog,
+  }),
+  z.strictObject({ eventId: Id, name: SkillName, undo: z.literal(true), changelog: SkillChangelog }),
+]);
+export type AgentChannelSkillChange = z.infer<typeof AgentChannelSkillChange>;
+
 /**
  * The posted `skill_draft` card's draft and message (the platform's own ids) and whether it waits for the person or
  * renders blocked (a secret, a name taken, the personal cap), or a refusal. Same shape as
@@ -3171,6 +3322,8 @@ export const AgentChannelSkillDraftResponse = z.discriminatedUnion("ok", [
     draftId: Id,
     messageId: Id,
     state: z.enum(["pending", "blocked"]),
+    /** ADR-0160: a change to a skill they do not own becomes their own copy of it. */
+    copy: z.boolean().optional(),
   }),
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
@@ -3642,7 +3795,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
 > = {
   en: {
     card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
-    already_connected: "{service} is already connected.",
+    already_connected:
+      "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
     not_found: "I couldn't find a service called {service}.",
     has_api:
       "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
@@ -3667,7 +3821,8 @@ export const CONNECT_MODEL_SENTENCES: Readonly<
   },
   es: {
     card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
-    already_connected: "{service} ya está conectado.",
+    already_connected:
+      "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
     not_found: "No encontré ningún servicio llamado {service}.",
     has_api:
       "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",
@@ -3974,6 +4129,9 @@ export const ReminderListItem = z.object({
   when: ReminderListedSchedule,
   /** The next run as the API stored it (an ISO instant); shown as given, never parsed here. */
   nextRunAt: z.string().max(40).nullable(),
+  /** ADR-0157: only on a watch: its settings and the version a change of them names. */
+  watch: AutomationWatch.optional(),
+  version: z.number().int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
 
@@ -4028,6 +4186,8 @@ export const AgentAutomationRunEvent = AgentMentionEvent.omit({ type: true }).ex
       .optional(),
     /** 07.17 (D-08, PD-15): the people and teams to mention when the work is done or needs help. */
     escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+    /** ADR-0157: only on a watch's run (the turn offers `ocw_watch_report`). */
+    watch: AutomationRunWatch.optional(),
   }),
 });
 export type AgentAutomationRunEvent = z.infer<typeof AgentAutomationRunEvent>;
@@ -4939,6 +5099,10 @@ export const AGENT_CARD_KINDS = [
   "skill_suggestion",
   // Phase 34 (D-03, D-05): the personal WhatsApp card, platform-owned.
   "whatsapp",
+  // ADR-0151: a colleague's request, platform-owned.
+  "person_request",
+  // ADR-0151: what the person allowed a colleague, platform-owned.
+  "person_trust",
 ] as const;
 export const AGENT_CARD_STATUSES = [
   "info",
@@ -5329,9 +5493,21 @@ export const AgentChannelConnectorTool = z.object({
 });
 export type AgentChannelConnectorTool = z.infer<typeof AgentChannelConnectorTool>;
 
+/** ADR-0166: one account as the model tells it apart (`address` only when it says more than `name`). */
+export const AgentChannelAccount = z.object({
+  name: z.string().min(1).max(60),
+  address: z.string().min(1).max(200).optional().catch(undefined),
+});
+export type AgentChannelAccount = z.infer<typeof AgentChannelAccount>;
+
 export const AgentChannelConnectorEntry = z.object({
   accounts: z
-    .array(z.object({ name: z.string().min(1).max(60), default: z.boolean() }))
+    .array(
+      AgentChannelAccount.extend({
+        default: z.boolean(),
+        needsReconnect: z.literal(true).optional().catch(undefined),
+      }),
+    )
     .max(5)
     .optional(),
   connector: z.string().regex(CONNECTOR_SAFE_NAME),
@@ -5390,6 +5566,8 @@ export const AgentChannelConnectorCallResponse = z.object({
   content: z.string(),
   truncated: z.boolean().default(false),
   isError: z.boolean().default(false),
+  /** The account that answered, when the person has several or its address is known. */
+  account: AgentChannelAccount.optional().catch(undefined),
 });
 export type AgentChannelConnectorCallResponse = z.infer<typeof AgentChannelConnectorCallResponse>;
 
@@ -5479,15 +5657,33 @@ export type AgentChannelWorkZonePropose = {
   deviceId: string;
   prompt: string;
   runtime?: WorkZoneRuntime;
+  /** ADR-0154: the person asked for one more session here, so the live proposal is not the answer. */
+  another?: boolean;
 };
 
+/** Where a proposal is (contracts `WorkZoneProposalState`, ADR-0154). */
+export const WORK_ZONE_PROPOSAL_STATES = [
+  "pending",
+  "waiting_for_owner",
+  "started",
+  "failed",
+  "dismissed",
+  "expired",
+] as const;
+export type WorkZoneProposalState = (typeof WORK_ZONE_PROPOSAL_STATES)[number];
+
+/** `cardAction.resultCode` of an approved start that did not fail (contracts `WORK_ZONE_*_CODE`, ADR-0154). */
+export const WORK_ZONE_WAITING_CODE = "waiting_for_owner";
+export const WORK_ZONE_STARTED_CODE = "started";
+
 /**
- * `{approvalId, created}` (created false: the same proposal was already pending) or a 200 `{refused}`. An unknown
- * refusal code from a newer API stays a string (the plugin answers it with its generic sentence).
+ * `{approvalId, created, state}` (created false: the proposal already on screen, with where it is) or a 200
+ * `{refused}`. An unknown refusal code or state from a newer API stays a string (the plugin answers it with its
+ * generic sentence); an older API sends no state.
  */
 export const AgentChannelWorkZoneProposeResponse = z.union([
   z.object({ refused: z.string().min(1).max(64) }),
-  z.object({ approvalId: Id, created: z.boolean() }),
+  z.object({ approvalId: Id, created: z.boolean(), state: z.string().max(64).optional() }),
 ]);
 export type AgentChannelWorkZoneProposeResponse = z.infer<typeof AgentChannelWorkZoneProposeResponse>;
 
@@ -5510,6 +5706,8 @@ export type AgentChannelAutomationPropose = {
   source?: "personal_whatsapp";
   /** The card's follow-up lines in the conversation's language; only with `source`. */
   language?: "es" | "en";
+  /** ADR-0157: makes it a watch; the API fills in what is left out. */
+  watch?: AutomationWatchSettings;
 };
 
 /** Contracts `FOLLOW_UP_EVERY`: a follow-up checks every 5 to 15 minutes (parity: plugin-contract.test.ts). */
@@ -5978,6 +6176,7 @@ export const BROWSER_REFUSALS = [
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;
@@ -6014,7 +6213,7 @@ export type AgentChannelBrowserAct = TurnRef & {
   direction?: (typeof BROWSER_SCROLL_DIRECTIONS)[number];
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
-export type AgentChannelBrowserSignIn = TurnRef & { reason: string };
+export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };
 
 export const AgentChannelBrowserOpenResponse = z.object({
   contextId: Id,
@@ -6074,7 +6273,9 @@ export const AgentChannelBrowserWaitResponse = z.object({
 export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowserWaitResponse>;
 
 export const AgentChannelBrowserSignInResponse = z.object({
-  posted: z.literal(true),
+  posted: z.boolean(),
+  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. An older API only says `posted`. */
+  status: z.enum(["signed_in", "posted", "no_form"]).optional(),
   host: z.string().min(1),
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;
@@ -6472,6 +6673,23 @@ export type AgentAggregateUsage = z.infer<typeof AgentAggregateUsage>;
  */
 const usageOrdinal = z.int().min(1).max(128);
 const usageNumber = z.int().min(0).max(100_000_000);
+/** ADR-0156, contracts `AgentChannelChatTitle`; additive fields are ignored. */
+export const AgentChatTitleEvent = z.object({
+  requestId: Id,
+  conversationId: Id,
+  agentId: Id,
+  instructions: z.string().min(1).max(4_000),
+  prompt: z.string().min(1).max(10_000),
+});
+export type AgentChatTitleEvent = z.infer<typeof AgentChatTitleEvent>;
+export const AgentChannelChatTitleResult = z.strictObject({
+  conversationId: Id,
+  agentId: Id,
+  text: z.string().max(500).nullable(),
+  usage: AgentAggregateUsage.optional(),
+});
+export type AgentChannelChatTitleResult = z.infer<typeof AgentChannelChatTitleResult>;
+
 export const AgentUsageClaim = z.strictObject({
   agentId: z.uuid(),
   capability: z.literal("attempt_v1"),

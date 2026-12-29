@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
+import { mentionOf as mentionFor } from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
@@ -19,6 +20,7 @@ import {
   enableBotSandbox,
   enableSandboxOrg,
   fakeSiteStats,
+  killBotBrowser,
   reservePrivateBotNetworks,
   resume,
   useFakeSites,
@@ -93,13 +95,7 @@ test.afterAll(async ({ privateOutput: _privateOutput }) => {
   await admin?.dispose();
 });
 
-async function mentionOf(messageId: string): Promise<MentionPayload> {
-  const ev = await cell.waitFor(
-    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId,
-    30_000,
-  );
-  return ev.data as unknown as MentionPayload;
-}
+const mentionOf = (messageId: string): Promise<MentionPayload> => mentionFor(cell, messageId);
 
 /** The point on screen where the live frame draws page CSS pixel (x, y): the image's box over its natural size. */
 async function onFrame(frame: Locator, p: { x: number; y: number }): Promise<{ x: number; y: number }> {
@@ -273,5 +269,24 @@ test("the bot can't read the page → it asks → Open and sign in → Sam types
   // Nothing Sam typed is on the page Sam reads (the chat), only on the site.
   const html = await page.content();
   for (const v of Object.values(E1)) expect(html).not.toContain(v);
-  await cell.browser(n, "ocw_browser_close", {});
+  // 6. ADR-0152: the bot's browser container dies with the page open, as when the server restarts. The next one opens
+  // the site already signed in, and nobody signs in again.
+  // Then once more after a clean close.
+  const logins = fakeSiteStats().logins ?? 0;
+  const later = await postAs(samApi, dmId, `And after the restart? ${w}`);
+  const r = await mentionOf(later.id);
+  for (const dies of ["with the page open", "after a clean close"]) {
+    killBotBrowser(botId);
+    await expect
+      .poll(() => cell.browser(r, "ocw_browser_open", { url: `http://${SITE}/app` }), {
+        message: dies,
+        timeout: 60_000,
+      })
+      .toMatch(/^opened /);
+    const back = await cell.browser(r, "ocw_browser_snapshot", {});
+    expect(back, dies).toContain("(signed in)");
+    expect(back, dies).toContain("Welcome");
+    await cell.browser(r, "ocw_browser_close", {});
+  }
+  expect(fakeSiteStats().logins ?? 0).toBe(logins);
 });

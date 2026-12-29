@@ -122,7 +122,7 @@ export function AppRail({ me }: { me: MeResponse }) {
     <aside
       aria-label="Workspace navigation"
       className={cn(
-        "flex h-dvh shrink-0 flex-col border-sidebar-border border-r bg-sidebar motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out",
+        "flex h-app shrink-0 flex-col border-sidebar-border border-r bg-sidebar motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-out",
         collapsed ? "w-[60px]" : "w-60",
       )}
     >

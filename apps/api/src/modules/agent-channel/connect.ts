@@ -28,7 +28,7 @@ import {
   usesOAuthSignIn,
 } from "@ocw/contracts";
 import { agentTurns, connectorAccounts, mcpServers, type Tx, tenantOf, unitMemberships } from "@ocw/db";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { App, Core } from "../../core";
 import { canonicalHash } from "../../lib/canonical-json";
@@ -101,6 +101,7 @@ import {
   type FindPick,
   findStation,
   installPlan,
+  isPersonalMicrosoft,
   isSecretShaped,
   keyInChat,
   type RegistryBinding,
@@ -327,7 +328,15 @@ async function catalogStation(
         ...(isApiConnector(server.transport) && !draft.understood.labelKey
           ? [eq(connectorAccounts.isDefault, true)]
           : []),
-        ...(draft.understood.labelKey ? [eq(connectorAccounts.labelKey, draft.understood.labelKey)] : []),
+        // By its name, or by the address the provider says it is (ADR-0166).
+        ...(draft.understood.labelKey
+          ? [
+              or(
+                eq(connectorAccounts.labelKey, draft.understood.labelKey),
+                eq(connectorAccounts.accountLabel, (draft.understood.label ?? "").trim().toLowerCase()),
+              ),
+            ]
+          : []),
       ),
     )
     .limit(1);
@@ -484,19 +493,29 @@ async function locate(core: Core, perms: PermissionService, draft: ConnectDraft)
   // A hosted server left by an earlier request must never shadow a company application
   // registered later, including a suite such as Microsoft 365 reached by an alias.
   const entry = directoryByAlias(draft.understood.service);
+  // ADR-0166: a personal account can never sign in to a work-only service, so its server is not one of the choices.
+  const entryUrl = entry && normalizeConnectorUrl(entry.url);
+  const wrongKind = (server: { url: string | null }) =>
+    entry?.accounts === "work" &&
+    isPersonalMicrosoft(draft.understood.label) &&
+    !!server.url &&
+    normalizeConnectorUrl(server.url) === entryUrl;
   const registered =
     entry &&
     rows.some(
       ({ server, memberInstalled }) =>
         !memberInstalled &&
+        !wrongKind(server) &&
         !isProviderHostedMode(server.authMode) &&
         (sameServiceName(server.name, entry.name) ||
           sameServiceName(server.name, draft.understood.service) ||
-          (server.url && normalizeConnectorUrl(server.url) === normalizeConnectorUrl(entry.url))),
+          (server.url && normalizeConnectorUrl(server.url) === entryUrl)),
     );
   const catalog: FindCatalogServer[] = rows
     .filter(
-      ({ server }) => !(registered || !core.env.composioBaseUrl) || !isProviderHostedMode(server.authMode),
+      ({ server }) =>
+        !wrongKind(server) &&
+        (!(registered || !core.env.composioBaseUrl) || !isProviderHostedMode(server.authMode)),
     )
     .map(({ server, usable, memberInstalled }) => ({
       serverId: server.id,

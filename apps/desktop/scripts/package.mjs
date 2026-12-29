@@ -24,10 +24,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { channelFile, channelOfVersion } from "../src/main/update-channel.ts";
 import { stagingBuilderConfig } from "./builder-channel.mjs";
 import { inspectPackage, writeResourceCopy } from "./package-security.mjs";
 import { abortRelease, prepareRelease, sealRelease } from "./release-gate.mjs";
 import { withNativePackage } from "./release-provider.mjs";
+import { markManifest, readRequiredBelow, requiredMark } from "./required-update.mjs";
 import { windowsRelease } from "./windows-release.mjs";
 import { assertPackageMode } from "./workspace-artifact.ts";
 
@@ -54,6 +56,9 @@ if (
   throw new Error("Protected Windows packaging requires a native installer build");
 if (release && (flag !== HOST || process.argv.slice(2).some((arg) => arg !== HOST)))
   throw new Error("Protected packaging requires the complete native target");
+// ADR-0162: decided before the build, so a wrong policy fails at once.
+const required = readRequiredBelow(join(root, "update-policy.json"));
+if (release && required) throw new Error("A protected release cannot carry the required-update mark yet");
 const permit = release
   ? await prepareRelease(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version)
   : null;
@@ -180,6 +185,15 @@ async function packageDesktop() {
         ],
         { cwd: project, env, stdio: "inherit" },
       );
+      if (!macRelease && isolated < 0 && !process.argv.includes("--dir")) {
+        const { version } = JSON.parse(readFileSync(join(project, "package.json"), "utf8"));
+        const target = { "--mac": "darwin", "--linux": "linux", "--win": "win32" }[flag];
+        const channel = channelOfVersion(version) === "staging" ? "staging" : "stable";
+        markManifest(
+          join(project, "release", channelFile(channel, target)),
+          requiredMark(required, version, { published: process.env.OCW_UNSIGNED_RELEASE_BUILD === "1" }),
+        );
+      }
     }
     // Check the distribution too. A clean bundle alone cannot rule out a
     // second entry copied by the packager or one of its hooks.

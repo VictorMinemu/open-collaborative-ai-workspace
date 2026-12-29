@@ -5,6 +5,7 @@ import {
   ApprovalRequestUpdatedEvent,
   EventTypes,
   QuestionUpdatedEvent,
+  SETTINGS_CHANGE_KIND,
 } from "@ocw/contracts";
 import type { TopicFrame } from "@ocw/realtime-client";
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
@@ -63,6 +64,7 @@ export function isProtectedReview(detail?: ApprovalDetail) {
   return (
     detail?.kind === "automation.change" ||
     detail?.kind === "work_zone.change" ||
+    detail?.kind === SETTINGS_CHANGE_KIND ||
     detail?.view?.type === "delegation" ||
     detail?.view?.type === "adaptive"
   );

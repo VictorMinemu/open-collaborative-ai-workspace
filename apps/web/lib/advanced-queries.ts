@@ -8,6 +8,8 @@ import { type ConnectHost, refreshConnectCard } from "./connect-queries";
 
 const base = "/api/v1/connectors/advanced";
 export const advancedStatusKey = ["connectors", "advanced"] as const;
+/** The admin section's anchor on Settings › MCP servers (company-wide advanced connections setup). */
+export const ADVANCED_SETTINGS_HREF = "/settings/mcp-servers#advanced" as const;
 
 export function useAdvancedStatus() {
   return useQuery({

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ModelControl, RuntimeId, SessionControls, WorkSession } from "@ocw/contracts";
+import type { ModelControl, RuntimeChoice, RuntimeId, SessionControls, WorkSession } from "@ocw/contracts";
 import { ChevronDown, ChevronRight, Search, Star } from "lucide-react";
 import {
   type ReactNode,
@@ -15,7 +15,11 @@ import { toast } from "sonner";
 import { Spinner } from "@/components/ui/spinner";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { useSessionControls, useUpdateSessionSettings } from "@/lib/workzone-queries";
+import {
+  useSessionControls,
+  useSwitchSessionRuntime,
+  useUpdateSessionSettings,
+} from "@/lib/workzone-queries";
 import { ControlChip, ControlSurface, useSheetSurface } from "./control-surface";
 import { controlReasonText, isShown, RUNTIMES, RuntimeMark } from "./meta";
 
@@ -59,6 +63,29 @@ export function currentModelControl(session: WorkSession, controls: SessionContr
   return controls ? sessionModel(session, controls.models).shown : undefined;
 }
 
+/** ADR-0158: another agent of the session's device; undefined = its own, or an API that offers no change. */
+export const switchChoice = (controls: SessionControls | undefined, runtime: RuntimeId) =>
+  controls?.switchTo?.find((c) => c.runtime === runtime);
+
+/**
+ * ADR-0158: what the next turn runs on. While a change of agent waits for the running turn that is the new agent and its
+ * model, else the session's own (null = the device has not told that model).
+ */
+export function nextAgent(session: WorkSession, controls: SessionControls | undefined) {
+  const waiting = session.pendingRuntime;
+  if (!waiting) return { runtime: session.runtime, model: currentModelControl(session, controls) ?? null };
+  const models = switchChoice(controls, waiting.runtime)?.models ?? [];
+  const model = byId(models, waiting.model) ?? models.find((m) => m.isDefault) ?? null;
+  return { runtime: waiting.runtime, model };
+}
+
+/** Why a row cannot be picked: the whole agent first, then the model. Null = it can. */
+export function rowReason(m: ModelControl, runtime: RuntimeId, choice?: RuntimeChoice): string | null {
+  if (choice && !choice.available)
+    return choice.message ?? `${RUNTIMES[runtime].label} is not available here`;
+  return m.available ? null : controlReasonText(m, { runtime });
+}
+
 // ---------------------------------------------------------------- favorites (localStorage, per runtime)
 
 const FAVORITES_KEY = "ocw.wz.favorite-models";
@@ -89,7 +116,7 @@ function parseFavorites(raw: string): Favorites {
 }
 
 /** Starred model ids per runtime, shared by every picker on the page and kept across reloads. */
-function useFavoriteModels(runtime: RuntimeId) {
+function useFavoriteModels() {
   const raw = useSyncExternalStore(
     (onChange) => {
       favoriteListeners.add(onChange);
@@ -103,22 +130,19 @@ function useFavoriteModels(runtime: RuntimeId) {
     () => "{}",
   );
   const all = useMemo(() => parseFavorites(raw), [raw]);
-  const ids = all[runtime] ?? [];
-  const toggle = useCallback(
-    (id: string) => {
-      const current = parseFavorites(readFavorites());
-      const list = current[runtime] ?? [];
-      current[runtime] = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-      try {
-        window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(current));
-      } catch {
-        // Private mode / quota: favorites just do not persist.
-      }
-      for (const l of favoriteListeners) l();
-    },
-    [runtime],
-  );
-  return { ids, toggle };
+  const has = (runtime: RuntimeId, id: string) => !!all[runtime]?.includes(id);
+  const toggle = useCallback((runtime: RuntimeId, id: string) => {
+    const current = parseFavorites(readFavorites());
+    const list = current[runtime] ?? [];
+    current[runtime] = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    try {
+      window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(current));
+    } catch {
+      // Private mode / quota: favorites just do not persist.
+    }
+    for (const l of favoriteListeners) l();
+  }, []);
+  return { has, toggle };
 }
 
 // ---------------------------------------------------------------- the picker (ref-3)
@@ -126,58 +150,92 @@ function useFavoriteModels(runtime: RuntimeId) {
 const isApple = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 type View = "favorites" | RuntimeId;
+/** A model and the agent that runs it. */
+interface Pick {
+  runtime: RuntimeId;
+  m: ModelControl;
+}
 
 /**
  * Composer model chip and picker (D-08, D-14, D-16; owner's reference picker). The list comes ONLY from the
  * catalog the device's runtime reported (`GET /work-sessions/:id/controls`): search, a favorites star, a provider
- * rail with both runtimes (the other one listed but disabled — switching provider inside a chat is not available
- * yet), ⌘1–⌘5 for the first five rows, and the catalog's legacy rows folded into "Legacy models". A change is
- * held as pending until the device reports it.
+ * rail with both runtimes, ⌘1–⌘5 for the first five rows, and the catalog's legacy rows folded into "Legacy models". A
+ * change is held as pending until the device reports it. ADR-0158: a model of the other runtime moves the session to
+ * that agent, which takes over when the running turn ends and reads the conversation so far.
  */
 export function ModelPicker({ session, disabled = false }: { session: WorkSession; disabled?: boolean }) {
   const controls = useSessionControls(session.id);
   const update = useUpdateSessionSettings(session.id);
+  const move = useSwitchSessionRuntime(session.id);
   const sheet = useSheetSurface();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>(session.runtime);
   const [query, setQuery] = useState("");
   const [legacyOpen, setLegacyOpen] = useState(false);
   const search = useRef<HTMLInputElement>(null);
-  const favorites = useFavoriteModels(session.runtime);
+  const favorites = useFavoriteModels();
 
   const models = useMemo(() => (controls.data?.models ?? []).filter(isShown), [controls.data]);
   const { pending, requested, effective } = session.settings;
   const { shown, substituted } = sessionModel(session, models);
-  const label = shown?.displayName ?? effective?.model ?? requested.model ?? "Default";
-  const currentId = shown?.id ?? null;
+  const waiting = session.pendingRuntime ?? null;
+  const next = nextAgent(session, controls.data);
+  const label = waiting
+    ? (next.model?.displayName ?? waiting.model ?? RUNTIMES[waiting.runtime].label)
+    : (shown?.displayName ?? effective?.model ?? requested.model ?? "Default");
+  const currentId = waiting ? (next.model?.id ?? null) : (shown?.id ?? null);
+  const movable = (controls.data?.switchTo ?? []).some((c) => c.available);
   const noCatalog = controls.isSuccess && controls.data.catalog === null;
-  const locked = disabled || noCatalog || !models.some((m) => m.available);
-  const note = substituted
-    ? `${RUNTIMES[session.runtime].label} is running ${substituted.running.displayName} for ${substituted.wanted.displayName}${session.permissionMode === "plan" ? " in Plan mode" : ""}.`
-    : null;
+  // An agent that is gone from the device is exactly when the other one is needed.
+  const locked = disabled || !(movable || waiting || (!noCatalog && models.some((m) => m.available)));
+  const busy = session.status === "running" || session.status === "waiting_approval";
+  const note = waiting
+    ? `${RUNTIMES[waiting.runtime].label} takes over when the running turn ends. Pick a ${RUNTIMES[session.runtime].label} model to stay on it.`
+    : substituted
+      ? `${RUNTIMES[session.runtime].label} is running ${substituted.running.displayName} for ${substituted.wanted.displayName}${session.permissionMode === "plan" ? " in Plan mode" : ""}.`
+      : null;
 
-  function onOpenChange(next: boolean) {
-    setOpen(next);
-    if (next) {
-      setView(session.runtime);
+  function onOpenChange(opened: boolean) {
+    setOpen(opened);
+    if (opened) {
+      setView(next.runtime);
       setQuery("");
-      setLegacyOpen(!!shown?.legacy);
+      setLegacyOpen(!!next.model?.legacy);
     }
   }
 
-  function pick(m: ModelControl) {
-    if (!m.available) return;
+  const choiceOf = (runtime: RuntimeId) =>
+    runtime === session.runtime ? undefined : switchChoice(controls.data, runtime);
+  const reasonOf = ({ m, runtime }: Pick) => rowReason(m, runtime, choiceOf(runtime));
+
+  function pick({ m, runtime }: Pick) {
+    if (!m.available || reasonOf({ m, runtime })) return;
     setOpen(false);
+    if (waiting || runtime !== session.runtime) {
+      if (waiting?.runtime === runtime && m.id === currentId) return;
+      const agent = RUNTIMES[runtime].label;
+      move.mutate(
+        { runtime, model: m.id },
+        {
+          onSuccess: () =>
+            toast.success(
+              runtime === session.runtime
+                ? `Staying on ${agent} · ${m.displayName}`
+                : `Continuing with ${agent} · ${m.displayName}`,
+              { description: busy ? "Applies when the running turn ends" : undefined },
+            ),
+          onError: (err) => toast.error(errorMessage(err)),
+        },
+      );
+      return;
+    }
     if (m.id === currentId && !pending) return;
     update.mutate(
       { model: m.id },
       {
         onSuccess: () =>
           toast.success(`Model set to ${m.displayName}`, {
-            description:
-              session.status === "running" || session.status === "waiting_approval"
-                ? "Applies to the next turn"
-                : undefined,
+            description: busy ? "Applies to the next turn" : undefined,
           }),
         onError: (err) => toast.error(errorMessage(err)),
       },
@@ -188,26 +246,41 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
   const q = query.trim().toLowerCase();
   const matches = (name: string, id: string) =>
     !q || name.toLowerCase().includes(q) || id.toLowerCase().includes(q);
-  const other = view !== "favorites" && view !== session.runtime;
-  const otherModels = other
-    ? (controls.data?.otherRuntimes.find((r) => r.runtime === view)?.models ?? []).filter((m) =>
+  const other = view !== "favorites" && view !== session.runtime ? view : null;
+  const choice = other ? switchChoice(controls.data, other) : undefined;
+  const picks = (runtime: RuntimeId, from: ModelControl[]): Pick[] =>
+    from.filter((m) => isShown(m) && matches(m.displayName, m.id)).map((m) => ({ runtime, m }));
+  // An API without the change still names the other agent's models; nothing there can be picked.
+  const named = other
+    ? (controls.data?.otherRuntimes.find((r) => r.runtime === other)?.models ?? []).filter((m) =>
         matches(m.displayName, m.id),
       )
     : [];
-  const visible = models.filter((m) => matches(m.displayName, m.id));
-  const rows: ModelControl[] =
+  const inView: Pick[] =
     view === "favorites"
-      ? visible.filter((m) => favorites.ids.includes(m.id))
-      : other
-        ? []
-        : q
-          ? visible
-          : visible.filter((m) => !m.legacy);
-  const legacyRows = view === session.runtime && !q ? visible.filter((m) => m.legacy) : [];
-  const shortcutRows = sheet || other ? [] : rows.slice(0, 5);
+      ? [
+          ...picks(session.runtime, models),
+          ...(controls.data?.switchTo ?? []).flatMap((c) => picks(c.runtime, c.models)),
+        ].filter((p) => favorites.has(p.runtime, p.m.id))
+      : view === session.runtime
+        ? picks(session.runtime, models)
+        : picks(view, choice?.models ?? []);
+  const folds = view !== "favorites" && !q;
+  const rows = folds ? inView.filter((p) => !p.m.legacy) : inView;
+  const legacyRows = folds ? inView.filter((p) => p.m.legacy) : [];
+  const shortcutRows = sheet || (choice && !choice.available) ? [] : rows.slice(0, 5);
+  const providerNote = !other
+    ? null
+    : !choice
+      ? named.length > 0
+        ? "This session cannot change its agent."
+        : null
+      : !choice.available
+        ? choice.message
+        : `${RUNTIMES[other].label} continues this session${busy ? " when the running turn ends" : ""}. It reads the conversation so far.`;
 
   // ---- ⌘1–⌘5 / Ctrl+1–5 pick one of the first five rows while the picker is open
-  const shortcutRef = useRef<{ rows: ModelControl[]; pick: (m: ModelControl) => void }>({ rows: [], pick });
+  const shortcutRef = useRef<{ rows: Pick[]; pick: (p: Pick) => void }>({ rows: [], pick });
   shortcutRef.current = { rows: shortcutRows, pick };
   useEffect(() => {
     if (!open) return;
@@ -215,10 +288,10 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const n = Number(e.key);
       if (!Number.isInteger(n) || n < 1 || n > 5) return;
-      const m = shortcutRef.current.rows[n - 1];
-      if (!m) return;
+      const row = shortcutRef.current.rows[n - 1];
+      if (!row) return;
       e.preventDefault();
-      shortcutRef.current.pick(m);
+      shortcutRef.current.pick(row);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -226,41 +299,44 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
 
   const mod = isApple() ? "⌘" : "Ctrl ";
 
-  const row = (m: ModelControl) => {
-    const selected = m.id === currentId;
-    const reason = m.available ? null : controlReasonText(m, { runtime: session.runtime });
-    const starred = favorites.ids.includes(m.id);
-    const shortcut = shortcutRows.indexOf(m);
+  const row = (p: Pick) => {
+    const { m, runtime } = p;
+    const selected = m.id === currentId && runtime === next.runtime;
+    const reason = reasonOf(p);
+    const enabled = m.available && !reason;
+    const starred = favorites.has(runtime, m.id);
+    const shortcut = shortcutRows.indexOf(p);
     return (
       <div
-        key={m.id}
+        key={`${runtime}:${m.id}`}
         role="option"
         tabIndex={-1}
         aria-selected={selected}
-        aria-disabled={!m.available}
+        aria-disabled={!enabled}
         data-testid="model-option"
         data-model-id={m.id}
+        data-runtime={runtime}
         className={cn(
           "group relative flex items-center gap-1 rounded-lg pr-1.5 transition-colors",
           selected ? "bg-accent" : "hover:bg-accent/60",
-          !m.available && "hover:bg-transparent",
+          !enabled && "hover:bg-transparent",
         )}
       >
         <button
           type="button"
           data-surface-item
-          aria-disabled={!m.available}
-          onClick={() => pick(m)}
+          aria-disabled={!enabled}
+          onClick={() => pick(p)}
           className={cn(
             "flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-lg py-2 pl-3 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30",
-            !m.available && "cursor-not-allowed",
+            !enabled && "cursor-not-allowed",
           )}
           title={m.description ?? undefined}
         >
           <span
             className={cn(
               "flex max-w-full items-center gap-1.5 text-[13.5px] leading-5",
-              m.available ? "text-foreground" : "text-muted-foreground",
+              enabled ? "text-foreground" : "text-muted-foreground",
             )}
           >
             <span className="truncate">{m.displayName}</span>
@@ -275,8 +351,8 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
               <span className="truncate">{reason}</span>
             ) : (
               <>
-                <RuntimeMark runtime={session.runtime} className="size-3.5" />
-                <span className="truncate">{RUNTIMES[session.runtime].provider}</span>
+                <RuntimeMark runtime={runtime} className="size-3.5" />
+                <span className="truncate">{RUNTIMES[runtime].provider}</span>
               </>
             )}
           </span>
@@ -300,7 +376,7 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
           aria-label={
             starred ? `Remove ${m.displayName} from favorites` : `Add ${m.displayName} to favorites`
           }
-          onClick={() => favorites.toggle(m.id)}
+          onClick={() => favorites.toggle(runtime, m.id)}
           className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30"
         >
           <Star className={cn("size-4", starred && "fill-amber-400 text-amber-500")} />
@@ -335,21 +411,22 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
       disabled={locked}
       data-testid="model-chip"
       data-model-id={currentId ?? ""}
-      data-pending={pending ? "true" : "false"}
+      data-pending={pending || waiting ? "true" : "false"}
+      data-runtime={next.runtime}
       aria-label={`Model: ${label}`}
       title={noCatalog ? "This device has not reported its models yet" : (note ?? undefined)}
       className="max-w-full text-foreground/85"
     >
-      <RuntimeMark runtime={session.runtime} />
+      <RuntimeMark runtime={next.runtime} />
       <span className="truncate">{label}</span>
-      {pending ? (
+      {pending || waiting ? (
         <span
           role="img"
           className="size-1.5 shrink-0 rounded-full bg-warning"
-          aria-label="Applies to the next turn"
+          aria-label={waiting ? "Applies when the running turn ends" : "Applies to the next turn"}
         />
       ) : null}
-      {update.isPending ? (
+      {update.isPending || move.isPending ? (
         <Spinner className="size-3" />
       ) : locked ? null : (
         <ChevronDown data-chevron className="size-3.5 shrink-0 opacity-70" />
@@ -398,7 +475,7 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    const first = rows.find((m) => m.available);
+                    const first = rows.find((p) => p.m.available && !reasonOf(p));
                     if (first) pick(first);
                   }
                 }}
@@ -409,15 +486,17 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
             </label>
           </div>
           <div role="listbox" aria-label="Models" className="grid gap-0.5 px-1.5 pb-1.5">
-            {other ? (
+            {providerNote ? (
+              <p
+                data-testid="model-provider-note"
+                className="px-2.5 pt-0.5 pb-1.5 text-[12px] text-muted-foreground leading-snug"
+              >
+                {providerNote}
+              </p>
+            ) : null}
+            {other && !choice ? (
               <>
-                <p
-                  data-testid="model-provider-note"
-                  className="px-2.5 pt-0.5 pb-1.5 text-[12px] text-muted-foreground leading-snug"
-                >
-                  Switching provider inside a chat is not available yet
-                </p>
-                {otherModels.map((m) => (
+                {named.map((m) => (
                   <div
                     key={m.id}
                     role="option"
@@ -433,12 +512,12 @@ export function ModelPicker({ session, disabled = false }: { session: WorkSessio
                       {m.displayName}
                     </span>
                     <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground/80 leading-4">
-                      <RuntimeMark runtime={view as RuntimeId} className="size-3.5 opacity-70" />
-                      {RUNTIMES[view as RuntimeId].provider}
+                      <RuntimeMark runtime={other} className="size-3.5 opacity-70" />
+                      {RUNTIMES[other].provider}
                     </span>
                   </div>
                 ))}
-                {otherModels.length === 0 ? (
+                {named.length === 0 ? (
                   <p className="px-2.5 py-3 text-[12.5px] text-muted-foreground">
                     {q ? `No models match “${query.trim()}”` : "This device reported no models for it."}
                   </p>

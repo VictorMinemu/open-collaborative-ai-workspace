@@ -31,7 +31,11 @@ async function fetchToken(): Promise<CachedToken> {
   const { apiUrl } = getRuntimeConfig();
   let res: Response;
   try {
-    res = await fetch(`${apiUrl}/api/auth/token`, { credentials: "include" });
+    // Every reconnect waits for this one request, so it may not hang while a proxy restarts.
+    res = await fetch(`${apiUrl}/api/auth/token`, {
+      credentials: "include",
+      signal: AbortSignal.timeout(10_000),
+    });
   } catch {
     throw new ApiRequestError(0, "network_error", "Can't reach the server");
   }

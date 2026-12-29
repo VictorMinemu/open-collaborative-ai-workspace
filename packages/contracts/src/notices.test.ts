@@ -56,7 +56,7 @@ const COMPOSABLE = NoticeKind.options;
 describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
   it("the follow notice is composable, mutable and digestible on install and upgrade", () => {
     const kind = "work_session.follow";
-    expect(NoticeKind.options.slice(-4, -1)).toEqual(["meeting.due", "usage.budget", kind]);
+    expect(NoticeKind.options.slice(-5, -2)).toEqual(["meeting.due", "usage.budget", kind]);
     expect(MUTABLE_NOTICE_KINDS.at(-2)).toBe(kind);
     expect(NOTICE_KINDS[kind]).toEqual({
       source: "system",
@@ -111,7 +111,14 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
 
   it("lists the kinds of the closed list, each with its source, flags and mute label", () => {
     // 07.26 appended five, 07.27 four (the skill kinds, CD-5).
-    expect(NoticeKind.options).toHaveLength(30);
+    expect(NoticeKind.options).toHaveLength(31);
+    // ADR-0154: someone waits for the owner of a device, so it is neither muted nor held for the digest.
+    expect(NOTICE_KINDS["work_session.host_request"]).toEqual({
+      source: "system",
+      mutable: false,
+      digestible: false,
+      label: "Session requests",
+    });
     const advanced = "connections.advanced_requested";
     expect(MUTABLE_NOTICE_KINDS.at(-1)).toBe(advanced);
     expect(NOTICE_KINDS[advanced]).toEqual({
@@ -259,6 +266,7 @@ describe("notice kinds (D-06, D-07, UI-SPEC § 6.7)", () => {
         "reminder",
         "system.account_needs_sign_in",
         "system.setup_token_expiring",
+        "work_session.host_request",
       ].sort(),
     );
     // Derived from the table, never typed by hand.

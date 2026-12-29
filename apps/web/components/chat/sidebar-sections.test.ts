@@ -4,21 +4,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { groupChannelsByUnit, SidebarSections } from "./sidebar-sections";
 
-/**
- * The header pin (07.10-03, PD-10, R8) renders a section collapsed: the collapse map is read from localStorage in an
- * effect, which static markup never runs, so the pin swaps in the collapsed keys through the hook's `useState`
- * initializer (the only Set-valued state in the module). Every other hook is React's own.
- */
+/** The header pin (07.10-03, PD-10, R8) renders a section collapsed: the person's open sections are swapped in here. */
 const forced = vi.hoisted(() => ({ collapsed: null as string[] | null }));
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
-  const useState = ((init: unknown) => {
-    const keys = forced.collapsed;
-    const swap = keys !== null && typeof init === "function" && (init as () => unknown)() instanceof Set;
-    return actual.useState((swap ? () => new Set(keys) : init) as never);
-  }) as unknown as typeof actual.useState;
-  return { ...actual, default: { ...actual, useState }, useState };
-});
+vi.mock("@/lib/sidebar-state", () => ({
+  useSidebarSections: () => ({
+    ready: true,
+    isOpen: (key: string) => !(forced.collapsed ?? []).some((id) => key === `chat:unit:${id}`),
+    toggle: () => {},
+  }),
+  useSidebarGroups: () => ({ groups: [], ready: true, available: false }),
+}));
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children?: ReactNode } & Record<string, unknown>) =>
     createElement("a", { href, ...rest }, children),

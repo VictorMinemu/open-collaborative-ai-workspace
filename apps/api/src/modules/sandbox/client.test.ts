@@ -68,6 +68,34 @@ describe("sandboxd client transport (#259)", () => {
   });
 });
 
+describe("a live view's stream (ADR-0153)", () => {
+  it("may stay silent for as long as its caller listens; any other body is still cut", async () => {
+    const quiet = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(" ");
+      // Longer than the transport's knob and undici's timer tick.
+      setTimeout(() => res.end(JSON.stringify(INFO)), 2_500);
+    });
+    await new Promise<void>((resolve) => quiet.listen(0, "127.0.0.1", resolve));
+    const client = createSandboxdClient({
+      url: `http://127.0.0.1:${(quiet.address() as AddressInfo).port}`,
+      token: TOKEN,
+      transportTimeoutMs: 200,
+    });
+    try {
+      const [call, stream] = await Promise.allSettled([
+        client.call("info", {}, { timeoutMs: 10_000 }),
+        client.stream("info", {}).then((body) => new Response(body).json()),
+      ]);
+      expect(call.status).toBe("rejected");
+      expect(stream).toMatchObject({ status: "fulfilled", value: { dockerVersion: "29.8.2" } });
+    } finally {
+      quiet.closeAllConnections();
+      await new Promise<void>((resolve) => quiet.close(() => resolve()));
+    }
+  });
+});
+
 /**
  * 07.25-15 (D-31, D-38): the people's edit and move routes call ops plan 04 added. A sandboxd built before them does
  * not know the routes (`404 not_found "no such route"`) or refuses the new `ifSha` key of a write (`400

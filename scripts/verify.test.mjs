@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { planTestBatch, stages, verify } from "./verify.mjs";
-import { planCachedTests, recordPassedFromVitestReport, verifyCachePath } from "./verify-cache.mjs";
+import { planTestBatch, readPassLog, selectTests, stages, verify } from "./verify.mjs";
+import { planCachedTests, readVitestReport, recordResults, verifyCachePath } from "./verify-cache.mjs";
+import PassLog from "./vitest/pass-log.mjs";
 import { parseRequestedProjects, resolveProjectSplitMode } from "./vitest/project-split.mjs";
 
 const names = (plan) => plan.map((steps) => steps.map((s) => s.name));
@@ -27,14 +28,12 @@ test("--no-cache passes --no-cache to guard and disables reusing cached tests", 
 
 test("--changed only narrows the tests", () => {
   assert.deepEqual(names(stages(["--changed"])), names(stages()));
-  assert.deepEqual(stages(["--changed"])[2][0].command, ["pnpm", "test", "--changed", "--passWithNoTests"]);
-  assert.deepEqual(stages(["--changed", "origin/staging"])[2][0].command, [
-    "pnpm",
-    "test",
-    "--changed",
-    "origin/staging",
-    "--passWithNoTests",
-  ]);
+  const [step] = stages(["--changed"])[2];
+  assert.equal(step.changed, true);
+  assert.equal(step.cached, true);
+  assert.equal(step.ref, undefined);
+  assert.equal(stages(["--changed", "origin/staging"])[2][0].ref, "origin/staging");
+  assert.equal(stages(["--changed", "--no-cache"])[2][0].noCache, true);
   for (const bad of [["--fast"], ["--changed", "--bail"], ["--changed", "a", "b"], ["--project", "unit"]])
     assert.throws(() => stages(bad), /usage/);
 });
@@ -151,7 +150,7 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
         assertionResults: [{ status: "passed" }],
       },
     ]);
-    recordPassedFromVitestReport(root, report1, cold.entries, cold.cached, cold.meta);
+    recordResults(root, readVitestReport(report1), cold.entries, cold.meta);
 
     // Failed unit.test.ts and uncacheable dyn.test.ts must still run; db.int + web are reused.
     const afterFail = planCachedTests(root);
@@ -166,7 +165,7 @@ test("fail-closed test cache invalidates on transitive imports, migrations, fixt
         assertionResults: [{ status: "passed" }],
       },
     ]);
-    recordPassedFromVitestReport(root, report2, afterFail.entries, afterFail.cached, afterFail.meta);
+    recordResults(root, readVitestReport(report2), afterFail.entries, afterFail.meta);
     const warm = planCachedTests(root);
     assert.deepEqual(warm.reused, [
       "apps/api/src/db.int.test.ts",
@@ -266,7 +265,7 @@ test("verify cache never persists or prints OCW_ env values, writes mode 0600, a
         ],
       }),
     );
-    recordPassedFromVitestReport(root, reportPath, cold.entries, cold.cached, cold.meta);
+    recordResults(root, readVitestReport(reportPath), cold.entries, cold.meta);
 
     // Legacy v1/v2 cache files were cleaned up.
     assert.equal(existsSync(join(root, ".cache/ocw-verify/results-v1.json")), false);
@@ -340,7 +339,7 @@ test("overlapping batches share an empty cache, keep passes and drop a later fai
       const path = join(root, "report.json");
       const result = { name: join(root, file), status, assertionResults: [{ status }] };
       writeFileSync(path, JSON.stringify({ testResults: [result] }));
-      recordPassedFromVitestReport(root, path, plan.entries, plan.cached, plan.meta);
+      recordResults(root, readVitestReport(path), plan.entries, plan.meta);
     };
     process.env.LANG = "es_ES.UTF-8";
     const [slow, fast] = await Promise.all([planTestBatch(root), planTestBatch(root)]);
@@ -373,7 +372,7 @@ test("Playwright output does not invalidate E2E helpers but a changed fixture do
     const report = join(root, "report.json");
     const result = { name: join(root, file), status: "passed", assertionResults: [{ status: "passed" }] };
     writeFileSync(report, JSON.stringify({ testResults: [result] }));
-    recordPassedFromVitestReport(root, report, plan.entries, plan.cached, plan.meta);
+    recordResults(root, readVitestReport(report), plan.entries, plan.meta);
     assert.deepEqual(planCachedTests(root).reused, [file]);
     writeFileSync(join(root, "e2e/playwright-report/index.html"), "report");
     writeFileSync(join(root, "e2e/playwright-report/data/screenshot.png"), "screenshot");
@@ -383,5 +382,65 @@ test("Playwright output does not invalidate E2E helpers but a changed fixture do
     assert.deepEqual(planCachedTests(root).toRun, [file]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a changed run skips affected files that already passed; a warm run only fills the cache", () => {
+  const entries = new Map([
+    ["a.test.ts", { project: "unit", key: "1" }],
+    ["b.int.test.ts", { project: "integration", key: "2" }],
+    ["c.test.ts", { project: "unit-isolated", key: "3" }],
+    ["d.test.ts", { project: "unit", key: null }],
+  ]);
+  const plan = { entries, toRun: ["b.int.test.ts", "c.test.ts", "d.test.ts"], reused: ["a.test.ts"] };
+  assert.deepEqual(selectTests(plan, {}), plan.toRun);
+  assert.deepEqual(selectTests(plan, { affected: new Set(["a.test.ts", "b.int.test.ts"]) }), [
+    "b.int.test.ts",
+  ]);
+  // A file Vitest knows and the plan does not is never skipped in silence.
+  assert.deepEqual(selectTests(plan, { affected: new Set(["new.test.ts"]) }), ["new.test.ts"]);
+  assert.deepEqual(selectTests(plan, { warmLimit: 5 }), ["c.test.ts", "b.int.test.ts"]);
+  assert.deepEqual(selectTests(plan, { warmLimit: 5, project: "integration" }), ["b.int.test.ts"]);
+});
+
+test("the pass log keeps finished files and the run's own servers, even when cut mid-line", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ocw-pass-log-"));
+  const file = join(dir, "passes.jsonl");
+  const before = process.env.OCW_VERIFY_PASS_LOG;
+  process.env.OCW_VERIFY_PASS_LOG = file;
+  const servers = (...ports) => JSON.stringify({ leases: "/x", servers: ports.map((port) => ({ port })) });
+  const module = (name, state, tests) => ({
+    moduleId: name,
+    state: () => state,
+    children: { allTests: () => tests.map((s) => ({ result: () => ({ state: s }) })) },
+    project: {
+      getProvidedContext: () => ({
+        ocwTestPgServers: servers(55001, 55002),
+        ocwTestRedisServers: servers(55003),
+        other: "not json",
+      }),
+    },
+  });
+  try {
+    const log = new PassLog();
+    const good = module("/r/a.test.ts", "passed", ["passed", "skipped"]);
+    const bad = module("/r/b.test.ts", "failed", ["passed", "failed"]);
+    for (const m of [good, bad]) log.onTestModuleQueued(m);
+    for (const m of [good, bad]) log.onTestModuleEnd(m);
+    writeFileSync(file, `${readFileSync(file, "utf8")}{"name":"/r/c.te`);
+    const read = readPassLog(file);
+    assert.deepEqual(
+      read.results.map((r) => [r.name, r.status]),
+      [
+        ["/r/a.test.ts", "passed"],
+        ["/r/b.test.ts", "failed"],
+      ],
+    );
+    assert.deepEqual([...read.servers].sort(), [55001, 55002, 55003]);
+    assert.equal(readPassLog(join(dir, "missing")).results.length, 0);
+  } finally {
+    if (before === undefined) delete process.env.OCW_VERIFY_PASS_LOG;
+    else process.env.OCW_VERIFY_PASS_LOG = before;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -8,5 +8,5 @@ it("opens the advanced Settings anchor without any request identifier", () => {
       source: "system",
       link: { kind: "advanced_connections" },
     }),
-  ).toBe("/settings/connections#advanced");
+  ).toBe("/settings/mcp-servers#advanced");
 });

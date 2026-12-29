@@ -94,6 +94,18 @@ async function threadRootOf(tx: Tx, turn: Pick<AgentTurnRow, "messageId">): Prom
 }
 
 /**
+ * What a turn that was just marked stopped leaves open: its folder changes, private sign-ins and reviews end with it, and
+ * its live activity stops running (the clearing frame goes after the commit). Every path that sets `stopped_at` for a
+ * person runs it.
+ */
+export async function revokeTurnWork(tx: Tx, core: Core, turn: AgentTurnRow): Promise<void> {
+  if (core.localFolders) await stopFolderOperations(tx, core.localFolders, turn.eventId);
+  await core.stopPrivateSignIns?.(tx, turn.eventId);
+  await invalidateTurnReviews(tx, turn.eventId);
+  await finishActivityForTurn(tx, core, turn);
+}
+
+/**
  * Stops the turn `eventId` for the person of `req`, in their tenant transaction (see the file comment).
  * Throws the route's 404 / 403 / 409; answers `{ stopped: true, alreadyStopped }` otherwise.
  */
@@ -180,11 +192,7 @@ export async function stopTurn(
     throw new HttpError(409, "turn_done", "This turn already finished");
   }
 
-  if (core.localFolders) await stopFolderOperations(tx, core.localFolders, turn.eventId);
-  await core.stopPrivateSignIns?.(tx, turn.eventId);
-  await invalidateTurnReviews(tx, turn.eventId);
-  // The live activity stops running at once (its clearing frame goes after the commit).
-  await finishActivityForTurn(tx, core, turn);
+  await revokeTurnWork(tx, core, turn);
   // ADR-0042: stopping a task's turn stops the task, as the task's own Stop does (the person acted: no thread message;
   // the card says who stopped it; `wait_seq` moves, so no continuation is delivered).
   if (task && isActiveTask(task)) {

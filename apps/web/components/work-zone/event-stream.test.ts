@@ -99,6 +99,17 @@ describe("buildItems › runtime.update", () => {
   });
 });
 
+/** ADR-0158: a session goes on with another agent; the timeline says where, for every viewer. */
+describe("buildItems › runtime.switched", () => {
+  it("names both agents and the model the person picked", () => {
+    const event = { type: "runtime.switched", from: "codex", to: "claude-code", model: "opus" } as const;
+    expect(buildItems(live([event, { ...event, model: null }]))).toMatchObject([
+      { kind: "system", text: "Switched from Codex to Claude Code · opus", testId: "runtime-switch-line" },
+      { kind: "system", text: "Switched from Codex to Claude Code", testId: "runtime-switch-line" },
+    ]);
+  });
+});
+
 /**
  * The account switch line (07.18-12, D-08, PD-14): the API appends `account.switched` to the stored stream when a
  * session moves to another pool account, so every viewer sees when and why, also after a reload. The time is the

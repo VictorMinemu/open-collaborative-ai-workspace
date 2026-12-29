@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api";
-import { cardKeys, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
+import { cardKeys, hasViewerCopy, keepViewerView, PER_VIEWER_CARD_KINDS } from "@/lib/card-queries";
 import { AgentCardView, cardExpiresIn, ToolFieldList } from "./agent-card";
 import { MailFields } from "./private-mail";
 import {
@@ -559,11 +559,61 @@ it("names a connector account only for its requester in an exact card, never in 
   const own = renderTool(toolCard({}, { account }));
   expect(own).toContain('data-testid="tool-call-account"');
   expect(own).toContain("Work billing (default)");
+  // ADR-0166: the address too, so two accounts of one service cannot be confused.
+  const mailbox = { name: "personal", address: "ana@outlook.test", isDefault: false };
+  expect(renderTool(toolCard({}, { account: mailbox }))).toContain("personal (ana@outlook.test)");
+  expect(renderTool(summaryCard({}, { account: mailbox }))).not.toContain("ana@outlook.test");
   expect(renderTool(summaryCard({}, { account }))).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account }), "other-viewer")).not.toContain("Work billing");
   expect(renderTool(toolCard({}, { account: { removed: true } }))).toContain(
     'data-testid="tool-call-account-gone"',
   );
+});
+
+describe("ADR-0150: what the person's own message allowed", () => {
+  const messageId = "01a11635-d6e7-7c87-9f17-b6b1dc048977";
+  const decided = (over: Partial<AgentCardApprovalLink>, me = ME) =>
+    render(
+      toolCard(
+        { status: "succeeded", actions: [], viewerCan: [] },
+        { status: "applied", consent: { messageId, scope: "once" }, ...over },
+      ),
+      "Done",
+      { me, reportLinkFor: (id) => `/agents/ledger?m=${id}` },
+    );
+
+  it("says which account was used, only to the person whose account it is (ADR-0166)", () => {
+    const account = { name: "personal", address: "ana@outlook.test", isDefault: false };
+    const own = decided({ account });
+    expect(own).toContain("With your account personal (ana@outlook.test)");
+    expect(buttons(own)).toEqual(["Details"]);
+    expect(decided({ account }, "other-viewer")).not.toContain("ana@outlook.test");
+    expect(decided({ account: { removed: true } })).not.toContain("With your account");
+  });
+
+  it("is one quiet line that links the message and the result, never a question", () => {
+    const html = decided({ resultRoute: "/work-zone" });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Run write_note on Acme CRM");
+    expect(hrefs(html)).toEqual([`/agents/ledger?m=${messageId}`, "/work-zone"]);
+    expect(html).toContain("Allowed by your message");
+    expect(buttons(html)).toEqual(["Details"]);
+    expect(html).not.toContain('data-testid="agent-card"');
+  });
+
+  it("covers a wider permission and a call that is still running", () => {
+    const html = decided({ status: "approved", consent: { messageId, scope: "ongoing" } });
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain("Running: ");
+  });
+
+  it("never hides a failure, and a yes to a card keeps the card", () => {
+    expect(decided({ status: "failed" })).not.toContain("chat-receipt");
+    const answered = decided({ consent: { messageId, scope: "answer" } });
+    expect(answered).not.toContain('data-testid="chat-receipt"');
+    expect(answered).toContain('data-testid="agent-card"');
+    expect(answered).toContain("Allowed by your message");
+  });
 });
 
 describe("AgentCardView: a linked tool.call card, exact view (07.5-14, D-02, UI-SPEC Surface 1)", () => {
@@ -849,7 +899,7 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(textOf(html, "agent-card-wz-for")).toBe("Ana Pérez · proposed by Scout");
     expect(html).toContain("Fix the rounding error in invoice totals.");
     expect(textOf(html, "agent-card-wz-mode-line")).toBe(
-      "Asks before it changes files or runs commands. Bots never choose Full access.",
+      "It runs as you. Asks before it changes files or runs commands. Bots never choose Full access.",
     );
     expect(html).not.toContain("Full access</");
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
@@ -897,10 +947,82 @@ describe("AgentCardView: a linked Work Zone proposal card (07.5-14, D-03, UI-SPE
     expect(buttons(html)).toEqual(["Start session", "Dismiss"]);
   });
 
-  it("approved and applying: Starting…, no buttons", () => {
-    const html = renderWz(wzCard({ status: "running" }, { status: "approved" }));
-    expect(html).toContain('aria-label="Status: Starting…"');
+  it("ADR-0154: a start the device's owner still has to allow says who, until when, and leaves nothing to press", () => {
+    const html = renderWz(
+      wzCard(
+        {
+          status: "running",
+          viewerCan: [],
+          decision: {
+            outcome: "approved",
+            ...SAM_DECIDED,
+            by: { ...SAM_DECIDED.by, displayName: "Ana Pérez" },
+          },
+        },
+        { status: "approved", waitingFor: "Víctor Ruiz", useBy: in24h() },
+      ),
+    );
+    expect(html).toContain('aria-label="Status: Waiting for owner"');
+    expect(textOf(html, "agent-card-wz-waiting")).toMatch(
+      /^Waiting for Víctor Ruiz to allow it on MacBook Pro\. The session starts by itself when they do\. Expires in /,
+    );
+    expect(html).toMatch(/Requested by Ana Pérez/);
+    expect(html).not.toContain("Started by");
     expect(buttons(html)).toEqual([]);
+  });
+
+  it("ADR-0150: a start the person's message made keeps its card while the owner has to allow it", () => {
+    const consent = { messageId: "01a11635-d6e7-7c87-9f17-b6b1dc048977", scope: "once" as const };
+    const html = renderWz(
+      wzCard(
+        { status: "running", viewerCan: [] },
+        { status: "approved", waitingFor: "Víctor Ruiz", useBy: in24h(), consent },
+      ),
+    );
+    expect(html).not.toContain('data-testid="chat-receipt"');
+    expect(textOf(html, "agent-card-wz-waiting")).toContain("Waiting for Víctor Ruiz");
+    expect(html).toContain("Allowed by your message");
+    expect(
+      renderWz(wzCard({ status: "succeeded", viewerCan: [] }, { status: "applied", consent })),
+    ).toContain('data-testid="chat-receipt"');
+  });
+
+  it("ADR-0154: the prompt is open while the card waits for the person, and only folds once decided", () => {
+    const long = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`).join("\n");
+    const fields = wzCard().fields.map((f) => (f.label === "Prompt" ? { ...f, value: long } : f));
+    const open = renderWz(wzCard({ fields }));
+    expect(open).toContain("Step 12");
+    expect(open).not.toContain("line-clamp");
+    expect(open).not.toContain("Show more");
+    expect(renderWz(wzCard({ fields, status: "succeeded" }, { status: "applied" }))).toContain("line-clamp");
+  });
+
+  it.each([
+    [
+      "host_unavailable",
+      "MacBook Pro can't take sessions from other people yet. Ask its owner to update or pair it again.",
+    ],
+    ["project_archived", "billing-api is archived. Ask one of its leads to restore it."],
+  ] as const)("ADR-0154: %s says so before the click", (blocked, reason) => {
+    const html = renderWz(wzCard({}, { blocked }));
+    expect(textOf(html, "agent-card-wz-blocked")).toBe(reason);
+    expect(/<button[^>]*data-testid="agent-card-start"[^>]*>/.exec(html)?.[0]).toContain(
+      'aria-disabled="true"',
+    );
+  });
+
+  it.each([
+    ["host_request_rejected", "The owner of MacBook Pro declined this session."],
+    ["host_request_expired", "The owner of MacBook Pro didn't answer within 24 hours."],
+    ["no_account", "No account is ready for Claude Code on MacBook Pro."],
+  ])("ADR-0154: failed with %s reads in words", (resultCode, reason) => {
+    const html = renderWz(wzCard({ status: "failed", viewerCan: [] }, { status: "failed", resultCode }));
+    expect(textOf(html, "agent-card-failed-reason")).toBe(reason);
+    expect(textOf(html, "agent-card-wz-followup")).toBe(
+      resultCode.startsWith("host_request_")
+        ? "Ask Scout again if you still need it."
+        : "Ask Scout again when it's fixed.",
+    );
   });
 
   it("applied: Started, the started line and Open session to the result route", () => {
@@ -1849,6 +1971,17 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
     expect(badgeOf(render(setupCard(setupView("member")), "c", { me: ANA, author: NOVA }))).toEqual(english);
   });
 
+  it("reads a card that changed by itself again when its live copy lost the viewer's view", () => {
+    // After a decision the cached copy carries `viewerCan`; the next live update keeps it and has no view.
+    const request = { ...connectCard(undefined), kind: "person_request" as const, viewerCan: [] };
+    expect(hasViewerCopy(request)).toBe(false);
+    expect(hasViewerCopy({ ...request, personRequest: {} as AgentCard["personRequest"] })).toBe(true);
+    expect(hasViewerCopy(connectCard(undefined))).toBe(false);
+    expect(hasViewerCopy(connectCard(connectView()))).toBe(true);
+    expect(hasViewerCopy({ ...request, kind: "generic" })).toBe(true);
+    expect(hasViewerCopy({ ...request, kind: "generic", viewerCan: undefined })).toBe(false);
+  });
+
   it("keepViewerView keeps the viewer's connect view across a live update that carries none", () => {
     const kept = keepViewerView(connectCard(undefined, { version: 2 }), connectCard(connectView()));
     expect(kept.connect).toEqual(connectView());
@@ -1882,6 +2015,8 @@ describe("AgentCardView: the 07.26 platform kinds (D-34, CD-5, UI-SPEC § 2.1, �
         "connector_setup",
         "mini_app",
         "mini_app_draft",
+        "person_request",
+        "person_trust",
         "profile",
         "skill_draft",
         "skill_suggestion",

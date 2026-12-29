@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { dateTimeText } from "@/lib/clock";
 import { useDesktop } from "@/lib/desktop";
 import { folderIdentityMatches } from "./api";
 import { ApplyControls, DiscardWarning, FolderApplyStatus } from "./folder-apply-status";
@@ -311,14 +312,14 @@ export function FolderChangeReview({ context, bridge, revision, close, refresh, 
               <>
                 {" "}
                 · Returned{" "}
-                <time dateTime={preview.createdAt}>{new Date(preview.createdAt).toLocaleString()}</time>
+                <time dateTime={preview.createdAt}>{dateTimeText(new Date(preview.createdAt))}</time>
               </>
             ) : null}
             {status.expiresAt ? (
               <>
                 {" "}
                 · Server expiry{" "}
-                <time dateTime={status.expiresAt}>{new Date(status.expiresAt).toLocaleString()}</time>
+                <time dateTime={status.expiresAt}>{dateTimeText(new Date(status.expiresAt))}</time>
               </>
             ) : null}
           </DialogDescription>

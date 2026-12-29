@@ -68,6 +68,7 @@ import { useComposerViewport } from "./composer-viewport";
 import { type AskFile, ContextTray, ContextUnreadable } from "./context-tray";
 import { EffortChip } from "./effort-chip";
 import { JumpToLatest } from "./jump-to-latest";
+import { LostTurnNotice } from "./lost-turn-notice";
 import { MentionContext } from "./markdown";
 import { MessageList } from "./message-list";
 import { MessageUnavailable } from "./message-unavailable";
@@ -631,6 +632,13 @@ export function DirectChatBody({
                   {composerNote}
                   {panel}
                   {compacting.pending ? <CompactPendingNote /> : null}
+                  {queue.view?.lostTurn ? (
+                    <LostTurnNotice
+                      waiting={queue.running}
+                      pending={queue.retrying}
+                      retry={() => void queue.retryLost()}
+                    />
+                  ) : null}
                   {queueEnabled ? (
                     <BotQueueLine
                       count={queue.count}

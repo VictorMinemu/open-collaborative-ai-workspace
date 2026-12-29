@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PersonalAgentsSummary } from "./agent-chats";
+import { MyAppearance } from "./appearance";
 import { AutomationTimeZone } from "./automations";
 import { ClientKind, Id, IsoDateTime, OrgRole } from "./common";
 import { Permission } from "./permissions";
@@ -63,6 +64,8 @@ export const MeResponse = z.object({
    * servers.
    */
   tour: PersonTour.nullable().optional(),
+  /** ADR-0163: how the app looks for this person, and their company's defaults. Absent from older servers. */
+  appearance: MyAppearance.optional(),
 });
 export type MeResponse = z.infer<typeof MeResponse>;
 

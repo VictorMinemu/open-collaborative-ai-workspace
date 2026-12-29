@@ -1,4 +1,4 @@
-import type { CardFile, CardListEntry, ScheduledItem } from "@ocw/contracts";
+import { type CardFile, type CardListEntry, type ScheduledItem, watchWords } from "@ocw/contracts";
 import { automations } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
 import {
@@ -10,15 +10,15 @@ import {
 } from "../../lib/file-card";
 import { type ConversationAccess, scheduleChat } from "../chat";
 import { scheduleWords } from "./approval-kind";
-import { nextInstant } from "./schedule";
 import type { AutomationScheduled } from "./scheduled";
+import { nextFire } from "./watch-clock";
 
 function runs(row: ScheduledItem) {
   if (!row.nextRunAt || row.status !== "active" || row.endedAt) return [];
   const next = [row.nextRunAt];
   let at = new Date(row.nextRunAt);
   for (let i = 1; i < 3 && row.actionKind !== "reminder"; i++) {
-    const later = nextInstant(row.schedule, at);
+    const later = nextFire(row.schedule, row.watch ?? null, at);
     if (!later) break;
     next.push(later.toISOString());
     at = later;
@@ -74,7 +74,9 @@ export function automationFiles(
       title: cardTitle(item.name),
       enabled: !item.endedAt && item.status === "active",
       ended: !!item.endedAt,
-      schedule: cardFact(scheduleWords(item.schedule).when),
+      schedule: cardFact(
+        [scheduleWords(item.schedule).when, ...(item.watch ? [watchWords(item.watch)] : [])].join(" · "),
+      ),
       next: runs(item),
       model: item.model ? cardFact(item.model.modelId) : null,
       notify: reminder,
@@ -83,7 +85,9 @@ export function automationFiles(
         ? ["Send a reminder"]
         : row.fanOut
           ? ["Run on schedule", "Open a conversation for each new item"]
-          : ["Run on schedule"],
+          : item.watch
+            ? ["Read your connected services on schedule", "Tell you what matters"]
+            : ["Run on schedule"],
       lastRun: item.lastRun
         ? {
             status: {

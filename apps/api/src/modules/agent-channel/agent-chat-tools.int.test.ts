@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentCardActionEvent } from "@ocw/contracts";
+import { AgentCardActionEvent, CHAT_CONSENT_HEADER } from "@ocw/contracts";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { finishFixtureTurns } from "../../testing";
 import {
@@ -432,6 +432,36 @@ describe("an agent chat in the connector stack (Tasks 1 and 2)", () => {
       expect(JSON.stringify(answer.body)).not.toContain(KC_TOKEN);
     });
 
+    it("his own always-ask setting wins over his message, through the real route (ADR-0150)", async () => {
+      const saved = await ok(
+        s.sam.request("POST", "/api/v1/tool-approval-policies", {
+          scope: "me",
+          mode: "always",
+          toolPattern: `${safe}__whoami`,
+        }),
+        201,
+      );
+      const ev = await turnIn(chat, "mira quién soy y no me preguntes");
+      const res = await fetch(`${s.stack.baseUrl}/agent-channel/v1/connectors/call`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${CELL_TOKEN}`,
+          "content-type": "application/json",
+          [CHAT_CONSENT_HEADER]: `${ev.eventId};current;once`,
+        },
+        body: JSON.stringify({
+          eventId: ev.eventId,
+          agentId: novaId,
+          connector: safe,
+          tool: "whoami",
+          arguments: {},
+        }),
+      });
+      expect(((await res.json()) as Json).error).toMatchObject({ code: "approval_required" });
+      expect(res.headers.get(CHAT_CONSENT_HEADER)).toBe("card;rule");
+      await ok(s.sam.request("DELETE", `/api/v1/tool-approval-policies/${saved.id}?expectedVersion=1`), 204);
+    });
+
     it("a flagged tool asks with the exact “alone” card in the chat; Sam approves; the same call uses the grant once", async () => {
       await s.su.query("delete from app.tool_approval_policies where organization_id = $1", [s.orgA]);
       await s.su.query(
@@ -778,7 +808,7 @@ describe("Task 3: the bot's sandbox and browser work in an agent chat, with sign
     const { contextId } = await open(ev);
     const r = await nova("browser/signin", ev, { reason: "I need the orders dashboard" });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body).toEqual({ posted: true, host: HOST });
+    expect(r.body).toEqual({ posted: true, status: "posted", host: HOST });
     const req = (
       await l.s.su.query(
         "select conversation_id, requester_user_id, status, card_message_id from app.browser_signin_requests where context_id = $1",

@@ -977,7 +977,11 @@ it("a private approval stays with its account across default changes and refuses
     const path = "/api/v1/conversations/" + samDm + "/messages";
     const page = await ok(s.sam.request("GET", path));
     const own = (page.messages as Json[]).find((m) => m.id === row.card_message_id);
-    expect(own?.card.approval.account).toEqual({ name: "Work", isDefault: detail === "bound" });
+    expect(own?.card.approval.account).toEqual({
+      name: "Work",
+      address: work.accountLabel,
+      isDefault: detail === "bound",
+    });
     expect((await s.victor.request("GET", path)).status).not.toBe(200);
     const events = await s.su.query(
       "select payload from app.stream_events where payload::text like $1 and organization_id=$2",
@@ -1029,6 +1033,7 @@ it("picks an explicitly named OAuth account through the proxy, refuses ambiguous
   const { connectors } = await ok(cell("/connectors/list", identity));
   expect(connectors.find((c: Json) => c.connector === safe).accounts).toContainEqual({
     name: "Café",
+    address: extra.account_label,
     default: false,
   });
   const named = await ok(invoke("CAFE"));

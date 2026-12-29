@@ -208,6 +208,10 @@ describe("07.26 bootstrap seams (07.26-07)", () => {
       "connector_setup",
       "mini_app",
       "mini_app_draft",
+      // ADR-0151: the request card a teammate sent through the agents.
+      "person_request",
+      // ADR-0151: the receipt of a change of trust.
+      "person_trust",
       "profile",
       "skill_draft",
       // 07.45-16: the skill suggestion card projects each item's live state per viewer.

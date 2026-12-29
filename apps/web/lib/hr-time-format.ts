@@ -18,6 +18,7 @@ import {
   isoWeekday,
   mayWithdrawCorrection,
 } from "@ocw/contracts";
+import { clockFormat, wallTimeText } from "./clock";
 
 /**
  * 07.20-11 (D-21, D-33, PD-25): the words of My time, the day sheet and the correction dialog. Calendar days are the
@@ -97,7 +98,7 @@ export function viaText(via: HrCorrectionVia): string {
 
 /** `09:15` of an instant in `timeZone` (the person's). */
 export function timeIn(at: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return clockFormat("en-GB", {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
@@ -122,7 +123,7 @@ export function dateTimeShort(at: string, timeZone: string): string {
 }
 
 const timeOf = (e: { time: string; nextDay?: boolean | undefined }) =>
-  e.nextDay ? `${e.time} (next day)` : e.time;
+  e.nextDay ? `${wallTimeText(e.time)} (next day)` : wallTimeText(e.time);
 
 /**
  * A correction's change, one line per event, in the API's words (`time-text.ts`): a voided event paired with an added

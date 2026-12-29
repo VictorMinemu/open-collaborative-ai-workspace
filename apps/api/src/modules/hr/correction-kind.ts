@@ -7,7 +7,7 @@ import { conflict, HttpError } from "../../lib/errors";
 import type { ApplyResult, ApprovalKind, ApprovalRow } from "../approval";
 import { loadDirectory } from "../chat";
 import type { PermissionService } from "../organization";
-import { decideHr, listHrManagers, withHrLens } from "./access";
+import { decideHr, listHrManagers, openInHr, withHrLens } from "./access";
 import { TAINTED_WARNING } from "./change-kind";
 import {
   applyCorrection,
@@ -126,9 +126,11 @@ export function timeCorrectKind(deps: {
       { label: "Reason", value: clip(r.row.reason, 500) },
       { label: "Requested by", value: clip(requestedByText(label, r.row.via), 500) },
     ];
+    const step = stepOf(req, r.person);
     return {
       read: r,
-      step: stepOf(req, r.person),
+      step,
+      target: step === "person" ? `/hr/me/time?fix=${r.row.localDate}` : `/hr/time?person=${r.person.id}`,
       title: clip(`Time correction · ${r.person.displayName}`, 200),
       fields,
     };
@@ -212,7 +214,7 @@ export function timeCorrectKind(deps: {
       return { type: "fields", title: w.title, fields: w.fields };
     },
 
-    async headline(tx, req): Promise<ApprovalHeadline> {
+    async headline(tx, req, viewerUserId): Promise<ApprovalHeadline> {
       const w = await wordsOf(tx, req);
       if (!w) return { title: GONE_TITLE, context: null, requester: "HR", tags: [] };
       return {
@@ -220,6 +222,8 @@ export function timeCorrectKind(deps: {
         context: "HR",
         requester: "HR",
         tags: w.read.row.tainted ? [{ label: "Outside content", tone: "warning" }] : [],
+        // The person's own step is decided on its card only: their time page can just cancel it.
+        ...(w.step === "person" ? {} : await openInHr(tx, perms, viewerUserId, "hr.manage", w.target)),
       };
     },
 
@@ -238,9 +242,7 @@ export function timeCorrectKind(deps: {
             {
               kind: "open",
               label: "Open in panel",
-              target: person
-                ? `/hr/me/time?fix=${w.read.row.localDate}`
-                : `/hr/time?person=${w.read.person.id}`,
+              target: w.target,
             },
           ],
           summary: person ? CORRECTION_CONFIRM_SUMMARY : CORRECTION_REVIEW_SUMMARY,

@@ -21,6 +21,7 @@ import {
   memoryNodeLabel,
   scopeAccessibleName,
 } from "@/lib/memory-tree";
+import { clockFormat } from "./clock";
 
 /**
  * The Files tree's pure model (Phase 07.25, D-02, D-04, D-31, D-45, UI-SPEC § 2.2-2.5): one description of every
@@ -109,7 +110,8 @@ export interface FilesTreeModel {
 
 export type FilesLoadStatus = "loading" | "error" | "ready";
 
-/** The sandbox as `GET /agents/:id/sandbox` and its lists answer it (D-31); `timeout`: didn't wake in 60 s. */
+/** The sandbox as `GET /agents/:id/sandbox` and its lists answer it (D-31); `timeout`: didn't wake in 60 s; `off`: a
+ * switch keeps it from starting (its files still list). */
 export type FilesSandboxState =
   | "running"
   | "stopped"
@@ -117,7 +119,8 @@ export type FilesSandboxState =
   | "absent"
   | "disk_full"
   | "error"
-  | "timeout";
+  | "timeout"
+  | "off";
 
 export interface FilesTreeInput {
   /** The page's bot: every locator names it. */
@@ -128,11 +131,19 @@ export interface FilesTreeInput {
     status: FilesLoadStatus;
     scopes: readonly MemoryScope[];
     files: Readonly<Record<string, readonly MemoryFileMeta[]>>;
+    /** Scopes whose list never arrived and failed. */
+    failed?: readonly string[];
   };
-  /** `null`: the viewer may not manage this bot's sandbox (or it is off). `folders` is keyed by path, `""` the top. */
+  /**
+   * `null`: the viewer may not manage this bot's sandbox. `folders` is keyed by path, `""` the top, and holds the last
+   * answer of each; `failed`: folders that never answered; `stale`: a refresh failed since; `retrying`: Try again runs.
+   */
   sandbox: null | {
     state: FilesSandboxState;
     folders: Readonly<Record<string, readonly SandboxFileEntry[]>>;
+    failed?: readonly string[];
+    stale?: boolean;
+    retrying?: boolean;
   };
   /** In chats, in the server's order (newest first). */
   uploads: { status: FilesLoadStatus; items: readonly UploadItem[]; hasMore: boolean };
@@ -158,8 +169,8 @@ const LOADING = "Loading…";
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const shortDayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const shortYearFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
-const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-const fullFmt = new Intl.DateTimeFormat("en", { dateStyle: "full", timeStyle: "short" });
+const timeFmt = clockFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const fullFmt = clockFormat("en", { dateStyle: "full", timeStyle: "short" });
 
 /** "10:42" today, "3 Dec" this year, "3 Dec 2025" before (UI-SPEC § 2.2, In chats). */
 export function fileShortDate(iso: string, now: Date = new Date()): string {
@@ -266,6 +277,7 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
   }
 
   const files = new Map(Object.entries(memory.files));
+  const failed = new Set(memory.failed);
   const walk = (list: readonly MemoryNode[], parent: FilesNode, scopeId: string) => {
     for (const m of list) {
       const path = m.path ?? "";
@@ -324,7 +336,8 @@ function addMemory(b: Builder, memory: NonNullable<FilesTreeInput["memory"]>): v
       scope,
       detail: s.loaded ? filesLabel(s.fileCount ?? 0) : undefined,
     });
-    if (!s.loaded) b.status(node, LOADING, "loading");
+    if (!s.loaded && failed.has(scope.id)) b.status(node, "Couldn't load these files.", "error", true);
+    else if (!s.loaded) b.status(node, LOADING, "loading");
     else if ((s.children?.length ?? 0) === 0) b.status(node, "No files yet.", "muted");
     else walk(s.children ?? [], node, scope.id);
   }
@@ -334,7 +347,10 @@ const SANDBOX_BADGE: Partial<Record<FilesSandboxState, NonNullable<FilesNode["ba
   stopped: { text: "Asleep", tone: "outline" },
   starting: { text: "Starting…", tone: "outline" },
   disk_full: { text: "Full", tone: "warning" },
+  off: { text: "Off", tone: "outline" },
 };
+/** The rows are the last ones that arrived: the sandbox does not answer now. */
+const STALE_BADGE = { text: "Not updated", tone: "warning" } as const;
 
 function sortEntries(entries: readonly SandboxFileEntry[]): SandboxFileEntry[] {
   return [...entries].sort((a, b) =>
@@ -343,7 +359,11 @@ function sortEntries(entries: readonly SandboxFileEntry[]): SandboxFileEntry[] {
 }
 
 function addSandbox(b: Builder, sandbox: NonNullable<FilesTreeInput["sandbox"]>, agentName: string): void {
-  const badge = SANDBOX_BADGE[sandbox.state];
+  // Files that arrived stay on screen in every state: only a sandbox with nothing to show says its state in a row.
+  const listed = (sandbox.folders[""]?.length ?? 0) > 0;
+  const failed = new Set(sandbox.failed);
+  const unanswered = sandbox.stale || sandbox.state === "error" || sandbox.state === "timeout";
+  const badge = listed && unanswered ? STALE_BADGE : SANDBOX_BADGE[sandbox.state];
   const root = b.add({
     id: "root:sandbox",
     kind: "root",
@@ -358,7 +378,14 @@ function addSandbox(b: Builder, sandbox: NonNullable<FilesTreeInput["sandbox"]>,
     ...(badge ? { badge } : {}),
     detail: badge?.text ?? "Files",
   });
-  switch (sandbox.state) {
+  if (!listed && sandbox.retrying) {
+    b.status(root, "Trying again…", "progress");
+    return;
+  }
+  switch (listed ? "running" : sandbox.state) {
+    case "off":
+      b.status(root, "Turned off.", "muted");
+      return;
     case "starting":
       b.status(root, "Waking the sandbox…", "progress");
       return;
@@ -376,6 +403,10 @@ function addSandbox(b: Builder, sandbox: NonNullable<FilesTreeInput["sandbox"]>,
   }
   const fill = (parent: FilesNode, path: string) => {
     const list = sandbox.folders[path];
+    if (!list && path !== "" && failed.has(path)) {
+      b.status(parent, "Couldn't load this folder.", "error", true);
+      return;
+    }
     if (!list) {
       b.status(parent, LOADING, "loading");
       return;

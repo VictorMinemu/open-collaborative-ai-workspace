@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useApproval, useDecideApproval } from "@/lib/approval-queries";
+import { wallTimeText } from "@/lib/clock";
 import {
   canWithdraw,
   clockKindLabel,
@@ -186,8 +187,8 @@ export function DaySheetView(props: DaySheetViewProps) {
           <span className="font-semibold">{formatMinutes(s.workedMinutes)}</span>
           <span className="text-muted-foreground">
             {" "}
-            worked · In {s.firstIn ?? "--:--"} · Breaks {formatMinutes(s.breakMinutes)} · Out{" "}
-            {s.lastOut ?? "--:--"}
+            worked · In {wallTimeText(s.firstIn ?? "--:--")} · Breaks {formatMinutes(s.breakMinutes)} · Out{" "}
+            {wallTimeText(s.lastOut ?? "--:--")}
           </span>
         </p>
       </div>

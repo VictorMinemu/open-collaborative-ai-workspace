@@ -6,7 +6,9 @@ import type {
 import {
   type AgentChannelAutomationPropose,
   AUTOMATION_LIMITS,
+  AutomationWatchSettings,
   followUpEveryMinutes,
+  WATCH_REPORT_LIMITS,
 } from "./agent-channel-protocol.js";
 import { type AgentChannelClient, AgentChannelHttpError } from "./api-client.js";
 // tool-guard.ts imports `automationTaintedSentence` back (its taint block for this tool). Both sides use the other's
@@ -51,7 +53,7 @@ export const AUTOMATION_PROPOSE_SENTENCES = {
   unknown_turn: () => "This conversation turn is no longer active.",
   unreachable: () => "The workspace didn't answer. Try again in a moment.",
   extra_keys: () =>
-    "That tool only takes a name, instructions, a cron schedule, a time zone, where to deliver and a daily run limit.",
+    "That tool only takes a name, instructions, a cron schedule, a time zone, where to deliver, a daily run limit and watch settings.",
 } as const;
 
 /** The gate's refusal on a tainted turn (tool-guard.ts): the same sentence the tool and the API give. */
@@ -87,6 +89,7 @@ const KEYS: ReadonlySet<string> = new Set([
   "routineTemplate",
   "source",
   "language",
+  "watch",
 ]);
 const TIME_ZONE = /^[A-Za-z0-9_+\-/]{1,64}$/u;
 
@@ -122,6 +125,29 @@ export function automationProposalOf(
   const timeZone = typeof p.timeZone === "string" ? p.timeZone.trim() : "";
   if (!TIME_ZONE.test(timeZone)) {
     return { error: 'timeZone must be an IANA time zone, like "Europe/Madrid".', code: "bad_params" };
+  }
+  // ADR-0157: a watch always tells its owner in private, and its run limit follows the schedule.
+  const watch = p.watch === undefined ? undefined : AutomationWatchSettings.safeParse(p.watch);
+  if (watch) {
+    if (!watch.success || p.routineTemplate !== undefined || p.source !== undefined || p.language !== undefined) {
+      return {
+        error:
+          "watch takes only alertsPerDay (0 to " +
+          `${WATCH_REPORT_LIMITS.alertsPerDayMax}), summaryAt ("08:00" or null) and quiet ({from, to} or null), and no routineTemplate or source.`,
+        code: "bad_params",
+      };
+    }
+    return {
+      body: {
+        eventId: t.eventId,
+        agentId: t.agentId,
+        name,
+        instructions,
+        schedule: { cron, timeZone },
+        target: { kind: "dm" },
+        watch: watch.data,
+      },
+    };
   }
   if (p.deliverTo !== "here" && p.deliverTo !== "dm") {
     return {
@@ -195,7 +221,9 @@ const DESCRIPTION =
   "when they ask for something recurring. For a WhatsApp follow-up (a rule in their own words about new messages in " +
   'their allowed WhatsApp chats), set source "personal_whatsapp", deliverTo dm and a cron every 5 to 15 minutes; ' +
   "each run reads only the new messages and opens one new chat per matching message with ocw_conversation_open " +
-  "(the message ref as its key). Write the rule as they said it, never a fixed person or chat they did not name.";
+  "(the message ref as its key). Write the rule as they said it, never a fixed person or chat they did not name. " +
+  "To be told only when something matters (new mail, orders, projects), or for a daily summary of it, pass watch: " +
+  "each run then looks, and speaks only when there is something new.";
 
 function proposeTool(deps: Deps, ctx: AutomationToolContext): OpenClawAgentTool {
   const name = AUTOMATION_PROPOSE_TOOL;
@@ -255,7 +283,33 @@ function proposeTool(deps: Deps, ctx: AutomationToolContext): OpenClawAgentTool 
           type: "integer",
           minimum: 1,
           maximum: AUTOMATION_LIMITS.maxRunsPerDayCeiling,
-          description: "Optional cap on runs per day; omit it for the default.",
+          description: "Optional cap on runs per day; omit it for the default and for a watch.",
+        },
+        watch: {
+          type: "object",
+          additionalProperties: false,
+          description:
+            "Makes it a watch. cron is then how often to look and instructions what matters and in which services. {} takes the defaults: 5 alerts a day, no summary, no quiet hours.",
+          properties: {
+            alertsPerDay: {
+              type: "integer",
+              minimum: 0,
+              maximum: WATCH_REPORT_LIMITS.alertsPerDayMax,
+              description: "How many times a day it may interrupt; 0 with summaryAt is a summary only.",
+            },
+            summaryAt: {
+              type: ["string", "null"],
+              description:
+                'The daily summary\'s local time, like "08:00". It also carries what was not urgent.',
+            },
+            quiet: {
+              type: ["object", "null"],
+              additionalProperties: false,
+              description: "Local hours without alerts, like 21:00 to 08:00.",
+              properties: { from: { type: "string" }, to: { type: "string" } },
+              required: ["from", "to"],
+            },
+          },
         },
       },
       required: ["name", "instructions", "cron", "timeZone", "deliverTo"],

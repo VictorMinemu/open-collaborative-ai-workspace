@@ -406,6 +406,22 @@ describe("connect card: sign-in (W2)", () => {
     expect(text(render(signIn({ opensServer: null })))).not.toContain("whole company");
   });
 
+  it("says before the tap that only work accounts can sign in, and the way for a personal one (ADR-0166)", () => {
+    const out = render(signIn({ workAccountsOnly: "other_way" }));
+    const described = String(control("connect-sign-in")["aria-describedby"]).split(" ");
+    expect(described.map((id) => textById(out, id)).join(" ")).toContain("tell me its address");
+    expect(text(render(signIn({ workAccountsOnly: "only" }, "es")))).toContain("no personales");
+    expect(render(signIn())).not.toContain("connect-work-only");
+  });
+
+  it("the receipt of a personal connection names the account; a mismatch keeps its own line (ADR-0166)", () => {
+    expect(text(render(receipt({ label: "ana@outlook.test" })))).toContain("Account: ana@outlook.test");
+    expect(render(receipt({ label: null }))).not.toContain("connect-account");
+    expect(render(receipt({ label: "ana@", providerLabel: "ben@outlook.test" }))).not.toContain(
+      "connect-account",
+    );
+  });
+
   it("in Spanish every word is the Spanish row", () => {
     const out = text(render(signIn({}, "es")));
     expect(out).toContain("Inicia sesión con Notion");

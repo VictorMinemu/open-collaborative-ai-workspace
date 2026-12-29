@@ -195,6 +195,13 @@ Recent decisions affecting current work:
 | 261226-pcs | The device owner's own Claude Code setup (skills, agents, plugins, hooks, MCP) in the turns they write, saved approvals off (ADR-0135) | 2026-12-26 | PR to staging | [261226-pcs-personal-claude-setup](./quick/261226-pcs-personal-claude-setup/) |
 | 261226-wzp | On a phone the Work Zone conversation owns the screen: one bar on top, one row to write in, the rest in two sheets | 2026-12-26 | PR to staging | [261226-wzp-work-zone-phone](./quick/261226-wzp-work-zone-phone/) |
 | 261227-sq1 | Guard staging promotion and preserve production data through migration | 2026-12-27 | (local) | [261227-sq1-safe-staging-promotion](./quick/261227-sq1-safe-staging-promotion/) |
+| 261228-e5o | Agents share files after outside content; persona files in AI chats with preview and download (ADR-0141) | 2026-12-28 | (local) | [261228-e5o-agent-file-sending-preview-on-click-down](./quick/261228-e5o-agent-file-sending-preview-on-click-down/) |
+| 261228-fcf | Move Composio advanced connections to Settings › MCP servers as a prominent card; drop the incident sentence | 2026-12-28 | 6117cae1a | [261228-fcf-move-composio-advanced-connections-setup](./quick/261228-fcf-move-composio-advanced-connections-setup/) |
+| 261228-ibe | Installed workspace hands external links to the system browser again | 2026-12-28 | (local) | [261228-ibe-installed-workspace-hands-external-links](./quick/261228-ibe-installed-workspace-hands-external-links/) |
+| 261228-mva | `pnpm verify` for several agents on one machine: shared cache, turns, kept passes, container cleanup | 2026-12-28 | (local) | [261228-mva-verify-for-many-agents](./quick/261228-mva-verify-for-many-agents/) |
+| 261228-uco | `pnpm verify` reuses integration passes by the code each test used (ADR-0142); test containers on their own port range | 2026-12-28 | (local) | [261228-uco-verify-by-used-code](./quick/261228-uco-verify-by-used-code/) |
+| 261228-mig | `pnpm verify` reuses integration passes across migrations by the tables and functions each test used (ADR-0143); chat rename deadlock fixed | 2026-12-28 | (local) | [261228-mig-verify-by-database-use](./quick/261228-mig-verify-by-database-use/) |
+| 261228-grd | Agent chat attachments: images for ChatGPT-plan bots, desktop thumbnails, files in a new agent chat | 2026-12-28 | 231fd6bda | [261228-grd-agent-chat-attachments-images-for-chatgp](./quick/261228-grd-agent-chat-attachments-images-for-chatgp/) |
 
 ### Roadmap Evolution
 

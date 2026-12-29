@@ -10,6 +10,7 @@ import { CalendarDays, ChevronRight, Mic } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { dateTimeText } from "@/lib/clock";
 import { useMe } from "@/lib/queries";
 import { AgentPagePane } from "../agent-page-pane";
 import { discardAudio, MeetingAudio } from "./meeting-audio";
@@ -249,7 +250,7 @@ function ReviewedList({ onOpen }: { onOpen: (draft: MeetingDraft) => void }) {
               <span className="grid min-w-0 gap-1 [overflow-wrap:anywhere]">
                 {item.title}
                 <span className="text-muted-foreground text-sm">
-                  {new Date(item.updatedAt).toLocaleString()} · Revision {item.revision}
+                  {dateTimeText(new Date(item.updatedAt))} · Revision {item.revision}
                 </span>
               </span>
               <ChevronRight className="size-4 shrink-0" aria-hidden />

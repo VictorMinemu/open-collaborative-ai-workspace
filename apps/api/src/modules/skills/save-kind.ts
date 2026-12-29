@@ -2,13 +2,15 @@ import { agents, orgMembers, type Tx } from "@ocw/db";
 import { eq, sql } from "drizzle-orm";
 import { HttpError } from "../../lib/errors";
 import { type ApplyResult, type ApprovalKind, type ApprovalRow, actionHash } from "../approval";
+import { draftChangedText } from "./changes";
 import {
   blockingOf,
   closeSkillDraft,
   findingsOf,
+  keptIsTrusted,
   loadSkillDraft,
   payloadOf,
-  prepareSkillDraft,
+  prepareStoredDraft,
   SKILL_SAVE_KIND,
   type SkillDraftRow,
   saveDraftAsVersion,
@@ -84,9 +86,16 @@ export async function checkEditedGrowthDraft(tx: Tx, ctx: SkillsCtx, d: SkillDra
     throw gone();
 }
 
-/** "New skill: {title}" / "Update to {title}" (server-composed, never the agent's words for the card). */
-export function skillDraftCardTitle(draft: Pick<SkillDraftRow, "skillId">, title: string): string {
-  return (draft.skillId ? `Update to ${title}` : `New skill: ${title}`).slice(0, 200);
+/** "New skill: {title}" / "Update to {title}" / "Your copy of {title}" (server-composed, never the agent's words). */
+export function skillDraftCardTitle(
+  draft: Pick<SkillDraftRow, "skillId" | "payload">,
+  title: string,
+): string {
+  const copy = !draft.skillId && payloadOf(draft)?.keep;
+  return (draft.skillId ? `Update to ${title}` : `${copy ? "Your copy of" : "New skill:"} ${title}`).slice(
+    0,
+    200,
+  );
 }
 
 /**
@@ -109,6 +118,18 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
 
     async gone(tx, row) {
       return (await ctx.core.growthGuard?.closed(tx, row.id)) ? "memory_review_closed" : null;
+    },
+    async sameAction(tx, row) {
+      const draft = await draftOf(tx, ctx, row);
+      const payload = draft ? payloadOf(draft) : null;
+      return draft && payload && !draft.growthSuggestionId
+        ? [draft.skillId, draft.baseVersionId, skillDraftHash(payload)]
+        : [row.id];
+    },
+    /** ADR-0160: a change is judged by the lines it adds and removes, not by the skill around them. */
+    async consentText(tx, row) {
+      const draft = await draftOf(tx, ctx, row);
+      return draft && draftChangedText(tx, ctx, draft);
     },
     async hashInput(tx, row) {
       const draft = await draftOf(tx, ctx, row);
@@ -222,9 +243,11 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
         return { ok: true };
       }
 
-      const fresh = await prepareSkillDraft({ ...payload, changelog: payload.changelog ?? undefined });
+      const fresh = await prepareStoredDraft(tx, ctx, payload);
       if (!fresh || fresh.prepared.blocked) return { ok: false, code: "skill_blocked" };
       const { prepared } = fresh;
+      // ADR-0160: a copy of text the person did not write stays marked as such.
+      const outsideContent = draft.tainted || !(await keptIsTrusted(tx, payload, draft.ownerUserId));
       try {
         const { versionId } = await createPersonalSkill(tx, ctx, {
           ownerUserId: draft.ownerUserId,
@@ -239,7 +262,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
             origin: "agent",
             authorUserId: draft.ownerUserId,
             authorAgentId: draft.agentId,
-            outsideContent: draft.tainted,
+            outsideContent,
           },
           actorUserId: draft.ownerUserId,
         });

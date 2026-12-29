@@ -3,6 +3,7 @@ export * from "./auth";
 export * from "./background";
 export * from "./chmu";
 export * from "./company-processes";
+export * from "./person-requests";
 export * from "./preparation";
 export * from "./routing";
 export * from "./source-proof";

@@ -1,6 +1,8 @@
 import {
   type AllowedModel,
   agentColorOf,
+  type BotCapabilities,
+  type BotPolicy,
   type CreatePersonalBotRequest,
   type CreatePersonalBotResponse,
   EventTypes,
@@ -12,8 +14,9 @@ import { and, asc, eq, inArray, isNull, like, or, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type AuthContext, authOf, type Core } from "../../core";
 import { badRequest, conflict } from "../../lib/errors";
+import { loadPolicy } from "../bot-capabilities";
 import { dmKey, ensureDm, unreadAgentChatCounts } from "../chat";
-import { createPermissionService, type PermissionService } from "../organization";
+import { agentResource, createPermissionService, type PermissionService } from "../organization";
 import { beginOnboarding } from "./onboarding";
 import { onboardingLocaleFor } from "./onboarding-locale";
 import { nextFreeUsername, slugifyUsername } from "./providers";
@@ -46,6 +49,24 @@ export interface PersonalBotInput extends CreatePersonalBotRequest {
   /** The template and version this bot is forked from (D-05). */
   templateId?: string;
   templateVersion?: number;
+}
+
+/**
+ * What a new personal agent has switched on (ADR-0155): Internet, Sandbox and Browser, so it can work without its owner
+ * finding three switches first. These are only the agent's own switches: the organization's policy, its Sandbox & Browser
+ * switch, the kill switch and every deny rule still decide each turn. The browser reaches the web without asking the
+ * internet policy, so it stays off where that policy, a rule that denies its owner the internet (`ownerOnline`, the
+ * resolver's `bot.internet`), or the template the agent comes from, keeps the agent offline.
+ * Stored explicitly and only here: an agent that already exists, whose missing switches read as off, never changes.
+ */
+export function newAgentSwitches(
+  policy: Pick<BotPolicy, "capabilities">,
+  chosen: Record<string, unknown>,
+  ownerOnline: boolean,
+): Pick<BotCapabilities, "internet" | "sandbox" | "browser"> {
+  const { orgWide, personal } = policy.capabilities.internet;
+  const online = orgWide && personal && ownerOnline && chosen.internet !== false;
+  return { internet: true, sandbox: true, browser: online };
 }
 
 function firstName(displayName: string): string {
@@ -118,6 +139,11 @@ export async function createPersonalBot(
   const instructions =
     body.instructions ?? `You are ${name}, the personal assistant of ${ownerName}. Be concise and helpful.`;
 
+  const chosen = body.capabilities ?? {};
+  const facts = { scope: "personal" as const, ownerUserId: auth.userId, disabled: false, unitPath: [] };
+  const ownerOnline = await perms.can(req, tx, "bot.internet", agentResource(facts, auth.userId));
+  const capabilities = { ...newAgentSwitches(await loadPolicy(tx), chosen, ownerOnline), ...chosen };
+
   const [row] = await tx
     .insert(agents)
     .values({
@@ -133,7 +159,7 @@ export async function createPersonalBot(
       createdBy: auth.userId,
       scope: "personal",
       ownerUserId: auth.userId,
-      capabilities: body.capabilities ?? {},
+      capabilities,
       templateId: body.templateId ?? null,
       templateVersion: body.templateVersion ?? null,
     })
@@ -174,6 +200,11 @@ export async function createPersonalBot(
       username,
       model: `${model.provider}/${model.modelId}`,
       runtime: "openclaw",
+      capabilities: {
+        internet: capabilities.internet,
+        sandbox: capabilities.sandbox,
+        browser: capabilities.browser,
+      },
     },
   });
   await publishAgent(core, tx, EventTypes.agentCreated, agent);

@@ -46,8 +46,9 @@ const EN = {
   advanced_open: "Open",
   advanced_open_settings: "Open Settings",
   advanced_web: "Turn this on in Settings on the web.",
-  advanced_settings_disclosure:
-    "Accounts connected through Composio are kept by Composio, not here. They can't be exported: if you stop using Composio, people sign in again. In May 2026 Composio asked every customer to replace their keys after a security incident.",
+  advanced_settings_disclosure: "They can't be exported: if you stop using Composio, people sign in again.",
+  advanced_settings_lead:
+    "Let people connect services that need a registered app, with one Composio account for the whole company.",
   advanced_settings_on: "On",
   advanced_settings_off: "Off",
   advanced_settings_needs_key: "Needs a new key",
@@ -57,7 +58,7 @@ const EN = {
   advanced_settings_replace: "Replace key",
   advanced_settings_turn_off: "Turn off",
   advanced_settings_confirm: "Turn off advanced connections?",
-  advanced_settings_it: "Prefer your company's own app for a service? IT can still register it in",
+  advanced_settings_it: "Prefer your company's own app for a service? Add it in the list above.",
   advanced_settings_cancel: "Cancel",
   advanced_error: "Something went wrong. Try again.",
   // Kind row and pill words (UI-SPEC "State vocabulary").
@@ -180,6 +181,9 @@ const EN = {
   account_hint_account: "Use the {label} account.",
   same_service_hint: "If {service} signs you in as {previous}, switch to {label} there.",
   opens_to_company: "This opens {service} to the whole company.",
+  work_accounts_only: "This sign-in takes work or school accounts only, not personal ones.",
+  work_accounts_other_way:
+    "This sign-in takes work or school accounts only. For a personal Outlook.com or Hotmail account, tell me its address and I'll connect it another way.",
   opening: "Opening {service}…",
   // W3: secret.
   secret_lead: "Paste your {service} key.",
@@ -209,6 +213,7 @@ const EN = {
   // W5: receipt.
   receipt_me: "Your {service} is connected",
   receipt_me_sub: "Only you can use it",
+  receipt_me_account: "Account: {label}",
   receipt_shared: "{label} is connected for {audience}",
   receipt_shared_sub: "{n} people can use it now",
   receipt_granted: "{names} can now use {label}",
@@ -259,7 +264,8 @@ const EN = {
   turn_chose_account: "{name} chose the {label} account for {service}.",
   // The model's sentence for every outcome and refusal (`connectModelSentence`).
   model_card_posted: "A card to connect {service} is now in the chat. Ask the person to use it.",
-  model_already_connected: "{service} is already connected.",
+  model_already_connected:
+    "{service} is already connected. To add another account, call ocw_connect again with account: its address or a short name.",
   model_not_found: "I couldn't find a service called {service}.",
   model_has_api:
     "Check ocw_connector_find for an official connection. If it has a different name, retry ocw_connect with that name. Only use ocw_api_draft with this request id if the documentation covers the requested task.",
@@ -398,8 +404,9 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   advanced_open: "Abrir",
   advanced_open_settings: "Abrir Ajustes",
   advanced_web: "Actívalo en Ajustes en la web.",
-  advanced_settings_disclosure:
-    "Las cuentas conectadas con Composio las guarda Composio, no este espacio. No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión. En mayo de 2026 Composio pidió a todos sus clientes cambiar las claves tras un incidente de seguridad.",
+  advanced_settings_disclosure: "No se pueden exportar: si dejas Composio, la gente vuelve a iniciar sesión.",
+  advanced_settings_lead:
+    "Permite conectar servicios que necesitan una aplicación registrada, con una cuenta de Composio para toda la empresa.",
   advanced_settings_on: "Activadas",
   advanced_settings_off: "Desactivadas",
   advanced_settings_needs_key: "Necesita una clave nueva",
@@ -409,7 +416,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   advanced_settings_replace: "Cambiar la clave",
   advanced_settings_turn_off: "Desactivar",
   advanced_settings_confirm: "¿Desactivar las conexiones avanzadas?",
-  advanced_settings_it: "¿Prefieres la aplicación de tu empresa para un servicio? TI puede registrarla en",
+  advanced_settings_it:
+    "¿Prefieres la aplicación de tu empresa para un servicio? Añádela en la lista de arriba.",
   advanced_settings_cancel: "Cancelar",
   advanced_error: "Algo salió mal. Inténtalo de nuevo.",
   kind_label: "Conexión",
@@ -525,6 +533,9 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   account_hint_account: "Usa la cuenta {label}.",
   same_service_hint: "Si {service} entra como {previous}, cambia a {label} allí.",
   opens_to_company: "Esto abre {service} a toda la empresa.",
+  work_accounts_only: "Aquí solo valen cuentas de trabajo o de centro educativo, no personales.",
+  work_accounts_other_way:
+    "Aquí solo valen cuentas de trabajo o de centro educativo. Si es una cuenta personal de Outlook.com o Hotmail, dime su dirección y la conecto de otra forma.",
   opening: "Abriendo {service}…",
   secret_lead: "Pega tu clave de {service}.",
   secret_lead_hint: "Pega tu clave de {service} ({hint}).",
@@ -550,6 +561,7 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   cancelled: "Cancelado. No cambió nada.",
   receipt_me: "Tu {service} está conectado",
   receipt_me_sub: "Solo tú puedes usarlo",
+  receipt_me_account: "Cuenta: {label}",
   receipt_shared: "{label} está conectado para {audience}",
   receipt_shared_sub: "{n} personas pueden usarlo ya",
   receipt_granted: "{names} ya puede usar {label}",
@@ -594,7 +606,8 @@ const ES: Readonly<Record<ConnectCopyKey, string>> = {
   turn_connected_as: "{name} conectó {service} como {label}.",
   turn_chose_account: "{name} eligió la cuenta {label} para {service}.",
   model_card_posted: "Hay una tarjeta en el chat para conectar {service}. Pide a la persona que la use.",
-  model_already_connected: "{service} ya está conectado.",
+  model_already_connected:
+    "{service} ya está conectado. Para añadir otra cuenta, llama otra vez a ocw_connect con account: su dirección o un nombre corto.",
   model_not_found: "No encontré ningún servicio llamado {service}.",
   model_has_api:
     "Busca una conexión oficial con ocw_connector_find. Si tiene otro nombre, reintenta ocw_connect con ese nombre. Usa ocw_api_draft con este id solo si la documentación permite la tarea solicitada.",

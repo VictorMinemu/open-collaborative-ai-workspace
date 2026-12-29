@@ -1,4 +1,5 @@
 import type { AiGeneration, AiQueueState, AiUsageKind } from "@ocw/contracts";
+import { timeText } from "./clock";
 
 /**
  * Usage formatting for AI chats (05-08, AICHAT-07, P-11): token counts, costs and the answer footer. Pure, so the
@@ -188,7 +189,7 @@ export function usageTitle(g: AiGeneration): string | undefined {
  */
 export function formatResetTime(resetsAt: string, now = new Date(), locale?: string): string {
   const at = new Date(resetsAt);
-  const time = at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+  const time = timeText(at, locale, { hour: "numeric", minute: "2-digit" });
   return at.toDateString() === now.toDateString() ? time : `${time} tomorrow`;
 }
 

@@ -11,6 +11,7 @@ import { OsNotifier } from "@/components/notifications/os-notifier";
 import { SearchPalette, SearchPaletteProvider, useSearchPalette } from "@/components/search/search-palette";
 import { TourLayer, tourHoldsDrawer } from "@/components/tour/tour";
 import { useIsDesktop } from "@/hooks/use-media-query";
+import { useClock } from "@/lib/clock";
 import { useEnsureTimeZone } from "@/lib/time-zone";
 import { AppRail } from "./app-rail";
 import { MOBILE_NAV_SELECTOR, MobileTopBar } from "./mobile-nav";
@@ -41,6 +42,8 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
   const immersive = immersiveRoute(pathname);
   // 07.24 D-18: a person without a stored zone gets the browser's, once per session, silently.
   useEnsureTimeZone(me);
+  // ADR-0163: what stays on screen beside Settings (sidebar, dock) follows the clock the person just chose.
+  useClock();
 
   // The drawer closes after a navigation the person starts while it is open: an item in it (e.g. picking a channel
   // from the section sidebar) or back/forward. Not after one they did not start: /chat redirects to the default
@@ -107,7 +110,7 @@ export function AppShell({ me, children }: { me: MeResponse; children: ReactNode
               is positioned against it too. */}
               <div
                 data-testid="app-shell"
-                className="relative flex h-dvh w-full overflow-hidden bg-background"
+                className="relative flex h-app w-full overflow-hidden bg-background"
               >
                 {isDesktop ? <AppRail me={me} /> : null}
                 <div className="flex min-w-0 flex-1 flex-col">

@@ -13,8 +13,8 @@ import {
   SetupStatusResponse,
   type SignInRequest,
 } from "@ocw/contracts";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiRequestError, api, isApiError, setUnauthorizedHandler } from "./api";
+import { QueryCache, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiRequestError, api, isApiError, isUnavailable, setUnauthorizedHandler } from "./api";
 import { admissionScope, clearAdmissions } from "./work-admission";
 import { clearHeldPrompts } from "./work-outbox";
 
@@ -69,6 +69,27 @@ export function recheckSessionOnUnauthorized(qc: QueryClient): () => void {
     unsubscribe();
     stop();
   };
+}
+
+/**
+ * What is on screen stays there while the server does not answer: a refresh nobody answered leaves the data it had, to
+ * be read again (`refetchUnanswered`), and only a query with nothing to show fails. A refusal is an answer and fails.
+ */
+export function keepLoadedCache(): QueryCache {
+  return new QueryCache({
+    onError: (error, query) => {
+      if (query.state.data === undefined || !isUnavailable(error)) return;
+      query.setState({ status: "success", error: null });
+    },
+  });
+}
+
+/** What nobody answered is read again once the server is back. */
+export function refetchUnanswered(qc: QueryClient): void {
+  void qc.refetchQueries({
+    type: "active",
+    predicate: ({ state }) => state.isInvalidated || (state.status === "error" && isUnavailable(state.error)),
+  });
 }
 
 /** Pass `enabled: false` to only observe the cached value (never triggers a request). */

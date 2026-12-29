@@ -604,15 +604,17 @@ describe("levels and the schedule (D-08)", () => {
     expect(h.updater.install).not.toHaveBeenCalled();
   });
 
-  it("off never checks by itself, and a click still checks and downloads", async () => {
+  // ADR-0162 amends D-08: `off` looks once a day so the title bar can say so; it never downloads by itself.
+  it("off never downloads by itself, and a click still checks and downloads", async () => {
     h = harness();
     h.controller.start();
     h.controller.onDaemonStatus(status("off"));
     await vi.advanceTimersByTimeAsync(3 * DAY);
-    expect(h.updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(4);
+    expect(h.updater.downloadUpdate).not.toHaveBeenCalled();
     await h.controller.check("click");
     await flush();
-    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(5);
     expect(h.updater.downloadUpdate).toHaveBeenCalledTimes(1);
     expect(h.controller.view().phase).toBe("ready");
   });
@@ -636,7 +638,7 @@ describe("levels and the schedule (D-08)", () => {
     expect(h.updater.install).not.toHaveBeenCalled();
   });
 
-  it("level changes cancel or reschedule the checks and never drop a ready update", async () => {
+  it("level changes keep one daily check and never drop a ready update", async () => {
     h = harness();
     h.updater.available = null;
     h.controller.start();
@@ -644,10 +646,10 @@ describe("levels and the schedule (D-08)", () => {
     await flush();
     h.controller.onDaemonStatus(status("off"));
     await vi.advanceTimersByTimeAsync(2 * DAY);
-    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(3);
     h.controller.onDaemonStatus(status("automatic"));
     await flush();
-    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(h.updater.checkForUpdates).toHaveBeenCalledTimes(3);
     h.updater.available = "0.5.1";
     await vi.advanceTimersByTimeAsync(DAY);
     expect(h.controller.view().phase).toBe("ready");

@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { dateTimeText } from "@/lib/clock";
 
 /**
  * The kill switch (07.8-19; D-09, U-11, UI-SPEC §4.2): stops every sandbox and browser of the organization and blocks
@@ -30,7 +31,7 @@ export function killDialogBody(running: SandboxIsolationInfo["running"]): string
 
 /** "Oct 14, 10:31" in the viewer's time zone. */
 export function stoppedAt(iso: string): string {
-  return new Date(iso).toLocaleString("en", {
+  return dateTimeText(new Date(iso), "en", {
     month: "short",
     day: "numeric",
     hour: "2-digit",

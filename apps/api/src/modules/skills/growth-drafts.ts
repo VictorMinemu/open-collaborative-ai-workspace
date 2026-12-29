@@ -3,7 +3,7 @@ import { type Tx, tenantOf } from "@ocw/db";
 import { reservedSkillNames } from "./create";
 import {
   checkSkillDraftLimits,
-  latestVersionOf,
+  currentVersionOf,
   liveBlockOf,
   loadSkillDraft,
   payloadOf,
@@ -85,7 +85,7 @@ export async function stageGrowthSkillUpdate(
     !proof ||
     proof.scopeId ||
     proof.agentId !== agentId ||
-    (await latestVersionOf(tx, skillId)) !== baseVersionId
+    (await currentVersionOf(tx, skillId)) !== baseVersionId
   )
     return null;
   const pair = await growthVersionPair(tx, ctx, p);
@@ -125,7 +125,7 @@ export async function growthDraftBinding(tx: Tx, ctx: SkillsCtx, d: SkillDraftRo
     skillDraftHash(payload) !== d.draftSha256 ||
     payload.files.length ||
     (d.skillId &&
-      (!d.baseVersionId || !payload.changelog || (await latestVersionOf(tx, d.skillId)) !== d.baseVersionId))
+      (!d.baseVersionId || !payload.changelog || (await currentVersionOf(tx, d.skillId)) !== d.baseVersionId))
   )
     return null;
   const proof = await ctx.core.growthGuard?.binding(

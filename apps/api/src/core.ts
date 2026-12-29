@@ -10,6 +10,7 @@ import type { FileRefResolver } from "./lib/file-refs";
 import type { Jobs } from "./lib/jobs";
 import type { NoticeWriter } from "./lib/notices";
 import type { OriginNames } from "./lib/origin-names";
+import type { PersonRequestPort } from "./lib/person-requests";
 import type { PoolHealthEvents } from "./lib/pool-health-events";
 import type { RedisBus } from "./lib/redis";
 import type { SecretStore } from "./lib/secret-store";
@@ -116,6 +117,8 @@ export interface Core {
     claims: readonly HelperClaim[],
   ) => Promise<HelperView["claims"]>;
   missionCommands?: MissionCommands;
+  /** ADR-0151: requests between people, owned by the background module. Absent = never offered, never run. */
+  personRequests?: PersonRequestPort;
   missionForTurn?: (tx: Tx, taskId: string) => Promise<TurnMission | null>;
   /**
    * 07.25-14 (D-02, D-20): resolves a FileRef as a viewer in the four roots (memory, sandbox, attachment, saved), each

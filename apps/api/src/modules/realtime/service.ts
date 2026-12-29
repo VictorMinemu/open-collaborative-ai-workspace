@@ -123,12 +123,18 @@ export interface RealtimeService {
   authorizeEphemeral(auth: AuthContext, frame: EphemeralFrame): Promise<boolean>;
   /** Register who may subscribe to topics with this prefix (B1: `conv`, B3: `ws`, …). Last one wins. */
   registerTopicAuthorizer(prefix: TopicPrefix, authorizer: TopicAuthorizer): void;
+  /**
+   * Decide a subscription. An authorizer that fails (the database is restarting) rejects: nothing is granted, and the
+   * caller must not report it as a denial, which clients rightly never ask again.
+   */
   authorizeTopic(auth: AuthContext, topic: string): Promise<boolean>;
   replay(ctx: TenantCtx, topic: string, afterSeq: number): Promise<ReplayResult>;
   /** Register the payload rewrite of replayed events on topics with this prefix (07.10-07, LO-02). Last one wins. */
   registerReplayMapper(prefix: TopicPrefix, mapper: ReplayMapper): void;
   /** A session-bound stream must be authorized inside the replay transaction before and after loading. */
   registerReplayGuard(prefix: TopicPrefix, guard: ReplayGuard): void;
+  /** Runs when frames may have been lost between API and Redis: whoever holds a cursor must resume from it. */
+  onGap(listener: () => void): () => void;
   /** Low-level fan-out subscription (used by the /ws gateway and server-side consumers). */
   listen(topic: string, listener: (frame: ServerFrame) => void): Promise<() => Promise<void>>;
   /**
@@ -346,12 +352,7 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
       const parsed = parseTopic(topic);
       if (!parsed) return false;
       const fn = authorizers.get(parsed.prefix);
-      if (!fn) return false;
-      try {
-        return (await fn(auth, parsed.id)) === true;
-      } catch {
-        return false;
-      }
+      return fn ? (await fn(auth, parsed.id)) === true : false;
     },
 
     async reauthorizeTopic(auth, topic) {
@@ -442,6 +443,8 @@ export function createRealtimeService(deps: { db: TenantDb; bus: RedisBus }): Re
         return { events, lastSeq, truncated };
       });
     },
+
+    onGap: (listener) => deps.bus.onGap(listener),
 
     async listen(topic, listener) {
       return deps.bus.subscribe(topicChannel(topic), (msg) => {

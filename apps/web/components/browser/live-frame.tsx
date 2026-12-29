@@ -33,6 +33,7 @@ import {
 } from "./live-input";
 import { endedSentence, type LiveUiState, type LiveView, showsFrames } from "./live-store";
 import { useOptionalLiveView } from "./live-view-provider";
+import { pressMark } from "./press-mark";
 
 /**
  * The frame area of the live view (07.8-22; UI-SPEC §1.1–1.4, Accessibility "Frame"). It shows the page (the latest
@@ -80,7 +81,9 @@ export function placeholderOf(v: Pick<LiveView, "server" | "bot">, state: LiveUi
         title: "Private sign-in in progress",
         body:
           s?.controller === "other_device"
-            ? "You're signing in on another device."
+            ? s.resumable
+              ? "Your connection dropped while you had control. Take control to continue."
+              : "You're signing in on another device."
             : `${s?.memberName ?? "Someone"} is signing in. The view comes back when they hand control back.`,
         strong: true,
       };
@@ -267,6 +270,7 @@ export function LiveFrame({
     const box = boxOf();
     const frame = box ? mouseFrame(event, e, box, page) : null;
     if (frame) live.input(frame);
+    if (frame && event === "down") pressMark(area.current, e);
   };
 
   // Modifiers pressed on the page (never characters): released there when the keyboard leaves it (Shift+Esc, a click
@@ -335,7 +339,10 @@ export function LiveFrame({
       live.input(swipe);
       return;
     }
-    for (const frame of tapFrames(from, box, page) ?? []) live.input(frame);
+    const tap = tapFrames(from, box, page);
+    if (!tap) return;
+    for (const frame of tap) live.input(frame);
+    pressMark(area.current, from);
   };
   const onFingerCancel = () => {
     finger.current = null;

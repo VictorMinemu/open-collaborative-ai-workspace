@@ -202,7 +202,7 @@ async function queueHolidayChanges(
   }
 }
 
-async function liveDates(tx: Tx, calendarId: string): Promise<Set<string>> {
+export async function liveDates(tx: Tx, calendarId: string): Promise<Set<string>> {
   const list = await tx
     .select({ date: hrHolidays.date })
     .from(hrHolidays)
@@ -243,6 +243,36 @@ export async function addHoliday(
   return toHoliday(row);
 }
 
+/** Adds the holidays whose date is not live yet and answers how many (the caller holds the HR lens). */
+export async function addHolidays(
+  core: Pick<Core, "audit" | "jobs">,
+  tx: Tx,
+  userId: string,
+  calendarId: string,
+  holidays: readonly { date: string; name: string }[],
+): Promise<number> {
+  await loadCalendar(tx, calendarId);
+  const live = await liveDates(tx, calendarId);
+  const fresh = holidays.filter((h) => !live.has(h.date));
+  if (fresh.length === 0) return 0;
+  const { organizationId } = tenantOf(tx);
+  // LO-05: a date someone else added meanwhile is skipped like one already live, never a 500 for the whole list.
+  const added = (
+    await tx
+      .insert(hrHolidays)
+      .values(
+        fresh.map((h) => ({ organizationId, calendarId, date: h.date, name: h.name, createdBy: userId })),
+      )
+      .onConflictDoNothing()
+      .returning({ date: hrHolidays.date })
+  ).map((r) => r.date);
+  if (added.length > 0) {
+    await queueHolidayChanges(core, tx, calendarId, added);
+    await auditCalendar(core, tx, calendarId);
+  }
+  return added.length;
+}
+
 /**
  * `POST /hr/calendars/:id/holidays/paste` (manager, D-30): every parsed line whose date is not live yet is added (the
  * others, and a date added concurrently, are counted as skipped), every refused line reported by its number. Queues the people on the calendar for
@@ -255,29 +285,9 @@ export async function pasteHolidays(
   calendarId: string,
   text: string,
 ): Promise<HrHolidayPasteResult> {
-  await loadCalendar(tx, calendarId);
   const parsed = parseHolidayPaste(text);
-  const live = await liveDates(tx, calendarId);
-  const fresh = parsed.holidays.filter((h) => !live.has(h.date));
-  let added: string[] = [];
-  if (fresh.length > 0) {
-    const { organizationId } = tenantOf(tx);
-    // LO-05: a date someone else added meanwhile is skipped like one already live, never a 500 for the whole paste.
-    added = (
-      await tx
-        .insert(hrHolidays)
-        .values(
-          fresh.map((h) => ({ organizationId, calendarId, date: h.date, name: h.name, createdBy: userId })),
-        )
-        .onConflictDoNothing()
-        .returning({ date: hrHolidays.date })
-    ).map((r) => r.date);
-  }
-  if (added.length > 0) {
-    await queueHolidayChanges(core, tx, calendarId, added);
-    await auditCalendar(core, tx, calendarId);
-  }
-  return { added: added.length, skipped: parsed.holidays.length - added.length, errors: parsed.errors };
+  const added = await addHolidays(core, tx, userId, calendarId, parsed.holidays);
+  return { added, skipped: parsed.holidays.length - added, errors: parsed.errors };
 }
 
 /**

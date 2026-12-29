@@ -1277,6 +1277,13 @@ export const SkillDraftCardView = z
         chatTitle: z.string().min(1).max(200).nullable(),
       })
       .optional(),
+    /** ADR-0160: the person's own copy of a skill somebody else maintains. */
+    copy: z.boolean().optional(),
+    /** ADR-0160: `files` lists only what changes. The other files of the skill stay. */
+    partial: z.boolean().optional(),
+    /** ADR-0160: a saved one. `undone`: it went back since. `mayUndo`: what it saved is still in use. */
+    undone: z.boolean().optional(),
+    mayUndo: z.boolean().optional(),
   })
   .refine(
     (card) =>

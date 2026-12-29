@@ -465,6 +465,66 @@ describe("the port switches a run's session to its model before the turn (D-15, 
     },
   );
 
+  it.each([
+    [false, "steered"],
+    [true, "declined"],
+  ])(
+    "joins the owner's words to their own run only, never to a colleague's request (%s)",
+    async (colleague, expected) => {
+      // ADR-0151: what such a run says goes to a colleague.
+      const { runtime, dispatches } = createFakeRuntime({
+        dispatchResults: [{}, { dispatchResult: { deferredToActiveRun: "steer" } }],
+      });
+      const inner = runtime.channel.inbound.dispatch;
+      let release = () => {};
+      const working = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      runtime.channel.inbound.dispatch = async (params) => {
+        const result = await inner(params);
+        if (dispatches.length === 1) await working;
+        return result;
+      };
+      const port = createOpenClawPort({
+        runtime,
+        accountId: "default",
+        cfg: {},
+        log: { info: () => {}, warn: () => {} },
+        poolDriver: { apply: async () => ({ changed: false }) } as never,
+      });
+      await port.reconcile(withExtra);
+      const m = runMention({ conversationKind: "dm" });
+      const request = {
+        requestId: "7b0c3b52-6d6c-4a3c-9f0a-3a3f1f6f0c11",
+        kind: "question" as const,
+        from: "Nacho",
+        text: "¿Hora?",
+        earlier: [],
+      };
+      const run = port.dispatchMention(
+        { ...m, turn: { ...m.turn, ...(colleague ? { personRequest: request } : {}) } },
+        deliver,
+        new AbortController().signal,
+      );
+      await expect.poll(() => dispatches.length).toBe(1);
+      const outcome = await port.steer?.({
+        type: "agent.turn_steer.v1",
+        seq: 1,
+        eventId: m.eventId,
+        steerEventId: "5d3f7b52-6d6c-4a3c-9f0a-3a3f1f6f0c12",
+        agentId: m.ocwAgentId,
+        conversationId: m.conversationId,
+        messageId: "msg-2",
+        body: "Entre nosotros",
+        author: { kind: "user", id: "u-sam", displayName: "Sam Lee" },
+      } as never);
+      release();
+      await run;
+      expect(outcome).toBe(expected);
+      expect(dispatches).toHaveLength(colleague ? 1 : 2);
+    },
+  );
+
   it("a mention with model patches its session before dispatch", async () => {
     const order: string[] = [];
     const { patcher, calls } = fakePatcher(order);

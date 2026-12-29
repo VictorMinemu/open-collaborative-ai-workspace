@@ -428,6 +428,20 @@ async function seedOrg(c: pg.Client, org: string) {
     org,
     user,
   ]);
+  // ADR-0159: the member's own sidebar (an open section, a group and the chat in it), owner-only.
+  const sidebarGroup = randomUUID();
+  await q(
+    "insert into app.sidebar_sections (organization_id, user_id, key, open) values ($1, $2, 'wz:personal', true)",
+    [org, user],
+  );
+  await q(
+    "insert into app.sidebar_groups (id, organization_id, user_id, area, name, position) values ($1, $2, $3, 'chats', 'Clients', 0)",
+    [sidebarGroup, org, user],
+  );
+  await q(
+    "insert into app.sidebar_group_items (organization_id, user_id, conversation_id, group_id) values ($1, $2, $3, $4)",
+    [org, user, conv, sidebarGroup],
+  );
   await q(
     "insert into app.ai_generations (id, organization_id, conversation_id, assistant_message_id, requester_user_id, backend, provider, model_id, status, instance_id, finished_at) values ($1, $2, $3, $4, $5, 'org_key', 'anthropic', 'claude-sonnet-5-5', 'completed', 'api-1', now())",
     [completedGen, org, conv, assistant, user],
@@ -1415,6 +1429,8 @@ async function seedOrg(c: pg.Client, org: string) {
     "insert into app.notices (organization_id, user_id, agent_id, kind, source, source_ref_type, source_ref_id, title, body, link_kind, link_conversation_id) values ($1, $2, $3, 'agent.notice', 'agent', 'agent_turn', $4, 'Mine sent you a notice', 'The report is ready.', 'conversation', $5)",
     [org, user, personal, eventId, dm],
   );
+  // ADR-0163: the company's look.
+  await q("insert into app.organization_appearance (organization_id, accent) values ($1, '#0f766e')", [org]);
   await q(
     "insert into app.person_preferences (organization_id, user_id, time_zone) values ($1, $2, 'Europe/Madrid')",
     [org, user],
@@ -1463,6 +1479,10 @@ async function seedOrg(c: pg.Client, org: string) {
   );
   await q(
     "insert into app.work_project_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
+    [org, user, agent, conv, randomUUID()],
+  );
+  await q(
+    "insert into app.settings_proposals(organization_id,requested_by,agent_id,conversation_id,event_id,payload) values ($1,$2,$3,$4,$5,'{}')",
     [org, user, agent, conv, randomUUID()],
   );
 
@@ -2287,6 +2307,48 @@ describe("tenant isolation (RLS)", () => {
         "insert into app.coordination_source_proofs (organization_id,user_id,case_id,agent_id,source_kind,source_id,case_version) select $1,$2,id,$3,'board',uuidv7(),1 from app.coordination_cases where organization_id=$1 and sender_id=$2",
         [org, owner, actor],
       );
+      // ADR-0151: a relayed case and the recipient's trust in its sender.
+      await migrator.query(
+        "insert into app.person_requests (id,organization_id,sender_id,recipient_id,kind,to_agent_id) select id,$1,sender_id,recipient_id,kind,$2 from app.coordination_cases where organization_id=$1 and sender_id=$3",
+        [org, actor, owner],
+      );
+      await migrator.query(
+        "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','settings')",
+        [org, reader, owner],
+      );
+      const visible = (user: string, table: string) =>
+        inTenant(org, async () => (await app.query(`select 1 from ${table}`)).rowCount, user);
+      expect(await visible(owner, "app.person_requests"), "the sender").toBe(1);
+      expect(await visible(reader, "app.person_requests"), "the recipient").toBe(1);
+      expect(await visible(admin, "app.person_requests"), "an admin").toBe(0);
+      expect(await visible(reader, "app.person_trust"), "the owner of the trust").toBe(1);
+      expect(await visible(owner, "app.person_trust"), "the trusted person").toBe(0);
+      expect(await visible(admin, "app.person_trust"), "an admin").toBe(0);
+      // Nobody gives themselves somebody else's trust, not even with an upsert.
+      for (const user of [owner, admin]) {
+        await expect(
+          inTenant(
+            org,
+            () =>
+              app.query(
+                "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$3,'always','chat') on conflict (organization_id,owner_id,person_id) do update set level='always'",
+                [org, reader, owner],
+              ),
+            user,
+          ),
+        ).rejects.toThrow(/row-level security/);
+      }
+      await expect(
+        inTenant(
+          org,
+          () =>
+            app.query(
+              "insert into app.person_trust (organization_id,owner_id,person_id,level,set_via) values ($1,$2,$2,'always','chat')",
+              [org, owner],
+            ),
+          owner,
+        ),
+      ).rejects.toThrow(/person_trust_self_ck/);
       const device = randomUUID(),
         project = randomUUID(),
         request = randomUUID(),
@@ -2367,6 +2429,8 @@ describe("tenant isolation (RLS)", () => {
       const scoped =
         tbl === "app.coordination_cases" ||
         tbl === "app.coordination_drafts" ||
+        tbl === "app.person_requests" ||
+        tbl === "app.person_trust" ||
         tbl === "app.coordination_source_proofs" ||
         tbl === "app.preparation_grants" ||
         tbl === "app.company_procedures" ||
@@ -2416,6 +2480,9 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.work_browser_signins" ||
                   tbl === "app.work_session_follows" ||
                   tbl === "app.work_zone_user_preferences" ||
+                  tbl === "app.sidebar_sections" ||
+                  tbl === "app.sidebar_groups" ||
+                  tbl === "app.sidebar_group_items" ||
                   tbl === "app.dictation_user_preferences" ||
                   tbl === "app.notices" ||
                   tbl === "app.saved_files" ||
@@ -2462,6 +2529,7 @@ describe("tenant isolation (RLS)", () => {
                   tbl === "app.skill_growth_evaluations" ||
                   tbl === "app.skill_growth_examples" ||
                   tbl === "app.work_project_proposals" ||
+                  tbl === "app.settings_proposals" ||
                   tbl.startsWith("app.local_folder") ||
                   BACKGROUND_TABLES.includes(tbl) ||
                   tbl.startsWith("app.mini_app") ||
@@ -2960,6 +3028,8 @@ describe("tenant isolation (RLS)", () => {
     expect((await cardWith("report", "succeeded", "approved")).rowCount).toBe(1);
     // Phase 07.45 (D-25, D-36): the platform-owned skill suggestion card.
     expect((await cardWith("skill_suggestion", "info", null)).rowCount).toBe(1);
+    // ADR-0151: a colleague's request.
+    expect((await cardWith("person_request", "pending", null)).rowCount).toBe(1);
     await expect(cardWith("poll", "pending", null)).rejects.toThrow(/message_cards_kind_check/);
     await expect(cardWith("report", "done", null)).rejects.toThrow(/message_cards_status_check/);
     await expect(cardWith("report", "pending", "maybe")).rejects.toThrow(/message_cards_decision_check/);
@@ -3472,6 +3542,10 @@ describe("tenant isolation (RLS)", () => {
         "memory_files",
         "memory_proposals",
         "memory_scopes",
+        // ADR-0159: a person's sidebar.
+        "sidebar_group_items",
+        "sidebar_groups",
+        "sidebar_sections",
         "vault_items",
         "work_browser_signins",
         "work_zone_user_preferences",

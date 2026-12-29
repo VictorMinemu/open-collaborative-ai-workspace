@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   AUTOMATION_LIMITS,
+  AutomationWatch,
+  AutomationWatchSettings,
   BotWorkSessionReadModel,
   REMINDER_NOTE_MAX,
   ReminderBoardDateSchedule,
@@ -29,6 +31,10 @@ const edited = {
   reminderNote: z.string().trim().max(REMINDER_NOTE_MAX).optional(),
   when: schedule.optional(),
   maxRunsPerDay: z.int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling).optional(),
+  watch: AutomationWatchSettings.refine(
+    (v) => Object.values(v).some((x) => x !== undefined),
+    "Include at least one watch setting",
+  ).optional(),
 };
 const change = { automationId: uuid, expectedVersion: version };
 const before = uuid.optional();
@@ -49,8 +55,8 @@ export const managementInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("preview"), when: cron }),
   z
     .strictObject({ action: z.literal("update"), ...change, ...edited })
-    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay }) =>
-      [name, instructions, reminderNote, when, maxRunsPerDay].some((value) => value !== undefined),
+    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay, watch }) =>
+      [name, instructions, reminderNote, when, maxRunsPerDay, watch].some((value) => value !== undefined),
     ),
   z.strictObject({ action: command, ...change }),
 ]);
@@ -119,6 +125,7 @@ export const AgentChannelAutomationManageResponse = z.union([
       reminderNote: edited.reminderNote.unwrap().nullable(),
       maxRunsPerDay: edited.maxRunsPerDay.unwrap(),
       preapprovedToolCount: z.int().nonnegative(),
+      watch: AutomationWatch.nullable().optional(),
     }),
   }),
   z.strictObject({ ok, action: z.literal("runs"), runs: z.array(run).max(30), nextCursor }),
@@ -179,12 +186,14 @@ const settings = {
 const title = z.string().trim().min(1).max(200);
 const queueCommand = z.enum(["cancel_prompt", "run_next"]);
 const sessionCommand = z.enum(["interrupt", "settle", "reopen", "archive"]);
+const answer = z.enum(["once", "deny"]);
 const operation = z.enum([
   "prompt",
   "interrupt",
   "edit_prompt",
   "cancel_prompt",
   "run_next",
+  "answer_approval",
   "settings",
   "rename",
   "settle",
@@ -212,6 +221,8 @@ export const controlParameters = z.strictObject({
   promptId: uuid.optional(),
   expectedVersion: version.optional(),
   title: title.optional(),
+  approvalId: uuid.optional(),
+  decision: answer.optional(),
   ...settings,
 });
 export const controlInput = z.discriminatedUnion("action", [
@@ -223,6 +234,12 @@ export const controlInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("edit_prompt"), ...queuedPrompt, text: promptText }),
   z.strictObject({ action: queueCommand, ...queuedPrompt }),
+  z.strictObject({
+    action: z.literal("answer_approval"),
+    ...sessionId,
+    approvalId: uuid,
+    decision: answer,
+  }),
   z
     .strictObject({ action: z.literal("settings"), ...sessionId, ...settings })
     .refine(
@@ -301,4 +318,74 @@ export const AgentChannelWorkZoneControlResponse = z.union([
   refused,
   z.strictObject({ ok, action: operation, status: z.literal("proposed"), approvalId: uuid }),
   z.strictObject({ ok, action: z.literal("interrupt"), status: z.literal("requested") }),
+]);
+
+// ADR-0150: the person's message answers a waiting card (contracts `chat-consent.ts`).
+export const answerInput = z.strictObject({
+  outcome: z.enum(["approved", "denied"]),
+  approvalId: uuid.optional(),
+});
+export type AgentChannelApprovalAnswer = z.infer<typeof answerInput> & { eventId: string; agentId: string };
+const cardTitle = z.string().max(200);
+export const AgentChannelApprovalAnswerResponse = z.union([
+  refused.extend({
+    sentence: z.string().min(1).max(300),
+    waiting: z
+      .array(z.strictObject({ approvalId: uuid, title: cardTitle }))
+      .max(10)
+      .optional(),
+  }),
+  z.strictObject({
+    ok,
+    approvalId: uuid,
+    title: cardTitle,
+    status: z.enum(["running", "applied", "waiting_for_owner", "denied"]),
+    resultRoute: z.string().max(300).nullable(),
+  }),
+]);
+
+// ADR-0161: settings by chat (contracts `agent-settings.ts`). The API holds each change to its operation's own shape and
+// a read says what that shape is, so neither list is repeated here.
+const area = z.enum(["hr", "me", "company"]);
+const opName = z.string().regex(/^[a-z_.]{3,60}$/u);
+const settingsChange = z.strictObject({
+  op: opName,
+  id: uuid.optional(),
+  values: z.record(z.string().max(60), z.json()).default({}),
+});
+const changes = z.array(settingsChange).min(1).max(10);
+const settingsSearch = z.string().trim().min(1).max(80);
+export const settingsParameters = z.strictObject({
+  action: z.enum(["read", "change"]),
+  area: area.optional(),
+  search: settingsSearch.optional(),
+  changes: changes.optional(),
+});
+export const settingsInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("read"), area, search: settingsSearch.optional() }),
+  z.strictObject({ action: z.literal("change"), changes }),
+]);
+export type AgentChannelSettings = z.infer<typeof settingsInput> & { eventId: string; agentId: string };
+export const AgentChannelSettingsResponse = z.union([
+  refused,
+  z.strictObject({
+    ok,
+    action: z.literal("read"),
+    settings: z.strictObject({
+      area,
+      canChange: z.boolean(),
+      askInstead: z.array(z.string().max(200)).max(5),
+      current: z.record(z.string(), z.json()),
+      missing: z.array(z.string().max(300)).max(20),
+      operations: z
+        .array(z.strictObject({ op: opName, needsId: z.boolean(), values: z.string().max(1000) }))
+        .max(20),
+    }),
+  }),
+  z.strictObject({
+    ok,
+    action: z.literal("change"),
+    status: z.enum(["proposed", "applied"]),
+    approvalId: uuid,
+  }),
 ]);

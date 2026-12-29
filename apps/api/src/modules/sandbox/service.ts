@@ -222,7 +222,12 @@ export async function reserveSandbox(
 }
 
 /** How long a reservation may wait for the outcome of `ensure` (the API's own deadlines stay well under it). */
-const STALE_RESERVATION = sql.raw("interval '5 minutes'");
+const STALE_RESERVATION_MINUTES = 5;
+const STALE_RESERVATION = sql.raw(`interval '${STALE_RESERVATION_MINUTES} minutes'`);
+
+/** Whether a `starting` row is an orphan nobody will finish (the same rule as `releaseStaleReservations`, for a read). */
+export const reservationExpired = (updatedAt: string | Date): boolean =>
+  Date.now() - new Date(updatedAt).getTime() > STALE_RESERVATION_MINUTES * 60_000;
 
 /** Releases orphan `starting` rows of this container kind (the organization's, under the cap lock). */
 async function releaseStaleReservations(tx: Tx, container: SandboxContainer): Promise<void> {

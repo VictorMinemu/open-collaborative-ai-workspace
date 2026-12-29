@@ -309,6 +309,88 @@ describe("files: the owner attaches and downloads them; the agent's turn lists t
   });
 });
 
+describe("files on a new chat: staged in the agent's DM, copied in by the chat's first message (quick 261228-grd)", () => {
+  const chatCount = async () =>
+    Number(
+      (await su.query("select count(*)::int as n from app.agent_chats where agent_id = $1", [botId])).rows[0]
+        .n,
+    );
+  const create = (attachmentIds: string[], body = "what is in these?") =>
+    sam.request("POST", `/api/v1/agents/${botId}/chats`, { body, attachmentIds });
+
+  it("the owner's unsent DM uploads become the new chat's own files; the staged originals are gone", async () => {
+    const staged = [await upload(sam, dmId), await upload(sam, dmId)];
+    await su.query("delete from app.agent_usage_daily");
+    const res = await ok(create(staged));
+    const newChat = res.chat.id as string;
+    const files = res.message.attachments as Json[];
+    expect(files).toHaveLength(2);
+    for (const f of files) {
+      expect(f).toMatchObject({
+        conversationId: newChat,
+        filename: "plan.png",
+        status: "ready",
+        isImage: true,
+      });
+      expect(staged).not.toContain(f.id);
+      expect((await raw(sam, `/api/v1/attachments/${f.id}/download`)).status).toBe(302);
+      expect((await raw(sam, `/api/v1/attachments/${f.id}/preview`)).status).toBe(302);
+    }
+    // The staged uploads are spent: unreadable, and never a second chat's files.
+    for (const id of staged) expect((await raw(sam, `/api/v1/attachments/${id}/download`)).status).toBe(404);
+    const again = await create([staged[0] as string]);
+    expect(again.status).toBe(409);
+    // The agent's turn lists the chat's copies.
+    const mention = await deliveredFor(res.message.id);
+    expect(mention.conversation).toMatchObject({ id: newChat, kind: "agent_chat" });
+    expect((mention.turn.attachments as Json[]).map((a) => a.id)).toEqual(
+      expect.arrayContaining(files.map((f) => f.id)),
+    );
+    // Nobody else reads the copies.
+    for (const as of [alex, admin])
+      for (const f of files) expect((await raw(as, `/api/v1/attachments/${f.id}/download`)).status).toBe(404);
+  });
+
+  it("the same first message sent again, its answer lost while the API restarted, is the same chat and one turn", async () => {
+    const file = await upload(sam, dmId);
+    const send = () =>
+      sam.request("POST", `/api/v1/agents/${botId}/chats`, {
+        body: "sent twice",
+        attachmentIds: [file],
+        clientMessageId: "0199a6f0-0000-7000-8000-00000000c1d1",
+      });
+    const before = await chatCount();
+    const first = await ok(send());
+    const second = await ok(send());
+    expect(second.chat.id).toBe(first.chat.id);
+    expect(second.message.id).toBe(first.message.id);
+    expect(second.message.attachments).toHaveLength(1);
+    expect(await chatCount()).toBe(before + 1);
+    // `deliveredFor` finds exactly the one turn of that message.
+    expect((await deliveredFor(first.message.id)).conversation.id).toBe(first.chat.id);
+  });
+
+  it("only the owner's own unsent uploads in this agent's DM: anything else is 409 and no chat is created", async () => {
+    const before = await chatCount();
+    // A file in another chat of the agent, a file already sent in the DM, another member's upload in their own DM.
+    const elsewhere = await upload(sam, chatId);
+    const sentInDm = await upload(sam, dmId);
+    await samSays(dmId, { body: "sent with a file", attachmentIds: [sentInDm] });
+    const alexBot = await ok(alex.request("POST", "/api/v1/agents/personal", {}));
+    const alexFile = await upload(alex, alexBot.dmId);
+    for (const id of [elsewhere, sentInDm, alexFile, randomUUID()]) {
+      const res = await create([id]);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ error: { code: "attachment_not_linkable" } });
+    }
+    // One good file with one bad one: nothing is copied, nothing is spent.
+    const good = await upload(sam, dmId);
+    expect((await create([good, elsewhere])).status).toBe(409);
+    expect(await chatCount()).toBe(before);
+    expect((await raw(sam, `/api/v1/attachments/${good}/download`)).status).toBe(302);
+  });
+});
+
 describe("message actions, pins and saves work in an agent chat as in the DM (D-02; T-07.23-08-03)", () => {
   let mine: string;
   let theirs: string;

@@ -652,13 +652,15 @@ ADR-0029 › Validation). On your own stack with the `sandbox` profile and a rea
 
 1. In your DM with a bot that has Browser on, ask it to open a page of a site of your choice that needs your account
    and do something there (e.g. "open my invoices on {site} and tell me the latest one").
-2. The bot posts **Sign in needed** with the site's host. **Open and sign in**: the large view opens in control
-   (*{bot} is paused*). Sign in yourself, including any one-time code, then **Hand back**.
-3. The card reads *Signed in until {date}* and the bot continues signed in and answers.
+2. The bot posts **Sign in needed**. The card asks what the page asks: type your account there and press **Continue**. If
+   the site then wants a code, a method or an approval on your phone, the same card asks for it. A wrong password comes back
+   with the site's reason. For a captcha, or if you prefer, open the page from the card, sign in there and **Hand back**.
+3. The card reads *Signed in until {date}* and the bot continues signed in and answers. With **Save it for next time** on,
+   ask again after the site signs you out: only the code is asked.
 4. Check: a second person who can read that conversation sees *Private browsing for {you}* and no page; your password
    appears nowhere in the bot's reply or its activity; Settings › **Keychain** › *Browser sessions* lists the site with
-   that bot; ask the bot to open another site: it asks you first. **Revoke** the sign-in and ask again: the bot is
-   signed out.
+   that bot, and *Saved sign-ins* lists the account; ask the bot to open another site: it asks you first. **Revoke** the
+   session and **Remove** the saved sign-in, then ask again: the bot is signed out and the card asks for the account.
 5. Repeat steps 2–3 from a **phone** (the full-screen sheet, the keyboard button, the system Back).
 
 ## Shared Work Zone projects and session visibility (Phase 07.9)

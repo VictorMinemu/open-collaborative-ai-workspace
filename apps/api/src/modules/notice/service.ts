@@ -91,6 +91,8 @@ function linkOf(row: NoticeRow): NoticeLink | null {
       return row.linkRefId ? { kind: "work_session", sessionId: row.linkRefId } : null;
     case "skill_review":
       return row.linkRefId ? { kind: "skill_review", reviewId: row.linkRefId } : null;
+    case "device_requests":
+      return row.linkRefId ? { kind: "device_requests", deviceId: row.linkRefId } : null;
     default:
       return null;
   }

@@ -212,6 +212,27 @@ describe("model (D-05, R5, R7)", () => {
     expect(defaultWhere([], null)).toBeNull();
   });
 
+  it("in the desktop app, the computer it runs on is named and leads the person's own", () => {
+    const attic = target({ deviceId: id("e3"), name: "Attic PC", mine: true, hostKind: "desktop" });
+    const here = { personal: true, thisDeviceId: MINE };
+    expect(whereRows([attic, mine], here).map((r) => [r.label, r.caption])).toEqual([
+      ["Ana's MacBook", "This computer · Online"],
+      ["Attic PC", "Your computer · Online"],
+    ]);
+    // A personal project opens on the computer the person is at, not on the last one used elsewhere.
+    expect(defaultWhere([attic, mine], attic.deviceId, here)).toBe(MINE);
+    // A team project keeps the remembered choice.
+    expect(defaultWhere([company, mine], SERVER, { thisDeviceId: MINE })).toBe(SERVER);
+    const update = { ...mine, ready: false, reason: "too_old" as const };
+    expect(whereRows([update], here)[0]).toMatchObject({
+      caption: "This computer · Needs an update to create projects",
+      disabled: true,
+    });
+    expect(whereRows([{ ...mine, online: false, ready: false, reason: "offline" }], here)[0]?.caption).toBe(
+      "This computer · Not connected",
+    );
+  });
+
   it("previewLine: the exact D-05 line, with the shared folderSlug", () => {
     expect(previewLine({ team: "Marketing", name: "Spring campaign", where: "Company server" })).toBe(
       "Creates «Marketing / spring-campaign» on Company server",

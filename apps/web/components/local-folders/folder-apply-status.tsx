@@ -5,6 +5,7 @@ import type { FolderAppliedSelection, FolderComparison } from "@ocw/contracts/fo
 import { CheckCircle2, Clock3, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { dateTimeText } from "@/lib/clock";
 import { changeName } from "./folder-conflict";
 import { type Decisions, reviewSelection } from "./review-api";
 
@@ -171,7 +172,7 @@ export function DiscardWarning({
         {end ? (
           <>
             {" "}
-            The server copy expires <time dateTime={end}>{new Date(end).toLocaleString()}</time>.
+            The server copy expires <time dateTime={end}>{dateTimeText(new Date(end))}</time>.
           </>
         ) : null}
       </p>

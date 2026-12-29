@@ -59,6 +59,10 @@ export interface DesktopStatus {
   label: string;
   paired: boolean;
   deviceName: string | null;
+  /** The device this app is paired as. Absent in older desktop builds and while it is not paired. */
+  deviceId?: string;
+  /** The workspace no longer recognizes this computer. Absent in older desktop builds. */
+  pairAgain?: true;
   projects: number;
 }
 
@@ -127,6 +131,38 @@ export interface OcwDesktopApi {
           ref: string;
         },
   ): Promise<DesktopOpenFileWindowResult>;
+  /** Main window only: the app update its title bar shows (ADR-0162), or null while there is nothing to do. */
+  appUpdate?(): Promise<DesktopAppUpdate | null>;
+  onAppUpdate?(callback: (update: DesktopAppUpdate | null) => void): () => void;
+  /** Runs an action the title bar offers now; the main process ignores any other. */
+  appUpdateAction?(action: DesktopAppUpdateAction): Promise<void>;
+  /**
+   * Windows and Linux main window only: the page draws the title bar. Opens the app menu (pairing, runtime, view) at
+   * a point in the window, and matches the native window buttons to the page's theme.
+   */
+  showAppMenu?(at: { x: number; y: number }): Promise<void>;
+  setTitleBarTheme?(theme: "light" | "dark"): Promise<void>;
+}
+
+/** Mirrors apps/desktop/src/shared/ipc.ts `TitleBarUpdateActionArgs`. */
+export type DesktopAppUpdateAction =
+  | "check"
+  | "restart"
+  | "cancelWait"
+  | "postpone"
+  | "openRelease"
+  | "moveToApplications";
+
+/** Mirrors apps/desktop/src/shared/ipc.ts `TitleBarUpdate`: every word is chosen by the main process. */
+export interface DesktopAppUpdate {
+  tone: "info" | "progress" | "attention" | "problem";
+  label: string;
+  detail: string;
+  percent?: number;
+  restartAt?: number;
+  choose?: true;
+  primary?: { action: DesktopAppUpdateAction; label: string };
+  secondary?: { action: DesktopAppUpdateAction; label: string };
 }
 
 /** Mirrors apps/desktop/src/shared/ipc.ts `OpenChatWindowResult`. */
@@ -148,6 +184,29 @@ export function useDesktop(): OcwDesktopApi | null {
     setApi(window.ocwDesktop?.isDesktop ? window.ocwDesktop : null);
   }, []);
   return api;
+}
+
+/** The device id of the computer this desktop app runs on; null in a browser, unpaired, or on an older build. */
+export function useThisDeviceId(): string | null {
+  const desktop = useDesktop();
+  const [id, setId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!desktop) return;
+    let live = true;
+    const show = (status: DesktopStatus) => {
+      if (live) setId(status.deviceId ?? null);
+    };
+    desktop
+      .status()
+      .then(show)
+      .catch(() => undefined);
+    const off = desktop.onStatus(show);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [desktop]);
+  return id;
 }
 
 /** The desktop's ChatGPT loopback bridge when all three functions exist, else null (browser, older desktop builds). */

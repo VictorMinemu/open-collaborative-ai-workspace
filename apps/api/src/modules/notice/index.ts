@@ -12,7 +12,18 @@ import { registerNoticeTestRoutes } from "./test-routes";
 
 export { runUnsnooze } from "./jobs";
 export { queueNativeAlert, runNativeAlert } from "./native-delivery";
-export { clearAll, countUnseen, getNotice, listNotices, toNotice, updateState } from "./service";
+export {
+  clearAll,
+  countUnseen,
+  getNotice,
+  getPreferences as noticePreferences,
+  listNotices,
+  muteKind,
+  toNotice,
+  unmuteKind,
+  updatePreferences as updateNoticePreferences,
+  updateState,
+} from "./service";
 
 /**
  * Notices (07.24, D-05 … D-09, ADR-0060; AGS2-02): per-person records, never chat messages, never in search, never

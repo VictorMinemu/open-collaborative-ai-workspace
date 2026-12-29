@@ -17,6 +17,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isApiError } from "./api";
+import { clockFormat } from "./clock";
 import { orgKeys } from "./org-queries";
 import { privateRequest } from "./private-actions";
 import { useMe } from "./queries";
@@ -75,7 +76,7 @@ export function delegationGrant(pair: DelegationMandate, item: GrantItem) {
   });
 }
 export function reviewDate(date: string) {
-  return new Intl.DateTimeFormat(undefined, {
+  return clockFormat(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",

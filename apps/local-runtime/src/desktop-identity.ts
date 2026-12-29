@@ -239,11 +239,18 @@ export async function receiveDesktopLaunch(
   });
 }
 
+/**
+ * Descriptor 4 must be the private channel the shell opened: a socket pair, or a named pipe on Windows. The mode is
+ * read directly because Node's `Stats.isFIFO()` always answers false on Windows.
+ */
+export function isLaunchDescriptor(mode: number, platform: NodeJS.Platform = process.platform) {
+  return (mode & 0o170000) === (platform === "win32" ? 0o010000 : 0o140000);
+}
+
 /** Read and close descriptor 4 before adapters or their children can start. */
 export async function readDesktopLaunch(apiUrl: string) {
   try {
-    const stat = fstatSync(4);
-    if (!stat.isSocket() && !(process.platform === "win32" && stat.isFIFO())) throw refused();
+    if (!isLaunchDescriptor(fstatSync(4).mode)) throw refused();
     const pipe = new Socket({ fd: 4, readable: true, writable: true });
     const launch = await receiveDesktopLaunch(pipe, {
       pid: process.pid,

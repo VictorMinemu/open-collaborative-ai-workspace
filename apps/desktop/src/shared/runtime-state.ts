@@ -11,7 +11,7 @@ const recoveryLabels = {
   unavailable: "Secure storage is unavailable. Check your account and retry.",
   weak: "Enable a protected system keyring and retry.",
   corrupt: "Saved device settings could not be verified. Restore the original profile.",
-  revoked: "Device access ended. Unpair this computer before pairing again.",
+  revoked: "This computer was removed from the workspace. Pair it again.",
   lost: "The device key is missing. Request replacement in Settings.",
   pending: "Resume the unfinished pairing request.",
   recovery: "Resume verification of the saved pairing request.",
@@ -34,7 +34,14 @@ export function pairingMenuItems(
   storage: DesktopStorageState,
   state: DesktopStatus["state"],
   actions: { onboard: () => void; unpair: () => void; retry: () => void },
+  /** The workspace no longer accepts this computer (`DesktopStatus.pairAgain`). */
+  pairAgain = false,
 ) {
+  if (storage === "revoked" || (storage === "signed" && pairAgain))
+    return [
+      { label: "Pair this computer again…", click: actions.onboard },
+      { label: "Unpair this computer…", click: actions.unpair },
+    ];
   switch (storage) {
     case "legacy":
       return [{ label: "Upgrade this device…", click: actions.onboard }];
@@ -45,7 +52,6 @@ export function pairingMenuItems(
     case "lost":
       return [{ label: "Resume pairing…", click: actions.onboard }];
     case "signed":
-    case "revoked":
       return [{ label: "Unpair this computer…", click: actions.unpair }];
     default:
       return [{ label: "Retry secure storage", click: actions.retry }];

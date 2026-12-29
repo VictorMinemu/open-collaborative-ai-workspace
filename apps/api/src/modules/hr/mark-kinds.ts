@@ -10,6 +10,8 @@ import {
   type ApprovalService,
   actionHash,
 } from "../approval";
+import type { PermissionService } from "../organization";
+import { openInHr } from "./access";
 import {
   cardTopics,
   type FundingRow,
@@ -81,14 +83,25 @@ export async function monthProgress(tx: Tx, monthId: string): Promise<string | n
 const money = (minor: number | null, currency: string) =>
   minor === null ? "Waiting for the rate" : formatMinor(minor, currency as HrCurrency);
 
-const headline = (title: string): ApprovalHeadline => ({
-  title: title.slice(0, 200),
+/** An operator's step, with the way to their own steps while it exists. */
+const headline = async (
+  tx: Tx,
+  perms: PermissionService,
+  viewerUserId: string,
+  title: string | null,
+  gone: string,
+): Promise<ApprovalHeadline> => ({
+  title: (title ?? gone).slice(0, 200),
   context: "HR",
   requester: "HR",
   tags: [],
+  ...(title === null ? {} : await openInHr(tx, perms, viewerUserId, "hr.read", "/hr/payouts")),
 });
 
-export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime" | "jobs"> }): ApprovalKind {
+export function payoutMarkKind(deps: {
+  core: Pick<Core, "audit" | "realtime" | "jobs">;
+  perms: PermissionService;
+}): ApprovalKind {
   const { core } = deps;
   const stored = async (tx: Tx, row: ApprovalRow) => {
     const p = await readPayout(tx, row.resourceId);
@@ -138,9 +151,10 @@ export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime" | "
       };
     },
 
-    async headline(tx, row) {
+    async headline(tx, row, viewerUserId) {
       const p = await readPayout(tx, row.resourceId);
-      return headline(p ? `Pay ${p.payeeLabel} ${money(p.amountMinor, p.currency)}` : PAYOUT_GONE);
+      const title = p ? `Pay ${p.payeeLabel} ${money(p.amountMinor, p.currency)}` : null;
+      return headline(tx, deps.perms, viewerUserId, title, PAYOUT_GONE);
     },
 
     async applyTopics(tx, row) {
@@ -188,6 +202,7 @@ export function payoutMarkKind(deps: { core: Pick<Core, "audit" | "realtime" | "
 
 export function fundingMarkKind(deps: {
   core: Pick<Core, "audit" | "realtime" | "jobs">;
+  perms: PermissionService;
   approvals: () => ApprovalService;
 }): ApprovalKind {
   const { core } = deps;
@@ -239,9 +254,10 @@ export function fundingMarkKind(deps: {
       };
     },
 
-    async headline(tx, row) {
+    async headline(tx, row, viewerUserId) {
       const f = await readFunding(tx, row.resourceId);
-      return headline(f ? `${label(f)}: ${money(f.totalMinor, f.currency)}` : FUNDING_GONE);
+      const title = f ? `${label(f)}: ${money(f.totalMinor, f.currency)}` : null;
+      return headline(tx, deps.perms, viewerUserId, title, FUNDING_GONE);
     },
 
     async applyTopics(tx, row) {

@@ -314,6 +314,19 @@ export const JOB_QUEUES = {
   // Phase 07.45 (D-10, D-37): materialize the build's skill catalog into one organization (`skills/catalog-sync.ts`),
   // enqueued for every organization at API start and after setup. The payload key follows the repo's `organizationId`.
   "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
+  // ADR-0151: one step of a request between two people. `userId` is whose transaction it runs in: the recipient for all
+  // but `return`, which posts in the sender's own chat. The worker decides everything again from the rows.
+  "person_request.step": z.strictObject({
+    organizationId: Id,
+    requestId: Id,
+    userId: Id,
+    step: z.enum(["deliver", "run", "watch", "sync", "return"]),
+    run: z.int().min(0).max(50),
+  }),
+  "agent_turn.lost_sweep": Empty,
+  "agent_chat.title_sweep": Empty,
+  // ADR-0158: a child session finished what its parent asked, or ended; its answer goes to the parent (ids only).
+  "work_session.child_result": z.object({ organizationId: Id, workSessionId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -326,6 +339,8 @@ export type QueueName = keyof typeof JOB_QUEUES;
 const QUEUE_RETRY: Partial<
   Record<QueueName, { retryLimit: number; retryDelay: number; retryBackoff: boolean }>
 > = {
+  // ADR-0158: a parent whose device still takes its skills gets the answer a little later.
+  "work_session.child_result": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
   "device.reconcile_sessions": { retryLimit: 8, retryDelay: 5, retryBackoff: true },
   // The archive ledger alone decides whether a failed attempt can be retried.
   "personal_export.build": { retryLimit: 0, retryDelay: 0, retryBackoff: false },
@@ -341,6 +356,7 @@ const QUEUE_RETRY: Partial<
   "messaging.personal.sync": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
   // Phase 34-16: one attempt only. A retry finds the draft past `queued` and sends nothing (never resent, ADR-0070).
   "messaging.personal.send": { retryLimit: 0, retryDelay: 0, retryBackoff: false },
+  "person_request.step": { retryLimit: 5, retryDelay: 5, retryBackoff: true },
 };
 export type JobData<Q extends QueueName> = z.infer<(typeof JOB_QUEUES)[Q]>;
 
@@ -368,6 +384,8 @@ export type TickQueue =
   | "web.cache_purge"
   | "bot_task.tick"
   | "bot_chat_queue.sweep"
+  | "agent_turn.lost_sweep"
+  | "agent_chat.title_sweep"
   | "account_pool.keepalive_tick"
   | "account_pool.daily"
   | "chatgpt_plan.keepalive_tick"

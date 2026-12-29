@@ -1,5 +1,6 @@
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
+import { unfoldWorkZone } from "../support/sidebar";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
 import {
   createTeamProject,
@@ -173,6 +174,7 @@ function sessionRow(page: Page, id: string) {
 async function withSidebar(page: Page, mobile: boolean, fn: () => Promise<void>) {
   if (mobile) await page.getByTestId("mobile-nav-trigger").click();
   await expect(page.getByTestId("session-list")).toBeVisible();
+  await unfoldWorkZone(page);
   await fn();
   if (mobile) {
     await page.keyboard.press("Escape");
@@ -396,6 +398,7 @@ test("fallback and fit: a policy without haiku keeps the first line; titles fit 
     const header = await measure(page, "session-title");
     expect(header.title).toBe(AUTO);
     expectNotTruncated(header, `the breadcrumb title is not truncated at ${tag}`);
+    await unfoldWorkZone(page);
     if (!mobile) {
       // 07.10 PD-08 (D-20 under the tree): the sub-row is indented under its repository with its status on the same
       // line, so a title may truncate there; the full title is in its `title` and the link's name, the ellipsis stays

@@ -147,8 +147,11 @@ describe("approval contract (MEM-06, D-05, D-08)", () => {
       "work_zone.change",
       // Phase 34 (34-02, D-03): a send to the member's own WhatsApp.
       "whatsapp.send",
+      // ADR-0161.
+      "settings.change",
     ]);
-    expect(ACTION_APPROVAL_KINDS.at(-1)).toBe("whatsapp.send");
+    expect(ACTION_APPROVAL_KINDS.at(-2)).toBe("whatsapp.send");
+    expect(ACTION_APPROVAL_KINDS.at(-1)).toBe("settings.change");
     // The approvals inbox's "all" filter is the whole action list, so it parses with the new kind in it.
     expect(
       ApprovalListQuery.parse({ role: "decider", kinds: ACTION_APPROVAL_KINDS.join(",") }).kinds,

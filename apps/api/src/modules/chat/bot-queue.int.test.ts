@@ -1,5 +1,5 @@
 import { BOT_QUEUE_FULL_TEXT, MessagePage } from "@ocw/contracts";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { ok, type Res } from "../../testing-sandbox";
 
@@ -67,6 +67,24 @@ describe("private bot queue", () => {
     expect((await Promise.all(posts.map((m) => s.mentions(m.id)))).flat()).toHaveLength(1);
     await ok(s.sam.request("POST", `/api/v1/agent-turns/${view.runningEventId}/stop`, {}) as Promise<Res>);
     expect((await s.mention(view.items[0]!.messageId)).agent.id).toBe(s.scoutId);
+  });
+  it("delivers a message that arrives just as the running turn ends, without waiting for the sweep", async () => {
+    const { id } = await s.open();
+    // The turn ends, and its own drain is over, while the message that saw it running is still being stored.
+    await s.su.query(`
+      create function app.test_turn_ends() returns trigger language plpgsql security definer as $$
+      begin
+        update app.agent_turns set done_at = now() where conversation_id = new.conversation_id and done_at is null;
+        return null;
+      end $$;
+      create trigger test_turn_ends after insert on app.bot_chat_queue
+        for each row execute function app.test_turn_ends()`);
+    try {
+      const late = await s.post(id, "just in time");
+      await vi.waitFor(async () => expect(await s.mentions(late.id)).toHaveLength(1), 5_000);
+    } finally {
+      await s.su.query("drop function app.test_turn_ends() cascade");
+    }
   });
   it("counts a queued turn at dispatch, never for a removed prompt", async () => {
     const { id, event } = await s.open();

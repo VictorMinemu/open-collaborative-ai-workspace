@@ -12,8 +12,10 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
   it("everything is listed while every grain is on", () => {
     expect(ids([], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "work-zone",
@@ -26,8 +28,10 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
   it("Bots off with nothing of the member's own: Connections and Keychain leave", () => {
     expect(ids(["connector.connect", "vault.use", "automation.create"], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
+      "people",
       "ai-chat",
       "work-zone",
       "dictation-language",
@@ -39,8 +43,10 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
       ids(["connector.connect", "vault.use", "automation.create"], { connections: false, keychain: true }),
     ).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
+      "people",
       "ai-chat",
       "work-zone",
       "dictation-language",
@@ -54,8 +60,8 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     );
   });
 
-  it("Digest sits after Notifications and leaves with automations (Bots off, 07.6-16)", () => {
-    expect(ids([], nothingToKeep).slice(2, 4)).toEqual(["notifications", "digest"]);
+  it("Digest sits after Requests from people and leaves with automations (Bots off, 07.6-16)", () => {
+    expect(ids([], nothingToKeep).slice(3, 6)).toEqual(["notifications", "people", "digest"]);
     expect(ids(["automation.create"], nothingToKeep)).not.toContain("digest");
   });
 
@@ -65,7 +71,16 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
         connections: false,
         keychain: true,
       }),
-    ).toEqual(["profile", "security", "notifications", "work-zone", "dictation-language", "keychain"]);
+    ).toEqual([
+      "profile",
+      "appearance",
+      "security",
+      "notifications",
+      "people",
+      "work-zone",
+      "dictation-language",
+      "keychain",
+    ]);
   });
 
   it("Work Zone sits right after AI chat and leaves once starting sessions is decided off (07.13.1.1.3 D-05)", () => {
@@ -73,8 +88,10 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     expect(all.slice(all.indexOf("ai-chat"), all.indexOf("ai-chat") + 2)).toEqual(["ai-chat", "work-zone"]);
     expect(ids(["work_session.create"], nothingToKeep)).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "dictation-language",
@@ -97,8 +114,10 @@ describe("Settings › Account entries (07.3 module gating, 07.4 withdrawal: #19
     });
     expect(ids(["dictation.use"], { connections: true, keychain: true })).toEqual([
       "profile",
+      "appearance",
       "security",
       "notifications",
+      "people",
       "digest",
       "ai-chat",
       "work-zone",

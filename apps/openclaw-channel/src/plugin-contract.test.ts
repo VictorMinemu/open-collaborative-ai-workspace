@@ -131,7 +131,10 @@ import {
   TurnToolFlags,
   WORK_ZONE_PROPOSAL_LIMITS,
   WORK_ZONE_PROPOSAL_REFUSALS,
+  WORK_ZONE_PROPOSAL_STATES,
   WORK_ZONE_RUNTIMES,
+  WORK_ZONE_STARTED_CODE,
+  WORK_ZONE_WAITING_CODE,
 } from "./agent-channel-protocol.js";
 import { AgentChannelHttpError, createAgentChannelClient } from "./api-client.js";
 import { AUTOMATION_PROPOSE_TOOL, automationProposalOf } from "./automation-tool.js";
@@ -1497,6 +1500,9 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
   it("the refusals, runtimes, limits and tool names are the contracts'; what the contract accepts reads the same", async () => {
     const wz = (await import(contracts("work-zone-proposals.ts"))) as {
       WorkZoneProposalRefusal: { options: string[] };
+      WorkZoneProposalState: { options: string[] };
+      WORK_ZONE_WAITING_CODE: string;
+      WORK_ZONE_STARTED_CODE: string;
       WORK_ZONE_PROPOSAL_LIMITS: Record<string, number>;
       AgentChannelWorkZonePropose: Schema;
       AgentChannelWorkZoneProjectsResponse: Schema;
@@ -1507,6 +1513,20 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
       BUILTIN_TOOLS: Record<string, string>;
     };
     expect([...WORK_ZONE_PROPOSAL_REFUSALS]).toEqual([...wz.WorkZoneProposalRefusal.options]);
+    expect([...WORK_ZONE_PROPOSAL_STATES]).toEqual([...wz.WorkZoneProposalState.options]);
+    expect([WORK_ZONE_WAITING_CODE, WORK_ZONE_STARTED_CODE]).toEqual([
+      wz.WORK_ZONE_WAITING_CODE,
+      wz.WORK_ZONE_STARTED_CODE,
+    ]);
+    const another = {
+      eventId: "0199a6f0-0000-7000-8000-0000000000e1",
+      agentId: "0199a6f0-0000-7000-8000-0000000000a1",
+      projectId: "0199a6f0-0000-7000-8000-00000000b111",
+      deviceId: "0199a6f0-0000-7000-8000-00000000d111",
+      prompt: "One more",
+      another: true,
+    };
+    expect(wz.AgentChannelWorkZonePropose.safeParse(another).success).toBe(true);
     expect([...WORK_ZONE_RUNTIMES]).toEqual([...events.RuntimeId.options]);
     expect(WORK_ZONE_PROPOSAL_LIMITS.promptChars).toBe(wz.WORK_ZONE_PROPOSAL_LIMITS.promptChars);
     expect(WORK_ZONE_PROPOSAL_LIMITS.pendingPerRequester).toBe(
@@ -1529,7 +1549,8 @@ describe("Work Zone proposal mirror parity (07.5-10: plugin ↔ packages/contrac
     expect(wz.AgentChannelWorkZoneProjectsResponse.safeParse(projects).success).toBe(true);
     expect(AgentChannelWorkZoneProjectsResponse.parse(projects)).toEqual(projects);
     for (const answer of [
-      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: true, state: "pending" },
+      { approvalId: "0199a6f0-0000-7000-8000-0000000000a9", created: false, state: "waiting_for_owner" },
       { refused: "device_offline" },
     ]) {
       expect(wz.AgentChannelWorkZoneProposeResponse.safeParse(answer).success).toBe(true);
@@ -2485,6 +2506,7 @@ const PLUGIN_TOOLS = [
   "ocw_ask",
   "ocw_react",
   "ocw_notice",
+  "ocw_watch_report",
   // 07.25 (D-06, D-46): any bot attaches a text file it wrote to its reply, turn-scoped.
   "ocw_file_send",
   // 07.26 (D-06, D-22, D-25, D-36): the profile proposal, the skill read and the connector search, turn-scoped.
@@ -2514,6 +2536,9 @@ const PLUGIN_TOOLS = [
   "ocw_work_status",
   "ocw_work_zone_read",
   "ocw_work_zone_control",
+  "ocw_approval_answer",
+  "ocw_settings",
+  "ocw_teammate",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2659,6 +2684,7 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_ask",
         "ocw_react",
         "ocw_notice",
+        "ocw_watch_report",
         "ocw_file_send",
         "ocw_context_read",
         "ocw_whatsapp_read",
@@ -2682,6 +2708,9 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_status",
         "ocw_work_zone_read",
         "ocw_work_zone_control",
+        "ocw_approval_answer",
+        "ocw_settings",
+        "ocw_teammate",
         "ocw_task_start",
         "ocw_task_continue",
         "ocw_task_finish",
@@ -5130,11 +5159,19 @@ describe("07.17.1.1.2 tasks", () => {
     expect(m.AGENT_CARD_KINDS).toContain("skill_draft");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_draft");
     // 07.41 (D-03): the connect card is platform-owned; 07.45 (D-25): the skill suggestion card follows it; Phase 34
-    // (D-03, D-05): the personal WhatsApp card is last.
-    expect(m.AGENT_CARD_KINDS.slice(-3)).toEqual(["connect", "skill_suggestion", "whatsapp"]);
+    // (D-03, D-05): the personal WhatsApp card, then ADR-0151's two cards last.
+    expect(m.AGENT_CARD_KINDS.slice(-5)).toEqual([
+      "connect",
+      "skill_suggestion",
+      "whatsapp",
+      "person_request",
+      "person_trust",
+    ]);
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("whatsapp");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("connect");
     expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("skill_suggestion");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_request");
+    expect(m.AGENT_POSTABLE_CARD_KINDS as readonly string[]).not.toContain("person_trust");
     const input = {
       kind: "report",
       title: "Weekly report",
@@ -7179,6 +7216,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
   const U = (n: number) => `0199a6f0-0000-7000-8000-${String(n).padStart(12, "0")}`;
   const load = async () => ({
     skills: (await import(contracts("skills.ts"))) as {
+      SKILL_CHANGE_LIMITS: Record<string, number>;
+      AgentChannelSkillChange: Schema;
       SkillName: Schema;
       StoreSkillName: Schema;
       SkillPath: Schema;
@@ -7223,9 +7262,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     const m = await import("./agent-channel-protocol.js");
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
-    // Reserve two more slots for personal schedules and open work. 59 since 07.45 (D-36): ocw_skill_find takes one;
-    // 57 since Phase 34 (D-03): the two personal WhatsApp tools.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(57);
+    // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_teammate
+    // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -7422,6 +7461,35 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     expect(skills.AgentChannelSkillDraftResponse.safeParse(newer).success).toBe(false);
   });
 
+  it("ADR-0160: a skill change and its limits equal the contracts'", async () => {
+    const { skills } = await load();
+    const m = await import("./agent-channel-protocol.js");
+    expect({ ...m.SKILL_CHANGE_LIMITS }).toEqual({ ...skills.SKILL_CHANGE_LIMITS });
+    const change = { eventId: U(1), name: "my-posts", changes: [{ text: "Be brief." }] };
+    const many = Array.from({ length: m.SKILL_CHANGE_LIMITS.edits + 1 }, () => ({ text: "x" }));
+    for (const [v, ok] of [
+      [change, true],
+      [
+        { ...change, changes: [{ file: "references/tone.md", find: "a", text: "" }], changelog: "Tone" },
+        true,
+      ],
+      [{ eventId: U(1), name: "my-posts", undo: true }, true],
+      [{ eventId: U(1), name: "my-posts", undo: false }, false],
+      [{ ...change, undo: true }, false],
+      [{ ...change, body: "x" }, false],
+      [{ ...change, changes: [] }, false],
+      [{ ...change, changes: many }, false],
+      [{ ...change, changes: [{ text: " " }] }, false],
+      [{ ...change, changes: [{ find: "", text: "x" }] }, false],
+      [{ ...change, changes: [{ file: "../x.md", text: "x" }] }, false],
+      [{ ...change, changes: [{ text: "ñ".repeat(m.SKILL_CHANGE_LIMITS.textBytes / 2 + 1) }] }, false],
+    ] as const)
+      expect(
+        same(m.AgentChannelSkillChange, skills.AgentChannelSkillChange, v),
+        JSON.stringify(v).slice(0, 120),
+      ).toBe(ok);
+  });
+
   it("SKILL_REFUSAL_CODES, SKILL_SENTENCES and SKILL_LIMITS equal the contracts'", async () => {
     const { skills } = await load();
     expect([...SKILL_REFUSAL_CODES]).toEqual([
@@ -7436,6 +7504,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "sandbox_unavailable",
       "skill_draft_unavailable",
       "skill_catalog_read_only",
+      "skill_required",
+      "skill_change_not_found",
+      "skill_nothing_to_undo",
     ]);
     expect([...SKILL_REFUSAL_CODES]).toEqual([...skills.SKILL_REFUSAL_CODES]);
     expect([...SkillRefusalCode.options]).toEqual(skills.SkillRefusalCode.options);
@@ -7450,6 +7521,54 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     }
   });
 
+  it("ADR-0156: the chat title request, its answer and the titles capability are the contracts'", async () => {
+    const channel = (await import(contracts("agent-channel.ts"))) as {
+      AgentChannelEventTypes: Record<string, string>;
+      AgentChannelChatTitle: Schema;
+      AgentChannelChatTitleResult: Schema;
+      CellCaps: Schema;
+    };
+    const m = await import("./agent-channel-protocol.js");
+    expect(m.AgentChannelEventTypes.chatTitle).toBe(channel.AgentChannelEventTypes.chatTitle);
+    const ids = {
+      conversationId: "0199a6f0-0000-7000-8000-00000000c156",
+      agentId: "0199a6f0-0000-7000-8000-00000000a156",
+    };
+    const requestId = "0199a6f0-0000-7000-8000-00000000d156";
+    const event = { ...ids, requestId, instructions: "i", prompt: "p" };
+    const usage = {
+      provider: "anthropic",
+      modelId: "m",
+      inputTokens: 9,
+      outputTokens: 1,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+    };
+    for (const [mirror, schema, cases] of [
+      [
+        m.AgentChatTitleEvent,
+        channel.AgentChannelChatTitle,
+        [event, { ...event, prompt: "" }, { ...event, prompt: "x".repeat(10_001) }],
+      ],
+      [
+        m.AgentChannelChatTitleResult,
+        channel.AgentChannelChatTitleResult,
+        [
+          { ...ids, text: "rocket Plan", usage },
+          { ...ids, text: null },
+          { ...ids, text: "x".repeat(501) },
+          { ...ids, text: null, error: "no" },
+        ],
+      ],
+      [m.CellCaps, channel.CellCaps, [{}, { steer: 1, titles: 1 }, { titles: 2 }]],
+    ] as const)
+      for (const value of cases)
+        expect(mirror.safeParse(value).success, JSON.stringify(value).slice(0, 80)).toBe(
+          schema.safeParse(value).success,
+        );
+    expect(m.AgentChannelChatTitleResult.parse({ ...ids, text: "a b", usage })).toMatchObject({ usage });
+  });
+
   it("the skill_draft card kind, the compaction event type and its payload and result are the contracts'", async () => {
     const cards = (await import(contracts("agent-cards.ts"))) as {
       AgentCardKind: { options: string[] };
@@ -7462,8 +7581,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     };
     const m = await import("./agent-channel-protocol.js");
     expect([...m.AGENT_CARD_KINDS]).toEqual([...cards.AgentCardKind.options]);
-    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it; Phase 34 whatsapp.
-    expect(m.AGENT_CARD_KINDS.slice(-8)).toEqual([
+    // 07.41 appended connect after the 07.27 tail; 07.45 appended skill_suggestion after it; Phase 34 whatsapp and
+    // ADR-0151 its two.
+    expect(m.AGENT_CARD_KINDS.slice(-10)).toEqual([
       "skill_draft",
       "work_project",
       "work_project_update",
@@ -7472,6 +7592,8 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
       "connect",
       "skill_suggestion",
       "whatsapp",
+      "person_request",
+      "person_trust",
     ]);
     // Every platform-owned kind of the contracts is a mirror kind no agent may post.
     for (const kind of cards.PLATFORM_OWNED_CARD_KINDS) {
@@ -8276,10 +8398,10 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(t.BOOTSTRAP_TOOL_NAMES.at(-1)).toBe("ocw_skill_find");
     expect(withTurnScopedTools(["ocw_agent_card"])).toContain("ocw_skill_find");
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
-    // D-36: the reserve was 69 (with the four personal work tools); Phase 34 (D-03) the two personal WhatsApp tools
-    // make it 71 and the catalog maximum 57 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(71);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(57);
+    // D-36: the reserve is 72 (with the six personal work tools and ocw_teammate); Phase 34 (D-03) the two personal
+    // WhatsApp tools make it 74 and the catalog maximum 54 of the provider's 128.
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(74);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });

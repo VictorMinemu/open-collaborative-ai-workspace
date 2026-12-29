@@ -233,3 +233,52 @@ describe("the shell's one authenticated status", () => {
     expect(deriveStatus({ paused: false, paired: true, daemon: "running", report }).activeSessions).toBe(1);
   });
 });
+
+describe("a computer the workspace no longer recognizes", () => {
+  const actions = { onboard: () => {}, unpair: () => {}, retry: () => {} };
+  const labels = (...args: Parameters<typeof pairingMenuItems>) =>
+    pairingMenuItems(...args).map((i) => i.label);
+  const input = { paused: false, paired: true, daemon: "running" as const };
+  const report = (over: object) => DaemonStatusPayload.parse({ paired: true, connected: false, ...over });
+
+  it("asks to pair again instead of connecting forever", () => {
+    expect(deriveStatus({ ...input, report: report({ refused: true }) })).toMatchObject({
+      state: "needs_pairing",
+      label: "The workspace does not recognize this computer",
+      paired: true,
+      pairAgain: true,
+    });
+    expect(deriveStatus({ ...input, report: report({}) })).toMatchObject({ state: "connecting" });
+    expect(deriveStatus({ ...input, report: report({}) })).not.toHaveProperty("pairAgain");
+  });
+
+  it("clears as soon as the device connects, and never shows for a paused, absent or unpaired runtime", () => {
+    const refused = report({ refused: true });
+    for (const status of [
+      deriveStatus({ ...input, report: report({ refused: true, connected: true }) }),
+      deriveStatus({ ...input, paused: true, report: refused }),
+      deriveStatus({ ...input, daemon: "restarting", report: refused }),
+      deriveStatus({ ...input, paired: false, report: report({ paired: false, refused: true }) }),
+    ])
+      expect(status).not.toHaveProperty("pairAgain");
+    expect(
+      DaemonStatusPayload.parse({ paired: true, connected: false, refused: "yes" }).refused,
+    ).toBeUndefined();
+  });
+
+  it("offers it in the menus for a refused or a removed device only", () => {
+    const again = ["Pair this computer again…", "Unpair this computer…"];
+    expect(labels("signed", "needs_pairing", actions, true)).toEqual(again);
+    expect(labels("revoked", "offline", actions)).toEqual(again);
+    expect(labels("signed", "connecting", actions)).toEqual(["Unpair this computer…"]);
+    expect(labels("locked", "offline", actions, true)).toEqual(["Retry secure storage"]);
+  });
+
+  it("names this computer's device only while it is paired", () => {
+    const deviceId = "10000000-bbbb-4ccc-a000-440000000000";
+    expect(deriveStatus({ ...input, deviceId, report: report({}) }).deviceId).toBe(deviceId);
+    expect(
+      deriveStatus({ ...input, paired: false, deviceId, report: report({ paired: false }) }),
+    ).not.toHaveProperty("deviceId");
+  });
+});

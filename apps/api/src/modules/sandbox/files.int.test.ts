@@ -472,7 +472,8 @@ describe("status, stop and restart (R4, UI-SPEC §3.1, §3.5)", () => {
       packages: 0,
       teamBot: true,
       stopReason: null,
-      viewerCan: { files: true, control: true },
+      blocked: null,
+      viewerCan: { files: true, control: true, settings: true },
     });
     expect((await ok(status(s.sam, mine))).teamBot).toBe(false);
   });

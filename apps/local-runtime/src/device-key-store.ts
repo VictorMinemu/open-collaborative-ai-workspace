@@ -482,7 +482,8 @@ export async function exchangeDeviceKey(
     endpoint?: string;
     timeoutMs?: number;
     refreshMarginMs?: number;
-    rejected?: (status: number) => Error;
+    /** `token` = the signed proof itself was refused, after the same server accepted the challenge request. */
+    rejected?: (status: number, step: "challenge" | "token") => Error;
   } = {},
 ): Promise<SignedDeviceCredential> {
   const clock = options.now ?? Date.now;
@@ -515,7 +516,7 @@ export async function exchangeDeviceKey(
     throw new Error("Invalid device origin");
   const endpoint = options.endpoint ?? `${target.toString().replace(/\/$/, "")}/api/v1/devices/token`;
   if (new URL(endpoint).origin !== origin) throw new Error("Invalid device origin");
-  async function post(url: string, body: unknown) {
+  async function post(url: string, body: unknown, step: "challenge" | "token") {
     signal.throwIfAborted();
     const res = await (options.fetchFn ?? fetch)(url, {
       method: "POST",
@@ -528,30 +529,38 @@ export async function exchangeDeviceKey(
     });
     if (!res.ok) {
       await res.body?.cancel();
-      throw options.rejected?.(res.status) ?? new Error(unavailable);
+      throw options.rejected?.(res.status, step) ?? new Error(unavailable);
     }
     const value: unknown = await res.json();
     signal.throwIfAborted();
     return value;
   }
   const c = DeviceExchangeChallenge.parse(
-    await post(endpoint.replace(/\/token$/, "/challenge"), {
-      deviceId,
-      organizationId,
-      ownerUserId,
-      clientId,
-      generation,
-      fingerprint,
-    }),
+    await post(
+      endpoint.replace(/\/token$/, "/challenge"),
+      {
+        deviceId,
+        organizationId,
+        ownerUserId,
+        clientId,
+        generation,
+        fingerprint,
+      },
+      "challenge",
+    ),
   );
   requireBinding(c);
   if (c.expiresAt > clock() + 60_000) throw new Error("Invalid exchange deadline");
   const { token, expiresAt } = DeviceAccessToken.strict().parse(
-    await post(endpoint, {
-      challengeId: c.challengeId,
-      publicKey: signer.publicKey,
-      proof: signer.signExchange(c, clock()),
-    }),
+    await post(
+      endpoint,
+      {
+        challengeId: c.challengeId,
+        publicKey: signer.publicKey,
+        proof: signer.signExchange(c, clock()),
+      },
+      "token",
+    ),
   );
   // A consistency check on the response from the pinned API. Only the API verifies the JWT signature.
   if (token.length > 8192 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))

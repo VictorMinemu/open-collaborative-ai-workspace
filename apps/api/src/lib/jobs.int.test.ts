@@ -101,7 +101,8 @@ describe("job runtime (pg-boss, 07.6-03)", () => {
       expect(owner?.owner).toBe("ocw_migrator");
       const queues = await query<{ name: string; partition: boolean }>(
         tdb.superuserUrl,
-        "select name, partition from pgboss.queue where name not like '\\_\\_pgboss%' order by name",
+        // "C": the same order as JavaScript's sort, whatever the database's collation does with "_".
+        `select name, partition from pgboss.queue where name not like '\\_\\_pgboss%' order by name collate "C"`,
       );
       expect(queues.map((q) => q.name)).toEqual([...JOB_QUEUE_NAMES].sort());
       expect(queues.every((q) => q.partition === false)).toBe(true);

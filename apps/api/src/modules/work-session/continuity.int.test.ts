@@ -397,7 +397,9 @@ it("two members queue, reconnect and recover one authorized transcript", async (
     finish(3);
     const done = await eventually(async () => {
       const d = await view();
-      return d.session.status === "idle" && d.prompts.every((p) => p.status === "completed") && d;
+      // The last prompt's status arrives just before its event, the last of the session.
+      const ended = d.events.filter((e) => e.event.type === "prompt.completed").length;
+      return d.session.status === "idle" && ended === d.prompts.length && d;
     });
     await stream.waitFor(() => stream.durable().some((f) => f.seq === done.lastSeq));
     const streamed = stream

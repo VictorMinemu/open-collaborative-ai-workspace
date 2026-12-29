@@ -14,6 +14,7 @@ import {
   createOpenClawPoolDriver,
   planCellAccountPool,
 } from "./cell-account-pool.js";
+import type { LlmComplete } from "./chat-titler.js";
 import {
   CHANNEL_ID,
   escapeInlineDirective,
@@ -69,6 +70,8 @@ export type PluginRuntimeLike = {
     }): Promise<unknown>;
   };
   state?: { resolveStateDir?: (env: NodeJS.ProcessEnv) => string };
+  /** Host-owned completions on an agent's own model (ADR-0156). */
+  llm?: { complete: LlmComplete };
   /** Read-only auth profile inspection (subscription sign-in status). */
   modelAuth?: {
     ensureAuthProfileStore(
@@ -309,6 +312,8 @@ export function createOpenClawPort(opts: RealPortOptions): OpenClawPort {
         m.conversationId !== event.conversationId ||
         m.sender.isBot ||
         m.sender.id !== event.author.id ||
+        // ADR-0151: what this run says goes to a colleague. Its owner's words never join it.
+        m.turn.personRequest ||
         signal.aborted
       )
         return "declined";

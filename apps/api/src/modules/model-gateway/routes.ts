@@ -2,7 +2,7 @@ import { AiChatPolicy, AiModelList, aiToolStates, UpdateAiChatPolicyRequest } fr
 import { type App, authOf, type Core, tenant } from "../../core";
 import { createPermissionService, orgResource } from "../organization";
 import type { ModelGateway } from "./index";
-import { loadAiChatPolicy, saveAiChatPolicy, webPolicyReason } from "./policy";
+import { changeAiChatPolicy, loadAiChatPolicy, webPolicyReason } from "./policy";
 
 /**
  * `GET /ai-chat/models`: the models the member may pick, decided by `ai_chat.use` at organization scope, and the
@@ -52,20 +52,6 @@ export function registerModelRoutes(app: App, core: Core, gateway: ModelGateway)
       schema: { tags: ["ai-chat"], body: UpdateAiChatPolicyRequest, response: { 200: AiChatPolicy } },
     },
     async (req) =>
-      core.db.withTenant(tenant(req), async (tx) => {
-        const auth = authOf(req);
-        const { policy, changed } = await saveAiChatPolicy(tx, req.body, auth.userId);
-        if (changed.length > 0) {
-          // Keys only: the values are in the policy row (no secret ever lives here).
-          await core.audit.record(tx, {
-            action: "ai_chat.policy_updated",
-            resourceType: "ai_chat_policy",
-            resourceId: auth.organizationId,
-            sessionId: auth.sessionId,
-            metadata: { changed },
-          });
-        }
-        return policy;
-      }),
+      core.db.withTenant(tenant(req), (tx) => changeAiChatPolicy(tx, core, req.body, authOf(req))),
   );
 }
