@@ -14,6 +14,7 @@ import { RUNTIMES } from "../meta";
 import { ROW_LINK_RESERVE, ROW_SLOT_STEP_ASIDE, SessionRowActions } from "../session-actions/row-actions";
 import { VisibilityMarker, VisibilitySrSuffix } from "../visibility/visibility-marker";
 import { needsApproval, type ProjectRowModel, type RepoRowModel, type RowFold, rowStatusText } from "./model";
+import { RowOrderMenu, useOrderItems } from "./sortable";
 
 /**
  * The rows of the Work Zone sidebar tree (Phase 07.10, UI-SPEC § 5-§ 7): project rows that open the project page,
@@ -100,12 +101,15 @@ export function ProjectRow({
   muted = false,
   onNewSession,
   onToggle,
+  list,
 }: {
   project: ProjectRowModel;
   muted?: boolean;
   onNewSession?: (() => void) | undefined;
   /** Folds the project's sessions; absent where a row has none under it (search results). */
   onToggle?: (() => void) | undefined;
+  /** The list it can be moved in (ADR-0170); absent in search results. */
+  list?: string;
 }) {
   const { id, name, pill, live, active } = project;
   const plus = onNewSession !== undefined && project.repoCount > 0;
@@ -113,6 +117,8 @@ export function ProjectRow({
   // text stops short of the "+" while it shows (its box never moves). No fixed gutter takes width from the name.
   const plusOverPill = plus && live <= 0 && pill !== null;
   const plusOverName = plus && live <= 0 && pill === null;
+  // The ⋯ takes 26 px more, only while the row is hovered or focused, or its menu is open.
+  const arrange = useOrderItems(list, id, name);
   const link = (
     <Link
       href={projectHref(id)}
@@ -123,6 +129,8 @@ export function ProjectRow({
         sectionItemClass(active),
         "max-md:h-11",
         onToggle && "min-w-0 flex-1 pl-1 max-md:pl-0",
+        arrange &&
+          "pointer-fine:group-hover/project:pr-9 pointer-fine:group-has-[:focus-visible]/project:pr-9 pointer-fine:group-has-[[data-popup-open]]/project:pr-9",
         muted && !active && "text-muted-foreground",
       )}
     >
@@ -160,7 +168,7 @@ export function ProjectRow({
     </Link>
   );
   const chevron = onToggle ? <FoldButton fold={project.fold} name={name} onToggle={onToggle} /> : null;
-  if (!plus)
+  if (!plus && !arrange)
     return chevron ? (
       <div data-row="" className="flex items-center">
         {chevron}
@@ -174,20 +182,31 @@ export function ProjectRow({
     <div data-row="" className={cn("group/project relative", chevron && "flex items-center")}>
       {chevron}
       {link}
-      <Tooltip content={label}>
-        <button
-          type="button"
-          aria-label={label}
-          data-testid="project-new-session"
-          onClick={onNewSession}
-          className={cn(
-            PLUS,
-            "absolute top-1/2 right-2.5 -translate-y-1/2 opacity-0 group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 pointer-coarse:hidden",
-          )}
-        >
-          <Plus aria-hidden className="size-3.5" />
-        </button>
-      </Tooltip>
+      <RowOrderMenu
+        items={arrange}
+        name={name}
+        className={cn(
+          "pointer-fine:absolute pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0 pointer-fine:group-hover/project:opacity-100 pointer-fine:group-has-[:focus-visible]/project:opacity-100 pointer-fine:data-popup-open:opacity-100",
+          plus ? "pointer-fine:right-9" : "pointer-fine:right-2.5",
+        )}
+      />
+      {plus ? (
+        <Tooltip content={label}>
+          <button
+            type="button"
+            aria-label={label}
+            data-testid="project-new-session"
+            data-no-drag=""
+            onClick={onNewSession}
+            className={cn(
+              PLUS,
+              "absolute top-1/2 right-2.5 -translate-y-1/2 opacity-0 group-hover/project:opacity-100 group-has-[:focus-visible]/project:opacity-100 pointer-coarse:hidden",
+            )}
+          >
+            <Plus aria-hidden className="size-3.5" />
+          </button>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }
@@ -236,6 +255,7 @@ export function SessionSubRow({
   active,
   viewerId,
   nested = false,
+  list,
 }: {
   s: WorkSession;
   now: number;
@@ -243,14 +263,17 @@ export function SessionSubRow({
   viewerId: string | null;
   /** ADR-0158: it sits under the session that started it. */
   nested?: boolean;
+  /** The list it can be moved in (ADR-0170); absent where the order is not the person's. */
+  list?: string;
 }) {
   const status = rowStatusText(s, now);
   const folderLabel = useSessionFolderLabel(s.id);
   const { srSuffix } = sessionLabels(s, viewerId);
+  const arrange = useOrderItems(list, s.id, s.title);
   // A settled session shows here only while it is open (UI-SPEC § 6).
   const settled = !["provisioning", "running", "waiting_approval", "host_offline", "idle"].includes(s.status);
   return (
-    <SessionRowActions session={s} viewerId={viewerId} now={now}>
+    <SessionRowActions session={s} viewerId={viewerId} now={now} arrange={arrange}>
       <Link
         href={`/work-zone/${s.id}`}
         data-testid="session-row"
@@ -351,6 +374,7 @@ export function RepoRow({
   muted = false,
   onNewSession,
   onToggle,
+  list,
 }: {
   repo: RepoRowModel;
   muted?: boolean;
@@ -361,8 +385,11 @@ export function RepoRow({
    * a 44 px target. Never on a repository whose project the viewer can't open: nobody can start there (D-14).
    */
   onNewSession?: (() => void) | undefined;
+  /** The list it can be moved in (ADR-0170); absent in search results. */
+  list?: string;
 }) {
   const plus = onNewSession !== undefined && !repo.hiddenProject;
+  const arrange = useOrderItems(list, repo.projectId, repo.name);
   const label = `New session in ${repo.name}`;
   const { fold } = repo;
   const name = (
@@ -385,7 +412,7 @@ export function RepoRow({
       className={cn(
         "flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13.5px] text-sidebar-foreground max-md:h-11",
         muted && "text-muted-foreground",
-        plus && "group/repo",
+        (plus || arrange) && "group/repo relative",
         onToggle && "pl-0",
       )}
     >
@@ -415,12 +442,18 @@ export function RepoRow({
         </span>
       ) : null}
       <LiveCount n={repo.live} testId="repo-live-count" />
+      <RowOrderMenu
+        items={arrange}
+        name={repo.name}
+        className="pointer-fine:hidden pointer-fine:data-popup-open:inline-flex pointer-fine:group-hover/repo:inline-flex pointer-fine:group-has-[:focus-visible]/repo:inline-flex"
+      />
       {plus ? (
         <Tooltip content={label}>
           <button
             type="button"
             aria-label={label}
             data-testid="repo-new-session"
+            data-no-drag=""
             onClick={onNewSession}
             className={cn(
               PLUS,

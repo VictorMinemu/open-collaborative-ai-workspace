@@ -10,7 +10,7 @@ import {
   Undo2,
   UserRoundCheck,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { useAskMyAgent } from "@/components/chat/ask-my-agent";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -39,17 +39,29 @@ export function SessionMenuItems({
   menu,
   onSelect,
   leading = false,
+  arrange,
 }: {
   menu: SessionMenu;
   onSelect: (action: SessionAction) => void;
   /** Something the caller drew before these items (the header's Browser item, the people row's Open). */
   leading?: boolean;
+  /** The sidebar's own items (Move up, Move down, Reset order; ADR-0170), before Archive. */
+  arrange?: ReactNode;
 }) {
+  const entries = menuEntries(menu, { leading });
+  const archives = entries.some((e) => e.kind === "separator");
   return (
     <>
-      {menuEntries(menu, { leading }).map((e) => {
+      {entries.map((e) => {
         // At most one separator (before Archive), so its key is fixed.
-        if (e.kind === "separator") return <DropdownMenuSeparator key="separator" />;
+        if (e.kind === "separator")
+          return (
+            <Fragment key="separator">
+              {arrange ? <DropdownMenuSeparator /> : null}
+              {arrange}
+              <DropdownMenuSeparator />
+            </Fragment>
+          );
         if (e.kind === "reason") return <AssignReasonItem key="reason" text={e.text} testId={e.testId} />;
         const Icon = ICON[e.action];
         return (
@@ -63,6 +75,12 @@ export function SessionMenuItems({
           </DropdownMenuItem>
         );
       })}
+      {arrange && !archives ? (
+        <>
+          {entries.length > 0 ? <DropdownMenuSeparator /> : null}
+          {arrange}
+        </>
+      ) : null}
     </>
   );
 }

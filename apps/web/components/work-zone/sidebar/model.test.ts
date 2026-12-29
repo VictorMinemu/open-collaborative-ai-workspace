@@ -20,6 +20,7 @@ import {
   searchSidebar,
   shortAgo,
 } from "./model";
+import { moveToSlot, orderToSave } from "./order";
 import { sectionKeyOf } from "./use-sidebar-collapse";
 
 /**
@@ -1010,5 +1011,196 @@ describe("searchSidebar (D-08, UI-SPEC § 11, C-01)", () => {
       sessions: { total: 0 },
       repos: { total: 0 },
     });
+  });
+});
+
+describe("the person's own order (ADR-0170)", () => {
+  const hour = (h: number) => `2026-10-27T${String(h).padStart(2, "0")}:00:00Z`;
+  const list = (model: ReturnType<typeof build>, key: string) => model.lists.get(key);
+  const three = () => {
+    const p = project("Portal");
+    const [a, b, c] = [9, 10, 11].map((h) =>
+      session({ teamProject: at(p), updatedAt: hour(h), title: `S${h}` }),
+    ) as [WorkSession, WorkSession, WorkSession];
+    return { p, a, b, c, key: `wz:project:${p.id}` };
+  };
+  const rowsOf = (model: ReturnType<typeof build>, id: string) =>
+    model.sections.flatMap((s) => s.projects).find((x) => x.id === id);
+  const ids = (sessions: readonly WorkSession[] | undefined) => sessions?.map((s) => s.id);
+
+  it("without one, every list is in its automatic order and says it can be moved", () => {
+    const { p, a, b, c, key } = three();
+    const model = build({ index: index([p]), sessions: [a, b, c] });
+    expect(ids(rowsOf(model, p.id)?.sessions)).toEqual([c.id, b.id, a.id]);
+    expect(list(model, key)).toEqual({ key, shown: [c.id, b.id, a.id], rest: [], manual: false });
+    expect(list(model, `wz:unit:${ENG.id}`)).toMatchObject({ shown: [p.id], manual: false });
+    expect(model.order).toEqual([ENG.id]);
+  });
+
+  it("orders the sections with Personal among them; a new one goes last", () => {
+    const personalRepos = [{ projectId: uid("b1"), name: "notes" }] as WorkProjectIndex["personalRepos"];
+    const teams = [project("A"), project("B", { top: OPS })];
+    const orders = { "wz:sections": ["personal", OPS.id, ENG.id] };
+    const model = build({ index: index(teams, { personalRepos }), orders });
+    expect(model.order).toEqual(["personal", OPS.id, ENG.id]);
+    expect(model.sections.map((s) => s.key)).toEqual([OPS.id, ENG.id]);
+    expect(list(model, "wz:sections")).toMatchObject({ shown: model.order, manual: true });
+    const more = build({ index: index([...teams, project("C", { top: ADS })], { personalRepos }), orders });
+    expect(more.order).toEqual(["personal", OPS.id, ENG.id, ADS.id]);
+    // Automatic: the departments, then Personal.
+    expect(build({ index: index(teams, { personalRepos }) }).order).toEqual([ENG.id, OPS.id, "personal"]);
+  });
+
+  it("orders projects and repositories; new ones go after the placed ones", () => {
+    const [a, b, c] = [project("A"), project("B"), project("C")];
+    const repos = ["r1", "r2", "r3"].map((name) => ({ projectId: uid("b1"), name }));
+    const [r1, r2, r3] = repos.map((r) => r.projectId) as [string, string, string];
+    const model = build({
+      index: index([a, b, c], { personalRepos: repos as WorkProjectIndex["personalRepos"] }),
+      // A repository that works comes first automatically; in the person's order it stays where they put it.
+      sessions: [session({ projectId: r1, status: "running" })],
+      orders: { [`wz:unit:${ENG.id}`]: [c.id, a.id], "wz:personal": [r3, r1] },
+    });
+    expect(model.sections[0]?.projects.map((p) => p.name)).toEqual(["C", "A", "B"]);
+    expect(model.personal?.repos.map((r) => r.projectId)).toEqual([r3, r1, r2]);
+  });
+
+  it("a placed session keeps its place when its activity changes; a new one shows above", () => {
+    const { p, a, b, c, key } = three();
+    const orders = { [key]: [a.id, b.id, c.id] };
+    const busy = { ...c, status: "running" as const, updatedAt: hour(12) };
+    const model = build({ index: index([p]), sessions: [busy, b, a], orders });
+    expect(ids(rowsOf(model, p.id)?.sessions)).toEqual([a.id, b.id, c.id]);
+    const fresh = session({ teamProject: at(p), updatedAt: hour(8) });
+    const next = build({ index: index([p]), sessions: [busy, b, a, fresh], orders });
+    expect(ids(rowsOf(next, p.id)?.sessions)).toEqual([fresh.id, a.id, c.id]);
+    expect(list(next, key)?.rest).toEqual([b.id]);
+  });
+
+  it("never hides behind the cap a session that works, waits on the person or is open", () => {
+    const p = project("Portal");
+    const key = `wz:project:${p.id}`;
+    const idle = Array.from({ length: SUB_ROW_CAP + 1 }, () => session({ teamProject: at(p) }));
+    const working = session({ teamProject: at(p), status: "running" });
+    const asks = session({ teamProject: at(p), status: "waiting_approval", pendingApprovals: 1 });
+    const queued = session({ teamProject: at(p), queuedCount: 1 });
+    const turn = session({
+      teamProject: at(p),
+      attention: { approval: false, lastTurnEndedAt: hour(11) },
+    } as Partial<WorkSession>);
+    const open = session({ teamProject: at(p) });
+    const all = [...idle, working, asks, queued, turn, open];
+    const orders = { [key]: all.map((s) => s.id) };
+    const model = build({ index: index([p]), sessions: all, orders, openSessionId: open.id });
+    const row = rowsOf(model, p.id);
+    expect(ids(row?.sessions)).toEqual([working, asks, queued, turn, open].map((s) => s.id));
+    expect(row?.more).toBe(idle.length);
+    expect(list(model, key)?.rest).toEqual(idle.map((s) => s.id));
+    // Needs you keeps its own order whatever the person's is.
+    expect(model.needsYou?.rows.map((r) => r.session.id)).toContain(turn.id);
+  });
+
+  it("the drawn rows are the same ones after any of them moves", () => {
+    const p = project("Portal");
+    const key = `wz:project:${p.id}`;
+    const all = Array.from({ length: 6 }, (_, i) =>
+      session({ teamProject: at(p), ...(i === 4 ? { status: "running" as const } : {}) }),
+    );
+    let orders = { [key]: all.map((s) => s.id) };
+    const drawn = () => {
+      const model = build({ index: index([p]), sessions: all, orders, openSessionId: all[5]?.id ?? null });
+      return list(model, key) as NonNullable<ReturnType<typeof list>>;
+    };
+    const before = drawn();
+    for (const id of before.shown)
+      for (let slot = 0; slot <= before.shown.length; slot++) {
+        const moved = moveToSlot(before.shown, id, slot);
+        if (!moved) continue;
+        orders = { [key]: orderToSave(moved, before.rest, orders[key]) };
+        expect(drawn().shown).toEqual(moved);
+        orders = { [key]: orderToSave(before.shown, before.rest, undefined) };
+      }
+  });
+
+  it("orders child sessions under their own parent, and a hidden parent never hides a working child", () => {
+    const p = project("Portal");
+    const key = `wz:project:${p.id}`;
+    const tops = Array.from({ length: SUB_ROW_CAP + 1 }, () => session({ teamProject: at(p) }));
+    const parent = tops.at(-1) as WorkSession;
+    const [c1, c2] = [
+      session({ teamProject: at(p), parentSessionId: parent.id }),
+      session({ teamProject: at(p), parentSessionId: parent.id, status: "running" }),
+    ];
+    const orders = { [key]: tops.map((s) => s.id), [`wz:session:${parent.id}`]: [c1.id, c2.id] };
+    const model = build({ index: index([p]), sessions: [...tops, c1, c2], orders });
+    expect(ids(rowsOf(model, p.id)?.sessions)).toEqual([tops[0], tops[1], parent, c1, c2].map((s) => s?.id));
+    expect(list(model, key)?.shown).toEqual([tops[0]?.id, tops[1]?.id, parent.id]);
+    expect(list(model, `wz:session:${parent.id}`)).toMatchObject({ shown: [c1.id, c2.id], manual: true });
+  });
+
+  it("ids that are gone are ignored, and a settled session keeps its place while it is open", () => {
+    const { p, a, b, c, key } = three();
+    const settled = { ...b, settledAt: hour(11) };
+    const orders = { [key]: [uid("c1"), c.id, b.id, a.id] };
+    const build2 = (openSessionId: string | null) =>
+      ids(
+        rowsOf(build({ index: index([p]), sessions: [a, settled, c], orders, openSessionId }), p.id)
+          ?.sessions,
+      );
+    expect(build2(null)).toEqual([c.id, a.id]);
+    expect(build2(b.id)).toEqual([c.id, b.id, a.id]);
+  });
+
+  it("a closed list shows what it keeps in the person's order and cannot be moved", () => {
+    const { p, a, b, c, key } = three();
+    const [x, y] = [a, c].map((s) => ({
+      ...s,
+      attention: { approval: true, lastTurnEndedAt: null },
+      pendingApprovals: 1,
+    })) as [WorkSession, WorkSession];
+    const base = { index: index([p]), sessions: [x, y, b], orders: { [key]: [y.id, b.id, x.id] } };
+    const closed = build({ ...base, collapsed: new Set([`project:${p.id}`]) });
+    expect(ids(rowsOf(closed, p.id)?.sessions)).toEqual([y.id, x.id]);
+    expect(list(closed, key)).toBeUndefined();
+    const department = build({ ...base, collapsed: new Set([ENG.id]) });
+    expect(list(department, `wz:unit:${ENG.id}`)).toBeUndefined();
+    expect(list(department, key)).toBeUndefined();
+    expect(list(department, "wz:sections")).toBeDefined();
+  });
+
+  it("the caps of projects and repositories work over the person's order", () => {
+    const projects = Array.from({ length: SECTION_PROJECT_CAP + 2 }, (_, i) => project(`P${i + 10}`));
+    const last = projects.at(-1) as WorkProjectSummary;
+    const repos = Array.from({ length: PERSONAL_REPO_CAP + 2 }, (_, i) => ({
+      projectId: uid("b1"),
+      name: `r${i}`,
+    }));
+    const busy = repos.at(-1)?.projectId as string;
+    const model = build({
+      index: index(projects, { personalRepos: repos as WorkProjectIndex["personalRepos"] }),
+      sessions: [session({ projectId: busy, status: "running" })],
+      orders: { [`wz:unit:${ENG.id}`]: [last.id], "wz:personal": repos.map((r) => r.projectId) },
+    });
+    expect(model.sections[0]?.projects[0]?.id).toBe(last.id);
+    expect(model.sections[0]).toMatchObject({ moreProjects: 2 });
+    expect(list(model, `wz:unit:${ENG.id}`)?.rest).toHaveLength(2);
+    expect(model.personal?.repos).toHaveLength(PERSONAL_REPO_CAP);
+    expect(model.personal?.repos.at(-1)?.projectId).toBe(busy);
+  });
+
+  it("a company-sized sidebar builds quickly", () => {
+    const projects = Array.from({ length: 300 }, (_, i) => project(`P${i}`));
+    const sessions = Array.from({ length: 3000 }, (_, i) =>
+      session({ teamProject: at(projects[i % 300] as WorkProjectSummary) }),
+    );
+    const orders = Object.fromEntries(
+      projects.map((p) => [
+        `wz:project:${p.id}`,
+        sessions.filter((s) => s.teamProject?.id === p.id).map((s) => s.id),
+      ]),
+    );
+    const start = performance.now();
+    build({ index: index(projects), sessions, orders });
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });

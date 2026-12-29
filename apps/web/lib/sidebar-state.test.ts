@@ -8,6 +8,7 @@ import {
   type GroupChange,
   groupsAfter,
   moveTarget,
+  ordersNow,
   sectionIsOpen,
   sidebarKeys,
 } from "./sidebar-state";
@@ -35,6 +36,8 @@ let storage: ReturnType<typeof memory>;
 let server: Record<string, boolean>;
 let qc: QueryClient;
 let send: ReturnType<typeof vi.fn>;
+let serverOrders: Record<string, string[]>;
+let sendOrders: ReturnType<typeof vi.fn>;
 
 function setup(initial: Record<string, string> = {}) {
   storage = memory(initial);
@@ -44,6 +47,13 @@ function setup(initial: Record<string, string> = {}) {
     server = body.onlyMissing ? { ...body.open, ...server } : { ...server, ...body.open };
     return { sections: { ...server } };
   });
+  serverOrders = {};
+  sendOrders = vi.fn(async (orders: Record<string, string[]>) => {
+    serverOrders = Object.fromEntries(
+      Object.entries({ ...serverOrders, ...orders }).filter(([, items]) => items.length > 0),
+    );
+    return { orders: { ...serverOrders } };
+  });
   return make();
 }
 const make = () => {
@@ -51,7 +61,7 @@ const make = () => {
     () => storage,
     () => () => {},
   );
-  return { local, sync: createSidebarSync(local, send as never) };
+  return { local, sync: createSidebarSync(local, send as never, sendOrders as never) };
 };
 
 beforeEach(() => void setup());
@@ -133,6 +143,97 @@ describe("keeping changes", () => {
       sections: { "chat:org": false },
       groups: [],
     });
+  });
+});
+
+describe("the person's own order (ADR-0170)", () => {
+  const [A, B, C] = ["a", "b", "c"].map((x) => `01a11635-d6e7-7c87-9f17-0000000000${x}1`) as [
+    string,
+    string,
+    string,
+  ];
+  const KEY = `wz:project:${U}`;
+
+  it("this browser's unsent order wins over the server's; an API without orders uses the last copy", () => {
+    const at = (server: Record<string, string[]> | undefined, pendingOrders = {}, orders = {}) =>
+      ordersNow(server, { orders, pendingOrders });
+    expect(at({ [KEY]: [A, B] }, { [KEY]: [B, A] })).toEqual({ [KEY]: [B, A] });
+    expect(at({ [KEY]: [A, B] }, { [KEY]: [] })).toEqual({});
+    expect(at({}, {}, { [KEY]: [A] })).toEqual({});
+    expect(at(undefined, {}, { [KEY]: [A] })).toEqual({ [KEY]: [A] });
+  });
+
+  it("offline, it survives a reload and is sent again; the last order of a list wins", async () => {
+    const { local, sync } = setup();
+    sendOrders.mockRejectedValueOnce(offline());
+    local.reorder(OWNER, KEY, [A, B, C]);
+    await sync(qc, OWNER);
+    local.reorder(OWNER, KEY, [C, A, B]);
+    const reloaded = make();
+    expect(reloaded.local.read(OWNER).pendingOrders).toEqual({ [KEY]: [C, A, B] });
+    await reloaded.sync(qc, OWNER);
+    expect(serverOrders).toEqual({ [KEY]: [C, A, B] });
+    expect(reloaded.local.read(OWNER)).toMatchObject({ pendingOrders: {}, orders: { [KEY]: [C, A, B] } });
+  });
+
+  it("an order given while another is on its way is sent after it", async () => {
+    const { local, sync } = setup();
+    let release = () => {};
+    sendOrders.mockImplementationOnce(
+      (orders) => new Promise((resolve) => (release = () => resolve({ orders }))),
+    );
+    local.reorder(OWNER, KEY, [A, B]);
+    const first = sync(qc, OWNER);
+    await vi.waitFor(() => expect(sendOrders).toHaveBeenCalled());
+    local.reorder(OWNER, KEY, [B, A]);
+    release();
+    await first;
+    expect(sendOrders).toHaveBeenCalledTimes(2);
+    expect(serverOrders).toEqual({ [KEY]: [B, A] });
+    expect(local.read(OWNER).pendingOrders).toEqual({});
+  });
+
+  it("an API that does not know orders keeps them here and still saves the open sections", async () => {
+    const { local, sync } = setup();
+    sendOrders.mockRejectedValue(new ApiRequestError(404, "not_found", "Not found"));
+    local.reorder(OWNER, KEY, [A]);
+    local.choose(OWNER, "wz:personal", true);
+    await sync(qc, OWNER);
+    expect(server).toEqual({ "wz:personal": true });
+    expect(local.read(OWNER)).toMatchObject({ pending: {}, pendingOrders: { [KEY]: [A] } });
+  });
+
+  it("what the API refuses for good is dropped, and what storage holds is checked", async () => {
+    const { local, sync } = setup();
+    sendOrders.mockRejectedValueOnce(new ApiRequestError(400, "validation_error", "no"));
+    local.reorder(OWNER, KEY, [A]);
+    await sync(qc, OWNER);
+    expect(local.read(OWNER).pendingOrders).toEqual({});
+    const odd = setup({
+      [`ocw.sidebar.v1:${OWNER}`]: JSON.stringify({ orders: { [KEY]: ["Secret name"] } }),
+    });
+    expect(odd.local.read(OWNER).orders).toEqual({});
+  });
+
+  it("the answer reaches the query without touching the rest", async () => {
+    const { local, sync } = setup();
+    qc.setQueryData(sidebarKeys.state(OWNER), { sections: { "chat:org": false }, groups: [] });
+    local.reorder(OWNER, KEY, [A]);
+    await sync(qc, OWNER);
+    expect(qc.getQueryData(sidebarKeys.state(OWNER))).toEqual({
+      sections: { "chat:org": false },
+      groups: [],
+      orders: { [KEY]: [A] },
+    });
+  });
+
+  it("an answer that says nothing new writes nothing", () => {
+    const { local } = setup();
+    const orders = { [KEY]: [A] };
+    local.update(OWNER, { orders });
+    const before = local.read(OWNER);
+    local.update(OWNER, { orders });
+    expect(local.read(OWNER)).toBe(before);
   });
 });
 
