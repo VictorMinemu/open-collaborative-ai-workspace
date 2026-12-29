@@ -486,6 +486,9 @@ async function contextOpen(input) {
     handAt: 0,
     signInWaits: false,
     visited: new Set(),
+    /** ADR-0172: past the lock, the last host the person approved going to, and whether they typed there in a sign-in. */
+    sentTo: null,
+    typedAway: false,
     framesMutedUntil: 0,
     openingHost: null,
     acting: false,
@@ -583,6 +586,7 @@ async function withCrossSite(ctx, { allowCrossSite, crossSiteHost }, fn) {
   ctx.allowCrossSite = allowCrossSite === true;
   // The person approved one host, for one visit: it ends with the first page elsewhere.
   if (ctx.allowCrossSite) ctx.approvedHost = typeof crossSiteHost === "string" ? crossSiteHost : null;
+  if (ctx.approvedHost) ctx.sentTo = ctx.approvedHost;
   ctx.opBlocked = null;
   ctx.opDownload = null;
   try {
@@ -1491,6 +1495,8 @@ async function contextInput(input) {
     ) {
       ctx.visited.delete(hostOf(at));
       ctx.visited.add(hostOf(at));
+      // Looking around there, or a click on a banner, is not signing in there.
+      if (events.some((ev) => ev?.type === "text" || ev?.type === "key")) ctx.typedAway = true;
     }
     for (const ev of events) await dispatchInput(ctx, ev);
     // A pointer that only moved or scrolled changed no focus: no page evaluation for it (ADR-0153).
@@ -1543,8 +1549,16 @@ async function contextLock(input) {
   const subdomains = input.siteLockSubdomains === true;
   const linkedHosts = linkedHostsOf(input.linkedHosts);
   if (!HOST_RE.test(lock)) fail("invalid_request", "siteLock is not a host");
-  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on.
-  if (ctx.siteLock && ctx.siteLock !== lock && !ctx.signingIn && !hostInSite(lock, subdomains, ctx.siteLock))
+  // Only the same lock again, its own site (a host's registrable domain), or the site a sign-in on this page ended on:
+  // the card's, or one the person did by hand, for a site they had approved going to (ADR-0172).
+  const byHand = ctx.typedAway && ctx.sentTo !== null && hostInSite(lock, subdomains, ctx.sentTo);
+  if (
+    ctx.siteLock &&
+    ctx.siteLock !== lock &&
+    !ctx.signingIn &&
+    !byHand &&
+    !hostInSite(lock, subdomains, ctx.siteLock)
+  )
     fail("invalid_request", "the context is locked to another host");
   return serialize(ctx, async () => {
     ctx.siteLock = lock;
@@ -1559,6 +1573,8 @@ async function contextLock(input) {
     for (const code of ctx.typedCodes) ctx.typed.delete(code);
     ctx.typedCodes.clear();
     ctx.visited.clear();
+    ctx.sentTo = null;
+    ctx.typedAway = false;
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;
     if (!ctx.routed) {
       await ctx.context.route("**/*", (route) => onRoute(ctx, route));
@@ -1656,6 +1672,7 @@ async function contextHold(input) {
   const ctx = getContext(input);
   ctx.holdUntil = input.hold === true ? Date.now() + LIMITS.holdMs : 0;
   ctx.signInWaits = input.hold === true && input.reason === "signin";
+  if (!ctx.signInWaits) ctx.typedAway = false;
   return { hold: input.hold === true };
 }
 

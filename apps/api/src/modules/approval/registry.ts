@@ -12,6 +12,7 @@ import {
 import type { approvalRequests, Tx } from "@ocw/db";
 import type { Said } from "./consent-targets";
 import type { HashAtom } from "./hash";
+import type { ConsentSession } from "./service";
 
 /** One `app.approval_requests` row, as every kind hook receives it. */
 export type ApprovalRow = typeof approvalRequests.$inferSelect;
@@ -86,6 +87,11 @@ export interface ApprovalKind {
     row: ApprovalRow,
   ): Promise<{ text: string | null; removed?: string; verbatim?: boolean } | null>;
   answerable?(tx: Tx, row: ApprovalRow, chat: { outside: boolean }): Promise<boolean>;
+  /**
+   * ADR-0171: what the agent's call asked for and the session it is about. With it a yes in words may also approve a
+   * card that is not `answerable`, on the proof that permission given with the call needs. Without it only the card can.
+   */
+  asCalled?(tx: Tx, row: ApprovalRow): Promise<{ args: unknown; session: ConsentSession } | null>;
   /** Additional live proof required for an approval or a grant consumption. Denial stays available. */
   readyToApprove?(tx: Tx, row: ApprovalRow): Promise<boolean>;
   canDecide(tx: Tx, deciderUserId: string, row: ApprovalRow): Promise<boolean>;

@@ -91,7 +91,7 @@ import {
   decisionError as reviewDecisionError,
 } from "@/components/approvals/approval-review";
 import { matchesPrivateReview, QuorumProgress } from "@/components/approvals/quorum-progress";
-import { sessionChangeFailed } from "@/components/approvals/session-change";
+import { sessionChangeFailed, sessionTextLabel } from "@/components/approvals/session-change";
 import { UntrustedText } from "@/components/approvals/untrusted-text";
 import {
   askAgainText,
@@ -132,7 +132,7 @@ import { RUNTIMES } from "@/components/work-zone/meta";
 import { accountName } from "@/lib/account-name";
 import { isMiniAppCard, openTargetOf } from "@/lib/agent-cards";
 import { errorMessage, isApiError } from "@/lib/api";
-import { useApproval } from "@/lib/approval-queries";
+import { useApproval, useDecideApproval } from "@/lib/approval-queries";
 import { decideCard, followCard, refreshCard, useAgentCard, workCardSource } from "@/lib/card-queries";
 import { clockFormat } from "@/lib/clock";
 import { useMe, useMembers } from "@/lib/queries";
@@ -662,6 +662,21 @@ function decisionError(err: unknown): string {
   return errorMessage(err);
 }
 
+/** The card route's own rule: a card that shows less than the exact action is approved only where all of it is read. */
+const showsAll = (link: AgentCardApprovalLink) => link.display === "exact" || link.display === undefined;
+
+/**
+ * ADR-0171: a change to a session whose text is too long for the stored card. Its owner reads all of it here, from the
+ * review, and decides on the review's route. After outside content the review itself stays the place to decide.
+ */
+const readsHere = (card: AgentCard, link: AgentCardApprovalLink) =>
+  link.kind === "work_zone.change" &&
+  !showsAll(link) &&
+  link.status === "pending" &&
+  !card.decision &&
+  !card.notices?.length &&
+  (card.viewerCan ?? []).includes("decide");
+
 /**
  * Approve / Deny on a card that mirrors an approval: a confirmation that names the file, the memory and its readers,
  * with an optional note (≤ 280, counter from 200, Cancel focused first); the decision names the hash the card rendered
@@ -671,12 +686,16 @@ function LinkedDecisionButtons({
   messageId,
   card,
   link,
+  read = false,
 }: {
   messageId: string;
   card: AgentCard;
   link: AgentCardApprovalLink;
+  /** The whole action is on screen, loaded from the review: the decision goes there. */
+  read?: boolean;
 }) {
   const qc = useQueryClient();
+  const decide = useDecideApproval();
   const noteId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState<"approved" | "denied" | null>(null);
@@ -699,11 +718,15 @@ function LinkedDecisionButtons({
     if (!asking) return;
     setBusy(true);
     try {
-      await decideCard(qc, messageId, {
+      const decision = {
         outcome: asking,
         actionHash: link.actionHash,
         note: note.trim() || undefined,
-      });
+      };
+      if (read) {
+        await decide.mutateAsync({ id: link.id, ...decision });
+        void refreshCard(qc, messageId);
+      } else await decideCard(qc, messageId, decision);
       setAsking(null);
     } catch (err) {
       toast.error(decisionError(err));
@@ -718,21 +741,23 @@ function LinkedDecisionButtons({
   const counted = note.length >= 200;
   return (
     <>
-      <Button
-        size="sm"
-        className="max-lg:h-11"
-        data-testid={
-          card.workProject
-            ? "work-project-create"
-            : card.workProjectUpdate
-              ? "work-project-update-apply"
-              : "agent-card-approve"
-        }
-        onClick={() => ask("approved")}
-      >
-        <Check />
-        {approveLabel}
-      </Button>
+      {read || showsAll(link) ? (
+        <Button
+          size="sm"
+          className="max-lg:h-11"
+          data-testid={
+            card.workProject
+              ? "work-project-create"
+              : card.workProjectUpdate
+                ? "work-project-update-apply"
+                : "agent-card-approve"
+          }
+          onClick={() => ask("approved")}
+        >
+          <Check />
+          {approveLabel}
+        </Button>
+      ) : null}
       <Button
         size="sm"
         variant="outline"
@@ -856,22 +881,35 @@ function LinkedFooter({
   const mayOpen = mayDecide || requester || (me !== null && card.decision?.by.id === me);
   const waiting = pending && known && !mayDecide;
   const showOpen = !!openTarget && mayOpen;
+  const here = readsHere(card, link);
+  const review = useApproval(here ? link.id : null);
+  const whole =
+    here && review.data?.actionHash === link.actionHash && review.data.view.type === "fields"
+      ? review.data.view.sessionChange
+      : undefined;
+  // Approving waits for the review, so the review is the main action and this card offers no Approve that would fail.
+  const reviewFirst = decider && !showsAll(link) && !whole;
   if (!showOpen && !decider && !waiting && !card.decision) return null;
-  return (
+  const actions = (
     <div data-testid="agent-card-actions" className={CARD_ACTIONS}>
       {showOpen && openTarget ? (
         <Link
           href={openTarget}
           data-testid="agent-card-open"
-          className={cn(buttonVariants({ size: "sm", variant: "outline" }), "max-lg:h-11")}
+          className={cn(
+            buttonVariants({ size: "sm", variant: reviewFirst && !review.isLoading ? "default" : "outline" }),
+            "max-lg:h-11",
+          )}
         >
-          {card.actions.find((a) => a.kind === "open")?.label ?? "Review changes"}
+          {reviewFirst
+            ? "Review and approve"
+            : (card.actions.find((a) => a.kind === "open")?.label ?? "Review changes")}
           <ArrowRight />
         </Link>
       ) : null}
       {decider ? (
         <span className="flex items-center gap-2 @[26rem]:ml-auto">
-          <LinkedDecisionButtons messageId={messageId} card={card} link={link} />
+          <LinkedDecisionButtons messageId={messageId} card={card} link={link} read={!!whole} />
         </span>
       ) : null}
       {waiting ? (
@@ -893,6 +931,37 @@ function LinkedFooter({
         </span>
       ) : null}
     </div>
+  );
+  if (!here) return actions;
+  const texts = whole
+    ? (["current", "proposed"] as const).flatMap((side) =>
+        whole[side] === undefined ? [] : [{ label: sessionTextLabel(whole.action, side), text: whole[side] }],
+      )
+    : [];
+  return (
+    <>
+      <div data-testid="agent-card-whole-text" className="grid min-w-0 gap-2 px-3.5 pb-3">
+        {whole ? (
+          texts.map(({ label, text }) => (
+            <div key={label} className="min-w-0">
+              <p className="text-[11.5px] text-muted-foreground">{label}</p>
+              <div className="mt-1 min-w-0 rounded-lg bg-muted/50 px-3 py-2 text-[13.5px] leading-5 dark:bg-white/[0.03]">
+                <UntrustedText text={text} clampLines={8} />
+              </div>
+            </div>
+          ))
+        ) : review.isLoading ? (
+          <p role="status" className="flex items-center gap-2 text-[13px] text-muted-foreground">
+            <Spinner /> Loading the whole text…
+          </p>
+        ) : (
+          <p className="text-[13px] text-muted-foreground">
+            The text could not be loaded here. Open the review to read it.
+          </p>
+        )}
+      </div>
+      {actions}
+    </>
   );
 }
 
@@ -2815,7 +2884,7 @@ function OrdinaryAgentCard({
             )}
           </dl>
         ) : null}
-        {link && !linkedKind && !own && summary.trim() && summary !== card.title ? (
+        {link && !linkedKind && !own && !readsHere(card, link) && summary.trim() && summary !== card.title ? (
           <ChangePreview text={summary} />
         ) : null}
         {linkedKind || own ? null : link?.warnings.map((w) => <WarningLine key={w} text={w} />)}

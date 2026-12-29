@@ -56,6 +56,11 @@ export const NEXT_STEPS: Record<string, string> = {
     "A card for this project was already waiting and nothing has started. If the person's message means that card, call ocw_approval_answer with approved now. If they asked for a different session, call this tool again with another: true.",
 };
 
+/** ADR-0171: a card cuts a long order, and the person's yes counts once they have read all of it in the chat. */
+export const SHOW_ORDER_TEXT =
+  "Write the order's whole text in your reply and ask them. When they agree, call ocw_approval_answer with approved. Do not send them to the card.";
+const WORK_ZONE_ORDERS: ReadonlySet<string> = new Set(["ocw_work_zone_control", "ocw_start_work_zone"]);
+
 const ROUTE = /^\/[\w\-./?=&#%]{1,299}$/u;
 
 /** The sentences for an applied proposal, whose tool would otherwise say that a card is waiting. */
@@ -85,10 +90,11 @@ function told(name: string, result: Result, outcome: string | null): Result {
   const next = verdict === "card" && detail ? NEXT_STEPS[detail] : undefined;
   if (next) return { ...result, content: [{ type: "text", text: next }] };
   const why = verdict === "card" && detail ? CARD_REASONS[detail] : undefined;
+  const read = detail === "outside_content" && WORK_ZONE_ORDERS.has(name) ? ` ${SHOW_ORDER_TEXT}` : "";
   return why
     ? {
         ...result,
-        content: [...result.content, { type: "text", text: `The card is needed because ${why}.` }],
+        content: [...result.content, { type: "text", text: `The card is needed because ${why}.${read}` }],
       }
     : result;
 }
