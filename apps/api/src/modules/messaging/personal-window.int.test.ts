@@ -20,12 +20,21 @@ import { personalFixture } from "./testing-whatsapp";
 // Phase 34 (PWA-03, PWA-05; 34-RESEARCH Pitfalls 2, 10 and 11): a member's WhatsApp worker runs only in short sync
 // windows under an installation-wide cap. A window ends a minute after its worker drained with nothing pending, the
 // link stays connected, the lease is fenced and one audit row counts what the window did. Windows here idle out after
-// 500 ms and history requests are paced 150 ms apart (production: 60 s and 2 s, asserted below).
+// 500 ms and history requests are paced 150 ms apart (production: 60 s and 2 s, asserted below). A pairing waits longer
+// for its first history (production: 5 minutes).
 const IDLE = 500,
+  FIRST = 1500,
   PACE = 150;
 const f = personalFixture({
   module: true,
-  windows: { idleMs: IDLE, maxLive: 2, paceMs: PACE, historyWaitMs: 1500, drainMs: 8000 },
+  windows: {
+    idleMs: IDLE,
+    firstHistoryMs: FIRST,
+    maxLive: 2,
+    paceMs: PACE,
+    historyWaitMs: 1500,
+    drainMs: 8000,
+  },
 });
 afterAll(async () => f.close());
 
@@ -97,6 +106,32 @@ async function idleLink(owner: string) {
 }
 
 describe("sync windows", () => {
+  it("a pairing waits longer for the first history, and says so when none came", async () => {
+    const owner = await person();
+    const link = await f.link(owner.userId);
+    const drained = Date.now();
+    const peer = await f.connect(link, nextIdentity());
+    await eventually(async () => stops(peer.received).length === 1, 10_000);
+    const stoppedAt = peer.times[peer.received.findIndex((fr) => fr.kind === "stop")] ?? 0;
+    expect(stoppedAt - drained).toBeGreaterThanOrEqual(FIRST - 20);
+    await eventually(async () => (await personalRow(link.linkId)).history_state === "unavailable");
+    expect((await row(link.linkId)).status).toBe("connected");
+  });
+
+  it("a later window without history keeps what the pairing brought", async () => {
+    const owner = await person();
+    const link = await f.link(owner.userId);
+    const identity = nextIdentity();
+    const peer = await f.connect(link, identity);
+    await peer.emit({ kind: "history_done", chats: 1, messages: 0 });
+    await eventually(async () => (await row(link.linkId)).writer === null, 10_000);
+    const ref = { organizationId: link.organizationId, linkId: link.linkId };
+    expect(await windows().sync(ref, "follow_up")).toBe("opened");
+    await f.handshake(link.linkId, identity);
+    await eventually(async () => (await windowAudits(link.linkId)).length === 2, 10_000);
+    expect((await personalRow(link.linkId)).history_state).toBe("done");
+  });
+
   it("ends a window a minute after the worker drained: stop without revoke, connected, fenced, one audit", async () => {
     expect(PERSONAL_WINDOW_IDLE_MS).toBe(60_000);
     const s = f.get();

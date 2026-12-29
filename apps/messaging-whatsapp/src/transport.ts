@@ -10,16 +10,27 @@ export const socketEndpoint = `wss://${host}/ws/chat`;
 const refused = () => new Error("WhatsApp transport refused");
 const dataOrigin = "https://mmg.whatsapp.net";
 
-// Only the encrypted application-state path is allowed. Media, history
-// archives and server-selected replacement hosts are outside this boundary.
-// Phase 34 personal mode adds one path on the same reviewed host: the history
-// archive (`md-msg-hist`, media type 7114). No other host, never media.
-export function allowData(url: string, personal = false) {
+// Only the encrypted application-state path is allowed. Media and history
+// archives are outside this boundary.
+// Personal mode adds the history archives the member's own phone announces, each
+// by its exact path (ADR-0170): a pattern would have to guess WhatsApp's path
+// names, and would let other media through. No other host, never media.
+export function allowData(url: string, archives?: ReadonlySet<string>) {
   if (url.length > 4096 || !url.startsWith(dataOrigin)) return false;
   const path = url.slice(dataOrigin.length);
   if (/^\/mms\/md-app-state\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(path)) return true;
-  return personal && /^\/v\/t62\.7114-24\/[A-Za-z0-9_-]{1,512}\.enc(?:\?[A-Za-z0-9_=&.%-]+)?$/.test(path);
+  return !!archives?.has(path);
 }
+/** Whether an announced archive path is plain: it stays on the host and no parser reads it as another path. */
+function archivePath(path: unknown): path is string {
+  if (typeof path !== "string" || path.length > 2048) return false;
+  if (!/^(?:\/[A-Za-z0-9_.~-]+)+(?:\?[A-Za-z0-9_=&.%~+-]*)?$/.test(path)) return false;
+  return new URL(dataOrigin + path).href === dataOrigin + path;
+}
+// WhatsApp assigns each session a regional media host and the release asks that one first. Every media host serves the
+// same paths, so the request goes to the reviewed host instead: the regional one is never resolved or dialled.
+const regional = /^https:\/\/(?:[a-z0-9-]{1,63}\.){1,4}whatsapp\.net\/?$/;
+const ARCHIVES = 256;
 type Endpoint = { hostname: string; port: number; ca?: string };
 export function createTransport(proxy: string, personal = false) {
   if (!WorkerProxyUrl.safeParse(proxy).success) throw refused();
@@ -53,6 +64,8 @@ export function uplink(endpoint: Endpoint, personal = false) {
     add(req, opts);
   };
   const active = new Set<http.ClientRequest>();
+  const archives = new Set<string>();
+  let failedArchive = () => {};
   agent.createConnection = (_options, callback) => {
     if (!callback) throw refused();
     const req = http.request({
@@ -119,18 +132,25 @@ export function uplink(endpoint: Endpoint, personal = false) {
     maxResponseSize: 16 * 1024 * 1024,
   });
   const guarded = proxy.compose((dispatch) => (opts, handler) => {
+    const archive = archives.has(opts.path);
     if (
       opts.method !== "GET" ||
       opts.body != null ||
       opts.query ||
       opts.upgrade ||
       !opts.origin ||
-      ![dataOrigin, dataOrigin + "/"].includes(String(opts.origin)) ||
-      !allowData(dataOrigin + opts.path, personal)
+      !regional.test(String(opts.origin)) ||
+      !allowData(dataOrigin + opts.path, archives)
     )
       throw refused();
     const start = handler.onResponseStart;
+    const error = handler.onResponseError;
+    handler.onResponseError = function (controller, reason) {
+      if (archive) failedArchive();
+      error?.call(this, controller, reason);
+    };
     handler.onResponseStart = function (controller, status, headers, message) {
+      if (archive && status >= 400) failedArchive();
       if (status >= 300 && status < 400) {
         controller.abort(refused());
         return;
@@ -147,6 +167,18 @@ export function uplink(endpoint: Endpoint, personal = false) {
   return {
     agent,
     dispatcher,
+    /** Personal mode only: the path of a history archive the member's phone announced. False when it is refused. */
+    allowArchive(path: unknown) {
+      if (!personal || !archivePath(path)) return false;
+      const [oldest] = archives;
+      if (archives.size >= ARCHIVES && oldest !== undefined) archives.delete(oldest);
+      archives.add(path);
+      return true;
+    },
+    /** Called when the download of an announced archive fails. */
+    onArchiveFailure(fn: () => void) {
+      failedArchive = fn;
+    },
     async close() {
       for (const req of active) req.destroy();
       active.clear();
