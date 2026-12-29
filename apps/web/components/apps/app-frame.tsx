@@ -160,7 +160,8 @@ export function AppFrame({
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         data-testid="app-frame"
-        className="absolute inset-0 block size-full border-0 bg-background"
+        // A frame keeps every tap on it to itself, so an open menu over it would neither get its tap nor close.
+        className="absolute inset-0 block size-full border-0 bg-background in-[body:has([role=menu])]:pointer-events-none"
         onLoad={loaded}
       />
       {state === "starting" ? <AppStarting /> : null}

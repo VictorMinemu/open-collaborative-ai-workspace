@@ -36,7 +36,8 @@ export const reachLabel = (reach: string, owner: string | null | undefined, mine
 export function AppPage({ appId, older }: { appId: string; older: ReactNode }) {
   const app = useApp(appId);
   if (isApiError(app.error, 404)) return older;
-  if (app.isPending) return <AppShell title="Mini app" />;
+  // A failed refresh never takes an open app, and what somebody is writing in it, off the screen.
+  if (app.data) return <OpenApp key={appId} detail={app.data} />;
   if (app.isError)
     return (
       <AppShell title="Mini app">
@@ -50,7 +51,7 @@ export function AppPage({ appId, older }: { appId: string; older: ReactNode }) {
         </div>
       </AppShell>
     );
-  return <OpenApp key={appId} detail={app.data} />;
+  return <AppShell title="Mini app" />;
 }
 
 function AppShell({
@@ -310,17 +311,19 @@ function DeleteApp({
       error={remove.isError ? errorMessage(remove.error) : null}
       onOpenChange={(next) => !next && close()}
       onConfirm={() =>
-        remove.mutate(app.id, {
-          onSuccess: () => {
+        // A promise, not a callback of the page: a refresh may already have taken the deleted app off the screen.
+        remove.mutateAsync(app.id).then(
+          () => {
             router.push("/mini-apps");
             toast.success(`“${app.name}” deleted`, {
               action: {
                 label: "Undo",
-                onClick: () => undo.mutate(app.id, { onError: (error) => toast.error(errorMessage(error)) }),
+                onClick: () => undo.mutateAsync(app.id).catch((error) => toast.error(errorMessage(error))),
               },
             });
           },
-        })
+          () => {},
+        )
       }
     />
   );
