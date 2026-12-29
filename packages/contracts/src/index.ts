@@ -18,6 +18,7 @@ export * from "./api-connector";
 export * from "./api-connector-draft";
 export * from "./api-connector-request";
 export * from "./api-connector-scan";
+export * from "./app-tools";
 export * from "./appearance";
 export * from "./appearance-color";
 export * from "./approval-consent";

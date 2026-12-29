@@ -49,6 +49,7 @@ import {
 } from "../agent";
 import type { AgentSettings } from "../agent-settings";
 import { type ApprovalService, registerChatConsent } from "../approval";
+import type { AppTools } from "../apps";
 import { linkTurnAttachments, type ObjectStorage } from "../artifact";
 import type {
   AutomationFanOut,
@@ -333,6 +334,8 @@ export function createAgentChannelModule(
       sessions?: WorkSessionControl | null;
       /** ADR-0161: absent = the `/settings` route is not served. */
       settings?: AgentSettings;
+      /** ADR-0169: the owner's mini apps; absent = their route is not served. */
+      apps?: AppTools;
       create: AutomationReminders["create"];
       list: AutomationScheduled["list"];
       cancel: AutomationScheduled["cancel"];

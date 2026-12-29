@@ -42,7 +42,9 @@ import { currentPrivateEvent, inToolTurn } from "./turn-auth.js";
 // Only depends on the protocol, safe to read while work-session-tools.ts imports this module.
 import {
   API_DRAFT_TOOL_NAME,
+  APP_DATA_TOOL,
   APPROVAL_ANSWER_TOOL,
+  APPS_TOOL,
   ASK_TOOL,
   AUTOMATION_MANAGE_TOOL,
   BOARD_TOOL_NAME,
@@ -386,6 +388,9 @@ const ROUTE_DECIDES_TAINT: ReadonlySet<string> = new Set([
   TEAMMATE_TOOL,
   // ADR-0129: after outside content the route answers every change, the stop included, with a proposal that says so.
   WORK_ZONE_CONTROL_TOOL,
+  // ADR-0169: after outside content the route still changes what only the person uses, and says when it will not.
+  APPS_TOOL,
+  APP_DATA_TOOL,
   // ADR-0150: the route refuses an answer after outside content and says to use the card.
   APPROVAL_ANSWER_TOOL,
   WORK_SESSION_START_TOOL,
@@ -506,6 +511,9 @@ const REMINDER_FLAGS: Readonly<Record<string, TurnToolFlags>> = {
   // Contracts `APPROVAL_ANSWER_FLAGS` (ADR-0150).
   [APPROVAL_ANSWER_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [SETTINGS_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  // Contracts `APP_TOOL_FLAGS`: an answer with other people's words taints the turn when it returns (app-tools.ts).
+  [APPS_TOOL]: { untrustedOutput: false, sideEffecting: true },
+  [APP_DATA_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_CREATE_TOOL]: { untrustedOutput: false, sideEffecting: true },
   [REMINDER_LIST_TOOL]: { untrustedOutput: false, sideEffecting: false },
   [REMINDER_CANCEL_TOOL]: { untrustedOutput: false, sideEffecting: true },
@@ -1019,6 +1027,9 @@ export function createToolGuard(
       tool === SKILL_TOOL_NAME ||
       tool === SKILL_DRAFT_TOOL_NAME ||
       tool === API_DRAFT_TOOL_NAME ||
+      // ADR-0169: making an app takes several tries; the route counts them.
+      tool === APPS_TOOL ||
+      tool === APP_DATA_TOOL ||
       // ADR-0151: a run that spent its calls can still give its one answer; the API allows only that.
       (tool === TEAMMATE_TOOL && !!t.turn.personRequest);
     // Search and research tools have their own per-turn, per-page and per-task budgets.

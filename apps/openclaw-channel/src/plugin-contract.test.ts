@@ -2539,6 +2539,8 @@ const PLUGIN_TOOLS = [
   "ocw_approval_answer",
   "ocw_settings",
   "ocw_teammate",
+  "ocw_apps",
+  "ocw_app_data",
   "ocw_task_start",
   "ocw_task_continue",
   "ocw_task_finish",
@@ -2710,6 +2712,8 @@ describe("board tool (07.1-13, BOARD-02): a board turn → ocw_board_card → PO
         "ocw_work_zone_control",
         "ocw_approval_answer",
         "ocw_settings",
+        "ocw_apps",
+        "ocw_app_data",
         "ocw_teammate",
         "ocw_task_start",
         "ocw_task_continue",
@@ -7263,8 +7267,9 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     // The plugin has no catalog max of its own: it reads the contracts' (07.27 D-11: ocw_skill_draft took one slot).
     expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(caps.TURN_TOOLS_MAX - caps.TURN_PLATFORM_RESERVE);
     // Reserve two more slots for personal schedules and open work. 56: ocw_approval_answer (ADR-0150), ocw_teammate
-    // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools.
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
+    // (ADR-0151) and ocw_settings (ADR-0161) take one each; 54 since Phase 34 (D-03): the two personal WhatsApp tools;
+    // 52 since ADR-0169: the two mini app tools.
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(52);
     expect(caps.BUILTIN_TOOLS.skillDraft).toBe("ocw_skill_draft");
     expect(SKILL_DRAFT_TOOL_NAME).toBe(caps.BUILTIN_TOOLS.skillDraft);
     expect({ ...SKILL_DRAFT_FLAGS }).toEqual(caps.SKILL_DRAFT_FLAGS);
@@ -8400,8 +8405,8 @@ describe("07.45 skill find mirror (07.45-06 ↔ skills.ts, bot-capabilities.ts; 
     expect(withTurnScopedTools(["web_search"])).toEqual(["web_search"]);
     // D-36: the reserve is 72 (with the six personal work tools and ocw_teammate); Phase 34 (D-03) the two personal
     // WhatsApp tools make it 74 and the catalog maximum 54 of the provider's 128.
-    expect(caps.TURN_PLATFORM_RESERVE).toBe(74);
-    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(54);
+    expect(caps.TURN_PLATFORM_RESERVE).toBe(76);
+    expect(caps.TURN_CATALOG_TOOLS_MAX).toBe(52);
     expect(caps.TURN_CATALOG_TOOLS_MAX + caps.TURN_PLATFORM_RESERVE).toBe(caps.TURN_TOOLS_MAX);
     expect({ ...m.SKILL_FIND_FLAGS }).toEqual(caps.SKILL_FIND_FLAGS);
     expect({ ...m.SKILL_FIND_LIMITS }).toEqual({ ...skills.SKILL_FIND_LIMITS });

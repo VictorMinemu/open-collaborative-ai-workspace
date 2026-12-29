@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/channel-core";
 import type { AgentChannelClient } from "./api-client.js";
 import { registerApiDraftTool } from "./api-draft-tool.js";
+import { registerAppTools } from "./app-tools.js";
 import { registerAskTool } from "./ask-tool.js";
 import { registerAttachmentTools } from "./attachment-tool.js";
 import { registerAutomationTool } from "./automation-tool.js";
@@ -128,6 +129,7 @@ export function registerFull(
   registerReminderTools(api, { guard, client });
   registerWorkspaceTools(api, { guard, client });
   registerTeammateTool(api, { guard, client }); // ADR-0151
+  registerAppTools(api, { guard, client }); // ADR-0169
   registerTaskTools(api, { guard, client });
   registerBackgroundTools(api, { guard, client });
   registerHrTools(api, { guard, client });

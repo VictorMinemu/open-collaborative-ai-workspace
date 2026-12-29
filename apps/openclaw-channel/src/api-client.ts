@@ -545,6 +545,7 @@ export function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/u, "");
 }
 
+import { AppToolReply } from "./app-protocol.js";
 import { type TeammateInput, TeammateResult } from "./teammate-protocol.js";
 import { isPrivateTurn, privateRequestHeaders } from "./turn-auth.js";
 export function createAgentChannelClient(opts: AgentChannelClientOptions) {
@@ -1721,6 +1722,13 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
     async teammate(body: { eventId: string; agentId: string; call: TeammateInput }, signal?: AbortSignal) {
       const raw = await request("POST", "/teammate", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
       return TeammateResult.parse(raw);
+    },
+    /** ADR-0169. One attempt: a save whose answer was lost may have been stored. */
+    async apps(
+      body: { eventId: string; agentId: string; tool: string; call: Record<string, unknown> },
+      signal?: AbortSignal,
+    ) {
+      return AppToolReply.parse(await request("POST", "/apps", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS));
     },
     async workStatus(body: AgentChannelWorkStatus, signal?: AbortSignal) {
       const raw = await request("POST", "/work/status", body, signal, 1, REMINDER_REQUEST_TIMEOUT_MS);
