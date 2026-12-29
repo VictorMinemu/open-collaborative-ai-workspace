@@ -28,7 +28,7 @@ import {
   SessionEvent,
   WorkSessionStatus,
 } from "./session-events";
-import { ContextWindow, EffortLevel, WorkSessionSettings } from "./session-settings";
+import { ContextWindow, EffortLevel, PendingRuntime, WorkSessionSettings } from "./session-settings";
 import { TitleSource, TypedSessionTitle } from "./session-title";
 import { WorkBrowserApprovalRequest, WorkSessionBrowserState } from "./work-browser";
 import { WorkLaunchConfirmation } from "./work-launch";
@@ -227,6 +227,13 @@ export const WorkSession = z.object({
    * absent = an older API.
    */
   deviceHostKind: DeviceHostKind.nullable().optional(),
+  /** ADR-0158: the agent waiting for the running turn to end; null = none; absent = an older API. */
+  pendingRuntime: PendingRuntime.nullable().optional(),
+  /**
+   * ADR-0158: the session whose agent started this one, by id only (a viewer who cannot read the parent sees no name);
+   * null = a person or a bot started it; absent = an older API.
+   */
+  parentSessionId: Id.nullable().optional(),
 });
 export type WorkSession = z.infer<typeof WorkSession>;
 
@@ -549,6 +556,11 @@ export const WorkPrompt = z.object({
    * queue); absent = an older API (read as null).
    */
   steeredInto: Id.nullable().optional(),
+  /**
+   * ADR-0158: the session whose agent wrote this text (the task a parent gave, or the result a child sent back); the
+   * author stays the person it acts for. null = not from another session; absent = an older API.
+   */
+  sourceSessionId: Id.nullable().optional(),
 });
 export type WorkPrompt = z.infer<typeof WorkPrompt>;
 

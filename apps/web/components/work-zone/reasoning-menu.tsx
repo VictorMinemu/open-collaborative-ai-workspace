@@ -84,7 +84,8 @@ export function ReasoningMenu({
   const [open, setOpen] = useState(false);
   const model = currentModelControl(session, controls);
   const { efforts, windows, fast, any } = offers(model);
-  if (!model || !any) return null;
+  // ADR-0158: these are the leaving agent's options; the new one's come with it.
+  if (!model || !any || session.pendingRuntime) return null;
   const settings = session.settings;
   const ctx = { runtime: session.runtime, modes: controls.permissionModes };
   const effort = currentEffort(model, settings);

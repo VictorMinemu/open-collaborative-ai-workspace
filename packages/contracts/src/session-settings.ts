@@ -247,7 +247,7 @@ export const RuntimeControls = z.object({
   /** null = the device reported no catalog for this runtime (no model choices are shown). */
   catalog: z.object({ runtimeVersion: z.string().max(64).nullable(), collectedAt: IsoDateTime }).nullable(),
   models: z.array(ModelControl),
-  /** The device's other runtimes, shown disabled (switching provider inside a chat is out of scope, D-08). */
+  /** The device's other runtimes, by name only. A session's switch reads `SessionControls.switchTo` (ADR-0158). */
   otherRuntimes: z.array(
     z.object({
       runtime: RuntimeId,
@@ -259,9 +259,39 @@ export const RuntimeControls = z.object({
 });
 export type RuntimeControls = z.infer<typeof RuntimeControls>;
 
+/** ADR-0158: another agent of the session's device, and whether this caller may continue the session on it. */
+export const RuntimeChoice = z.object({
+  runtime: RuntimeId,
+  available: z.boolean(),
+  /** Why it cannot be chosen; null when it can. */
+  message: z.string().max(300).nullable(),
+  models: z.array(ModelControl),
+});
+export type RuntimeChoice = z.infer<typeof RuntimeChoice>;
+
+/** ADR-0158: the agent the session moves to when its running turn ends. */
+export const PendingRuntime = z.object({
+  runtime: RuntimeId,
+  model: SessionSettings.shape.model,
+});
+export type PendingRuntime = z.infer<typeof PendingRuntime>;
+
+/**
+ * `PUT /api/v1/work-sessions/:id/runtime` (ADR-0158): continue the session on `runtime`. Naming the runtime it already
+ * runs on cancels a waiting change and applies the model as a normal settings change.
+ */
+export const SwitchSessionRuntimeRequest = z.strictObject({
+  runtime: RuntimeId,
+  model: SessionSettings.shape.model,
+  effort: EffortLevel.nullable().optional(),
+});
+export type SwitchSessionRuntimeRequest = z.infer<typeof SwitchSessionRuntimeRequest>;
+
 /** `GET /api/v1/work-sessions/:id/controls`. */
 export const SessionControls = RuntimeControls.extend({
   settings: WorkSessionSettings,
+  /** ADR-0158: the device's other agents this session can move to. Absent = an older API (no switch). */
+  switchTo: z.array(RuntimeChoice).optional(),
   /**
    * ADR-0045: whether the session's device takes files on a prompt, and the per-file limit (min of the organization's
    * and `OCW_ATTACHMENT_MAX_BYTES`). Optional so an older API's answer still parses (absent = the API decides alone).

@@ -6,8 +6,8 @@ import {
   type WorkSession,
   type WorkSessionAttention,
 } from "@ocw/contracts";
-import { type Tx, workPrompts } from "@ocw/db";
-import { and, desc, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { type Tx, workPrompts, workSessions } from "@ocw/db";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { type ResourceFacts, type UsersDecider, uuidArray, workProjectResource } from "../organization";
 import { answersPending, pendingApprovers } from "./browser-grant";
 
@@ -165,8 +165,11 @@ async function lastTurns(tx: Tx, sessionIds: readonly string[]): Promise<Map<str
       sessionId: workPrompts.workSessionId,
       authorUserId: workPrompts.authorUserId,
       completedAt: workPrompts.completedAt,
+      sourceId: workPrompts.sourceSessionId,
+      parentId: workSessions.parentSessionId,
     })
     .from(workPrompts)
+    .leftJoin(workSessions, eq(workSessions.id, workPrompts.workSessionId))
     .where(
       and(
         inArray(workPrompts.workSessionId, [...sessionIds]),
@@ -180,7 +183,8 @@ async function lastTurns(tx: Tx, sessionIds: readonly string[]): Promise<Map<str
     )
     .orderBy(workPrompts.workSessionId, desc(workPrompts.completedAt), desc(workPrompts.position));
   for (const r of rows) {
-    if (r.completedAt === null) continue;
+    // A child session's task goes back to its parent's agent: it waits on no person (ADR-0158).
+    if (r.completedAt === null || (r.sourceId && r.sourceId === r.parentId)) continue;
     out.set(r.sessionId, { authorUserId: r.authorUserId, endedAt: new Date(r.completedAt).toISOString() });
   }
   return out;

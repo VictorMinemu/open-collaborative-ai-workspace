@@ -2583,6 +2583,10 @@ export const workSessions = appSchema.table(
      */
     skillBundleId: uuid("skill_bundle_id"),
     skillBundleAppliedId: uuid("skill_bundle_applied_id"),
+    /** ADR-0158: the agent (runtime and settings) a person chose for the next turn; null = none waiting. */
+    pendingRuntime: jsonb("pending_runtime").$type<Record<string, unknown>>(),
+    /** ADR-0158: the session whose agent started this one for the author of its turn; null = nobody's child. */
+    parentSessionId: uuid("parent_session_id"),
   },
   (t) => [
     unique("session_folder_uq").on(t.organizationId, t.id, t.deviceId, t.createdBy, t.folderPreparationId),
@@ -2642,6 +2646,20 @@ export const workSessions = appSchema.table(
     index("work_sessions_pool_account_idx")
       .on(t.organizationId, t.poolAccountId)
       .where(sql`pool_account_id is not null`),
+    check(
+      "work_sessions_pending_runtime_ck",
+      sql`pending_runtime is null or (pending_runtime->>'runtime' in ('claude-code','codex')) is true`,
+    ),
+    check("work_sessions_parent_ck", sql`parent_session_id is distinct from id`),
+    // ADR-0158: narrowed to `SET NULL ("parent_session_id")` in the migration, as the bot key above.
+    foreignKey({
+      name: "work_sessions_parent_fk",
+      columns: [t.organizationId, t.parentSessionId],
+      foreignColumns: [t.organizationId, t.id],
+    }).onDelete("set null"),
+    index("work_sessions_parent_idx")
+      .on(t.organizationId, t.parentSessionId)
+      .where(sql`parent_session_id is not null`),
   ],
 );
 
@@ -3238,6 +3256,8 @@ export const workPrompts = appSchema.table(
      * as its own turn or goes back to the queue. Written only by the API; no FK (removed with the session's prompts).
      */
     steeredInto: uuid("steered_into"),
+    /** ADR-0158: the session whose agent wrote this text (a parent's task, a child's result); null = not relayed. */
+    sourceSessionId: uuid("source_session_id"),
     /** The dispatch decision, replaced only when the arbiter genuinely dispatches another attempt. */
     executionGrant: jsonb("execution_grant").$type<{
       id: string;

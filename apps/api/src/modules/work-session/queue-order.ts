@@ -27,6 +27,7 @@ type Evidence = Pick<
   | "authorUserId"
   | "authorAgentId"
   | "proposedByAgentId"
+  | "sourceSessionId"
   | "permissionMode"
   | "executionMode"
   | "accountSwitches"
@@ -35,7 +36,7 @@ type Evidence = Pick<
 >;
 
 function humanAuthor(row: Evidence, userId: string) {
-  return row.authorUserId === userId && !row.authorAgentId && !row.proposedByAgentId;
+  return row.authorUserId === userId && !row.authorAgentId && !row.proposedByAgentId && !row.sourceSessionId;
 }
 
 /** A requeue can clear dispatchedAt. It cannot erase the decision made at first dispatch. */
@@ -67,6 +68,7 @@ export async function promptChoices(
       authorUserId: workPrompts.authorUserId,
       authorAgentId: workPrompts.authorAgentId,
       proposedByAgentId: workPrompts.proposedByAgentId,
+      sourceSessionId: workPrompts.sourceSessionId,
       permissionMode: workPrompts.permissionMode,
       accountSwitches: workPrompts.accountSwitches,
       executionMode: workPrompts.executionMode,

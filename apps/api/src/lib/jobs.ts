@@ -306,6 +306,8 @@ export const JOB_QUEUES = {
   "skills.catalog_sync": z.object({ organizationId: Id }).strict(),
   "agent_turn.lost_sweep": Empty,
   "agent_chat.title_sweep": Empty,
+  // ADR-0158: a child session finished what its parent asked, or ended; its answer goes to the parent (ids only).
+  "work_session.child_result": z.object({ organizationId: Id, workSessionId: Id }).strict(),
 } as const satisfies Record<JobQueueName, z.ZodType>;
 
 export type QueueName = keyof typeof JOB_QUEUES;
@@ -318,6 +320,8 @@ export type QueueName = keyof typeof JOB_QUEUES;
 const QUEUE_RETRY: Partial<
   Record<QueueName, { retryLimit: number; retryDelay: number; retryBackoff: boolean }>
 > = {
+  // ADR-0158: a parent whose device still takes its skills gets the answer a little later.
+  "work_session.child_result": { retryLimit: 6, retryDelay: 10, retryBackoff: true },
   "device.reconcile_sessions": { retryLimit: 8, retryDelay: 5, retryBackoff: true },
   // The archive ledger alone decides whether a failed attempt can be retried.
   "personal_export.build": { retryLimit: 0, retryDelay: 0, retryBackoff: false },

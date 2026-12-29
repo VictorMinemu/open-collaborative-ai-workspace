@@ -186,6 +186,28 @@ describe("sessions under a project (D-04, UI-SPEC § 6)", () => {
   const portal = project("Customer portal");
   const ref = at(portal);
 
+  it("puts child sessions right under their parent, taking no place from the others (ADR-0158)", () => {
+    const portal = project("Portal");
+    const mk = (title: string, minute: number, over: Partial<WorkSession> = {}) =>
+      session({ title, teamProject: at(portal), updatedAt: `2026-10-27T11:0${minute}:00Z`, ...over });
+    const lead = mk("Lead", 5);
+    const kids = [4, 3, 2, 1].map((m) => mk(`Kid ${m}`, m, { parentSessionId: lead.id }));
+    const others = [mk("B", 3), mk("C", 2), mk("D", 1)];
+    const titles = (over: Partial<SidebarInput> = {}) => {
+      const row = build({ index: index([portal]), sessions: [...kids, ...others, lead], ...over }).sections[0]
+        ?.projects[0];
+      return [row?.sessions.map((s) => s.title), row?.more];
+    };
+    expect(titles()).toEqual([["Lead", "Kid 4", "Kid 3", "Kid 2", "B", "C"], 2]);
+    // The open one shows under its parent too.
+    expect(titles({ openSessionId: kids[3]?.id ?? null })).toEqual([
+      ["Lead", "Kid 4", "Kid 3", "Kid 2", "Kid 1", "B", "C"],
+      1,
+    ]);
+    // Without its parent in the list a child is a row like any other.
+    expect(titles({ sessions: kids.slice(0, 2) })).toEqual([["Kid 4", "Kid 3"], 0]);
+  });
+
   it("lists only active sessions, approval first, then live, then most recent, at most 3, then the rest as more", () => {
     const idleNew = session({ teamProject: ref, title: "idle new", updatedAt: "2026-10-27T11:59:00Z" });
     const idleOld = session({ teamProject: ref, title: "idle old", updatedAt: "2026-10-27T09:00:00Z" });

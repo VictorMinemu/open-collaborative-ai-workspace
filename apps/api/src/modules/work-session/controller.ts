@@ -46,6 +46,8 @@ export interface SubmitWorkPromptOptions {
   authorAgentId?: string;
   /** ADR-0129: the bot that proposed the prompt its author approved. The author stays the person. */
   proposedByAgentId?: string;
+  /** ADR-0158: the session whose agent wrote the text (a parent's task, a child's answer). The author stays the person. */
+  sourceSessionId?: string;
   /** 07.16 D-08: the prompt was written after outside content was read. */
   tainted?: boolean;
 }
@@ -120,6 +122,7 @@ export async function submitWorkPrompt(
       ...(opts.control ?? {}),
       learningInput: opts.learningInput ?? null,
       tainted: opts.tainted === true,
+      ...(opts.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {}),
     },
   });
   if (prior) {
@@ -183,6 +186,7 @@ export async function submitWorkPrompt(
     ...(opts.hostFileRefs ? { hostFileRefs: opts.hostFileRefs } : {}),
     ...(opts.authorAgentId ? { authorAgentId: opts.authorAgentId } : {}),
     ...(opts.proposedByAgentId ? { proposedByAgentId: opts.proposedByAgentId } : {}),
+    ...(opts.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {}),
     ...(opts.tainted ? { tainted: true } : {}),
   });
   if (target && into) {
