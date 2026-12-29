@@ -3,10 +3,16 @@ import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
-import { clearSessions, type SignInTurn, sessionsOf, signInThroughBot } from "../support/browser-signin";
+import {
+  clearSessions,
+  type SignInTurn,
+  sessionsOf,
+  signInThroughBot,
+  mentionOf as turnOf,
+} from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { postAs } from "../support/chat";
-import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
+import { FakeCellPlugin } from "../support/fake-cell-plugin";
 import { test } from "../support/keys-test";
 import {
   captureReview,
@@ -86,13 +92,7 @@ async function signIn(browser: Parameters<typeof openAs>[0], who: Actor, project
   return s.page;
 }
 
-async function mentionOf(messageId: string): Promise<MentionPayload> {
-  const ev = await cell.waitFor(
-    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId,
-    30_000,
-  );
-  return ev.data as unknown as MentionPayload;
-}
+const mentionOf = (messageId: string) => turnOf(cell, messageId);
 
 const turnFor = (page: Page): SignInTurn => ({ cell, mentionOf, member: samApi, page, botId, dmId });
 

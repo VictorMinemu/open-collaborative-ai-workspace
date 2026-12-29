@@ -3,7 +3,13 @@ import { MODULE_CATALOG } from "../../packages/contracts/src/module-access.ts";
 import { expectNoSeriousA11y } from "../support/a11y";
 import { type Actor, apiAs, BASE_URL, ensureMember, openAs, SAM } from "../support/actors";
 import { freshTeamBot } from "../support/bot-tools";
-import { clearSessions, openContextOf, signInThroughBot, take } from "../support/browser-signin";
+import {
+  clearSessions,
+  openContextOf,
+  signInThroughBot,
+  take,
+  mentionOf as turnOf,
+} from "../support/browser-signin";
 import { cellToken } from "../support/cell-token";
 import { ALEX, freshChannel, postAs } from "../support/chat";
 import { FakeCellPlugin, type MentionPayload } from "../support/fake-cell-plugin";
@@ -73,13 +79,7 @@ async function signIn(browser: Parameters<typeof openAs>[0], who: Actor, project
   return s.page;
 }
 
-async function mentionOf(messageId: string): Promise<MentionPayload> {
-  const ev = await cell.waitFor(
-    (e) => e.type === "agent.mention.v1" && (e.data as unknown as MentionPayload).message?.id === messageId,
-    30_000,
-  );
-  return ev.data as unknown as MentionPayload;
-}
+const mentionOf = (messageId: string) => turnOf(cell, messageId);
 
 async function browserBot(name: string): Promise<string> {
   const id = await freshTeamBot(admin, name);
