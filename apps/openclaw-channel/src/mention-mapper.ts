@@ -44,6 +44,7 @@ import {
   WORK_ZONE_WAITING_CODE,
   type WorkSessionTransition,
 } from "./agent-channel-protocol.js";
+import { permissionGuidance } from "./permission-guidance.js";
 import { SIGNIN_SENTENCES } from "./signin-sentences.js";
 import { personRequestGuidance, TEAMMATE_GUIDANCE } from "./teammate-tool.js";
 import {
@@ -1487,6 +1488,7 @@ export function mapMention(
             turn.skills?.some((s) => s.name === MEMORY_SKILL) === true,
           )
         : null,
+      privateChat && personTurn && !turn.task ? permissionGuidance(promptTools) : null,
       agentChat && event.caseBrief
         ? briefGuidance(event.caseBrief.subject, event.caseBrief.state)
         : privateChat && ordinaryTurn

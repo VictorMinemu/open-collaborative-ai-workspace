@@ -1,0 +1,90 @@
+"use client";
+
+import { ChevronDown, CircleCheck } from "lucide-react";
+import Link from "next/link";
+import { type ReactNode, useId, useState } from "react";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+
+const ACTION =
+  "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11";
+
+/** Links the message that gave the permission, when this surface can. */
+export function AllowedByMessage({ href }: { href?: string | undefined }) {
+  return href ? (
+    <Link href={href} data-testid="chat-receipt-message" className={ACTION}>
+      Allowed by your message
+    </Link>
+  ) : (
+    <span className="inline-flex min-h-6 items-center max-lg:min-h-11">Allowed by your message</span>
+  );
+}
+
+/**
+ * ADR-0150: what an agent did because the person's own message allowed it. One quiet line that names the action, links
+ * the message and opens the full card on demand. It asks for nothing.
+ */
+export function ChatReceipt({
+  title,
+  running,
+  messageHref,
+  openHref,
+  children,
+}: {
+  title: string;
+  running: boolean;
+  messageHref?: string | undefined;
+  openHref?: string | undefined;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const details = useId();
+  return (
+    <div data-testid="chat-receipt" className="mt-1 w-full max-w-[36rem] text-[13px] leading-5">
+      <div className="flex min-w-0 items-start gap-2 text-muted-foreground">
+        {running ? (
+          <Spinner className="mt-0.5 size-4 shrink-0" />
+        ) : (
+          <CircleCheck
+            className="mt-0.5 size-4 shrink-0 text-emerald-700 dark:text-emerald-400"
+            aria-hidden
+          />
+        )}
+        <div className="min-w-0">
+          <p className="wrap-anywhere text-foreground">
+            <span className="sr-only">{running ? "Running: " : "Done: "}</span>
+            {title}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3">
+            <AllowedByMessage href={messageHref} />
+            {openHref ? (
+              <Link href={openHref} data-testid="chat-receipt-open" className={ACTION}>
+                Open
+              </Link>
+            ) : null}
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={details}
+              data-testid="chat-receipt-details"
+              className={ACTION}
+              onClick={() => setOpen(!open)}
+            >
+              Details
+              <ChevronDown
+                className={cn(
+                  "size-3.5 transition-transform motion-reduce:transition-none",
+                  open && "rotate-180",
+                )}
+                aria-hidden
+              />
+            </button>
+          </div>
+        </div>
+      </div>
+      <div id={details} hidden={!open}>
+        {open ? children : null}
+      </div>
+    </div>
+  );
+}

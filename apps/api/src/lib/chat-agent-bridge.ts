@@ -215,6 +215,8 @@ export interface PostAgentMessageInput {
    * PATCH it (403 `card_platform_owned`). A `browser` (sign-in) card is only ever platform-owned (07.8-21).
    */
   cardPlatformOwned?: boolean;
+  /** ADR-0150: a receipt of what the person just asked for. It is stored and shown, and notifies nobody. */
+  silent?: boolean;
   /**
    * Phase 07.8 (07.8-10): runs in the post's transaction right after the message row is inserted and before its
    * `message.created` is appended (the Agent Channel attaches the turn's activity and links the files the bot shared in
