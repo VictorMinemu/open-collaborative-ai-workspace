@@ -8,12 +8,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Call = { sql: string; params: unknown[] };
 const calls: Call[] = [];
 let row: { status: "running" | "done" | "skipped" } | null = null;
+let queueTable = "job_common";
 
 vi.mock("./superuser", () => ({
   asSuperuser: vi.fn(async (sql: string, params: unknown[]) => {
     calls.push({ sql, params });
     if (/^\s*update app\.agent_onboarding/i.test(sql)) {
       if (row?.status === "running" && /status = 'running'/.test(sql)) {
+        if (/set started_at/.test(sql)) return { rows: [], rowCount: 1 };
         if (/set status = \$2/.test(sql)) row = { status: params[1] as "done" | "skipped" };
         return { rows: [], rowCount: 1 };
       }
@@ -22,18 +24,38 @@ vi.mock("./superuser", () => ({
     if (/^\s*select status from app\.agent_onboarding/i.test(sql)) {
       return { rows: row ? [{ status: row.status }] : [], rowCount: row ? 1 : 0 };
     }
+    if (/^\s*select table_name from pgboss\.queue/i.test(sql)) {
+      return { rows: [{ table_name: queueTable }], rowCount: 1 };
+    }
+    if (/^\s*insert into pgboss\./i.test(sql)) return { rows: [], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   }),
 }));
 
-const { endInterview } = await import("./interview-seed");
+const { endInterview, expireInterview } = await import("./interview-seed");
+const { ONBOARDING_LIMITS } = await import("../../packages/contracts/src/onboarding");
 
 const AGENT = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 
 beforeEach(() => {
   calls.length = 0;
   row = null;
+  queueTable = "job_common";
 });
+
+/** The owner's API: `GET /agents/<id>/onboarding` answers each status of `seq` in turn, then the last one. */
+function ownerApi(seq: string[]) {
+  const gets: string[] = [];
+  let i = 0;
+  const api = {
+    get: vi.fn(async (url: string) => {
+      gets.push(url);
+      const status = seq[Math.min(i++, seq.length - 1)];
+      return { ok: () => true, status: () => 200, json: async () => ({ status }) };
+    }),
+  };
+  return { api: api as never, gets };
+}
 
 describe("endInterview", () => {
   it("turns a running row skipped by default through one conditional, parameterised update, then reads it", async () => {
@@ -75,5 +97,59 @@ describe("endInterview", () => {
       await expect(endInterview(AGENT, bad as never)).rejects.toThrow(/status/);
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("expireInterview", () => {
+  it("ages only the agent's running row past the idle days, enqueues one empty onboarding.sweep, then waits for skipped", async () => {
+    row = { status: "running" };
+    const { api, gets } = ownerApi(["running", "running", "skipped"]);
+    await expireInterview(api, AGENT, { intervalMs: 1 });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]!.sql).toMatch(
+      /^update app\.agent_onboarding set started_at = now\(\) - make_interval\(days => \$2::int\)/,
+    );
+    expect(calls[0]!.sql).toMatch(
+      /last_turn_at = case when last_turn_at is null then null else now\(\) - make_interval\(days => \$2::int\) end/,
+    );
+    expect(calls[0]!.sql).toMatch(/where agent_id = \$1 and status = 'running'$/);
+    expect(calls[0]!.params).toEqual([AGENT, ONBOARDING_LIMITS.idleDays + 1]);
+    expect(calls[1]).toEqual({
+      sql: "select table_name from pgboss.queue where name = $1",
+      params: ["onboarding.sweep"],
+    });
+    expect(calls[2]).toEqual({
+      sql: "insert into pgboss.job_common (name, data) values ($1, '{}'::jsonb)",
+      params: ["onboarding.sweep"],
+    });
+    for (const c of calls) expect(c.sql).not.toContain(AGENT);
+    expect(gets).toEqual(Array(3).fill(`/api/v1/agents/${AGENT}/onboarding`));
+  });
+
+  it("refuses a queue table name outside ^[a-z_][a-z0-9_]*$ and inserts nothing", async () => {
+    row = { status: "running" };
+    for (const bad of ["job; drop table app.agents", "Job", "1job", ""]) {
+      calls.length = 0;
+      queueTable = bad;
+      await expect(expireInterview(ownerApi(["skipped"]).api, AGENT, { intervalMs: 1 })).rejects.toThrow(
+        /queue table/,
+      );
+      expect(calls.some((c) => /insert/.test(c.sql))).toBe(false);
+    }
+  });
+
+  it("refuses when the agent has no running interview, before any job", async () => {
+    row = { status: "done" };
+    await expect(expireInterview(ownerApi(["done"]).api, AGENT, { intervalMs: 1 })).rejects.toThrow(
+      /running/,
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("gives up when the owner never reads skipped", async () => {
+    row = { status: "running" };
+    await expect(
+      expireInterview(ownerApi(["running"]).api, AGENT, { intervalMs: 1, timeoutMs: 20 }),
+    ).rejects.toThrow(/skipped/);
   });
 });
