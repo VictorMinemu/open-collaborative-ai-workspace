@@ -91,7 +91,8 @@ test("a person's look applies at once, follows them, and is there before the ser
     theme: "dark",
   };
   await expect.poll(() => look(page)).toEqual(chosen);
-  await expect.poll(() => mine(sam))
+  await expect
+    .poll(() => mine(sam))
     .toEqual({
       theme: "dark",
       accent: "#0f766e",
@@ -130,6 +131,42 @@ test("a person's look applies at once, follows them, and is there before the ser
   await expect.poll(() => look(page)).toEqual({ theme: "light" });
   await expect.poll(() => mine(sam)).toEqual(NOTHING);
   await first.context.close();
+});
+
+test("the theme a browser had before looks were kept survives a refused save, and small text never zooms a phone", async ({
+  browser,
+}, info) => {
+  const project = info.project.name;
+  await setMine(sam, NOTHING);
+  const { page, context } = await openAs(browser, SAM, project);
+  await page.route("**/api/v1/me/appearance", (route) => route.fulfill({ status: 503, json: {} }));
+  await page.evaluate(() => {
+    localStorage.removeItem("ocw.appearance");
+    localStorage.setItem("theme", "dark");
+  });
+  const refused = page.waitForResponse((r) => r.url().endsWith("/me/appearance") && r.status() === 503);
+  await page.goto(`${BASE_URL}/settings/appearance`);
+  await refused;
+  await expect(page.getByTestId("appearance-theme")).toBeVisible();
+  expect(await look(page)).toEqual({ theme: "dark" });
+  expect(await mine(sam)).toEqual(NOTHING);
+
+  await page.unroute("**/api/v1/me/appearance");
+  await page.reload();
+  await expect.poll(() => mine(sam)).toEqual({ ...NOTHING, theme: "dark" });
+  expect(await look(page)).toEqual({ theme: "dark" });
+
+  await pick(page, "textSize-small");
+  await expect.poll(() => look(page)).toEqual({ theme: "dark", "data-text-size": "small" });
+  if (project === "mobile")
+    expect(
+      await page
+        .locator("main input[type=text], main input:not([type])")
+        .first()
+        .evaluate((el) => getComputedStyle(el).fontSize),
+    ).toBe("16px");
+  await setMine(sam, NOTHING);
+  await context.close();
 });
 
 test("an admin's default reaches who chose nothing, never who chose; a member can neither see nor set it", async ({
