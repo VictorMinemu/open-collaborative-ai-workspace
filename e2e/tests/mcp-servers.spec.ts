@@ -159,7 +159,8 @@ test("admin: register an MCP server with a write-only credential, see its tools,
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-personalAllowed")).not.toBeChecked();
     await expect(serverCard(page, "Docs").getByTestId("mcp-flag-trustedChaining")).not.toBeChecked();
 
-    // ---- Check refreshes the tools without overriding the disclosure.
+    // ---- Check refreshes the tools without overriding the disclosure (the reload closed it).
+    await openServerDetails(docs);
     await expect(docs.getByTestId("mcp-reprobe")).toHaveAccessibleName("Check Docs");
     await docs.getByTestId("mcp-reprobe").click();
     await expect(serverCard(page, "Docs").getByTestId("mcp-status")).toHaveText("Probing");
