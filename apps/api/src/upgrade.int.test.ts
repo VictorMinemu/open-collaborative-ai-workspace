@@ -268,6 +268,8 @@ const MADE_APPS = "20270124090000_mini_apps_made_by_talking";
 const SHARED_APPS = "20270126090000_mini_apps_sharing";
 /** ADR-0173: the nightly review of an app, and sessions that only read (one column, false on every upgraded row). */
 const APP_REVIEW = "20270128090000_mini_apps_night_review";
+/** ADR-0173: which connected account each person lets an app use (a new table). */
+const APP_SERVICES = "20270129090000_mini_apps_services";
 const POST_MIGRATE = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../../packages/db/sql/post-migrate.sql",
@@ -428,6 +430,7 @@ const HEAD_ONLY = [
   MADE_APPS,
   SHARED_APPS,
   APP_REVIEW,
+  APP_SERVICES,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2712,6 +2715,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         MADE_APPS,
         SHARED_APPS,
         APP_REVIEW,
+        APP_SERVICES,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
