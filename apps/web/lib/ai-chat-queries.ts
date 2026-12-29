@@ -25,6 +25,7 @@ import {
   type RegenerateRequest,
   type SendAiMessageRequest,
   SendAiMessageResponse,
+  SIDEBAR_IDS_MAX,
   StopAiGenerationResponse,
   topic,
   type UpdateAiChatRequest,
@@ -34,6 +35,7 @@ import {
 import type { TopicFrame } from "@ocw/realtime-client";
 import {
   type InfiniteData,
+  keepPreviousData,
   type QueryClient,
   useInfiniteQuery,
   useQuery,
@@ -46,6 +48,7 @@ import { api, isApiError } from "./api";
 import { useMe } from "./queries";
 import { useRealtime, useRealtimeStatus, useTopic } from "./realtime";
 import { requireSafeChatIntent } from "./secret-preflight";
+import { inChunks } from "./utils";
 
 /**
  * AI chat data (P-06). The page subscribes to `conv:<id>` FIRST and only then loads the snapshot; `onFrame` feeds
@@ -63,6 +66,8 @@ export const aiKeys = {
   list: (archived: boolean) => ["ai", "chats", archived ? "archived" : "recent"] as const,
   /** Chats other members shared with the viewer (06-03, `scope=shared`), not archived. */
   shared: ["ai", "chats", "shared"] as const,
+  /** Chats read by id, the viewer's own or shared (ADR-0159: the ones in their sidebar groups). */
+  byId: ["ai", "chats", "by-id"] as const,
   /** The latest summary of one chat seen live (`ai_chat.updated`, a rename): the header's title and archive state. */
   summary: (id: string) => ["ai", "summary", id] as const,
   /** Settings and tool states of one chat after a PATCH (05-11): newer than its snapshot. */
@@ -111,6 +116,32 @@ export function useSharedAiChats(opts: { enabled?: boolean } = {}) {
 
 type ListData = InfiniteData<AiChatList, string | null>;
 
+/**
+ * The AI chats of `ids` the viewer can read, whatever their age (ADR-0159: a group's chats may be older than the loaded
+ * pages). An id that is no readable, active AI chat is simply absent. Same shape as a list, so live updates patch it.
+ */
+export function useAiChatsById(ids: readonly string[], enabled = true) {
+  const sorted = [...ids].sort();
+  return useQuery({
+    enabled: enabled && sorted.length > 0,
+    queryKey: [...aiKeys.byId, ...sorted],
+    queryFn: async ({ signal }): Promise<ListData> => ({
+      pages: await Promise.all(
+        inChunks(sorted, SIDEBAR_IDS_MAX).map((part) =>
+          api.get(`/api/v1/ai-chats?archived=false&scope=all&ids=${part.join(",")}`, {
+            schema: AiChatList,
+            signal,
+          }),
+        ),
+      ),
+      pageParams: [],
+    }),
+    // A chat added to a group: the ones already drawn stay while the new list loads.
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+}
+
 const newestFirst = (a: AiChatSummary, b: AiChatSummary) =>
   b.lastActivityAt.localeCompare(a.lastActivityAt) || b.id.localeCompare(a.id);
 
@@ -143,10 +174,27 @@ export function applyAiChatUpdated(qc: QueryClient, chat: AiChatSummary): void {
       };
     });
   }
+  patchChatById(qc, chat.id, () => chat);
+}
+
+/** Rewrites (or with null takes out) one chat of the reads by id. */
+function patchChatById(qc: QueryClient, chatId: string, patch: (c: AiChatSummary) => AiChatSummary | null) {
+  qc.setQueriesData<ListData>({ queryKey: aiKeys.byId }, (prev) =>
+    prev
+      ? {
+          ...prev,
+          pages: prev.pages.map((p) => ({
+            ...p,
+            chats: p.chats.flatMap((c) => (c.id === chatId ? (patch(c) ?? []) : c)),
+          })),
+        }
+      : prev,
+  );
 }
 
 /** Patches one chat's row in every list cache that holds it (no move, no insert). */
 function patchListedChat(qc: QueryClient, chatId: string, patch: (c: AiChatSummary) => AiChatSummary): void {
+  patchChatById(qc, chatId, patch);
   for (const key of [aiKeys.list(false), aiKeys.list(true), aiKeys.shared]) {
     qc.setQueryData<ListData>(key, (prev) =>
       prev?.pages.some((p) => p.chats.some((c) => c.id === chatId))
@@ -178,6 +226,7 @@ export function applyAiChatRead(qc: QueryClient, ev: ConversationReadEvent): voi
  */
 export function applyAiChatAccessChanged(qc: QueryClient, ev: AiChatAccessChangedEvent): void {
   if (ev.access !== null) return;
+  patchChatById(qc, ev.conversationId, () => null);
   qc.setQueryData<ListData>(aiKeys.shared, (prev) =>
     prev
       ? {

@@ -18,11 +18,13 @@ import {
   ORIGINS_LOOKUP_MAX,
   OriginsResponse,
   PersonalAgentsResponse,
+  SIDEBAR_IDS_MAX,
   topic,
   type UpdateAgentChatRequest,
 } from "@ocw/contracts";
 import {
   type InfiniteData,
+  keepPreviousData,
   type QueryClient,
   type UseMutationOptions,
   useInfiniteQuery,
@@ -37,6 +39,7 @@ import { applyMessage, badgeRowOf, markConversationRead, useReadHold } from "./c
 import { queryKeys, useMe } from "./queries";
 import { useTopic } from "./realtime";
 import { refreshAfterReplay } from "./replay-refresh";
+import { inChunks } from "./utils";
 
 /**
  * The Agent section's query layer (07.23, D-01, D-02, D-05; UI-SPEC § Routes, § 4, § 5). Every shape comes from
@@ -162,6 +165,32 @@ export function useAgentChatRows(
   const query = useAgentChats(agentId, opts);
   const rows = useMemo(() => flattenAgentChats(query.data), [query.data]);
   return { query, ...rows };
+}
+
+/**
+ * An agent's chats of `ids`, whatever their age (ADR-0159: a group's chats may be older than the loaded pages); an
+ * archived or missing one is absent. Cached under the agent's prefix in a list's shape, so every live update reaches it.
+ */
+export function useAgentChatsById(agentId: string, ids: readonly string[]) {
+  const sorted = [...ids].sort();
+  return useQuery({
+    enabled: sorted.length > 0,
+    queryKey: [...agentKeys.chats(agentId), "by-id", ...sorted],
+    queryFn: async ({ signal }): Promise<ListData> => ({
+      pages: await Promise.all(
+        inChunks(sorted, SIDEBAR_IDS_MAX).map((part) =>
+          api.get(`/api/v1/agents/${agentId}/chats?archived=false&ids=${part.join(",")}`, {
+            schema: AgentChatListResponseSchema,
+            signal,
+          }),
+        ),
+      ),
+      pageParams: [],
+    }),
+    placeholderData: keepPreviousData,
+    retry: retryUnlessClientError,
+    staleTime: 30_000,
+  });
 }
 
 /** One chat as its list row (`GET /agent-chats/:id`, owner only; anything else is a 404). */
