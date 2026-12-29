@@ -28,7 +28,7 @@ another site was not kept and its card went on waiting.
 - **The same turn has one card.** Asking again at the same site only refreshes the step when the page changed. Skipping or
   letting a card expire still counts for that site in that turn, and not for another site.
 - **By hand counts too.** The lock may also move after a sign-in done by hand, under two conditions. The person had
-  approved that the bot goes to that site. And they typed on the page past the lock while the sign-in waited (looking
+  approved that the bot goes to that site, and that was its last approved visit. And they typed on the page past the lock while the sign-in waited (looking
   around or clicking is not enough). The browser agent decides this, because it holds the lock. Anywhere else nothing is
   kept and the card goes on waiting, however often they hand the page back.
 

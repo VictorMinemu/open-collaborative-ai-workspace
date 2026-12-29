@@ -582,6 +582,9 @@ describe("sign-in forms", { concurrency: 6 }, () => {
 
   test("a page of one site where the person signs in to another by hand: it becomes that site's, and no third one's", async () => {
     const c = await open(`https://${APP}/buttons`, { memberId: randomUUID(), ...SITE });
+    // An earlier visit they approved is over: it says nothing about this sign-in.
+    const earlier = { contextId: c, url: `https://${EVIL}/file`, allowCrossSite: true, crossSiteHost: EVIL };
+    await agent.call("contextNavigate", earlier);
     const there = await agent.ok("contextNavigate", {
       contextId: c,
       url: `https://${PROVIDER}/login`,
