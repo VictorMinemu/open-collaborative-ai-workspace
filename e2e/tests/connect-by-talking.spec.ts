@@ -18,6 +18,7 @@ import {
   freshConnectAgent,
   nextConnect,
   noSettingsNavigation,
+  privateAudience,
   seedNotionCatalog,
   tapSignIn,
   tapsOn,
@@ -100,7 +101,7 @@ test("SC1: a member says “conecta mi Notion”, taps once, and is back in the 
     await expect(root).toHaveAttribute("data-state", "idle");
     const button = card.getByTestId("connect-sign-in");
     await expect(button).toHaveAccessibleName(connectText("es", "sign_in_cta", { service: SERVICE }));
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText("es", "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience("es"));
     await expect(card.locator("button")).toHaveCount(1);
     await expectNoSeriousA11y(page, CONNECT_CARD);
     await captureReview(page, "0741-connect-sign-in-1440");

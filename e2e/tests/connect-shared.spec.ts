@@ -34,6 +34,7 @@ import {
   type NotionServer,
   nextConnections,
   noSettingsNavigation,
+  privateAudience,
   rowOf,
   seedKeyedService,
   seedMicrosoftCompanyApp,
@@ -582,7 +583,7 @@ test("flow D: a member who asks for the whole company keeps it for herself in on
     await evidence(page, card, "0741-shared-over-reach");
     expect(await tapControl(page, chipOf(card, connectText(ES, "just_for_me")))).toBe(1);
     await cardIs(card, "sign_in");
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
     // Keyboard: Enter on the focused sign-in button is the tap.
     await card.getByTestId("connect-sign-in").focus();
     countKeyTap(page);
@@ -771,7 +772,7 @@ test("the public list: Tasks is installed for Ana alone; with the switch off the
     // Tap 1 installs it for Ana alone and turns the same card into her sign-in, still saying "not reviewed".
     expect(await tapControl(page, row)).toBe(1);
     await cardIs(card, "sign_in");
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
     await expect(card.getByTestId("connect-unreviewed")).toBeVisible();
     expect(await tasksServers()).toBe(1);
     expect(await connectionStatus(w.ana, "Tasks")).toBe("not_connected");
@@ -851,7 +852,7 @@ test("the key canary: a pasted key never shows in the page, storage or console, 
     // 07.41 review IN-08: browsers ignore "off" on password fields; "new-password" keeps saved passwords out.
     await expect(field).toHaveAttribute("autocomplete", "new-password");
     await expect(card.getByTestId("connect-secure-store")).toHaveText(connectText(ES, "secure_store"));
-    await expect(card.getByTestId("connect-audience")).toHaveText(connectText(ES, "audience_me"));
+    await expect(card.getByTestId("connect-audience")).toHaveText(privateAudience(ES));
     await expect(card.getByTestId("connect-secret-submit")).toBeDisabled();
     await evidence(page, card, "0741-shared-secret");
 
