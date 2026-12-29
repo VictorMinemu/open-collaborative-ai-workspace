@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -126,6 +128,15 @@ describe("installed project navigation", () => {
       "@/app/(auth)/login/page",
     ])
       expect(() => assertWorkspaceImport(specifier)).not.toThrow();
+    // A page bound here but missing from that list would only fail when the desktop app is packaged for a release.
+    const bound = readdirSync(import.meta.dirname)
+      .filter((name) => /\.tsx?$/.test(name) && !name.includes(".test."))
+      .flatMap((name) => [
+        ...readFileSync(join(import.meta.dirname, name), "utf8").matchAll(/["'](@\/app\/[^"']+)["']/g),
+      ])
+      .map(([, specifier]) => specifier!);
+    expect(bound).toContain("@/app/(app)/settings/people/page");
+    for (const specifier of bound) expect(() => assertWorkspaceImport(specifier), specifier).not.toThrow();
   });
 });
 
