@@ -88,7 +88,7 @@ export async function startLoginSite() {
   // The welcome page is signed in only when the cookies, localStorage AND IndexedDB agree with the server.
   const welcome = page(
     "Acme",
-    `<h1 id="who">Loading</h1><p id="parts"></p>`,
+    `<h1 id="who">Loading</h1><p id="parts"></p><a href="https://${PROVIDER}/login">Account</a> <a href="#" onclick="setTimeout(() => { location.href = 'https://${PROVIDER}/login'; }, 2500); return false">Account later</a>`,
     `const db = () => new Promise((ok, no) => { const r = indexedDB.open("acme", 1); r.onupgradeneeded = () => r.result.createObjectStore("auth"); r.onsuccess = () => ok(r.result); r.onerror = no; });
 (async () => {
   const d = await db();

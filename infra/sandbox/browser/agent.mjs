@@ -257,13 +257,33 @@ function serialize(ctx, fn) {
   return run;
 }
 
+/**
+ * ADR-0152: the page is at an identity provider the member signed in on for this site. Its state is there for the site's
+ * own round trip, not for the bot: the bot neither reads nor drives it unless the member approved going there.
+ */
+const closedToBot = (ctx) => {
+  const host = hostOf(ctx.page.url());
+  return (
+    !!host &&
+    !ctx.allowCrossSite &&
+    ctx.linkedHosts.includes(host) &&
+    !hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host) &&
+    !ctx.approvedHosts.has(host)
+  );
+};
+const CLOSED_PAGE = {
+  nodes: [],
+  text: "This is the sign-in page of another service. Use ocw_browser_signin to continue.",
+  truncated: false,
+};
+
 async function pageState(ctx) {
-  const url = ctx.page.url();
   const title = clip(scrubTyped(await ctx.page.title().catch(() => ""), ctx.typed), LIMITS.titleMax);
+  const url = ctx.page.url();
   return {
     host: clip(hostOf(url) ?? "about:blank", LIMITS.hostMax),
     secure: url.startsWith("https:"),
-    title,
+    title: closedToBot(ctx) ? "" : title,
   };
 }
 
@@ -319,8 +339,9 @@ async function onRoute(ctx, route) {
   if (hostInSite(ctx.siteLock, ctx.siteLockSubdomains, host)) return route.fallback();
   if ((ctx.allowCrossSite || ctx.signingIn) && host) return route.fallback();
   // ADR-0152: the site may send the page through the identity provider host the person signed in on (a silent renewal).
-  // The bot may not go there by itself: while it opens an address on that host, nothing on the host loads.
-  if (host && ctx.linkedHosts.includes(host) && ctx.openingHost !== host) return route.fallback();
+  // Not the bot: nothing on that host loads while it opens an address there or acts on a page.
+  if (host && ctx.linkedHosts.includes(host) && ctx.openingHost !== host && !ctx.acting)
+    return route.fallback();
   const blocked = clip(host ?? "unknown", LIMITS.hostMax);
   ctx.opBlocked = { host: blocked };
   emit("blockedNavigation", { contextId: ctx.id, host: blocked });
@@ -388,6 +409,8 @@ async function contextOpen(input) {
     typed: new Set(),
     framesMutedUntil: 0,
     openingHost: null,
+    acting: false,
+    approvedHosts: new Set(),
     routed: false,
     memberId: input.memberId ?? null,
     viewport,
@@ -464,7 +487,10 @@ async function withCrossSite(ctx, allow, fn) {
   ctx.opBlocked = null;
   ctx.opDownload = null;
   try {
-    return await fn();
+    const out = await fn();
+    const host = hostOf(ctx.page.url());
+    if (allow === true && host) ctx.approvedHosts.add(host);
+    return out;
   } finally {
     ctx.allowCrossSite = false;
   }
@@ -509,8 +535,10 @@ function refusedByProxy(response) {
 
 /** The only view of a page the caller ever gets (redact.mjs over the accessibility tree). */
 async function redactedSnapshot(ctx) {
+  if (closedToBot(ctx)) return CLOSED_PAGE;
   const { facts, marks } = await readFieldState(ctx);
   const { nodes } = await ctx.cdp.send("Accessibility.getFullAXTree");
+  if (closedToBot(ctx)) return CLOSED_PAGE;
   if (ctx.typed.size === 0) return serializeSnapshot(nodes, marks, facts);
   // ADR-0152: a page that repeats a password or a code it was given never shows it to the bot. On the raw names and
   // values, before the serializer collapses, cuts or quotes them. A number field's value is a number here.
@@ -804,10 +832,16 @@ async function contextAct(input) {
     let backendNodeId = null;
     if (input.ref !== undefined) backendNodeId = resolveRef(ctx, input.ref);
     else if (action !== "press" && action !== "scroll") fail("invalid_request", "this action names a ref");
+    if (closedToBot(ctx)) fail("element_gone", "this page is not the bot's to use");
     return withCrossSite(ctx, input.allowCrossSite, async () => {
       const before = ctx.navCount;
-      await perform(ctx, action, backendNodeId, input);
-      await settle(ctx);
+      ctx.acting = true;
+      try {
+        await perform(ctx, action, backendNodeId, input);
+        await settle(ctx);
+      } finally {
+        ctx.acting = false;
+      }
       return { navigated: ctx.navCount > before, blockedNavigation: ctx.opBlocked, download: ctx.opDownload };
     });
   });
@@ -858,6 +892,7 @@ async function contextScreenshot(input) {
     notPaused(ctx);
     const format = input.format === "png" ? "png" : "jpeg";
     const shot = await maskedScreenshot(ctx.cdp, await maskRects(ctx), { format });
+    if (closedToBot(ctx)) fail("paused", "this page is not the bot's to see");
     if (Buffer.byteLength(shot.data, "base64") > LIMITS.screenshotMaxBytes)
       fail("too_large", "the screenshot is too large");
     return shot;
@@ -1061,6 +1096,7 @@ async function contextLock(input) {
     ctx.siteLock = lock;
     ctx.siteLockSubdomains = subdomains;
     ctx.linkedHosts = linkedHosts;
+    ctx.approvedHosts.clear();
     ctx.signInHost = lock;
     ctx.signingIn = false;
     ctx.memberId = typeof input.memberId === "string" ? input.memberId : ctx.memberId;

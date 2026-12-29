@@ -252,6 +252,31 @@ describe("sign-in forms", { concurrency: 6 }, () => {
       const nav = await agent.ok("contextNavigate", { contextId: c, url: odd });
       assert.deepEqual(nav.blockedNavigation, { host: PROVIDER }, odd);
     }
+    // Nor by a click, nor by reading it when the site itself sends the page there.
+    const { nodes } = await agent.ok("contextSnapshot", { contextId: c });
+    const click = (name, extra = {}) =>
+      agent.ok("contextAct", {
+        contextId: c,
+        action: "click",
+        ref: nodes.find((n) => n.role === "link" && n.name === name).ref,
+        ...extra,
+      });
+    assert.deepEqual((await click("Account")).blockedNavigation, { host: PROVIDER });
+    await click("Account later");
+    let there = await agent.ok("contextSnapshot", { contextId: c });
+    for (let i = 0; i < 20 && there.host !== PROVIDER; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
+      there = await agent.ok("contextSnapshot", { contextId: c });
+    }
+    assert.deepEqual([there.host, there.title, there.nodes], [PROVIDER, "", []]);
+    assert.equal((await agent.call("contextScreenshot", { contextId: c })).error.code, "paused");
+    assert.equal(
+      (await agent.call("contextAct", { contextId: c, action: "press", key: "Tab" })).error.code,
+      "element_gone",
+    );
+    const approved = { contextId: c, url: `https://${PROVIDER}/login`, allowCrossSite: true };
+    assert.equal((await agent.ok("contextNavigate", approved)).title, "Acme sign in");
+    assert.ok((await agent.ok("contextSnapshot", { contextId: c })).nodes.length > 0);
     await close(c);
     site.expireUser("ana (provider)");
     const renewed = await open(`https://${APP}/sso`, { storageState, memberId: randomUUID(), ...lock });
