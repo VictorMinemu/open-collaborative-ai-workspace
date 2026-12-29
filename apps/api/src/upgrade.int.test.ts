@@ -227,6 +227,8 @@ const PERSONAL_WHATSAPP_ALIASES = "20270102092000_personal_whatsapp_sender_alias
 const PERSONAL_WHATSAPP_FOLLOW_UPS = "20270102093000_personal_whatsapp_follow_up_drafts";
 /** Phase 34 review CR-03: the sync sweep stamps each pick and backs off on failures (two columns and a check). */
 const PERSONAL_WHATSAPP_SYNC_ATTEMPTS = "20270102094000_personal_whatsapp_sync_attempts";
+/** Phase 35 (D-11): the guided tour's per-person state, two nullable columns and their checks on `person_preferences`. */
+const PERSON_TOUR = "20270103090000_person_tour";
 /** Phase 34 (34-02): the same completion for `messaging.personal`, which joined the Bots module (13 → 14). */
 const PERSONAL_WHATSAPP_BACKFILL_DIR = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -374,6 +376,7 @@ const HEAD_ONLY = [
   PERSONAL_WHATSAPP_ALIASES,
   PERSONAL_WHATSAPP_FOLLOW_UPS,
   PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
+  PERSON_TOUR,
 ];
 /** Tables the seed fills; each must keep its exact row count. */
 const SEEDED = [
@@ -2627,6 +2630,7 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         PERSONAL_WHATSAPP_ALIASES,
         PERSONAL_WHATSAPP_FOLLOW_UPS,
         PERSONAL_WHATSAPP_SYNC_ATTEMPTS,
+        PERSON_TOUR,
       ]);
       const client = new pg.Client({ connectionString: urls.migrator });
       await client.connect();
