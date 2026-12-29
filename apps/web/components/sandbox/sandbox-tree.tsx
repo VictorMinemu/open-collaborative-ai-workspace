@@ -52,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { refusedRead } from "@/lib/kept-query";
 import { FILES_REFRESH_MS, fetchSandboxFolder, sortEntries } from "@/lib/sandbox-queries";
 import { cn } from "@/lib/utils";
 
@@ -162,6 +163,8 @@ export const SandboxTree = forwardRef<SandboxTreeHandle, SandboxTreeProps>(funct
   const [dropOn, setDropOn] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<string | null>(null);
 
+  /** Each folder's last rows. */
+  const listed = useRef(new Map<string, { id: string; data: SandboxFileEntry }[]>());
   const callbacks = useRef({ onOpen, onEntries });
   callbacks.current = { onOpen, onEntries };
 
@@ -183,8 +186,14 @@ export const SandboxTree = forwardRef<SandboxTreeHandle, SandboxTreeProps>(funct
           setMore((m) => (m[id] === list.more ? m : { ...m, [id]: list.more }));
           if (id === ROOT) setRoot({ status: "ready", count: list.entries.length });
           callbacks.current.onEntries?.(list.entries);
-          return sortEntries(list.entries).map((e) => ({ id: e.path, data: e }));
-        } catch {
+          const rows = sortEntries(list.entries).map((e) => ({ id: e.path, data: e }));
+          listed.current.set(id, rows);
+          return rows;
+        } catch (err) {
+          // A refresh that failed keeps the rows it had; only a folder that is gone (or taken away) empties.
+          const last = refusedRead(err) ? undefined : listed.current.get(id);
+          if (last) return last;
+          listed.current.delete(id);
           // The root shows the error with Try again; a folder that vanished is simply empty until the next refresh.
           if (id === ROOT) setRoot({ status: "error" });
           return [];

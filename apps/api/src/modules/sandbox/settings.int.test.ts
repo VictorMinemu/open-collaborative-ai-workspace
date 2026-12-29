@@ -423,7 +423,8 @@ describe("the capability view's Sandbox and Browser rows (D-12, R11)", () => {
       sandbox: { enabled: true, available: true, reason: null },
       browser: { enabled: false, available: true, reason: null },
     });
-    expect((await confined(s.sam, mine)).sandbox).toEqual({ enabled: false, available: true, reason: null });
+    // ADR-0155: a new personal agent comes with it on.
+    expect((await confined(s.sam, mine)).sandbox).toEqual({ enabled: true, available: true, reason: null });
   });
 
   it("the kill switch → killed", async () => {
@@ -452,8 +453,8 @@ describe("the capability view's Sandbox and Browser rows (D-12, R11)", () => {
     await put(false);
     try {
       expect(await confined(s.sam, mine)).toEqual({
-        sandbox: { enabled: false, available: false, reason: "module_off" },
-        browser: { enabled: false, available: true, reason: null },
+        sandbox: { enabled: true, available: false, reason: "module_off" },
+        browser: { enabled: true, available: true, reason: null },
       });
       expect((await confined(s.victor, s.scoutId)).sandbox.available).toBe(true);
     } finally {

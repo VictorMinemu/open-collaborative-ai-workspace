@@ -288,7 +288,8 @@ Setup never pairs a device.
 
 Each bot can get its own isolated sandbox (files, shell, approved packages) and its own Chromium, which people watch
 live and take over to sign in (ADR-0029). Nothing of this runs until you turn on the profile **and** an admin
-turns on Sandbox & Browser in Settings (off by default), and then each bot's switch.
+turns on Sandbox & Browser in Settings (off by default). A new personal agent comes with its own switches on (ADR-0155);
+team bots and agents created before are switched on one by one.
 
 To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `sandbox` to it.
 `OCW_SANDBOX_TOKEN` is already there: `pnpm ocw setup` writes it, and `pnpm ocw setup --add-missing` adds it to an
