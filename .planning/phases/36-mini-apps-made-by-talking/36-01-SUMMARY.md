@@ -54,3 +54,6 @@ until part 2.
 - A live model writing an app: the browser runs use a scripted one.
 - Safari itself (WebKit from Playwright only), Windows and Linux desktop builds.
 - Browsers without Trusted Types beyond the engines above.
+- Older declarative apps inside the packaged desktop app. Its spec (`mini-app.e2e.ts`) starts the app with Playwright's
+  Electron launcher, which needs Node's inspector, and the package ships with that fuse off. The same apps pass in the web
+  (`mini-app-isolation.spec.ts`), and the new apps pass in the packaged app through the other launcher.
