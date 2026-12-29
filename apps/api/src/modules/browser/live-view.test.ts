@@ -96,6 +96,27 @@ describe("FrameSlot (drop-on-slow)", () => {
     expect(k.written).toEqual([1, 2, 3, 5, 6, 7]);
   });
 
+  it("when the link's delay weighs as much as its bandwidth, two frames travel: one would leave it idle (ADR-0153)", () => {
+    const k = sink();
+    let at = 0;
+    const slot = new FrameSlot(k.s, () => at);
+    const offer = (n: number) => {
+      slot.offer(frame(n));
+      k.pending.shift()?.();
+    };
+    slot.answered(80);
+    offer(1);
+    slot.ack();
+    offer(2);
+    // 80 ms of delay and 125 ms for the bytes.
+    at = 205;
+    slot.ack();
+    offer(3);
+    offer(4);
+    offer(5);
+    expect(k.written).toEqual([1, 2, 3, 4]);
+  });
+
   it("a stalled socket keeps one waiting frame, the latest; it is written once the stall ends", () => {
     const k = sink();
     const slot = new FrameSlot(k.s);

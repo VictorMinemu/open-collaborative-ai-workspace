@@ -94,8 +94,13 @@ const MISSED_PINGS_MAX = 3;
 const GRACE_MARGIN_MS = 5_000;
 /** Frames on their way to one viewer that confirms them (ADR-0153). */
 const FRAMES_IN_FLIGHT = 2;
-/** A frame that needs longer than this on the link (a frame's turn at `controlFps`) travels alone. */
+/**
+ * A frame travels alone when the link needs longer than this (a frame's turn at `controlFps`) and than
+ * `SLOW_FRAME_TRIPS` round trips to carry it. One frame at a time leaves the link idle for a round trip, so on a link
+ * whose delay weighs as much as its bandwidth it costs more frames than it saves in waiting.
+ */
 const SLOW_FRAME_MS = 1000 / BROWSER_LIMITS.controlFps;
+const SLOW_FRAME_TRIPS = 2;
 /** Input events queued per page at most (a stalled sandboxd drops the newest instead of growing). */
 const INPUT_QUEUE_MAX = 256;
 const INPUT_BATCH_MAX = 64;
@@ -230,7 +235,9 @@ export class FrameSlot<Frame extends object = Uint8Array> {
     const took = now - (queued ? this.lastAck : written) - (queued ? 0 : this.roundTrip);
     this.lastAck = now;
     // Nothing known of the link's delay yet: a frame that travelled alone says nothing.
-    if (Number.isFinite(took)) this.limit = took > SLOW_FRAME_MS ? 1 : FRAMES_IN_FLIGHT;
+    if (!Number.isFinite(took)) return;
+    const slow = took > Math.max(SLOW_FRAME_MS, SLOW_FRAME_TRIPS * this.roundTrip);
+    this.limit = slow ? 1 : FRAMES_IN_FLIGHT;
   }
   private pump(): void {
     if (this.writing || !this.pending || !this.sink.open()) return;
