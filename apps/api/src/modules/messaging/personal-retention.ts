@@ -6,6 +6,7 @@ import { clearCredentials } from "./credentials";
 import { invalidate } from "./invalidate";
 import { fence, lockLink } from "./leases";
 import type { Connections } from "./link-lifecycle";
+import { auditPersonalSent } from "./personal-send";
 import { requestPersonalSync } from "./personal-state";
 import { expirePersonalLease, syncableLink } from "./personal-window";
 
@@ -29,9 +30,56 @@ async function asUser<T>(tx: Tx, userId: string, fn: () => Promise<T>): Promise<
   }
 }
 
+/**
+ * Phase 34 review WR-01: drafts stuck before or during their one attempt (`app.settle_stale_personal_drafts`: unknown
+ * after 5 minutes attempting, refused after 10 minutes queued), settled per organization in a user-less transaction,
+ * each with one ids-only `messaging.personal_sent` audit (reason `stale`) in the same transaction. Never resent.
+ */
+export async function settleStalePersonalDrafts(d: Deps) {
+  const { core } = d;
+  const orgs = await core.db.pool.query<{ organization_id: string }>(
+    "select organization_id from app.personal_stale_draft_orgs($1)",
+    [1000],
+  );
+  let settled = 0;
+  for (const { organization_id: organizationId } of orgs.rows) {
+    try {
+      settled += await core.db.withTenant({ organizationId, userId: null }, async (tx) => {
+        const { rows } = await tx.execute<{
+          draft_id: string;
+          owner_user_id: string;
+          agent_id: string;
+          attempt_id: string | null;
+          outcome: "unknown" | "refused";
+        }>(
+          sql`select draft_id, owner_user_id, agent_id, attempt_id, outcome from app.settle_stale_personal_drafts()`,
+        );
+        for (const r of rows)
+          await auditPersonalSent(
+            core,
+            tx,
+            { id: r.draft_id, agentId: r.agent_id, ownerUserId: r.owner_user_id },
+            r.attempt_id,
+            r.outcome,
+            "stale",
+            true,
+          );
+        return rows.length;
+      });
+    } catch (e) {
+      core.log.warn(
+        { err: { name: (e as Error)?.name }, organizationId },
+        "personal stale drafts not settled",
+      );
+    }
+  }
+  return { settled };
+}
+
 /** One minute of personal maintenance: the retention purge, then one sync job per due link, each in its own tenant. */
 export async function runPersonalTick(d: Deps) {
   const { core } = d;
+  await settleStalePersonalDrafts(d);
   const purged = await core.db.pool.query<{ messages: number; drafts: number }>(
     "select messages, drafts from app.purge_expired_personal_messages()",
   );

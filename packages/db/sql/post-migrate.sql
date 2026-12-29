@@ -13072,18 +13072,8 @@ BEGIN
   CREATE OR REPLACE FUNCTION app.purge_expired_personal_messages()
   RETURNS TABLE(messages integer, drafts integer)
   LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  DECLARE v_messages integer; v_drafts integer; v_settled integer;
+  DECLARE v_messages integer; v_drafts integer;
   BEGIN
-    -- Phase 34 review WR-01: the send job runs once (no retries). An attempt that never recorded its outcome (the API
-    -- restarted mid-send) becomes unknown after 5 minutes, and a draft approved but never moved by its job (queued for
-    -- 10 minutes) was never sent and becomes refused. Neither is ever resent; both lose their text.
-    WITH settled AS (
-      UPDATE app.messaging_personal_drafts d
-         SET state = CASE WHEN d.state='attempting' THEN 'unknown' ELSE 'refused' END, body=NULL, updated_at=now()
-       WHERE (d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
-          OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes')
-      RETURNING 1)
-    SELECT count(*)::int INTO v_settled FROM settled;
     WITH gone AS (
       DELETE FROM app.messaging_personal_messages m
        WHERE m.id IN (SELECT x.id FROM app.messaging_personal_messages x WHERE x.expires_at <= now()
@@ -13096,11 +13086,48 @@ BEGIN
          AND d.created_at < now()-interval '60 minutes'
       RETURNING 1)
     SELECT count(*)::int INTO v_drafts FROM erased;
-    RETURN QUERY SELECT v_messages, v_drafts + v_settled;
+    RETURN QUERY SELECT v_messages, v_drafts;
   END
   $fn$;
   REVOKE ALL ON FUNCTION app.purge_expired_personal_messages() FROM PUBLIC;
   GRANT EXECUTE ON FUNCTION app.purge_expired_personal_messages() TO ocw_app;
+
+  -- Phase 34 review WR-01: the send job runs once (no retries). An attempt that never recorded its outcome (the API
+  -- restarted mid-send) becomes unknown after 5 minutes, and a draft approved but never moved by its job (queued for
+  -- 10 minutes, the API's STALE_QUEUED_MS) was never sent and becomes refused. Neither is ever resent; both lose their
+  -- text. The tick lists the organizations with such drafts (ids only), then settles each in a user-less transaction
+  -- of that tenant and writes one `messaging.personal_sent` audit per returned row (ids only) in the same transaction.
+  CREATE OR REPLACE FUNCTION app.personal_stale_draft_orgs(p_limit integer)
+  RETURNS TABLE(organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+   SELECT DISTINCT d.organization_id FROM app.messaging_personal_drafts d
+    WHERE (d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
+       OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes')
+    LIMIT least(greatest(p_limit,1),1000)
+  $fn$;
+  REVOKE ALL ON FUNCTION app.personal_stale_draft_orgs(integer) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.personal_stale_draft_orgs(integer) TO ocw_app;
+  CREATE OR REPLACE FUNCTION app.settle_stale_personal_drafts()
+  RETURNS TABLE(organization_id uuid, draft_id uuid, owner_user_id uuid, agent_id uuid, attempt_id uuid, outcome text)
+  LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+  DECLARE
+    v_org uuid := nullif(current_setting('app.organization_id', true), '')::uuid;
+    v_user uuid := nullif(current_setting('app.user_id', true), '')::uuid;
+  BEGIN
+    IF v_org IS NULL OR v_user IS NOT NULL THEN
+      RAISE EXCEPTION 'settle_stale_personal_drafts_denied' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+      UPDATE app.messaging_personal_drafts d
+         SET state = CASE WHEN d.state='attempting' THEN 'unknown' ELSE 'refused' END, body=NULL, updated_at=now()
+       WHERE d.organization_id = v_org
+         AND ((d.state='attempting' AND d.attempted_at < now()-interval '5 minutes')
+           OR (d.state='queued' AND d.updated_at < now()-interval '10 minutes'))
+      RETURNING d.organization_id, d.id, d.owner_user_id, d.agent_id, d.attempt_id, d.state;
+  END
+  $fn$;
+  REVOKE ALL ON FUNCTION app.settle_stale_personal_drafts() FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.settle_stale_personal_drafts() TO ocw_app;
 
   -- Unlink, deactivation or a member's own reset: every personal chat, message, cursor and draft of `p_user` and the
   -- sealed chat addresses go; the settings row and the link stay (the API fences the link). Only in the caller's

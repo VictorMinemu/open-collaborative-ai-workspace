@@ -22,7 +22,7 @@ import {
   type Tx,
   tenantOf,
 } from "@ocw/db";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, not, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type App, authOf, type Core, tenant } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
@@ -56,8 +56,13 @@ export const PERSONAL_SEND_JOB = "messaging.personal.send" as const;
 const READY_MS = 60_000;
 /** An attempt with no recorded outcome after this long reads as unconfirmed (it is never retried). */
 const STALE_ATTEMPT_MS = 5 * 60_000;
-/** WR-01: an approved draft its one job never moved (the job is not retried) was never sent; the purge refuses it. */
+/**
+ * WR-01: an approved draft its one job never moved (the job is not retried) was never sent. After this long the view
+ * reads it as refused, the job refuses it instead of sending, and the tick settles it (`app.settle_stale_personal_drafts`
+ * uses the same 10 minutes). All three compare on the database clock.
+ */
 const STALE_QUEUED_MS = 10 * 60_000;
+const queuedTooLong = sql`${messagingPersonalDrafts.updatedAt} < now() - ${sql.raw(`interval '${STALE_QUEUED_MS / 1000} seconds'`)}`;
 /** Link states a send may go out on. */
 const SENDABLE = new Set<string>(["connected", "syncing"]);
 
@@ -223,9 +228,14 @@ async function viewOf(d: Deps, tx: Tx, approval: ApprovalRow, draft: DraftRow) {
     case "cancelled":
       state = "discarded";
       break;
-    case "queued":
-      state = Date.now() - Date.parse(draft.updatedAt) > STALE_QUEUED_MS ? "refused" : "sending";
+    case "queued": {
+      const [age] = await tx
+        .select({ stale: sql<boolean>`${queuedTooLong}` })
+        .from(messagingPersonalDrafts)
+        .where(eq(messagingPersonalDrafts.id, draft.id));
+      state = age?.stale ? "refused" : "sending";
       break;
+    }
     case "attempting":
       state =
         draft.attemptedAt && Date.now() - Date.parse(draft.attemptedAt) > STALE_ATTEMPT_MS
@@ -623,7 +633,7 @@ export function registerPersonalSend(app: App, d: Deps, _c: Connections, approva
 // ------------------------------------------------------------------------------------------------- the send job
 
 type SendJob = { organizationId: string; userId: string; draftId: string };
-type Outcome = "submitted" | "unknown" | "refused";
+export type Outcome = "submitted" | "unknown" | "refused";
 
 /**
  * `messaging.personal.send`: one attempt for one approved draft, never resent. In the owner's transaction the draft
@@ -639,10 +649,32 @@ export async function runPersonalSend(d: Deps, ports: SendPorts, job: SendJob) {
   const started = await core.db.withTenant(owner, async (tx) => {
     const draft = await draftOf(tx, job.draftId, true);
     if (!draft || draft.ownerUserId !== job.userId || draft.state !== "queued") return null;
+    // WR-01: a job that starts after the cutoff (the view already reads the draft as refused) never sends it.
+    const [late] = await tx
+      .update(messagingPersonalDrafts)
+      .set({ state: "refused", body: null, updatedAt: sql`now()` })
+      .where(
+        and(
+          eq(messagingPersonalDrafts.id, draft.id),
+          eq(messagingPersonalDrafts.state, "queued"),
+          queuedTooLong,
+        ),
+      )
+      .returning({ id: messagingPersonalDrafts.id });
+    if (late) {
+      await auditPersonalSent(core, tx, draft, null, "refused", "stale");
+      return null;
+    }
     const [moved] = await tx
       .update(messagingPersonalDrafts)
       .set({ state: "attempting", attemptId, attemptedAt: sql`clock_timestamp()`, updatedAt: sql`now()` })
-      .where(and(eq(messagingPersonalDrafts.id, draft.id), eq(messagingPersonalDrafts.state, "queued")))
+      .where(
+        and(
+          eq(messagingPersonalDrafts.id, draft.id),
+          eq(messagingPersonalDrafts.state, "queued"),
+          not(queuedTooLong),
+        ),
+      )
       .returning();
     return moved ?? null;
   });
@@ -754,23 +786,39 @@ async function recordOutcome(
       )
       .returning({ id: messagingPersonalDrafts.id });
     if (!done) return;
-    const approval = await latestRequest(tx, draft.id);
-    await core.audit.record(tx, {
-      action: "messaging.personal_sent",
-      resourceType: RESOURCE,
-      resourceId: draft.id,
-      actorKind: "user",
-      actorId: owner.userId,
-      agentId: draft.agentId,
-      userId: owner.userId,
-      result: outcome === "submitted" ? "success" : outcome === "unknown" ? "error" : "denied",
-      metadata: {
-        draftId: draft.id,
-        approvalId: approval?.id ?? null,
-        attemptId,
-        outcome,
-        ...(reason ? { reason } : {}),
-      },
-    });
+    await auditPersonalSent(core, tx, draft, attemptId, outcome, reason);
+  });
+}
+
+/**
+ * The one `messaging.personal_sent` audit of a draft's final outcome: ids, the outcome and a closed reason, never the
+ * text, the chat or a number. `system` = settled by the tick (WR-01: `stale`), not by the owner's send job.
+ */
+export async function auditPersonalSent(
+  core: Core,
+  tx: Tx,
+  draft: { id: string; agentId: string; ownerUserId: string },
+  attemptId: string | null,
+  outcome: Outcome,
+  reason?: string,
+  system = false,
+) {
+  const approval = await latestRequest(tx, draft.id);
+  await core.audit.record(tx, {
+    action: "messaging.personal_sent",
+    resourceType: RESOURCE,
+    resourceId: draft.id,
+    actorKind: system ? "system" : "user",
+    actorId: system ? null : draft.ownerUserId,
+    agentId: draft.agentId,
+    userId: draft.ownerUserId,
+    result: outcome === "submitted" ? "success" : outcome === "unknown" ? "error" : "denied",
+    metadata: {
+      draftId: draft.id,
+      approvalId: approval?.id ?? null,
+      attemptId,
+      outcome,
+      ...(reason ? { reason } : {}),
+    },
   });
 }

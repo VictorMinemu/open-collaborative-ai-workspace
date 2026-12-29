@@ -6,6 +6,7 @@ import { type BotChatStack, startBotChatStack } from "../../testing-bot-chat";
 import { ok, type Res } from "../../testing-sandbox";
 import { createPermissionService } from "../organization";
 import { personalChatHandle } from "./personal-ingest";
+import { settleStalePersonalDrafts } from "./personal-retention";
 import * as personalSend from "./personal-send";
 import { PairingFrames } from "./qr";
 import type { MessagingFixture } from "./testing";
@@ -636,25 +637,46 @@ describe("the send job", () => {
     expect(sendsOf(attempting.draft.id)).toHaveLength(0);
     expect(await sentAudits(attempting.draft.id)).toHaveLength(0);
 
-    // WR-01: the purge settles an attempt that never recorded its outcome (unknown) and a draft its job never moved
-    // (refused), erasing both texts; neither is resent.
-    const stuck = (
-      await s.su.query(
-        `insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,state,
-           body,digest,updated_at)
-         select organization_id,link_id,chat_id,owner_user_id,agent_id,gen_random_uuid(),'queued','Text',digest,
-           now()-interval '20 minutes' from app.messaging_personal_drafts where id = $1 returning id`,
-        [attempting.draft.id],
-      )
-    ).rows[0].id as string;
+    // WR-01: a queued draft past the cutoff is never sent by a late job: refused, text erased, one stale audit.
+    const stale = async () =>
+      (
+        await s.su.query(
+          `insert into app.messaging_personal_drafts(organization_id,link_id,chat_id,owner_user_id,agent_id,event_id,state,
+             body,digest,updated_at)
+           select organization_id,link_id,chat_id,owner_user_id,agent_id,gen_random_uuid(),'queued','Text',digest,
+             now()-interval '20 minutes' from app.messaging_personal_drafts where id = $1 returning id`,
+          [attempting.draft.id],
+        )
+      ).rows[0].id as string;
+    const late2 = await stale();
+    await personalSend.runPersonalSend(d(), ports().ports, { ...attempting.job, draftId: late2 });
+    expect(await draftById(late2)).toMatchObject({ state: "refused", body: null });
+    expect(sendsOf(late2)).toHaveLength(0);
+    expect((await sentAudits(late2)).map((a) => a.metadata)).toEqual([
+      expect.objectContaining({ draftId: late2, outcome: "refused", reason: "stale" }),
+    ]);
+    // The tick settles an attempt that never recorded its outcome (unknown) and a draft its job never moved (refused),
+    // erasing both texts, with exactly one ids-only audit each; neither is resent.
+    const stuck = await stale();
     await s.su.query(
       "update app.messaging_personal_drafts set attempted_at = now() - interval '10 minutes' where id = $1",
       [attempting.draft.id],
     );
-    await s.su.query("select * from app.purge_expired_personal_messages()");
+    expect((await settleStalePersonalDrafts(d())).settled).toBeGreaterThanOrEqual(2);
+    expect(await settleStalePersonalDrafts(d())).toEqual({ settled: 0 });
     expect(await draftById(attempting.draft.id)).toMatchObject({ state: "unknown", body: null });
     expect((await sendView(attempting.approval.id)).view.state).toBe("unconfirmed");
     expect(await draftById(stuck)).toMatchObject({ state: "refused", body: null });
+    for (const [id, outcome] of [
+      [attempting.draft.id, "unknown"],
+      [stuck, "refused"],
+    ] as const) {
+      const audits = await sentAudits(id);
+      expect(audits.map((a) => a.metadata)).toEqual([
+        expect.objectContaining({ draftId: id, outcome, reason: "stale" }),
+      ]);
+      expect(JSON.stringify(audits)).not.toContain("Text");
+    }
     await personalSend.runPersonalSend(d(), ports().ports, { ...attempting.job, draftId: stuck });
     expect(sendsOf(stuck)).toHaveLength(0);
   });

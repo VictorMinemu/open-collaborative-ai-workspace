@@ -586,7 +586,38 @@ describe("personal WhatsApp schema", () => {
       oldQueued: await draft("queued", "updated_at = now() - interval '20 minutes'"),
       newQueued: await draft("queued", "updated_at = now() - interval '1 minute'"),
     };
-    await as(org, null, "select * from app.purge_expired_personal_messages()");
+    // The tick finds the organizations with stuck drafts (ids only), then settles each in its own tenant.
+    const orgs = await as<{ organization_id: string }>(
+      org,
+      null,
+      "select organization_id from app.personal_stale_draft_orgs(100)",
+    );
+    expect(orgs.rows).toContainEqual({ organization_id: org });
+    await expect(as(org, user, "select * from app.settle_stale_personal_drafts()")).rejects.toThrow();
+    expect((await as(other, null, "select * from app.settle_stale_personal_drafts()")).rows).toEqual([]);
+    const settled = await as(org, null, "select * from app.settle_stale_personal_drafts()");
+    expect(settled.rows).toEqual(
+      expect.arrayContaining([
+        {
+          organization_id: org,
+          draft_id: ids.oldAttempt,
+          owner_user_id: user,
+          agent_id: agent,
+          attempt_id: expect.any(String),
+          outcome: "unknown",
+        },
+        {
+          organization_id: org,
+          draft_id: ids.oldQueued,
+          owner_user_id: user,
+          agent_id: agent,
+          attempt_id: null,
+          outcome: "refused",
+        },
+      ]),
+    );
+    expect(settled.rows.map((r) => r.draft_id)).not.toContain(ids.newAttempt);
+    expect(settled.rows.map((r) => r.draft_id)).not.toContain(ids.newQueued);
     const { rows } = await mig.query<{ id: string; state: string; body: string | null }>(
       "select id, state, body from app.messaging_personal_drafts where id = any($1::uuid[])",
       [Object.values(ids)],
