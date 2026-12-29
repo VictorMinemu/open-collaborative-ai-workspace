@@ -113,3 +113,68 @@ describe("Spanish plurals meet their synonym group", () => {
     expect(names("vendor score")[0]).toBe("vendor-evaluation");
   });
 });
+
+describe("the onboarding profile's own vocabulary", () => {
+  const packIds = (query: string) => rank(query).packs.map((p) => p.pack.id);
+  const opsSkills = () => catalog.pack("operations-procurement")?.skills ?? [];
+
+  it.each(["pedidos", "seguimiento de pedidos", "purchase orders", "orders"])(
+    '"%s" ranks Operations & procurement first, with one of its skills first',
+    (query) => {
+      expect(packIds(query)[0]).toBe("operations-procurement");
+      expect(opsSkills()).toContain(names(query)[0]);
+    },
+  );
+
+  it.each(["ERP", "ERP interno"])(
+    '"%s" ranks Operations & procurement first, and one ERP never brings in Finance & accounting',
+    (query) => {
+      expect(packIds(query)[0]).toBe("operations-procurement");
+      expect(packIds(query)).not.toContain("finance-accounting");
+    },
+  );
+
+  it("a profile of projects, orders and an ERP offers Operations and Projects, never Finance", () => {
+    const r = rank(
+      "skills for my role",
+      "Llevo proyectos y pedidos en una empresa de fabricación, con un ERP interno",
+    );
+    expect(
+      r.packs
+        .slice(0, 2)
+        .map((p) => p.pack.id)
+        .sort(),
+    ).toEqual(["operations-procurement", "projects-pmo"]);
+    expect(r.packs.map((p) => p.pack.id)).not.toContain("finance-accounting");
+  });
+
+  it.each(["Instagram", "redes sociales", "social media", "posts de Instagram"])(
+    '"%s" ranks Content & social first and social-posts first',
+    (query) => {
+      expect(packIds(query)[0]).toBe("content-social");
+      expect(names(query)[0]).toBe("social-posts");
+    },
+  );
+
+  it('"marketing en Instagram" offers Content & social beside Marketing', () => {
+    expect(packIds("marketing en Instagram").slice(0, 2).sort()).toEqual(["content-social", "marketing"]);
+  });
+
+  it.each(["acreditación ENAC", "ISO 9001", "auditoría de calidad", "certificación ISO"])(
+    '"%s" finds compliance-checklist first in Legal & compliance',
+    (query) => {
+      expect(names(query)[0]).toBe("compliance-checklist");
+      expect(packIds(query)[0]).toBe("legal-compliance");
+    },
+  );
+
+  it.each([
+    ["SEO audit", "seo-audit"],
+    ["data quality", "data-quality-check"],
+    ["calidad de datos", "data-quality-check"],
+    ["Design handoff", "design-handoff"],
+    ["Inventory planning", "inventory-planning"],
+  ])('the words those meanings share keep their own skill: "%s" finds %s first', (query, skill) => {
+    expect(names(query)[0]).toBe(skill);
+  });
+});
