@@ -152,7 +152,7 @@ test("the hero opens the stage, an answer there moves the lead, and Exit lands i
 const ASK = "Where do most of your working hours go?";
 const ASK_OPTIONS = ["Meetings", "Deep work"];
 
-test("a question card answered on the stage moves the step and the progress line", async ({
+test("a question card answered on the stage moves the step and the progress line; the drawer and Skip", async ({
   browser,
 }, info) => {
   test.setTimeout(180_000);
@@ -213,6 +213,40 @@ test("a question card answered on the stage moves the step and the progress line
       said.some((m) => m.authorKind === "user" && m.body.includes(ASK_OPTIONS[0] ?? "")),
       "the option is Sam's answer in the chat",
     ).toBe(true);
+
+    // ---- View conversation: the whole interview in the chat's own list; Esc returns focus to its button
+    const open = page.getByTestId("stage-conversation");
+    await expect(open).toHaveAccessibleName("View conversation");
+    await open.click();
+    const sheet = page.getByTestId("stage-conversation-sheet");
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: /^Conversation with / })).toBeVisible();
+    await expect(sheet).toContainText("Only you can read it.");
+    await expect(sheet.locator('[data-testid="message"]').filter({ hasText: Q2 })).toHaveCount(1, WAIT);
+    await expect(sheet.getByTestId("question-card")).toHaveAttribute("data-state", /answered|decided/);
+    await expect(sheet.getByRole("button", { name: "Close conversation" })).toBeVisible();
+    await expect(sheet.getByTestId("stage-open-in-chat")).toHaveText("Open in the chat");
+    await captureStage(page, "0035-stage-drawer", info.project.name);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(open).toBeFocused();
+
+    // ---- Skip: ends the interview, lands in the chat with the skip toast
+    const skip = page.getByTestId("stage-skip");
+    await skip.scrollIntoViewIfNeeded();
+    await captureStage(page, "0035-stage-skip", info.project.name);
+    await skip.click();
+    await expect(page).toHaveURL(CHAT_URL, { timeout: 15_000 });
+    await expect(
+      page.getByText("Interview skipped. Type /profile any time to start it again."),
+    ).toBeVisible();
+    await expect(page.getByText(/The interview has ended/)).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          ((await (await api.get(`/api/v1/agents/${botId}/onboarding`)).json()) as { status: string }).status,
+      )
+      .toBe("skipped");
   } finally {
     await sam.context.close();
     await cell.stop();

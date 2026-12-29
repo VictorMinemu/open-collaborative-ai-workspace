@@ -501,7 +501,12 @@ describe("OnboardingStage, the full step (35-07 task 1)", () => {
     // Nothing to read in it: only Base UI's visually hidden `role="presentation"` node (a screen-reader workaround).
     const inBar = html.slice(html.indexOf(bar), html.indexOf("</header>", html.indexOf(bar)));
     expect(inBar).toContain('role="presentation"');
-    expect(inBar.replace(/<span role="presentation"[^>]*>x<\/span>/, "").replace(/<[^>]+>/g, "").trim()).toBe("");
+    expect(
+      inBar
+        .replace(/<span role="presentation"[^>]*>x<\/span>/, "")
+        .replace(/<[^>]+>/g, "")
+        .trim(),
+    ).toBe("");
     expect(tagOf(html, "stage-top-bar")).toBeTruthy();
     // The bar is the top bar's last child and nothing beside it carries text about steps.
     expect(html.replace(/<[^>]+>/g, " ")).not.toMatch(/Step \d|\d+ ?%/);
@@ -623,7 +628,7 @@ describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)"
   it("the stage's View conversation is enabled once the conversation is read", () => {
     h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
     const html = render();
-    expect(tagOf(html, "stage-conversation")).not.toMatch(/\sdisabled/);
+    expect(tagOf(html, "stage-conversation")).not.toMatch(/\sdisabled=""/);
   });
 
   it("Skip in flight: 'Skipping…' with a spinner, disabled", () => {
@@ -631,9 +636,11 @@ describe("OnboardingStage, the drawer, Skip and the announcement (35-07 task 2)"
     h.messages.data = { messages: [msg({ body: "Hello." })], lastSeq: 1 };
     const html = render();
     const button = tagOf(html, "stage-skip");
-    expect(button).toMatch(/\sdisabled/);
+    expect(button).toMatch(/\sdisabled=""/);
     expect(html).toMatch(/data-testid="stage-skip"[^>]*>.*Skipping…</);
-    expect(html.slice(html.indexOf(button))).toMatch(/^<button[^>]*>(<svg|<span)[^>]*(role="status"|animate-spin)/);
+    expect(html.slice(html.indexOf(button))).toMatch(
+      /^<button[^>]*>(<svg|<span)[^>]*(role="status"|animate-spin)/,
+    );
   });
 
   it("the live region holds '{agent}: {plain lead text}' for the current lead", () => {

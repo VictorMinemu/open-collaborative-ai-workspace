@@ -31,10 +31,11 @@ import { agentChatPath } from "../../model";
 import { FogBackground } from "../fog-background";
 import { failureText } from "../interview-offer";
 import { FogOrb } from "../onboarding-hero";
+import { StageConversationSheet } from "./stage-conversation-sheet";
 import { STAGE_COPY, type StageCopyKey, stageLanguage } from "./stage-copy";
 import { type StageState, stageGuard, stageState, stageTransition, stageView } from "./stage-model";
 import { StageProgress } from "./stage-progress";
-import { type StageEcho, StageStep } from "./stage-step";
+import { plainText, type StageEcho, StageStep } from "./stage-step";
 import { StageTopBar } from "./stage-top-bar";
 
 /**
@@ -94,6 +95,10 @@ const SLOW_AFTER_MS = 60_000;
 /** Below 1024 every control is a 44 px target (UI-SPEC § Breakpoints). */
 const TOUCH = "max-lg:h-11";
 const STEP_IN = "motion-safe:animate-[ocw-stage-in_500ms_ease-out_both]";
+
+/** The stage's fog box; below 640 the violet cloud comes down to the panel and the blue one up behind its lower half. */
+const STAGE_FOG =
+  "absolute inset-0 -z-10 max-sm:[&_[data-cloud=violet]]:top-[17%]! max-sm:[&_[data-cloud=blue]]:bottom-[8%]!";
 
 /** The step copy `StageStep` reads. */
 const stepCopy = (copy: Copy) => ({
@@ -260,6 +265,11 @@ function StageLive({
   // The chat's own send path with no extras: no quote, no context tray, no attached file (35-02's hand-off).
   const { pending, send, retry } = useDirectChatSend({ conversationId, composerApi, markReadNow, queue });
   const wide = useMediaQuery("(min-width: 1024px)");
+  const sheetSide = useMediaQuery("(min-width: 640px)", true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  const composerWrap = useRef<HTMLDivElement>(null);
+  const leadEl = useRef<HTMLDivElement | null>(null);
 
   const list = messages.data?.messages;
   const view = useMemo(
@@ -287,6 +297,38 @@ function StageLive({
       ? { body: view.echo.body, failed: false }
       : null;
   const activity = live.find((row) => row.agentId === agent.id)?.phrase ?? null;
+
+  // § Accessibility: each new lead is announced once, "{agent}: {plain text}", never again on a re-render.
+  const leadId = view.lead?.id ?? null;
+  const announced = useRef<{ id: string | null; text: string }>({ id: null, text: "" });
+  if (view.lead && announced.current.id !== view.lead.id) {
+    announced.current = { id: view.lead.id, text: `${agent.name}: ${plainText(view.lead.body)}` };
+  }
+
+  // § 1.5: from 1024 px a new lead gives the composer focus back, only when focus was in it or on the body (never
+  // taken from a card control, the drawer or a link); below 1024 never. The mount is the composer's own autoFocus.
+  const seenLead = useRef(leadId);
+  useEffect(() => {
+    if (seenLead.current === leadId) return;
+    seenLead.current = leadId;
+    if (!wide || !isDesktop || drawerOpen) return;
+    const active = document.activeElement;
+    if (active === document.body || (active && composerWrap.current?.contains(active)))
+      composerApi.current?.focus();
+  }, [leadId, wide, isDesktop, drawerOpen]);
+
+  // § 1.5: below 640 px focusing the composer brings the lead's last line just above it.
+  useEffect(() => {
+    const el = composerWrap.current;
+    if (!el) return;
+    const onFocus = () => {
+      if (window.matchMedia("(min-width: 640px)").matches) return;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      leadEl.current?.scrollIntoView({ block: "end", behavior: reduced ? "auto" : "smooth" });
+    };
+    el.addEventListener("focusin", onFocus);
+    return () => el.removeEventListener("focusin", onFocus);
+  });
   const slow = useAfter(state === "waiting", SLOW_AFTER_MS);
 
   let content: ReactNode = null;
@@ -306,7 +348,8 @@ function StageLive({
         echo={echo}
         running
         skip={skip}
-        onOpenConversation={() => {}}
+        onOpenConversation={() => setDrawerOpen(true)}
+        leadRef={leadEl}
       />
     );
   }
@@ -316,23 +359,54 @@ function StageLive({
       {...frame}
       state={state}
       progress={view.progress}
+      onOpenConversation={messages.data ? () => setDrawerOpen(true) : null}
+      conversationOpen={drawerOpen}
+      conversationRef={drawerButton}
+      extra={
+        <>
+          <p data-testid="stage-announce" aria-live="polite" className="sr-only">
+            {announced.current.text}
+          </p>
+          <StageConversationSheet
+            open={drawerOpen}
+            onOpenChange={setDrawerOpen}
+            agentName={agent.name}
+            lang={lang}
+            wide={sheetSide}
+            messages={list ?? []}
+            pending={pending}
+            me={{ id: meId, name: meQ.data?.user.name ?? "" }}
+            typers={typers}
+            live={live}
+            queue={queue}
+            onRetry={retry}
+            onOpenInChat={() => {
+              setDrawerOpen(false);
+              frame.onExit();
+            }}
+            finalFocus={drawerButton}
+          />
+        </>
+      }
       busy={state === "loading"}
       composer={
         state === "error" ? null : (
-          <Composer
-            privateAgent
-            placeholder={copy.placeholder}
-            candidates={[]}
-            mentions={false}
-            conversationId={conversationId}
-            apiRef={composerApi}
-            senderId={meId}
-            disabled={state === "loading" || !online}
-            autoFocus={isDesktop && wide}
-            mode={queue.mode}
-            onSend={(body, _ids, files, marker) => send(body, files, marker)}
-            footer={null}
-          />
+          <div ref={composerWrap}>
+            <Composer
+              privateAgent
+              placeholder={copy.placeholder}
+              candidates={[]}
+              mentions={false}
+              conversationId={conversationId}
+              apiRef={composerApi}
+              senderId={meId}
+              disabled={state === "loading" || !online}
+              autoFocus={isDesktop && wide}
+              mode={queue.mode}
+              onSend={(body, _ids, files, marker) => send(body, files, marker)}
+              footer={null}
+            />
+          </div>
         )
       }
     >
@@ -389,7 +463,10 @@ function StageFrame({
       data-fog-stage=""
       className="ocw-stage relative isolate flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <FogBackground variant="hero" className="absolute inset-0 -z-10" />
+      {/* Below 640 the column is a tall portrait box and 33's hero clouds sit at its top and bottom edges, leaving the
+          panel on a near-black band in dark mode: the stage moves two clouds toward the middle (placement only; the
+          tokens and the `.ocw-fog` block are 33's, unchanged). */}
+      <FogBackground variant="hero" className={STAGE_FOG} />
       <div className="ocw-stage__glow" aria-hidden="true" />
       <h2 id="stage-title" className="sr-only">
         {copy.title}
