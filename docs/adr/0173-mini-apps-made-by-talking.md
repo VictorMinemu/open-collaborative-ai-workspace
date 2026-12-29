@@ -124,17 +124,31 @@ its content, and cannot give it to themselves.
 
 ### Working on rows at night
 
-- An ordinary automation may be bound to one app. Its run reads the rows that changed since the last one.
-- Before proposing, it investigates in the project: a Work Zone session that is **read-only by construction**. It has
-  file reading and search tools only: no terminal, network, connectors or writing. The person authorizes it once, when
-  creating the automation, for one project and device. If the device is off, the item waits.
-- The result is an ordinary Work Zone proposal (ADR-0026, ADR-0154) with its cause, plan, files, risk, full prompt and
-  source row. It is stored as coming from outside content and starts only when the person presses Start on Tandem's own
-  screen. That press is the only confirmation, because the whole prompt can be read there. The agent has no way to
-  start one.
-- A row is proposed once. A discarded row comes back only when its text changes.
-- The state of the work (investigating, waiting, in progress, done, discarded) is written by Tandem beside the row. The
-  app shows it and cannot set it.
+- **An ordinary automation may be bound to one app** (`app_review`: the list, one project, the hour to tell, how many
+  proposals a night). It runs as its person, who must be able to change the app and start sessions in the project. One
+  review per person and app. The person authorizes it once: from the app's menu, or on the card of what the agent
+  proposed in the chat, never in a turn that read outside content.
+- **No agent with tools ever reads the entries.** Its run is no agent turn. It takes the rows whose words are new and
+  asks a Work Zone session that can only read: first one that groups them and sets aside what is not work, then one per
+  piece of work that looks for the cause. Each answers with one JSON block, checked by a schema and stored as text for
+  a person to judge. What cannot be read is tried once more.
+- **Read-only by construction.** Only the review's own code starts such a session. The API sends it only to a computer
+  that said it can hold it to reading, and grants it nothing: no browser, connectors, skills, session tools, workspace
+  tools or personal setup, no second prompt, no file transfer, no change of settings. The daemon gives Claude Code the
+  tools Read, Glob and Grep, no settings of the project or the person, and refuses every other tool, every path outside
+  the project and the files that hold secrets. It takes no writer's turn in the folder. It is always Claude Code: Codex
+  reads only through a terminal. The approved work may use either.
+- A computer that is off leaves the work waiting, and that does not count as a failed try.
+- **The morning.** From the chosen hour on, and once nothing is left to look at, one message in the review's own chat
+  and one notice. Nothing is posted at night, and nothing at all when there is nothing to decide.
+- **The result is an ordinary Work Zone proposal** (ADR-0026, ADR-0154) with its cause, plan, files, risk, whole prompt
+  and app. It is stored as coming from outside content, lasts 14 days, and starts only when the person presses Start on
+  Tandem's own screen. That press is the only confirmation, because the whole prompt can be read there. Words in the
+  chat never answer it, and an agent has no way to start one.
+- A row is proposed once. It comes back only when its text changes; moving it to another column is not that.
+- The state of the work (investigating, investigated, waiting, in progress, done, discarded) is written by Tandem beside
+  the row, from the proposal and its session. The app shows it and cannot set it. The link to the session reaches only
+  who may open that session.
 
 ## Consequences
 
