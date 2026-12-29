@@ -1462,3 +1462,33 @@ it("external workspace access is disabled by default and enabled startup rejects
   }
   expect(safe).toBe(true);
 });
+
+describe("the recording transcriber (ADR-0164)", () => {
+  const base = {
+    DATABASE_URL: "postgres://app:x@localhost:5432/ocw",
+    AUTH_DATABASE_URL: "postgres://auth:x@localhost:5432/ocw",
+    REDIS_URL: "redis://localhost:6379",
+    BETTER_AUTH_SECRET: "b".repeat(32),
+    OCW_SETUP_TOKEN: "s".repeat(16),
+    OCW_ENCRYPTION_KEY: "a".repeat(64),
+  };
+
+  it("is off by default and with compose's empty values, with an hour as the longest recording", () => {
+    for (const env of [
+      loadEnv(base),
+      loadEnv({ ...base, OCW_TRANSCRIBE_URL: "", OCW_TRANSCRIBE_MAX_MINUTES: "" }),
+    ]) {
+      expect(env.OCW_TRANSCRIBE_URL).toBeNull();
+      expect(env.OCW_TRANSCRIBE_MAX_MINUTES).toBe(60);
+    }
+  });
+
+  it("refuses a bad URL and a limit out of range; its host is a platform host", () => {
+    expect(() => loadEnv({ ...base, OCW_TRANSCRIBE_URL: "not a url" })).toThrow(/OCW_TRANSCRIBE_URL/);
+    for (const minutes of ["0", "91", "1.5"])
+      expect(() => loadEnv({ ...base, OCW_TRANSCRIBE_MAX_MINUTES: minutes })).toThrow(EnvError);
+    expect(
+      platformHostsFromEnv(loadEnv({ ...base, OCW_TRANSCRIBE_URL: "http://stt.internal:8000" })),
+    ).toContain("stt.internal:8000");
+  });
+});

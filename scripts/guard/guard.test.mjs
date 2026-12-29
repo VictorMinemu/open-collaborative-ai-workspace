@@ -337,8 +337,24 @@ describe("guard: Python lock licenses (07.17.1.1.1 D-09, PD-15)", () => {
   const LOCK = "infra/sandbox/sbx/tools/requirements.lock";
   const MANIFEST = "infra/sandbox/sbx/tools/licenses.json";
 
-  it("names the sbx document toolkit lock and its license manifest", () => {
-    assert.deepEqual(PYTHON_LOCKS, [{ lock: LOCK, manifest: MANIFEST }]);
+  it("names the sbx document toolkit and transcriber locks with their license manifests", () => {
+    assert.deepEqual(PYTHON_LOCKS, [
+      { lock: LOCK, manifest: MANIFEST },
+      { lock: "infra/transcribe/requirements.lock", manifest: "infra/transcribe/licenses.json" },
+    ]);
+  });
+
+  it("reads every pin of the transcriber's lock (ADR-0164), and the real policy admits them", () => {
+    const spec = PYTHON_LOCKS[1];
+    const pins = readFileSync(path.join(REPO_ROOT, spec.lock), "utf8")
+      .split("\n")
+      .filter((line) => /^[A-Za-z0-9._-]+==/.test(line));
+    const entries = collectPythonLock(REPO_ROOT, spec);
+    assert.ok(pins.length > 0);
+    assert.equal(entries.length, pins.length);
+    for (const e of entries)
+      assert.notEqual(e.license, "Unknown", `${e.name}@${e.version} has no licenses.json entry`);
+    assert.deepEqual(checkGraph(entries, policy), []);
   });
 
   it("reads every pin of the real lock with the license licenses.json records, and the real policy admits them", () => {

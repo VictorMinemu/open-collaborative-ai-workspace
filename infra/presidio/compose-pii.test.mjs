@@ -134,6 +134,7 @@ describe("pii profile (infra/presidio)", () => {
           "ml",
           "pii",
           "sandbox-control",
+          "transcribe",
           "whisper",
         ]);
         for (const k of PRESIDIO_VARS) assert.equal(cfg.services.api.environment[k], "", k);

@@ -192,6 +192,12 @@ const SEARCH_GUIDANCE = {
     "Use ocw_research_finish to submit the report. Cite [S1] style source ids. The workspace adds the links and posts the report.",
 } satisfies Record<keyof typeof SEARCH_ROUTES | "ocw_local_folder", string>;
 
+/** ADR-0164: on every turn that could fetch one. */
+export const VIDEO_SITE_GUIDANCE =
+  "Never download a video or its captions from YouTube or a similar site, by any tool: their terms forbid it. For a " +
+  "transcript or summary of one, say so and ask the person to attach the file or its subtitles (.srt or .vtt).";
+const FETCHING_TOOLS = ["ocw_web_read", "ocw_sandbox_exec", "ocw_browser_open"];
+
 /**
  * OCW-007: the one line a turn reads when it may look for connectors (`ocw_connector_find`) but carries no connector or
  * key tool: the API offers `ocw_connector_call` and `ocw_http_request` only where one of the asker's connected accounts,
@@ -323,6 +329,7 @@ export function buildPersonaPrompt(
   const guidance = Object.entries(SEARCH_GUIDANCE)
     .filter(([name]) => opts.allowedTools?.includes(name))
     .map(([, line]) => line);
+  if (FETCHING_TOOLS.some((name) => opts.allowedTools?.includes(name))) guidance.push(VIDEO_SITE_GUIDANCE);
   if (
     opts.allowedTools?.includes("ocw_connector_find") &&
     !opts.allowedTools.some((t) => t === "ocw_connector_call" || t === "ocw_http_request")

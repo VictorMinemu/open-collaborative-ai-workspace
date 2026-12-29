@@ -415,6 +415,8 @@ export OCW_PRESIDIO_URL="$caller_presidio"
 # 07.13.1.1.5 (D-10): the runner never inherits a demo's self-hosted Whisper engine (the `whisper` profile), so
 # Settings › Dictation offers no Self-hosted Whisper in e2e, as in CI.
 export OCW_WHISPER_URL="" OCW_WHISPER_MODEL=""
+# ADR-0164: nor its recording transcriber.
+export OCW_TRANSCRIBE_URL=""
 swap_path() { OCW_LOCAL_ADDRESS="$1" node -e 'const u=new URL(process.env.OCW_LOCAL_ADDRESS); u.pathname="/"+process.argv[1]; process.stdout.write(u.toString())' "$2"; }
 E2E_DATABASE_URL="$(swap_path "$DATABASE_URL" "$E2E_DB")"
 E2E_AUTH_DATABASE_URL="$(swap_path "$AUTH_DATABASE_URL" "$E2E_DB")"

@@ -277,6 +277,40 @@ Check it with `docker compose ps whisper` (healthy) and `docker compose logs whi
 transcribes a test tone in Spanish, proves there is no egress and prints the sizes and memory, then removes everything
 it created.
 
+## Recordings to text for agents (optional `transcribe` profile)
+
+People attach an audio or video file and ask their agent for the transcript or a summary. Without this profile agents
+cannot read those files. It costs nothing per minute and the audio never leaves the host (ADR-0164).
+
+To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `transcribe` to it.
+
+```dotenv
+COMPOSE_PROFILES=transcribe
+OCW_TRANSCRIBE_URL=http://transcribe:8000
+```
+
+Then run `docker compose up -d --build --wait`.
+
+- **What it runs.** Cohere Transcribe 2.0 Nano (Apache-2.0) on the CPU through transcribe.cpp (MIT). The image is built
+  locally (about 390 MB). On the first start `transcribe-model` downloads the weights once (528 MB, checked against their
+  sha256) into the `transcribe-models` volume; later starts need no internet.
+- **Languages.** Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese,
+  Spanish and Vietnamese, detected by itself. **Not Catalan**: the text would be wrong. It does not tell speakers apart.
+- **Resources and speed.** Measured on 2 cores with 2 GB: 12 to 16 times faster than real time, and 0.9 GB of RAM at
+  work (1.3 GB for an hour of audio), about 20 MB when idle. That was an Apple Silicon machine; a shared virtual server is slower. One recording at a
+  time for the whole installation; the next one waits.
+- **Options.** `OCW_TRANSCRIBE_MAX_MINUTES` (60, up to 90) is the longest recording. An agent reads at most 64,000
+  characters of one, about an hour of talk, and says so when there is more. `OCW_TRANSCRIBE_THREADS` (2) is how many cores it uses.
+- **File size.** Attachments stop at 25 MiB by default, about 50 minutes of a 64 kbps recording but less than a minute of
+  phone video. `OCW_ATTACHMENT_MAX_BYTES` raises it; the transcriber takes up to 100 MiB (`104857600`).
+- **YouTube.** Agents do not download videos or captions from YouTube or similar sites, because their terms forbid it. They
+  ask for the file or its subtitles (`.srt`, `.vtt`, `.sbv`), which they read even without this profile.
+- **Privacy.** Audio is never stored. A transcript stays in Redis for two hours so that the agent can come back to it; if
+  your Redis writes snapshots to disk, it can be in one until the next.
+
+Check it with `docker compose ps transcribe` (healthy) and `docker compose logs transcribe-model` (`ready …`). `docker
+compose logs transcribe` has one line per recording with its size and times, never its text.
+
 ## External direct messaging (optional)
 
 Both providers start disabled. Read the [Messaging operator guide](MESSAGING.md) before enabling Telegram or

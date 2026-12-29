@@ -19,6 +19,7 @@ import {
   cutChars,
   EXTRACT_LIMITS,
   type ExtractRefusal,
+  isRecording,
   labelName,
   readAttachmentForAgent,
   untrustedFileBlock,
@@ -34,6 +35,7 @@ import {
   finishToolCall,
   liveTurn,
 } from "./claim";
+import { createRecordings, RECORDING_CUT, RECORDING_NOTE, type RecordingRead } from "./recordings";
 import { turnHumanOf } from "./sandbox";
 
 /**
@@ -55,7 +57,8 @@ import { turnHumanOf } from "./sandbox";
  *      `bot.attachment_read` written.
  * Every refusal answers 200 with its code and fixed sentence (D-04); only `no_trigger` is a 403. No answer, audit row
  * or log line carries the file's name (the answer's labelled name aside), content, a storage key, a URL or a path.
- * Nothing is cached (D-06): every read re-decides and re-reads.
+ * Nothing is cached (D-06): every read re-decides and re-reads. The one exception is a recording's transcript, kept two
+ * hours in Redis (ADR-0164, recordings.ts); access to it is decided on every read all the same.
  */
 
 const tags = ["agent-channel"];
@@ -84,12 +87,11 @@ export function readRefusalOf(code: ExtractRefusal): AttachmentReadRefusal {
   }
 }
 
-const refusedAnswer = (attachmentId: string, code: AttachmentReadRefusal): ReadResponse => ({
-  kind: "refused",
-  attachmentId,
-  code,
-  sentence: ATTACHMENT_READ_SENTENCES[code],
-});
+const refusedAnswer = (
+  attachmentId: string,
+  code: AttachmentReadRefusal,
+  sentence: string = ATTACHMENT_READ_SENTENCES[code],
+): ReadResponse => ({ kind: "refused", attachmentId, code, sentence });
 
 /** The bot's model sees images (`modelAcceptsImages`; fails closed for a bot that is gone). */
 async function imageModel(tx: Tx, agentId: string): Promise<boolean> {
@@ -144,6 +146,13 @@ type Decided =
 export function registerAttachmentRoutes(scope: App, core: Core): void {
   // Bytes come from the artifact storage with the server's credentials (ADR-0015); null = not configured.
   const storage = createObjectStorage(core.env, core.secretStore);
+  // ADR-0164: audio and video as text; null = the operator's transcriber is off.
+  const recordings = createRecordings(core);
+  if (recordings) {
+    // Before the open requests are waited for: one of them may be waiting for a transcript.
+    scope.addHook("preClose", async () => recordings.close());
+    scope.addHook("onClose", () => recordings.closed());
+  }
 
   /** `bot.attachment_read` (PD-09): actor and agent the bot, user the asker, resource the attachment; no content. */
   async function auditRead(
@@ -210,7 +219,8 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
       case "text":
         break;
       default:
-        return { row, refusal: "unsupported_type" };
+        if (!recordings || !isRecording(row)) return { row, refusal: "unsupported_type" };
+        if (row.sizeBytes > EXTRACT_LIMITS.recordingMaxBytes) return { row, refusal: "too_large" };
     }
     if (!storage) return { row, refusal: "unavailable" };
     return { row, refusal: null };
@@ -287,16 +297,14 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
 
       // 2. The store and the extraction, outside any transaction.
       const started = Date.now();
-      const got: AgentRead = storage
-        ? await readAttachmentForAgent(
-            storage,
-            row,
-            {
-              charsPerFile: Math.max(0, Math.min(ATTACHMENT_READ_LIMITS.charsPerFile, decided.go.charsLeft)),
-            },
-            { log: core.log },
-          )
-        : { kind: "refused", code: "unavailable" };
+      const charsPerFile = Math.max(0, Math.min(ATTACHMENT_READ_LIMITS.charsPerFile, decided.go.charsLeft));
+      const got: AgentRead | RecordingRead = !storage
+        ? { kind: "refused", code: "unavailable" }
+        : recordings && isRecording(row)
+          ? await recordings.read(storage, row, charsPerFile)
+          : await readAttachmentForAgent(storage, row, { charsPerFile }, { log: core.log });
+      // A transcript still being made: the bot comes back for it, nothing failed.
+      const pending = got.kind === "refused" && "pending" in got && got.pending;
 
       // 3. tx2: the characters granted under the turn's row lock, the call finished, the read audited.
       return core.db.withTenant(ctx, async (tx) => {
@@ -320,8 +328,8 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
           outcome = "not_found";
           answer = refusedAnswer(attachmentId, outcome);
         } else if (got.kind === "refused") {
-          outcome = readRefusalOf(got.code);
-          answer = refusedAnswer(attachmentId, outcome);
+          outcome = "sentence" in got ? got.code : readRefusalOf(got.code);
+          answer = refusedAnswer(attachmentId, outcome, "sentence" in got ? got.sentence : undefined);
         } else if (got.kind === "image") {
           answer = {
             kind: "image",
@@ -340,18 +348,22 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
           const cut = cutChars(got.text, left);
           chars = cut.text.length;
           truncated = got.truncated || cut.truncated;
-          pages = got.pages;
+          pages = got.kind === "text" ? got.pages : undefined;
           if (chars > 0) {
             await tx
               .update(agentTurns)
               .set({ attachmentChars: sql`${agentTurns.attachmentChars} + ${chars}` })
               .where(eq(agentTurns.eventId, turn.eventId));
           }
+          const block = untrustedFileBlock(name, cut.text);
           answer = {
             kind: "text",
             attachmentId,
             name,
-            text: untrustedFileBlock(name, cut.text),
+            text:
+              got.kind === "transcript"
+                ? `${RECORDING_NOTE}${truncated ? RECORDING_CUT : ""}\n${block}`
+                : block,
             chars,
             truncated,
             ...(pages !== undefined ? { pages } : {}),
@@ -359,10 +371,11 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
         }
         // A budget or access refusal at commit is a denial; an extraction or store failure is an error.
         const denied = outcome === "cap_reached" || outcome === "not_found";
+        const fine = outcome === "ok" || (pending && outcome === "busy");
         await finishToolCall(tx, core, {
           cell,
           callId,
-          status: outcome === "ok" ? "ok" : denied ? "blocked" : "error",
+          status: fine ? "ok" : denied ? "blocked" : "error",
           durationMs: Date.now() - started,
           metadata: { eventId: turn.eventId, attachmentId, outcome, chars },
         });
@@ -371,7 +384,7 @@ export function registerAttachmentRoutes(scope: App, core: Core): void {
           attachmentId,
           row,
           outcome,
-          result: outcome === "ok" ? "success" : denied ? "denied" : "error",
+          result: fine ? "success" : denied ? "denied" : "error",
           chars,
           truncated,
           ...(pages !== undefined ? { pages } : {}),

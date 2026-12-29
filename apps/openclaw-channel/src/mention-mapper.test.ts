@@ -2735,6 +2735,15 @@ describe("long tasks (07.17.1.1.2 D-02, D-06, PD-16, PD-26, E25): the persona pa
       capabilities: { tools: ["ocw_web_search"] },
     });
     expect(onlySearch.personaPrompt).toContain("ocw_web_search");
+    // ADR-0164: the rule about video sites stands on every turn that could fetch one, and on no other.
+    expect(onlySearch.personaPrompt).not.toContain("YouTube");
+    for (const tool of ["ocw_web_read", "ocw_sandbox_exec", "ocw_browser_open"])
+      expect(
+        mapMention(mention({ turn: turnWith([tool]) } as never), {
+          ...BOT,
+          capabilities: { tools: [tool] },
+        }).personaPrompt,
+      ).toMatch(/Never download a video or its captions from YouTube/u);
     expect(onlySearch.personaPrompt).not.toContain("ocw_web_read");
   });
 

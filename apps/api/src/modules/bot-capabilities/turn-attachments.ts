@@ -4,7 +4,7 @@ import {
   type TurnAttachment,
   type TurnAttachmentAccess,
 } from "@ocw/contracts";
-import { type AttachmentRow, attachmentKindOf, cutChars, EXTRACT_LIMITS } from "../artifact";
+import { type AttachmentRow, attachmentKindOf, cutChars, EXTRACT_LIMITS, isRecording } from "../artifact";
 
 /** What `buildTurnAttachments` needs to know about this bot on this turn (07.15 PD-04). */
 export interface TurnAttachmentContext {
@@ -17,6 +17,8 @@ export interface TurnAttachmentContext {
    * Asked lazily: at most once per build, and only when a file the bot cannot read could be imported instead.
    */
   importCovered: () => Promise<boolean>;
+  /** The recording transcriber is configured (ADR-0164). */
+  recordings: boolean;
 }
 
 const NAME_MAX = 255;
@@ -34,6 +36,7 @@ const imageReadable = (row: AttachmentRow) =>
  *   read route refuses it `too_large` (07.15 IN-02);
  * - an image → `read` for an image model when it has a rendition or an original within the inline cap; otherwise
  *   `modelNoImages` (no image model) or `tooLarge`, and `import` when the sandbox copy is possible, else `none`;
+ * - an audio or video file while the transcriber is on → `read` with the `recording` note, `tooLarge` over its size;
  * - anything else → `import` with `cannotReadImport` when the turn offers `ocw_sandbox_import` and the conversation's
  *   audience covers the workspace, `none` with `cannotReadNarrower` when it does not, `none` with `cannotReadNoSandbox`
  *   without the import.
@@ -63,6 +66,12 @@ export async function buildTurnAttachments(
     } else if (kind === "pdf" && row.sizeBytes > EXTRACT_LIMITS.pdfMaxBytes) {
       note = TURN_ATTACHMENT_NOTES.tooLarge;
       access = (await importable()) ? "import" : "none";
+    } else if (ctx.recordings && isRecording(row)) {
+      if (row.sizeBytes <= EXTRACT_LIMITS.recordingMaxBytes) note = TURN_ATTACHMENT_NOTES.recording;
+      else {
+        note = TURN_ATTACHMENT_NOTES.tooLarge;
+        access = (await importable()) ? "import" : "none";
+      }
     } else if (kind === "other") {
       if (!ctx.importOffered) {
         access = "none";

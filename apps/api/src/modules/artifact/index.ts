@@ -77,6 +77,7 @@ export {
   attachmentKindOf,
   cutChars,
   decodeText,
+  isRecording,
   labelName,
   TEXT_EXTENSIONS,
   untrustedFileBlock,
@@ -94,6 +95,7 @@ export {
   type ObjectStorageEnv,
   ObjectTooLargeError,
   objectStorageConfigured,
+  readExactObject,
   s3Client,
 } from "./storage";
 export { type AttachmentSweeper, createAttachmentSweeper, sweepDueAttachment } from "./sweeper";

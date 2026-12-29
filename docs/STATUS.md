@@ -1191,6 +1191,7 @@ Moved out of `AGENTS.md` so that file keeps only what every session needs.
   - The agent does the work itself, researches first and sets OCW up from the chat (ADR-0161).
   - Visible app updates and required releases (ADR-0162).
   - Personal and company appearance, 12/24-hour clock, chat styles, compact connection cards (ADR-0163).
+  - Recordings to text (ADR-0164): agents read audio, video and subtitle attachments through the optional `transcribe` profile, off by default; 2 cores and 2 GB.
   - Outlook tools after connecting, and several accounts of one service (ADR-0166).
   - Windows: a runtime that cannot start never blocks an update, and the pairing code can be copied or opened.
   Pending observation: a sign-in on a real site, real Windows and Linux, a real mailbox and Outlook accounts, real agents and the real CLIs.
