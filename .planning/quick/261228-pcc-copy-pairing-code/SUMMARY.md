@@ -12,6 +12,7 @@ status: complete
   waiting request; the page sends only `copy` or `open`. Same window for onboarding, upgrade and lost key.
 - **Hidden parts were visible**: `.btn` and `.field` overrode `[hidden]`, so an empty code, "Cancel request" and
   "Request pairing" always showed. Fixed in the same stylesheet.
+- **Contrast**: the primary button matches the web dark theme again (white text was 3.4:1).
 - **Web**: Add device no longer cuts a pasted code at 9 characters and accepts spaces, any dash and lower case.
 - The review dialog's code has no Copy button on purpose: it is there to be compared.
 

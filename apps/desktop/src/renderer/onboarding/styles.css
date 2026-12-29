@@ -5,8 +5,8 @@
   --foreground: oklch(0.96 0.002 286);
   --card: oklch(0.185 0.005 285.8);
   --muted-foreground: oklch(0.68 0.012 286);
-  --primary: oklch(0.64 0.19 278);
-  --primary-hover: oklch(0.69 0.18 278);
+  --primary: oklch(0.565 0.19 278);
+  --primary-hover: oklch(0.53 0.19 278);
   --primary-foreground: oklch(0.99 0 0);
   --brand-soft: oklch(0.29 0.07 278);
   --brand-soft-foreground: oklch(0.82 0.1 278);
