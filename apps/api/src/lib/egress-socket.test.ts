@@ -95,6 +95,25 @@ describe("egress guard: the tracer (pinned, validated connect)", () => {
     expect(dns.calls).toEqual(["svc.test"]);
   });
 
+  it("the Host a server reads is the URL's, never one the caller sends (ADR-0179)", async () => {
+    let host: string | undefined;
+    const named = await listen((req, res) => {
+      host = req.headers.host;
+      res.end();
+    });
+    try {
+      const egress = createEgress({
+        platformHosts: ["ocw.test:443"],
+        testHosts: new Map([["svc.test", "127.0.0.1"]]),
+        lookup: stubLookup({ "svc.test": v4("127.0.0.1"), "ocw.test": v4("8.8.8.8") }).lookup,
+      });
+      await egress.fetch(`http://svc.test:${named.port}/`, { headers: { host: "ocw.test" } });
+      expect(host).toBe(`svc.test:${named.port}`);
+    } finally {
+      await close(named);
+    }
+  });
+
   it("a host that resolves to a private address is refused before any connection", async () => {
     const dns = stubLookup({ "evil.test": v4("10.0.0.5") });
     const egress = createEgress({ platformHosts: [], lookup: dns.lookup });

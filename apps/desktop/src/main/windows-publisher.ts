@@ -83,7 +83,9 @@ function verifier(file: string) {
 export function inspectWindowsSignature(file: string): unknown {
   try {
     const { exe, args, input, options } = verifier(file);
-    return JSON.parse(execFileSync(exe, args, { ...options, input, stdio: ["pipe", "pipe", "ignore"] }));
+    return JSON.parse(
+      execFileSync(exe, args, { ...options, input, stdio: ["pipe", "pipe", "ignore"], windowsHide: true }),
+    );
   } catch {
     throw refused();
   }

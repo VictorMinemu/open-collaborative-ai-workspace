@@ -169,6 +169,14 @@ export function createInstalledSignIn({ loopback, complete, open, onChange }: De
   };
 }
 
+/** Redeems an installed sign-in with the release this machine's loopback received. */
+export const completeInstalledSignIn = (flowId: string, release: string, signal: AbortSignal) =>
+  api.post("/api/v1/connectors/oauth/complete", {
+    body: { flowId, release },
+    signal,
+    schema: ConnectorOAuthCompletion,
+  });
+
 type Ended = Extract<InstalledSignInState, { kind: "connected" | "failed" }>;
 
 /**
@@ -185,12 +193,7 @@ export function useInstalledConnectorSignIn(onEnd?: (end: Ended) => void) {
     const workspace = typeof window === "undefined" ? undefined : getRuntimeConfig().workspace;
     ref.current = createInstalledSignIn({
       loopback: loopbackBridge(workspace?.connectorLoopback?.bind(workspace)),
-      complete: (flowId, release, signal) =>
-        api.post("/api/v1/connectors/oauth/complete", {
-          body: { flowId, release },
-          signal,
-          schema: ConnectorOAuthCompletion,
-        }),
+      complete: completeInstalledSignIn,
       open: (url) => window.location.assign(url),
       onChange: (next) => {
         setState(next);

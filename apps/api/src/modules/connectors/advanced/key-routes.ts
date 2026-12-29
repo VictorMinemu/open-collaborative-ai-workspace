@@ -5,8 +5,8 @@ import {
   AdvancedStatusView,
   toolkitName,
 } from "@ocw/contracts";
-import { advancedConnectionRequests, connectionProviders, type Tx, tenantOf } from "@ocw/db";
-import { eq, sql } from "drizzle-orm";
+import { advancedConnectionRequests, connectionProviders, mcpServers, type Tx, tenantOf } from "@ocw/db";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { type App, authOf, type Core, tenant } from "../../../core";
 import { HttpError } from "../../../lib/errors";
@@ -40,11 +40,22 @@ export async function requestSummary(tx: Tx, id?: string) {
   }>(sql`select * from app.advanced_request_summary(${tenantOf(tx).organizationId}::uuid,${id}::uuid)`);
   return query.rows[0] ?? null;
 }
-export const serviceNames = (toolkits: string[]) =>
-  toolkits
-    .map(toolkitName)
+/** The names people read for the services waited for: the usual one, else the one its server got from the provider. */
+export async function serviceNames(tx: Tx, toolkits: string[]): Promise<string[]> {
+  const unknown = toolkits.filter((slug) => toolkitName(slug) === null);
+  const servers = unknown.length
+    ? await tx
+        .select({ slug: mcpServers.providerToolkit, name: mcpServers.name })
+        .from(mcpServers)
+        .where(
+          and(eq(mcpServers.connectionProvider, "composio"), inArray(mcpServers.providerToolkit, unknown)),
+        )
+    : [];
+  return toolkits
+    .map((slug) => toolkitName(slug) ?? servers.find((s) => s.slug === slug)?.name ?? null)
     .filter((s): s is string => s !== null)
     .slice(0, ADVANCED_LIMITS.servicesShown);
+}
 
 export function registerAdvancedKeys(app: App, core: Core, perms: PermissionService) {
   const opts = () => ({
@@ -66,7 +77,7 @@ export function registerAdvancedKeys(app: App, core: Core, perms: PermissionServ
           state: await providerState(tx, core),
           ...(key ? { since: new Date(key.since).toISOString() } : {}),
           waitingCount: waiting?.waiting_count ?? 0,
-          services: serviceNames(waiting?.toolkits ?? []),
+          services: await serviceNames(tx, waiting?.toolkits ?? []),
         };
       });
     },

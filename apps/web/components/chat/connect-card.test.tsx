@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
+import { cardSignIn } from "@/lib/connect-installed-signin";
 import { connectRequestKeys, safeAuthorizeUrl } from "@/lib/connect-queries";
 import { ConnectCard, connectLeadOf, connectPillOf, isCompactConnection } from "./connect-card";
 
@@ -479,6 +480,22 @@ describe("connect card: sign-in (W2)", () => {
       status: "running",
       label: "Signing in",
     });
+  });
+
+  it("while the system browser signs in, the card offers to open it again, and only that card (ADR-0169)", () => {
+    expect(render(signIn({ state: "pending" }))).not.toContain("connect-open-again");
+    const waiting = vi.spyOn(cardSignIn(), "waitingFor").mockReturnValue(REQUEST);
+    const reopen = vi.spyOn(cardSignIn(), "reopen").mockReturnValue();
+    try {
+      expect(text(render(signIn({ state: "pending" }, "es")))).toContain("Volver a abrir el navegador");
+      (control("connect-open-again").onClick as () => void)();
+      expect(reopen).toHaveBeenCalledExactlyOnceWith(REQUEST);
+      waiting.mockReturnValue(MESSAGE);
+      expect(render(signIn({ state: "pending" }))).not.toContain("connect-open-again");
+    } finally {
+      waiting.mockRestore();
+      reopen.mockRestore();
+    }
   });
 
   it("a vendor cancel reads You didn't finish signing in, with Try again; Try again runs the same sign-in", async () => {

@@ -5,13 +5,41 @@ import { z } from "zod";
 import { COMPOSIO_DEFAULT_URL } from "../../../config/env";
 import type { Core } from "../../../core";
 import { type Egress, EgressRefusedError } from "../../../lib/egress";
-import { type ConnectionProvider, ConnectionProviderError, type ProviderContext } from "./types";
+import { toolkitDisplayName } from "./toolkit-match";
+import {
+  type ConnectionProvider,
+  ConnectionProviderError,
+  type ProviderContext,
+  type ProviderToolkit,
+} from "./types";
 
 const externalId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const toolkit = z.object({ slug: ComposioToolkitSlug });
-const config = z.object({ id: externalId, is_composio_managed: z.literal(true) });
-const configs = z.object({ items: z.array(config.extend({ toolkit })) });
+const config = z.object({ id: externalId, is_composio_managed: z.boolean() });
+const configs = z.object({
+  items: z.array(config.extend({ toolkit, name: z.string().optional(), auth_scheme: z.string().optional() })),
+});
 const created = z.object({ auth_config: config, toolkit });
+const schemes = z.array(z.string()).default([]);
+const catalogPage = z.object({
+  // One entry this build cannot read never hides the others.
+  items: z.array(
+    z
+      .object({
+        slug: ComposioToolkitSlug,
+        name: z.string(),
+        auth_schemes: schemes,
+        composio_managed_auth_schemes: schemes,
+      })
+      .nullable()
+      .catch(null),
+  ),
+  next_cursor: z.string().max(1024).nullish(),
+});
+const toolkitDetail = z.object({
+  composio_managed_auth_schemes: schemes,
+  auth_config_details: z.array(z.object({ mode: z.string() })).default([]),
+});
 const keyCheck = z.object({ items: z.array(z.unknown()) });
 const link = z.object({
   connected_account_id: externalId,
@@ -34,6 +62,20 @@ const cachedSession = z.object({ sessionId: externalId, url: z.string() });
 const limit = z.object({ error: z.object({ code: z.literal(7800) }) });
 export const SESSION_PREFIX = "ocw:advanced:session:";
 const SESSION_SECONDS = 6 * 60 * 60;
+/** Whole pages of the catalogue (about 2,600 services, a kilobyte each) and of the company's own configurations. */
+const CATALOG_PAGE = 1000;
+const CATALOG_PAGES = 10;
+const CATALOG_BYTES = 8 * 1024 * 1024;
+const CONFIGS_BYTES = 1024 * 1024;
+/**
+ * Ways in that need nothing from the company: the service registers the client by itself, or the person types their own
+ * key or password on the provider's page. In order of preference.
+ */
+const SELF_SERVE = ["DCR_OAUTH", "CIMD_OAUTH", "API_KEY", "BEARER_TOKEN", "BASIC"] as const;
+const OWN_APP = ["OAUTH2", "OAUTH1"];
+const selfServe = (declared: readonly string[]) => SELF_SERVE.find((s) => declared.includes(s));
+/** Ours among the company's configurations: another one may carry a key its admins never meant to share. */
+const configName = (slug: string) => `ocw-${slug}`;
 const binding = (org: string) => `${org}:connection_provider:composio`;
 
 export async function lockProvider(tx: Tx, organizationId: string) {
@@ -167,6 +209,7 @@ export function createComposioProvider(options: ProviderOptions): ConnectionProv
     schema: z.ZodType<T>,
     body?: object,
     method = body ? "POST" : "GET",
+    maxBytes = 65536,
   ): Promise<T> {
     const url = `${baseUrl}/api/v3.1${path}`;
     if (!isProviderUrl(baseUrl, url)) invalid();
@@ -178,7 +221,7 @@ export function createComposioProvider(options: ProviderOptions): ConnectionProv
           headers: { "x-api-key": key, ...(body && { "content-type": "application/json" }) },
           ...(body && { body: JSON.stringify(body) }),
         },
-        { maxBytes: 65536, timeoutMs: 10000 },
+        { maxBytes, timeoutMs: 10000 },
       )
       .catch((error) => {
         if (error instanceof EgressRefusedError && error.code === "too_large") invalid();
@@ -187,6 +230,39 @@ export function createComposioProvider(options: ProviderOptions): ConnectionProv
     if (!response.ok) throw await providerHttpError(response, host);
     const data = schema.safeParse(await response.json().catch(() => null));
     return data.success ? data.data : invalid();
+  }
+  const get = <T>(key: string, path: string, schema: z.ZodType<T>, maxBytes: number) =>
+    request(key, path, schema, undefined, "GET", maxBytes);
+  /** The configuration a person signs in with: Composio's own app, else the service's own way in, else the company's app. */
+  async function authConfig(key: string, slug: string): Promise<string> {
+    const { items } = await get(key, `/auth_configs?toolkit_slug=${slug}&limit=200`, configs, CONFIGS_BYTES);
+    if (items.some((c) => c.toolkit.slug !== slug)) invalid();
+    const ready =
+      items.find((c) => c.is_composio_managed) ??
+      items.find((c) => c.name === configName(slug) && selfServe([c.auth_scheme ?? ""]));
+    if (ready) return ready.id;
+    const detail = await get(key, `/toolkits/${slug}`, toolkitDetail, CONFIGS_BYTES);
+    const authScheme = selfServe(detail.auth_config_details.map((d) => d.mode));
+    const managed = detail.composio_managed_auth_schemes.length > 0;
+    if (!managed && !authScheme) {
+      const own = items.find((c) => OWN_APP.includes(c.auth_scheme ?? ""));
+      if (own) return own.id;
+      throw new ConnectionProviderError("not_found", host);
+    }
+    const made = await request(key, "/auth_configs", created, {
+      toolkit: { slug },
+      auth_config: managed
+        ? { type: "use_composio_managed_auth" }
+        : {
+            type: "use_custom_auth",
+            authScheme,
+            name: configName(slug),
+            credentials: {},
+            is_enabled_for_tool_router: true,
+          },
+    });
+    if (made.toolkit.slug !== slug || made.auth_config.is_composio_managed !== managed) invalid();
+    return made.auth_config.id;
   }
   const cacheKey = (ctx: ProviderContext, id: string) => `${SESSION_PREFIX}${ctx.organizationId}:${id}`;
   function accountPath(id: string) {
@@ -202,23 +278,48 @@ export function createComposioProvider(options: ProviderOptions): ConnectionProv
     async testKey(value) {
       await request(value, "/auth_configs?limit=1", keyCheck);
     },
+    async toolkits(ctx) {
+      const key = await readKey(ctx);
+      // The company's own apps only add services; without them the rest of the catalogue still connects.
+      const own = await get(
+        key,
+        "/auth_configs?is_composio_managed=false&limit=200",
+        configs,
+        CONFIGS_BYTES,
+      ).catch(() => ({ items: [] }));
+      const ownApps = new Set(
+        own.items.filter((c) => OWN_APP.includes(c.auth_scheme ?? "")).map((c) => c.toolkit.slug),
+      );
+      const found = new Map<string, ProviderToolkit>();
+      let cursor: string | null | undefined = null;
+      for (let page = 0; page < CATALOG_PAGES; page++) {
+        const query = new URLSearchParams({ type: "native", sort_by: "usage", limit: String(CATALOG_PAGE) });
+        if (cursor) query.set("cursor", cursor);
+        const data: z.infer<typeof catalogPage> = await get(
+          key,
+          `/toolkits?${query}`,
+          catalogPage,
+          CATALOG_BYTES,
+        );
+        for (const item of data.items) {
+          if (!item || found.has(item.slug)) continue;
+          const connectable =
+            item.composio_managed_auth_schemes.length > 0 ||
+            selfServe(item.auth_schemes) !== undefined ||
+            ownApps.has(item.slug);
+          const name = toolkitDisplayName(item.name);
+          if (connectable && name) found.set(item.slug, { slug: item.slug, name });
+        }
+        cursor = data.next_cursor;
+        if (!cursor) break;
+      }
+      return [...found.values()];
+    },
     async connectLink(ctx, { accountId, toolkit: slug, callbackUrl }) {
       if (!ComposioToolkitSlug.safeParse(slug).success) invalid();
       const key = await readKey(ctx);
-      const { items } = await request(
-        key,
-        `/auth_configs?toolkit_slug=${slug}&is_composio_managed=true&limit=1`,
-        configs,
-      );
-      const auth =
-        items[0] ??
-        (await request(key, "/auth_configs", created, {
-          toolkit: { slug },
-          auth_config: { type: "use_composio_managed_auth" },
-        }));
-      if (auth.toolkit.slug !== slug) invalid();
       const result = await request(key, "/connected_accounts/link", link, {
-        auth_config_id: "auth_config" in auth ? auth.auth_config.id : auth.id,
+        auth_config_id: await authConfig(key, slug),
         user_id: accountId,
         callback_url: callbackUrl,
       });

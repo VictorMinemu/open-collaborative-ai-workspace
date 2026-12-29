@@ -7,6 +7,7 @@ import {
   hostPortOf,
   PLATFORM_SERVICE_NAMES,
   platformHostsFromEnv,
+  publicHostsFromEnv,
   resolveEgressAddress,
 } from "./egress";
 
@@ -240,6 +241,63 @@ describe("platform hosts", () => {
   });
 });
 
+describe("a public address shared with the platform's own site (ADR-0179)", () => {
+  const edge: Answer = [
+    { address: "104.21.85.125", family: 4 },
+    { address: "2606:4700:3033::6815:557d", family: 6 },
+  ];
+  const answers: Record<string, Answer> = {
+    "ocw.example.com": edge,
+    "mcp.example.com": edge,
+    "db.internal": [{ address: "8.8.4.4", family: 4 }],
+    "alias-of-db.test": [{ address: "8.8.4.4", family: 4 }],
+    "half-private.test": [...edge, { address: "10.0.0.9", family: 4 }],
+  };
+  const guard = (table = answers, more: Partial<typeof env> = {}) => {
+    const settings = { ...env, ...more };
+    return createEgress({
+      platformHosts: platformHostsFromEnv(settings),
+      publicHosts: publicHostsFromEnv(settings),
+      lookup: async (h) => table[h] ?? noDns(h),
+    });
+  };
+  const at = (egress: ReturnType<typeof guard>, host: string, port = 443) =>
+    resolveEgressAddress(egress, host, { port });
+
+  it("another name there is reached", async () => {
+    await expect(at(guard(), "mcp.example.com")).resolves.toMatchObject({ address: "104.21.85.125" });
+  });
+
+  it("the platform's own name and the bare address stay refused", async () => {
+    for (const host of ["ocw.example.com", "OCW.example.com.", "104.21.85.125", "2606:4700:3033::6815:557d"])
+      expect((await refusal(at(guard(), host))).code, host).toBe("platform_host");
+  });
+
+  it("only the platform's own site shares its address: a database at a public address does not", async () => {
+    expect((await refusal(at(guard(), "alias-of-db.test", 6543))).code).toBe("platform_host");
+    const both = guard({ ...answers, "db.internal": edge });
+    expect((await refusal(at(both, "mcp.example.com", 6543))).code).toBe("platform_host");
+  });
+
+  it("a site published on a private address is never shared, whatever the call allows", async () => {
+    const lan: Answer = [{ address: "192.168.1.5", family: 4 }];
+    const egress = guard({ "ocw.example.com": lan, "alias.test": lan });
+    const err = await refusal(
+      resolveEgressAddress(egress, "alias.test", { port: 443, privateAllow: ["alias.test:443"] }),
+    );
+    expect(err.code).toBe("platform_host");
+  });
+
+  it("every other answer is still checked", async () => {
+    expect((await refusal(at(guard(), "half-private.test"))).code).toBe("private_address");
+  });
+
+  it("the guard of the API process applies it", () => {
+    expect(publicHostsFromEnv(env)).toEqual(["ocw.example.com:443"]);
+    for (const host of publicHostsFromEnv(env)) expect(platformHostsFromEnv(env)).toContain(host);
+  });
+});
+
 describe("hostPortOf", () => {
   it.each([
     ["https://Example.COM/x", "example.com:443"],
@@ -411,6 +469,7 @@ it("reserves an enabled issuer host from arbitrary egress, including the operato
   const { env: settings, profile } = reviewedMcp();
   const env = loadEnv({ ...mcpTestBase, ...settings, OCW_EGRESS_TEST_HOSTS: "issuer.ocw.test=127.0.0.1" });
   expect(platformHostsFromEnv(env)).toContain("issuer.ocw.test");
+  expect(publicHostsFromEnv(env)).toContain("issuer.ocw.test");
   const egress = egressFor(env);
   for (const endpoint of [profile.token, profile.discovery, "https://issuer.ocw.test:4040/other"]) {
     expect((await refusal(egress.fetch(endpoint))).code).toBe("platform_host");

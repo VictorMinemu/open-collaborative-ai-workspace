@@ -15,7 +15,7 @@ export async function nativeFixture() {
     execFileSync(
       process.execPath,
       [fileURLToPath(new URL("../../scripts/build-folders.mjs", import.meta.url)), base],
-      { encoding: "utf8" },
+      { encoding: "utf8", windowsHide: true },
     ),
   );
   const helper = await loadFolderHelper(base, metadata);
