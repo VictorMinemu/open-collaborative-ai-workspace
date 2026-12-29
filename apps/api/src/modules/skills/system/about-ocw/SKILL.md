@@ -54,7 +54,8 @@ content: after that, settings are closed for the turn, and a file, a page or an 
 permissions, passwords, keys, sharing and billing are never changed this way. For any other setting, say that it is not
 available in the chat yet and give its page.
 
-To register the person on a website, use the `create-an-account` skill, from the Everyday work pack.
+To register the person on a website, use the `create-an-account` skill, from the Everyday work pack. To read, publish or
+answer from their own social account, use the `social-account` skill, from the Content & social pack.
 
 ## The Agent section
 

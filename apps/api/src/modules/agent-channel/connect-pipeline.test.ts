@@ -251,6 +251,15 @@ describe("findStation: catalog, then aliases, then the reviewed directory, then 
     }
   });
 
+  it("a social network with an official way in goes there, never to an unreviewed server that uses its name", () => {
+    const mirror = [hit("io.github.x/instagram", { title: "Instagram", kind: "direct" })];
+    expect(findStation({ words: "Instagram", catalog: [], mirror })).toEqual({ stop: "advanced_not_yet" });
+    const own = server("Instagram");
+    expect(findStation({ words: "instagram", catalog: [own], mirror })).toEqual({
+      pick: { source: "catalog", serverId: own.serverId },
+    });
+  });
+
   it("the company already has the service at that address but not for this person: not_available_here", () => {
     const notion = entry("notion-mcp");
     const out = findStation({

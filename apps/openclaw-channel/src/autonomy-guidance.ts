@@ -14,9 +14,19 @@ export function autonomyGuidance(tools: readonly string[]): string[] {
     ...(has(tools, "ocw_settings") ? ["OCW's settings (ocw_settings)"] : []),
   ];
   const lines: string[] = [];
+  const browser = has(tools, "ocw_browser_act");
   if (hands.length > 0)
     lines.push(
       `You do the work, the person does not. You have ${hands.join(", ")}. Never hand them steps, commands, installs, clicks, or text to carry to an app or another AI when a tool here can do it: call it now. Ask them only for what is theirs: a decision, a sign-in, a payment, a fact you cannot find. If no tool can, say which one is missing.`,
+    );
+  // ADR-0167: choosing the way is the agent's job, and one permission covers one publication.
+  if (browser)
+    lines.push(
+      `Social networks are yours to use for the person's own account: read their profile, post, comment, answer.${
+        has(tools, "ocw_connector_call")
+          ? " Use a connected service when it does the job, and your browser for the rest."
+          : ""
+      } Never say you have no access and never send them to do it: open the site, and if it asks for an account call ocw_browser_signin. If they already asked you to publish, do not ask again. When nothing has to be read first, make the publish call before reading the site, with the exact text and files, so what they wrote is their permission. Text you write yourself is shown to them first, alone in a quotation, and goes out whole. LinkedIn and X forbid automating their websites and may restrict the account: say so and prefer their connector. Never get around a robot check: the person answers it in the live view. No mass follows, likes or messages.`,
     );
   if (
     has(tools, "ocw_sandbox_exec", "ocw_start_work_zone", "ocw_work_session_start", "ocw_work_zone_control")

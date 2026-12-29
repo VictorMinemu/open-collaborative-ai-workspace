@@ -16,6 +16,11 @@ export const ADVANCED_TOOLKITS = [
   ["hubspot-mcp", "hubspot", "HubSpot"],
   ["asana-mcp", "asana", "Asana"],
   ["box-mcp", "box", "Box"],
+  // ADR-0167: no directory entry, so no company app of our own. X has no app of the provider's, and TikTok's guidelines
+  // refuse a tool that only uploads to the accounts its own team manages.
+  ["", "instagram", "Instagram"],
+  ["", "facebook", "Facebook", "facebook page", "facebook pages"],
+  ["", "linkedin", "LinkedIn"],
 ].map(([entryId, slug, name, ...aliases]) => ({
   entryId,
   slug: slug!,

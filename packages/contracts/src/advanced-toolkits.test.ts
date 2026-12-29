@@ -22,6 +22,16 @@ it("maps reviewed tools by a precise name, never by company alone", () => {
   for (const word of ["microsoft", "office", "work iq", "outlook calendar"])
     expect(composioToolkitFor("microsoft-365-mcp", word)).toBeNull();
   expect(composioToolkitFor("unknown", "gmail")).toBeNull();
+  // ADR-0167: the networks with an official way in, and none for the two without one.
+  for (const [word, slug] of [
+    ["Instagram", "instagram"],
+    ["Facebook Page", "facebook"],
+    ["LinkedIn", "linkedin"],
+  ] as const) {
+    expect(directoryByAlias(word)).toBeNull();
+    expect(composioToolkitFor("", word)?.slug).toBe(slug);
+  }
+  for (const word of ["X", "Twitter", "TikTok"]) expect(composioToolkitFor("", word)).toBeNull();
   expect(new Set(ADVANCED_TOOLKITS.map((t) => t.slug)).size).toBe(ADVANCED_TOOLKITS.length);
   for (const { slug, name } of ADVANCED_TOOLKITS) {
     expect(slug).toMatch(/^[a-z0-9_]{1,64}$/);

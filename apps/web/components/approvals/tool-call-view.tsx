@@ -188,6 +188,7 @@ const BROWSER_ACTION_WORD: Record<BrowserAction["action"], string> = {
   press: "Press",
   scroll: "Scroll",
   open: "Open",
+  publish: "Publish",
 };
 
 /** "Signed in as you", "Signed in as Sam Lee", "Signed in as you on shop.example.com" (D-13 open), "Not signed in". */
@@ -615,6 +616,34 @@ export function ToolCallView({
                 <PreviewValue value={browser.value ?? ""} />
               </Field>
             </dl>
+          </section>
+        ) : browser.publication ? (
+          <section aria-labelledby="tool-call-publish" className="grid min-w-0 gap-3">
+            <h2 id="tool-call-publish" className={SECTION_TITLE}>
+              What {bot} will publish
+            </h2>
+            <dl className="grid min-w-0 gap-2.5" data-testid="tool-call-browser-publication">
+              {browser.value ? (
+                <Field label="Text" testId="preview-field-text">
+                  <PreviewValue value={browser.value} />
+                </Field>
+              ) : null}
+              {browser.publication.files.length > 0 ? (
+                <Field label="Files" testId="preview-field-files">
+                  <PreviewValue value={browser.publication.files.join("\n")} />
+                </Field>
+              ) : null}
+              {browser.publication.place ? (
+                <Field label="For" testId="preview-field-place">
+                  <PreviewValue value={browser.publication.place} />
+                </Field>
+              ) : null}
+            </dl>
+            {browser.publication.warning ? (
+              <Notice icon={TriangleAlert} tone="warning">
+                {browser.publication.warning}
+              </Notice>
+            ) : null}
           </section>
         ) : null
       ) : revision ? null : (

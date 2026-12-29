@@ -633,6 +633,9 @@ export const ActivityVerb = z.enum([
   "chose",
   "pressed",
   "scrolled",
+  /** ADR-0167: the publication was approved and its files wait next to the page. Nothing is posted yet. */
+  "prepared_post",
+  "attached",
   "waited",
   "asked_signin",
   "closed",

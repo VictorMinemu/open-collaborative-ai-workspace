@@ -5786,6 +5786,10 @@ export type SandboxToolResponses = {
 export const BROWSER_LIMITS = {
   urlMaxChars: 2000,
   typeMaxChars: 2000,
+  publishMaxChars: 3000,
+  publishMaxFiles: 10,
+  publishPlaceMaxChars: 200,
+  publishMinutes: 10,
   reasonMaxChars: 200,
 } as const;
 
@@ -5850,13 +5854,24 @@ export const BROWSER_REFUSALS = [
   "signin_pending",
   "element_gone",
   "secret_field",
+  "content_changed",
+  "publish_first",
+  "no_file_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;
 export const BrowserRefusal = z.enum(BROWSER_REFUSALS);
 export type BrowserRefusal = z.infer<typeof BrowserRefusal>;
 
-export const BROWSER_ACT_ACTIONS = ["click", "type", "select", "press", "scroll"] as const;
+export const BROWSER_ACT_ACTIONS = [
+  "click",
+  "type",
+  "select",
+  "press",
+  "scroll",
+  "publish",
+  "attach",
+] as const;
 export const BROWSER_SCROLL_DIRECTIONS = ["up", "down", "left", "right"] as const;
 
 /** Same rule as contracts `BrowserUrl`: http(s), WHATWG-parsable, no user info, no control characters, ≤ 2000. */
@@ -5884,6 +5899,8 @@ export type AgentChannelBrowserAct = TurnRef & {
   key?: string;
   option?: string;
   direction?: (typeof BROWSER_SCROLL_DIRECTIONS)[number];
+  files?: string[];
+  place?: string;
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
 export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };

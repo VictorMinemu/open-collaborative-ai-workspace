@@ -142,6 +142,7 @@ export * from "./skill-scan";
 export * from "./skill-store";
 export * from "./skills";
 export * from "./slash-commands";
+export * from "./social-sites";
 export * from "./source-proof";
 export * from "./tool-approvals";
 export * from "./transfers";

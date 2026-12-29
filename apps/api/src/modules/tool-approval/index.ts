@@ -46,6 +46,14 @@ export {
   resolveFor,
   type StoredPolicy,
 } from "./policies";
+/** ADR-0167: one approval for one publication in the bot's browser. */
+export {
+  openPublication,
+  type PublicationFile,
+  publicationSent,
+  samePublication,
+  stepOf,
+} from "./publication";
 export {
   type ApprovalDenial,
   type ApprovalForCallDeps,

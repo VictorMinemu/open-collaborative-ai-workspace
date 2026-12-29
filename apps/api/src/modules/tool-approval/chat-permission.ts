@@ -3,6 +3,7 @@ import {
   type ChatConsentRefusal,
   canonicalJson,
   isApiConnector,
+  socialSiteOf,
   TOOL_CALL_KIND,
 } from "@ocw/contracts";
 import {
@@ -23,13 +24,17 @@ import {
   consentUsed,
   corrects,
   destinationsAllowed,
+  filesGiven,
   type ProvedConsent,
   personNamed,
   proveConsent,
+  publicationRead,
+  publishedWith,
   reportConsent,
   textShown,
 } from "../approval";
 import { accountCandidates } from "../connectors";
+import { neutralButton, overlaps, type PublicationFile } from "./publication";
 
 /**
  * ADR-0150: whether the person's message may stand for their tap on this one call. Only actions the API positively
@@ -47,7 +52,7 @@ interface Call {
 const ALLOWED: ReadonlySet<string> = new Set(["read", "write", "send", "share", "publish", "delete"]);
 /** Buying, moving money or reaching other people's rights under another name. */
 const NEVER =
-  /(order|subscri|billing|invoice|donat|money|fund|cash|salar|payroll|credit|wallet|crypto|bizum|iban|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat|dinero|nomina|transaction|deposit|settle|beneficiar|gift_?card|usd[ct]|(?:^|_)bills?(?:_|$))/;
+  /(order|subscri|billing|invoice|donat|money|fund|cash|salar|payroll|credit|wallet|crypto|bizum|iban|(?:^|_)(?:tip|bid|trade|swap|wire|book|reserve)(?:_|$)|compr|pedido|suscri|factur|reserv|contrat|dinero|nomina|transaction|deposit|settle|beneficiar|gift_?card|usd[ct]|(?:^|_)bills?(?:_|$)|(?:^|_)(?:ads?|adsets?|boost|advert[a-z]*)(?:_|$))/;
 const RIGHTS =
   /(collaborat|member|owner|guest|follower|participant|visib|public|domain|(?:^|_)(?:users?|groups?|teams?|people)(?:_|$))/;
 /** Settings that keep acting after the call: a mail filter forwards everything from then on. */
@@ -76,9 +81,14 @@ export function namedAction(name: string): ConsentAction | null {
 
 const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "");
 
-/** Filling in and moving around on a signed-in page. A button or a key can submit anything, so those keep the card. */
+/**
+ * Filling in and moving around on a signed-in page. A button or a key can submit anything, so those keep the card. On a
+ * reviewed social network (ADR-0167) a whole publication and the buttons that only move around count too.
+ */
 export function browserAction(args: Record<string, unknown>): ConsentAction | null {
   if (args.navigateTo !== undefined || typeof args.host !== "string" || args.secure === false) return null;
+  const social = args.signedIn === true && socialSiteOf(args.host)?.chat === true;
+  if (args.action === "publish") return social ? "publish" : null;
   const element = args.element as { role?: unknown; name?: unknown } | null | undefined;
   const words = approvalWords(plain(String(element?.name ?? "")));
   // The page chooses this name. Without readable words there is nothing to judge.
@@ -88,6 +98,8 @@ export function browserAction(args: Record<string, unknown>): ConsentAction | nu
   if (!element) return null;
   if (args.action === "type" || args.action === "select") return "write";
   if (args.action === "click" && (element.role === "link" || element.role === "tab")) return "read";
+  if (args.action === "click" && element.role === "button" && social && neutralButton(String(element.name)))
+    return "read";
   return null;
 }
 
@@ -149,9 +161,21 @@ export async function chatPermission(
   if (!proved.ok) return refuse(proved.reason);
   const { proof } = proved;
   if (c.tool === BUILTIN_TOOLS.browserAct) {
-    if (!(await personNamed(tx, proof, String(c.args.host)))) return refuse("recipient");
+    const publishes = action === "publish";
+    if (!(await personNamed(tx, proof, String(c.args.host), publishes))) return refuse("recipient");
     if (!(await destinationsAllowed(tx, proof, { value: c.args.value, option: c.args.option }, "addresses")))
       return refuse("recipient");
+    if (publishes) {
+      // Everyone will read it as the person's own: they wrote the text or read it, and gave or saw the files.
+      const files = ((c.args.files ?? []) as PublicationFile[]).map((f) => f.id);
+      if (
+        !(await publicationRead(tx, proof, String(c.args.value ?? ""))) ||
+        !(await filesGiven(tx, proof, files))
+      )
+        return refuse("outside_content");
+      // One message publishes the same thing on a site once, wherever the agent says it goes.
+      if ((await publishedWith(tx, proof)).some((before) => overlaps(before, c.args))) return refuse("used");
+    }
   } else {
     // ADR-0166: permission to act is not a choice of account. The card shows the one the agent chose.
     if (action !== "read" && c.source.kind === "mcp" && c.source.id && c.connectionId) {

@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SOCIAL, socialSite } from "./social-site.mjs";
 
 export const APP = "app.acme-login.test";
 export const ID = "id.acme-login.test";
@@ -105,6 +106,7 @@ export async function startLoginSite() {
 })();`,
   );
 
+  const social = socialSite();
   const server = createServer(tls, async (req, res) => {
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     const url = new URL(req.url, `https://${host}`);
@@ -150,6 +152,10 @@ export async function startLoginSite() {
       });
       res.end("private,file\n");
     };
+    if (host === SOCIAL) {
+      const user = sessions.get(jar.sid)?.user;
+      return user ? social.handle(req, res, url, user) : go(`https://${ID}/login`);
+    }
     if (url.pathname === "/file") return file();
     if (host === EVIL) {
       if (url.pathname === "/frame")
@@ -448,6 +454,7 @@ document.getElementById("next").onclick = () => { const user = document.getEleme
   return {
     port: server.address().port,
     state,
+    social: social.state,
     /** The site forgets every session (what a real one does after a while or a password change). */
     expireAll: () => sessions.clear(),
     expireUser: (user) => {

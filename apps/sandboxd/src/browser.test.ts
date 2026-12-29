@@ -733,6 +733,43 @@ describe("createBrowsers", () => {
     expect(link.calls.at(-1)?.op).toBe("contextClose");
   });
 
+  it("a file of a publication reaches the agent in order, in parts one line can carry (ADR-0167)", async () => {
+    const s = setup();
+    await s.browsers.open({ target, contextId: CTX, viewport });
+    const link = s.links[0] as FakeLink;
+    const got: Buffer[] = [];
+    link.replies.contextFile = (input) => {
+      const part = Buffer.from(String(input.data), "base64");
+      // The agent appends only at the size it has.
+      expect(input).toMatchObject({ fileId: OTHER, name: "shop.png", at: Buffer.concat(got).length });
+      expect(String(input.data).length).toBeLessThan(8 * 1024 * 1024 - 1024);
+      got.push(part);
+      return { size: Buffer.concat(got).length };
+    };
+    const bytes = Buffer.alloc(7_500_001, "ocw-social-");
+    const send = (data: Buffer) =>
+      s.browsers.file({
+        target,
+        contextId: CTX,
+        fileId: OTHER,
+        name: "shop.png",
+        data: data.toString("base64"),
+      });
+    await expect(send(bytes)).resolves.toEqual({ size: bytes.length });
+    expect(got.length).toBeGreaterThan(1);
+    expect(Buffer.concat(got).equals(bytes)).toBe(true);
+    // Another bot's page is no page.
+    await expect(
+      s.browsers.file({
+        target: { ...target, agentId: OTHER },
+        contextId: CTX,
+        fileId: OTHER,
+        name: "shop.png",
+        data: "",
+      }),
+    ).rejects.toMatchObject({ code: "no_context" });
+  });
+
   it("two slow subscribers each get only the latest frame, as bare JPEGs without the context tag", async () => {
     const s = setup();
     await s.browsers.open({ target, contextId: CTX, viewport });

@@ -66,6 +66,7 @@ export const IMPLEMENTED_OPS = [
   "contextFrames",
   "contextInput",
   "contextDownload",
+  "contextFile",
   "packageReview",
   "packageInstall",
   "packageRemove",
@@ -132,6 +133,7 @@ export const POLICY_GATE: Record<SandboxdOp, "run" | "policy" | "none"> = {
   contextFrames: "none",
   contextInput: "run",
   contextDownload: "none",
+  contextFile: "run",
   packageReview: "run",
   packageInstall: "run",
   packageRemove: "run",
@@ -164,6 +166,7 @@ export const BODY_LIMITS: Partial<Record<ImplementedOp, number>> = {
   filesUpload: TRANSFER_BODY_BYTES,
   filesImport: TRANSFER_BODY_BYTES,
   filesDownload: TRANSFER_BODY_BYTES,
+  contextFile: TRANSFER_BODY_BYTES,
   convert: base64Size(20 * 1024 * 1024) + ENVELOPE_BYTES,
   filesWrite: base64Size(SANDBOX_LIMITS.writeMaxBytes) + ENVELOPE_BYTES,
 };
@@ -175,6 +178,7 @@ const TRANSFER_OPS: ReadonlySet<ImplementedOp> = new Set([
   "filesImport",
   "filesDownload",
   "contextDownload",
+  "contextFile",
 ]);
 
 export interface LogLine {
@@ -349,6 +353,7 @@ export function createServer(options: ServerOptions): http.Server {
     contextFrames: () => noBrowser(),
     contextInput: (input) => b().input(input),
     contextDownload: (input) => b().download(input),
+    contextFile: (input) => b().file(input),
     // P-12: review and installs run in their own containers; the policy gate ("run") was applied above.
     packageReview: (input) => pk().review(input),
     packageInstall: (input) => pk().install(input),

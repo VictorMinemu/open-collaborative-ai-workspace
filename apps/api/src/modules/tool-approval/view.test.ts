@@ -315,6 +315,40 @@ describe("browser actions (07.8-14, UI-SPEC Surface 6, R8, D-13)", () => {
     });
   });
 
+  it("a publication shows all of its text in order, its files and where it goes (ADR-0167)", () => {
+    const { ref: _ref, element: _element, ...page } = click;
+    const publish = {
+      ...page,
+      host: "www.linkedin.com",
+      action: "publish",
+      value: `Opening today 👩‍💻\n\n${"word ".repeat(300)}end\u200b`,
+      files: [{ id: "5b3a1f0e-7d2c-4c1a-9a55-1f7b2b0f3c12", name: "shop.jpg", size: 12 }],
+      place: "a new post",
+    };
+    const v = browserActionView(publish);
+    expect(v.title).toBe("Publish on www.linkedin.com");
+    expect(v.fields.map((f) => f.label)).toEqual([
+      ...["Action", "Page", "Session"],
+      ...[1, 2, 3, 4].map((n) => `Text ${n} of 4`),
+      ...["Files", "For"],
+    ]);
+    const parts = v.fields.filter((f) => f.label.startsWith("Text")).map((f) => f.value);
+    for (const p of parts) expect(p.length <= 500 && p === p.trim()).toBe(true);
+    // Every word, once and in order; a joined emoji stays one, and a hidden character shows.
+    expect(parts.join(" ").replace(/\s+/g, " ")).toBe(`Opening today 👩‍💻 ${"word ".repeat(300)}end⟨U+200B⟩`);
+    expect(v.browser.publication).toMatchObject({ files: ["shop.jpg"], place: "a new post" });
+    expect(v.browser.publication?.warning).toContain("LinkedIn does not allow automated use");
+    expect(
+      browserActionView({ ...publish, host: "www.instagram.com" }).browser.publication?.warning,
+    ).toBeNull();
+    // The longest text fits a card whole. One that grows past it says so, and the card cannot decide it.
+    expect(browserActionView({ ...publish, value: "word ".repeat(600).trim() }).cutOff).toBe(false);
+    expect(browserActionView({ ...publish, value: "a\u200b".repeat(1500) }).cutOff).toBe(true);
+    // What every reader of a shared conversation sees names no text, file or place.
+    const summary = browserActionView(publish, { summary: true, requesterName: "Sam Lee" });
+    expect(JSON.stringify(summary)).not.toMatch(/Opening|shop\.jpg|a new post/);
+  });
+
   it("page text in an element name is shown as plain text, one line, cut", () => {
     const v = browserActionView({
       ...click,
