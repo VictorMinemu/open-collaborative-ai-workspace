@@ -1,4 +1,4 @@
-import { APP_LIMITS, INSTALLED_WORKSPACE_ORIGIN } from "@ocw/contracts";
+import { APP_FRAME_PATH, APP_LIMITS, INSTALLED_WORKSPACE_ORIGIN } from "@ocw/contracts";
 import { apps, appVersions } from "@ocw/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -11,8 +11,6 @@ import type { Apps } from "./context";
 import { frameKey, mintFrameToken, readFrameToken } from "./frame-token";
 import { framePage } from "./page";
 import { assertGrain } from "./store";
-
-export const APP_FRAME_PATH = "/api/v1/apps/frame";
 
 function webOrigins(env: Env): string[] {
   const origins = new Set<string>();

@@ -70,6 +70,8 @@
     if (o) for (const k of ks) if (k in o) fixed(o, k, undefined);
   };
   none(doc, ["write", "writeln", "open"]);
+  // It names its own root element.
+  none(DOMImplementation.prototype, ["createDocument"]);
   none(Element.prototype, ["setHTML", "setHTMLUnsafe"]);
   none(w.ShadowRoot && ShadowRoot.prototype, ["setHTML", "setHTMLUnsafe"]);
   none(Document, ["parseHTML", "parseHTMLUnsafe"]);

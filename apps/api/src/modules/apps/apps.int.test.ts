@@ -121,9 +121,12 @@ describe("saving", () => {
     const second = await ok(save(s.ana, appId, { collections: [lean], note: "Without points" }));
     expect(second.number).toBe(2);
     expect((await ok(query(s.ana, appId))).rows[0].values).toEqual({ title: "Kept" });
+    // What is no longer shown cannot be guessed by searching for it either.
+    expect(await titles(s.ana, appId, { search: "5" })).toEqual([]);
     const back = await ok(s.ana.request("POST", at(appId, `/versions/${versionId}/restore`)));
     expect(back.number).toBe(3);
     expect((await ok(query(s.ana, appId))).rows[0].values).toEqual({ title: "Kept", points: 5 });
+    expect(await titles(s.ana, appId, { search: "5" })).toEqual(["Kept"]);
     const { versions } = await ok(s.ana.request("GET", at(appId, "/versions")));
     expect(versions.map((v: Json) => [v.number, v.note, v.current])).toEqual([
       [3, "Back to version 1", true],

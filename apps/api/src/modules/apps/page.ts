@@ -16,6 +16,7 @@ const BASE = asset("base.css");
 
 type Parts = { markup: string; style: string; code: string; hasCode: boolean; problems: string[] };
 
+const MOST = 12;
 const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
 /** Everything but line breaks removed, so what follows keeps its line number. */
 const blank = (text: string) => text.replace(/[^\n]/g, "");
@@ -23,8 +24,12 @@ const blank = (text: string) => text.replace(/[^\n]/g, "");
 /** Take scripts, styles and page scaffolding out of the author's HTML. Code keeps the line numbers of the source. */
 export function splitPage(html: string): Parts {
   const problems: string[] = [];
+  const problem = (index: number, text: string) => {
+    if (problems.length < MOST) problems.push(`Line ${lineAt(html, index)}: ${text}`);
+  };
+  // `[^<>]*`, never `[^>]*`: a tag that is not closed must not be read to the end again from every tag.
   const blocks =
-    /<!--[\s\S]*?(?:-->|$)|<!doctype[^>]*>|<(script|style|title)\b([^>]*)>([\s\S]*?)(?:<\/\1\s*>|$)/gi;
+    /<!--[\s\S]*?(?:-->|$)|<!doctype[^<>]*>|<(script|style|title)\b([^<>]*)>([\s\S]*?)(?:<\/\1\s*>|$)/gi;
   let markup = "";
   let style = "";
   let code = "";
@@ -43,14 +48,10 @@ export function splitPage(html: string): Parts {
       continue;
     }
     if (/\bsrc\s*=/i.test(attributes))
-      problems.push(
-        `Line ${lineAt(html, found.index)}: a mini app cannot load scripts. Write the code inside the page.`,
-      );
+      problem(found.index, "a mini app cannot load scripts. Write the code inside the page.");
     const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attributes)?.[1]?.toLowerCase();
     if (type && !["module", "text/javascript", "application/javascript"].includes(type)) {
-      problems.push(
-        `Line ${lineAt(html, found.index)}: only plain JavaScript runs in a mini app, not "${type.slice(0, 40)}".`,
-      );
+      problem(found.index, `only plain JavaScript runs in a mini app, not "${type.slice(0, 40)}".`);
       code += blank(whole);
       continue;
     }
@@ -60,7 +61,7 @@ export function splitPage(html: string): Parts {
   }
   markup += html.slice(at);
   // The document already has these. The lock would show them as text.
-  markup = markup.replace(/<\/?(?:html|head|body)\b[^>]*>|<meta\b[^>]*>/gi, "").trim();
+  markup = markup.replace(/<\/?(?:html|head|body)\b[^<>]*>|<meta\b[^<>]*>/gi, "").trim();
   return { markup, style, code, hasCode, problems };
 }
 
@@ -128,17 +129,20 @@ export function pageProblems(html: string, collections: AppCollections): string[
   const known = new Set(collections.map((c) => c.key));
   const uses =
     /\bocw\s*\.\s*db\s*\.\s*(?:list|get|add|update|remove|watch|count|summary)\s*\(\s*["'`]([^"'`]{1,60})["'`]/g;
+  const unknown = new Set<string>();
   for (const found of code.matchAll(uses))
-    if (!known.has(found[1]!))
+    if (!known.has(found[1]!) && !unknown.has(found[1]!) && unknown.size < MOST) {
+      unknown.add(found[1]!);
       list.push(
         `Line ${lineAt(code, found.index)}: the collection "${found[1]}" is not declared. Declared: ${[...known].join(", ") || "none"}.`,
       );
+    }
   if (!markup && !hasCode) list.push("The page is empty.");
-  return [...new Set(list)].slice(0, 12);
+  return [...new Set(list)].slice(0, MOST);
 }
 
 function withoutBlocks(html: string) {
-  return html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, blank);
+  return html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, blank);
 }
 
 const hash = (text: string) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`;

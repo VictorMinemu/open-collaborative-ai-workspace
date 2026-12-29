@@ -402,6 +402,9 @@ export const AppDetail = z.object({
 });
 export type AppDetail = z.infer<typeof AppDetail>;
 
+/** The one address an app's page is served from; its token is its only credential (ADR-0169). */
+export const APP_FRAME_PATH = "/api/v1/apps/frame";
+
 export const AppOpened = z.object({
   url: z.string(),
   versionId: Id,

@@ -132,8 +132,13 @@ function matching(open: OpenApp, collection: AppCollection, query: AppQuery | Ap
     eq(appRows.collection, collection.key),
     isNull(appRows.deletedAt),
     ...query.where.map((f) => condition(collection, f)),
+    // Only the fields the app has now: a removed field keeps its value, and nobody is shown it.
     query.search
-      ? sql`exists (select from jsonb_each_text(${appRows.values}) t where t.value ilike ${like(query.search)})`
+      ? sql`exists (select from jsonb_each_text(${appRows.values}) t where t.value ilike ${like(query.search)}
+          and t.key in (${sql.join(
+            collection.fields.map((f) => sql`${f.key}`),
+            sql`,`,
+          )}))`
       : undefined,
   );
 }

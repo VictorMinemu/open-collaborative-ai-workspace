@@ -87,3 +87,20 @@ describe("the frame document", () => {
     expect(document.split("\n")[skipped + 5]).toContain('ocw.db.list("issues")');
   });
 });
+
+describe("hostile sources", () => {
+  // Each of these made a pattern start again from every tag, or counted lines once for every problem.
+  it.each([
+    ["unclosed doctypes", "<!doctype ".repeat(50_000)],
+    ["unclosed scripts", "<script ".repeat(60_000)],
+    ["unclosed styles inside text", "<style ".repeat(70_000)],
+    ["unclosed page tags", "<body ".repeat(80_000)],
+    ["thousands of outside scripts", "<script src=x></script>".repeat(22_000)],
+    ["thousands of unknown collections", `<script>${'ocw.db.list("x");'.repeat(28_000)}</script>`],
+    ["thousands of links", "<link>".repeat(80_000)],
+  ])("are read in time that grows with their size: %s", (_name, html) => {
+    const started = performance.now();
+    pageProblems(html, []);
+    expect(performance.now() - started).toBeLessThan(1500);
+  });
+});
