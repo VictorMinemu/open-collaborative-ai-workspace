@@ -945,6 +945,8 @@ export const BUILTIN_TOOLS = {
    * in the cell, never approvable.
    */
   notice: "ocw_notice",
+  /** ADR-0157: the one answer of a watch's run; offered only there. */
+  watchReport: "ocw_watch_report",
   /**
    * 07.25 D-06: a bot writes one small text file (≤ 1 MiB, closed extension list) as an attachment of its reply, decided
    * in agent-channel/file-send.ts; offered on every turn the bot replies in, tainted included, never on the HR-locked

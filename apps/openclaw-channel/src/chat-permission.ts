@@ -65,6 +65,12 @@ export function appliedText(route: string | undefined): string {
 
 type Result = Awaited<ReturnType<OpenClawAgentTool["execute"]>>;
 
+/** What the tool adds that stays true once the action ran, such as whose copy of a skill changed. */
+const noteOf = (details: unknown): string[] => {
+  const note = (details as { note?: unknown } | undefined)?.note;
+  return typeof note === "string" ? [note] : [];
+};
+
 function told(name: string, result: Result, outcome: string | null): Result {
   if (!outcome) return result;
   const [verdict, detail] = outcome.split(";", 2);
@@ -72,7 +78,7 @@ function told(name: string, result: Result, outcome: string | null): Result {
     return PROPOSES.has(name)
       ? {
           ...result,
-          content: [{ type: "text", text: appliedText(detail) }],
+          content: [{ type: "text", text: [appliedText(detail), ...noteOf(result.details)].join(" ") }],
           details: { ok: true, allowedByMessage: true },
         }
       : result;

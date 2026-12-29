@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   AUTOMATION_LIMITS,
+  AutomationWatch,
+  AutomationWatchSettings,
   BotWorkSessionReadModel,
   REMINDER_NOTE_MAX,
   ReminderBoardDateSchedule,
@@ -29,6 +31,10 @@ const edited = {
   reminderNote: z.string().trim().max(REMINDER_NOTE_MAX).optional(),
   when: schedule.optional(),
   maxRunsPerDay: z.int().min(1).max(AUTOMATION_LIMITS.maxRunsPerDayCeiling).optional(),
+  watch: AutomationWatchSettings.refine(
+    (v) => Object.values(v).some((x) => x !== undefined),
+    "Include at least one watch setting",
+  ).optional(),
 };
 const change = { automationId: uuid, expectedVersion: version };
 const before = uuid.optional();
@@ -49,8 +55,8 @@ export const managementInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("preview"), when: cron }),
   z
     .strictObject({ action: z.literal("update"), ...change, ...edited })
-    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay }) =>
-      [name, instructions, reminderNote, when, maxRunsPerDay].some((value) => value !== undefined),
+    .refine(({ name, instructions, reminderNote, when, maxRunsPerDay, watch }) =>
+      [name, instructions, reminderNote, when, maxRunsPerDay, watch].some((value) => value !== undefined),
     ),
   z.strictObject({ action: command, ...change }),
 ]);
@@ -119,6 +125,7 @@ export const AgentChannelAutomationManageResponse = z.union([
       reminderNote: edited.reminderNote.unwrap().nullable(),
       maxRunsPerDay: edited.maxRunsPerDay.unwrap(),
       preapprovedToolCount: z.int().nonnegative(),
+      watch: AutomationWatch.nullable().optional(),
     }),
   }),
   z.strictObject({ ok, action: z.literal("runs"), runs: z.array(run).max(30), nextCursor }),
@@ -179,12 +186,14 @@ const settings = {
 const title = z.string().trim().min(1).max(200);
 const queueCommand = z.enum(["cancel_prompt", "run_next"]);
 const sessionCommand = z.enum(["interrupt", "settle", "reopen", "archive"]);
+const answer = z.enum(["once", "deny"]);
 const operation = z.enum([
   "prompt",
   "interrupt",
   "edit_prompt",
   "cancel_prompt",
   "run_next",
+  "answer_approval",
   "settings",
   "rename",
   "settle",
@@ -212,6 +221,8 @@ export const controlParameters = z.strictObject({
   promptId: uuid.optional(),
   expectedVersion: version.optional(),
   title: title.optional(),
+  approvalId: uuid.optional(),
+  decision: answer.optional(),
   ...settings,
 });
 export const controlInput = z.discriminatedUnion("action", [
@@ -223,6 +234,12 @@ export const controlInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("edit_prompt"), ...queuedPrompt, text: promptText }),
   z.strictObject({ action: queueCommand, ...queuedPrompt }),
+  z.strictObject({
+    action: z.literal("answer_approval"),
+    ...sessionId,
+    approvalId: uuid,
+    decision: answer,
+  }),
   z
     .strictObject({ action: z.literal("settings"), ...sessionId, ...settings })
     .refine(

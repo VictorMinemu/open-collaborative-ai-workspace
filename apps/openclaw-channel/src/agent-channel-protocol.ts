@@ -2464,6 +2464,105 @@ export const AgentChannelNoticeResponse = z.discriminatedUnion("ok", [
 ]);
 export type AgentChannelNoticeResponse = z.infer<typeof AgentChannelNoticeResponse>;
 
+// ---------------------------------------------------------------- watches (ADR-0157)
+
+/**
+ * Mirror of the contracts' `watch-reports.ts` and the watch settings of `automations.ts`; parity:
+ * plugin-contract.test.ts. A watch's run answers once through `ocw_watch_report`; the API decides what is told.
+ */
+export const WATCH_REPORT_LIMITS = {
+  alertsPerDayMax: 20,
+  keyMax: 200,
+  titleMax: 160,
+  reasonMax: 300,
+  statusMax: 100,
+  itemsMax: 50,
+  summaryMax: 1500,
+  servicesMax: 5,
+  serviceMax: 80,
+} as const;
+/** Contracts `WATCH_REPORT_FLAGS`. */
+export const WATCH_REPORT_FLAGS: TurnToolFlags = { untrustedOutput: false, sideEffecting: true };
+/** Contracts `WATCH_REPORT_TOOL_DESCRIPTION`. */
+export const WATCH_REPORT_TOOL_DESCRIPTION =
+  "End a watch's check. Call it once, with an empty list when nothing matters: then the person hears nothing. For each item give its id at the source as key, its status if that changes over time, a short title, why it matters and whether it is urgent. List the services you could not read and how to fix each. The platform removes what they already know.";
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
+/** A watch's settings, all of them (contracts `AutomationWatch`). */
+export const AutomationWatch = z.strictObject({
+  quiet: z.strictObject({ from: clock, to: clock }).nullable(),
+  alertsPerDay: z.int().min(0).max(WATCH_REPORT_LIMITS.alertsPerDayMax),
+  summaryAt: clock.nullable(),
+});
+export type AutomationWatch = z.infer<typeof AutomationWatch>;
+/** Only the settings named; a proposal's missing ones take the API's defaults, a change's keep their value. */
+export const AutomationWatchSettings = AutomationWatch.partial();
+export type AutomationWatchSettings = z.infer<typeof AutomationWatchSettings>;
+
+/** Contracts `changesOnlyWatch`: the one schedule change that may be proposed after outside content. */
+export function changesOnlyWatch(change: Record<string, unknown> | undefined): boolean {
+  const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
+  return (
+    change?.action === "pause" ||
+    (change?.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+  );
+}
+
+/** The facts of one watch run (contracts `AutomationRunWatch`). A kind from a newer API reads as a check. */
+export const AutomationRunWatch = z.object({
+  kind: z.enum(["check", "summary"]).catch("check"),
+  since: z.iso.datetime({ offset: true }),
+  alertsLeft: z.number().int().nonnegative(),
+  summary: z.boolean(),
+});
+export type AutomationRunWatch = z.infer<typeof AutomationRunWatch>;
+
+/** `POST /watch-reports`: strict, once per run, also when nothing was found. */
+export const AgentChannelWatchReport = z.strictObject({
+  eventId: Id,
+  agentId: Id,
+  items: z
+    .array(
+      z.strictObject({
+        key: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.keyMax),
+        status: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.statusMax).optional(),
+        title: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.titleMax),
+        reason: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+        urgent: z.boolean(),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.itemsMax),
+  summary: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.summaryMax).optional(),
+  unavailable: z
+    .array(
+      z.strictObject({
+        service: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.serviceMax),
+        fix: z.string().trim().min(1).max(WATCH_REPORT_LIMITS.reasonMax),
+      }),
+    )
+    .max(WATCH_REPORT_LIMITS.servicesMax),
+});
+export type AgentChannelWatchReport = z.infer<typeof AgentChannelWatchReport>;
+
+export const WatchReportRefusal = z.enum(["not_in_turn", "already_reported", "agent_off"]);
+export type WatchReportRefusal = z.infer<typeof WatchReportRefusal>;
+export const WATCH_REPORT_SENTENCES: Readonly<Record<WatchReportRefusal, string>> = {
+  not_in_turn: "This turn is not a watch, so there is nothing to report here.",
+  already_reported: "This check already has its report. End your turn.",
+  agent_off: "This agent is turned off.",
+};
+/** A refusal code from a newer API stays a string. */
+export const AgentChannelWatchReportResponse = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    told: z.number().int().nonnegative(),
+    held: z.number().int().nonnegative(),
+    known: z.number().int().nonnegative(),
+  }),
+  z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
+]);
+export type AgentChannelWatchReportResponse = z.infer<typeof AgentChannelWatchReportResponse>;
+
 // ---------------------------------------------------------------- file send (Phase 07.25)
 
 /**
@@ -2768,6 +2867,9 @@ export const SKILL_REFUSAL_CODES = [
   "sandbox_unavailable",
   "skill_draft_unavailable",
   "skill_catalog_read_only",
+  "skill_required",
+  "skill_change_not_found",
+  "skill_nothing_to_undo",
 ] as const;
 export const SkillRefusalCode = z.enum(SKILL_REFUSAL_CODES);
 export type SkillRefusalCode = z.infer<typeof SkillRefusalCode>;
@@ -2790,6 +2892,12 @@ export const SKILL_SENTENCES: Readonly<Record<SkillRefusalCode, string>> = {
     "Drafting a skill isn't possible in this turn. Nothing was drafted. Ask the person to request it again in a new message.",
   skill_catalog_read_only:
     "That is a built-in OCW skill, so it can't be changed. Draft a new skill with another name instead.",
+  skill_required:
+    "The person's team requires that skill, so a copy of their own would not apply and nothing changed. Tell them that the people who maintain it can change it on its page.",
+  skill_change_not_found:
+    "The text to replace is not in that file exactly once, so nothing changed. Read the skill and copy the exact text, or leave find out to add the text at the end.",
+  skill_nothing_to_undo:
+    "There is no earlier version of that skill to go back to. If it was just created, the person can undo it on its receipt in the chat.",
 };
 
 /**
@@ -2855,6 +2963,44 @@ export const AgentChannelSkillDraft = z.strictObject({
 });
 export type AgentChannelSkillDraft = z.infer<typeof AgentChannelSkillDraft>;
 
+/** ADR-0160: how much one `changes` call edits. */
+export const SKILL_CHANGE_LIMITS = Object.freeze({ edits: 10, textBytes: 16_384 });
+const withinEditBytes = (s: string) => utf8Bytes(s) <= SKILL_CHANGE_LIMITS.textBytes;
+
+/**
+ * ADR-0160: one edit of a skill the person already uses. `find` is the exact text it replaces (once in the file) and an
+ * empty `text` removes it. Without `find` the text goes at the end. `file` is `SKILL.md` unless named.
+ */
+export const AgentChannelSkillEdit = z
+  .strictObject({
+    file: SkillPath.optional(),
+    find: z.string().min(1).refine(withinEditBytes, { message: "too large" }).optional(),
+    text: z.string().refine(withinEditBytes, { message: "too large" }),
+  })
+  .refine((e) => e.find !== undefined || e.text.trim() !== "", { message: "nothing to change" });
+export type AgentChannelSkillEdit = z.infer<typeof AgentChannelSkillEdit>;
+
+const SkillChangelog = z
+  .string()
+  .min(STORE_SKILL_LIMITS.changelogMin)
+  .max(STORE_SKILL_LIMITS.changelogMax)
+  .optional();
+
+/**
+ * ADR-0160: the same tool on a skill named as the turn lists it. `changes` edits it and keeps everything else. `undo`
+ * goes back to the version before. The API finds the skill, so the model never needs an id.
+ */
+export const AgentChannelSkillChange = z.union([
+  z.strictObject({
+    eventId: Id,
+    name: SkillName,
+    changes: z.array(AgentChannelSkillEdit).min(1).max(SKILL_CHANGE_LIMITS.edits),
+    changelog: SkillChangelog,
+  }),
+  z.strictObject({ eventId: Id, name: SkillName, undo: z.literal(true), changelog: SkillChangelog }),
+]);
+export type AgentChannelSkillChange = z.infer<typeof AgentChannelSkillChange>;
+
 /**
  * The posted `skill_draft` card's draft and message (the platform's own ids) and whether it waits for the person or
  * renders blocked (a secret, a name taken, the personal cap), or a refusal. Same shape as
@@ -2866,6 +3012,8 @@ export const AgentChannelSkillDraftResponse = z.discriminatedUnion("ok", [
     draftId: Id,
     messageId: Id,
     state: z.enum(["pending", "blocked"]),
+    /** ADR-0160: a change to a skill they do not own becomes their own copy of it. */
+    copy: z.boolean().optional(),
   }),
   z.object({ ok: z.literal(false), code: OpenCode, sentence: z.string().max(300) }),
 ]);
@@ -3671,6 +3819,9 @@ export const ReminderListItem = z.object({
   when: ReminderListedSchedule,
   /** The next run as the API stored it (an ISO instant); shown as given, never parsed here. */
   nextRunAt: z.string().max(40).nullable(),
+  /** ADR-0157: only on a watch: its settings and the version a change of them names. */
+  watch: AutomationWatch.optional(),
+  version: z.number().int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
 
@@ -3725,6 +3876,8 @@ export const AgentAutomationRunEvent = AgentMentionEvent.omit({ type: true }).ex
       .optional(),
     /** 07.17 (D-08, PD-15): the people and teams to mention when the work is done or needs help. */
     escalation: z.array(EscalationTargetView).max(FAN_OUT_LIMITS.escalationMax).optional(),
+    /** ADR-0157: only on a watch's run (the turn offers `ocw_watch_report`). */
+    watch: AutomationRunWatch.optional(),
   }),
 });
 export type AgentAutomationRunEvent = z.infer<typeof AgentAutomationRunEvent>;
@@ -5237,6 +5390,8 @@ export type AgentChannelAutomationPropose = {
   /** `here`: the turn's conversation (its thread); `dm`: the person's DM with this bot. */
   target: { kind: "here" } | { kind: "dm" };
   maxRunsPerDay?: number;
+  /** ADR-0157: makes it a watch; the API fills in what is left out. */
+  watch?: AutomationWatchSettings;
 };
 
 /** The model reads `sentence` (composed by the API); `code` is the refusal code. */
@@ -5693,6 +5848,7 @@ export const BROWSER_REFUSALS = [
   "signin_not_allowed",
   "signin_pending",
   "element_gone",
+  "secret_field",
   "navigation_refused",
   "screenshot_unavailable",
 ] as const;
@@ -5729,7 +5885,7 @@ export type AgentChannelBrowserAct = TurnRef & {
   direction?: (typeof BROWSER_SCROLL_DIRECTIONS)[number];
 };
 export type AgentChannelBrowserWait = TurnRef & { for: "load" | "text" | "time"; text?: string; ms?: number };
-export type AgentChannelBrowserSignIn = TurnRef & { reason: string };
+export type AgentChannelBrowserSignIn = TurnRef & { reason: string; manual?: boolean };
 
 export const AgentChannelBrowserOpenResponse = z.object({
   contextId: Id,
@@ -5789,7 +5945,9 @@ export const AgentChannelBrowserWaitResponse = z.object({
 export type AgentChannelBrowserWaitResponse = z.infer<typeof AgentChannelBrowserWaitResponse>;
 
 export const AgentChannelBrowserSignInResponse = z.object({
-  posted: z.literal(true),
+  posted: z.boolean(),
+  /** ADR-0152: in with a saved sign-in, a card was posted, or the page asks for none. An older API only says `posted`. */
+  status: z.enum(["signed_in", "posted", "no_form"]).optional(),
   host: z.string().min(1),
 });
 export type AgentChannelBrowserSignInResponse = z.infer<typeof AgentChannelBrowserSignInResponse>;

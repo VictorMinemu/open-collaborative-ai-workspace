@@ -1,4 +1,6 @@
 import type {
+  AutomationWatch,
+  BrowserSignInStep,
   CheckoutAdmission,
   RuntimeUsageCapability,
   SessionArtifactFailure,
@@ -6796,6 +6798,9 @@ export const signinProfiles = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     revokedAt: ts("revoked_at"),
     createdAt: createdAt(),
+    /** ADR-0152: the bots its owner signed in with it for; each may use it by itself in its owner's own turns. */
+    autoAgentIds: uuid("auto_agent_ids").array().notNull().default(sql`'{}'::uuid[]`),
+    lastUsedAt: ts("last_used_at"),
   },
   (t) => [
     foreignKey({
@@ -6885,6 +6890,15 @@ export const browserSessions = appSchema.table(
     createdAt: createdAt(),
     lastUsedAt: ts("last_used_at"),
     expiresAt: ts("expires_at").notNull(),
+    /**
+     * ADR-0152: a sign-in is running on a page. An empty placeholder that makes the page this member's alone before
+     * anything is typed; never loaded, listed or re-sealed, and gone when the sign-in ends.
+     */
+    pending: boolean("pending").notNull().default(false),
+    /** ADR-0152: exact identity provider hosts the member signed in on for this site; their state is kept with it. */
+    linkedHosts: text("linked_hosts").array().notNull().default(sql`'{}'::text[]`),
+    /** ADR-0152: when the export behind the sealed state started, so an older one never replaces a newer one. */
+    stateAt: ts("state_at"),
   },
   (t) => [
     foreignKey({
@@ -6907,7 +6921,10 @@ export const browserSessions = appSchema.table(
       sql`(${t.profileId} is null and ${t.profileRevision} is null) or (${t.profileId} is not null and ${t.profileRevision} is not null and ${t.profileRevision}>0)`,
     ),
     index("browser_sessions_profile_idx").on(t.organizationId, t.profileId),
-    unique("browser_sessions_owner_site_uq").on(t.organizationId, t.userId, t.agentId, t.siteKey),
+    uniqueIndex("browser_sessions_owner_site_uq")
+      .on(t.organizationId, t.userId, t.agentId, t.siteKey)
+      .where(sql`not pending`),
+    check("browser_sessions_linked_hosts_check", sql`cardinality(${t.linkedHosts}) <= 3`),
     /** Target of the contexts' and sign-in requests' `session_id` foreign keys. */
     unique("browser_sessions_org_id_uq").on(t.organizationId, t.id),
     index("browser_sessions_secret_idx").on(t.organizationId, t.secretId),
@@ -6944,6 +6961,8 @@ export const browserContexts = appSchema.table(
      * for a row written by code older than this column; readers fall back to `host`.
      */
     openedHost: text("opened_host"),
+    /** The host the bot last asked for in this page, whatever it was redirected to (ADR-0152). Null: `openedHost`. */
+    askedHost: text("asked_host"),
     secure: boolean("secure").notNull(),
     state: text("state", { enum: ["live", "idle", "paused", "ended"] }).notNull(),
     sessionId: uuid("session_id"),
@@ -7004,6 +7023,7 @@ export const browserContexts = appSchema.table(
       .where(sql`session_id is not null`),
     browserHostCheck("browser_contexts_host_check", t.host),
     browserHostCheck("browser_contexts_opened_host_check", t.openedHost),
+    browserHostCheck("browser_contexts_asked_host_check", t.askedHost),
     check("browser_contexts_state_check", sql`${t.state} in ('live','idle','paused','ended')`),
     check(
       "browser_contexts_paused_for_check",
@@ -7065,6 +7085,25 @@ export const browserSigninRequests = appSchema.table(
     expiresAt: ts("expires_at").notNull(),
     decidedAt: ts("decided_at"),
     createdAt: createdAt(),
+    /**
+     * ADR-0152: the step the page asks (`BrowserSignInStep`): the site's own words, for the requester's card only. Never
+     * a value anyone typed. Cleared with the request's end (`end_signin_request`).
+     */
+    step: jsonb("step").$type<BrowserSignInStep>(),
+    stepNo: integer("step_no").notNull().default(0),
+    /** The https origin the card shows; values are written only while the page is there. */
+    origin: text("origin"),
+    /** The first time something was written into the page: from then on it closes unless the sign-in succeeds. */
+    filledAt: ts("filled_at"),
+    /** An answer is being written (one at a time); a claim left by a dead instance lapses. */
+    claimedAt: ts("claimed_at"),
+    /** Answers the site rejected. */
+    attempts: integer("attempts").notNull().default(0),
+    save: boolean("save").notNull().default(true),
+    /** What the person typed so far, sealed for them alone (`signin_profile`), kept only if the sign-in succeeds. */
+    draftSecretId: uuid("draft_secret_id"),
+    /** Exact hosts of other sites the person typed on in this sign-in. */
+    typedHosts: text("typed_hosts").array().notNull().default(sql`'{}'::text[]`),
   },
   (t) => [
     // Composite with the organization (FKs bypass RLS); the session action is narrowed to `SET NULL ("session_id")`
@@ -7085,7 +7124,24 @@ export const browserSigninRequests = appSchema.table(
       foreignColumns: [browserSessions.organizationId, browserSessions.id],
     }).onDelete("set null"),
     unique("browser_signin_requests_org_id_uq").on(t.organizationId, t.id),
-    unique("browser_signin_requests_event_uq").on(t.organizationId, t.eventId, t.contextId),
+    foreignKey({
+      name: "browser_signin_requests_draft_fk",
+      columns: [t.organizationId, t.draftSecretId],
+      foreignColumns: [secrets.organizationId, secrets.id],
+    }).onDelete("set null"),
+    // One live request per turn and page: a later sign-in of the same turn asks again (ADR-0152).
+    uniqueIndex("browser_signin_requests_live_uq")
+      .on(t.organizationId, t.eventId, t.contextId)
+      .where(sql`status in ('waiting','signing_in')`),
+    index("browser_signin_requests_card_idx").on(t.organizationId, t.cardMessageId),
+    index("browser_signin_requests_draft_idx")
+      .on(t.organizationId, t.draftSecretId)
+      .where(sql`draft_secret_id is not null`),
+    check(
+      "browser_signin_requests_origin_check",
+      sql`${t.origin} is null or ${t.origin} ~ '^https://[^/@?#[:space:]]+$'`,
+    ),
+    check("browser_signin_requests_typed_hosts_check", sql`cardinality(${t.typedHosts}) <= 6`),
     index("browser_signin_requests_context_idx").on(t.organizationId, t.contextId),
     index("browser_signin_requests_session_idx")
       .on(t.organizationId, t.sessionId)
@@ -7378,8 +7434,20 @@ export const automations = appSchema.table(
     modelId: text("model_id"),
     /** Phase 07.24 (D-16, D-25): a reminder's own words (plain text, ≤ 500), shown as the notice body. */
     reminderNote: text("reminder_note"),
+    /**
+     * ADR-0157: a watch looks at its owner's sources and speaks only when it matters. Null = an ordinary automation. Its
+     * standing card, in its own agent chat, is `run_log_message_id`.
+     */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    // ADR-0157: a watch repeats in the owner's own agent chat.
+    check(
+      "automations_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.triggerKind} = 'schedule' and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm'
+          and ${t.dmDelivery} = 'new_chat')`,
+    ),
     unique("automations_org_id_uq").on(t.organizationId, t.id),
     unique("automations_background_uq").on(t.organizationId, t.id, t.agentId, t.runAsUserId),
     /** Phase 07.17 (D-10): the run log root is a message of the target conversation. */
@@ -7933,8 +8001,15 @@ export const automationDrafts = appSchema.table(
       .notNull()
       .default("agent_turn"),
     reminderNote: text("reminder_note"),
+    /** ADR-0157: the proposed watch settings; null = an ordinary automation. */
+    watch: jsonb("watch").$type<AutomationWatch>(),
   },
   (t) => [
+    check(
+      "automation_drafts_watch_check",
+      sql`${t.watch} is null or (jsonb_typeof(${t.watch}) = 'object' and ${t.actionKind} = 'agent_turn'
+          and ${t.scheduleKind} = 'cron' and ${t.targetKind} = 'dm')`,
+    ),
     check("automation_drafts_origin_ck", sql`num_nonnulls(${t.eventId}, ${t.growthSuggestionId})=1`),
     foreignKey({
       name: "automation_drafts_growth_fk",

@@ -48,6 +48,7 @@ import {
 } from "../approval";
 import { deviceFacts, loadDeviceAccess } from "../device";
 import { orgResource, type PermissionService } from "../organization";
+import { followWorkSession } from "./chat-follow";
 import { isProjectArchived, projectFacts } from "./projects";
 import {
   type HttpStartResult,
@@ -322,7 +323,11 @@ async function ownerWait(
  * a failed request with that code (the card says why), never a session. On someone else's device without their standing
  * permission (ADR-0085), Start asks them and the request waits for the answer (ADR-0154).
  */
-export function workZoneStartKind(deps: { perms: PermissionService; start: ProposalStartFn }): ApprovalKind {
+export function workZoneStartKind(deps: {
+  core: Core;
+  perms: PermissionService;
+  start: ProposalStartFn;
+}): ApprovalKind {
   const { perms } = deps;
   return {
     kind: WORK_ZONE_START_KIND,
@@ -498,6 +503,7 @@ export function workZoneStartKind(deps: { perms: PermissionService; start: Propo
         .update(workZoneProposals)
         .set({ workSessionId: res.session.id })
         .where(eq(workZoneProposals.id, p.id));
+      await followWorkSession(tx, deps.core, { ...p, sessionId: res.session.id });
       return { ok: true };
     },
   };

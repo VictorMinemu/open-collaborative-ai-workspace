@@ -695,6 +695,7 @@ const operations = new Map<string, Operation>([
   ["GET search/people", member(SearchPeopleResult, undefined, SearchKindQuery.strict())],
   ["GET search/settings", member(SearchSettingsView)],
   ["GET skill-drafts/:id", member(SkillDraftCardView)],
+  ["POST skill-drafts/:id/undo", member(SkillDraftCardView)],
   ["GET skill-imports/:id", member(SkillImportView)],
   ["GET skill-reviews/:id", member(SkillReviewView)],
   ["GET skill-reviews/by-approval/:id", member(SkillReviewRef)],

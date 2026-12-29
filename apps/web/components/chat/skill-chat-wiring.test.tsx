@@ -442,6 +442,54 @@ describe("a skill_draft message renders SkillDraftCard in AgentCardView; Save ca
   });
 });
 
+describe("ADR-0160: a skill changed by saying so is one line that says what changed and takes it back", () => {
+  const saved = { ...UPDATE, state: "saved", mayDecide: false, partial: true, undone: false, mayUndo: true };
+  const receipt = (over: Record<string, unknown>) => {
+    const card = skillCard(draft({ ...saved, ...over }));
+    return {
+      ...card,
+      approval: { ...card.approval, status: "applied", consent: { messageId: id(30), scope: "once" } },
+    } as AgentCard;
+  };
+
+  it("shows what changed with Undo, and asks nothing", () => {
+    const { html } = renderCard(receipt({}));
+    expect(html).toContain('data-testid="chat-receipt"');
+    expect(html).toContain('data-testid="chat-receipt-undo"');
+    expect(html).toContain(`href="/skills/${SKILL_ID}"`);
+    expect(textOf(html)).toContain("Update to Supplier emails Adds the follow-up rule.");
+    expect(html).not.toContain("skill-card-save");
+  });
+
+  it("undone, it says which version is in use and offers nothing more", () => {
+    const { html } = renderCard(receipt({ undone: true, mayUndo: false }));
+    expect(textOf(html)).toContain("Undone. Version 1.4.0 is in use again.");
+    expect(html).not.toContain("chat-receipt-undo");
+    const copy = renderCard(
+      receipt({ mode: "new", current: null, copy: true, undone: true, mayUndo: false }),
+    ).html;
+    expect(textOf(copy)).toContain("The original skill applies again.");
+    expect(copy).not.toContain(`href="/skills/${SKILL_ID}"`);
+  });
+
+  it("a card saved with a tap has the same Undo", async () => {
+    vi.mocked(api.post).mockResolvedValue(draft({ ...saved, undone: true, mayUndo: false }));
+    renderCard(skillCard(draft(saved)));
+    press("skill-card-undo");
+    await vi.waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("Undone. Version 1.4.0 is in use again."),
+    );
+    expect(vi.mocked(api.post).mock.calls[0]?.[0]).toBe(`/api/v1/skill-drafts/${DRAFT_ID}/undo`);
+  });
+
+  it("a change that lists only its own files deletes no other", () => {
+    const files = skillDraftDiffFiles(draft({ ...saved, files: [{ path: "SKILL.md", bytes: 400 }] }), [
+      { path: "references/old.md", kind: "text", bytes: 4, text: "Old." },
+    ]);
+    expect(files.map((f) => f.path)).toEqual(["SKILL.md"]);
+  });
+});
+
 // ---------------------------------------------------------------- Task 2: `/` in agent chats and bot DMs, /compact (§ 11)
 
 const CONV = id(20);

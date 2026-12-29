@@ -7,7 +7,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export const RECEIPT_ACTION =
-  "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11";
+  "inline-flex min-h-6 items-center gap-1 rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11 max-lg:min-w-11";
 
 /** Links the message that gave the permission, when this surface can. */
 export function AllowedByMessage({ href }: { href?: string | undefined }) {
@@ -26,15 +26,21 @@ export function AllowedByMessage({ href }: { href?: string | undefined }) {
  */
 export function ChatReceipt({
   title,
+  note,
   running,
   messageHref,
   openHref,
+  undo,
   children,
 }: {
   title: string;
+  /** What changed, in one line. */
+  note?: ReactNode;
   running: boolean;
   messageHref?: string | undefined;
   openHref?: string | undefined;
+  /** ADR-0160: takes it back while nothing else happened to it. */
+  undo?: { busy: boolean; run: () => void } | undefined;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -55,12 +61,25 @@ export function ChatReceipt({
             <span className="sr-only">{running ? "Running: " : "Done: "}</span>
             {title}
           </p>
+          {note}
           <div className="flex flex-wrap items-center gap-x-3">
             <AllowedByMessage href={messageHref} />
             {openHref ? (
               <Link href={openHref} data-testid="chat-receipt-open" className={RECEIPT_ACTION}>
                 Open
               </Link>
+            ) : null}
+            {undo ? (
+              <button
+                type="button"
+                disabled={undo.busy}
+                data-testid="chat-receipt-undo"
+                className={cn(RECEIPT_ACTION, "disabled:opacity-60")}
+                onClick={undo.run}
+              >
+                {undo.busy ? <Spinner className="size-3.5" /> : null}
+                Undo
+              </button>
             ) : null}
             <button
               type="button"

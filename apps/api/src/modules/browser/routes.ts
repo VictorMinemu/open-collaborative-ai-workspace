@@ -32,6 +32,7 @@ import { registerConversationBrowsers } from "./conversation-browsers";
 import type { LiveViewHub } from "./live-view";
 import { registerProfileRoutes } from "./profile-routes";
 import { listMine, revoke } from "./sessions";
+import { registerSignInStepRoutes } from "./signin-step-routes";
 import { announce, leaseLive } from "./takeover";
 
 /**
@@ -115,6 +116,7 @@ export function registerBrowserRoutes(app: App, deps: BrowserRouteDeps): void {
   // 07.8-26: the conversation header's live chip.
   registerConversationBrowsers(app, { core, perms, access });
   registerProfileRoutes(app, deps);
+  registerSignInStepRoutes(app, deps);
 
   app.get(
     "/browser-sessions",

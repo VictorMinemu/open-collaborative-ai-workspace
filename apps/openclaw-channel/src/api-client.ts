@@ -103,6 +103,7 @@ import {
   type AgentChannelRuntimeReport,
   type AgentChannelSearch,
   AgentChannelSentenceAnswer,
+  type AgentChannelSkillChange,
   type AgentChannelSkillDraft,
   AgentChannelSkillDraftResponse,
   type AgentChannelSkillFind,
@@ -133,6 +134,8 @@ import {
   type AgentChannelTurnDone,
   type AgentChannelTurnSteerReport,
   type AgentChannelTyping,
+  type AgentChannelWatchReport,
+  AgentChannelWatchReportResponse,
   type AgentChannelWebRead,
   type AgentChannelWebSearch,
   type AgentChannelWorkSessionDownload,
@@ -1485,6 +1488,17 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
       return AgentChannelNoticeResponse.parse(raw);
     },
     /**
+     * `ocw_watch_report` (ADR-0157): what a watch's run found. The API decides what is told, posts at most one message and
+     * one notice, and takes one report per run. Refusals are a 200; an ended turn throws (404 `unknown_turn`).
+     */
+    async watchReport(
+      body: AgentChannelWatchReport,
+      signal?: AbortSignal,
+    ): Promise<AgentChannelWatchReportResponse> {
+      const raw = await request("POST", "/watch-reports", body, signal, 1, NOTICE_REQUEST_TIMEOUT_MS);
+      return AgentChannelWatchReportResponse.parse(raw);
+    },
+    /**
      * `ocw_file_send` (07.25 D-06, D-46): the turn's ids, the file's name and its text; the API re-decides the turn, the
      * tool on it, the caps (5 a turn, 50 a day, 10 files a message) and outside content, stores the bytes and attaches
      * them to the turn's reply. One attempt (the route claims a tool call each time). Refusals are a 200 `{ok: false,
@@ -1540,7 +1554,7 @@ export function createAgentChannelClient(opts: AgentChannelClientOptions) {
      * on the error); an ended turn throws (404 `unknown_turn`). Never logs the draft.
      */
     async skillDraft(
-      body: AgentChannelSkillDraft,
+      body: AgentChannelSkillDraft | AgentChannelSkillChange,
       signal?: AbortSignal,
     ): Promise<AgentChannelSkillDraftResponse> {
       const raw = await request("POST", "/skills/draft", body, signal, 1, SKILL_DRAFT_REQUEST_TIMEOUT_MS);

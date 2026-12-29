@@ -32,7 +32,6 @@ export function SignInProfileRow({
           {expired ? "Expired" : "Expires"} {dateTimeText(new Date(item.expiresAt))}
           {item.access === "shared" ? ` · ${item.recipientIds.length} selected` : null}
           {item.access !== "recipient" && item.factorEnabled ? " · Two-factor enabled" : null}
-          {!expired && item.status === "manual" ? " · Manual control only" : null}
         </p>
       </div>
       {item.access === "recipient" ? (
@@ -97,7 +96,8 @@ export function SignInProfiles() {
             Saved sign-ins
           </h2>
           <p className="mt-0.5 max-w-prose text-muted-foreground text-sm">
-            Use one exact site during a private request. You choose when to sign in.
+            The agent you signed in with from the chat uses the one you saved by itself, for you only. Any
+            other agent asks you on a card first. Codes are never saved.
           </p>
         </div>
         {list ? <KeyImportDialog key={identity} refresh={refresh} /> : null}

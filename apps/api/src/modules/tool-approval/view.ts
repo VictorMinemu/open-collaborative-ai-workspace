@@ -12,6 +12,7 @@ import {
   type ToolCallBrowserAction,
   type ToolCallPreviewField,
 } from "@ocw/contracts";
+import { inSite } from "../../lib/site";
 import type { reviewState } from "./review";
 
 /**
@@ -378,7 +379,7 @@ export function browserActionView(
   const who = opts.summary ? (opts.requesterName ?? "the person who asked") : "you";
   const session = !signedIn
     ? "Not signed in"
-    : action === "open" && sessionSite && sessionSite !== host
+    : action === "open" && sessionSite && !inSite(sessionSite, host)
       ? `Signed in as ${who} on ${sessionSite}`
       : `Signed in as ${who}`;
   const fields: { label: string; value: string }[] = [{ label: "Action", value: ACTION_LABEL[action] }];

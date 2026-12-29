@@ -222,12 +222,16 @@ const GRANDFATHERED_ADMISSIONS = "20270101095500_grandfathered_admissions";
 const CHAT_CONSENT = "20270110090000_chat_consent";
 /** ADR-0151: messages between people through their agents, and trust per person. */
 const PERSON_REQUESTS = "20270111090000_person_requests";
+/** ADR-0152: the steps of a sign-in card and browser state that lasts (columns, indexes and checks). */
+const BROWSER_SIGNIN_CARDS = "20270112090000_browser_signin_cards";
 /** ADR-0156: owed chat titles and lost turns (three columns, two indexes, and the marks for recent chats). */
 const CHAT_TITLES_LOST_TURNS = "20270113090000_chat_titles_and_lost_turns";
 /** ADR-0153: the id of a browser takeover lease (one nullable column). */
 const TAKEOVER_LEASE_ID = "20270114090000_takeover_lease_id";
 /** ADR-0154: a proposal's request to the owner of the device, and the notice they get. */
 const PROPOSAL_HOST_REQUESTS = "20270115090000_proposal_host_requests";
+/** ADR-0157: watch settings on automations and proposals, and what a watch already told its owner. */
+const AUTOMATION_WATCH = "20270117090000_automation_watch";
 /** ADR-0158: a session's waiting switch to another runtime and its parent session. */
 const RUNTIME_SWITCH = "20270118090000_work_zone_runtime_switch";
 /** ADR-0159: a person's open sidebar sections and groups of chats (three new tables). */
@@ -375,9 +379,11 @@ const HEAD_ONLY = [
   GRANDFATHERED_ADMISSIONS,
   CHAT_CONSENT,
   PERSON_REQUESTS,
+  BROWSER_SIGNIN_CARDS,
   CHAT_TITLES_LOST_TURNS,
   TAKEOVER_LEASE_ID,
   PROPOSAL_HOST_REQUESTS,
+  AUTOMATION_WATCH,
   RUNTIME_SWITCH,
   SIDEBAR_STATE,
   APPEARANCE,
@@ -2643,9 +2649,11 @@ describe("N-1 → N upgrade on a real PostgreSQL 18", () => {
         GRANDFATHERED_ADMISSIONS,
         CHAT_CONSENT,
         PERSON_REQUESTS,
+        BROWSER_SIGNIN_CARDS,
         CHAT_TITLES_LOST_TURNS,
         TAKEOVER_LEASE_ID,
         PROPOSAL_HOST_REQUESTS,
+        AUTOMATION_WATCH,
         RUNTIME_SWITCH,
         SIDEBAR_STATE,
         APPEARANCE,

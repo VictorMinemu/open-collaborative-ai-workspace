@@ -10,11 +10,13 @@ import {
   SkillFileTreeView,
   topic,
 } from "@ocw/contracts";
-import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { skillUndoneText } from "@/components/chat/skill-draft-card";
 import type { SkillDraftDiffFile } from "@/components/chat/skill-draft-diff-dialog";
 import { api, isApiError } from "./api";
+import { refreshCard } from "./card-queries";
 import { useMe } from "./queries";
 import { useTopic } from "./realtime";
 import type { SlashSkillOption } from "./slash-commands";
@@ -246,6 +248,22 @@ export function useSkillDraft(draftId: string | null, { enabled = true }: { enab
   });
 }
 
+/** ADR-0160: the receipt's Undo. The server decides whether it still can. */
+export function useUndoSkillDraft(messageId: string, view: SkillDraftCardView | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.post(`/api/v1/skill-drafts/${view?.draftId}/undo`, { schema: SkillDraftCardView, body: {} }),
+    onSuccess: (after) => toast.success(skillUndoneText(after)),
+    onError: (err) => {
+      if (isApiError(err, 409)) toast.error("It can't be undone any more: the skill changed since.");
+      else toast.error(isApiError(err) && err.isNetwork ? OFFLINE : "Couldn't undo it. Try again.");
+    },
+    onSettled: () =>
+      Promise.all([refreshCard(qc, messageId), qc.invalidateQueries({ queryKey: ["skills"] })]),
+  });
+}
+
 /** A file of the version an update starts from, as the diff needs it. */
 export interface SkillBaseFile {
   path: string;
@@ -263,10 +281,10 @@ function skillMdBody(text: string): string {
 /**
  * What a drafted update changes against its base version, for `SkillDraftDiffDialog`: the draft's files in its order
  * (`SKILL.md` compared by its body, the card shows the name and description), then the base's files the draft no
- * longer has (an update keeps only the draft's files). Unchanged files are left out.
+ * longer has (an update keeps only the draft's files, unless it lists only its changes). Unchanged files are left out.
  */
 export function skillDraftDiffFiles(
-  view: Pick<SkillDraftCardView, "body" | "files">,
+  view: Pick<SkillDraftCardView, "body" | "files" | "partial">,
   base: readonly SkillBaseFile[],
 ): SkillDraftDiffFile[] {
   const byPath = new Map(base.map((f) => [f.path, f]));
@@ -291,7 +309,7 @@ export function skillDraftDiffFiles(
     if (before !== after) out.push({ path: f.path, before, after });
   }
   for (const f of base) {
-    if (seen.has(f.path)) continue;
+    if (view.partial || seen.has(f.path)) continue;
     out.push(
       f.kind === "binary"
         ? { path: f.path, before: null, after: null, binary: true, bytesBefore: f.bytes }

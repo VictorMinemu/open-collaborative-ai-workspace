@@ -1,7 +1,9 @@
 import { WORK_ZONE_START_KIND, WORK_ZONE_STARTED_CODE } from "@ocw/contracts";
 import { approvalRequests, type Tx, workZoneProposals } from "@ocw/db";
 import { and, eq } from "drizzle-orm";
+import type { Core } from "../../core";
 import type { ApprovalService } from "../approval";
+import { followWorkSession } from "./chat-follow";
 import type { WorkSessionStartOptions } from "./start";
 
 /**
@@ -25,6 +27,7 @@ export interface ProposalStarts {
 }
 
 export function createProposalStarts(
+  core: Core,
   approvals: Pick<ApprovalService, "lockWaiting" | "settleWaiting">,
 ): ProposalStarts {
   const find = async (tx: Tx, admissionId: string) => {
@@ -56,11 +59,13 @@ export function createProposalStarts(
     async end(tx, admissionId, result) {
       const found = await find(tx, admissionId);
       if (!found) return;
-      if (result.ok)
+      if (result.ok) {
         await tx
           .update(workZoneProposals)
           .set({ workSessionId: result.workSessionId })
           .where(eq(workZoneProposals.id, found.p.id));
+        await followWorkSession(tx, core, { ...found.p, sessionId: result.workSessionId });
+      }
       await approvals.settleWaiting(tx, {
         id: found.approvalId,
         result: result.ok ? { ok: true, toldAs: WORK_ZONE_STARTED_CODE } : result,

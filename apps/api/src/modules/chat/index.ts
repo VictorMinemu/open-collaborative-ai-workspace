@@ -212,6 +212,7 @@ export {
   createAgentChat,
   FIRST_CHAT_TITLE,
   heuristicChatTitle,
+  markChatTainted,
   touchAgentChat,
   unreadAgentChatCounts,
 } from "./agent-chats";

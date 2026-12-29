@@ -34,6 +34,7 @@ import { getDomain, getDomainWithoutSuffix } from "tldts";
 import type { App } from "../../core";
 import { sha256Hex } from "../../lib/crypto";
 import {
+  blockShown,
   contentShown,
   correctsTargets,
   ownWords,
@@ -116,6 +117,8 @@ export interface ConsentProof {
   messageId: string;
   seq: number;
   scope: ChatConsentScope;
+  /** The message is what this turn received, not an earlier one a series still counts on. */
+  current: boolean;
   /** Outside content reached this chat's agent in this turn or an earlier one. */
   outside: "never" | "earlier" | "turn";
 }
@@ -256,7 +259,14 @@ export async function proveConsent(tx: Tx, claim: ChatConsentClaim): Promise<Pro
 
   return {
     ok: true,
-    proof: { turn, messageId, seq: message.seq, scope: claim.scope, outside: await outsideOf(tx, turn) },
+    proof: {
+      turn,
+      messageId,
+      seq: message.seq,
+      scope: claim.scope,
+      current: messageId === joined,
+      outside: await outsideOf(tx, turn),
+    },
   };
 }
 
@@ -393,8 +403,11 @@ export async function approvalMeant(tx: Tx, p: ConsentProof): Promise<boolean> {
   return !!hit;
 }
 
-/** What the person wrote, saw and approved before: the only places a destination may come from. */
-async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
+/**
+ * What the person wrote, saw and approved before: the only places a destination may come from. `now`: only the message
+ * itself and what the agent wrote just before it.
+ */
+async function evidenceFor(tx: Tx, p: ConsentProof, when?: "now"): Promise<TargetEvidence> {
   const { conversationId, userId } = p.turn;
   const recent = gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
   const written = await tx
@@ -419,8 +432,9 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
     .limit(100);
   const previous = written.find((m) => m.seq < p.seq)?.seq ?? 0;
   // An answer to a question may be a choice the agent worded: the person read it, but did not write it.
-  const own = written.filter((m) => m.originKind === null);
-  const chosen = written.filter((m) => m.originKind !== null);
+  const said = when ? written.filter((m) => m.seq === p.seq) : written;
+  const own = said.filter((m) => m.originKind === null);
+  const chosen = said.filter((m) => m.originKind !== null);
   const seen = (await agentSaid(tx, p, previous)).filter((m) => !m.colleague);
   const people = await tx
     .select({ id: orgMembers.userId, email: orgMembers.email, name: orgMembers.displayName })
@@ -456,8 +470,14 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
 }
 
 /** Whether the person wrote or read this whole text, once outside content reached the chat. */
-export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise<boolean> {
-  return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
+export async function textShown(tx: Tx, p: ConsentProof, args: unknown, when?: "now"): Promise<boolean> {
+  if (p.outside === "never") return true;
+  return (!when || p.current) && contentShown(args, await evidenceFor(tx, p, when));
+}
+
+/** Whether the agent showed exactly this, as code, just before the message this turn received. */
+export async function exactlyShown(tx: Tx, p: ConsentProof, text: string): Promise<boolean> {
+  return p.current && blockShown(text, (await evidenceFor(tx, p, "now")).seen);
 }
 
 /** ADR-0161: whether the person wrote, or was shown, every one of these values. */

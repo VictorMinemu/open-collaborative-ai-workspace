@@ -19,6 +19,7 @@ export const BACKGROUND_TABLES = [
   "task_helpers",
   "background_executions",
   "background_failures",
+  "automation_watch_items",
 ].map((name) => `app.${name}`);
 
 export async function seedBackground(c: pg.Client, org: string, user: string, bot: string, dm: string) {
@@ -95,6 +96,10 @@ export async function seedBackground(c: pg.Client, org: string, user: string, bo
     await q(
       `insert into app.background_failures(organization_id,user_id,agent_id,automation_id,run_id,cause) values ($1,$2,$3,$4,$5,'outcome_unknown')`,
       [automation, run],
+    );
+    await q(
+      `insert into app.automation_watch_items(organization_id,user_id,agent_id,automation_id,kind,key_hash,held_title,held_reason) values ($1,$2,$3,$4,'item',repeat('c',64),'Invoice','Due tomorrow')`,
+      [automation],
     );
     await q(
       `insert into app.follow_ups(organization_id,user_id,agent_id,conversation_id,id,source_kind) values ($1,$2,$3,$4,$5,'date')`,

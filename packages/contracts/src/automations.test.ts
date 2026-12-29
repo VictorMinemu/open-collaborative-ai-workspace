@@ -730,11 +730,28 @@ describe("scheduleSummary (UI-SPEC trigger summaries, shared by the run card and
     );
   });
 
+  it("a watch's working hours read as words (ADR-0157)", () => {
+    expect(scheduleSummary("0 9-18 * * 1-5")).toBe("Every hour from 9:00 AM to 6:00 PM on weekdays");
+    expect(scheduleSummary("15 8-20 * * *")).toBe("Every hour from 8:15 AM to 8:15 PM");
+    expect(scheduleSummary("0 9-13 * * 1,4")).toBe(
+      "Every hour from 9:00 AM to 1:00 PM on Mondays and Thursdays",
+    );
+    expect(scheduleSummary("0 8-20/2 * * *")).toBe("Every 2 hours from 8:00 AM to 8:00 PM");
+    expect(scheduleSummary("*/30 9-18 * * 1-5")).toBe("Every 30 minutes from 9:00 AM to 6:30 PM on weekdays");
+    expect(scheduleSummary("0 * * * 1-5")).toBe("Every hour at :00 on weekdays");
+    expect(scheduleSummary("*/15 * * * 1-5")).toBe("Every 15 minutes on weekdays");
+  });
+
   it("anything else is a custom schedule with its cron", () => {
     expect(scheduleSummary("*/7 * * * *")).toBe("Custom schedule (*/7 * * * *)");
     expect(scheduleSummary("0 9 * 1 *")).toBe("Custom schedule (0 9 * 1 *)");
     expect(scheduleSummary("0 9 29 * *")).toBe("Custom schedule (0 9 29 * *)");
-    expect(scheduleSummary("0 9-17 * * 1-5")).toBe("Custom schedule (0 9-17 * * 1-5)");
+    expect(scheduleSummary("0 17-9 * * *")).toBe("Custom schedule (0 17-9 * * *)");
+    expect(scheduleSummary("0 9-24 * * *")).toBe("Custom schedule (0 9-24 * * *)");
+    expect(scheduleSummary("0 9-18/2 * * *")).toBe("Custom schedule (0 9-18/2 * * *)");
+    expect(scheduleSummary("*/7 9-18 * * *")).toBe("Custom schedule (*/7 9-18 * * *)");
+    expect(scheduleSummary("*/30 9 * * *")).toBe("Custom schedule (*/30 9 * * *)");
+    expect(scheduleSummary("0 9-18 1 * *")).toBe("Custom schedule (0 9-18 1 * *)");
     expect(scheduleSummary("0 25 * * *")).toBe("Custom schedule (0 25 * * *)");
     expect(scheduleSummary("not a cron")).toBe("Custom schedule (not a cron)");
   });
@@ -847,7 +864,7 @@ describe("fan-out and escalation on automations (07.17 D-01, D-02, D-08, PD-05, 
     expect(scheduleSummary("*/7 * * * *")).toBe("Custom schedule (*/7 * * * *)");
     expect(scheduleSummary("*/0 * * * *")).toBe("Custom schedule (*/0 * * * *)");
     expect(scheduleSummary("*/60 * * * *")).toBe("Custom schedule (*/60 * * * *)");
-    expect(scheduleSummary("*/10 9-17 * * *")).toBe("Custom schedule (*/10 9-17 * * *)");
+    expect(scheduleSummary("*/10 9-17 * * *")).toBe("Every 10 minutes from 9:00 AM to 5:50 PM");
     expect(scheduleSummary("*/010 * * * *")).toBe("Custom schedule (*/010 * * * *)");
   });
 });

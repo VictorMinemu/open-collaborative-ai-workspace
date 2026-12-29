@@ -45,6 +45,19 @@ Each container also has fixed limits: a shell 1 CPU, 1 GB of memory and 256 proc
 browser 1 CPU, 2 GB and 512 processes, closed 5 minutes after its last use (15 while a sign-in or an approval waits).
 Settings are versioned: if another admin saved first, the page shows the current values and asks you to save again.
 
+## Signing in to sites
+
+When a bot's page needs an account, the person it works for gets a card in the chat with what that page asks: account,
+password, code, how to verify, or an approval on their phone ([ADR-0152](../adr/0152-browser-credential-cards.md)).
+
+- What they type goes encrypted from the card to the address the card names. The bot, the model, the logs and the audit
+  never get it. A captcha is done in the live view.
+- The browser's state is sealed per person, site and bot, and survives restarts, for as long as *how long a sign-in lasts*
+  says. With **Save it for next time** on, the account and password are kept too, and renew the sign-in when the site ends
+  it. Codes are never kept.
+- Each person sees and removes theirs in Settings › **Keychain**: *Saved sign-ins* and *Browser sessions*. Admins can't
+  read them.
+
 ## The network
 
 - Every sandbox reaches the outside only through the `sandbox-egress` proxy, which applies the same rules as the API's

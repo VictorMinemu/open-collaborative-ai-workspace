@@ -2,6 +2,7 @@ import type { ApprovalDetail } from "@ocw/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FieldsView } from "./fields-view";
+import { SESSION_CHANGE, sessionChangeFailed } from "./session-change";
 
 /**
  * 07.42-13 (ADR-0117 §4): the review of a kind without a screen of its own. Where the server says which fields will be
@@ -76,4 +77,25 @@ it("shows the entire schedule revision as inert text including the last line", (
   expect(text(html)).toContain("Current text Old instructions Proposed text");
   expect(html).toContain("&lt;img src=x&gt; Check evidence");
   expect(html).not.toContain("<img");
+});
+
+/** ADR-0160: the assistant carries the person's answer to a session, so they read exactly what it asks for. */
+it("a session's request is shown whole under what it is, with the answer it would get", () => {
+  const html = markup({
+    fields: [
+      { label: "Project", value: "billing-api · MacBook Pro" },
+      { label: "Answer", value: "Allow this one time" },
+    ],
+    sessionChange: {
+      action: "answer_approval",
+      current: "$ git push --force origin main",
+    },
+  });
+  expect(text(html)).toContain("Answer Allow this one time");
+  expect(text(html)).toContain("The session asks $ git push --force origin main");
+  expect(SESSION_CHANGE.answer_approval).toEqual({
+    approve: "Confirm",
+    applied: "Answer sent to the session",
+  });
+  expect(sessionChangeFailed("approval_closed")).toBe("The session no longer waits for that answer.");
 });

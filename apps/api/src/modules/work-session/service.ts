@@ -584,7 +584,11 @@ function turnAuthors(authorUserId: string, authorAgentId?: string | null) {
 }
 
 /** 07.13 (PD-10): `work_approvals.request` with the optional browser part (absent on every other approval). */
-export type StoredApprovalRequest = ApprovalRow["request"] & { browser?: WorkBrowserApprovalRequest };
+export type StoredApprovalRequest = ApprovalRow["request"] & {
+  browser?: WorkBrowserApprovalRequest;
+  /** ADR-0160: it is also about a path outside the project, which is never stored. */
+  pathsLeftOut?: true;
+};
 
 export { ACTIVE_STATES, IN_FLIGHT } from "./states";
 
@@ -2116,13 +2120,10 @@ export class WorkSessionService implements DeviceSessionHandler {
    * 07.16 (D-12, PD-16): a bot's session changed what its live card shows (its state, or its mode or model without a
    * state change: code review WR-07): one pending `work_session.bot_sync` per session. The handler refreshes the card
    * only when its fields changed and wakes the bot only for a wake-worthy state not woken yet, so a settings change
-   * alone never wakes it. A person's session does nothing.
+   * alone never wakes it. A person's session does nothing, unless their assistant follows it (ADR-0160).
    */
-  async syncBotCard(
-    tx: Tx,
-    s: Pick<SessionRow, "id" | "organizationId" | "startedByAgentId">,
-  ): Promise<void> {
-    if (!s.startedByAgentId || !this.deps.jobs) return;
+  async syncBotCard(tx: Tx, s: Pick<SessionRow, "id" | "organizationId">): Promise<void> {
+    if (!this.deps.jobs) return;
     const flipped = await tx.execute(sql`
       update app.bot_work_sessions set wake_pending = true
        where work_session_id = ${s.id} and not wake_pending
@@ -6571,7 +6572,7 @@ export class WorkSessionService implements DeviceSessionHandler {
       if (this.deps.storage && event.type === "assistant.message" && event.text.includes("OCW-Results/")) {
         await enqueueResults(tx, this.deps, s, event.text, this.promptFileCeiling());
       }
-      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target);
+      await this.apply(tx, device, s, event, issued === true ? undefined : issued, target, ev);
       if (current && !current()) throw new Error("Device link replaced");
       return frame.localSeq;
     });
@@ -6866,6 +6867,8 @@ export class WorkSessionService implements DeviceSessionHandler {
     ev: SessionEvent,
     ownTurn: ExecutionGrant | undefined,
     target: ApprovalTurn | null,
+    /** As the device sent it. */
+    raw: SessionEvent,
   ): Promise<void> {
     switch (ev.type) {
       case "session.started": {
@@ -7013,6 +7016,7 @@ export class WorkSessionService implements DeviceSessionHandler {
           summary: ev.summary,
           paths: ev.paths,
           ...(browser ? { browser } : {}),
+          ...(raw.type === ev.type && raw.paths.length > ev.paths.length ? { pathsLeftOut: true } : {}),
         };
         if (!target) return;
         const [row] = await tx

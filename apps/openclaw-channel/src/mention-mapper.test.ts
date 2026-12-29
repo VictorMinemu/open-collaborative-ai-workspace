@@ -910,7 +910,7 @@ describe("mapCardAction (06-14, P-11): a decision on the agent's card becomes a 
     expect(block?.label).toBe("Sign-in");
     expect(block?.payload.signIn).toEqual({ status: "signed_in", host: "panel.fake.test" });
     expect(block?.payload.instruction).toBe(
-      "Sam Lee signed in to panel.fake.test and handed the page back. Continue the task: take a new ocw_browser_snapshot first. Never type or reveal a password.",
+      "You are signed in to panel.fake.test as Sam Lee. Take a new ocw_browser_snapshot first, check that you are in, say so in a few words and continue the task. Never type or reveal a password.",
     );
     const skipped = mapCardAction(
       cardAction({
@@ -2312,6 +2312,31 @@ describe("the Work Zone (07.16 D-05, D-09, D-10, D-11, PD-16, PD-17): the wake-u
     expect(none?.payload.text).not.toContain("mention one of these people");
   });
 
+  it("a followed session (ADR-0160): read it, tell the person here, ask them with the exact request", () => {
+    const READ = "ocw_work_zone_read";
+    const text = (transition: string, over: Record<string, unknown> = {}) => {
+      const turn = wzTurn({ tools: ["ocw_agent_card", READ], workZone: undefined });
+      const event = wake(
+        { transition, deciders: [{ id: "u", handle: "sam", displayName: "Sam" }], ...over },
+        turn,
+      );
+      const block = updateOf(mapWorkSessionEvent(event, TOOL_BOT));
+      expect(block?.payload).not.toHaveProperty("deciders");
+      const said = String(block?.payload.text);
+      expect(said).toContain(`${READ} get`);
+      expect(said).not.toContain("can't approve");
+      expect(said).not.toContain("mention one of");
+      return said;
+    };
+    expect(text("turn_done")).toContain("finished what they asked. Status: idle.");
+    expect(text("turn_done")).toContain("tell the person in this chat what came out");
+    expect(text("waiting_approval", { status: "waiting_approval", pendingApprovals: 1 })).toContain(
+      "alone in a code block",
+    );
+    expect(text("failed", { status: "failed" })).toContain("tell the person that it failed");
+    expect(text("offline", { status: "host_offline" })).toContain("went offline");
+  });
+
   it("the wake turn is the mention on the card message: same sender, thread, tools and Work Zone", () => {
     const m = mapWorkSessionEvent(wake(), TOOL_BOT);
     const asMention = mapMention(mention({ turn: wzTurn(), message: CARD_MESSAGE } as never), TOOL_BOT);
@@ -3627,6 +3652,21 @@ describe("agent-written workplace drafts", () => {
     expect(mapped(8).personaPrompt).toContain("expectedVersion");
     expect(mapped(8).personaPrompt).toContain("ocw_work_status");
     expect(mapped(0).personaPrompt).not.toContain("expectedVersion");
+  });
+
+  it("in the chat where a watch reports, tells the agent how to turn it down or pause it (ADR-0157)", () => {
+    const event = personal("menos avisos");
+    const said = (tools: string[]) =>
+      mapMention(mention({ ...event, turn: { ...event.turn!, tools, tainted: true, maxToolCalls: 8 } }), {
+        ...BOT,
+        capabilities: { tools: ["ocw_agent_card"] },
+      }).personaPrompt;
+    const text = said(["ocw_automation_manage", "ocw_reminder_list"]);
+    expect(text).toContain("watch.alertsPerDay");
+    expect(text).toContain("automationId and version from ocw_reminder_list");
+    expect(text).toContain("direct chat");
+    expect(text).not.toContain("ocw_automation_propose");
+    expect(said(["ocw_reminder_list"])).not.toContain("watch.alertsPerDay");
   });
 
   it("sends a message to a colleague with ocw_teammate instead of drafting it for a button (ADR-0151)", () => {

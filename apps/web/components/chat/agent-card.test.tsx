@@ -572,15 +572,24 @@ it("names a connector account only for its requester in an exact card, never in 
 
 describe("ADR-0150: what the person's own message allowed", () => {
   const messageId = "01a11635-d6e7-7c87-9f17-b6b1dc048977";
-  const decided = (over: Partial<AgentCardApprovalLink>) =>
+  const decided = (over: Partial<AgentCardApprovalLink>, me = ME) =>
     render(
       toolCard(
         { status: "succeeded", actions: [], viewerCan: [] },
         { status: "applied", consent: { messageId, scope: "once" }, ...over },
       ),
       "Done",
-      { me: ME, reportLinkFor: (id) => `/agents/ledger?m=${id}` },
+      { me, reportLinkFor: (id) => `/agents/ledger?m=${id}` },
     );
+
+  it("says which account was used, only to the person whose account it is (ADR-0166)", () => {
+    const account = { name: "personal", address: "ana@outlook.test", isDefault: false };
+    const own = decided({ account });
+    expect(own).toContain("With your account personal (ana@outlook.test)");
+    expect(buttons(own)).toEqual(["Details"]);
+    expect(decided({ account }, "other-viewer")).not.toContain("ana@outlook.test");
+    expect(decided({ account: { removed: true } })).not.toContain("With your account");
+  });
 
   it("is one quiet line that links the message and the result, never a question", () => {
     const html = decided({ resultRoute: "/work-zone" });
