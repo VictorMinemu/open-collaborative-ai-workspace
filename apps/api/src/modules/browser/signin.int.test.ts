@@ -382,8 +382,11 @@ describe("every way a sign-in ends: skipped, expired, refused takes, stopped (Ta
     expect(codeOf(await decide(messageId, "denied"))).toBe("card_already_decided");
   });
 
-  it("another turn while a sign-in waits on the page: 409 signin_pending, no second card", async () => {
+  it("another turn while the person signs in on the page: 409 signin_pending, no second card", async () => {
     const { contextId } = await asked();
+    await l.s.su.query("update app.browser_signin_requests set status = 'signing_in' where context_id = $1", [
+      contextId,
+    ]);
     const next = await l.s.turnOf(l.s.sam, l.s.samDm);
     const r = await l.browser("signin", next, { reason: "Again please" });
     expect(r.status).toBe(409);
@@ -515,6 +518,74 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
     expect(marked.rows[0]).toEqual({ turn: false, sticky: 0 });
     await ok(l.browser("open", next, { url: `https://${CRM}/` }));
     await ok(l.browser("close", next));
+  });
+
+  it("on a page signed in to one site, Sam signs in to the asked one by hand: kept for that site, never for a third", async () => {
+    const [FIRST, ASKED, THIRD] = ["first-fake.test", "asked-fake.test", "third-fake.test"];
+    const { contextId } = await asked(FIRST);
+    const sam = await liveSocket(l.s.stack.baseUrl, await l.s.sam.token(), contextId);
+    const latest = async () => (await requestsOf(contextId)).find((r) => r.host === ASKED) as Json;
+    const keys = () => fakeContext(contextId)?.inputs.key ?? 0;
+    const takesAndTypes = async (host: string) => {
+      await waitFor(() => lastState(sam)?.state !== "controlling");
+      sam.send({ type: "take" });
+      await waitState(sam, "controlling");
+      await until(async () => (await latest()).status === "signing_in");
+      await control("/browser/at", { contextId, host, signedIn: false });
+      const before = keys();
+      for (const event of ["down", "up"])
+        sam.send({ type: "key", event, key: "a", code: "KeyA", modifiers: 0 });
+      await waitFor(() => keys() > before);
+    };
+    try {
+      await waitFor(() => lastState(sam));
+      sam.send({ type: "take" });
+      await waitState(sam, "controlling");
+      await control("/browser/signed-in", { contextId, cookieValue: "first-session" });
+      sam.send({ type: "release" });
+      await until(async () => (await sessionsOf(FIRST)).length === 1);
+      expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
+
+      // The bot goes on to another site with Sam's approval, and asks for a sign-in there.
+      const ev = await l.s.turnOf(l.s.sam, l.s.samDm);
+      const url = `https://${ASKED}/login`;
+      const refused = await l.browser("open", ev, { url });
+      expect(codeOf(refused)).toBe("approval_required");
+      const id = refused.body?.error.details.approval.id as string;
+      const [row] = (
+        await l.s.su.query("select action_hash, card_message_id from app.approval_requests where id = $1", [
+          id,
+        ])
+      ).rows as Json[];
+      const yes = { outcome: "approved", actionHash: row?.action_hash };
+      await ok(l.s.sam.request("POST", `/api/v1/approvals/${id}/decision`, yes) as Promise<Res>);
+      const rerun = (await cardActionsOf(row?.card_message_id))[0] as Json;
+      expect(await ok(l.browser("open", rerun, { url }))).toMatchObject({ contextId, host: ASKED });
+      await control("/browser/at", { contextId, host: ASKED, signedIn: false });
+      await ok(l.browser("signin", rerun, { reason: "Post the photo" }));
+
+      // The site led him to a third one: nothing there becomes his, and the card waits.
+      // Nor when he goes back there: his first hand back left the page his, half way.
+      for (const value of ["once", "twice"]) {
+        await takesAndTypes(THIRD);
+        await control("/browser/pre-cookie", { contextId, name: "visited", value, host: ASKED });
+        await control("/browser/signed-in", { contextId, cookieValue: `third-${value}` });
+        sam.send({ type: "release" });
+        await until(async () => (await latest())?.status === "waiting");
+        expect(await sessionsOf(THIRD)).toEqual([]);
+        expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
+      }
+
+      await takesAndTypes(ASKED);
+      await control("/browser/signed-in", { contextId, cookieValue: "asked-session" });
+      sam.send({ type: "release" });
+      await until(async () => (await latest()).status === "signed_in");
+      expect(await sessionsOf(ASKED)).toHaveLength(1);
+      expect(await sessionsOf(FIRST)).toHaveLength(1);
+      expect(fakeContext(contextId)?.siteLock).toBe(ASKED);
+    } finally {
+      sam.close();
+    }
   });
 
   it("a page that cannot be locked after the seal ends at once, never silently: closed in sandboxd, audited with lockFailed; the next open loads the session locked", async () => {

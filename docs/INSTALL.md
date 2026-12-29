@@ -818,6 +818,11 @@ enable the company's free or paid Composio account once, at the bottom of **Sett
 only) or on the request card in their personal agent chat. Each person then signs in on Composio's page from the
 original request.
 
+Once it is on, the services come from Composio's own catalogue, read live, so one that Composio adds can be asked for
+by name without updating this installation. Services that use a key ask for it on Composio's page. A few services
+only work with an app registered by the company (Shopify or X, for example): add that app in the company's Composio
+account and they appear. Members can use these services while they may add services from the public list.
+
 The API tests the key before replacing any working key. It seals the key in the organization's secret store
 and sends it only to Composio. Bots and devices never receive it. Composio keeps the connected accounts and
 counts them against the company's plan. There is no token export. Moving away requires people to sign in again.

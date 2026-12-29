@@ -415,6 +415,8 @@ export function runChild(
         // Its own process group, so a timeout kills the installer and everything it started.
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
+        // The daemon has no console: without this, an installer or update opens a terminal in front of the person.
+        windowsHide: true,
         env,
         cwd,
       });

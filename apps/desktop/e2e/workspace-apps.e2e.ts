@@ -8,9 +8,9 @@ import { hardenedApplication } from "./support/hardened-application";
 import { installedPath, installedSignIn } from "./support/workspace-application";
 
 /**
- * A mini app (ADR-0173) in the installed app: it opens, saves and reads its rows, and has no way out of its frame. The
- * document has no network of its own, so the page and the data both pass through the main process. Real API and
- * PostgreSQL.
+ * A mini app (ADR-0173) in the installed app: it opens, saves and reads its rows and photos, follows a change somebody
+ * makes elsewhere, and has no way out of its frame. The document has no network of its own, so the page, the data and the
+ * files all pass through the main process. Real API, PostgreSQL and object storage.
  */
 
 type Json = Record<string, unknown>;
@@ -20,6 +20,11 @@ interface Client {
 const guide = new URL("../../api/src/modules/apps/guide/", import.meta.url);
 const read = (name: string) => readFileSync(new URL(name, guide), "utf8");
 
+const PICTURE = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mOQ9buBFTEMLQkAXtlQwUhymhkAAAAASUVORK5CYII=",
+  "base64",
+);
+
 test("a mini app opens, keeps its rows and cannot reach anything outside", async () => {
   test.setTimeout(300_000);
   const {
@@ -28,6 +33,12 @@ test("a mini app opens, keeps its rows and cannot reach anything outside", async
     await import(new URL("../../api/src/testing.ts", import.meta.url).href);
   const { setupAdmin }: { setupAdmin(stack: { baseUrl: string }, who: Json): Promise<{ client: Client }> } =
     await import(new URL("../../api/src/testing-dictation.ts", import.meta.url).href);
+  const {
+    startTestStorage,
+  }: { startTestStorage(): Promise<{ env: Record<string, string>; stop(): Promise<void> }> } = await import(
+    new URL("../../api/src/testing-storage.ts", import.meta.url).href
+  );
+  const storage = await startTestStorage();
   const host = "127.0.0.1";
   const sockets = new Set<Socket>();
   let port = 0;
@@ -59,7 +70,7 @@ test("a mini app opens, keeps its rows and cannot reach anything outside", async
   }
   const at = (server: typeof relay) => `http://${host}:${(server.address() as AddressInfo).port}`;
   const api = at(relay);
-  const stack = await startTestStack({ env: { OCW_PUBLIC_API_URL: api } });
+  const stack = await startTestStack({ env: { ...storage.env, OCW_PUBLIC_API_URL: api } });
   try {
     port = Number(new URL(stack.baseUrl).port);
     const email = "noa.vale@example.test";
@@ -90,6 +101,32 @@ test("a mini app opens, keeps its rows and cannot reach anything outside", async
       await expect(app.locator(".issue strong")).toHaveText(["The export button does nothing"]);
       await shot("app");
 
+      // A photo goes in and comes back as a picture.
+      await app.locator(".issue").click();
+      await app
+        .getByLabel("Screenshots")
+        .setInputFiles([{ name: "button.png", mimeType: "image/png", buffer: PICTURE }]);
+      await app.getByRole("button", { name: "Save" }).click();
+      await expect(app.getByText("📎 1")).toBeVisible();
+      await app.locator(".issue").click();
+      const thumb = app.getByRole("img", { name: "button.png" });
+      await expect.poll(() => thumb.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
+      await shot("photo");
+      await app.getByRole("button", { name: "Cancel" }).click();
+      // What is added elsewhere appears by itself.
+      await call("POST", `/${appId}/rows`, {
+        collection: "issues",
+        values: { title: "Written elsewhere", kind: "Bug", priority: "Low", status: "Open" },
+      });
+      await expect(app.getByText("Written elsewhere")).toBeVisible({ timeout: 10_000 });
+      // And sharing is there.
+      await page.getByRole("button", { name: "Share" }).click();
+      const dialog = page.getByTestId("app-share-dialog");
+      await dialog.getByRole("button", { name: "Share" }).click();
+      await expect(dialog.getByLabel("What Everyone in the company can do")).toHaveText("Can use");
+      await shot("share");
+      await dialog.getByRole("button", { name: "Done" }).click();
+
       const { appId: hostile } = await call("POST", "", attacker(`${at(outside)}/x`));
       let { row } = (await call("POST", `/${hostile}/rows`, {
         collection: "turn",
@@ -115,7 +152,7 @@ test("a mini app opens, keeps its rows and cannot reach anything outside", async
       expect(leaks).toEqual([]);
       // Still the same signed-in app after all of it.
       await installedPath(page, `/mini-apps/${appId}`);
-      await expect(page.getByTestId("app-frame").contentFrame().locator(".issue")).toHaveCount(1);
+      await expect(page.getByTestId("app-frame").contentFrame().locator(".issue")).toHaveCount(2);
     } finally {
       await close();
     }
@@ -123,5 +160,6 @@ test("a mini app opens, keeps its rows and cannot reach anything outside", async
     for (const socket of sockets) socket.destroy();
     for (const server of [relay, outside]) server.close();
     await stack.stop();
+    await storage.stop();
   }
 });

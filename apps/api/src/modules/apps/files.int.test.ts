@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { request } from "node:http";
+import { APP_LIMITS, INSTALLED_WORKSPACE_ORIGIN, workspaceViewerKey } from "@ocw/contracts";
 import { sql } from "drizzle-orm";
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -55,13 +56,19 @@ afterAll(async () => {
 });
 
 const at = (rest: string) => `/api/v1/apps/${app}${rest}`;
-const send = async (as: TestClient, bytes: Uint8Array, name = "front.jpg") => {
+const send = async (
+  as: TestClient,
+  bytes: Uint8Array,
+  name = "front.jpg",
+  headers: Record<string, string> = {},
+) => {
   const res = await fetch(`${s.stack.baseUrl}${at("/files")}?name=${encodeURIComponent(name)}`, {
     method: "POST",
     headers: {
       cookie: [...as.cookies].map(([k, v]) => `${k}=${v}`).join("; "),
       origin: s.stack.env.OCW_PUBLIC_WEB_URL,
       "content-type": "application/octet-stream",
+      ...headers,
     },
     body: Buffer.from(bytes),
   });
@@ -102,6 +109,28 @@ describe("files of a row", () => {
     expect(original.headers.get("content-disposition")).toMatch(/^attachment/);
     expect(original.headers.get("x-content-type-options")).toBe("nosniff");
     expect(Buffer.from(await original.arrayBuffer()).equals(photo)).toBe(true);
+  });
+
+  it("takes a photo from the installed app, as nobody but who has it open", async () => {
+    const as = async (who: TestClient) => {
+      const me = await ok(who.request("GET", "/api/v1/me"));
+      return {
+        origin: INSTALLED_WORKSPACE_ORIGIN,
+        "x-ocw-client": "desktop",
+        "x-ocw-workspace": "installed",
+        "x-ocw-viewer": workspaceViewerKey({
+          userId: me.user.id,
+          organizationId: me.organization.id,
+          sessionId: me.sessionId,
+        }),
+      };
+    };
+    const mia = await as(s.mia);
+    expect(await ok(send(s.mia, photo, "desk.jpg", mia))).toMatchObject({ image: true, size: photo.length });
+    await fails(send(s.mia, photo, "desk.jpg", await as(s.ana)), 403, "invalid_origin");
+    await fails(send(s.mia, photo, "desk.jpg", { ...mia, "content-type": "image/jpeg" }), 415);
+    await fails(send(s.mia, Buffer.alloc(APP_LIMITS.fileBytes + 1), "big.jpg", mia), 403, "invalid_origin");
+    await fails(send(s.mia, Buffer.alloc(0), "none.jpg", mia), 403, "invalid_origin");
   });
 
   it("keeps the files of a private row private", async () => {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { OpenClawAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/channel-core";
 import { describe, expect, it } from "vitest";
 import { createAgentChannelClient } from "./api-client.js";
-import { CARD_REASONS, NEXT_STEPS, OWNER_WAIT_TEXT } from "./chat-permission.js";
+import { CARD_REASONS, NEXT_STEPS, OWNER_WAIT_TEXT, SHOW_ORDER_TEXT } from "./chat-permission.js";
 import { CHAT_CONSENT_HEADER } from "./consent-header.js";
 import { openClawAgentIdFor } from "./mention-mapper.js";
 import { CHAT_PERMISSION_TOOLS, permissionGuidance } from "./permission-guidance.js";
@@ -139,6 +139,14 @@ describe("the claim", () => {
     expect(text).toContain(CARD_REASONS.recipient);
     const broken = setup([{ body: { error: "x" }, consent: "applied;", status: 409 }]);
     expect(await broken.run(CONTROL, { ...rename, allowed_by_message: "current" })).not.toContain("Done.");
+  });
+
+  it("asks the agent to show an order the person has not read, so that their yes can run it (ADR-0171)", async () => {
+    const answer = { body: proposed, consent: "card;outside_content" };
+    const { run } = setup([answer, { body: proposed, consent: "card;recipient" }]);
+    const order = { action: "prompt", workSessionId: rename.workSessionId, text: "Fix it" };
+    expect(await run(CONTROL, { ...order, allowed_by_message: "current" })).toContain(SHOW_ORDER_TEXT);
+    expect(await run(CONTROL, { ...order, allowed_by_message: "current" })).not.toContain(SHOW_ORDER_TEXT);
   });
 
   it("says who a start waits for, or that another card waits, instead of asking the person to accept", async () => {

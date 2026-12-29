@@ -7,6 +7,7 @@ import {
   type AgentChannelApprovalAnswerResponse,
   APP_SHARE_KIND,
   APPROVAL_ANSWER_SENTENCES,
+  APPROVAL_SHOW_TEXT,
   type ApprovalAnswerRefusal,
   type ApprovalDetail,
   ApprovalHeadline,
@@ -16,6 +17,7 @@ import {
   type ApprovalRequestUpdatedEvent,
   type ApprovalScope,
   type ApprovalSummary,
+  type ChatConsentRefusal,
   canonicalJson,
   DELEGATE_KIND,
   EventTypes,
@@ -112,9 +114,12 @@ export interface RequestApprovalInput {
   consent?: ProvedConsent;
 }
 
-/** The one session its turn may have read, and whether text sent to it now runs without anyone's approval. */
+/**
+ * The one session its turn may have read (null: a new one), and whether the person must have written or read the text:
+ * it runs there without anyone's approval, or it was written in a turn that read outside content.
+ */
 export interface ConsentSession {
-  id: string;
+  id: string | null;
   unattended: boolean;
 }
 
@@ -757,37 +762,50 @@ export function createApprovalService(
     const proved = await proveConsent(tx, scope.claim);
     if (!proved.ok) return refuse({ card: proved.reason });
     const { proof } = proved;
+    const missing = await unproved(tx, row, proof, scope.args, session);
+    if (missing) return refuse({ card: missing });
+    const digest = scopeDigest(scope, row.kind);
+    if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
+    return { proof, digest };
+  }
+
+  /** What keeps a proved message from standing for the tap on this request, asked for with `args`; null when nothing. */
+  async function unproved(
+    tx: Tx,
+    row: ApprovalRow,
+    proof: ConsentProof,
+    args: unknown,
+    session?: ConsentSession,
+  ): Promise<ChatConsentRefusal | null> {
     if (proof.turn.agentId !== row.requestedByAgentId || proof.turn.userId !== row.requestedForUserId)
-      return refuse({ card: "turn" });
+      return "turn";
+    const sessionId = session?.id ?? undefined;
     if (
       proof.outside === "turn" &&
-      !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, session?.id)))
+      !(row.kind === "work_zone.change" && (await readOnlySession(tx, proof.turn, sessionId)))
     )
-      return refuse({ card: "outside_content" });
+      return "outside_content";
     const stored = STORED_TEXT_KINDS.has(row.kind);
     const exact = (await registry.get(row.kind)?.consentText?.(tx, row)) ?? null;
-    const text = typeof exact?.text === "string" ? { text: exact.text } : scope.args;
+    const text = typeof exact?.text === "string" ? { text: exact.text } : args;
     // A kind that names the values it sets has nothing else of the agent's in it (an operation's name is no address).
     const said = await registry.get(row.kind)?.said?.(tx, row);
-    if (said && !(await valuesSaid(tx, proof, said))) return refuse({ card: "values" });
+    if (said && !(await valuesSaid(tx, proof, said))) return "values";
     if (
       (!said || exact) &&
       !(await destinationsAllowed(tx, proof, stored ? withoutPaths(text) : text, "addresses"))
     )
-      return refuse({ card: "recipient" });
+      return "recipient";
     // Text that acts again later, or in a session nobody watches, must not come from what the agent read elsewhere.
     if (
-      (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, session.id, "chat")))) &&
+      (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, sessionId, "chat")))) &&
       !(await textShown(tx, proof, text))
     )
-      return refuse({ card: "outside_content" });
+      return "outside_content";
     if (exact?.removed !== undefined && !(await textShown(tx, proof, { text: exact.removed }, "now")))
-      return refuse({ card: "outside_content" });
-    if (exact?.verbatim && !(await exactlyShown(tx, proof, exact.text ?? "")))
-      return refuse({ card: "outside_content" });
-    const digest = scopeDigest(scope, row.kind);
-    if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });
-    return { proof, digest };
+      return "outside_content";
+    if (exact?.verbatim && !(await exactlyShown(tx, proof, exact.text ?? ""))) return "outside_content";
+    return null;
   }
 
   /**
@@ -981,10 +999,11 @@ export function createApprovalService(
       const refuse = (
         code: ApprovalAnswerRefusal,
         waiting?: { approvalId: string; title: string }[],
+        sentence: string = APPROVAL_ANSWER_SENTENCES[code],
       ): AgentChannelApprovalAnswerResponse => ({
         ok: false,
         code,
-        sentence: APPROVAL_ANSWER_SENTENCES[code],
+        sentence,
         ...(waiting ? { waiting } : {}),
       });
       const proved = await proveConsent(tx, { eventId: input.eventId, message: "current", scope: "once" });
@@ -1034,17 +1053,18 @@ export function createApprovalService(
       // The card is what the person answered. Once outside content reached the chat, the agent's word for which card
       // they meant and what it said is not enough: it must be the only one they were just shown, and complete.
       const outside = proof.outside !== "never";
-      const approvable = async () =>
-        !link?.privateReview &&
-        !link?.blocked &&
-        (!outside || (await answersOnly(tx, proof, row.id))) &&
-        (await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact")));
-      if (
-        (await kind.reviewAccess?.(tx, row, userId)) ||
-        !(await kind.canDecide(tx, userId, row)) ||
-        (input.outcome === "approved" && !(await approvable()))
-      )
+      if ((await kind.reviewAccess?.(tx, row, userId)) || !(await kind.canDecide(tx, userId, row)))
         return refuse("review_needed");
+      if (input.outcome === "approved") {
+        if (link?.privateReview || link?.blocked) return refuse("review_needed");
+        // ADR-0171: where permission given with the call would do, so does a yes to the card it left waiting.
+        const called = (await kind.needsCard?.(tx, row)) ? null : await kind.asCalled?.(tx, row);
+        const approvable =
+          (!outside || (await answersOnly(tx, proof, row.id))) &&
+          ((await (kind.answerable?.(tx, row, { outside }) ?? (!outside || link?.display === "exact"))) ||
+            (!!called && (await unproved(tx, row, proof, called.args, called.session)) === null));
+        if (!approvable) return refuse("review_needed", undefined, called ? APPROVAL_SHOW_TEXT : undefined);
+      }
       try {
         const out = await withSavepoint(
           tx,
