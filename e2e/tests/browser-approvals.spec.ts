@@ -205,7 +205,7 @@ test("Sam reads exactly what Scout will type on his signed-in site, approves it 
   await expect(page_.getByTestId("host-chip")).toHaveAttribute("data-secure", "true");
   await expect(page_.getByTestId("host-chip-host")).toHaveText(SITE);
   await expect(card.getByTestId("agent-card-action-field-session")).toHaveText("Signed in as you");
-  await expect(card.getByRole("heading", { level: 4, name: `What ${BOT} will type` })).toBeVisible();
+  await expect(card.getByRole("heading", { level: 4, name: "Text to enter" })).toBeVisible();
   await expect(card.getByTestId("agent-card-value-field-value")).toHaveText(TYPED);
   await expect(card.getByTestId("agent-card-browser-why")).toHaveText(
     `${BOT} is signed in to ${SITE} with your account, so it asks before acting.`,
