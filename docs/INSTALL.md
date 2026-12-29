@@ -288,7 +288,8 @@ Setup never pairs a device.
 
 Each bot can get its own isolated sandbox (files, shell, approved packages) and its own Chromium, which people watch
 live and take over to sign in (ADR-0029). Nothing of this runs until you turn on the profile **and** an admin
-turns on Sandbox & Browser in Settings (off by default), and then each bot's switch.
+turns on Sandbox & Browser in Settings (off by default). A new personal agent comes with its own switches on (ADR-0155);
+team bots and agents created before are switched on one by one.
 
 To turn it on, add these two lines to `.env`. If `COMPOSE_PROFILES` already exists, append `sandbox` to it.
 `OCW_SANDBOX_TOKEN` is already there: `pnpm ocw setup` writes it, and `pnpm ocw setup --add-missing` adds it to an
@@ -494,6 +495,31 @@ The desktop app installed from a GitHub release updates itself from later releas
 **Check for updates…**, the download and **Restart to update**, and the restart waits until no Work Zone turn runs.
 Where it cannot replace itself (the `.deb`, a Mac running from the disk image or a folder it cannot write), the same
 menus link to the release page instead.
+
+The main window also shows a small sign in its title bar, only while there is something to do: an update is available,
+downloading, ready to restart, or has to be installed by hand. One click does the next step. If an update fails, it
+says why and offers **Try again** or **Download**. With updates set to **Off** the app looks once a day and says so,
+but downloads nothing until somebody clicks.
+
+### Required releases
+
+A release can say that older versions must update ([ADR-0162](adr/0162-visible-app-updates-and-required-releases.md)).
+The app downloads it, warns, counts down five minutes (**Later** waits an hour, three times) and restarts once no
+Work Zone turn runs and nobody has unsent text. Where updates are **Off**, for the organization or on that computer, it
+only says that the update is required.
+
+To require one, set the oldest version that may stay in `apps/desktop/update-policy.json`, in the commit you release:
+
+```json
+{ "requiredBelow": "0.8.1" }
+```
+
+Every app older than 0.8.1 then has to update, from this release or any later one. Leave the value there for the next
+releases and raise it only when needed; `null` requires nothing. It cannot be newer than the release itself, so a
+staging build uses its own version (`0.8.1-staging.2`). The release check compares the published `latest*.yml` with
+this file. Apps from before this feature ignore it, and `.deb` and disk image installs only see "Update available".
+
+### Update channels
 
 Each installation follows one **update channel**, chosen in the tray or the Runtime menu under **Update channel**
 ([ADR-0109](adr/0109-desktop-update-channels.md)):

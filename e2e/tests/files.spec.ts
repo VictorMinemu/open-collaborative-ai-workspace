@@ -514,7 +514,7 @@ test.describe("the sandbox asleep", () => {
       await expect(panel).toHaveAttribute("data-root", "sandbox", { timeout: 15_000 });
       await expect(panel).toHaveAttribute("data-state", "asleep");
       await expect(panel).toContainText("Nova's sandbox is asleep");
-      await expect(panel).toContainText("Its files are here as it left them. It wakes when Nova needs it.");
+      await expect(panel).toContainText("own isolated computer, where it creates files and runs programs");
       const wake = panel.getByTestId("sandbox-wake");
       await expect(wake).toHaveText("Wake it");
       // Its files stay listed while it sleeps.

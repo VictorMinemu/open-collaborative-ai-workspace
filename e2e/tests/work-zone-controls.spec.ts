@@ -165,13 +165,13 @@ test("Work Zone model picker (ref): search, favorites, provider rail, shortcuts 
     await picker.getByTestId("model-search").fill("");
     await expect(options).toHaveCount(5);
 
-    // ---- the other runtime is listed, disabled, with the D-08 sentence
+    // ---- the other runtime is one pick away (ADR-0158); the sentence says what a pick does
     await picker.getByTestId("model-rail-codex").click();
     await expect(picker.getByTestId("model-provider-note")).toHaveText(
-      "Switching provider inside a chat is not available yet",
+      "Codex continues this session. It reads the conversation so far.",
     );
     await expect(options.first()).toContainText("GPT-6.1 Sol");
-    await expect(options.first()).toHaveAttribute("aria-disabled", "true");
+    await expect(options.first()).toHaveAttribute("aria-disabled", "false");
     await bothThemes(page, `wz-model-picker-${tag}-codex`);
     await picker.getByTestId("model-rail-claude-code").click();
     await expect(options.first()).toHaveAttribute("data-model-id", "opus");

@@ -1,5 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,14 +46,34 @@ export interface EmptyTestDatabase {
 
 const PW = { migrator: "migrator-test-pw", app: "app-test-pw", auth: "auth-test-pw" };
 
+const PORT_CLAIMS = join(tmpdir(), "ocw-test-ports");
+const PORT_CLAIM_MS = 10 * 60_000;
+
+/** Whether this call is the one that may use `port`: a file per port, which only one process can create. */
+function claimPort(claims: string, port: number): boolean {
+  const file = join(claims, String(port));
+  mkdirSync(claims, { recursive: true });
+  const age = Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+  if (age > PORT_CLAIM_MS) rmSync(file, { force: true });
+  try {
+    closeSync(openSync(file, "wx"));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+}
+
 /**
  * Host port for a container's port, for `withExposedPorts`. Left to itself Docker picks from 32768–60999, which overlaps
  * the ports macOS gives to servers of the tests themselves (49152–65535). There both can hold the same port without an
- * error, and a test then talks to somebody else's server.
+ * error, and a test then talks to somebody else's server. A port answers only once its container runs, so each pick is
+ * also claimed, for every test run of this machine.
  */
 export async function testPort(
   container: number,
   pick = () => 20_000 + Math.floor(Math.random() * 12_768),
+  claims = PORT_CLAIMS,
 ): Promise<{ container: number; host: number }> {
   for (;;) {
     const host = pick();
@@ -52,7 +82,7 @@ export async function testPort(
       socket.once("connect", () => resolve(true));
       socket.once("error", () => resolve(false));
     }).finally(() => socket.destroy());
-    if (!taken) return { container, host };
+    if (!taken && claimPort(claims, host)) return { container, host };
   }
 }
 
@@ -90,6 +120,14 @@ const TEMPLATE_DB = "ocw_template";
 
 /** Settings for a server that only ever holds one run's throwaway data: no disk syncs, nothing to survive a crash. */
 const THROWAWAY = ["fsync=off", "synchronous_commit=off", "full_page_writes=off"];
+
+/** `pnpm verify` only: the code and the parts of the database a test uses (scripts/vitest/used-code-recorder.mjs). */
+interface UsedCodeRecorder {
+  seed<M>(key: string, superuserUrl: string, run: () => Promise<M>): Promise<M>;
+  cloned(key: string): void;
+  closing(superuserUrl: string): Promise<void>;
+}
+const usedCodeRecorder = () => (globalThis as { __ocwUsedCode?: UsedCodeRecorder }).__ocwUsedCode;
 
 export interface SharedServer {
   host: string;
@@ -138,16 +176,23 @@ export function shareServers(
  * Starts `count` servers and migrates a template database in each, once per integration run. A test file then leases
  * a free server and clones its template (about 0.2 s) instead of starting a container and applying every migration
  * (about 6 s, far more under load). Only one database uses a server at a time, so cluster-wide views such as
- * pg_stat_activity and pg_locks still show that file's connections alone.
+ * pg_stat_activity and pg_locks still show that file's connections alone. `settings`: more server settings. `ready` runs
+ * on each server once its template is migrated.
  */
-export async function startSharedTestServers(count: number): Promise<SharedSet> {
+export async function startSharedTestServers(
+  count: number,
+  {
+    settings = [],
+    ready,
+  }: { settings?: string[]; ready?: (superuserUrl: string, index: number) => Promise<void> } = {},
+): Promise<SharedSet> {
   const started = await startAllOrNone(
-    Array.from({ length: count }, async () => {
+    Array.from({ length: count }, async (_, index) => {
       const container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE)
         .withDatabase(TEMPLATE_DB)
         .withUsername("postgres")
         .withPassword("postgres")
-        .withCommand(["postgres", ...THROWAWAY.flatMap((setting) => ["-c", setting])])
+        .withCommand(["postgres", ...[...THROWAWAY, ...settings].flatMap((setting) => ["-c", setting])])
         .withExposedPorts(await testPort(5432))
         .start();
       try {
@@ -159,6 +204,7 @@ export async function startSharedTestServers(count: number): Promise<SharedSet> 
           passwords: PW,
           log: () => {},
         });
+        await ready?.(`postgres://postgres:postgres@${host}:${port}/${TEMPLATE_DB}`, index);
       } catch (err) {
         await container.stop().catch(() => {});
         throw err;
@@ -275,6 +321,7 @@ async function cloneFromTemplate({ server, release }: Lease, templateDb: string)
     authUrl: url("ocw_auth", PW.auth, name),
     stop: async () => {
       try {
+        await usedCodeRecorder()?.closing(superuserUrl);
         await drop();
       } finally {
         release();
@@ -285,12 +332,6 @@ async function cloneFromTemplate({ server, release }: Lease, templateDb: string)
 
 async function cloneTestDatabase(lease: Lease): Promise<TestDatabase> {
   return cloneFromTemplate(lease, TEMPLATE_DB);
-}
-
-/** `pnpm verify` only: tells its recorder which code a shared fixture rests on (scripts/vitest/used-code-recorder.mjs). */
-interface UsedCodeRecorder {
-  seed<M>(key: string, run: () => Promise<M>): Promise<M>;
-  cloned(key: string): void;
 }
 
 /**
@@ -312,7 +353,7 @@ export async function startFixtureTemplateDatabase<M>(
   if (!lease) return undefined;
   const safeKey = templateKey.replace(/[^a-z0-9_]/gi, "_").toLowerCase();
   const tplDb = `ocw_tpl_${safeKey}`;
-  const usedCode = (globalThis as { __ocwUsedCode?: UsedCodeRecorder }).__ocwUsedCode;
+  const usedCode = usedCodeRecorder();
   const metaFile = join(lease.leasesDir, `tpl-${lease.index}-${safeKey}.json`);
   const { host, port } = lease.server;
   const url = (user: string, pw: string, db: string) => `postgres://${user}:${pw}@${host}:${port}/${db}`;
@@ -347,7 +388,9 @@ export async function startFixtureTemplateDatabase<M>(
         stop: async () => {},
       };
       try {
-        meta = await (usedCode ? usedCode.seed(safeKey, () => seed(tplHandle)) : seed(tplHandle));
+        meta = await (usedCode
+          ? usedCode.seed(safeKey, superuserUrl, () => seed(tplHandle))
+          : seed(tplHandle));
       } catch (err) {
         await admin(`drop database if exists ${tplDb} with (force)`).catch(() => {});
         throw err;

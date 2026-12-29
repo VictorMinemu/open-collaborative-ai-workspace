@@ -1,5 +1,6 @@
 // Vitest coverage provider that records which functions of this repository each API integration test runs
-// (V8 precise coverage), for `pnpm verify` (`used-code-store.mjs`). It reports no coverage.
+// (V8 precise coverage) and what it uses of the database (`used-database-recorder.mjs`), for `pnpm verify`
+// (`used-code-store.mjs`). It reports no coverage.
 //
 // `OCW_VERIFY_USED_DIR` gets one JSON file per test file, one per shared fixture seed, and in `scripts/` each compiled
 // module once. A fixture template is seeded by the first test that needs it and cloned by the others, so what the seed
@@ -9,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { Session } from "node:inspector";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseRecorder } from "./used-database-recorder.mjs";
 
 const OUT = process.env.OCW_VERIFY_USED_DIR;
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -37,13 +39,22 @@ class Recorder {
   #session = new Session();
   #modules = new Map();
   #fixtures = new Set();
+  #database = new DatabaseRecorder(ROOT);
 
   constructor() {
     mkdirSync(join(OUT, "scripts"), { recursive: true });
     this.#session.connect();
     this.#post("Profiler.enable");
     this.#post("Debugger.enable");
-    this.#post("Profiler.startPreciseCoverage", { callCount: true, detailed: false });
+    this.#start();
+  }
+
+  /**
+   * V8 reports a function once from here on, not at every `#take`. Counting its calls would keep it from optimizing any
+   * code: twice the time in a test that computes a lot.
+   */
+  #start() {
+    this.#post("Profiler.startPreciseCoverage", { callCount: false, detailed: false });
   }
 
   #post(method, params) {
@@ -68,7 +79,7 @@ class Recorder {
     return { hash, name };
   }
 
-  /** Adds what ran since the last call (V8 resets its counters) to `into`. */
+  /** Adds what ran for the first time since `#start` to `into`. */
   #take(into) {
     for (const { url, scriptId, functions } of this.#post("Profiler.takePreciseCoverage").result) {
       const file = relativePath(url);
@@ -91,10 +102,22 @@ class Recorder {
   #plain = (modules) =>
     [...modules].map(([file, { hash, name, ran }]) => ({ file, hash, script: name, ran: [...ran].sort() }));
 
-  /** Runs the seed of a shared fixture; what it runs is kept under the fixture's key, and counts for this test too. */
-  async seed(key, run) {
+  /** The test is done with its database at `url`, about to be dropped. */
+  closing(url) {
+    return this.#database.read(url);
+  }
+
+  /**
+   * Runs the seed of a shared fixture in the database at `url`; what it runs is kept under the fixture's key, and counts
+   * for this test too.
+   */
+  async seed(key, url, run) {
     this.#take(this.#modules);
+    this.#post("Profiler.stopPreciseCoverage");
+    this.#start(); // so that what ran before is reported again if the seed runs it too
     const meta = await run();
+    await this.#database.read(url); // with what prepared that database just before
+    const used = this.#database.used(url);
     const ran = new Map();
     this.#take(ran);
     for (const [file, module] of ran) {
@@ -102,7 +125,10 @@ class Recorder {
       if (mine) for (const range of module.ran) mine.ran.add(range);
       else this.#modules.set(file, { ...module, ran: new Set(module.ran) });
     }
-    write(join(OUT, `fixture-${key}-${process.pid}.json`), JSON.stringify({ modules: this.#plain(ran) }));
+    write(
+      join(OUT, `fixture-${key}-${process.pid}.json`),
+      JSON.stringify({ modules: this.#plain(ran), ...used }),
+    );
     return meta;
   }
 
@@ -114,10 +140,16 @@ class Recorder {
     this.#take(this.#modules);
     this.#post("Profiler.stopPreciseCoverage");
     this.#session.disconnect();
+    this.#database.stop();
     const test = [...this.#modules.keys()].find((file) => RECORDED.test(file));
     if (!test) return;
     const name = createHash("sha256").update(test).digest("hex");
-    const record = { test, fixtures: [...this.#fixtures], modules: this.#plain(this.#modules) };
+    const record = {
+      test,
+      fixtures: [...this.#fixtures],
+      modules: this.#plain(this.#modules),
+      ...this.#database.used(),
+    };
     write(join(OUT, `test-${name}.json`), JSON.stringify(record));
   }
 }

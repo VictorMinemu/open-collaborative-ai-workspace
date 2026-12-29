@@ -15,8 +15,12 @@ import type { HashAtom } from "./hash";
 /** One `app.approval_requests` row, as every kind hook receives it. */
 export type ApprovalRow = typeof approvalRequests.$inferSelect;
 
-/** What `apply` reports: a domain conflict is a result code (the request becomes `failed`), never a throw. */
-export type ApplyResult = { ok: true } | { ok: false; code: string };
+/**
+ * What `apply` reports: a domain conflict is a result code (the request becomes `failed`), never a throw. `waiting`
+ * (ADR-0154): the action is allowed but someone else has to answer first, with this code for the bot. The request stays
+ * `approved` and used, and the kind's owner ends it once with `settleWaiting`.
+ */
+export type ApplyResult = { ok: true; waiting?: string } | { ok: false; code: string };
 
 /**
  * One kind of approval (ADR-0023). Registered once per service; every hook runs inside the caller's transaction.

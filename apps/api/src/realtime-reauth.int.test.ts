@@ -477,6 +477,52 @@ describe("overlapping subscribes (latest wins)", () => {
   });
 });
 
+describe("a subscription the server could not decide or keep up with", () => {
+  it("a failing authorizer is `subscribe_failed`, never `forbidden`; the next sub on the same socket works", async () => {
+    const id = await channel("blip", "public");
+    const topic = `conv:${id}`;
+    const rt = stack.built.core.realtime;
+    const original = rt.authorizeTopic;
+    const s = await openSocket(stack.baseUrl, await admin.token());
+    try {
+      rt.authorizeTopic = () => Promise.reject(new Error("database restarting"));
+      s.send({ op: "sub", topic });
+      const refused = await waitFor(() => s.frames.find((f) => f.op === "err" && f.topic === topic));
+      expect(refused.code).toBe("subscribe_failed");
+      rt.authorizeTopic = original;
+      s.send({ op: "sub", topic });
+      await waitFor(() => s.frames.find((f) => f.op === "subscribed" && f.topic === topic));
+    } finally {
+      rt.authorizeTopic = original;
+      s.socket.close();
+    }
+  });
+
+  it("closes the sockets with 1012 when Redis comes back, and the cursor brings what was missed", async () => {
+    const id = await channel("redis-blip", "public");
+    const topic = `conv:${id}`;
+    const s = await openSocket(stack.baseUrl, await admin.token());
+    s.send({ op: "sub", topic });
+    await waitFor(() => s.frames.find((f) => f.op === "subscribed" && f.topic === topic));
+    const closed = new Promise<number>((resolve) => s.socket.once("close", resolve));
+    await stack.built.core.bus.pub.sendCommand(["CLIENT", "KILL", "TYPE", "pubsub"]);
+    expect(await closed).toBe(1012);
+    await ok(
+      admin.request("POST", `/api/v1/conversations/${id}/messages`, {
+        body: "while away",
+        clientMessageId: randomUUID(),
+      }),
+    );
+    const again = await openSocket(stack.baseUrl, await admin.token());
+    try {
+      again.send({ op: "sub", topic, afterSeq: 0 });
+      await waitFor(() => again.frames.find((f) => f.type === "message.created" && f.topic === topic));
+    } finally {
+      again.socket.close();
+    }
+  });
+});
+
 /** Records every live re-decision the stack's gateway makes (the gateway calls the service method per job). */
 function watchReauth() {
   const rt = stack.built.core.realtime;

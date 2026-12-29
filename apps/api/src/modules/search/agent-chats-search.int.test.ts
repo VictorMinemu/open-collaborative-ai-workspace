@@ -142,6 +142,8 @@ beforeAll(async () => {
   [launch, launchLine] = await chat(nova, "Acme kickoff", "Q1 launch plan");
   await ok(sam.request("PATCH", `/api/v1/agent-chats/${launch}`, { archived: true }));
   await su.query("delete from app.agent_usage_daily");
+  // Named by Sam: otherwise the first message below also names it (ADR-0156), whenever that job runs.
+  await ok(sam.request("PATCH", `/api/v1/agent-chats/${novaDm}`, { title: "Day to day" }));
   dmLine = (
     await ok(sam.request("POST", `/api/v1/conversations/${novaDm}/messages`, { body: "Acme called again" }))
   ).id;

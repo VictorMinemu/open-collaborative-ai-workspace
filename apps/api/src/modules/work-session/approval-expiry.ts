@@ -188,6 +188,18 @@ export async function reconcileAllowances(
   // Only a system transaction can attest every source. A policy editor can
   // revoke grants, but cannot use or replay them on another person's behalf.
   if (!revoke) return { live: tenantOf(tx).userId === null ? sources : [] };
+  return { pending: await requestRetirement(tx, deps, s, generation, { legacy }), live: [] };
+}
+
+/** Session row is locked. Ask the device to prove that the session's process is gone, and withdraw every allowance it
+ * held. Until the proof arrives the session's events are dropped and nothing starts (`pendingRetirement`). */
+export async function requestRetirement(
+  tx: Tx,
+  deps: WorkSessionDeps,
+  s: SessionRow,
+  generation: number,
+  detail: { legacy?: boolean; reason?: "runtime_switch" } = {},
+): Promise<Retirement> {
   const commandId = await deps.hub.enqueue(tx, {
     deviceId: s.deviceId,
     workSessionId: s.id,
@@ -232,9 +244,9 @@ export async function reconcileAllowances(
     resourceId: s.id,
     deviceId: s.deviceId,
     sessionId: s.id,
-    metadata: { commandId, deviceGeneration: generation, legacy },
+    metadata: { commandId, deviceGeneration: generation, legacy: false, ...detail },
   });
-  return { pending: record, live: [] };
+  return record;
 }
 
 export async function confirmRetirement(
@@ -242,7 +254,7 @@ export async function confirmRetirement(
   deps: WorkSessionDeps,
   s: SessionRow,
   pending: Retirement,
-  source: "inventory" | "command",
+  source: "inventory" | "command" | "ended",
 ) {
   const [confirmed] = await tx
     .update(workSessionRetirements)
@@ -259,7 +271,7 @@ export async function confirmRetirement(
     )
     .returning();
   if (!confirmed) throw Error("Approval retirement changed");
-  if (source === "inventory") await deps.hub.supersedeCommands(tx, s.deviceId, [pending.commandId]);
+  if (source !== "command") await deps.hub.supersedeCommands(tx, s.deviceId, [pending.commandId]);
   // A launch awaiting its receipt can still contain the obsolete provider
   // conversation. It cannot serve as the replacement after either kind of proof.
   const stale = await tx
@@ -288,8 +300,9 @@ export async function confirmRetirement(
   s.mcpGeneration = null;
   await deps.audit.record(tx, {
     action: "work_session.retired",
-    actorKind: "device",
-    actorId: s.deviceId,
+    ...(source === "ended"
+      ? { actorKind: "system" as const }
+      : { actorKind: "device" as const, actorId: s.deviceId }),
     resourceType: "work_session",
     resourceId: s.id,
     deviceId: s.deviceId,

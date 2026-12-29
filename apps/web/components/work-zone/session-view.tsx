@@ -69,6 +69,7 @@ import { AgentBar, StopTurnButton, stoppableTurn } from "./agent-bar";
 import { ApprovalBanner } from "./approval-banner";
 import { ChangesCard } from "./changes-card";
 import { CheckoutActions } from "./checkout-choice";
+import { SessionFamily } from "./child-sessions";
 import { Composer, type ComposerApi } from "./composer";
 import { ConnectorCallBanner, ConnectorPlaces } from "./connector-rows";
 import { EventStream } from "./event-stream";
@@ -838,6 +839,7 @@ function LoadedSession({
             archived={session.status === "archived"}
           />
         ) : null}
+        <SessionFamily session={session} />
         <div className="flex min-h-0 flex-1">
           <DropZone
             conversationLabel={session.title}

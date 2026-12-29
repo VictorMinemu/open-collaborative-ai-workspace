@@ -45,6 +45,8 @@ export function testDeviceSupervisor(origin: string, desktopKey?: KeyObject, pro
     locked: false,
     substitute: "" as "" | "exchange" | "socket" | "token" | "expired",
     beforeToken: undefined as Promise<void> | undefined,
+    /** The device was removed: its challenge still answers, its proof gets the uniform 401. */
+    removed: false,
   };
   const provider: ProtectedDeviceProvider = {
     ...protectedSignerSlots((_scope, id) => ({
@@ -191,6 +193,7 @@ export async function signedDeviceFixture(
       exchanges.delete(challengeId);
       if (
         !challenge ||
+        control.removed ||
         Date.now() >= challenge.expiresAt ||
         key !== signer.publicKey ||
         !verify(null, deviceProofBytes(challenge), publicKey, Buffer.from(proof.signature, "base64url"))

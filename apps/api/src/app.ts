@@ -7,6 +7,7 @@ import {
   DEVICE_LINK_MAX_DEVICE_FRAME_BYTES,
   HealthResponse,
   INSTALLED_WORKSPACE_ORIGIN,
+  isWorkspaceLivePath,
   PROMPT_ORIGIN_HEADER,
   PROMPT_ORIGIN_ROUTE,
   PromptOriginTarget,
@@ -234,6 +235,8 @@ export async function buildApp(
     /** Test hook: how a Git site's host resolves for clone checks (07.22-12, D-18); never from the environment. */
     cloneLookup?: CloneLookup;
     messagingWorker?: ConnectWorker;
+    /** Test hook: a shorter wait for a live view's holder whose connection dropped (ADR-0153); never from the env. */
+    liveGraceMs?: number;
   } = {},
 ): Promise<BuiltApp> {
   const app = Fastify({
@@ -389,7 +392,7 @@ export async function buildApp(
     }
   });
   // The installed client has a single private origin. Scope that trust to the
-  // reviewed application operations and /ws. Other modules retain the web origin set.
+  // reviewed application operations, /ws and the two live views (ADR-0153). Other modules retain the web origin set.
   const clientOrigins = new Set([...allowedOrigins, INSTALLED_WORKSPACE_ORIGIN]);
   const installationPaths = new Map([
     ...WorkspaceAuthRequest.options.map(
@@ -397,8 +400,10 @@ export async function buildApp(
     ),
     ["/api/auth/token", "GET"],
     [PROMPT_ORIGIN_ROUTE, "POST"],
-    ["/ws", "GET"],
   ] as readonly (readonly [string, string])[]);
+  // The sockets of the installed client: each proves its session before the upgrade (`authenticateUpgrade`).
+  const installedSocket = (method: string, url: string) =>
+    method === "GET" && (url === "/ws" || isWorkspaceLivePath(url));
   const rejectOrigin = () => new HttpError(403, "invalid_origin", "Use the configured workspace origin.");
   app.addHook("onRequest", async (req) => {
     const origin = req.headers.origin;
@@ -421,16 +426,20 @@ export async function buildApp(
     const method = req.method === "OPTIONS" ? req.headers["access-control-request-method"] : req.method;
     if (
       !method ||
-      (installationPaths.get(req.url) !== method && !workspaceOperation(method, req.url)) ||
+      (installationPaths.get(req.url) !== method &&
+        !installedSocket(method, req.url) &&
+        !workspaceOperation(method, req.url)) ||
       (req.headers.referer !== undefined && req.headers.referer !== `${INSTALLED_WORKSPACE_ORIGIN}/login`) ||
-      (req.url !== "/ws" && req.headers.authorization !== undefined) ||
+      (!installedSocket(method, req.url) && req.headers.authorization !== undefined) ||
       (req.headers["x-ocw-workspace"] !== undefined && req.headers["x-ocw-workspace"] !== "installed")
     )
       throw rejectOrigin();
   });
   app.addHook("preValidation", async (req) => {
     if (req.headers.origin !== INSTALLED_WORKSPACE_ORIGIN || req.method === "OPTIONS") return;
-    const operation = workspaceOperation(req.method, req.url);
+    const operation = installedSocket(req.method, req.url)
+      ? undefined
+      : workspaceOperation(req.method, req.url);
     const expected = req.headers["x-ocw-viewer"];
     const challenge = req.url === PROMPT_ORIGIN_ROUTE;
     if ((operation || challenge) && req.headers["x-ocw-workspace"] !== "installed") throw rejectOrigin();
@@ -448,7 +457,7 @@ export async function buildApp(
         sessionId: current.sessionId,
       };
     } else if (expected !== undefined || (operation && req.headers.cookie)) throw rejectOrigin();
-    if (req.url === "/ws" || req.url === "/api/auth/token") return;
+    if (installedSocket(req.method, req.url) || req.url === "/api/auth/token") return;
     if (challenge) {
       if (req.headers["content-type"] !== "application/json") throw rejectOrigin();
       return;
@@ -506,6 +515,12 @@ export async function buildApp(
   // 60/min among them; the routes keep their own numbers. While Redis cannot answer (down, reconnecting, or slower
   // than 250 ms), hits are counted in this instance's memory: sign-in and device tokens keep working, still limited.
   await app.register(rateLimit, { global: false, store: redisRateLimitStore(bus.pub) });
+  // ADR-0153: before the plugin's own hook, which closes every socket: a live view closed by a shutdown is a dropped
+  // connection its holder may come back from, not a person leaving.
+  let stopping = false;
+  app.addHook("preClose", async () => {
+    stopping = true;
+  });
   await app.register(websocket, {
     options: {
       // 256 KiB. The daemon bounds every diff.result under this (local-runtime/src/diff-frame.ts, 07.17.1.1 D-14):
@@ -728,7 +743,12 @@ export async function buildApp(
   // Phase 07.13: the Work Zone browser on members' devices (beside the bots' `browser` module); its device frames
   // (`browser.event`, live frames, sign-in loads) go to this module; 07.13-10: it serves the live view with the gateway's
   // origins.
-  const workBrowser = createWorkBrowserModule(core, { hub: deviceModule.hub, allowedOrigins });
+  const workBrowser = createWorkBrowserModule(core, {
+    hub: deviceModule.hub,
+    allowedOrigins: clientOrigins,
+    stopping: () => stopping,
+    ...(opts.liveGraceMs ? { graceMs: opts.liveGraceMs } : {}),
+  });
   deviceModule.hub.setBrowserHandler(workBrowser.deviceHandler);
   // Phase 07.8: bot sandboxes (D-02 (b), D-09, D-11); built before the Agent Channel, which serves the bots' sandbox
   // routes with its sandboxd client.
@@ -772,7 +792,9 @@ export async function buildApp(
     mail: createSignInMail(core, perms),
     events: sandbox.events,
     client: sandbox.client,
-    allowedOrigins,
+    allowedOrigins: clientOrigins,
+    stopping: () => stopping,
+    ...(opts.liveGraceMs ? { graceMs: opts.liveGraceMs } : {}),
     activityPhrase: currentPhrase,
   });
   core.revokeMemberAuthority = browser.revokeMemberAuthority;

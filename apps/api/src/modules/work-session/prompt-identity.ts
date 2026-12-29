@@ -85,7 +85,7 @@ export function transitionIdentity(p: StoredPrompt) {
 type Transition =
   | {
       action: "cancelled";
-      cause: "archive" | "owner_changed" | "folder_closed" | "checkout_cancelled";
+      cause: "archive" | "owner_changed" | "folder_closed" | "checkout_cancelled" | "child_ended";
       byAgentId?: string | undefined;
     }
   | { action: "requeued"; reason: "account_replaced" | "account_unavailable" | "restart" | "unjoined" }

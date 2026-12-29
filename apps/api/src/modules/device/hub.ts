@@ -50,6 +50,8 @@ import {
   SessionArtifactAck,
   SessionArtifactCommandFrame,
   SessionArtifactPublishPayload,
+  type SessionChildFrame,
+  SessionChildResultFrame,
   type SessionRenameFrame,
   SessionRenameResultFrame,
   type SessionSettleFrame,
@@ -389,6 +391,13 @@ export interface DeviceSessionToolHandler {
     frame: SessionSettleFrame,
     reply: (frame: SessionSettleResultFrame) => SendResult,
     /** When the link received the frame (`Date.now()`), before it waited behind earlier frames (IN-03). */
+    receivedAt?: number,
+  ): Promise<void>;
+  /** ADR-0158: the agent's child-session tools; answered with `session.child.result`. Same contract. */
+  onSessionChild?(
+    device: VerifiedDeviceSocket,
+    frame: SessionChildFrame,
+    reply: (frame: SessionChildResultFrame) => SendResult,
     receivedAt?: number,
   ): Promise<void>;
 }
@@ -1498,20 +1507,22 @@ export class DeviceHub {
 
   /**
    * 07.13 (PD-16, P7), 07.13.1.1 (PD-09), 07.13.1.1.2 (D-06): a frame answering a request on `socket` (the
-   * `browser.signin.state`, `session.rename.result` or `session.settle.result` reply), sent on that socket only:
-   * validated with its own schema (throws otherwise) and size-checked like every frame. Never queued, never published,
-   * never logged (a sign-in state is the only frame carrying a storage state).
+   * `browser.signin.state`, `session.rename.result`, `session.settle.result` or `session.child.result` reply), sent on
+   * that socket only: validated with its own schema (throws otherwise) and size-checked like every frame. Never queued,
+   * never published, never logged (a sign-in state is the only frame carrying a storage state).
    */
   replyOn(
     socket: WebSocket,
-    frame: BrowserServerFrame | SessionRenameResultFrame | SessionSettleResultFrame,
+    frame: BrowserServerFrame | SessionRenameResultFrame | SessionSettleResultFrame | SessionChildResultFrame,
   ): SendResult {
     const parsed =
       frame.type === "session.rename.result"
         ? SessionRenameResultFrame.parse(frame)
         : frame.type === "session.settle.result"
           ? SessionSettleResultFrame.parse(frame)
-          : BrowserServerFrame.parse(frame);
+          : frame.type === "session.child.result"
+            ? SessionChildResultFrame.parse(frame)
+            : BrowserServerFrame.parse(frame);
     return this.send(socket, parsed);
   }
 

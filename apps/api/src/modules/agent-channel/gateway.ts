@@ -136,6 +136,8 @@ export function registerCellGateway(
         binding = null;
         void old?.release().catch(() => {});
       };
+      // Same as the browser gateway: frames lost while Redis was away come back by the plugin's own cursor.
+      const stopGaps = core.realtime.onGap(() => socket.close(1012, "resume"));
       const heartbeat = setInterval(() => {
         if (!alive) {
           socket.terminate();
@@ -257,6 +259,7 @@ export function registerCellGateway(
       });
 
       socket.on("close", () => {
+        stopGaps();
         detach?.();
         clearInterval(heartbeat);
         release();

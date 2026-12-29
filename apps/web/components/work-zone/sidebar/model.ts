@@ -322,22 +322,43 @@ export interface SidebarModel {
 const folderSharing = (r: PersonalRepo) =>
   r.sharedBy ? sharedByText(r.sharedBy) : sharedWithText(r.sharedWith);
 
-/** The sub-rows of one project or repository: the active sessions capped, plus the open one. */
+/**
+ * The sub-rows of one project or repository: the active sessions capped, plus the open one. ADR-0158: a child session
+ * sits right under the one that started it, up to the same cap, and takes no place from the others.
+ */
 function subRows(
   sessions: readonly WorkSession[],
   input: SidebarInput,
   cap: number,
 ): { sessions: WorkSession[]; more: number } {
   const active = sessions.filter((s) => isActiveSession(s, input.now)).sort(bySubRowOrder);
-  const shown = active.slice(0, cap);
+  const ids = new Set(active.map((s) => s.id));
+  const nested = (s: WorkSession) => !!s.parentSessionId && ids.has(s.parentSessionId);
   const open = input.openSessionId ? sessions.find((s) => s.id === input.openSessionId) : undefined;
+  const tops = active.filter((s) => !nested(s)).slice(0, cap);
+  if (open && !nested(open) && !tops.includes(open)) tops.push(open);
+  const shown = tops.flatMap((top) => {
+    const kept = active.filter((s) => s.parentSessionId === top.id).slice(0, cap);
+    if (open?.parentSessionId === top.id && !kept.includes(open)) kept.push(open);
+    return [top, ...kept];
+  });
   if (open && !shown.includes(open)) shown.push(open);
   return { sessions: shown, more: active.filter((s) => !shown.includes(s)).length };
 }
 
-/** What a collapsed section, project or repository keeps in sight: the open session and the ones in `needs`. */
-const keptSessions = (all: readonly WorkSession[], input: SidebarInput) =>
-  all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+/**
+ * What a collapsed section, project or repository keeps in sight: the open session and the ones in `needs`, a child
+ * right under its parent when both stay (ADR-0158).
+ */
+function keptSessions(all: readonly WorkSession[], input: SidebarInput): WorkSession[] {
+  const keep = all.filter((s) => s.id === input.openSessionId || (input.needs?.has(s.id) ?? false));
+  const ids = new Set(keep.map((s) => s.id));
+  const withChildren = (s: WorkSession): WorkSession[] => [
+    s,
+    ...keep.filter((c) => c.parentSessionId === s.id).flatMap(withChildren),
+  ];
+  return keep.filter((s) => !s.parentSessionId || !ids.has(s.parentSessionId)).flatMap(withChildren);
+}
 
 /** The row with its own fold applied: collapsed, its sessions are only the kept ones. */
 function folded<R extends { sessions: WorkSession[]; more: number }>(

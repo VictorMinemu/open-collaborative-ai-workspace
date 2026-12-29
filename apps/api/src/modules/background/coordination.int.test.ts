@@ -99,6 +99,26 @@ it("allows only a participant to prepare the exact revision in an isolated priva
   expect(
     (await s.su.query("select state from app.coordination_cases where id=$1", [mine.id])).rows[0].state,
   ).toBe("requested");
+
+  // ADR-0156: a brief whose turn was lost is asked again as the same brief, without tools, while it is still current.
+  const lose = (eventId: string) =>
+    s.su.query("update app.agent_turns set lost_at=now() where event_id=$1", [eventId]);
+  const again = (eventId: string) =>
+    s.sam.request("POST", `/api/v1/agent-turns/${eventId}/retry`, {}) as Promise<Res>;
+  await lose(event.eventId);
+  await ok(again(event.eventId));
+  const [retried] = (
+    await s.su.query(
+      `select payload from app.stream_events where type='agent.mention.v1' and payload->'message'->>'id'=$1
+         and payload->>'eventId'<>$2`,
+      [chat.message.id, event.eventId],
+    )
+  ).rows.map((r) => r.payload);
+  expect(retried.caseBrief).toEqual(event.caseBrief);
+  expect(retried.turn).toMatchObject({ tainted: true, tools: [], toolFlags: {}, memory: [] });
+  await lose(retried.eventId);
+  await ok(s.sam.request("POST", `${route}/${mine.id}`, { action: "accept", version: 1 }) as Promise<Res>);
+  expect((await again(retried.eventId)).status).toBe(409);
 });
 
 it("preserves the commitment until both sides agree to the exact proposed date", async () => {

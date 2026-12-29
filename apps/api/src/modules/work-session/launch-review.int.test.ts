@@ -207,26 +207,19 @@ it("retires an abandoned review and honors an earlier admission deadline", async
 });
 
 it("rejects a changed live destination even when the original device reconnects", async () => {
-  const f = fixture(),
-    input = draft(),
-    review = await saved(input);
-  const { rows } = await f.su.query("select current_connection_id from app.devices where id=$1", [
-    world.deviceId,
-  ]);
-  const previous = rows[0].current_connection_id;
-  await f.su.query("update app.devices set current_connection_id=$2 where id=$1", [
-    world.deviceId,
-    randomUUID(),
-  ]);
-  try {
-    expect(await consume(review.ref)).toBeNull();
-    expect(await state(review.operationId)).toEqual(closed("rejected"));
-  } finally {
-    await f.su.query("update app.devices set current_connection_id=$2 where id=$1", [
-      world.deviceId,
-      previous,
-    ]);
-  }
+  const review = await saved(draft());
+  const connect = (tx: Tx, id: string) =>
+    tx.execute(sql`update app.devices set current_connection_id=${id} where id=${world.deviceId}`);
+  // In one transaction: the hub closes a socket whose connection it sees replaced, and later tests need this one.
+  await run(async (tx) => {
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`select current_connection_id as id from app.devices where id=${world.deviceId}`,
+    );
+    await connect(tx, randomUUID());
+    expect(await consumeLaunchReview(deps(), tx, creator(), review.ref)).toBeNull();
+    await connect(tx, rows[0]!.id);
+  });
+  expect(await state(review.operationId)).toEqual(closed("rejected"));
   expect(await load(review.ref)).toBeNull();
 });
 

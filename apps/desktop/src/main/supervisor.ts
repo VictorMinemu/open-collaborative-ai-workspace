@@ -22,6 +22,9 @@ export interface SupervisorDeps {
   holdIdle?: (owner: VerifiedDaemon) => Promise<string | null>;
   /** `appUpdateRelease` for a hold `holdIdle` returned; never throws. */
   releaseHold?: (owner: VerifiedDaemon, holdId: string) => Promise<void>;
+  /** ADR-0162: an unpaired computer's own updates level, null once paired. Counts only for a required update, and
+   * only while the runtime reports no level. */
+  unpairedLevel?: () => string | null;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -94,6 +97,14 @@ export class DaemonSupervisor extends EventEmitter {
   get report() {
     return this.latest;
   }
+  /** Starts that failed in a row, for the reason shown to the person. */
+  get failures() {
+    return this.attempt;
+  }
+  /** Every start so far failed and the next one is only scheduled: this shell runs no process now. */
+  get waitingToRestart() {
+    return this.restartTimer !== null && !this.child && !this.bound;
+  }
   get nextDelayMs() {
     return backoffDelay(this.attempt, this.opts);
   }
@@ -110,6 +121,15 @@ export class DaemonSupervisor extends EventEmitter {
     this.wanted = true;
     if (this._state === "stopped") this.setState("starting");
     await this.poll();
+  }
+
+  /** The person asked: skip the wait between failed starts and count from zero. A live process is only asked again. */
+  async retry() {
+    if (this.stopping) return;
+    if (this.restartTimer !== null) this.clearTimer(this.restartTimer);
+    this.restartTimer = null;
+    this.attempt = 0;
+    await this.start();
   }
 
   /** Called by the shell's existing bounded status timer, including after
@@ -332,16 +352,20 @@ export class DaemonSupervisor extends EventEmitter {
   async stopForInstall(
     hold: { instanceId: string; holdId: string } | null,
     current: () => boolean = () => true,
-    automatic = false,
+    automatic: boolean | "required" = false,
   ) {
     if (!current() || this.stopping || (this.checking && this._state !== "running")) return false;
     if (!hold) {
-      if (this._state !== "stopped" || this.child || this.bound) return false;
-      const revision = this.revision;
-      const absent = () =>
-        current() && revision === this.revision && this._state === "stopped" && !this.child && !this.bound;
-      const result = await this.deps.ownership.probe();
-      return result.state === "absent" && absent() && (await this.deps.ownership.retire()) && absent();
+      // A runtime that never starts must not keep the app from the update that repairs it. It is stopped here only
+      // between two starts, and the proof below still has to find no owner.
+      const failing = this.waitingToRestart;
+      if (failing) {
+        this.cancel();
+        this.setState("stopped");
+      }
+      const allowed = await this.provenAbsent(current);
+      if (!allowed && failing && this._state === "stopped" && !this.wanted) await this.start();
+      return allowed;
     }
     const owner = this.bound;
     if (!owner || hold.instanceId !== owner.instanceId || !hold.holdId || this._state !== "running")
@@ -349,11 +373,17 @@ export class DaemonSupervisor extends EventEmitter {
     const revision = this.revision;
     const stopped = await this.stop((report, fresh, previousEnrollment) => {
       const held = report.appUpdate;
+      const level =
+        report.runtimeUpdates?.effectiveLevel ??
+        (automatic === "required" ? this.deps.unpairedLevel?.() : undefined);
       return (
         !previousEnrollment &&
         revision + 1 === this.revision &&
         isDeepStrictEqual(owner, fresh) &&
-        (!automatic || report.runtimeUpdates?.effectiveLevel === "automatic") &&
+        (!automatic ||
+          level === "automatic" ||
+          // ADR-0162: a required update installs at `notify` too, never at `off` or an unknown level.
+          (automatic === "required" && level === "notify")) &&
         held?.state === "held" &&
         held.running === 0 &&
         held.holdId === hold.holdId &&
@@ -367,6 +397,15 @@ export class DaemonSupervisor extends EventEmitter {
       await this.poll();
     }
     return stopped && current();
+  }
+
+  private async provenAbsent(current: () => boolean) {
+    if (this._state !== "stopped" || this.child || this.bound) return false;
+    const revision = this.revision;
+    const absent = () =>
+      current() && revision === this.revision && this._state === "stopped" && !this.child && !this.bound;
+    const result = await this.deps.ownership.probe();
+    return result.state === "absent" && absent() && (await this.deps.ownership.retire()) && absent();
   }
 
   /** Check the exact receipt again after the asynchronous owner probe.

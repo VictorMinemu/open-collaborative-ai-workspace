@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id } from "./common";
+import { Id, IsoDateTime } from "./common";
 import { RuntimeId } from "./session-events";
 import { ApprovalOrigin } from "./tool-approvals";
 
@@ -18,6 +18,10 @@ export const WorkZoneStartBlock = z.enum([
   "not_allowed",
   /** 07.9 (D-13): the repository belongs to a team project the person is not in. */
   "not_in_project",
+  /** ADR-0104: someone else's device without a current signed identity cannot take a new session. */
+  "host_unavailable",
+  /** 07.22 (D-17): the project is archived. */
+  "project_archived",
 ]);
 export type WorkZoneStartBlock = z.infer<typeof WorkZoneStartBlock>;
 
@@ -35,6 +39,13 @@ export const WORK_ZONE_PROPOSAL_LIMITS = {
 
 /** The `work_zone.start` approval kind (mode `server_apply`): Start creates the session as the person who clicked. */
 export const WORK_ZONE_START_KIND = "work_zone.start";
+
+/**
+ * Codes a started proposal's card action carries beside the failure codes (ADR-0154): the device's owner has to allow it,
+ * and it started once they did.
+ */
+export const WORK_ZONE_WAITING_CODE = "waiting_for_owner";
+export const WORK_ZONE_STARTED_CODE = "started";
 
 /** The approval kind (`server_apply`) of a proposed change to an existing session. */
 export const WORK_ZONE_CHANGE_KIND = "work_zone.change";
@@ -100,6 +111,11 @@ export const AgentChannelWorkZonePropose = z.strictObject({
   prompt: z.string().trim().min(1).max(WORK_ZONE_PROPOSAL_LIMITS.promptChars),
   /** Absent = the device's default runtime. */
   runtime: RuntimeId.optional(),
+  /**
+   * ADR-0154: the person asked for one more session on this project while a proposal is still live. Absent, the live one
+   * is returned instead of a second card.
+   */
+  another: z.boolean().optional(),
 });
 export type AgentChannelWorkZonePropose = z.infer<typeof AgentChannelWorkZonePropose>;
 
@@ -119,9 +135,21 @@ export const WorkZoneProposalRefusal = z.enum([
 ]);
 export type WorkZoneProposalRefusal = z.infer<typeof WorkZoneProposalRefusal>;
 
-/** `created: false` = an identical proposal (same event, project, device and prompt) was already pending. */
+/** Where a proposal is now (ADR-0154), so the agent knows whether it started, failed or still waits. */
+export const WorkZoneProposalState = z.enum([
+  "pending",
+  /** The person pressed Start; the device's owner has to allow it. */
+  "waiting_for_owner",
+  "started",
+  "failed",
+  "dismissed",
+  "expired",
+]);
+export type WorkZoneProposalState = z.infer<typeof WorkZoneProposalState>;
+
+/** `created: false` = a proposal already there was returned instead of a second card; `state` says where it is. */
 export const AgentChannelWorkZoneProposeResponse = z.union([
-  z.strictObject({ approvalId: Id, created: z.boolean() }),
+  z.strictObject({ approvalId: Id, created: z.boolean(), state: WorkZoneProposalState }),
   z.strictObject({ refused: WorkZoneProposalRefusal }),
 ]);
 export type AgentChannelWorkZoneProposeResponse = z.infer<typeof AgentChannelWorkZoneProposeResponse>;
@@ -148,5 +176,10 @@ export const WorkZoneProposalView = z.object({
   workSessionId: Id.nullable(),
   /** Why Start is disabled right now; null when it can start. */
   startBlocked: WorkZoneStartBlock.nullable(),
+  /** ADR-0154: Start was pressed and the device's owner has to allow it, until when. */
+  waiting: z
+    .object({ ownerName: z.string().max(200), until: IsoDateTime })
+    .nullable()
+    .optional(),
 });
 export type WorkZoneProposalView = z.infer<typeof WorkZoneProposalView>;

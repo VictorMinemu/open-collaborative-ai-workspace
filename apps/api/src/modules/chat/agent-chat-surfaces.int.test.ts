@@ -351,6 +351,25 @@ describe("files on a new chat: staged in the agent's DM, copied in by the chat's
       for (const f of files) expect((await raw(as, `/api/v1/attachments/${f.id}/download`)).status).toBe(404);
   });
 
+  it("the same first message sent again, its answer lost while the API restarted, is the same chat and one turn", async () => {
+    const file = await upload(sam, dmId);
+    const send = () =>
+      sam.request("POST", `/api/v1/agents/${botId}/chats`, {
+        body: "sent twice",
+        attachmentIds: [file],
+        clientMessageId: "0199a6f0-0000-7000-8000-00000000c1d1",
+      });
+    const before = await chatCount();
+    const first = await ok(send());
+    const second = await ok(send());
+    expect(second.chat.id).toBe(first.chat.id);
+    expect(second.message.id).toBe(first.message.id);
+    expect(second.message.attachments).toHaveLength(1);
+    expect(await chatCount()).toBe(before + 1);
+    // `deliveredFor` finds exactly the one turn of that message.
+    expect((await deliveredFor(first.message.id)).conversation.id).toBe(first.chat.id);
+  });
+
   it("only the owner's own unsent uploads in this agent's DM: anything else is 409 and no chat is created", async () => {
     const before = await chatCount();
     // A file in another chat of the agent, a file already sent in the DM, another member's upload in their own DM.

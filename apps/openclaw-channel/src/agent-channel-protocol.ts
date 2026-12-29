@@ -144,6 +144,8 @@ export const AgentChannelEventTypes = {
    * (`AgentConversationCompactEvent`).
    */
   conversationCompact: "agent.conversation_compact.v1",
+  /** ADR-0156 (contracts `AgentChannelEventTypes.chatTitle`): one plain completion that names a chat. */
+  chatTitle: "agent.chat_title.v1",
 } as const;
 export const cellTopic = (cellId: string) => `cell:${cellId}`;
 
@@ -1929,7 +1931,7 @@ export const AboutContext = z.strictObject({
 export type AboutContext = z.infer<typeof AboutContext>;
 
 /** A capability is scoped to a live subscription. Older cells omit it and the user can run a message next. */
-export const CellCaps = z.strictObject({ steer: z.literal(1).optional() });
+export const CellCaps = z.strictObject({ steer: z.literal(1).optional(), titles: z.literal(1).optional() });
 export const TURN_STEER_EVENT = AgentChannelEventTypes.turnSteer;
 export const AgentTurnSteerEvent = z.strictObject({
   /** Added by the gateway after the durable event is appended. */
@@ -5167,15 +5169,33 @@ export type AgentChannelWorkZonePropose = {
   deviceId: string;
   prompt: string;
   runtime?: WorkZoneRuntime;
+  /** ADR-0154: the person asked for one more session here, so the live proposal is not the answer. */
+  another?: boolean;
 };
 
+/** Where a proposal is (contracts `WorkZoneProposalState`, ADR-0154). */
+export const WORK_ZONE_PROPOSAL_STATES = [
+  "pending",
+  "waiting_for_owner",
+  "started",
+  "failed",
+  "dismissed",
+  "expired",
+] as const;
+export type WorkZoneProposalState = (typeof WORK_ZONE_PROPOSAL_STATES)[number];
+
+/** `cardAction.resultCode` of an approved start that did not fail (contracts `WORK_ZONE_*_CODE`, ADR-0154). */
+export const WORK_ZONE_WAITING_CODE = "waiting_for_owner";
+export const WORK_ZONE_STARTED_CODE = "started";
+
 /**
- * `{approvalId, created}` (created false: the same proposal was already pending) or a 200 `{refused}`. An unknown
- * refusal code from a newer API stays a string (the plugin answers it with its generic sentence).
+ * `{approvalId, created, state}` (created false: the proposal already on screen, with where it is) or a 200
+ * `{refused}`. An unknown refusal code or state from a newer API stays a string (the plugin answers it with its
+ * generic sentence); an older API sends no state.
  */
 export const AgentChannelWorkZoneProposeResponse = z.union([
   z.object({ refused: z.string().min(1).max(64) }),
-  z.object({ approvalId: Id, created: z.boolean() }),
+  z.object({ approvalId: Id, created: z.boolean(), state: z.string().max(64).optional() }),
 ]);
 export type AgentChannelWorkZoneProposeResponse = z.infer<typeof AgentChannelWorkZoneProposeResponse>;
 
@@ -6144,6 +6164,23 @@ export type AgentAggregateUsage = z.infer<typeof AgentAggregateUsage>;
  */
 const usageOrdinal = z.int().min(1).max(128);
 const usageNumber = z.int().min(0).max(100_000_000);
+/** ADR-0156, contracts `AgentChannelChatTitle`; additive fields are ignored. */
+export const AgentChatTitleEvent = z.object({
+  requestId: Id,
+  conversationId: Id,
+  agentId: Id,
+  instructions: z.string().min(1).max(4_000),
+  prompt: z.string().min(1).max(10_000),
+});
+export type AgentChatTitleEvent = z.infer<typeof AgentChatTitleEvent>;
+export const AgentChannelChatTitleResult = z.strictObject({
+  conversationId: Id,
+  agentId: Id,
+  text: z.string().max(500).nullable(),
+  usage: AgentAggregateUsage.optional(),
+});
+export type AgentChannelChatTitleResult = z.infer<typeof AgentChannelChatTitleResult>;
+
 export const AgentUsageClaim = z.strictObject({
   agentId: z.uuid(),
   capability: z.literal("attempt_v1"),

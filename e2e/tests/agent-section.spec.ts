@@ -46,7 +46,7 @@ import { ADMIN, API_URL } from "./env";
  * with both agents' colours and an unread pill, and the Colour field. A new chat names itself after the first exchange,
  * the owner's rename wins over an automatic title still in flight, the emoji grid moves by 1 and 6 with the arrows and
  * picks with Enter, and the row menu pins, marks unread and archives with Undo. Search finds titles and messages
- * (archived on request), ⌘K opens an agent chat, the agent opens a chat of its own (notification, intro), a scheduled
+ * (archived ones too), ⌘K opens an agent chat, the agent opens a chat of its own (notification, intro), a scheduled
  * task opens a new chat per run with its chip while no origin name ever travels on the websocket, and Stop ends a turn
  * whose late tool call and post the API refuses. The Chat sidebar keeps the team bot's DM and drops the personal one.
  *
@@ -628,7 +628,7 @@ test("the Chat sidebar keeps a team bot's DM and no longer lists the personal ag
 
 // ---------------------------------------------------------------- Task 2: search, ⌘K, opened chats, scheduled tasks
 
-test("search finds titles and messages (archived on request), an empty search says why, ⌘K opens an agent chat", async ({
+test("search finds titles and messages (archived ones too), an empty search says why, ⌘K opens an agent chat", async ({
   browser,
 }, info) => {
   test.setTimeout(240_000);
@@ -658,7 +658,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     const { page } = sam;
     await page.goto(`${BASE_URL}/agent/${nova.id}${mobile ? "" : `/c/${nova.dmId}`}`);
 
-    // ---- Search: titles (Chats) and content (Messages); Include archived adds the archived chat with its pill
+    // ---- Search: titles (Chats) and content (Messages); archived chats are there from the start, with their pill (ADR-0156)
     const toggle = page.getByTestId("agent-search-toggle");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -669,9 +669,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     const chatHits = page.locator('[data-testid="agent-search-result"][data-kind="chat"]');
     const messageHits = page.locator('[data-testid="agent-search-result"][data-kind="message"]');
     await expect(chatHits.filter({ hasText: "Q1 launch plan" })).toBeVisible({ timeout: 10_000 });
-    await expect(chatHits.filter({ hasText: "Launch retro" })).toHaveCount(0);
     await expect(messageHits.filter({ hasText: "Supplier contract" }).first()).toBeVisible();
-    await page.getByTestId("agent-search-archived").click();
     await expect(page.getByTestId("agent-search-archived")).toHaveAttribute("aria-checked", "true");
     const archivedHit = chatHits.filter({ hasText: "Launch retro" });
     await expect(archivedHit).toBeVisible({ timeout: 10_000 });
@@ -682,6 +680,7 @@ test("search finds titles and messages (archived on request), an empty search sa
     // ---- No results: the sentence, and with archived chats left out, the way to include them
     await page.getByTestId("agent-search-archived").click();
     await expect(page.getByTestId("agent-search-archived")).toHaveAttribute("aria-checked", "false");
+    await expect(archivedHit).toHaveCount(0, { timeout: 10_000 });
     await query.fill("zebra");
     const none = page.getByTestId("agent-search-empty");
     await expect(none).toContainText("No chats match “zebra”.", { timeout: 10_000 });

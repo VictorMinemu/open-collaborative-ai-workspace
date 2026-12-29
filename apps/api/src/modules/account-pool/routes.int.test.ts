@@ -149,6 +149,33 @@ let first = ""; // ana@acme, T1
 let second = ""; // bo@acme, T2
 
 describe("an admin adds a Claude setup-token (07.18-05 T1)", () => {
+  it("ADR-0156: says when nothing can name the members' chats, by what really serves them", async () => {
+    const names = async (admin: TestClient) =>
+      (await ok(admin.request("GET", "/api/v1/account-pool"))).namesChats;
+    expect(await names(eve)).toBe(false);
+    // Bots answer with it, so their own chats are named with it.
+    const bots = randomUUID();
+    await su.query(
+      `insert into app.account_pool_accounts (id, organization_id, provider, kind, label, cell_profile_id)
+       values ($1, $2, 'chatgpt', 'cell_profile', 'bots@evil', $3)`,
+      [bots, orgB, `openai:pool-${bots}`],
+    );
+    expect(await names(eve)).toBe(true);
+    await su.query(`update app.account_pool_accounts set enabled = false, removed_at = now() where id = $1`, [
+      bots,
+    ]);
+    expect(await names(eve)).toBe(false);
+    // An API key does too, in its own organization only.
+    const key = randomUUID();
+    await su.query(
+      "insert into app.model_providers (id, organization_id, provider) values ($1, $2, 'openai')",
+      [key, orgB],
+    );
+    expect([await names(eve), await names(victor)]).toEqual([true, false]);
+    await su.query("update app.model_providers set enabled = false where id = $1", [key]);
+    expect(await names(eve)).toBe(false);
+  });
+
   it("answers the pool account without any token and seals the token to the account", async () => {
     const res = await raw(victor, "POST", "/api/v1/account-pool/claude/accounts", {
       label: "ana@acme",
@@ -219,6 +246,7 @@ describe("an admin adds a Claude setup-token (07.18-05 T1)", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.text).not.toContain(T1);
     const view = JSON.parse(res.text) as Json;
+    expect(view.namesChats).toBe(true);
     expect(view.claude.policy).toEqual({
       provider: "claude",
       strategy: "failover",

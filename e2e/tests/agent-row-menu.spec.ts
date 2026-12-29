@@ -115,7 +115,10 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(button).toHaveCSS("opacity", "1");
     await page.mouse.move(1400, 880);
     await expect(button).toHaveCSS("opacity", "0");
+    // From the row: its one-tap Archive (ADR-0156), then its options.
     await link.focus();
+    await page.keyboard.press("Tab");
+    await expect(second.getByTestId("agent-row-archive-button")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(button).toBeFocused();
     await expect(button).toHaveCSS("opacity", "1");
@@ -218,15 +221,26 @@ test("the row menu: keyboard, pin, read state, rename and emoji in place, archiv
     await expect(second.locator('[data-chat-icon="rocket"]')).toBeVisible();
     await expect(second).toHaveAttribute("data-pinned", "true");
 
-    // ---- Archive the open chat from its row: the newest other chat opens; Undo brings it back
+    // ---- The agent's first chat always stays: neither its row nor its menu offers Archive
+    await expect(first.getByTestId("agent-row-archive-button")).toHaveCount(0);
     await openRowMenu(first);
-    await page.getByTestId("agent-row-archive").click();
+    await expect(page.getByTestId("agent-row-archive")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+
+    // ---- Archive the open chat from its row: the newest other chat opens; Undo brings it back
+    await link.click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.chatId}`);
-    await expect(first).toHaveCount(0);
+    await openRowMenu(second);
+    await page.getByTestId("agent-row-archive").click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
+    await expect(second).toHaveCount(0);
     await expect(page.getByText("Chat archived")).toBeVisible();
     await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.chatId}`);
+    await expect(second).toBeVisible();
+    await first.getByRole("link").click();
     await expect(page).toHaveURL(`${BASE_URL}/agent/${agent.id}/c/${agent.dmId}`);
-    await expect(first).toBeVisible();
 
     // ---- Archive a row that is not open: it leaves the list, the person stays
     await openRowMenu(second);

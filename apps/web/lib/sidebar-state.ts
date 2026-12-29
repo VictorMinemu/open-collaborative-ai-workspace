@@ -15,7 +15,7 @@ import {
 } from "@ocw/contracts";
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import { api, isApiError } from "./api";
+import { api, isApiError, isUnavailable } from "./api";
 import { useMe } from "./queries";
 
 /**
@@ -246,7 +246,9 @@ function useOwner(): string | null {
   return me ? `${me.organization.id}:${me.user.id}` : null;
 }
 
-const refused = (err: unknown) => isApiError(err) && err.status >= 400 && err.status < 500;
+/** The API said no; a proxy's own 404 while the API restarts is not its answer. */
+const refused = (err: unknown) =>
+  isApiError(err) && err.status >= 400 && err.status < 500 && !isUnavailable(err);
 
 function useSidebarState(owner: string | null) {
   return useQuery({

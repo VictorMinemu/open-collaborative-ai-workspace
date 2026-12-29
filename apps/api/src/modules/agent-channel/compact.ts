@@ -240,6 +240,7 @@ export async function requestCompaction(
         eq(agentTurns.agentId, agentId),
         isNull(agentTurns.doneAt),
         isNull(agentTurns.stoppedAt),
+        isNull(agentTurns.lostAt),
         sql`${agentTurns.createdAt} > now() - make_interval(mins => ${TURN_RUNNING_MINUTES})`,
       ),
     )
