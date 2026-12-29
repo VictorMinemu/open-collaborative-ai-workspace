@@ -755,7 +755,7 @@ export function createApprovalService(
       return refuse({ card: "outside_content" });
     const stored = STORED_TEXT_KINDS.has(row.kind);
     const exact = (await registry.get(row.kind)?.consentText?.(tx, row)) ?? null;
-    const said = exact ? { text: exact.text } : scope.args;
+    const said = typeof exact?.text === "string" ? { text: exact.text } : scope.args;
     const sent = stored ? withoutPaths(said) : said;
     if (!(await destinationsAllowed(tx, proof, sent, "addresses"))) return refuse({ card: "recipient" });
     // Text that acts again later, or in a session nobody watches, must not come from what the agent read elsewhere.
@@ -763,6 +763,10 @@ export function createApprovalService(
       (stored || (session?.unattended && !(await readOnlySession(tx, proof.turn, session.id, "chat")))) &&
       !(await textShown(tx, proof, said))
     )
+      return refuse({ card: "outside_content" });
+    if (exact?.removed && !(await textShown(tx, proof, { text: exact.removed }, "now")))
+      return refuse({ card: "outside_content" });
+    if (exact?.always && !(await textShown(tx, { ...proof, outside: "turn" }, said, "now")))
       return refuse({ card: "outside_content" });
     const digest = scopeDigest(scope, row.kind);
     if (await consentUsed(tx, proof.messageId, row.kind, digest)) return refuse({ card: "used" });

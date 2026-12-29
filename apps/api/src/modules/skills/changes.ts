@@ -211,30 +211,36 @@ const goesBack = (d: SkillDraftRow, p: SkillDraftPayload) =>
   d.skillId !== null && p.keep?.skillId === d.skillId && p.keep.versionId !== d.baseVersionId;
 
 /**
- * ADR-0160: the lines a draft adds to a skill and the lines it takes out, for the check that they are the person's own
- * words. Null when the draft is not a change of a stored skill, and empty when it goes back to an older version.
+ * ADR-0160: what an update or a copy changes, for the check that it is the person's own will: the lines it adds (null =
+ * a whole draft, which the call's own arguments show) and the ones it takes out, a dropped file with all its text. Null
+ * for a new skill. Going back is empty: only versions the person already accepted, and it can be undone.
  */
-export async function draftChangedText(tx: Tx, ctx: SkillsCtx, d: SkillDraftRow): Promise<string | null> {
+export async function draftChangedText(
+  tx: Tx,
+  ctx: SkillsCtx,
+  d: SkillDraftRow,
+): Promise<{ text: string | null; removed: string } | null> {
   const payload = payloadOf(d);
-  if (!payload?.keep || d.growthSuggestionId) return null;
-  if (goesBack(d, payload)) return "";
+  const from = payload?.keep?.versionId ?? d.baseVersionId;
+  if (!payload || !from || d.growthSuggestionId) return null;
+  if (goesBack(d, payload)) return { text: "", removed: "" };
   const after = await prepareStoredDraft(tx, ctx, payload);
   if (!after) return null;
-  const before = new Map(
-    (await versionInputs(tx, ctx, payload.keep.versionId)).map((f) => [
-      f.path,
-      f.kind === "text" ? f.text : "",
-    ]),
-  );
-  const lines: string[] = [];
-  for (const f of after.prepared.files) {
-    if (f.kind !== "text") continue;
-    const old = before.get(f.path);
-    if (old === undefined) lines.push(f.path.replace(/\.[a-z]+$/iu, "").replaceAll("/", "\n"));
-    for (const part of diffLines(old ?? "", f.text ?? ""))
-      if (part.added || part.removed) lines.push(part.value);
+  const textOf = (f: { kind: string; text?: string | null } | undefined) =>
+    f?.kind === "text" ? (f.text ?? "").replace(/\n?$/, "\n") : "";
+  const before = new Map((await versionInputs(tx, ctx, from)).map((f) => [f.path, f]));
+  const kept = new Map(after.prepared.files.map((f) => [f.path, f]));
+  const added: string[] = [];
+  const removed: string[] = [];
+  for (const path of new Set([...before.keys(), ...kept.keys()])) {
+    const name = path.replace(/\.[a-z]+$/iu, "").replaceAll("/", "\n");
+    if (!before.has(path)) added.push(name);
+    if (!kept.has(path)) removed.push(name);
+    for (const part of diffLines(textOf(before.get(path)), textOf(kept.get(path))))
+      if (part.added) added.push(part.value);
+      else if (part.removed) removed.push(part.value);
   }
-  return lines.join("\n");
+  return { text: payload.keep ? added.join("\n") : null, removed: removed.join("\n") };
 }
 
 /** What a saved draft's Undo would do now: nothing once the skill moved on or somebody else has the copy. */

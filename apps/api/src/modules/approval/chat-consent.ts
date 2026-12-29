@@ -304,8 +304,11 @@ export const scopeDigest = (scope: ConsentScope, kind: string): string =>
 const APPROVED_RECIPIENT_DAYS = 180;
 const EMAILS = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/g;
 
-/** What the person wrote, saw and approved before: the only places a destination may come from. */
-async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
+/**
+ * What the person wrote, saw and approved before: the only places a destination may come from. `now`: only the message
+ * itself and what the agent wrote just before it.
+ */
+async function evidenceFor(tx: Tx, p: ConsentProof, when?: "now"): Promise<TargetEvidence> {
   const { conversationId, userId, agentId } = p.turn;
   const recent = gt(messages.createdAt, sql`now() - make_interval(hours => ${CHAT_CONSENT_MAX_AGE_HOURS})`);
   const written = await tx
@@ -330,8 +333,9 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
     .limit(100);
   const previous = written.find((m) => m.seq < p.seq)?.seq ?? 0;
   // An answer to a question may be a choice the agent worded: the person read it, but did not write it.
-  const own = written.filter((m) => m.originKind === null);
-  const chosen = written.filter((m) => m.originKind !== null);
+  const said = when ? written.filter((m) => m.seq === p.seq) : written;
+  const own = said.filter((m) => m.originKind === null);
+  const chosen = said.filter((m) => m.originKind !== null);
   const seen = await tx
     .select({ body: messages.body })
     .from(messages)
@@ -384,8 +388,8 @@ async function evidenceFor(tx: Tx, p: ConsentProof): Promise<TargetEvidence> {
 }
 
 /** Whether the person wrote or read this whole text, once outside content reached the chat. */
-export async function textShown(tx: Tx, p: ConsentProof, args: unknown): Promise<boolean> {
-  return p.outside === "never" || contentShown(args, await evidenceFor(tx, p));
+export async function textShown(tx: Tx, p: ConsentProof, args: unknown, when?: "now"): Promise<boolean> {
+  return p.outside === "never" || contentShown(args, await evidenceFor(tx, p, when));
 }
 
 const domains = { allowPrivateDomains: true };

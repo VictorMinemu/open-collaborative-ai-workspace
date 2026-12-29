@@ -129,8 +129,7 @@ export function skillSaveKind(ctx: SkillsCtx): ApprovalKind {
     /** ADR-0160: a change is judged by the lines it adds and removes, not by the skill around them. */
     async consentText(tx, row) {
       const draft = await draftOf(tx, ctx, row);
-      const text = draft && (await draftChangedText(tx, ctx, draft));
-      return text === null ? null : { text };
+      return draft && draftChangedText(tx, ctx, draft);
     },
     async hashInput(tx, row) {
       const draft = await draftOf(tx, ctx, row);

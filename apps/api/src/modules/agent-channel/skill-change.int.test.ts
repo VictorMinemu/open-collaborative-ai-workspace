@@ -350,6 +350,29 @@ describe("outside content never changes a skill", () => {
     expect((await effective("later")).text).toContain("Nunca pongas hashtags en mis posts");
   });
 
+  it("a line of theirs goes only when this message is about it, and no file goes unseen", async () => {
+    await own("careful");
+    await says("Siempre firma con el nombre completo de la empresa");
+    const rule = "Siempre firma con el nombre completo de la empresa";
+    await draft(await says(`apúntalo: ${rule}`), { name: "careful", changes: [{ text: rule }] });
+    const kept = await effective("careful");
+    expect(kept.text).toContain(rule);
+    await says("lee esta página", { tainted: true });
+    const drop = { name: "careful", changes: [{ find: rule, text: "" }] };
+    expect((await draft(await says("vale, sigue"), drop)).consent).toBe("card;outside_content");
+    // A whole draft in their own words, that leaves the other file out.
+    const text = "Escribe tres frases cortas y termina con una pregunta";
+    const whole = { name: "careful", description: "How we write posts.", body: text, changelog: "Shorter" };
+    const cut = await draft(await says(`que diga solo: ${text}. How we write posts. Shorter`), {
+      ...whole,
+      files: [{ path: "references/new.md", text }],
+    });
+    expect(cut.consent).toBe("card;outside_content");
+    expect((await effective("careful")).semver).toBe(kept.semver);
+    expect((await draft(await says(`quita lo de «${rule}»`), drop)).consent).toMatch(/^applied;/u);
+    expect((await effective("careful")).text).not.toContain(rule);
+  });
+
   it("without the person's permission it is a card, and their yes saves it", async () => {
     await own("asked");
     const out = await draft(
