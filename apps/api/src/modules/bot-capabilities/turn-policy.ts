@@ -87,9 +87,11 @@ import {
   WORK_ZONE_SESSIONS_FLAGS,
 } from "@ocw/contracts";
 import {
+  agentChats,
   agents,
   agentTurns,
   aiChatGrants,
+  automations,
   conversationMembers,
   conversations,
   delegatedTurns,
@@ -1252,6 +1254,23 @@ async function memoryScopeKind(tx: Tx, conversationId: string, conversationKind:
   return humanCount === 1 ? "dm" : "dm_shared";
 }
 
+/** ADR-0157: the private chat where a watch tells its owner what it found. */
+async function isWatchChat(tx: Tx, conversationId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: automations.id })
+    .from(agentChats)
+    .innerJoin(automations, eq(automations.id, agentChats.originRef))
+    .where(
+      and(
+        eq(agentChats.conversationId, conversationId),
+        eq(agentChats.originKind, "automation"),
+        isNotNull(automations.watch),
+      ),
+    )
+    .limit(1);
+  return !!row;
+}
+
 /** Whether a conversation is a board channel (07.1-10): one indexed lookup by id, like `memoryScopeKind`. */
 async function isBoardChannel(tx: Tx, conversationId: string, conversationKind: string): Promise<boolean> {
   if (conversationKind !== "channel") return false;
@@ -2066,11 +2085,14 @@ export async function turnPolicy(
       (p.origin.kind === "question_answer"
         ? !!p.origin.ref
         : (p.origin.kind === "mention" || p.origin.kind === "reply_mode") && !p.origin.ref);
+    const inWatchChat = ownerMessage && taintedAtStart && (await isWatchChat(tx, p.conversationId));
     if (
       ownerMessage &&
       computed.personalOwner &&
       scopeKind === "dm" &&
-      !taintedAtStart &&
+      // ADR-0157: a watch's own chat starts tainted by what the watch told, and still takes "fewer alerts": only the
+      // schedule tool, whose route accepts nothing there but the watch settings, on a card.
+      (!taintedAtStart || inWatchChat) &&
       !p.unattended &&
       !p.chain &&
       !p.invoked &&
@@ -2080,7 +2102,7 @@ export async function turnPolicy(
       const allowed = await perms.filterFor(
         tx,
         { kind: "agent", agentId: p.agentId, onBehalfOfUserId: p.humanUserId },
-        PERSONAL_WORK_TOOL_NAMES,
+        taintedAtStart ? [BUILTIN_TOOLS.automationManage] : PERSONAL_WORK_TOOL_NAMES,
         "bot.tool.use",
         (tool) => ({ ...computed.toolResource, tool }),
       );

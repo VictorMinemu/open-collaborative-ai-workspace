@@ -200,6 +200,7 @@ export {
   announceAgentChat,
   type CreateAgentChatInput,
   createAgentChat,
+  markChatTainted,
   touchAgentChat,
   unreadAgentChatCounts,
 } from "./agent-chats";

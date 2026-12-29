@@ -84,7 +84,7 @@ import { bindReviewedRoutine, checkRoutineEdit, reviewedRoutine } from "./routin
 import { endReasonOf, firstRunAt, gridOf, nextRuns, storedSchedule, validateSchedule } from "./schedule";
 import { boardDateFields } from "./targets";
 import { forgetWatch } from "./watch";
-import { nextFire, watchRunsPerDay } from "./watch-clock";
+import { nextFire, watchPlan } from "./watch-clock";
 import { webhookTrigger } from "./webhooks";
 
 /**
@@ -394,8 +394,6 @@ const watchNotAllowed = () =>
   new HttpError(400, "watch_not_allowed", "A watch repeats in the chat of your own agent");
 const watchNeverRuns = () =>
   new HttpError(400, "watch_never_runs", "Its quiet hours cover every check. Change them or the schedule");
-/** Runs a day a watch may add to its own schedule with Run now. */
-const WATCH_SPARE_RUNS = 4;
 
 const fanOutNotAllowed = () =>
   new HttpError(
@@ -786,21 +784,13 @@ export function createAutomationService(
     };
   }
 
-  /**
-   * ADR-0157: when a watch runs next and its run limit, which follow from its schedule and settings: nobody sets a limit
-   * that would silently drop checks.
-   */
+  /** ADR-0157: a watch's next run and run limit, or the refusal of its settings. */
   function watchColumns(s: AutomationSchedule | null, watch: AutomationWatch, caps: AutomationCaps) {
-    if (!s || !isCronSchedule(s)) throw watchNotAllowed();
-    const now = new Date();
-    const next = nextFire(s, watch, now);
-    if (!next) throw watchNeverRuns();
-    const runs = watchRunsPerDay(s, watch, now);
-    if (runs > caps.maxRunsPerDayCap) throw runsPerDayError(caps.maxRunsPerDayCap);
-    return {
-      nextRunAt: next.toISOString(),
-      maxRunsPerDay: Math.min(runs + WATCH_SPARE_RUNS, caps.maxRunsPerDayCap),
-    };
+    const plan = watchPlan(s, watch, caps.maxRunsPerDayCap);
+    if (plan === "watch_not_allowed") throw watchNotAllowed();
+    if (plan === "watch_never_runs") throw watchNeverRuns();
+    if (plan === "runs_per_day") throw runsPerDayError(caps.maxRunsPerDayCap);
+    return { nextRunAt: plan.next.toISOString(), maxRunsPerDay: plan.maxRunsPerDay };
   }
 
   /** The person's display names, by user id ("Former member" once they left). */

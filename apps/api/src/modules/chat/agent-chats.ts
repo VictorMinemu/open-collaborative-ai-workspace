@@ -296,6 +296,11 @@ export async function unreadAgentChatCounts(tx: Tx, ownerUserId: string): Promis
   return out;
 }
 
+/** D-14, ADR-0157: outside content was posted in the chat, so every later turn there starts tainted. Never undone. */
+export async function markChatTainted(tx: Tx, conversationId: string): Promise<void> {
+  await tx.update(agentChats).set({ tainted: true }).where(eq(agentChats.conversationId, conversationId));
+}
+
 /**
  * One chat as its owner sees it in the list (R3). `pinnedAt`, `unread` and `running` are the viewer's and the moment's
  * (the caller knows them); the rest comes from the row.

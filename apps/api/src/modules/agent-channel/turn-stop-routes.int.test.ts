@@ -495,6 +495,7 @@ const STOPPED_TURN_FIXTURES: Record<string, StoppedTurnFixture> = {
   "POST /reactions": { body: (t) => ({ ...turn(t), emoji: "👀" }), expected: UNKNOWN },
   // 07.24-14: a stopped turn leaves its owner no note.
   "POST /notices": { body: (t) => ({ ...turn(t), text: "The report is ready." }), expected: UNKNOWN },
+  "POST /watch-reports": { body: (t) => ({ ...turn(t), items: [], unavailable: [] }), expected: UNKNOWN },
   // 07.24-31: a stopped turn sets, lists and cancels no reminder.
   "POST /reminders": {
     body: (t) => ({

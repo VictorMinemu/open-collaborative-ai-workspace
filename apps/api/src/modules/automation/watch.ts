@@ -13,6 +13,7 @@ import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle
 import type { Core } from "../../core";
 import type { PlatformCardInput } from "../../lib/chat-agent-bridge";
 import { markRunAnswered } from "../agent-channel";
+import { markChatTainted } from "../chat";
 import type { AutomationRow, RunRow } from "./actions";
 import { localDate, localDayStart, writeAutomationNotice } from "./budget";
 import { externalKeyHash, itemKeySecret } from "./fan-out";
@@ -302,6 +303,8 @@ export function createAutomationWatches(core: Core): AutomationWatches {
           onBehalfOfUserId: a.runAsUserId,
           origin: { kind: "automation", refId: a.id, turnEventId: turn.eventId },
         });
+        // What it tells was written from what it read (ADR-0039 § 7 does the same for a run log).
+        await markChatTainted(tx, turn.conversationId);
         const [agent] = await tx
           .select({ name: agents.name })
           .from(agents)

@@ -756,6 +756,19 @@ export function applyWatchChange(
   return AutomationWatch.safeParse(next).data ?? null;
 }
 
+/** A watch's settings in words, the same on its card, its change and the list: "Up to 5 alerts a day · summary at 08:00". */
+export function watchWords(w: AutomationWatch): string {
+  const alerts =
+    w.alertsPerDay === 0
+      ? "No alerts"
+      : `Up to ${w.alertsPerDay} ${w.alertsPerDay === 1 ? "alert" : "alerts"} a day`;
+  return [
+    alerts,
+    ...(w.summaryAt ? [`summary at ${w.summaryAt}`] : []),
+    ...(w.quiet ? [`quiet ${w.quiet.from}–${w.quiet.to}`] : []),
+  ].join(" · ");
+}
+
 /** Whether a local time ("HH:MM") falls in quiet hours: the start is quiet, the end is not. */
 export function inQuietHours(quiet: AutomationWatch["quiet"], time: string): boolean {
   if (!quiet) return false;
@@ -1372,6 +1385,9 @@ export const ScheduledItem = z.object({
   status: AutomationStatus,
   /** Decided by the API (the owner, not ended). */
   canCancel: z.boolean(),
+  /** ADR-0157: a watch's settings; null or absent = an ordinary item. */
+  watch: AutomationWatch.nullable().optional(),
+  version: z.int().positive().optional(),
   /** 07.24 (D-15, D-24): the item's own model (the row's model label); null or absent = the agent's. */
   model: AutomationModel.nullable().optional(),
   /** The last run's outcome (the row's "skipped: its model is no longer allowed" line); null or absent = never ran. */
@@ -1505,6 +1521,9 @@ export const ReminderListItem = z.object({
   name: z.string().max(AUTOMATION_LIMITS.nameMax),
   when: AutomationSchedule,
   nextRunAt: IsoDateTime.nullable(),
+  /** ADR-0157: only on a watch: its settings and the version a change of them names. */
+  watch: AutomationWatch.optional(),
+  version: z.int().positive().optional(),
 });
 export type ReminderListItem = z.infer<typeof ReminderListItem>;
 
@@ -1560,6 +1579,17 @@ export const AutomationManagementChange = z.discriminatedUnion("action", [
   z.strictObject({ ...revision, action: z.enum(["pause", "resume", "run"]) }),
 ]);
 export type AutomationManagementChange = z.infer<typeof AutomationManagementChange>;
+/**
+ * ADR-0157: a change of a watch's rhythm, or a pause, and nothing else. It carries no text, so on a watch it is the one
+ * change that may be proposed after outside content (the watch's own chat always holds some). The card still decides.
+ */
+export function changesOnlyWatch(change: Record<string, unknown>): boolean {
+  const text = ["name", "instructions", "reminderNote", "when", "maxRunsPerDay"];
+  return (
+    change.action === "pause" ||
+    (change.action === "update" && change.watch !== undefined && text.every((k) => change[k] === undefined))
+  );
+}
 export const AgentChannelAutomationManage = z.discriminatedUnion("action", [
   z.strictObject({ ...origin, action: z.literal("list"), before: Id.optional() }),
   z.strictObject({ ...origin, action: z.literal("get"), automationId: Id }),

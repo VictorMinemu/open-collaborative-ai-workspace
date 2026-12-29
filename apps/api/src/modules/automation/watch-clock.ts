@@ -65,6 +65,31 @@ export function isSummaryRun(s: AutomationSchedule | null, watch: AutomationWatc
   return nextSummary(s, watch.summaryAt, new Date(at.getTime() - 1)).getTime() === at.getTime();
 }
 
+/** Runs a day a watch may add to its own schedule with Run now. */
+const SPARE_RUNS = 4;
+
+/**
+ * When a watch runs next and its daily run limit, which follow from its schedule and settings: nobody sets a limit that
+ * would silently drop checks. A refusal is the service's error code.
+ */
+export function watchPlan(
+  s: AutomationSchedule | null,
+  watch: AutomationWatch,
+  maxRunsPerDayCap: number,
+):
+  | { next: Date; perDay: number; maxRunsPerDay: number }
+  | "watch_not_allowed"
+  | "watch_never_runs"
+  | "runs_per_day" {
+  if (!s || !isCronSchedule(s)) return "watch_not_allowed";
+  const now = new Date();
+  const next = nextFire(s, watch, now);
+  if (!next) return "watch_never_runs";
+  const perDay = watchRunsPerDay(s, watch, now);
+  if (perDay > maxRunsPerDayCap) return "runs_per_day";
+  return { next, perDay, maxRunsPerDay: Math.min(perDay + SPARE_RUNS, maxRunsPerDayCap) };
+}
+
 /** The most runs one local day has in the next two weeks: what the card says and what the daily run limit allows. */
 export function watchRunsPerDay(s: CronSchedule, watch: AutomationWatch, now: Date): number {
   const until = now.getTime() + 15 * 86_400_000;

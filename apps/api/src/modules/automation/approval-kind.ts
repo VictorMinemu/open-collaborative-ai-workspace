@@ -8,6 +8,7 @@ import {
   type AutomationSchedule,
   type AutomationTarget,
   type AutomationTargetView,
+  type AutomationWatch,
   backgroundText,
   type CreateAutomationRequest,
   type CronSchedule,
@@ -21,6 +22,7 @@ import {
   ROUTINE_TEMPLATES,
   scheduleSummary,
   scheduleTimeCheck,
+  watchWords,
 } from "@ocw/contracts";
 import {
   agents,
@@ -54,6 +56,7 @@ import { routineSlotFree } from "./routines";
 import { firstRunAt, storedSchedule, validateSchedule } from "./schedule";
 import type { AutomationService } from "./service";
 import { boardDateFields } from "./targets";
+import { nextFire, watchPlan, watchRunsPerDay } from "./watch-clock";
 
 /**
  * Natural-language automations (07.6-12; AUTO-03, D-02, D-03, D-07, UI-SPEC Surface 5 and R5). A bot proposes with
@@ -72,7 +75,8 @@ import { boardDateFields } from "./targets";
  * thread_root_message_id, sha256Hex(instructions), max_runs_per_day]`, read from the stored draft only. Phase 07.24
  * (D-16, D-19): a draft that is not a 07.6 one (a reminder, a once or "N days before a date" schedule, an end date) adds
  * `[schedule_kind, run_once_at, ends_on, board_date_field, board_date_offset_days, action_kind, sha256Hex(reminder_note)]`,
- * so a 07.6 proposal pending across the upgrade keeps its hash.
+ * so a 07.6 proposal pending across the upgrade keeps its hash. ADR-0157: a watch adds its settings, so what the person
+ * accepts is also how often it may interrupt them.
  * `canDecide`: the decider is the draft's run-as person (who is also the request's human), still holds
  * `automation.create`, and the target still passes `decideTarget` for them and the bot.
  */
@@ -141,12 +145,20 @@ export type ProposalRefusal =
   | "ends_before_first_run"
   // 07.24-30 (D-17): "N days before a date" needs a board the person reads and one of its template date fields.
   | "board_not_readable"
-  | "board_date_field_unknown";
+  | "board_date_field_unknown"
+  // ADR-0157: a watch is a personal agent's repeating schedule, and some check or summary must be able to run.
+  | "watch_not_allowed"
+  | "watch_never_runs";
 
 /** The model-facing sentences (UI-SPEC § Copy › Natural-language card, model-facing tool results). */
 export const proposalSentences = {
   proposed: (name: string, person: string) =>
     `I posted a card proposing “${name}”. ${person} has to confirm it. Tell them in one short sentence, without repeating the details.`,
+  watchProposed: (name: string, person: string) =>
+    `I posted a card for the watch “${name}”. It starts when ${person} confirms it. Tell them in one or two sentences what you will look at, in which accounts and when.`,
+  watchNotAllowed: (person: string) =>
+    `Only a personal agent can watch its owner's services, on a repeating schedule. Tell ${person} to ask their own agent.`,
+  watchNeverRuns: (person: string) => `Those quiet hours cover every check. Ask ${person} for other hours.`,
   tainted: (person: string) =>
     `I can't propose an automation after reading outside content in this turn. Tell ${person} to ask again in a new message.`,
   schedule: (person: string, minMinutes: number) =>
@@ -209,6 +221,7 @@ export function draftToRequest(d: DraftRow): CreateAutomationRequest {
     trigger: { kind: "schedule", schedule: draftSchedule(d) },
     target: draftTarget(d),
     ...(d.routineTemplate ? { dmDelivery: "new_chat" as const } : {}),
+    ...(d.watch ? { watch: d.watch } : {}),
     maxRunsPerDay: d.maxRunsPerDay,
   };
 }
@@ -222,6 +235,16 @@ interface DraftWords {
   targetLabel: string;
   when: string;
   firstRun: string | null;
+}
+
+/** ADR-0157: what a watch's card says about its rhythm. The checks count, so nobody is surprised by what they use. */
+function watchFields(s: AutomationSchedule, watch: AutomationWatch): AgentCardField[] {
+  if (!isCronSchedule(s)) return [];
+  const checks = watchRunsPerDay(s, watch, new Date());
+  return [
+    { label: "Alerts", value: watchWords(watch) },
+    { label: "Checks", value: `Up to ${checks} a day. It only reads, and stays quiet when nothing matters.` },
+  ];
 }
 
 const plural = (n: number) => `Up to ${n} ${n === 1 ? "run" : "runs"} a day`;
@@ -316,12 +339,17 @@ async function wordsOf(tx: Tx, d: DraftRow): Promise<DraftWords> {
     bot: botName,
     whose: null,
   });
-  const words = scheduleWords(draftSchedule(d));
+  const schedule = draftSchedule(d);
+  const words = scheduleWords(schedule);
+  if (d.watch) {
+    const next = nextFire(schedule, d.watch, new Date());
+    words.firstRun = next && d.timeZone ? instantWords(next, d.timeZone) : null;
+  }
   let deliverTo: string;
   let targetLabel: string;
   if (d.targetKind === "dm") {
     // 07.24 (D-16): a reminder lands in its owner's Notices, never in a chat.
-    deliverTo = reminder ? "Your Notices" : dm;
+    deliverTo = reminder ? "Your Notices" : d.watch ? `One chat with ${botName}` : dm;
     targetLabel = deliverTo;
   } else if (d.targetKind === "thread") {
     deliverTo = "This thread";
@@ -366,7 +394,11 @@ function fieldsOf(d: DraftRow, w: DraftWords): AgentCardField[] {
     { label: "When", value: clip(w.when) },
     { label: "Deliver to", value: clip(w.deliverTo) },
     { label: "Runs as", value: clip(w.person) },
-    ...(reminder || d.scheduleKind === "once" ? [] : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
+    ...(d.watch
+      ? watchFields(draftSchedule(d), d.watch)
+      : reminder || d.scheduleKind === "once"
+        ? []
+        : [{ label: "Limit", value: plural(d.maxRunsPerDay) }]),
     ...(w.firstRun ? [{ label: "First run", value: w.firstRun }] : []),
     ...(reminder
       ? note === ""
@@ -500,6 +532,14 @@ export function automationCreateKind(deps: {
           "bot_model",
           "no_preapprovals",
         );
+      if (d.watch)
+        tuple.push(
+          "watch.v1",
+          d.watch.quiet?.from ?? null,
+          d.watch.quiet?.to ?? null,
+          d.watch.alertsPerDay,
+          d.watch.summaryAt,
+        );
       // A 07.6 draft (a repeating agent turn without an end date) keeps its tuple; any 07.24 field extends it.
       if (d.actionKind === "agent_turn" && d.scheduleKind === "cron" && d.endsOn === null) return tuple;
       return [
@@ -556,6 +596,7 @@ export function automationCreateKind(deps: {
             ? { actionKind: "reminder" as const, reminderNote: d.reminderNote }
             : {}),
           target,
+          ...(d.watch ? { watch: d.watch } : {}),
           maxRunsPerDay: d.maxRunsPerDay,
           status: draftStatus(d, row),
           automationId: d.automationId,
@@ -616,7 +657,7 @@ export function automationCreateKind(deps: {
           actions: [{ kind: "open", label: "Edit", target: `/bots/automations?draft=${row.id}` }],
           // UI-SPEC: the screen-reader summary (also the message body search and notifications read).
           summary: clip(
-            `${w.bot} proposes ${reminder ? "a reminder" : "an automation"} “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
+            `${w.bot} proposes ${reminder ? "a reminder" : d.watch ? "a watch" : "an automation"} “${d.name}” for ${w.person}: ${w.when}, delivered to ${w.deliverTo}.`,
             2_000,
           ),
         },
@@ -851,11 +892,20 @@ async function proposeAutomation(
       boardDateOffsetDays: schedule.kind === "board_date" ? schedule.offsetDays : null,
     };
   }
+  // ADR-0157: how often a watch runs follows from its schedule and settings, never from a limit the model names.
+  const watch = input.watch ?? null;
+  const plan = watch ? watchPlan(reminder ? null : schedule, watch, caps.maxRunsPerDayCap) : null;
+  if (plan === "watch_not_allowed") return refuse(plan, proposalSentences.watchNotAllowed(person));
+  if (plan === "watch_never_runs") return refuse(plan, proposalSentences.watchNeverRuns(person));
+  if (plan === "runs_per_day")
+    return refuse(plan, proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
   // 07.24 (D-22): a one-off is one run of its own automation.
   const maxRunsPerDay =
     timing.scheduleKind === "once"
       ? 1
-      : (input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap));
+      : plan
+        ? plan.maxRunsPerDay
+        : (input.maxRunsPerDay ?? Math.min(AUTOMATION_LIMITS.maxRunsPerDayDefault, caps.maxRunsPerDayCap));
   if (maxRunsPerDay > caps.maxRunsPerDayCap) {
     return refuse("runs_per_day", proposalSentences.runsPerDay(person, caps.maxRunsPerDayCap));
   }
@@ -925,6 +975,8 @@ async function proposeAutomation(
   }
   if (reminder && !decided.personal)
     return refuse("reminder_not_allowed", REMINDER_TOOL_SENTENCES.not_personal);
+  if (watch && (!decided.personal || target.kind !== "dm" || input.routineTemplate))
+    return refuse("watch_not_allowed", proposalSentences.watchNotAllowed(person));
 
   if (input.routineTemplate) {
     const [origin] = await tx
@@ -961,7 +1013,9 @@ async function proposeAutomation(
     maxRunsPerDay,
     actionKind: action,
     reminderNote: reminder && note !== "" ? note : null,
+    watch,
   };
+  const proposed = (watch ? proposalSentences.watchProposed : proposalSentences.proposed)(name, person);
 
   // The same proposal twice in one turn (a retried call) answers with the first one's approval, posting nothing.
   await tx.execute(
@@ -1005,10 +1059,10 @@ async function proposeAutomation(
       r.d.threadRootMessageId === columns.threadRootMessageId &&
       r.d.maxRunsPerDay === columns.maxRunsPerDay &&
       r.d.actionKind === columns.actionKind &&
-      r.d.reminderNote === columns.reminderNote,
+      r.d.reminderNote === columns.reminderNote &&
+      (r.d.watch ? watchWords(r.d.watch) : null) === (watch ? watchWords(watch) : null),
   );
-  if (again)
-    return { ok: true, approvalId: again.approvalId, sentence: proposalSentences.proposed(name, person) };
+  if (again) return { ok: true, approvalId: again.approvalId, sentence: proposed };
 
   if (input.routineTemplate && !(await routineSlotFree(tx, turn.agentId, input.routineTemplate)))
     return refuse(
@@ -1073,5 +1127,5 @@ async function proposeAutomation(
       scheduleKind: columns.scheduleKind,
     },
   });
-  return { ok: true, approvalId, sentence: proposalSentences.proposed(name, person) };
+  return { ok: true, approvalId, sentence: proposed };
 }
