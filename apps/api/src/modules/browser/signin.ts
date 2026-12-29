@@ -18,7 +18,6 @@ import {
   hostOfOrigin,
   live,
   liveRequestOf,
-  mayLandOn,
   readPage,
   releaseSignInHold,
   type SignInDeps,
@@ -225,19 +224,12 @@ export async function onHandBack(
     const through = request.filledAt !== null && step?.kind === "none" && !step.error;
     if (kept && (through || (kept.items > 0 && !unchanged))) {
       const landingHost = validHost(step ? hostOfOrigin(step.origin) : null) ?? request.host;
-      // ADR-0172: a page that already holds their session of one site moves on only to a site this sign-in is for.
-      const elsewhere = await core.db.withTenant(tenant, async (tx) => {
-        const bound = !request.filledAt && !!(await contextById(tx, p.contextId))?.sessionSite;
-        return bound && !(await mayLandOn(tx, request, [], landingHost));
+      const done = await completeSignIn(deps, tenant, request, {
+        landingHost,
+        usedHosts: [request.host, ...(page?.visited ?? [])],
+        needsState: true,
+        endLease,
       });
-      const done = elsewhere
-        ? "nothing"
-        : await completeSignIn(deps, tenant, request, {
-            landingHost,
-            usedHosts: [request.host, ...(page?.visited ?? [])],
-            needsState: true,
-            endLease,
-          });
       if (done === "sealed") return "sealed";
       if (done === "gone") return "none";
     }

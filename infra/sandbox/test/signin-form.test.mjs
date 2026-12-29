@@ -606,6 +606,7 @@ describe("sign-in forms", { concurrency: 6 }, () => {
     );
     await agent.ok("contextInput", { contextId: c, events: [{ type: "text", text: "ana" }] });
     await agent.ok("contextTakeover", { contextId: c, active: false });
+    // Wherever they typed: only the site they had approved.
     const third = { contextId: c, ...other, siteLock: EVIL, linkedHosts: [] };
     assert.equal((await agent.call("contextLock", third)).error?.code, "invalid_request");
     await agent.ok("contextLock", { contextId: c, ...other, linkedHosts: [] });

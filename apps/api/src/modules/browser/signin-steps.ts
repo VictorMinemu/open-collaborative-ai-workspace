@@ -30,7 +30,6 @@ import {
   holdInSandboxd,
   hostOfOrigin,
   live,
-  mayLandOn,
   nextExpiry,
   readStep,
   SIGNIN_HOLD_MS,
@@ -244,6 +243,14 @@ export function rejectedBy(before: Step, after: Step): boolean {
   if (after.error) return true;
   const labels = (s: Step) => s.fields.map((f) => `${f.kind}:${f.label}`).join("\n");
   return labels(before) === labels(after);
+}
+
+/** The sites this sign-in may end on: where the bot was sent, where the page was signed in, and where the person typed. */
+async function mayLandOn(tx: Tx, r: SignInRequest, typedHosts: readonly string[], host: string) {
+  const page = await contextById(tx, r.contextId);
+  return [r.host, page?.askedHost ?? page?.openedHost, page?.sessionSite, ...typedHosts].some(
+    (h) => !!h && inSite(siteOf(h), host),
+  );
 }
 
 interface Settled {

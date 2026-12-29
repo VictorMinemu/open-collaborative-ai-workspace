@@ -565,13 +565,16 @@ describe("a sign-in signal, not just a cookie (07.8-28, WINDOWS #284)", () => {
       await ok(l.browser("signin", rerun, { reason: "Post the photo" }));
 
       // The site led him to a third one: nothing there becomes his, and the card waits.
-      await takesAndTypes(THIRD);
-      await control("/browser/pre-cookie", { contextId, name: "visited", value: "yes", host: ASKED });
-      await control("/browser/signed-in", { contextId, cookieValue: "third-session" });
-      sam.send({ type: "release" });
-      await until(async () => (await latest()).status === "waiting");
-      expect(await sessionsOf(THIRD)).toEqual([]);
-      expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
+      // Nor when he goes back there: his first hand back left the page his, half way.
+      for (const value of ["once", "twice"]) {
+        await takesAndTypes(THIRD);
+        await control("/browser/pre-cookie", { contextId, name: "visited", value, host: ASKED });
+        await control("/browser/signed-in", { contextId, cookieValue: `third-${value}` });
+        sam.send({ type: "release" });
+        await until(async () => (await latest())?.status === "waiting");
+        expect(await sessionsOf(THIRD)).toEqual([]);
+        expect(fakeContext(contextId)?.siteLock).toBe(FIRST);
+      }
 
       await takesAndTypes(ASKED);
       await control("/browser/signed-in", { contextId, cookieValue: "asked-session" });

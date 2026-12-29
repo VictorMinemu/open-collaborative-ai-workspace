@@ -794,6 +794,8 @@ export function createFakeSandboxd(opts = {}) {
   function go(ctx, host, allowCrossSite) {
     if (ctx.siteLock && !inSite(ctx.siteLock, ctx.siteLockSubdomains, host) && allowCrossSite !== true)
       return { host };
+    // Past the lock only with the person's approval of that host.
+    if (ctx.siteLock && allowCrossSite === true) ctx.sentTo = [...(ctx.sentTo ?? []), host];
     ctx.host = host;
     ctx.navigations += 1;
     browserEvent(ctx, "navigated", { host });
@@ -1628,7 +1630,7 @@ export function createFakeSandboxd(opts = {}) {
           ctx.siteLock &&
           ctx.siteLock !== lock &&
           !ctx.signingIn &&
-          ![...(ctx.typedOn ?? [])].some((h) => inSite(lock, subdomains, h)) &&
+          !(ctx.typedAway && ctx.sentTo?.some((h) => inSite(lock, subdomains, h))) &&
           !inSite(lock, subdomains, ctx.siteLock)
         )
           throw invalid("siteLock");
@@ -1637,7 +1639,8 @@ export function createFakeSandboxd(opts = {}) {
         ctx.siteLockSubdomains = subdomains;
         ctx.linkedHosts = body.linkedHosts ?? [];
         ctx.signingIn = false;
-        ctx.typedOn = new Set();
+        ctx.sentTo = [];
+        ctx.typedAway = false;
         ctx.memberId = body.memberId;
         return { locked: true };
       }
@@ -1720,9 +1723,8 @@ export function createFakeSandboxd(opts = {}) {
         for (const ev of list) {
           const type = isObject(ev) && typeof ev.type === "string" ? ev.type.slice(0, 32) : "unknown";
           ctx.inputs[type] = (ctx.inputs[type] ?? 0) + 1;
-          // ADR-0172: the hosts the person typed on while a sign-in waited.
-          if (ctx.holdReason === "signin" && ctx.host && ["key", "text"].includes(type))
-            (ctx.typedOn ??= new Set()).add(ctx.host);
+          // ADR-0172: the person typed past the lock while a sign-in waited.
+          if (ctx.holdReason === "signin" && ["key", "text"].includes(type)) ctx.typedAway = true;
         }
         return { accepted: list.length };
       }

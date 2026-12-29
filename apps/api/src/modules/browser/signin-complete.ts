@@ -184,14 +184,6 @@ export async function ensurePending(tx: Tx, core: Core, r: SignInRequest): Promi
 }
 
 /** `sealed`: signed in. `nothing`: the site kept no sign-in to save. `gone`: the request ended meanwhile. */
-/** The sites this sign-in may end on: where the bot was sent, where the page was signed in, and where the card typed. */
-export async function mayLandOn(tx: Tx, r: SignInRequest, typedHosts: readonly string[], host: string) {
-  const page = await contextById(tx, r.contextId);
-  return [r.host, page?.askedHost ?? page?.openedHost, page?.sessionSite, ...typedHosts].some(
-    (h) => !!h && inSite(siteOf(h), host),
-  );
-}
-
 export type Completed = "sealed" | "nothing" | "gone";
 
 /**

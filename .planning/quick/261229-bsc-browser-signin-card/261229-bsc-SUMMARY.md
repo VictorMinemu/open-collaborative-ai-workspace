@@ -12,14 +12,15 @@ and posted nothing. The production records show three such refusals in two minut
   the waiting request and posts a new card. What was already typed goes on in the new one.
 - `apps/openclaw-channel/src/browser-tools.ts`: the refusal no longer tells the bot that a card is visible.
 - `apps/web/components/browser/sign-in-card-body.tsx`: the replaced card points to the newer one.
-- `infra/sandbox/browser/agent.mjs`, `signin.ts`: signing in by hand at the asked site keeps that sign-in on a page that
+- `infra/sandbox/browser/agent.mjs`: signing in by hand at the site the person approved keeps that sign-in on a page that
   held another site's session, as the card already did. A third site gets nothing.
 
 **Checked**
 
 - Each new test failed before its change: the four in `signin-steps.int.test.ts` and "signs in to another by hand" in
   `infra/sandbox/test/signin-form.test.mjs` (real Chromium against a local site).
-- `signin.int.test.ts`: without the API's rule, a third site took the page over; with it, the card waits.
+- `signin.int.test.ts`: a third site gets nothing on the first hand back nor on the second. The second failed with an
+  earlier version of the rule.
 - Integration: `signin-steps`, `leak-sweep`, `signin`, `takeover`, `live-view` and `agent-channel/browser` passed.
 - Browser agent: `signin-form` 19 and `private-signin` 2 passed.
 - Web browser components and the channel plugin's unit tests, types, Biome and guard passed. No `pnpm verify`.
