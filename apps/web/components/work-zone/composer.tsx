@@ -105,15 +105,21 @@ export interface ComposerApi {
   addFiles(files: File[]): void;
 }
 
-/** A temporary loss of authority suspends input. A confirmed denial drops
- * the draft, except for commands the viewer can still configure. */
-export function retainComposerDraft(
+/**
+ * What a change of the viewer's rights leaves in the composer. The unsent text is the person's own words, kept only in
+ * their browser: losing the right to write stops the send, never the text, which is there again when the right is. A
+ * confirmed loss ends the pending send (`text`), so the same words go out later as a new message. An archived session
+ * takes nothing more.
+ */
+export function composerRetention(
   text: string,
+  archived: boolean,
   checking: boolean,
   canPrompt: boolean,
   canConfigure: boolean,
-) {
-  return checking || canPrompt || (canConfigure && text.trimStart().startsWith("/"));
+): "all" | "text" | "nothing" {
+  if (archived) return "nothing";
+  return checking || canPrompt || (canConfigure && text.trimStart().startsWith("/")) ? "all" : "text";
 }
 
 /** The files of a paste: clipboard file items (an OS screenshot is an `image/png` item), else `files`. */
@@ -217,9 +223,10 @@ export function Composer({
     busy || session.status === "provisioning" || session.status === "host_offline" || queued > 0;
   const archived = session.status === "archived";
   useLayoutEffect(() => {
-    if (!archived && retainComposerDraft(text, checkingRights, canPrompt, canConfigure)) return;
+    const kept = composerRetention(text, archived, checkingRights, canPrompt, canConfigure);
+    if (kept === "all") return;
     pending.current = undefined;
-    if (text) {
+    if (text && kept === "nothing") {
       draftRevision.current++;
       updateText("");
     }
