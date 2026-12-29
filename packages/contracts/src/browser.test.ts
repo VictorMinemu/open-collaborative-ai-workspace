@@ -645,16 +645,27 @@ describe("07.8-26: the sign-in card's names and the conversation's open pages (U
 });
 
 describe("modelAcceptsImages (07.8-14, D-14)", () => {
-  it("known image families read images; unknown and subscription models fail closed", () => {
+  it("known image families read images; unknown models fail closed", () => {
     expect(modelAcceptsImages("anthropic", "claude-sonnet-5-5")).toBe(true);
     expect(modelAcceptsImages("openai", "gpt-5-mini")).toBe(true);
+    expect(modelAcceptsImages("openai", "gpt-6-astra")).toBe(true);
+    expect(modelAcceptsImages("openrouter", "openai/gpt-6-sol")).toBe(true);
     expect(modelAcceptsImages("openai", "gpt-4.1")).toBe(true);
     expect(modelAcceptsImages("openrouter", "anthropic/claude-sonnet-5.5")).toBe(true);
     expect(modelAcceptsImages("mock", "mock-1")).toBe(true);
     expect(modelAcceptsImages("openai", "text-embedding-3-small")).toBe(false);
     expect(modelAcceptsImages("openai-compatible", "llama-3.1-70b")).toBe(false);
-    expect(modelAcceptsImages("openai-codex", "gpt-5-codex")).toBe(false);
     expect(modelAcceptsImages("openrouter", "meta-llama/llama-3.1-8b")).toBe(false);
+  });
+
+  it("ChatGPT-plan models read images exactly where OpenClaw 2026.9.7's catalog declares image input", () => {
+    for (const id of ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4-nano"])
+      expect(modelAcceptsImages("openai-codex", id)).toBe(true);
+    expect(modelAcceptsImages("openai-codex", "GPT-6-Astra")).toBe(true);
+    // Not in that catalog: OpenClaw would drop the image, so the bot is told it cannot see images.
+    expect(modelAcceptsImages("openai-codex", "gpt-5-codex")).toBe(false);
+    expect(modelAcceptsImages("openai-codex", "gpt-5.3")).toBe(false);
+    expect(modelAcceptsImages("openai-codex", "gpt-60")).toBe(false);
   });
 });
 

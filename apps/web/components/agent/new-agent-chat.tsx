@@ -1,6 +1,6 @@
 "use client";
 
-import type { PersonalAgent } from "@ocw/contracts";
+import type { Attachment, PersonalAgent } from "@ocw/contracts";
 import { LockKeyhole } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
@@ -28,6 +28,9 @@ function newId(): string {
  * `/agent/<botId>/new` (UI-SPEC § 5.8, U-10): the chat is created by its first message (`POST /agents/:id/chats`), so
  * no empty chat ever piles up. The message shows as sending at once; on success the URL becomes the new chat's
  * (`router.replace`, so Back skips this screen); a failed create keeps the message with the failed-send retry row.
+ *
+ * Files (quick 261228-grd): with no chat yet, the paperclip, a paste and a drop upload into the agent's DM (`dmId`:
+ * the owner and the same agent, the audience of every chat with it); the create copies them into the new chat.
  */
 export function NewAgentChat({
   agent,
@@ -36,7 +39,8 @@ export function NewAgentChat({
   home = false,
   askHref,
 }: {
-  agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color" | "status">;
+  agent: Pick<PersonalAgent, "id" | "name" | "avatarUrl" | "color" | "status"> &
+    Partial<Pick<PersonalAgent, "dmId">>;
   header: ReactNode;
   autoFocus: boolean;
   home?: boolean;
@@ -65,6 +69,7 @@ export function NewAgentChat({
           body: p.body,
           mentions: [],
           clientMessageId: p.clientMessageId,
+          ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
           ...askContextBody(p.attachedContext ?? []),
         },
         {
@@ -87,11 +92,12 @@ export function NewAgentChat({
 
   const desk = useRef<DeskHandle | null>(null);
   const [working, setWorking] = useState(false);
-  const send = (body: string) => {
-    if (!attached.length && desk.current?.send(body)) return;
+  const send = (body: string, files: Attachment[] = []) => {
+    if (!attached.length && !files.length && desk.current?.send(body)) return;
     submit({
       clientMessageId: newId(),
       attachedContext: attached,
+      ...(files.length ? { attachments: files } : {}),
       body,
       threadRootId: null,
       failed: false,
@@ -158,7 +164,8 @@ export function NewAgentChat({
                 : "Write a message"
             }
             candidates={[]}
-            onSend={(body) => send(body)}
+            {...(agent.dmId ? { conversationId: agent.dmId } : {})}
+            onSend={(body, _ids, files) => send(body, files)}
             disabled={create.isPending || working}
             autoFocus={autoFocus}
             footer={unreadable ? <ContextUnreadable /> : null}

@@ -1894,6 +1894,7 @@ export function createChatModule(
         postHumanMessageIn,
         moveReadCursor,
         questions: { questionFile, withQuestionFile, posterView },
+        storage,
       });
       // ---------------------------------------------------------------- origin chip names (07.23-20, R8)
       registerOriginRoutes(app, { core, access });
