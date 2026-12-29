@@ -369,8 +369,22 @@ describe("switches and fallback keep working for proxied sessions (D-09, D-11)",
     const { id } = await startIdle(proxySigned);
     await disable(a);
     await setPolicy("claude", { fallbackToDeviceLogin: false });
-    // ADR-0178: it would wait for an account, but Sam may not leave a prompt in the queue: refused, nothing kept.
-    const refused = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Fix it" });
+    // ADR-0178: it would wait for an account, but here Sam may not leave a prompt in the queue: refused, nothing kept.
+    const { rows } = await su.query("select created_by from app.work_sessions where id = $1", [id]);
+    const deny = await ok(
+      victor.request("POST", "/api/v1/permission-rules", {
+        subjectKind: "user",
+        subjectId: rows[0].created_by,
+        permission: "work_session.queue",
+        effect: "deny",
+      }),
+    );
+    let refused: Awaited<ReturnType<typeof sam.request>>;
+    try {
+      refused = await sam.request("POST", `/api/v1/work-sessions/${id}/prompts`, { body: "Fix it" });
+    } finally {
+      await victor.request("DELETE", `/api/v1/permission-rules/${deny.id}`);
+    }
     expect(refused.status).toBe(409);
     expect(refused.body!.error).toEqual({
       code: "no_account",

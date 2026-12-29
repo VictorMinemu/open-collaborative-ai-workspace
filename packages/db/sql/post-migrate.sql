@@ -9932,7 +9932,7 @@ CREATE POLICY retirement_confirm ON app.work_session_retirements AS RESTRICTIVE 
 REVOKE UPDATE ON app.work_prompts, app.work_approvals FROM ocw_app;
 GRANT UPDATE (body, status, position, priority, run_next, version, dispatched_at, completed_at,
               execution_mode, permission_mode, account_switches, title_renamed_at,
-              steered_into, execution_grant, pause, learning_input, learning_feedback,
+              steered_into, execution_grant, learning_input, learning_feedback,
               learning_skill_version_id, applied_skill_version_id) ON app.work_prompts TO ocw_app;
 GRANT UPDATE (status, decision, decided_by, decided_at, comment, decision_command_id)
   ON app.work_approvals TO ocw_app;
@@ -10320,20 +10320,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f
 $fn$;
 REVOKE ALL ON FUNCTION app.due_work_archive_orgs(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.due_work_archive_orgs(uuid) TO ocw_app;
-
--- ADR-0178: prompts waiting for usage or a fresh credential. Discover tenant IDs only. The account, the author's
--- rights and the session are decided again by an ordinary dispatch inside the tenant lock.
-CREATE OR REPLACE FUNCTION app.due_work_pause_orgs(p_after uuid)
-RETURNS TABLE (organization_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
-  SELECT DISTINCT p.organization_id FROM app.work_prompts p
-    WHERE p.status='queued' AND p.pause IS NOT NULL
-      AND (p_after IS NULL OR p.organization_id>p_after)
-      AND coalesce((p.pause->>'retryAt')::timestamptz,'-infinity')<=now()
-    ORDER BY p.organization_id LIMIT 100
-$fn$;
-REVOKE ALL ON FUNCTION app.due_work_pause_orgs(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.due_work_pause_orgs(uuid) TO ocw_app;
 
 -- Phase 12-05 artifact policy (ADR-0095). Revision one represents the absent
 -- row as well as an upgraded or newly inserted default. Only an actual artifact
@@ -13649,3 +13635,26 @@ BEGIN
   GRANT EXECUTE ON FUNCTION app.ensure_shared_host_grants(uuid) TO ocw_app;
 END
 $shared_host$;
+
+-- ADR-0178: prompts waiting for usage or a fresh credential. Last, and guarded like the blocks above: upgrade tests
+-- install parts of this file on schemas without `work_prompts.pause`. The function discovers tenant IDs only. The
+-- account, the author's rights and the session are decided again by an ordinary dispatch inside the tenant lock.
+DO $work_pause$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_attribute WHERE attrelid=to_regclass('app.work_prompts') AND attname='pause' AND NOT attisdropped
+  ) THEN RETURN; END IF;
+  GRANT UPDATE (pause) ON app.work_prompts TO ocw_app;
+  CREATE OR REPLACE FUNCTION app.due_work_pause_orgs(p_after uuid)
+  RETURNS TABLE (organization_id uuid)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $fn$
+    SELECT DISTINCT p.organization_id FROM app.work_prompts p
+      WHERE p.status='queued' AND p.pause IS NOT NULL
+        AND (p_after IS NULL OR p.organization_id>p_after)
+        AND coalesce((p.pause->>'retryAt')::timestamptz,'-infinity')<=now()
+      ORDER BY p.organization_id LIMIT 100
+  $fn$;
+  REVOKE ALL ON FUNCTION app.due_work_pause_orgs(uuid) FROM PUBLIC;
+  GRANT EXECUTE ON FUNCTION app.due_work_pause_orgs(uuid) TO ocw_app;
+END
+$work_pause$;
