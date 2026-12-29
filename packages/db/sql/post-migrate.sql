@@ -99,6 +99,8 @@ REVOKE TRUNCATE ON app.account_pool_accounts, app.account_pool_policies FROM ocw
 REVOKE TRUNCATE ON app.work_browsers, app.work_browser_signins FROM ocw_app;
 -- Work Zone start preferences (Phase 07.13.1.1.3, D-01): TRUNCATE ignores RLS (the owner-only policy below).
 REVOKE TRUNCATE ON app.work_zone_user_preferences FROM ocw_app;
+-- A person's sidebar (ADR-0159): TRUNCATE ignores RLS (the owner-only policies below).
+REVOKE TRUNCATE ON app.sidebar_sections, app.sidebar_groups, app.sidebar_group_items FROM ocw_app;
 -- Dictation settings and languages (Phase 07.13.1.1.5, D-02, D-03): TRUNCATE ignores RLS (the owner-only policy below).
 REVOKE TRUNCATE ON app.dictation_settings, app.dictation_user_preferences FROM ocw_app;
 
@@ -280,6 +282,22 @@ CREATE POLICY personal_owner_only ON app.work_browser_signins AS RESTRICTIVE FOR
 -- not subject to it.
 DROP POLICY IF EXISTS personal_owner_only ON app.work_zone_user_preferences;
 CREATE POLICY personal_owner_only ON app.work_zone_user_preferences AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+
+-- A person's sidebar (ADR-0159): what they keep open and their groups of chats are theirs alone. Same RESTRICTIVE shape
+-- on each row's own `user_id`: an admin, another member and a session without a user read 0 rows and cannot write one.
+-- FK cascades (a deleted organization, agent, conversation or group) are not subject to it.
+DROP POLICY IF EXISTS personal_owner_only ON app.sidebar_sections;
+CREATE POLICY personal_owner_only ON app.sidebar_sections AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS personal_owner_only ON app.sidebar_groups;
+CREATE POLICY personal_owner_only ON app.sidebar_groups AS RESTRICTIVE FOR ALL
+  USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
+  WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
+DROP POLICY IF EXISTS personal_owner_only ON app.sidebar_group_items;
+CREATE POLICY personal_owner_only ON app.sidebar_group_items AS RESTRICTIVE FOR ALL
   USING (user_id = nullif(current_setting('app.user_id', true), '')::uuid)
   WITH CHECK (user_id = nullif(current_setting('app.user_id', true), '')::uuid);
 
