@@ -15,6 +15,7 @@ import {
   useChatFile,
 } from "./file-card";
 import { imageBox } from "./files";
+import { useChatImageSrc } from "./image-src";
 
 /** Most image tiles shown under a message; the last one carries "+N" for the rest (all open in the lightbox). */
 const MAX_TILES = 4;
@@ -64,7 +65,8 @@ export function MessageAttachments({
 function Preview({ image, className, sizes }: { image: Attachment; className?: string; sizes?: string }) {
   const { apiUrl } = useRuntimeConfig();
   const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
-  if (state === "error") {
+  const { src, failed } = useChatImageSrc(image.id, `${apiUrl}${image.previewUrl}`);
+  if (state === "error" || failed) {
     return (
       <span className="flex size-full flex-col items-center justify-center gap-1.5 p-2 text-muted-foreground">
         <ImageOff className="size-5" />
@@ -72,10 +74,12 @@ function Preview({ image, className, sizes }: { image: Attachment; className?: s
       </span>
     );
   }
+  // The installed desktop's copy is still loading: the tile keeps its reserved box.
+  if (!src) return null;
   return (
     // biome-ignore lint/performance/noImgElement: an authorized API redirect to a short-lived URL, not a static asset
     <img
-      src={`${apiUrl}${image.previewUrl}`}
+      src={src}
       alt={image.filename}
       width={image.width ?? undefined}
       height={image.height ?? undefined}
