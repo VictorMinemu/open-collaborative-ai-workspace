@@ -23,6 +23,7 @@ import { addBot, waitBotReady } from "../support/automations";
 import { cellToken, freshPersonalBot, freshTeamBot, openTeamBotSheet } from "../support/bot-tools";
 import { freshChannel, messageRow, postAs } from "../support/chat";
 import type { FakeCellPlugin, MentionPayload } from "../support/fake-cell-plugin";
+import { showOptions } from "../support/session-controls";
 import { canaryToken, type PublishTarget, publishSkill, seedPersonalSkill } from "../support/skills";
 import { asSuperuser } from "../support/superuser";
 import { type FakeDeviceHandle, startFakeDevice } from "../support/work-zone-device";
@@ -790,6 +791,8 @@ test("(f) a Work Zone session through the real daemon shows its loaded skills; a
     await expect(page.getByTestId("session-view")).toHaveAttribute("data-status", "idle", {
       timeout: 30_000,
     });
+    // On a phone the session footer with the skills chip lives in the Prompt options sheet.
+    await showOptions(page);
     const chip = page.getByTestId("session-skills-chip");
     await expect(chip).toHaveAttribute("data-state", "loaded", { timeout: 15_000 });
     await chip.click();
@@ -814,6 +817,7 @@ test("(f) a Work Zone session through the real daemon shows its loaded skills; a
     expect(updated.rowCount, "the device's skills capability").toBe(1);
     expect((await viewOf()).state).toBe("runtime_too_old");
     await page.reload();
+    await showOptions(page);
     const off = page.getByTestId("session-skills-chip");
     await expect(off).toHaveAttribute("data-state", "off", { timeout: 15_000 });
     await expect(off).toContainText("Skills off");
