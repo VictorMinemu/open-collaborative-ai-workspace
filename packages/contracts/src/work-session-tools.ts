@@ -23,8 +23,18 @@ import { z } from "zod";
 /** The MCP server name both runtimes see (`mcp__ocw_session__rename` in Claude Code, PD-08). */
 export const WORK_SESSION_MCP_SERVER = "ocw_session";
 
-/** The tools' short names inside the MCP server: renaming the session (D-07) and, from 07.13.1.1.2, settling it (D-06). */
-export const WorkSessionTool = z.enum(["rename", "settle"]);
+/**
+ * The tools' short names inside the MCP server: renaming the session (D-07) and, from 07.13.1.1.2, settling it (D-06);
+ * ADR-0158: its child sessions (`child-sessions.ts`).
+ */
+export const WorkSessionTool = z.enum([
+  "rename",
+  "settle",
+  "start_child",
+  "children",
+  "message_child",
+  "stop_child",
+]);
 export type WorkSessionTool = z.infer<typeof WorkSessionTool>;
 
 /**
@@ -144,6 +154,21 @@ export const SessionToolsGrant = z.object({
    * send time. Missing (an older API) or unreadable = false, so no settle is offered; an older daemon strips the key.
    */
   settle: z.boolean().catch(false),
+  /**
+   * ADR-0158: the agents of this device a child session may run on, each with the models its catalog offers the turn's
+   * author. null (or missing: an older API) = no child sessions this turn; an older daemon strips the key.
+   */
+  children: z
+    .object({
+      agents: z
+        .array(
+          z.object({ agent: z.enum(["claude-code", "codex"]), models: z.array(z.string().max(200)).max(40) }),
+        )
+        .min(1)
+        .max(4),
+    })
+    .nullish()
+    .catch(null),
 });
 export type SessionToolsGrant = z.infer<typeof SessionToolsGrant>;
 

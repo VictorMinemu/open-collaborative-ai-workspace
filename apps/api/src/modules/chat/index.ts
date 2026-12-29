@@ -12,7 +12,17 @@ import { queueOrDeliver, withBotQueue } from "./bot-queue";
 import { registerBotQueueRoutes } from "./bot-queue-routes";
 import { registerBotQueueSweep } from "./bot-queue-sweep";
 
-export { botChatKey, dispatchQueueHead, publishQueueChanged, TURN_RUNNING_MINUTES } from "./bot-queue";
+export {
+  botChatKey,
+  botQueueView,
+  dispatchQueueHead,
+  lockBotQueue,
+  lostTurnOf,
+  publishQueueChanged,
+  redeliverLostTurn,
+  runningTurnOf,
+  TURN_RUNNING_MINUTES,
+} from "./bot-queue";
 export { markSteering, settleSteer } from "./bot-steer";
 
 import {
@@ -200,6 +210,8 @@ export {
   announceAgentChat,
   type CreateAgentChatInput,
   createAgentChat,
+  FIRST_CHAT_TITLE,
+  heuristicChatTitle,
   touchAgentChat,
   unreadAgentChatCounts,
 } from "./agent-chats";
@@ -255,7 +267,7 @@ export {
 export { storedSharedPointer } from "./file-refs";
 export { privateReviewChat } from "./growth-delivery";
 /** Phase 07.24 (D-02, D-04, D-36): the Approvals inbox's "Go to message", for readable conversations only. */
-export { inboxAgentsOf, pointersFor } from "./inbox-pointers";
+export { archivedChatsOf, inboxAgentsOf, pointersFor } from "./inbox-pointers";
 export { resolveMentions } from "./mentions";
 export { BOT_TURN_KINDS, MESSAGE_ACTION_KINDS } from "./readable-kinds";
 export { REPLY_MODE_PER_MINUTE, replyModeCandidates } from "./reply-mode";

@@ -2,6 +2,7 @@ import { EventTypes } from "@ocw/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { agentKeys, onAgentChatFrame } from "./agent-queries";
+import { inboxKeys } from "./approval-cache";
 
 /** A fetch that resolves only when the test says so. */
 function deferred<T>() {
@@ -62,6 +63,19 @@ describe("agent_chat.updated while the chat is already being fetched", () => {
     expect(calls).toBe(3);
     expect(qc.getQueryData<{ title: string }>(key)?.title).toBe("Plan the Q1");
     unsubscribe();
+  });
+});
+
+describe("a chat archived or brought back somewhere else", () => {
+  it("what waits for the person is read again: the ids do not say which chats left or returned", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(inboxKeys.all, { items: [] });
+    onAgentChatFrame(qc, {
+      op: "ev",
+      type: EventTypes.agentChatUpdated,
+      data: { conversationId: "c1", agentId: "a1" },
+    });
+    expect(qc.getQueryState(inboxKeys.all)?.isInvalidated).toBe(true);
   });
 });
 

@@ -8,7 +8,7 @@ import { agentKeys } from "@/lib/agent-queries";
 import type * as ApiModule from "@/lib/api";
 import { inboxKeys } from "@/lib/inbox-queries";
 import { noticeKeys } from "@/lib/notice-queries";
-import { AgentChatList, agentChatSections } from "./agent-chat-list";
+import { AgentChatList, ArchivedChats, agentChatSections } from "./agent-chat-list";
 import { AGENT_ROW_LINK_CLASS, AgentChatRow, agentRowClass } from "./agent-chat-row";
 import { agentSearch } from "./agent-chat-search";
 import { FixedEntries, ViewerShortcuts } from "./fixed-entries";
@@ -403,6 +403,53 @@ describe("AgentChatList: empty (UI-SPEC § 4.6)", () => {
     expect(out).toContain('data-testid="agent-chats-empty"');
     expect(out).toContain("Your chats will appear here.");
     expect(out).not.toContain('aria-label="Chats with');
+  });
+});
+
+describe("archiving from the list (ADR-0156)", () => {
+  const one: AgentChatListResponse[] = [{ pinned: [], chats: [chat(1)], nextCursor: null }];
+  const button = (html: string) =>
+    html.match(/<button[^>]*data-testid="agent-row-archive-button"[^>]*>/)?.[0] ?? "";
+
+  it("each row archives in one tap, always visible and 44 px where nothing hovers; the first chat has no button", () => {
+    const out = render(one);
+    expect(button(out)).toContain('aria-label="Archive Chat 1"');
+    expect(button(out)).toContain("max-lg:size-11");
+    expect(button(out)).toContain("pointer-coarse:opacity-100");
+    const first = render([{ pinned: [], chats: [chat(2, { isFirstChat: true })], nextCursor: null }]);
+    expect(first).toContain("agent-chat-row-menu-button");
+    expect(button(first)).toBe("");
+  });
+
+  it("the list ends with the way to the archived chats, also when it is empty; not while searching or in Pending", () => {
+    const out = render(one);
+    expect(out.indexOf('data-testid="agent-archived-toggle"')).toBeGreaterThan(out.indexOf(id(1)));
+    expect(out).toContain('aria-expanded="false"');
+    expect(render([{ pinned: [], chats: [], nextCursor: null }])).toContain("agent-archived-toggle");
+    nav.pathname = "/agent/approvals";
+    expect(render(one)).not.toContain("agent-archived-toggle");
+    nav.pathname = "/agent";
+    agentSearch.open(AGENT);
+    expect(render(one)).not.toContain("agent-archived-toggle");
+  });
+
+  it("opened, it lists every archived chat with its Restore button, or says there is none", () => {
+    const archive = (chats: AgentChatSummary[]) => {
+      const qc = new QueryClient();
+      qc.setQueryData(agentKeys.list(AGENT, true), {
+        pages: [{ pinned: [], chats, nextCursor: null }],
+        pageParams: [null],
+      });
+      return renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <ArchivedChats agent={agent} activeChatId={null} now={NOW} defaultOpen />
+        </QueryClientProvider>,
+      );
+    };
+    const out = archive([chat(3, { archived: true }), chat(4, { archived: true })]);
+    expect(rowIdsOf(out).sort()).toEqual([id(3), id(4)]);
+    expect(out).toContain('aria-label="Restore Chat 3"');
+    expect(archive([])).toContain("No archived chats.");
   });
 });
 

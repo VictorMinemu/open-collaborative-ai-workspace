@@ -286,7 +286,12 @@ import {
   SessionArtifactTransferStatus,
 } from "./session-artifacts";
 import { RuntimeId } from "./session-events";
-import { RuntimeControls, SessionControls, UpdateWorkSessionSettingsRequest } from "./session-settings";
+import {
+  RuntimeControls,
+  SessionControls,
+  SwitchSessionRuntimeRequest,
+  UpdateWorkSessionSettingsRequest,
+} from "./session-settings";
 import {
   BotSkillsView,
   BuiltinSkillView,
@@ -923,6 +928,7 @@ const operations = new Map<string, Operation>([
     ),
   ],
   ["PATCH work-sessions/:id/settings", member(WorkSession, UpdateWorkSessionSettingsRequest.strict())],
+  ["PUT work-sessions/:id/runtime", member(WorkSession, SwitchSessionRuntimeRequest)],
   [
     "POST work-sessions/:id/interrupt",
     member(Ok, z.strictObject({ expectedActivePromptId: Id, expectedAttemptId: Id })),

@@ -21,6 +21,7 @@ import { phoneViewport } from "./live-input";
 import { connectLive, type LiveConnection } from "./live-socket";
 import {
   acceptLiveFrame,
+  CONTROL_LOST,
   canTake,
   type LiveBot,
   livePrivateLink,
@@ -262,6 +263,10 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
         if (status === "error" || status === "closed") dropFrames();
       },
       onServer,
+      onControlLost() {
+        if (active && store().view?.contextId === id && store().view?.attempt === attempt)
+          toast(CONTROL_LOST);
+      },
       onFrame(jpeg) {
         const v = store().view;
         // Defense in depth (F-5, U-2): a frame that arrives while the view shows a placeholder is dropped unseen.
@@ -284,24 +289,25 @@ export function LiveViewProvider({ children }: { children: ReactNode }) {
   const wantControl = view?.wantControl ?? false;
   const state = view ? uiStateOf(view) : null;
   const viewerCan = view?.viewerCan ?? null;
+  const server = view?.server ?? null;
   const connOpen = view?.conn === "open";
   const closeOnRefuse = view?.closeOnRefuse ?? false;
   useEffect(() => {
     if (!wantControl || !contextId || !connOpen || !state) return;
-    if (state === "private" && closeOnRefuse) {
+    if (state === "private" && closeOnRefuse && !server?.resumable) {
       // Someone (or this person on another device) holds the page: a sign-in card's open is refused as a take is.
       const v = useLiveStore.getState().view;
       if (v) toast(refusalSentence("someone_else", v));
       finishClose();
       return;
     }
-    if (!canTake({ viewerCan }, state)) return;
+    if (!canTake({ viewerCan, server }, state)) return;
     if (
       send({ type: "take", ...(useLiveStore.getState().view?.signIn ? { privateVersion: 1 as const } : {}) })
     ) {
       useLiveStore.getState().patch(contextId, { wantControl: false, pending: "take" });
     }
-  }, [wantControl, contextId, connOpen, state, viewerCan, send, closeOnRefuse, finishClose]);
+  }, [wantControl, contextId, connOpen, state, viewerCan, server, send, closeOnRefuse, finishClose]);
 
   // The page's size follows this viewer's view (R10): small 960×600, large 1280×800; on a phone, the sheet's frame area
   // while this person controls the page (a phone viewport), else 960×600.

@@ -7390,6 +7390,54 @@ describe("07.27 mirror (07.27-03): skills ↔ packages/contracts skills.ts, bot-
     }
   });
 
+  it("ADR-0156: the chat title request, its answer and the titles capability are the contracts'", async () => {
+    const channel = (await import(contracts("agent-channel.ts"))) as {
+      AgentChannelEventTypes: Record<string, string>;
+      AgentChannelChatTitle: Schema;
+      AgentChannelChatTitleResult: Schema;
+      CellCaps: Schema;
+    };
+    const m = await import("./agent-channel-protocol.js");
+    expect(m.AgentChannelEventTypes.chatTitle).toBe(channel.AgentChannelEventTypes.chatTitle);
+    const ids = {
+      conversationId: "0199a6f0-0000-7000-8000-00000000c156",
+      agentId: "0199a6f0-0000-7000-8000-00000000a156",
+    };
+    const requestId = "0199a6f0-0000-7000-8000-00000000d156";
+    const event = { ...ids, requestId, instructions: "i", prompt: "p" };
+    const usage = {
+      provider: "anthropic",
+      modelId: "m",
+      inputTokens: 9,
+      outputTokens: 1,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+    };
+    for (const [mirror, schema, cases] of [
+      [
+        m.AgentChatTitleEvent,
+        channel.AgentChannelChatTitle,
+        [event, { ...event, prompt: "" }, { ...event, prompt: "x".repeat(10_001) }],
+      ],
+      [
+        m.AgentChannelChatTitleResult,
+        channel.AgentChannelChatTitleResult,
+        [
+          { ...ids, text: "rocket Plan", usage },
+          { ...ids, text: null },
+          { ...ids, text: "x".repeat(501) },
+          { ...ids, text: null, error: "no" },
+        ],
+      ],
+      [m.CellCaps, channel.CellCaps, [{}, { steer: 1, titles: 1 }, { titles: 2 }]],
+    ] as const)
+      for (const value of cases)
+        expect(mirror.safeParse(value).success, JSON.stringify(value).slice(0, 80)).toBe(
+          schema.safeParse(value).success,
+        );
+    expect(m.AgentChannelChatTitleResult.parse({ ...ids, text: "a b", usage })).toMatchObject({ usage });
+  });
+
   it("the skill_draft card kind, the compaction event type and its payload and result are the contracts'", async () => {
     const cards = (await import(contracts("agent-cards.ts"))) as {
       AgentCardKind: { options: string[] };

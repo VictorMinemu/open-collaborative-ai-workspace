@@ -44,6 +44,8 @@ export function DictationButton({
           data-testid={testId}
           aria-label={recording ? "Stop and insert dictation" : "Dictate"}
           aria-pressed={recording}
+          // The desktop app does not restart into a required update while this is set (ADR-0162).
+          data-dictation={recording || transcribing ? "active" : undefined}
           title={title}
           disabled={transcribing || (!recording && dictation.disabled)}
           onClick={dictation.toggle}

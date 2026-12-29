@@ -2,7 +2,7 @@ import { INBOX_LIMIT, type InboxItem, type InboxList, type InboxPointer } from "
 import type { Tx } from "@ocw/db";
 import type { QuestionCards } from "../../lib/chat-agent-bridge";
 import type { ApprovalService } from "../approval";
-import { type ConversationAccess, inboxAgentsOf, pointersFor } from "../chat";
+import { archivedChatsOf, type ConversationAccess, inboxAgentsOf, pointersFor } from "../chat";
 import type { AdvancedInboxSource } from "../connectors";
 
 /**
@@ -74,7 +74,15 @@ export function createInboxService(deps: {
         ];
       });
 
-      const all = [...approvalItems, ...questionItems];
+      // ADR-0156: what waits in a chat the viewer archived is put away with it.
+      const waiting = [...approvalItems, ...questionItems];
+      const archived = await archivedChatsOf(
+        tx,
+        viewerUserId,
+        waiting.flatMap(({ item }) => (item.pointer ? [item.pointer.conversationId] : [])),
+      );
+      const all = waiting.filter(({ item }) => !item.pointer || !archived.has(item.pointer.conversationId));
+      const putAway = waiting.length - all.length;
       if (advanced) {
         const { id, waitingCount, openedAt, expiresAt, cardMessageId } = advanced;
         const target = pointerOf(cardMessageId);
@@ -97,7 +105,7 @@ export function createInboxService(deps: {
       }
       return {
         items: all.slice(0, INBOX_LIMIT).map((r) => r.item),
-        total: approvals.total + questionItems.length + (advanced ? 1 : 0),
+        total: approvals.total + questionItems.length - putAway + (advanced ? 1 : 0),
         byConversation,
       };
     },

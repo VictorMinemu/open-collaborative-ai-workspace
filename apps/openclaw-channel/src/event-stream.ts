@@ -32,6 +32,8 @@ const reserved = (name: unknown) =>
 
 export type EventStreamOptions = {
   steerSupported?: boolean;
+  /** ADR-0156: the host offers completions, so the API may ask this cell for a chat's name. */
+  titlesSupported?: boolean;
   /** Each installed handler owns a separate execution lane. No handlers means no capability. */
   privateTurns?: { helper?: PrivateHandler; review?: PrivateHandler };
   /** `ws(s)://…/agent-channel/v1/ws` */
@@ -213,7 +215,10 @@ export async function runEventStream(opts: EventStreamOptions): Promise<void> {
           afterSeq: tracker.cursor,
           external: { version: 1, connectionId },
           ...(offer ? { privateTurns: offer } : {}),
-          ...((opts.steerSupported ?? STEER_SUPPORTED) ? { caps: { steer: 1 as const } } : {}),
+          caps: {
+            ...((opts.steerSupported ?? STEER_SUPPORTED) ? { steer: 1 as const } : {}),
+            ...(opts.titlesSupported ? { titles: 1 as const } : {}),
+          },
         });
         log.info?.(`agent channel connected (${opts.topic}, afterSeq=${tracker.cursor})`);
         opts.onStatus?.({ connected: true, lastSeq: tracker.cursor });

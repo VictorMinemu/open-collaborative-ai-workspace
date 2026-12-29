@@ -58,6 +58,10 @@ export const Channels = {
   /** Windows and Linux: the drawn title bar opens the application menu and recolours the native window buttons. */
   showAppMenu: "ocw:show-app-menu",
   setTitleBarTheme: "ocw:set-title-bar-theme",
+  /** ADR-0162: the app update in the main window's title bar: its state, its changes, and one of its actions. */
+  appUpdate: "ocw:app-update",
+  appUpdateChanged: "ocw:app-update-changed",
+  appUpdateAction: "ocw:app-update-action",
   // window.ocwOnboarding (bundled local page)
   onboardingDefaults: "ocw-onboarding:defaults",
   onboardingStatus: "ocw-onboarding:status",

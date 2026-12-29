@@ -36,6 +36,7 @@ export * from "./chat-consent";
 export * from "./chat-export";
 export * from "./chat-secret";
 export * from "./chat-widget";
+export * from "./child-sessions";
 export * from "./common";
 export * from "./company-processes";
 export * from "./connect";
