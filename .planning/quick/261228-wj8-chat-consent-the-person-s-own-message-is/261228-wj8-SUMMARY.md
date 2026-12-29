@@ -29,15 +29,17 @@ A person's own message runs the action it asked for. No card appears and nothing
 
 # Checks
 
-- After merging `integration/reunion-2812`: 45 API files, 771 tests. They cover the three files that conflicted and their callers.
-- `tool-approvals-race` alone: 22. Plugin and contract: 1,586. Web chat components: 719. Fake cell plugin: 102.
-- Consent evaluation in Spanish: 28 of 28 with Claude and with Codex.
+- After the second merge of `integration/reunion-2812` (`b1774cf7a`): 51 API files, among them the three that conflicted and their callers. 47 passed at once (909 tests). A cut Postgres connection stopped the other four, which passed alone (45).
+- Every approval and tool approval test on the last code commit (`0ff63601c`): 57 files, 542 tests. Four of them, in `tool-approvals.int.test.ts`, first failed because one step took 2.1 s against a limit of 2 s on a loaded Mac. The file passed alone (24).
+- Plugin and contracts: 4,606. Web chat components and the fake cell plugin: 823.
+- Consent evaluation in Spanish: 28 of 28 with Claude and with Codex, before the merges.
 - Typecheck of contracts, db, api, openclaw-channel and web. Biome on the changed files. `pnpm guard`.
 - Two independent security reviews and the GSD verifier. Their findings and those of the commit reviews are fixed. The verifier's blocker was text hidden behind the agent's own card that counted as shown; its test fails without the fix.
 - Not run: `pnpm verify`, a real OpenClaw cell with real accounts, and Playwright on the merged tree.
 
 # Known limits
 
+- After "no, send it to Luis", only a plain email to the people that message names runs. Any other field, a reply in a thread or another kind of action shows a card.
 - In the turn that read outside content, a reply whose text the person neither wrote nor saw shows one card.
 - Once a chat has read outside content, its schedules, skills, memory and prompts to auto or full-access sessions need the person's own words or a draft they saw. This has no time limit.
 - In a later turn, the text sent to a recipient the person named is not checked.
