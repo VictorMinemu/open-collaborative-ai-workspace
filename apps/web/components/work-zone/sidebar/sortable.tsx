@@ -115,14 +115,15 @@ const position = (shown: readonly string[], id: string) =>
 const SLIDE = { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" } as const;
 
 export function SidebarOrderProvider({
-  navRef,
+  nav,
   lists,
   saved,
   save,
   onDragging,
   children,
 }: {
-  navRef: RefObject<HTMLElement | null>;
+  /** The mounted sidebar, null while there is none (a phone's drawer). */
+  nav: HTMLElement | null;
   lists: ReadonlyMap<string, SortableList>;
   /** The order kept for a list at this moment. */
   saved: (list: string) => readonly string[] | undefined;
@@ -146,7 +147,6 @@ export function SidebarOrderProvider({
 
   const change = useCallback(
     (list: string, items: string[], dropped: string | null = null) => {
-      const nav = navRef.current;
       if (nav && !reducedMotion) {
         const rows = [...nav.querySelectorAll<HTMLElement>("[data-sort-list]")];
         before.current = {
@@ -156,14 +156,13 @@ export function SidebarOrderProvider({
       }
       save(list, items);
     },
-    [navRef, reducedMotion, save],
+    [nav, reducedMotion, save],
   );
 
   // Slides what changed place, once the new order is drawn. A row inside a sliding section moves with it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `lists` is the trigger: the rows were just drawn from it
   useLayoutEffect(() => {
     const was = before.current;
-    const nav = navRef.current;
     before.current = null;
     if (!was || !nav) return;
     const slid = new Map<Element, number>();
@@ -179,7 +178,7 @@ export function SidebarOrderProvider({
       if (row.dataset.sortId === was.dropped) frame.animate({ opacity: [0.4, 1] }, SLIDE);
       else frame.animate({ transform: [`translateY(${by}px)`, "none"] }, SLIDE);
     }
-  }, [lists, navRef]);
+  }, [lists, nav]);
 
   const move = useCallback(
     (key: string, id: string, name: string, to: "up" | "down") => {
@@ -193,12 +192,10 @@ export function SidebarOrderProvider({
       change(key, orderToSave(next, list.rest, saved(key)));
       say(`${name} moved to ${position(next, id)}.`);
       requestAnimationFrame(() =>
-        navRef.current
-          ?.querySelector(`[data-sort-id="${CSS.escape(id)}"]`)
-          ?.scrollIntoView({ block: "nearest" }),
+        nav?.querySelector(`[data-sort-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" }),
       );
     },
-    [lists, saved, change, say, navRef],
+    [lists, saved, change, say, nav],
   );
   const reset = useCallback(
     (key: string) => {
@@ -211,7 +208,6 @@ export function SidebarOrderProvider({
   /** The drop line and what a drop would leave, for the pointer where it is now. */
   const aim = useCallback(() => {
     const drag = dragging.current;
-    const nav = navRef.current;
     const list = drag && lists.get(drag.list);
     if (!drag || !nav || !list) return;
     const { x, y } = drag.at;
@@ -237,7 +233,7 @@ export function SidebarOrderProvider({
       left: first.left - box.left + inset,
       width: first.width - inset,
     });
-  }, [lists, navRef]);
+  }, [lists, nav]);
 
   // Rows only move on screen by scrolling during a drag; the pointer is followed here, before dnd-kit stops the event.
   const track = () => {
@@ -270,7 +266,7 @@ export function SidebarOrderProvider({
       change(drag.list, orderToSave(drag.next, list.rest, saved(drag.list)), drag.id);
       say(`${drag.name} moved to ${position(drag.next, drag.id)}.`);
     } else if (drag.touch && !drag.moved) {
-      const row = navRef.current?.querySelector(`[data-sort-id="${CSS.escape(drag.id)}"]`);
+      const row = nav?.querySelector(`[data-sort-id="${CSS.escape(drag.id)}"]`);
       // After the click that ends the touch, which would close it again.
       setTimeout(() => openRowMenu(row), 50);
     }
@@ -282,7 +278,7 @@ export function SidebarOrderProvider({
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     // An open menu or dialog of the row reaches here through the React tree: its keys are its own.
     const target = e.target as HTMLElement;
-    const row = navRef.current?.contains(target) ? target.closest<HTMLElement>("[data-sort-list]") : null;
+    const row = nav?.contains(target) ? target.closest<HTMLElement>("[data-sort-list]") : null;
     const { sortList, sortId, sortName } = row?.dataset ?? {};
     if (!sortList || !sortId) return;
     e.preventDefault();

@@ -17,6 +17,7 @@ import { useProjects } from "@/lib/workzone-queries";
 import { useWorkZone } from "../work-zone-context";
 import {
   isActiveSession,
+  isSettledAway,
   orderActiveSessions,
   type PersonalModel,
   rowProject,
@@ -393,7 +394,8 @@ export function fallbackGroups(
   ctx: SubRowContext,
 ): FallbackGroup[] {
   const shown = sessions.filter(
-    (s) => !scope.has(s.id) && (isActiveSession(s, ctx.now) || s.id === ctx.openSessionId),
+    (s) =>
+      !scope.has(s.id) && (isActiveSession(s, ctx.now) || (s.id === ctx.openSessionId && !isSettledAway(s))),
   );
   const groups = new Map<string, FallbackGroup>();
   for (const s of orderActiveSessions(shown)) {

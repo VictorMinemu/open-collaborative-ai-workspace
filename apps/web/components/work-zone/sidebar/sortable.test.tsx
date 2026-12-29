@@ -41,7 +41,7 @@ const row = (
 const inOrder = (list: Partial<SortableList> | null) =>
   renderToStaticMarkup(
     <SidebarOrderProvider
-      navRef={{ current: null }}
+      nav={null}
       lists={new Map(list ? [[KEY, { key: KEY, shown: [A, B], rest: [], manual: false, ...list }]] : [])}
       saved={() => undefined}
       save={() => {}}
