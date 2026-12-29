@@ -10,6 +10,7 @@ import { agentKeys } from "@/lib/agent-queries";
 import type { FileItem } from "@/lib/file-actions";
 import { filesPath } from "@/lib/file-refs";
 import type { FileSourceState } from "@/lib/file-sources";
+import { memoryKeys } from "@/lib/memory-queries";
 import { onboardingKeys } from "@/lib/onboarding-queries";
 import { DEFAULT_DOCK_PREFS, type DockItem, dockOnLoad } from "@/lib/right-dock";
 import {
@@ -127,6 +128,8 @@ function render(
   qc.setQueryData(agentKeys.personal, agents);
   if (chat) qc.setQueryData(agentKeys.chat(CHAT), chat);
   if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
+  // D-20: no personal memory scope yet, so no confirmed profile (the first interview gates).
+  qc.setQueryData(memoryKeys.scopes, { scopes: [] });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <RightDockProvider serverViewport={viewport}>{node}</RightDockProvider>

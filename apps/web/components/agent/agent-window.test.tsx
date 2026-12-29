@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Typer } from "@/components/chat/typing";
 import { agentKeys } from "@/lib/agent-queries";
+import { memoryKeys } from "@/lib/memory-queries";
 import { onboardingKeys } from "@/lib/onboarding-queries";
 import { AgentWindow, agentWindowTitle } from "./agent-window";
 
@@ -81,6 +82,8 @@ function render({
   qc.setQueryData(agentKeys.personal, agents);
   qc.setQueryData(agentKeys.chat(CHAT), chat);
   if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
+  // D-20: no personal memory scope yet, so no confirmed profile (the first interview gates).
+  qc.setQueryData(memoryKeys.scopes, { scopes: [] });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <AgentWindow conversationId={CHAT} />

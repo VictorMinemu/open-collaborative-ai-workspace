@@ -1,8 +1,14 @@
-import type { MeResponse, OnboardingState, PersonalAgentsResponse } from "@ocw/contracts";
+import {
+  type MeResponse,
+  type OnboardingState,
+  type PersonalAgentsResponse,
+  PROFILE_FILE_NAME,
+} from "@ocw/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { agentKeys } from "@/lib/agent-queries";
+import { memoryKeys } from "@/lib/memory-queries";
 import { onboardingKeys } from "@/lib/onboarding-queries";
 import { queryKeys } from "@/lib/queries";
 import type { AgentRoute } from "../model";
@@ -94,6 +100,13 @@ describe("interviewGate", () => {
     expect(interviewGate({ kind: "chat", botId: BOT, chatId: DM }, moved)).toBe("stage");
   });
 
+  it("D-20: a re-run after a confirmed profile never gates; the first interview (no profile yet) does", () => {
+    const rerun = read({ status: "running", conversationId: DM, offered: false }, { hasProfile: true });
+    for (const route of agentScoped) expect(interviewGate(route, rerun), route.kind).toBe("open");
+    const first = read({ status: "running", conversationId: DM, offered: false }, { hasProfile: false });
+    for (const route of agentScoped) expect(interviewGate(route, first), route.kind).toBe("stage");
+  });
+
   it("gates every chat when a running row names no conversation", () => {
     const none = read({ status: "running", conversationId: null, offered: false });
     expect(interviewGate({ kind: "chat", botId: BOT, chatId: DM }, none)).toBe("stage");
@@ -165,11 +178,33 @@ describe("QuickChat while the chosen agent's interview runs (D-17)", () => {
     sessionId: "s1",
   } as unknown as MeResponse;
 
-  function renderQuick(onboarding: OnboardingState | "pending") {
+  const SCOPE = "01a11635-d6e7-7c87-9f17-0000000000d1";
+  /** The owner's memory: no personal scope yet (so no profile), or a confirmed PROFILE.md there (D-20). */
+  function renderQuick(
+    onboarding: OnboardingState | "pending",
+    { profile = false }: { profile?: boolean } = {},
+  ) {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     qc.setQueryData(queryKeys.me, ME);
     qc.setQueryData(agentKeys.personal, AGENTS);
     if (onboarding !== "pending") qc.setQueryData(onboardingKeys.state(BOT), onboarding);
+    qc.setQueryData(memoryKeys.scopes, {
+      scopes: profile
+        ? [
+            {
+              id: SCOPE,
+              kind: "personal",
+              label: "Nova",
+              agentId: BOT,
+              unitId: null,
+              unitKind: null,
+              viewerCan: [],
+            },
+          ]
+        : [],
+    });
+    if (profile)
+      qc.setQueryData(memoryKeys.file(SCOPE, PROFILE_FILE_NAME), { id: SCOPE, path: PROFILE_FILE_NAME });
     return renderToStaticMarkup(
       <QueryClientProvider client={qc}>
         <QuickChat />
@@ -194,6 +229,12 @@ describe("QuickChat while the chosen agent's interview runs (D-17)", () => {
       expect(html).not.toContain("interview-gate-notice");
       expect(html).toContain('data-testid="composer"');
     }
+  });
+
+  it("D-20: keeps today's view while a /perfil re-run runs after a confirmed profile", () => {
+    const html = renderQuick({ status: "running", conversationId: DM, offered: false }, { profile: true });
+    expect(html).not.toContain("interview-gate-notice");
+    expect(html).toContain('data-testid="composer"');
   });
 
   it("shows its loading state while the read is pending", () => {
