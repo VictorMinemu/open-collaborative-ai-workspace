@@ -124,6 +124,40 @@ export const ShowAppMenuArgs = z.strictObject({
 /** `setTitleBarTheme(theme)`: recolours the native window buttons to the page's resolved theme. */
 export const TitleBarThemeArgs = z.enum(["light", "dark"]);
 
+/** ADR-0162: what the title bar may ask of the app update. Main also checks that its current view offers it. */
+export const TitleBarUpdateActionArgs = z.enum([
+  "check",
+  "restart",
+  "cancelWait",
+  "postpone",
+  "openRelease",
+  "moveToApplications",
+]);
+export type TitleBarUpdateAction = z.infer<typeof TitleBarUpdateActionArgs>;
+
+const TitleBarUpdateButton = z.strictObject({
+  action: TitleBarUpdateActionArgs,
+  label: z.string().min(1).max(64),
+});
+
+/**
+ * ADR-0162: the app update as the title bar shows it, or null while there is nothing to do. Every word is chosen by the
+ * main process (title-bar-update.ts); never an address, a path or an updater's own error.
+ */
+export const TitleBarUpdate = z.strictObject({
+  tone: z.enum(["info", "progress", "attention", "problem"]),
+  label: z.string().min(1).max(64),
+  detail: z.string().min(1).max(256),
+  percent: z.number().int().min(0).max(100).optional(),
+  /** Epoch milliseconds: when a required update restarts the app, if nothing is running. */
+  restartAt: z.number().int().positive().optional(),
+  /** Two real alternatives: the click opens them instead of running the first one. */
+  choose: z.literal(true).optional(),
+  primary: TitleBarUpdateButton.optional(),
+  secondary: TitleBarUpdateButton.optional(),
+});
+export type TitleBarUpdate = z.infer<typeof TitleBarUpdate>;
+
 /** A ChatGPT loopback flow token: 32 random bytes, base64url (43 characters). */
 export const ChatgptFlowToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 
